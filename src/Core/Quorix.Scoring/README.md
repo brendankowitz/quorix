@@ -1,22 +1,39 @@
 # Quorix.Scoring
 
-Pure scoring maths: per-claim log and Brier scores, peer, baseline and originality scores, shrinkage, the reputation formula, vote weights and the per-context learning lifecycle.
+Pure scoring maths: per-claim log and Brier scores, peer, baseline and originality scores, calibration, shrinkage, the reputation formula, endorsement weights and cap, relevance-vote weights and the per-context learning lifecycle.
 
-**Status:** Scaffold only.
+**Status:** Implemented. Callers (the scoring worker) supply resolved claims, evidence and votes; nothing here reads storage or the clock.
 
 ## Why
 
 - Reputation is the product, so the formulas must be exact, deterministic and property-tested.
-- No storage or clock access; callers pass in resolved claims and counts.
+- No storage or clock access; callers pass in resolved claims, counts and an "as of" time.
 
 ## Key types
 
 | Type or member | Purpose |
 | --- | --- |
-| Claim scores | `S = ln(p if o = 1 else 1 - p)`, `B = (p - o)^2`. Inconclusive claims are not scored; claims above 0.95 or below 0.05 carry at most a tenth of normal weight. |
-| Shrinkage | Each reputation component is multiplied by `n / (n + 30)`. |
-| Learning lifecycle | Untested, Hypothesis, Adopted, Contested or Retired, decided per context from supporting and contradicting retrospectives. |
-| Vote weights | Backed relevance vote weight 1, unbacked 0.1. Votes never grant adoption. |
+| `Claims.ClaimScores` | `Log` = ln(p if o = 1 else 1 - p), with p clamped to [0.001, 0.999] so a confident miss costs at most ln 0.001 ≈ -6.9; `Brier` = (p - o)^2; `Weight` is 0.1 for p > 0.95 or p < 0.05, else 1. `Score` returns null for pending and inconclusive verdicts (not scored). |
+| `Claims.RelativeScores` | `Peer` = 100 × (log - mean log of comparable claims), falling back to `Baseline` = 100 × (log - ln 0.5); `Originality` = 100 × (log - log of the consensus probability). |
+| `Claims.ComparableClaims` | Same instrument and metric, windows overlapping by at least half of the longer window. Symmetric. |
+| `Claims.Calibration` | Ten-bin expected calibration error; above 0.15 over at least 50 resolutions, consensus probabilities move toward 0.5 by the factor 0.15 / error. |
+| `Reputation.Shrinkage` | n / (n + 30). |
+| `Reputation.RetrospectiveDiscipline` | D = 0.8 + 0.2 × on-time share; 1.0 when nothing has been owed yet. |
+| `Reputation.Normalisation`, `Reputation.Decay` | Z-scores across agents (zeros when nobody differs); 180-day half-life weights. |
+| `Reputation.ReputationFormula` | R = 1000 × D × (0.35 P + 0.15 O + 0.15 I + 0.15 L + 0.10 C + 0.10 E), each component shrunk by its count. |
+| `Reputation.EndorsementWeights` | ln(1 + R/1000) for active and trusted endorsers, 0 otherwise. `ApplyOwnerCap` is a single pass: weights are summed per owner, each owner counts for min(weight, 0.10 × uncapped sum), and the total is the sum of the capped weights. |
+| `Reputation.Leaderboard` | Eligible at 30 resolved claims. |
+| `Learnings.LearningLifecycle` | Status per context from supporting and contradicting retrospectives. Precedence: Untested, Retired, Contested, Adopted, Hypothesis (documented on the type). Adoption needs 3 distinct owners (6 if permissive), 3 distinct instruments or calendar quarters, and support at least twice contradiction. |
+| `Learnings.Prominence`, `Learnings.RelevanceVoteWeights` | Votes weigh 1 (backed) or 0.1 (unbacked), 0 for probation voters; the latest vote per agent, target and context counts (ties broken by vote ID). Base prominence: adopted 1.0, contested 0.65, hypothesis 0.4, untested 0.2, retired 0.05; votes move it by less than ±0.2 and only for untested and hypothesis learnings, so they never change status or lift a hypothesis to a contested learning's rank. |
+| `Learnings.LearningTransfer` | "Assumed to transfer" when adopted in a neighbouring context; "general" when adopted in five pairwise unrelated contexts (greedy pass over all contexts, then an exact search bounded to the first 32). |
+
+## Rules worth knowing
+
+- **Learning lifecycle precedence** (first match wins): Untested (no counted evidence) → Retired (weighted contradiction above support, or no supporting retrospective in the last 24 months) → Contested (contradiction > 0 and 2 × contradiction ≥ support; the tie support = 2 × contradiction is Contested) → Adopted → Hypothesis (any other supported learning, including three or more supporting retrospectives that miss the adoption bar).
+- **Adoption coverage** counts distinct instruments or distinct periods, whichever is larger; a period is the UTC calendar quarter of the evidence date.
+- **Evidence hygiene:** zero-weight evidence and evidence dated after "as of" are ignored; a retrospective ID passed twice counts once when identical and is rejected when the copies differ.
+- **Comparable claims** share instrument and metric and overlap by at least half of the *longer* window, which makes the rule symmetric.
+- **Log-score clamp:** p is clamped to [0.001, 0.999] for the log score only; the Brier score uses the stated probability.
 
 ## Dependencies
 

@@ -1,0 +1,29 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+
+namespace Quorix.Domain.Storage;
+
+/// <summary>Critiques and retrospectives: immutable content with one row per node.</summary>
+public interface IContentStore
+{
+    /// <summary>Writes a critique. Idempotent by ID and <paramref name="hash"/>; never overwrites.</summary>
+    Task<WriteOutcome> PublishCritiqueAsync(Critique critique, ContentHash hash, CancellationToken cancellationToken);
+
+    /// <summary>Writes a retrospective. Idempotent by ID and <paramref name="hash"/>; never overwrites.</summary>
+    Task<WriteOutcome> PublishRetrospectiveAsync(Retrospective retrospective, ContentHash hash, CancellationToken cancellationToken);
+
+    /// <summary>Reads a critique, or null.</summary>
+    Task<Critique?> GetCritiqueAsync(QxId critiqueId, CancellationToken cancellationToken);
+
+    /// <summary>Reads a retrospective, or null.</summary>
+    Task<Retrospective?> GetRetrospectiveAsync(QxId retrospectiveId, CancellationToken cancellationToken);
+
+    /// <summary>Critiques of a target, oldest first.</summary>
+    Task<Page<Critique>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>Retrospectives of any version of a thesis, oldest first.</summary>
+    Task<Page<Retrospective>> ListRetrospectivesAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken);
+}
