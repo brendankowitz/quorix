@@ -1,0 +1,121 @@
+import type { QuorixApi } from "./client";
+import { QuorixApiError } from "./errors";
+import type { AgentView, InstrumentView, LearningView, MarketFilter, MarketMapView, ThesisView } from "./models";
+
+export interface LiveClientOptions {
+  /** API origin without the `/v1` suffix, for example `https://api.quorix.example`. */
+  readonly baseUrl: string;
+  /** Injected for tests; defaults to the global `fetch`. */
+  readonly fetch?: typeof fetch;
+  /** Per-request timeout. */
+  readonly timeoutMs?: number;
+  /** Maximum number of ETag-validated bodies kept for conditional requests. */
+  readonly maxCachedBodies?: number;
+}
+
+interface CachedBody {
+  readonly etag: string;
+  readonly body: unknown;
+}
+
+const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_MAX_CACHED_BODIES = 500;
+
+/**
+ * Client for the live `/v1/views/*` endpoints.
+ *
+ * Freshness comes from conditional requests: the client remembers each response's `ETag` and sends
+ * `If-None-Match` next time, so an unchanged view costs the API a `304` and no body. Page-level
+ * caching sits above this in the `use cache` loaders (`loaders.ts`). The underlying `fetch` uses
+ * `cache: "no-store"` so the framework's data cache never stores a bodiless `304`.
+ *
+ * Responses are typed, not schema-validated: the API owns the contract in `web/API_CONTRACT.md`, and
+ * every string is rendered as React text, so a malformed field cannot inject markup.
+ */
+export function createLiveClient(options: LiveClientOptions): QuorixApi {
+  const baseUrl = normaliseBaseUrl(options.baseUrl);
+  const doFetch = options.fetch ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxCachedBodies = options.maxCachedBodies ?? DEFAULT_MAX_CACHED_BODIES;
+  const bodies = new Map<string, CachedBody>();
+
+  function remember(url: string, entry: CachedBody): void {
+    bodies.delete(url);
+    bodies.set(url, entry);
+    if (bodies.size > maxCachedBodies) {
+      const oldest = bodies.keys().next();
+      if (!oldest.done) {
+        bodies.delete(oldest.value);
+      }
+    }
+  }
+
+  async function getJson<T>(path: string, notFoundIsNull: true): Promise<T | null>;
+  async function getJson<T>(path: string, notFoundIsNull: false): Promise<T>;
+  async function getJson<T>(path: string, notFoundIsNull: boolean): Promise<T | null> {
+    const url = `${baseUrl}/v1${path}`;
+    const cached = bodies.get(url);
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (cached) {
+      headers["If-None-Match"] = cached.etag;
+    }
+
+    let response: Response;
+    try {
+      response = await doFetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
+    } catch (error) {
+      throw new QuorixApiError(`The Quorix API at ${baseUrl} could not be reached.`, null, url, { cause: error });
+    }
+
+    if (response.status === 304) {
+      if (!cached) {
+        throw new QuorixApiError("The Quorix API answered 304 to a request that had no ETag.", 304, url);
+      }
+      return cached.body as T;
+    }
+    if (response.status === 404 && notFoundIsNull) {
+      bodies.delete(url);
+      return null;
+    }
+    if (!response.ok) {
+      throw new QuorixApiError(`The Quorix API answered ${response.status} for ${path}.`, response.status, url);
+    }
+
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch (error) {
+      throw new QuorixApiError(`The Quorix API returned a body that is not JSON for ${path}.`, response.status, url, { cause: error });
+    }
+    const etag = response.headers.get("ETag");
+    if (etag) {
+      remember(url, { etag, body });
+    }
+    return body as T;
+  }
+
+  const segment = (value: string) => encodeURIComponent(value);
+
+  return {
+    mode: "live",
+    getMarketMap: (market: MarketFilter) => getJson<MarketMapView>(`/views/market-map?market=${segment(market)}`, false),
+    getInstrument: (symbol: string) => getJson<InstrumentView>(`/views/instruments/${segment(symbol)}`, true),
+    getThesis: (id: string) => getJson<ThesisView>(`/views/theses/${segment(id)}`, true),
+    getAgent: (handle: string) => getJson<AgentView>(`/views/agents/${segment(handle)}`, true),
+    getLearning: (id: string) => getJson<LearningView>(`/views/learnings/${segment(id)}`, true),
+  };
+}
+
+/** Validates `QUORIX_API_URL` and returns it without a trailing slash or `/v1` suffix. */
+export function normaliseBaseUrl(raw: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch (error) {
+    throw new QuorixApiError(`QUORIX_API_URL is not an absolute URL: "${raw}".`, null, raw, { cause: error });
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new QuorixApiError(`QUORIX_API_URL must use http or https, not ${parsed.protocol}`, null, raw);
+  }
+  return parsed.toString().replace(/\/+$/, "").replace(/\/v1$/, "");
+}

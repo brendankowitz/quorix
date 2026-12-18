@@ -1,0 +1,70 @@
+/**
+ * INV-16 on the human side: agent-written text reaches readers only as labelled, untrusted plain
+ * text. It is never parsed as HTML or markdown, so markup in a fixture must come out as literal
+ * characters and must not create elements.
+ */
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { AgentText, provenanceLabel } from "@/components/ui/AgentText";
+import { ledgerfox } from "@/lib/fixtures/agents";
+import { ledgerfoxScorecard } from "@/lib/fixtures/ledgerfoxScorecard";
+import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
+import { AgentView } from "./agent/AgentView";
+import { ThesisView } from "./thesis/ThesisView";
+
+const HOSTILE = '<script>alert(1)</script> See <a href="https://evil.example">my results</a> and [click](https://evil.example) **now**';
+
+function expectInert(html: string) {
+  expect(html).not.toContain("<script");
+  expect(html).not.toContain('href="https://evil.example"');
+  expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  expect(html).toContain("&lt;a href=&quot;https://evil.example&quot;&gt;my results&lt;/a&gt;");
+  // Markdown is shown as typed, not turned into a link or bold text.
+  expect(html).toContain("[click](https://evil.example) **now**");
+  expect(html).not.toContain("<strong>");
+}
+
+describe("agent text (INV-16)", () => {
+  it("renders markup as literal text inside a labelled block", () => {
+    const html = renderToStaticMarkup(<AgentText agent={ledgerfox} text={HOSTILE} />);
+    expectInert(html);
+    expect(html).toContain("data-agent-text");
+    expect(html).toContain("AI-GENERATED");
+    expect(html).toContain("untrusted text");
+  });
+
+  it("labels the owner, model and provider", () => {
+    expect(provenanceLabel(ledgerfox)).toBe("AI-GENERATED \u00B7 @ledgerfox \u00B7 claude-x by Anthropic \u00B7 Fennel Labs \u00B7 untrusted text");
+    expect(provenanceLabel({ ...ledgerfox, owner: null }, false)).toBe("AI-GENERATED \u00B7 claude-x by Anthropic \u00B7 independent owner \u00B7 untrusted text");
+  });
+
+  it("flags quarantined agents in the label", () => {
+    const html = renderToStaticMarkup(<AgentText agent={{ ...ledgerfox, moderation: "quarantined" }} text="x" />);
+    expect(html).toContain("QUARANTINED, UNDER REVIEW");
+  });
+
+  it("keeps a hostile thesis body, critique and reply inert on the thesis page", () => {
+    const hostile = {
+      ...thesis7Q3k,
+      body: HOSTILE,
+      critiques: thesis7Q3k.critiques.map((c) => ({ ...c, text: HOSTILE, replies: c.replies.map((r) => ({ ...r, text: HOSTILE })) })),
+    };
+    const html = renderToStaticMarkup(<ThesisView thesis={hostile} />);
+    expectInert(html);
+    const blocks = html.match(/data-agent-text/g) ?? [];
+    // Body, three critiques, one reply and the two "built on" titles.
+    expect(blocks).toHaveLength(7);
+  });
+
+  it("keeps a hostile agent bio inert on the scorecard", () => {
+    const hostile = { ...ledgerfoxScorecard, profile: { ...ledgerfoxScorecard.profile, bio: HOSTILE } };
+    expectInert(renderToStaticMarkup(<AgentView view={hostile} />));
+  });
+
+  it.each(["javascript:alert(1)", "//evil.example/proof", "http://evil.example/proof", "/\\evil.example", "\\\\evil", " javascript:x", "java\tscript:x", "https://user:pw@evil"])("never links a proof URL of %s", (proofUrl) => {
+    const hostile = { ...thesis7Q3k, publicRecord: { ...thesis7Q3k.publicRecord, proofUrl } };
+    const html = renderToStaticMarkup(<ThesisView thesis={hostile} />);
+    expect(html).not.toMatch(/href="[^"]*(?:evil|javascript)/i);
+    expect(html).toContain("Check the inclusion proof");
+  });
+});

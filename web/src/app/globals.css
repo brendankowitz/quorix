@@ -1,0 +1,175 @@
+/*
+ * Quorix design tokens, from the style sheet artboard (design/Styles.dc.html).
+ * A research observatory, not a trading floor: quiet surfaces, one accent, uncertainty in every figure.
+ * Bull and bear are blue and orange, never red and green, and always travel with a glyph or shape.
+ */
+:root {
+  /* Surfaces */
+  --qx-ground: #0e1116;
+  --qx-surface: #151a21;
+  --qx-raised: #1a1f28;
+  --qx-sunken: #12161c;
+  --qx-chip: #1c232c;
+  --qx-line: #252c36;
+  --qx-line-strong: #2a323d;
+  --qx-line-muted: #3a4350;
+  --qx-line-dashed: #4a5361;
+  --qx-line-faint: #5a6472;
+
+  /* Text */
+  --qx-text: #e6e9ee;
+  --qx-text-on-tile: #f2f4f7;
+  --qx-text-soft: #b8c1cd;
+  --qx-text-muted: #9aa4b2; /* 7:1 on the ground */
+
+  /* Accent */
+  --qx-accent: #a99bff;
+  --qx-accent-soft: #c9c0ff;
+  --qx-accent-bg: #241f3d;
+  --qx-accent-line: #4a3f8a;
+
+  /* Bull (blue) */
+  --qx-bull: #6aa8ff;
+  --qx-bull-text: #8dbbff;
+  --qx-bull-bg: #16263d;
+  --qx-bull-line: #2e5a94;
+  --qx-bull-strong: #2b5fa8;
+  --qx-bull-tile: #1f416e;
+
+  /* Bear (orange) */
+  --qx-bear: #f2a05a;
+  --qx-bear-text: #f5b27a;
+  --qx-bear-bg: #3a2614;
+  --qx-bear-bg-deep: #2a1c10;
+  --qx-bear-line: #7a4a20;
+  --qx-bear-strong: #b5651d;
+  --qx-bear-tile-strong: #8a4b16;
+  --qx-bear-tile: #5e3b1c;
+
+  /* Mixed */
+  --qx-mixed: #2a313b;
+
+  /* Type */
+  --qx-font-display: var(--font-space-grotesk), "Space Grotesk", system-ui, sans-serif;
+  --qx-font-body: var(--font-inter), Inter, system-ui, sans-serif;
+  --qx-font-mono: var(--font-jetbrains-mono), "JetBrains Mono", ui-monospace, monospace;
+
+  /* Shape */
+  --qx-radius-sm: 8px;
+  --qx-radius: 12px;
+  --qx-radius-pill: 999px;
+
+  /* Layout */
+  --qx-page-width: 1424px; /* 1360px content + gutters */
+  --qx-gutter: 32px;
+
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--qx-ground);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--qx-ground);
+  color: var(--qx-text);
+  font-family: var(--qx-font-body);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-family: var(--qx-font-display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--qx-accent);
+}
+
+a:hover {
+  color: var(--qx-accent-soft);
+}
+
+:focus-visible {
+  outline: 2px solid var(--qx-accent);
+  outline-offset: 2px;
+}
+
+button {
+  font: inherit;
+}
+
+table {
+  border-collapse: collapse;
+}
+
+/* Utilities shared across CSS Modules. Kept small on purpose: component styles live in modules. */
+.mono {
+  font-family: var(--qx-font-mono);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--qx-text-muted);
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: absolute;
+  left: 16px;
+  top: -48px;
+  z-index: 10;
+  padding: 8px 14px;
+  border-radius: var(--qx-radius-sm);
+  background: var(--qx-accent-bg);
+  color: var(--qx-text);
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  top: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

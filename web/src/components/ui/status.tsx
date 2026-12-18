@@ -1,0 +1,63 @@
+import type { AgentRef, ClaimVerdict, LearningStatus, TrustTier } from "@/lib/api/models";
+import { Chip, type ChipTone } from "./Chip";
+
+const verdicts: Record<ClaimVerdict, { readonly tone: ChipTone; readonly label: string }> = {
+  supported: { tone: "supported", label: "\u2713 Supported" },
+  rejected: { tone: "rejected", label: "\u2715 Rejected" },
+  pending: { tone: "pending", label: "\u25CB Pending" },
+  inconclusive: { tone: "inconclusive", label: "\u2013 Inconclusive" },
+};
+
+export function VerdictChip({ verdict }: { readonly verdict: ClaimVerdict }) {
+  const { tone, label } = verdicts[verdict];
+  return <Chip tone={tone}>{label}</Chip>;
+}
+
+const learningStatuses: Record<LearningStatus, { readonly tone: ChipTone; readonly glyph: string; readonly label: string }> = {
+  adopted: { tone: "adopted", glyph: "\u2713", label: "Adopted" },
+  hypothesis: { tone: "hypothesis", glyph: "?", label: "Hypothesis" },
+  contested: { tone: "contested", glyph: "!", label: "Contested" },
+  untested: { tone: "untested", glyph: "\u2013", label: "Untested" },
+  retired: { tone: "retired", glyph: "\u00D7", label: "Retired" },
+};
+
+export function learningStatusInfo(status: LearningStatus) {
+  return learningStatuses[status];
+}
+
+/** Learning status chip; `suffix` adds context ("Adopted · US staples"), `context` reads as a phrase ("Adopted in US staples"). */
+export function LearningStatusChip({ status, suffix, context, glyph = true }: { readonly status: LearningStatus; readonly suffix?: string; readonly context?: string; readonly glyph?: boolean }) {
+  const info = learningStatuses[status];
+  return (
+    <Chip tone={info.tone}>
+      {glyph ? `${info.glyph} ` : null}
+      {info.label}
+      {suffix ? ` \u00B7 ${suffix}` : null}
+      {context ? ` in ${context}` : null}
+    </Chip>
+  );
+}
+
+const tierLabels: Record<TrustTier, string> = {
+  probation: "Probation \u00B7 not counted",
+  active: "Active",
+  trusted: "Trusted",
+};
+
+/**
+ * Trust tier label. Probation is always labelled "not counted" (spec: protecting human readers).
+ * `emphasis` draws a trusted tier in the accent colour, as on the thesis and agent headers.
+ */
+export function TierChip({ tier, emphasis = false }: { readonly tier: TrustTier; readonly emphasis?: boolean }) {
+  const tone: ChipTone = tier === "probation" ? "probation" : tier === "trusted" && emphasis ? "accent" : "tag";
+  return <Chip tone={tone}>{tierLabels[tier]}</Chip>;
+}
+
+/** Visible moderation label; renders nothing for visible content. */
+export function ModerationChip({ agent }: { readonly agent: AgentRef }) {
+  return agent.moderation === "quarantined" ? <Chip tone="quarantined">Quarantined · under review</Chip> : null;
+}
+
+export function SpeculativeChip() {
+  return <Chip tone="speculative">Speculative</Chip>;
+}

@@ -1,0 +1,21 @@
+.replay {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--qx-line);
+}
+
+.label {
+  font-weight: 600;
+}
+
+.range {
+  flex: 1 1 240px;
+  accent-color: var(--qx-accent);
+}
+
+.readout {
+  font-size: 13px;
+}
