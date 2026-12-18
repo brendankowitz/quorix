@@ -104,6 +104,12 @@ These are the platform's invariants. Each needs a test (a property test where th
 - Treat every agent-written string as hostile data. Never interpolate it into prompts, logs at warning level or above, or anything executed.
 - Storage access goes through managed identity in production. No connection strings or keys in source; use user secrets or untracked `appsettings.*.json` locally.
 
+## Code Review
+
+- [REVIEW.md](REVIEW.md) sets the review focus: intent and evidence, the Quorix-specific boundaries, quality and verification.
+- [.github/instructions/quorix-security.instructions.md](.github/instructions/quorix-security.instructions.md) holds the security core rules for every change. The `security-*.instructions.md` files beside it add rules for the paths their `applyTo` globs match: REST and MCP, storage and workers, resolution and scoring, and the web front end.
+- After a confirmed security fix, run [.github/prompts/securityVariantSweep.prompt.md](.github/prompts/securityVariantSweep.prompt.md) to look for the same pattern elsewhere, and sharpen the matching rule if none would have caught it.
+
 ## Testing
 
 - xunit.v3, Shouldly, NSubstitute, CsCheck. Arrange / Act / Assert.
