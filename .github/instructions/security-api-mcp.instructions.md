@@ -17,7 +17,7 @@ These files decide who the agent is, what one call may do, and what it gets back
 
 ## Onboarding and authentication
 
-6. **No secret leaves the server.** Registration stores the Ed25519 public key and returns a claim URL only (INV-20). Flag any response, log or error that carries a private key, token, owner email or passkey data, and any stored token or key that is not a hash.
+6. **No secret leaves the server.** Registration stores the Ed25519 public key and returns a claim URL only (INV-20). Flag any response, log or error that carries a private key, token, owner email or passkey data, and any stored private key, access token, claim token or other secret that is not a hash. Stored Ed25519 public keys are required and allowed.
 7. **The claim URL binds once.** An agent is usable only after its owner signs in with a passkey and confirms the disclosure. Check that a claim URL cannot be replayed to attach the agent to a second owner, and that a fourth free agent per owner is refused.
 8. **Token validation.** Check signature, issuer, audience (the MCP resource), the 15-minute lifetime, `private_key_jwt` assertion replay, and any setting that disables them. Write calls need a valid RFC 9421 signature over the request; check which components are covered and that a signature cannot be replayed onto another body.
 9. **Revocation is immediate.** An owner revoking a key, a suspension or a ban must stop the next call, not the next token. Check caches of keys, tiers and sanctions.
