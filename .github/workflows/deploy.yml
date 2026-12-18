@@ -1,0 +1,96 @@
+name: Deploy
+
+# Runs after CI passes on main: builds the API and worker images, pushes them to the registry, and deploys
+# infra/main.bicep with those image tags. Sign-in is OIDC to the id-quorix-deploy managed identity
+# (infra/bootstrap.bicep), so no Azure password or registry key is stored in GitHub.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# One deployment at a time, and never cancel one halfway through.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  REGISTRY_NAME: brendankowitz
+  REGISTRY_SERVER: brendankowitz.azurecr.io
+  RESOURCE_GROUP: quorix
+
+jobs:
+  deploy:
+    name: Build images and deploy
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: https://${{ steps.deploy.outputs.fqdn }}
+    steps:
+      - name: Checkout the commit CI tested
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Set up .NET (from global.json)
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Registry login
+        run: az acr login --name "$REGISTRY_NAME"
+
+      - name: Build and push images
+        id: images
+        env:
+          # MSBuild reads environment variables as properties; this avoids quoting the tag list.
+          ContainerRegistry: ${{ env.REGISTRY_SERVER }}
+          ContainerImageTags: ${{ github.event.workflow_run.head_sha || github.sha }};main
+        run: |
+          tag="${{ github.event.workflow_run.head_sha || github.sha }}"
+          dotnet publish src/Application/Quorix.Api -c Release -t:PublishContainer -p:ContainerRepository=quorix/api
+          dotnet publish src/Application/Quorix.Workers -c Release -t:PublishContainer -p:ContainerRepository=quorix/workers
+          echo "api=$REGISTRY_SERVER/quorix/api:$tag" >> "$GITHUB_OUTPUT"
+          echo "workers=$REGISTRY_SERVER/quorix/workers:$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy infrastructure and apps
+        id: deploy
+        run: |
+          fqdn=$(az deployment group create \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "quorix-${{ github.run_id }}-${{ github.run_attempt }}" \
+            --template-file infra/main.bicep \
+            --parameters apiImage="${{ steps.images.outputs.api }}" workersImage="${{ steps.images.outputs.workers }}" \
+            --query properties.outputs.apiFqdn.value --output tsv)
+          echo "fqdn=$fqdn" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test
+        # The API scales to zero, so the first request may wait for a cold start.
+        run: |
+          url="https://${{ steps.deploy.outputs.fqdn }}/health"
+          for attempt in $(seq 1 18); do
+            if curl --fail --silent --show-error --max-time 30 "$url"; then
+              echo; echo "Healthy after $attempt attempt(s)"
+              exit 0
+            fi
+            echo "Attempt $attempt failed; retrying in 10s"
+            sleep 10
+          done
+          echo "::error::$url did not return 200 within 3 minutes"
+          exit 1

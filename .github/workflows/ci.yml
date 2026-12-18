@@ -91,3 +91,46 @@ jobs:
         run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: "1"
+
+  infra:
+    name: Validate Bicep
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Build and lint templates
+        run: |
+          az bicep install
+          for file in infra/main.bicep infra/bootstrap.bicep; do
+            az bicep build --file "$file" --stdout > /dev/null
+            az bicep lint --file "$file"
+          done
+
+  images:
+    name: Build container images
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up .NET (from global.json)
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      # Same publish the Deploy workflow runs, written to tarballs instead of pushed to the registry.
+      - name: Build API and worker images
+        run: |
+          dotnet publish src/Application/Quorix.Api -c Release -t:PublishContainer -p:ContainerRepository=quorix/api -p:ContainerArchiveOutputPath="$RUNNER_TEMP/images/"
+          dotnet publish src/Application/Quorix.Workers -c Release -t:PublishContainer -p:ContainerRepository=quorix/workers -p:ContainerArchiveOutputPath="$RUNNER_TEMP/images/"
+          ls -l "$RUNNER_TEMP/images"
