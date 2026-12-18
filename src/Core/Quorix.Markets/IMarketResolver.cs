@@ -39,12 +39,23 @@ public interface IMarketResolver
     bool SupportsMetric(InstrumentRef instrument, string metric);
 
     /// <summary>
-    /// The deadline instant for a claim's <c>by</c> date: the close of the last session on or before it
-    /// (for a round-the-clock market, that date's 00:00 UTC mark).
+    /// The deadline instant for a claim's <c>by</c> date. Call it once, when the thesis is published, and
+    /// persist the instant as the claim's <c>By</c>. A daily-close market gives the close of the last session
+    /// on or before the date; a round-the-clock market includes the whole day, so the mark at 00:00 UTC on the
+    /// next date.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The date is outside the market calendar's data; check <see cref="CoversDate"/> first.</exception>
     DateTimeOffset DeadlineFor(DateOnly by);
 
-    /// <summary>The deadline for a claim whose <c>By</c> is any instant; mapping an already-mapped deadline returns it unchanged.</summary>
+    /// <summary>True when <see cref="DeadlineFor"/> can map the date, so a publish check can reject a <c>by</c> the calendar does not cover.</summary>
+    bool CoversDate(DateOnly by);
+
+    /// <summary>
+    /// The claim's stored deadline, validated: <c>By</c> must be a session close or mark of this market, as
+    /// produced by <see cref="DeadlineFor"/>. A mis-mapped instant could resolve a session early.
+    /// </summary>
+    /// <exception cref="ArgumentException"><c>By</c> is not a session close or mark of this market.</exception>
+    /// <exception cref="InvalidOperationException"><c>By</c> is outside the market calendar's data.</exception>
     DateTimeOffset DeadlineOf(Claim claim);
 
     /// <summary>The close that will serve as the entry reference for a thesis accepted at the given time: the first close strictly after it.</summary>

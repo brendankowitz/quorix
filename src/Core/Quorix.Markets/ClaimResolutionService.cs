@@ -33,7 +33,22 @@ public sealed class ClaimResolutionService(MarketRegistry registry)
                 continue;
             }
 
-            resolutions.AddRange(await ResolveMarketAsync(resolver, [.. market], asOf, cancellationToken));
+            // A claim whose deadline the market cannot map fails alone; the rest of the batch still resolves.
+            List<ClaimToResolve> valid = [];
+            foreach (ClaimToResolve item in market)
+            {
+                try
+                {
+                    resolver.DeadlineOf(item.Claim);
+                    valid.Add(item);
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+                {
+                    failures.Add(new ResolutionFailure(item.Claim.Id, ex.Message));
+                }
+            }
+
+            resolutions.AddRange(await ResolveMarketAsync(resolver, valid, asOf, cancellationToken));
         }
 
         return new ResolutionBatch(resolutions, failures);

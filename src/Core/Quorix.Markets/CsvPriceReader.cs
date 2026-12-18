@@ -10,7 +10,7 @@ namespace Quorix.Markets;
 /// <summary>
 /// Reads <c>date,close</c> files (ISO dates, invariant-culture decimals) into closes for
 /// <see cref="InMemoryPriceSource"/>. A date becomes that session's close instant, so a row on a weekend
-/// or holiday is an error. Blank lines, <c>#</c> comments and one <c>date,close</c> header line are skipped.
+/// or holiday is an error. For a round-the-clock market a row dated D is the D 00:00 UTC mark, the close of the D-1 daily candle. Blank lines, <c>#</c> comments and one <c>date,close</c> header line are skipped.
 /// </summary>
 public static class CsvPriceReader
 {

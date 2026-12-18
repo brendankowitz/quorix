@@ -98,6 +98,29 @@ public sealed class ClaimResolutionServiceTests
         batch.Resolutions.ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
     }
 
+    [Fact]
+    public async Task GivenOneClaimWithAnUnmappableDeadline_WhenTheBatchIsResolved_ThenOnlyThatClaimFails()
+    {
+        // Arrange
+        CountingSource source = new();
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, source);
+        source.Set(Fixtures.Ko, Fixtures.SessionCloses(resolver.Calendar, new DateOnly(2026, 3, 9), new DateOnly(2026, 3, 13), _ => 100), Fixtures.Utc(2026, 3, 13, 20));
+        PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
+        Claim outOfCoverage = Fixtures.MakeClaim(ClaimMetrics.Price, ComparisonOp.Gt, 1, ClaimTest.At, Fixtures.Utc(2031, 3, 14, 20));
+        Claim misMapped = Fixtures.MakeClaim(ClaimMetrics.Price, ComparisonOp.Gt, 1, ClaimTest.At, Fixtures.Utc(2026, 3, 13, 12));
+        Claim fine = Fixtures.MakeClaim(ClaimMetrics.Price, ComparisonOp.Ge, 100, ClaimTest.At, Fixtures.Utc(2026, 3, 13, 20));
+
+        // Act
+        ResolutionBatch batch = await new ClaimResolutionService(new MarketRegistry([resolver])).ResolveAsync(
+            [Fixtures.Item(outOfCoverage, Fixtures.Ko, entry), Fixtures.Item(misMapped, Fixtures.Ko, entry), Fixtures.Item(fine, Fixtures.Ko, entry)],
+            AsOf,
+            CancellationToken.None);
+
+        // Assert
+        batch.Failures.Select(f => f.ClaimId).ShouldBe([outOfCoverage.Id, misMapped.Id]);
+        batch.Resolutions.ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+    }
+
     private sealed class CountingSource : IPriceSource
     {
         private readonly InMemoryPriceSource _inner = new("counting", PriceLicence.Full);

@@ -30,7 +30,7 @@ Distilled from the specification. The spec wins if the two disagree.
 ## Open Questions
 
 - [ ] Which vendor grants display and derived-data rights? (Launch markets are chosen: NYSE and Nasdaq end-of-day closes, and crypto spot at 00:00 UTC.)
-- [ ] The NYSE holiday data for 2026 to 2028 is transcribed and needs a check against the published schedule before launch.
+- [ ] The NYSE holiday data covers 2026 to 2028 (verified against nyse.com on 2026-12-18) and must be extended each year.
 - [ ] How juror accuracy is measured without ground truth.
 
 ## References

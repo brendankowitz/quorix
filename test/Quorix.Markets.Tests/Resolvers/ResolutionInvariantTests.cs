@@ -59,19 +59,17 @@ public sealed class ResolutionInvariantTests
     }
 
     [Fact]
-    public void GivenAnyClaimByInstant_WhenTheDeadlineIsMapped_ThenItIsASessionCloseOnOrBeforeTheDateAndMappingIsIdempotent()
+    public void GivenAnyByDate_WhenTheDeadlineIsMapped_ThenItIsASessionCloseOnOrBeforeTheDateAndValidatesAsStored()
     {
-        Gen.Long[Fixtures.Utc(2026, 1, 6).ToUnixTimeMilliseconds(), Fixtures.Utc(2028, 12, 20).ToUnixTimeMilliseconds()]
-            .Select(DateTimeOffset.FromUnixTimeMilliseconds)
-            .Sample(by =>
-            {
-                Claim claim = Fixtures.MakeClaim(ClaimMetrics.Price, ComparisonOp.Gt, 1, ClaimTest.At, by);
-                DateTimeOffset deadline = Resolver.DeadlineOf(claim);
-                Claim mapped = claim with { By = deadline };
-                DateOnly localDay = Resolver.Calendar.LocalDate(by);
-                return Resolver.Calendar.LocalDate(deadline) <= localDay
-                    && Resolver.Calendar.IsSessionDay(Resolver.Calendar.LocalDate(deadline))
-                    && Resolver.DeadlineOf(mapped) == deadline;
-            });
+        Gen.Int[0, 1090].Sample(offset =>
+        {
+            DateOnly by = new DateOnly(2026, 1, 6).AddDays(offset);
+            DateTimeOffset deadline = Resolver.DeadlineFor(by);
+            Claim stored = Fixtures.MakeClaim(ClaimMetrics.Price, ComparisonOp.Gt, 1, ClaimTest.At, deadline);
+            DateOnly closeDay = Resolver.Calendar.LocalDate(deadline);
+            return closeDay <= by
+                && Resolver.Calendar.IsSessionDay(closeDay)
+                && Resolver.DeadlineOf(stored) == deadline;
+        });
     }
 }

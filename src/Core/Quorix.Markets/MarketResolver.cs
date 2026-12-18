@@ -16,7 +16,13 @@ namespace Quorix.Markets;
 /// A claim is judged on closes from its entry reference onward: closes before acceptance cannot touch a
 /// target. A return is <c>(close - entry) / entry</c>; an excess return is the instrument's return minus the
 /// benchmark's return over the same window, both truncated toward zero to a millionth (the metric is
-/// micro-units), so excess-return claims are decided to six decimal places.
+/// micro-units), so excess-return claims are decided to six decimal places. <see cref="ClaimResolution.Observed"/>
+/// for a return claim is that truncated figure, for display; the verdict of a plain return claim uses exact
+/// arithmetic in <see cref="ClaimEvaluator"/>.
+/// </para>
+/// <para>
+/// A claim's <c>By</c> must already be the deadline from <see cref="DeadlineFor"/>, mapped and stored when the
+/// thesis is published; <see cref="DeadlineOf"/> rejects any other instant.
 /// </para>
 /// <para>
 /// The verdict comes from <see cref="ClaimEvaluator"/> with the source's watermark as
@@ -72,12 +78,36 @@ public class MarketResolver : IMarketResolver
         };
     }
 
-    public DateTimeOffset DeadlineFor(DateOnly by) => Calendar.SessionClose(Calendar.LastSessionOnOrBefore(by));
+    public DateTimeOffset DeadlineFor(DateOnly by) =>
+        Mode == ResolutionMode.FixedUtc
+            ? Calendar.SessionClose(by.AddDays(1))
+            : Calendar.SessionClose(Calendar.LastSessionOnOrBefore(by));
+
+    public bool CoversDate(DateOnly by)
+    {
+        try
+        {
+            DeadlineFor(by);
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
 
     public DateTimeOffset DeadlineOf(Claim claim)
     {
         ArgumentNullException.ThrowIfNull(claim);
-        return DeadlineFor(Calendar.LocalDate(claim.By));
+        DateOnly day = Calendar.LocalDate(claim.By);
+        if (!Calendar.IsSessionDay(day) || Calendar.SessionClose(day) != claim.By)
+        {
+            throw new ArgumentException(
+                $"The claim's deadline {claim.By:O} is not a session close of market '{Code}'; map the by date with DeadlineFor when the thesis is published and store that instant.",
+                nameof(claim));
+        }
+
+        return claim.By;
     }
 
     public DateTimeOffset EntryMarkAfter(DateTimeOffset acceptedAt) => Calendar.NextClose(acceptedAt);
@@ -99,7 +129,15 @@ public class MarketResolver : IMarketResolver
         // The instrument may not have closed on the mark (a halt, or listing later): take its first close after acceptance.
         DateTimeOffset to = watermark < mark.AddDays(7) ? watermark : mark.AddDays(7);
         IReadOnlyList<PriceObservation> closes = await PriceSource.GetClosesAsync(instrument, mark, to, cancellationToken);
-        return FirstCloseAfter(acceptedAt, closes);
+        PriceObservation? entry = FirstCloseAfter(acceptedAt, closes);
+        if (entry is null && watermark > to)
+        {
+            // A long halt: the first close after acceptance is beyond the short window but inside the data.
+            closes = await PriceSource.GetClosesAsync(instrument, mark, watermark, cancellationToken);
+            entry = FirstCloseAfter(acceptedAt, closes);
+        }
+
+        return entry;
     }
 
     /// <summary>The earliest close strictly after the instant, or null.</summary>
@@ -194,8 +232,11 @@ public class MarketResolver : IMarketResolver
         MetricObservation[] series = reading.Point is { } point
             ? [new MetricObservation(new DateTimeOffset(point.FiscalYearEnd.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero), point.Value)]
             : [];
-        Verdict verdict = ClaimEvaluator.Evaluate(claim, series, reading.CompleteThrough);
-        return (verdict, Observed(claim, verdict, series));
+        // A fiscal year is only the latest once the data is complete through the deadline, so a touch claim
+        // gets no early verdict from an earlier year: judge by the at rule whatever the claim's test.
+        Claim atClaim = claim with { Test = ClaimTest.At };
+        Verdict verdict = ClaimEvaluator.Evaluate(atClaim, series, reading.CompleteThrough);
+        return (verdict, Observed(atClaim, verdict, series));
     }
 
     // The instrument's return minus the benchmark's, on closes both have, from the entry onward.
@@ -217,16 +258,20 @@ public class MarketResolver : IMarketResolver
         {
             if (benchmarkCloses.TryGetValue(close.At, out Price benchmarkClose))
             {
-                excess.Add(new MetricObservation(close.At, new MetricValue(ReturnMicros(entry.Close, close.Close) - ReturnMicros(benchmarkEntry, benchmarkClose))));
+                excess.Add(new MetricObservation(close.At, new MetricValue(Clamp((Int128)ReturnMicros(entry.Close, close.Close) - ReturnMicros(benchmarkEntry, benchmarkClose)))));
             }
         }
 
         return [.. excess];
     }
 
-    // (close - entry) / entry in micro-units, truncated toward zero. A non-positive entry has no return.
+    // (close - entry) / entry in micro-units, truncated toward zero and clamped to the long range (an extreme
+    // ratio still compares correctly against any representable target). A non-positive entry has no return.
     private static long ReturnMicros(Price entry, Price close) =>
-        entry.Micros <= 0 ? 0 : (long)(((Int128)close.Micros - entry.Micros) * PerUnit / entry.Micros);
+        entry.Micros <= 0 ? 0 : Clamp(((Int128)close.Micros - entry.Micros) * PerUnit / entry.Micros);
+
+    private static long Clamp(Int128 value) =>
+        value > long.MaxValue ? long.MaxValue : value < long.MinValue ? long.MinValue : (long)value;
 
     // The value that decided the claim: for a supported touch the first observation that met it, otherwise the last one by the deadline.
     private static MetricValue? Observed(Claim claim, Verdict verdict, IReadOnlyList<MetricObservation> series)

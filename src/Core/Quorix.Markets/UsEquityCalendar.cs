@@ -10,9 +10,9 @@ namespace Quorix.Markets;
 /// <remarks>
 /// <para>
 /// <b>Source and maintenance.</b> The dates come from the NYSE holiday and early-close schedule
-/// (nyse.com, "Holidays and trading hours"); Nasdaq follows the same days. They are transcribed data, not
-/// computed, so they must be re-checked against the published schedule before launch and extended every
-/// year. Outside 2026 to 2028 the calendar throws instead of guessing.
+/// (nyse.com/markets/hours-calendars); Nasdaq follows the same days. Verified against
+/// nyse.com/markets/hours-calendars on 2026-12-18. They are transcribed data, not computed, so they must be
+/// extended and re-checked every year. Outside 2026 to 2028 the calendar throws instead of guessing.
 /// </para>
 /// <para>Time zone id <c>America/New_York</c> resolves on Linux and Windows with invariant globalization.</para>
 /// </remarks>

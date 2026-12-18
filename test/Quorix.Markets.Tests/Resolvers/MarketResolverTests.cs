@@ -27,7 +27,7 @@ public sealed class MarketResolverTests
     }
 
     [Fact]
-    public void GivenAnAlreadyMappedDeadline_WhenItIsMappedAgain_ThenItIsUnchanged()
+    public void GivenAMappedDeadline_WhenItIsValidated_ThenItIsReturnedUnchanged()
     {
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
         DateTimeOffset deadline = resolver.DeadlineFor(new DateOnly(2026, 7, 5));
@@ -36,12 +36,92 @@ public sealed class MarketResolverTests
         resolver.DeadlineOf(claim).ShouldBe(deadline);
     }
 
+    [Theory]
+    [InlineData(2026, 3, 9, 12)]  // mid-session, not a close
+    [InlineData(2026, 3, 7, 21)]  // a Saturday
+    [InlineData(2026, 3, 9, 21)]  // an hour after the EDT close (the EST close time)
+    public void GivenAByThatIsNotASessionClose_WhenTheDeadlineIsValidated_ThenItIsRejectedWithAPlainMessage(int y, int m, int d, int h)
+    {
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
+        Claim claim = Fixtures.MakeClaim(ClaimMetrics.Price, ComparisonOp.Gt, 1, ClaimTest.At, Fixtures.Utc(y, m, d, h));
+
+        Should.Throw<ArgumentException>(() => resolver.DeadlineOf(claim)).Message.ShouldContain("not a session close");
+    }
+
+    [Fact]
+    public void GivenADateOutsideTheCalendar_WhenCoverageIsAsked_ThenTheResolverSaysNo()
+    {
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
+
+        resolver.CoversDate(new DateOnly(2027, 6, 1)).ShouldBeTrue();
+        resolver.CoversDate(new DateOnly(2029, 6, 1)).ShouldBeFalse();
+        resolver.CoversDate(new DateOnly(2026, 1, 1)).ShouldBeFalse(); // the prior session is 2025-12-31
+        new CryptoSpotResolver(Source()).CoversDate(new DateOnly(2040, 1, 1)).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenAThirtyDayHalt_WhenTheEntryIsStamped_ThenTheFirstCloseAfterTheHaltIsStamped()
+    {
+        // Arrange: no closes for 30 days after acceptance; the watermark is past the halt.
+        InMemoryPriceSource source = Source();
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, source);
+        source.Set(Fixtures.Ko, [new PriceObservation(Fixtures.Utc(2026, 4, 13, 20), Fixtures.P(51))], Fixtures.Utc(2026, 5, 1, 20));
+
+        // Act
+        PriceObservation? entry = await resolver.StampEntryAsync(Fixtures.Ko, Fixtures.Utc(2026, 3, 6, 22), CancellationToken.None);
+
+        // Assert
+        entry.ShouldNotBeNull().At.ShouldBe(Fixtures.Utc(2026, 4, 13, 20));
+    }
+
+    [Fact]
+    public void GivenExtremePrices_WhenReturnAndExcessReturnClaimsAreJudged_ThenNothingOverflows()
+    {
+        // Arrange: entry of one micro-unit and a close at the top of the range.
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
+        DateTimeOffset entryAt = Fixtures.Utc(2026, 3, 9, 20);
+        DateTimeOffset deadline = Fixtures.Utc(2026, 3, 10, 20);
+        PriceObservation entry = new(entryAt, new Quorix.Domain.Units.Price(1));
+        PriceSeries huge = new([entry, new PriceObservation(deadline, new Quorix.Domain.Units.Price(long.MaxValue))], deadline);
+        PriceSeries flat = new([new PriceObservation(entryAt, Fixtures.P(1)), new PriceObservation(deadline, new Quorix.Domain.Units.Price(1))], deadline);
+        Claim excess = Fixtures.MakeClaim(ClaimMetrics.ExcessReturn, ComparisonOp.Gt, 1000, ClaimTest.At, deadline);
+        Claim plain = Fixtures.MakeClaim(ClaimMetrics.Return, ComparisonOp.Gt, 1000, ClaimTest.At, deadline);
+
+        // Act
+        ClaimResolution viaExcess = resolver.Resolve(Fixtures.Item(excess, Fixtures.Ko, entry), new ResolutionData(huge, flat, null), AsOf);
+        ClaimResolution viaPlain = resolver.Resolve(Fixtures.Item(plain, Fixtures.Ko, entry), new ResolutionData(huge, null, null), AsOf);
+
+        // Assert
+        viaExcess.Verdict.ShouldBe(Verdict.Supported);
+        viaPlain.Verdict.ShouldBe(Verdict.Supported);
+    }
+
+    [Fact]
+    public void GivenATouchFundamentalsClaimMetByAnEarlyYear_WhenTheWatermarkIsBeforeTheDeadline_ThenItStaysPending()
+    {
+        // Arrange: FY2025 revenue already meets "> 1000", but FY2026 has not been reported yet.
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
+        PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
+        DateTimeOffset deadline = resolver.DeadlineFor(new DateOnly(2026, 12, 31));
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.Touch, deadline);
+        FundamentalsReading early = new(new FundamentalsPoint(new DateOnly(2025, 12, 31), MetricValue.FromDecimal(1200)), deadline.AddDays(-100));
+
+        // Act
+        ClaimResolution before = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(null, null, early), AsOf);
+        ClaimResolution after = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(null, null, early with { CompleteThrough = deadline }), AsOf);
+
+        // Assert
+        before.Verdict.ShouldBe(Verdict.Pending);
+        after.Verdict.ShouldBe(Verdict.Supported);
+    }
+
     [Fact]
     public void GivenACryptoBy_WhenTheDeadlineIsMapped_ThenItIsThatDatesMidnightUtcEvenOnAWeekend()
     {
         CryptoSpotResolver resolver = new(Source());
 
-        resolver.DeadlineFor(new DateOnly(2026, 12, 19)).ShouldBe(Fixtures.Utc(2026, 12, 19));
+        // "By D" includes the whole of day D, so the deadline is the next mark.
+        resolver.DeadlineFor(new DateOnly(2026, 12, 19)).ShouldBe(Fixtures.Utc(2026, 12, 20));
         resolver.Mode.ShouldBe(ResolutionMode.FixedUtc);
     }
 

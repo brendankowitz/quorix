@@ -20,7 +20,8 @@ public interface IPriceSource
 
     /// <summary>
     /// Closes from <paramref name="first"/> to <paramref name="last"/> inclusive, oldest first, one per
-    /// session, each stamped with the calendar's close instant for its session.
+    /// session, each stamped with the calendar's close instant for its session. For a round-the-clock market a
+    /// close dated D is the D 00:00 UTC mark, which is the close of the D-1 daily candle.
     /// </summary>
     Task<IReadOnlyList<PriceObservation>> GetClosesAsync(InstrumentRef instrument, DateTimeOffset first, DateTimeOffset last, CancellationToken cancellationToken);
 

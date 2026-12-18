@@ -45,14 +45,18 @@ public sealed class InMemoryPriceSource(string provider, PriceLicence licence) :
 
     public Task<IReadOnlyList<PriceObservation>> GetClosesAsync(InstrumentRef instrument, DateTimeOffset first, DateTimeOffset last, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         IReadOnlyList<PriceObservation> result = _entries.TryGetValue(instrument, out Entry? entry)
             ? [.. entry.Closes.Where(c => c.At >= first && c.At <= last)]
             : [];
         return Task.FromResult(result);
     }
 
-    public Task<DateTimeOffset> GetDataCompleteThroughAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
-        Task.FromResult(_entries.TryGetValue(instrument, out Entry? entry) ? entry.CompleteThrough : DateTimeOffset.MinValue);
+    public Task<DateTimeOffset> GetDataCompleteThroughAsync(InstrumentRef instrument, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(_entries.TryGetValue(instrument, out Entry? entry) ? entry.CompleteThrough : DateTimeOffset.MinValue);
+    }
 
     private sealed record Entry(PriceObservation[] Closes, DateTimeOffset CompleteThrough);
 }
