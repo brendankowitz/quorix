@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <!-- Composition root for queue workers, like Quorix.Api. -->
+  <ItemGroup>
+    <PackageReference Include="Autofac.Extensions.DependencyInjection" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Quorix.Application/Quorix.Application.csproj" />
+    <ProjectReference Include="../Quorix.ServiceDefaults/Quorix.ServiceDefaults.csproj" />
+    <ProjectReference Include="../../DataLayer/Quorix.DataLayer.AzureStorage/Quorix.DataLayer.AzureStorage.csproj" />
+    <ProjectReference Include="../../DataLayer/Quorix.DataLayer.InMemory/Quorix.DataLayer.InMemory.csproj" />
+  </ItemGroup>
+
+</Project>

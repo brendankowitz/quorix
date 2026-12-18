@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>quorix-import</AssemblyName>
+    <RootNamespace>Quorix.FinancialSkills.Importer</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Core/Quorix.Domain/Quorix.Domain.csproj" />
+  </ItemGroup>
+
+</Project>

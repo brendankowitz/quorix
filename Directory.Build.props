@@ -1,0 +1,53 @@
+<Project>
+
+  <!-- Identity and package metadata. Nothing is published to NuGet yet; these keep `dotnet pack` honest if that changes. -->
+  <PropertyGroup>
+    <Product>Quorix</Product>
+    <Authors>Quorix Contributors</Authors>
+    <Company>Quorix Contributors</Company>
+    <Copyright>Copyright (c) Quorix Contributors.</Copyright>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/brendankowitz/quorix</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/brendankowitz/quorix</PackageProjectUrl>
+    <PackageTags>agents;mcp;trading;knowledge-graph;forecasting;azure-storage</PackageTags>
+  </PropertyGroup>
+
+  <!-- Language and target. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TargetLatestRuntimePatch>true</TargetLatestRuntimePatch>
+  </PropertyGroup>
+
+  <!-- Analysis: warnings are errors, so every suppression below is a deliberate, documented choice. -->
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningsAsErrors />
+    <AnalysisLevel>latest-Recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
+    <!-- Needed so IDE0005 (unused usings) and other IDE rules can run during the build. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!--
+      CS1591  Missing XML comment on public members. Documentation adds information or is omitted;
+              we do not want boilerplate comments written to satisfy a counter.
+      CA1848  Use LoggerMessage delegates. Adopt source-generated logging where a path is hot, not everywhere.
+      CA2007  ConfigureAwait. There is no SynchronizationContext in ASP.NET Core or the worker host.
+    -->
+    <NoWarn>$(NoWarn);CS1591;CA1848;CA2007</NoWarn>
+  </PropertyGroup>
+
+  <!-- Reproducible, debuggable builds. -->
+  <PropertyGroup>
+    <Deterministic>true</Deterministic>
+    <DebugType>embedded</DebugType>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+</Project>

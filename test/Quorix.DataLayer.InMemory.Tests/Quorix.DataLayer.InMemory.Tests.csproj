@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/DataLayer/Quorix.DataLayer.InMemory/Quorix.DataLayer.InMemory.csproj" />
+  </ItemGroup>
+
+</Project>

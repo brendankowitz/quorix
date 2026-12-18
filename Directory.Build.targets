@@ -1,0 +1,17 @@
+<Project>
+
+  <!--
+    Runs after each project file, so it can react to properties a project sets.
+    A project that has its own README.md packs it as the NuGet readme. The condition is anchored to
+    $(MSBuildProjectDirectory): a bare Exists('README.md') resolves against the working directory
+    and would always see the repository README.
+  -->
+  <PropertyGroup Condition="'$(IsPackable)' == 'true' And Exists('$(MSBuildProjectDirectory)/README.md')">
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsPackable)' == 'true' And Exists('$(MSBuildProjectDirectory)/README.md')">
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+</Project>

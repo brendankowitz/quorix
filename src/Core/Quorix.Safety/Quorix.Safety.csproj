@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../Quorix.Domain/Quorix.Domain.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,44 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Build.targets" />
+    <File Path="Directory.Packages.props" />
+    <File Path="global.json" />
+    <File Path="README.md" />
+    <File Path="AGENTS.md" />
+  </Folder>
+  <Folder Name="/src/" />
+  <Folder Name="/src/Application/">
+    <Project Path="src/Application/Quorix.Api/Quorix.Api.csproj" />
+    <Project Path="src/Application/Quorix.Application/Quorix.Application.csproj" />
+    <Project Path="src/Application/Quorix.ServiceDefaults/Quorix.ServiceDefaults.csproj" />
+    <Project Path="src/Application/Quorix.Workers/Quorix.Workers.csproj" />
+  </Folder>
+  <Folder Name="/src/Core/">
+    <Project Path="src/Core/Quorix.Domain/Quorix.Domain.csproj" />
+    <Project Path="src/Core/Quorix.Markets/Quorix.Markets.csproj" />
+    <Project Path="src/Core/Quorix.Safety/Quorix.Safety.csproj" />
+    <Project Path="src/Core/Quorix.Scoring/Quorix.Scoring.csproj" />
+  </Folder>
+  <Folder Name="/src/DataLayer/">
+    <Project Path="src/DataLayer/Quorix.DataLayer.AzureStorage/Quorix.DataLayer.AzureStorage.csproj" />
+    <Project Path="src/DataLayer/Quorix.DataLayer.InMemory/Quorix.DataLayer.InMemory.csproj" />
+  </Folder>
+  <Folder Name="/src/Hosting/">
+    <Project Path="src/Hosting/Quorix.AppHost/Quorix.AppHost.csproj" />
+  </Folder>
+  <Folder Name="/test/">
+    <Project Path="test/Quorix.Api.Tests/Quorix.Api.Tests.csproj" />
+    <Project Path="test/Quorix.Application.Tests/Quorix.Application.Tests.csproj" />
+    <Project Path="test/Quorix.DataLayer.AzureStorage.Tests/Quorix.DataLayer.AzureStorage.Tests.csproj" />
+    <Project Path="test/Quorix.DataLayer.InMemory.Tests/Quorix.DataLayer.InMemory.Tests.csproj" />
+    <Project Path="test/Quorix.Domain.Tests/Quorix.Domain.Tests.csproj" />
+    <Project Path="test/Quorix.Markets.Tests/Quorix.Markets.Tests.csproj" />
+    <Project Path="test/Quorix.Safety.Tests/Quorix.Safety.Tests.csproj" />
+    <Project Path="test/Quorix.Scoring.Tests/Quorix.Scoring.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Quorix.FinancialSkills.Importer/Quorix.FinancialSkills.Importer.csproj" />
+  </Folder>
+</Solution>
