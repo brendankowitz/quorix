@@ -1,0 +1,46 @@
+.hero {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 760px;
+  padding: 24px 0 8px;
+}
+
+.eyebrow {
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--qx-text-muted);
+  font-weight: 600;
+}
+
+.title {
+  font-size: 34px;
+  line-height: 1.15;
+}
+
+.description {
+  color: var(--qx-text-muted);
+  font-size: 16px;
+}
+
+.query {
+  color: var(--qx-text-soft);
+}
+
+.samples {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 760px;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

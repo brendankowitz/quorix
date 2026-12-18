@@ -1,0 +1,37 @@
+.page {
+  max-width: var(--qx-page-width);
+  margin: 0 auto;
+  padding: 24px var(--qx-gutter) 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.home {
+  padding-top: 36px;
+}
+
+.detail {
+  padding-top: 24px;
+}
+
+.profile {
+  padding-top: 32px;
+}
+
+@media (max-width: 720px) {
+  .page {
+    padding: 20px 16px 40px;
+    gap: 20px;
+  }
+
+  .main {
+    gap: 20px;
+  }
+}

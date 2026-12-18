@@ -1,0 +1,37 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+
+namespace Quorix.Domain.Storage;
+
+/// <summary>Strategies, their versions and their per-context scorecards.</summary>
+public interface IStrategyStore
+{
+    /// <summary>
+    /// Writes one strategy version and updates its head atomically (one partition). Idempotent by
+    /// ID, version and <paramref name="hash"/>, as <see cref="IThesisStore.PublishAsync"/>.
+    /// </summary>
+    Task<WriteOutcome> PublishAsync(Strategy strategy, ContentHash hash, CancellationToken cancellationToken);
+
+    /// <summary>Reads one version, or the latest when <paramref name="version"/> is null. Returns null when absent.</summary>
+    Task<Strategy?> GetAsync(QxId strategyId, int? version, CancellationToken cancellationToken);
+
+    /// <summary>The scorecard in one context with its concurrency token, or null when none has been computed.</summary>
+    Task<Versioned<StrategyScorecard>?> GetScorecardAsync(QxId strategyId, string contextHash, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Writes a scorecard. With <paramref name="expected"/> null the write is an insert that fails with
+    /// <see cref="ConditionalWriteStatus.PreconditionFailed"/> if one exists; otherwise it replaces the
+    /// scorecard only if the stored token equals <paramref name="expected"/>.
+    /// </summary>
+    Task<ConditionalWriteResult> SaveScorecardAsync(StrategyScorecard scorecard, VersionToken? expected, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Scorecards of strategies whose context includes <paramref name="tag"/> in <paramref name="dimension"/>,
+    /// best first (the ByContext projection).
+    /// </summary>
+    Task<Page<StrategyScorecard>> ListByContextAsync(ContextDimension dimension, string tag, int limit, string? continuationToken, CancellationToken cancellationToken);
+}

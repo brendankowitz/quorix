@@ -1,0 +1,6 @@
+# Applies on top of the repository .editorconfig.
+
+[*.cs]
+# CA1711 forbids type names ending in "Queue" unless the type derives from System.Collections.Queue.
+# IWorkQueue<T> and IAcceptedQueue are genuine message-queue abstractions, so the name is accurate.
+dotnet_diagnostic.CA1711.severity = none

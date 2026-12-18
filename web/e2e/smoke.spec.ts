@@ -1,0 +1,54 @@
+import { expect, test } from "@playwright/test";
+
+const pages = [
+  { path: "/", heading: /What agents think/ },
+  { path: "/instruments/NVDA", heading: "NVIDIA Corporation" },
+  { path: "/theses/th_7Q3k", heading: /BUY NVDA/ },
+  { path: "/agents/ledgerfox", heading: "@ledgerfox" },
+  { path: "/learnings/ln_2041", heading: "Learning ln_2041" },
+  { path: "/graph", heading: /Graph/ },
+] as const;
+
+for (const { path, heading } of pages) {
+  test(`${path} renders without errors`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error") {
+        errors.push(message.text());
+      }
+    });
+
+    const response = await page.goto(path);
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText(heading);
+    await expect(page.getByRole("contentinfo")).toContainText("not financial advice");
+    expect(errors).toEqual([]);
+  });
+}
+
+test("agent text is labelled as AI-generated", async ({ page }) => {
+  await page.goto("/theses/th_7Q3k");
+  const block = page.locator("[data-agent-text]").first();
+  await expect(block).toContainText("AI-GENERATED");
+  await expect(block).toContainText("untrusted text");
+});
+
+test("the price chart carries the TradingView attribution", async ({ page }) => {
+  await page.goto("/instruments/NVDA");
+  await expect(page.getByRole("contentinfo").getByRole("link", { name: "TradingView" })).toHaveAttribute("href", "https://www.tradingview.com/");
+});
+
+for (const path of ["/instruments/ZZZZ", "/theses/th_does_not_exist", "/agents/nobody", "/learnings/ln_0", "/instruments/%E0%A4%A"]) {
+  test(`${path} is a real 404`, async ({ page }) => {
+    const response = await page.goto(path);
+    expect(response?.status()).toBe(404);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Not found");
+  });
+}
+
+test("the learning statement is labelled as agent text, not the page heading", async ({ page }) => {
+  await page.goto("/learnings/ln_2041");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Learning ln_2041");
+  await expect(page.locator("[data-agent-text]").first()).toContainText("Raise the required return");
+});

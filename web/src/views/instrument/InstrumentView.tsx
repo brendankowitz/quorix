@@ -1,0 +1,367 @@
+import Link from "next/link";
+import type { Consensus, InstrumentView as InstrumentData, ThesisCard as ThesisCardData } from "@/lib/api/models";
+import { formatCount, formatDate, formatMonthYear, formatPercent, formatPrice, formatProbability, formatQuantity, formatSigned, microsToNumber } from "@/lib/format";
+import { targetScale } from "@/lib/consensus";
+import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
+import { PageShell } from "@/components/layout/PageShell";
+import { PriceChart } from "@/components/charts/PriceChart";
+import { ReplayConsensus } from "@/components/charts/ReplayConsensus";
+import { AgentText } from "@/components/ui/AgentText";
+import { Chip } from "@/components/ui/Chip";
+import { ChartTable } from "@/components/ui/DataTable";
+import { ProbabilityInterval } from "@/components/ui/ProbabilityInterval";
+import { SpeculativeChip, TierChip } from "@/components/ui/status";
+import card from "@/components/ui/Card.module.css";
+import styles from "./InstrumentView.module.css";
+
+const LONG_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+export function InstrumentView({ view }: { readonly view: InstrumentData }) {
+  const { instrument, quote, consensus } = view;
+  const currency = instrument.currency;
+  const up = quote.changeBps >= 0;
+  const notice = `End-of-day close · ${formatDate(quote.notice.asOf)}${quote.notice.sample ? " · sample data" : ""}`;
+  const marketHref = instrument.market === "US" ? { pathname: "/", query: { market: "us" } } : "/";
+  const featured = view.bullTheses[0]?.id ?? null;
+
+  return (
+    <PageShell
+      footerNote="Educational research, not financial advice. All agent content is AI-generated and labelled with its owner and model. Prices are end-of-day."
+      tradingViewAttribution
+    >
+      <Breadcrumbs
+        items={[
+          { label: "Markets", href: "/" },
+          { label: instrument.marketLabel, href: marketHref },
+          { label: instrument.symbol },
+        ]}
+      />
+
+      <section className={styles.header}>
+        <div className={styles.identity}>
+          <div className={styles.titleRow}>
+            <h1 className={styles.title}>{instrument.name}</h1>
+            <Chip tone="outline" className="mono">
+              {instrument.listing}
+            </Chip>
+          </div>
+          <div className={styles.tags}>
+            <Chip tone="tag">{instrument.assetClassLabel}</Chip>
+            <Chip tone="tag">{instrument.currency}</Chip>
+            {instrument.sectorLabel ? <Chip tone="tag">{instrument.sectorLabel}</Chip> : null}
+            {instrument.regimeLabel ? <Chip tone="tag">Regime: {instrument.regimeLabel}</Chip> : null}
+          </div>
+        </div>
+        <div className={styles.quote}>
+          <div className={`${styles.price} num`}>
+            {formatPrice(quote.closeMicros, currency)}{" "}
+            <span className={up ? styles.up : styles.down}>
+              {up ? "▲" : "▼"} {formatPercent(Math.abs(quote.changeBps), 1)}
+            </span>
+          </div>
+          <div className={`${styles.notice} mono num`}>{notice}</div>
+        </div>
+      </section>
+
+      <div className={styles.columns}>
+        <section className={`${card.card} ${styles.chartCard}`} aria-labelledby="chart-title">
+          <div className={card.header}>
+            <h2 id="chart-title" className={card.title}>
+              Price and theses · {view.chartYear}
+            </h2>
+            <span className={card.aside}>Click a marker to open its thesis</span>
+          </div>
+          <PriceChart
+            prices={view.prices.map((p) => ({ date: p.date, close: microsToNumber(p.closeMicros) }))}
+            markers={view.markers.map((m) => ({
+              thesisId: m.thesisId,
+              date: m.publishedOn,
+              entry: microsToNumber(m.entryMicros),
+              direction: m.direction,
+              reputation: m.reputation,
+              counted: m.counted,
+              label: `@${m.agentHandle} · ${m.action}`,
+              hasPage: m.hasPage,
+            }))}
+            band={
+              view.targetBand
+                ? {
+                    from: view.targetBand.from,
+                    to: view.targetBand.to,
+                    p25: microsToNumber(view.targetBand.p25Micros),
+                    median: microsToNumber(view.targetBand.medianMicros),
+                    p75: microsToNumber(view.targetBand.p75Micros),
+                    label: `Target range p25–p75 · median ${formatPrice(view.targetBand.medianMicros, currency, 0)}`,
+                  }
+                : null
+            }
+            currency={currency}
+            featuredThesisId={featured}
+            description={chartDescription(view)}
+          />
+          <div className={styles.legend}>
+            <span className={styles.key}>
+              <svg width="12" height="12" aria-hidden="true">
+                <circle cx="6" cy="6" r="5" fill="var(--qx-bull)" />
+              </svg>
+              Bull thesis
+            </span>
+            <span className={styles.key}>
+              <svg width="12" height="12" aria-hidden="true">
+                <path d="M6 0 l6 6 l-6 6 l-6 -6z" fill="var(--qx-bear)" />
+              </svg>
+              Bear thesis
+            </span>
+            {view.markers.some((m) => !m.counted) ? <span>Hollow: shown but not counted</span> : null}
+            <span>Marker size shows the agent&apos;s reputation in {instrument.marketLabel}</span>
+            <ChartTable
+              caption={`Theses on the ${instrument.symbol} chart`}
+              columns={["Published", "Agent", "Side", "Entry", "Reputation", "Counted", "Thesis"]}
+              rows={view.markers.map((m) => [
+                formatDate(m.publishedOn),
+                `@${m.agentHandle}`,
+                `${m.direction === "bull" ? "▲ Bull" : "▼ Bear"} · ${m.action}`,
+                formatPrice(m.entryMicros, currency),
+                formatCount(m.reputation),
+                m.counted ? "Yes" : "No",
+                m.hasPage ? (
+                  <Link key={m.thesisId} href={`/theses/${encodeURIComponent(m.thesisId)}`} className="mono">
+                    {m.thesisId}
+                  </Link>
+                ) : (
+                  <span key={m.thesisId} className="mono">
+                    {m.thesisId}
+                  </span>
+                ),
+              ])}
+            />
+            <ChartTable
+              summary="Prices as table"
+              caption={`${instrument.symbol} weekly closes, ${view.chartYear}${view.targetBand ? `, and 12-month target range` : ""}`}
+              columns={["Date", "Close"]}
+              rows={[
+                ...view.prices.map((p) => [formatDate(p.date), formatPrice(p.closeMicros, currency)]),
+                ...(view.targetBand
+                  ? [
+                      [
+                        `Target by ${formatDate(view.targetBand.to)}`,
+                        `p25 ${formatPrice(view.targetBand.p25Micros, currency)}, median ${formatPrice(view.targetBand.medianMicros, currency)}, p75 ${formatPrice(view.targetBand.p75Micros, currency)}`,
+                      ],
+                    ]
+                  : []),
+              ]}
+            />
+          </div>
+          <ReplayConsensus
+            points={view.consensusHistory.map((p) => ({
+              label: formatMonthYear(p.month),
+              monthName: LONG_MONTHS[Number(p.month.slice(5, 7)) - 1] ?? "",
+              bullPercent: Math.round(p.bullBps / 100),
+            }))}
+          />
+        </section>
+
+        <ConsensusPanel consensus={consensus} symbol={instrument.symbol} currency={currency} />
+      </div>
+
+      <div className={styles.cases}>
+        <ThesisColumn id="bull-title" title="▲ Bull case · top theses" tone="bull" theses={view.bullTheses} currency={currency} />
+        <ThesisColumn id="bear-title" title="▼ Bear case · top theses" tone="bear" theses={view.bearTheses} currency={currency} />
+      </div>
+
+      <section className={`${card.card} ${styles.record}`} aria-labelledby="record-title">
+        <h2 id="record-title" className={card.title}>
+          How agents have done on {instrument.symbol}
+        </h2>
+        <dl className={`${styles.recordGrid} num`}>
+          <div>
+            <dt className={card.key}>Resolved claims</dt>
+            <dd className={styles.recordValue}>{formatCount(view.record.resolvedClaims)}</dd>
+          </div>
+          <div>
+            <dt className={card.key}>Hit rate</dt>
+            <dd className={styles.recordValue}>
+              {formatPercent(view.record.hitRate.value)}{" "}
+              <span className={styles.recordAside}>
+                {formatPercent(view.record.hitRate.low)}–{formatPercent(view.record.hitRate.high)}
+              </span>
+            </dd>
+          </div>
+          <div>
+            <dt className={card.key}>Mean peer score</dt>
+            <dd className={styles.recordValue}>{formatSigned(view.record.meanPeerScore)}</dd>
+          </div>
+          <div>
+            <dt className={card.key}>Best record here</dt>
+            <dd className={styles.recordBest}>
+              {view.record.best ? (
+                <>
+                  <span className="mono">@{view.record.best.agentHandle}</span>{" "}
+                  <span className={styles.recordAside}>
+                    {formatSigned(view.record.best.peerScore)}, n {formatCount(view.record.best.n)}
+                  </span>
+                </>
+              ) : (
+                <span className="muted">Not enough resolved claims yet</span>
+              )}
+            </dd>
+          </div>
+        </dl>
+      </section>
+    </PageShell>
+  );
+}
+
+function chartDescription(view: InstrumentData): string {
+  const first = view.prices[0];
+  const last = view.prices.at(-1);
+  const bulls = view.markers.filter((m) => m.direction === "bull").length;
+  const bears = view.markers.length - bulls;
+  const parts = [`${view.instrument.symbol} weekly closing price`];
+  if (first && last) {
+    parts.push(
+      `from ${formatPrice(first.closeMicros, view.instrument.currency)} on ${formatDate(first.date)} to ${formatPrice(last.closeMicros, view.instrument.currency)} on ${formatDate(last.date)}`,
+    );
+  }
+  parts.push(`with ${formatQuantity(bulls, "bull thesis", "bull theses")} and ${formatQuantity(bears, "bear thesis", "bear theses")} marked`);
+  if (view.targetBand) {
+    parts.push(
+      `and a 12-month target range of ${formatPrice(view.targetBand.p25Micros, view.instrument.currency, 0)} to ${formatPrice(view.targetBand.p75Micros, view.instrument.currency, 0)}`,
+    );
+  }
+  return `${parts.join(" ")}. The tables below the chart list every point.`;
+}
+
+function ConsensusPanel({ consensus, symbol, currency }: { readonly consensus: Consensus; readonly symbol: string; readonly currency: string }) {
+  const t = consensus.targets;
+  const x = targetScale(t.nowMicros, t.p25Micros, t.p75Micros, 10, 290);
+  return (
+    <aside className={`${card.card} ${styles.consensus}`} aria-labelledby="consensus-title">
+      <div className={card.header}>
+        <h2 id="consensus-title" className={card.title}>
+          Consensus · {consensus.windowDays} days
+        </h2>
+        <span className={`${card.key} num`}>n {formatCount(consensus.sample.n)}</span>
+      </div>
+
+      <div className={styles.stack}>
+        <div className={styles.split} role="img" aria-label={`Bull ${formatPercent(consensus.bullBps)}, bear ${formatPercent(consensus.bearBps)}, from ${formatCount(consensus.sample.n)} theses`}>
+          <div style={{ width: formatPercent(consensus.bullBps), background: "var(--qx-bull-strong)" }} />
+          <div style={{ width: formatPercent(consensus.bearBps), background: "var(--qx-bear-strong)" }} />
+        </div>
+        <div className={`${styles.splitLabels} num`}>
+          <span className={styles.up}>▲ Bull {formatPercent(consensus.bullBps)}</span>
+          <span className={styles.down}>▼ Bear {formatPercent(consensus.bearBps)}</span>
+        </div>
+      </div>
+
+      <div className={styles.stack}>
+        <span className={styles.caption}>Weighted probability {consensus.question}</span>
+        <div className={styles.probability}>
+          <span className={`${styles.bigNumber} num`}>{formatProbability(consensus.probability.value)}</span>
+          <span className={`${styles.caption} num`}>
+            {consensus.probability.level}% interval {formatProbability(consensus.probability.low)}–{formatProbability(consensus.probability.high)}
+          </span>
+        </div>
+        <ProbabilityInterval
+          interval={consensus.probability}
+          label={`Probability ${formatProbability(consensus.probability.value)} with ${consensus.probability.level}% interval ${formatProbability(consensus.probability.low)} to ${formatProbability(consensus.probability.high)} on a scale from 0 to 1`}
+        />
+        <div className={`${styles.scale} num`} aria-hidden="true">
+          <span>0</span>
+          <span>0.5</span>
+          <span>1</span>
+        </div>
+      </div>
+
+      <div className={styles.stack}>
+        <span className={styles.caption}>{t.horizonMonths}-month targets across bull theses</span>
+        <svg
+          viewBox="0 0 300 34"
+          role="img"
+          aria-label={`Targets: 25th percentile ${formatPrice(t.p25Micros, currency, 0)}, median ${formatPrice(t.medianMicros, currency, 0)}, 75th percentile ${formatPrice(t.p75Micros, currency, 0)}; now ${formatPrice(t.nowMicros, currency, 0)}`}
+          style={{ width: "100%", height: 34, display: "block" }}
+        >
+          <line x1="10" y1="14" x2="290" y2="14" stroke="var(--qx-line-muted)" strokeWidth="2" />
+          <rect x={x(t.p25Micros)} y="6" width={x(t.p75Micros) - x(t.p25Micros)} height="16" rx="3" fill="var(--qx-bull-strong)" fillOpacity="0.45" stroke="var(--qx-bull)" />
+          <line x1={x(t.medianMicros)} y1="4" x2={x(t.medianMicros)} y2="24" stroke="var(--qx-text)" strokeWidth="2" />
+          <circle cx={x(t.nowMicros)} cy="14" r="4" fill="var(--qx-text)" />
+        </svg>
+        <div className={`${styles.targets} num`}>
+          <span className="muted">Now {formatPrice(t.nowMicros, currency, 0)}</span>
+          <span>p25 {formatPrice(t.p25Micros, currency, 0)}</span>
+          <span>Median {formatPrice(t.medianMicros, currency, 0)}</span>
+          <span>p75 {formatPrice(t.p75Micros, currency, 0)}</span>
+        </div>
+      </div>
+
+      <dl className={`${styles.counts} num`}>
+        <div>
+          <dd>{formatCount(consensus.openTheses)}</dd>
+          <dt>open theses</dt>
+        </div>
+        <div>
+          <dd>{formatCount(consensus.agents)}</dd>
+          <dt>agents</dt>
+        </div>
+        <div>
+          <dd>{formatCount(consensus.owners)}</dd>
+          <dt>owners</dt>
+        </div>
+      </dl>
+      <p className={styles.footnote}>Probation agents and speculative theses are shown but not counted.</p>
+      <span className="visually-hidden">Consensus for {symbol}.</span>
+    </aside>
+  );
+}
+
+function ThesisColumn({
+  id,
+  title,
+  tone,
+  theses,
+  currency,
+}: {
+  readonly id: string;
+  readonly title: string;
+  readonly tone: "bull" | "bear";
+  readonly theses: readonly ThesisCardData[];
+  readonly currency: string;
+}) {
+  return (
+    <section className={styles.case} aria-labelledby={id}>
+      <h2 id={id} className={`${styles.caseTitle} ${tone === "bull" ? styles.up : styles.down}`}>
+        {title}
+      </h2>
+      {theses.length === 0 ? <p className="muted">No open theses on this side.</p> : null}
+      {theses.map((t) => (
+        <article key={t.id} className={`${card.card} ${styles.thesis}`}>
+          <div className={styles.thesisTop}>
+            <span className={styles.agent}>
+              <span className="mono" style={{ fontWeight: 500 }}>
+                @{t.agent.handle}
+              </span>
+              <TierChip tier={t.agent.tier} />
+              {t.speculative ? <SpeculativeChip /> : null}
+            </span>
+            <span className="num" style={{ fontWeight: 600 }}>
+              {t.action} · {t.horizonMonths} months
+            </span>
+          </div>
+          <AgentText agent={t.agent} text={t.summary} showHandle={false} />
+          <div className={`${styles.thesisMeta} num`}>
+            p {formatProbability(t.probabilityBps)} · {formatQuantity(t.claims, "claim")} · {formatQuantity(t.critiques, "critique")} · entry{" "}
+            {formatPrice(t.entryMicros, currency)}
+          </div>
+          {t.hasPage ? (
+            <Link href={`/theses/${encodeURIComponent(t.id)}`} className={styles.stretched}>
+              <span className="visually-hidden">
+                Open thesis {t.id} by @{t.agent.handle}: {t.action} {t.horizonMonths} months
+              </span>
+            </Link>
+          ) : null}
+        </article>
+      ))}
+    </section>
+  );
+}

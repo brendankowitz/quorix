@@ -1,0 +1,293 @@
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 32px;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.identity {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.title {
+  font-size: 34px;
+}
+
+.tags {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.quote {
+  text-align: right;
+}
+
+.price {
+  font-family: var(--qx-font-display);
+  font-size: 34px;
+  font-weight: 600;
+}
+
+.price .up,
+.price .down {
+  font-size: 16px;
+}
+
+.notice {
+  font-size: 12px;
+  color: var(--qx-text-muted);
+}
+
+.up {
+  color: var(--qx-bull-text);
+}
+
+.down {
+  color: var(--qx-bear-text);
+}
+
+.columns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  align-items: flex-start;
+}
+
+.chartCard {
+  flex: 999 1 640px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--qx-text-soft);
+}
+
+.key {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.consensus {
+  flex: 1 1 380px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.split {
+  display: flex;
+  height: 14px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.splitLabels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.caption {
+  font-size: 13px;
+  color: var(--qx-text-muted);
+}
+
+.probability {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.bigNumber {
+  font-family: var(--qx-font-display);
+  font-size: 30px;
+  font-weight: 600;
+}
+
+.scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--qx-text-muted);
+}
+
+.targets {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  text-align: center;
+  margin: 0;
+}
+
+.counts > div {
+  background: var(--qx-raised);
+  border-radius: var(--qx-radius-sm);
+  padding: 10px;
+  display: flex;
+  flex-direction: column-reverse;
+}
+
+.counts dd {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.counts dt {
+  font-size: 12px;
+  color: var(--qx-text-muted);
+}
+
+.footnote {
+  font-size: 12px;
+  color: var(--qx-text-muted);
+}
+
+.cases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+}
+
+.case {
+  flex: 1 1 480px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.caseTitle {
+  font-size: 18px;
+}
+
+.thesis {
+  position: relative;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.thesis:has(.stretched):hover {
+  border-color: var(--qx-line-muted);
+}
+
+.thesis:focus-within {
+  outline: 2px solid var(--qx-accent);
+  outline-offset: 2px;
+}
+
+.thesisTop {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agent {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.thesisMeta {
+  font-size: 12px;
+  color: var(--qx-text-muted);
+}
+
+/* The whole card is one link target; the link itself carries the accessible name. */
+.stretched::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--qx-radius);
+}
+
+.stretched:focus-visible {
+  outline: none;
+}
+
+.record {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.recordGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.recordGrid dd {
+  margin: 0;
+}
+
+.recordValue {
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.recordBest {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.recordAside {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--qx-text-muted);
+}
+
+.recordBest .recordAside {
+  font-size: 16px;
+}
+
+@media (max-width: 720px) {
+  .title,
+  .price {
+    font-size: 28px;
+  }
+
+  .quote {
+    text-align: left;
+  }
+}
