@@ -28,10 +28,17 @@ export function replayReadout(points: readonly ReplayPoint[], index: number): st
   return `${base}, ${direction} from ${earlier.bullPercent}% in ${earlier.monthName}`;
 }
 
+/** The point to show: the selection while it is still in range, otherwise the latest point (-1 when there are none). */
+export function replayIndex(selected: number, length: number): number {
+  return selected >= 0 && selected < length ? selected : length - 1;
+}
+
 /** A slider that replays how the bull share of consensus moved, month by month. */
 export function ReplayConsensus({ points }: { readonly points: readonly ReplayPoint[] }) {
   const id = useId();
-  const [index, setIndex] = useState(points.length - 1);
+  const [selected, setSelected] = useState(points.length - 1);
+  // A refreshed history can be longer or shorter than the one the selection was made on.
+  const index = replayIndex(selected, points.length);
   const point = points[index];
   if (!point) {
     return null;
@@ -49,7 +56,7 @@ export function ReplayConsensus({ points }: { readonly points: readonly ReplayPo
         max={points.length - 1}
         step={1}
         value={index}
-        onChange={(e) => setIndex(Number(e.target.value))}
+        onChange={(e) => setSelected(Number(e.target.value))}
         aria-valuetext={`${point.label}: ${readout}`}
         className={styles.range}
       />

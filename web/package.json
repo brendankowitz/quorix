@@ -5,7 +5,7 @@
   "description": "Quorix public, read-only front end for human readers.",
   "license": "GPL-3.0-only",
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^22.13.0 || ^24.0.0 || >=26.0.0"
   },
   "scripts": {
     "dev": "next dev",

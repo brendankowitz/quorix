@@ -19,7 +19,8 @@ public static class Normalisation
             throw new ArgumentException("Every value must be a finite number.", nameof(values));
         }
 
-        if (values.Count < 2)
+        // Identical values are checked exactly: averaging them can round (0.1 × 3 / 3 ≠ 0.1) and fake a deviation.
+        if (values.Count < 2 || values.All(v => v == values[0]))
         {
             return new double[values.Count];
         }

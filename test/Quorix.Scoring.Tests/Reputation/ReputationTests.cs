@@ -91,6 +91,7 @@ public sealed class ReputationTests
     public void GivenIdenticalValues_WhenZNormalised_ThenAllAreZero()
     {
         Normalisation.ZScores([3, 3, 3]).ShouldBe([0, 0, 0]);
+        Normalisation.ZScores([0.1, 0.1, 0.1]).ShouldBe([0, 0, 0]);
         Normalisation.ZScores([7]).ShouldBe([0]);
     }
 

@@ -14,7 +14,7 @@ export function ProbabilityInterval({ interval, label }: { readonly interval: In
       <rect
         x={x(interval.low)}
         y="7"
-        width={Math.max(x(interval.high) - x(interval.low), 10)}
+        width={Math.max(x(interval.high) - x(interval.low), 0)}
         height="10"
         rx="5"
         fill="var(--qx-accent)"
