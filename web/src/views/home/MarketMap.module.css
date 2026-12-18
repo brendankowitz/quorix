@@ -1,0 +1,146 @@
+.map {
+  position: relative;
+  list-style: none;
+  margin: -3px;
+  padding: 0;
+  height: 468px;
+}
+
+.cell {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: var(--w);
+  height: var(--h);
+  padding: 3px;
+}
+
+.tile {
+  height: 100%;
+  border-radius: var(--qx-radius-sm);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-decoration: none;
+  color: var(--qx-text-on-tile);
+  overflow: hidden;
+  min-width: 0;
+}
+
+a.tile:hover {
+  color: var(--qx-text-on-tile);
+  box-shadow: inset 0 0 0 2px rgb(255 255 255 / 0.35);
+}
+
+.top {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.symbol {
+  font-weight: 500;
+  font-size: var(--symbol-size);
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.market {
+  font-size: 11px;
+  color: #d4dae2;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.label {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.full {
+  display: none;
+}
+
+.strongBear {
+  background: var(--qx-bear-tile-strong);
+}
+
+.bear {
+  background: var(--qx-bear-tile);
+}
+
+.mixed {
+  background: var(--qx-mixed);
+}
+
+.bull {
+  background: var(--qx-bull-tile);
+}
+
+.strongBull {
+  background: var(--qx-bull-strong);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--qx-text-soft);
+}
+
+.key {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+}
+
+.swatchMixed {
+  border: 1px solid var(--qx-line-muted);
+}
+
+.empty {
+  color: var(--qx-text-muted);
+  padding: 40px 0;
+}
+
+/* Phones: a two-column list of tiles instead of a treemap. */
+@media (max-width: 640px) {
+  .map {
+    height: auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 0;
+    gap: 6px;
+  }
+
+  .cell {
+    position: static;
+    width: auto;
+    height: 84px;
+    padding: 0;
+  }
+
+  .symbol {
+    font-size: 16px;
+  }
+
+  .fitted {
+    display: none;
+  }
+
+  .full {
+    display: block;
+  }
+}

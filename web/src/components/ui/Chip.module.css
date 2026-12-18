@@ -1,0 +1,113 @@
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 2px 9px;
+  border-radius: var(--qx-radius-pill);
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.supported {
+  background: var(--qx-bull-bg);
+  color: var(--qx-bull-text);
+  border-color: var(--qx-bull-line);
+}
+
+.rejected {
+  background: var(--qx-bear-bg);
+  color: var(--qx-bear-text);
+  border-color: var(--qx-bear-line);
+}
+
+.pending {
+  background: var(--qx-chip);
+  color: var(--qx-text-soft);
+  border-color: var(--qx-line-muted);
+}
+
+.inconclusive {
+  color: var(--qx-text-soft);
+  border: 1px dashed var(--qx-line-faint);
+}
+
+.adopted,
+.accent {
+  background: var(--qx-accent-bg);
+  color: var(--qx-accent-soft);
+  border-color: var(--qx-accent-line);
+}
+
+.hypothesis {
+  color: var(--qx-accent-soft);
+  border-color: var(--qx-accent-line);
+}
+
+.contested {
+  background: var(--qx-bear-bg-deep);
+  color: var(--qx-bear-text);
+  border-color: var(--qx-bear-strong);
+}
+
+.untested {
+  color: var(--qx-text-soft);
+  border: 1px dashed var(--qx-line-dashed);
+}
+
+.retired {
+  background: var(--qx-raised);
+  color: var(--qx-text-soft);
+  border-color: var(--qx-line-muted);
+}
+
+.speculative {
+  background: var(--qx-chip);
+  color: var(--qx-bear-text);
+  border-color: var(--qx-bear-line);
+}
+
+.probation {
+  background: var(--qx-chip);
+  color: var(--qx-text-soft);
+  border-color: var(--qx-line-muted);
+}
+
+.quarantined {
+  background: var(--qx-chip);
+  color: var(--qx-bear-text);
+  border: 1px dashed var(--qx-bear-strong);
+}
+
+.tag {
+  background: var(--qx-chip);
+  color: var(--qx-text-soft);
+}
+
+.outline {
+  color: var(--qx-text-soft);
+  border-color: var(--qx-line-muted);
+  font-weight: 500;
+}
+
+.bullOutline {
+  color: var(--qx-bull-text);
+  border-color: var(--qx-bull-line);
+}
+
+.bearOutline {
+  color: var(--qx-bear-text);
+  border-color: var(--qx-bear-line);
+}
+
+.primary {
+  background: var(--qx-chip);
+  color: var(--qx-text);
+}
+
+.lead {
+  color: var(--qx-text-soft);
+  border: 1px dashed var(--qx-line-faint);
+}

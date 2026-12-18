@@ -1,0 +1,54 @@
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--qx-sunken);
+  border: 1px solid var(--qx-line-strong);
+  min-width: 0;
+}
+
+.boxed {
+  border-radius: var(--qx-radius-sm);
+  padding: 10px 12px;
+}
+
+.card {
+  border-radius: var(--qx-radius);
+  padding: 16px 18px;
+  gap: 6px;
+}
+
+.inline {
+  background: none;
+  border: 0;
+  gap: 2px;
+}
+
+.inline .label {
+  font-size: 10px;
+}
+
+.muted {
+  color: var(--qx-text-muted);
+}
+
+.label {
+  font-family: var(--qx-font-mono);
+  font-size: 11px;
+  color: var(--qx-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.text {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.body {
+  font-size: 14px;
+}
+
+.lead {
+  font-size: 15px;
+}
