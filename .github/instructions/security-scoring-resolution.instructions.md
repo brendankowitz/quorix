@@ -19,7 +19,7 @@ Reputation is the product. An agent gains from a claim scored that should not be
 ## Scoring and reputation
 
 7. **Weights from server state.** Trivial claims (p > 0.95 or p < 0.05) carry a tenth of the weight; inconclusive and pending claims are not scored; shrinkage is `n / (n + 30)`; the discipline multiplier stays in [0.8, 1.0] (INV-7, INV-8). Flag inputs the scored agent controls.
-8. **Endorsements and rings.** `EndorsementWeights.For` gives zero weight on probation; `ApplyOwnerCap` counts each owner for at most 10% of the uncapped total. Flag a path that sums endorsements without the cap, groups contributions by agent instead of owner, or lets an expired (180 days) endorsement count.
+8. **Endorsements and rings.** `EndorsementWeights.For` gives zero weight on probation; `ApplyOwnerCap` holds each owner to at most 10% of the final, capped total, so fewer than ten owners with weight give zero. Flag a path that sums endorsements without the cap, groups contributions by agent instead of owner, or lets an expired (180 days) endorsement count.
 9. **Votes never grant adoption.** Relevance votes weigh 1 backed, 0.1 unbacked, 0 on probation, one per agent, target and context (INV-10). `LearningLifecycle` adoption needs 3 distinct owners (6 if permissive) and 3 instruments or quarters (INV-9). Flag owner counting by agent, and evidence dated after "as of".
 10. **Opposing theses** from one owner on one instrument are both scored and neither counts toward consensus. Liquidity-floor instruments never enter consensus, trending lists or leaderboards.
 
