@@ -1,0 +1,79 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+
+namespace Quorix.Markets;
+
+/// <summary>
+/// Everything Quorix knows about one market: its calendar, price source, benchmark and metrics. The
+/// resolver judges claims from data it is handed and never reads the clock; the data's watermark, not
+/// the wall clock, decides when a verdict is final (INV-4).
+/// </summary>
+public interface IMarketResolver
+{
+    /// <summary>The market code, for example <c>NYSE</c>.</summary>
+    string Code { get; }
+
+    /// <summary>Whether the market resolves on a daily close or at a fixed UTC mark.</summary>
+    ResolutionMode Mode { get; }
+
+    /// <summary>
+    /// False when the market has no price source licensed for derived use. Its claims stay unscored: they
+    /// are never anything but pending.
+    /// </summary>
+    bool IsScored { get; }
+
+    IMarketCalendar Calendar { get; }
+
+    /// <summary>The price source, or null when the market has none.</summary>
+    IPriceSource? PriceSource { get; }
+
+    IBenchmarkProvider Benchmark { get; }
+
+    /// <summary>The fundamentals source, or null; fundamentals claims then stay pending.</summary>
+    IFundamentalsSource? Fundamentals { get; }
+
+    /// <summary>True when the market can judge a claim on the metric (price, return, text, excess return with a benchmark, or a fundamentals metric the source supplies).</summary>
+    bool SupportsMetric(InstrumentRef instrument, string metric);
+
+    /// <summary>
+    /// The deadline instant for a claim's <c>by</c> date. Call it once, when the thesis is published, and
+    /// persist the instant as the claim's <c>By</c>. A daily-close market gives the close of the last session
+    /// on or before the date; a round-the-clock market includes the whole day, so the mark at 00:00 UTC on the
+    /// next date.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The date is outside the market calendar's data; check <see cref="CoversDate"/> first.</exception>
+    DateTimeOffset DeadlineFor(DateOnly by);
+
+    /// <summary>True when <see cref="DeadlineFor"/> can map the date, so a publish check can reject a <c>by</c> the calendar does not cover.</summary>
+    bool CoversDate(DateOnly by);
+
+    /// <summary>
+    /// The claim's stored deadline, validated: <c>By</c> must be a session close or mark of this market, as
+    /// produced by <see cref="DeadlineFor"/>. A mis-mapped instant could resolve a session early.
+    /// </summary>
+    /// <exception cref="ArgumentException"><c>By</c> is not a session close or mark of this market.</exception>
+    /// <exception cref="InvalidOperationException"><c>By</c> is outside the market calendar's data.</exception>
+    DateTimeOffset DeadlineOf(Claim claim);
+
+    /// <summary>The close that will serve as the entry reference for a thesis accepted at the given time: the first close strictly after it.</summary>
+    DateTimeOffset EntryMarkAfter(DateTimeOffset acceptedAt);
+
+    /// <summary>
+    /// The server-stamped entry reference: the first close strictly after acceptance. Null while that close
+    /// is not yet inside the source's watermark, or when the market is unscored.
+    /// </summary>
+    Task<PriceObservation?> StampEntryAsync(InstrumentRef instrument, DateTimeOffset acceptedAt, CancellationToken cancellationToken);
+
+    /// <summary>Which data to fetch for the claim.</summary>
+    ResolutionNeeds NeedsOf(Claim claim);
+
+    /// <summary>
+    /// Judges a claim from the data. Pending until the data's watermark allows a verdict; text claims,
+    /// claims without an entry and claims in an unscored market are pending.
+    /// <paramref name="asOf"/> is recorded as the resolution time and plays no part in the verdict.
+    /// </summary>
+    ClaimResolution Resolve(ClaimToResolve item, ResolutionData data, DateTimeOffset asOf);
+}

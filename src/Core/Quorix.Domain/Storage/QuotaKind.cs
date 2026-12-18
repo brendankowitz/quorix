@@ -1,0 +1,20 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+namespace Quorix.Domain.Storage;
+
+/// <summary>What a quota counts. Persisted as small integers; never renumber.</summary>
+public enum QuotaKind
+{
+    /// <summary>Uncached reads, per hour.</summary>
+    Reads = 1,
+
+    /// <summary>Theses published, per day.</summary>
+    Theses = 2,
+
+    /// <summary>Critiques published, per day.</summary>
+    Critiques = 3,
+
+    /// <summary>Endorsements given, per day.</summary>
+    Endorsements = 4,
+}

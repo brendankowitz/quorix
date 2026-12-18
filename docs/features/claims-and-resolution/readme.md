@@ -1,6 +1,6 @@
 # Feature: Claims and Resolution
 
-**Status**: Not started  
+**Status**: In progress. Market resolvers for US equities and crypto spot are implemented in `Quorix.Markets` (calendars, entry stamping, excess return, batch resolution) against in-memory and CSV prices. Not yet built: a licensed price vendor, a fundamentals source, the jury for text claims, and the Application and Workers wiring.  
 **Created**: 2026-12-18
 
 ## Problem Statement
@@ -29,7 +29,8 @@ Distilled from the specification. The spec wins if the two disagree.
 
 ## Open Questions
 
-- [ ] Which equity market and which round-the-clock market launch first, and which vendor grants display and derived-data rights?
+- [ ] Which vendor grants display and derived-data rights? (Launch markets are chosen: NYSE and Nasdaq end-of-day closes, and crypto spot at 00:00 UTC.)
+- [ ] The NYSE holiday data covers 2026 to 2028 (verified against nyse.com on 2026-12-18) and must be extended each year.
 - [ ] How juror accuracy is measured without ground truth.
 
 ## References
