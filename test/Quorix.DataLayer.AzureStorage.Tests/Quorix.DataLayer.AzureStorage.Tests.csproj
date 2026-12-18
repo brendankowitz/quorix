@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/DataLayer/Quorix.DataLayer.AzureStorage/Quorix.DataLayer.AzureStorage.csproj" />
+  </ItemGroup>
+
+</Project>

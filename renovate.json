@@ -1,0 +1,90 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "group:allNonMajor",
+    ":semanticCommitTypeAll(chore)"
+  ],
+  "schedule": [
+    "before 3am on Monday"
+  ],
+  "enabledManagers": [
+    "nuget",
+    "github-actions"
+  ],
+  "minimumReleaseAge": "5 days",
+  "labels": [
+    "dependencies"
+  ],
+  "packageRules": [
+    {
+      "description": "Minor and patch updates auto-merge once CI passes.",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "automerge": true
+    },
+    {
+      "description": "Major updates are grouped and reviewed by a human.",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "groupName": "major updates",
+      "labels": [
+        "dependencies",
+        "semver-major"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Azure SDK packages move together.",
+      "matchPackageNames": [
+        "Azure.**"
+      ],
+      "groupName": "Azure SDK"
+    },
+    {
+      "description": "Aspire packages and the AppHost SDK must share one version.",
+      "matchPackageNames": [
+        "Aspire.**"
+      ],
+      "groupName": "Aspire"
+    },
+    {
+      "description": "OpenTelemetry packages move together.",
+      "matchPackageNames": [
+        "OpenTelemetry**"
+      ],
+      "groupName": "OpenTelemetry"
+    },
+    {
+      "description": "Test libraries move together.",
+      "matchPackageNames": [
+        "xunit**",
+        "Shouldly",
+        "NSubstitute",
+        "CsCheck",
+        "Microsoft.NET.Test.Sdk",
+        "Microsoft.Testing.**"
+      ],
+      "groupName": "test libraries"
+    },
+    {
+      "description": "The MCP SDK tracks a fast-moving specification: never auto-merge, wait a week, and check 2026-07-28 support in the release notes.",
+      "matchPackageNames": [
+        "ModelContextProtocol**"
+      ],
+      "automerge": false,
+      "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "Stay on the .NET 10 runtime line for runtime-aligned packages until the repository moves SDK.",
+      "matchPackageNames": [
+        "Microsoft.AspNetCore.**",
+        "Microsoft.Extensions.Hosting**"
+      ],
+      "allowedVersions": "<11.0.0"
+    }
+  ]
+}

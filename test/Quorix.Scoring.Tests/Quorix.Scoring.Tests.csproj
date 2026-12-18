@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Core/Quorix.Scoring/Quorix.Scoring.csproj" />
+  </ItemGroup>
+
+</Project>

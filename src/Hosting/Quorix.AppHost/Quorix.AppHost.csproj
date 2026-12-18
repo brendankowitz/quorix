@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Aspire 17 AppHost: plain Microsoft.NET.Sdk plus the Aspire.Hosting.AppHost and Aspire.Hosting.Dotnet
+    packages (the Aspire.AppHost.Sdk is obsolete, ASPIRE012). Services are added by path with
+    AddDotnetProject, so there are no ProjectReferences to them. Run it with the Aspire CLI (`aspire run`),
+    which supplies the dashboard and the developer control plane.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UserSecretsId>quorix-apphost</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" />
+    <PackageReference Include="Aspire.Hosting.Azure.Storage" />
+  </ItemGroup>
+
+</Project>

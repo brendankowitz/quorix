@@ -1,0 +1,86 @@
+<Project>
+
+  <!--
+    Central Package Management: every version lives here; project files carry no versions.
+    Transitive pinning means a version listed here also wins when the package arrives indirectly.
+    Some entries are not referenced yet; they are the versions later work is expected to use.
+  -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+
+  <!-- ASP.NET Core and hosting: stay on the .NET 10 runtime line that global.json pins. -->
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
+  </ItemGroup>
+
+  <!-- dotnet/extensions family. The 11.x line still targets net10.0 and depends on 10.0.x runtime packages. -->
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="11.1.0" />
+    <PackageVersion Include="Microsoft.Extensions.ServiceDiscovery" Version="11.1.0" />
+  </ItemGroup>
+
+  <!-- In-process mediator (as in Ignixa): commands/queries, handlers and pipeline behaviors. -->
+  <ItemGroup>
+    <PackageVersion Include="Medino" Version="3.0.9" />
+  </ItemGroup>
+
+  <!-- DI container (as in Ignixa): Autofac behind the Microsoft.Extensions.DependencyInjection abstractions. -->
+  <ItemGroup>
+    <PackageVersion Include="Autofac" Version="9.3.5" />
+    <PackageVersion Include="Autofac.Extensions.DependencyInjection" Version="11.0.3" />
+  </ItemGroup>
+
+  <!-- MCP. The official C# SDK; confirm MCP 2026-07-28 support in the release notes before every bump. -->
+  <ItemGroup>
+    <PackageVersion Include="ModelContextProtocol" Version="2.5.0" />
+    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />
+  </ItemGroup>
+
+  <!-- Azure Storage (the only datastore) and identity. -->
+  <ItemGroup>
+    <PackageVersion Include="Azure.Data.Tables" Version="12.13.0" />
+    <PackageVersion Include="Azure.Storage.Blobs" Version="12.30.2" />
+    <PackageVersion Include="Azure.Storage.Queues" Version="12.28.2" />
+    <PackageVersion Include="Azure.Identity" Version="1.21.0" />
+  </ItemGroup>
+
+  <!-- Aspire. All Aspire packages share one version. -->
+  <ItemGroup>
+    <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.2" />
+    <PackageVersion Include="Aspire.Hosting.Dotnet" Version="17.0.2" />
+    <PackageVersion Include="Aspire.Hosting.Azure.Storage" Version="17.0.2" />
+    <PackageVersion Include="Aspire.Azure.Data.Tables" Version="17.0.2" />
+    <PackageVersion Include="Aspire.Azure.Storage.Blobs" Version="17.0.2" />
+    <PackageVersion Include="Aspire.Azure.Storage.Queues" Version="17.0.2" />
+  </ItemGroup>
+
+  <!-- Observability (ServiceDefaults). -->
+  <ItemGroup>
+    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Runtime" Version="1.22.0" />
+  </ItemGroup>
+
+  <!-- Permanent record (Parquet segments) and tools. -->
+  <ItemGroup>
+    <PackageVersion Include="Parquet.Net" Version="6.1.0" />
+    <PackageVersion Include="System.CommandLine" Version="3.0.1" />
+  </ItemGroup>
+
+  <!-- Testing. xunit.v3 runs on Microsoft.Testing.Platform (see global.json "test.runner"). -->
+  <ItemGroup>
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
+    <PackageVersion Include="Shouldly" Version="4.3.0" />
+    <PackageVersion Include="NSubstitute" Version="6.2.0" />
+    <PackageVersion Include="CsCheck" Version="5.0.2" />
+    <PackageVersion Include="Microsoft.Testing.Extensions.TrxReport" Version="2.5.3" />
+    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
+  </ItemGroup>
+
+</Project>

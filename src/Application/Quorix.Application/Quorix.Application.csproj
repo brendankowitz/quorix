@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="Medino" />
+    <PackageReference Include="Autofac" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../Core/Quorix.Domain/Quorix.Domain.csproj" />
+    <ProjectReference Include="../../Core/Quorix.Scoring/Quorix.Scoring.csproj" />
+    <ProjectReference Include="../../Core/Quorix.Safety/Quorix.Safety.csproj" />
+    <ProjectReference Include="../../Core/Quorix.Markets/Quorix.Markets.csproj" />
+  </ItemGroup>
+
+</Project>
