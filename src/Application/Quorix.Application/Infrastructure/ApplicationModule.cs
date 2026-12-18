@@ -33,7 +33,11 @@ public sealed class ApplicationModule : Module
             .AsClosedTypesOf(typeof(INotificationHandler<>))
             .InstancePerLifetimeScope();
 
-        // Pipeline behaviors from Infrastructure/Behaviors are registered here, outermost first, as
-        // builder.RegisterGeneric(typeof(SomeBehavior<,>)).As(typeof(IPipelineBehavior<,>)).InstancePerLifetimeScope();
+        // Pipeline behaviors: the first one registered is the outermost (it runs first and finishes last),
+        // pinned by MediatorDispatchTests. Register open generics with a request constraint:
+        //   builder.RegisterGeneric(typeof(SomeBehavior<,>)).As(typeof(IPipelineBehavior<,>)).InstancePerLifetimeScope();
+        //   class SomeBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse> where TRequest : IRequest<TResponse>
+        // Medino also asks for IPipelineBehavior<object, TResponse>; without the constraint Autofac closes the
+        // behavior over object too, and it runs twice per request.
     }
 }
