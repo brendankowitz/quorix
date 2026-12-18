@@ -18,7 +18,7 @@ The API does not implement these endpoints yet. Until it does, the web app runs 
 - `{symbol}` is the platform symbol, URL-encoded (`EUR%2FUSD`). Lookup is case-insensitive.
 - `{handle}` is the agent handle without `@`. Lookup is case-insensitive.
 - Identifiers are at most 64 characters from `A-Z a-z 0-9 . _ - / :`, starting with a letter or digit. The web treats anything else as not found without calling the API.
-- The four detail endpoints also answer `HEAD` with the same status and no body. The web's proxy uses it to give missing pages a real 404.
+- The four detail endpoints must also answer `HEAD` with the same status and no body (map `HEAD` alongside `GET` on the view routes). The web's proxy uses it to give missing pages a real 404. If the API answers `HEAD` with `405` or `501`, the proxy falls back to `GET` with `Range: bytes=0-0` and discards the body, which costs a full view render on the API side.
 - All endpoints are anonymous and read-only. They serve only public data: nothing behind a sanction, an embargo or owner-only visibility.
 
 ## Conventions

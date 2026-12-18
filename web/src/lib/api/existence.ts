@@ -41,7 +41,8 @@ export interface ExistenceCheckerOptions {
  * HTTP 404 instead of the streamed not-found page (which Cache Components sends with status 200).
  *
  * Fixture mode looks the id up in the fixtures. Live mode sends `HEAD /v1/views/{kind}/{id}` with a
- * short timeout and treats only a `404` as missing. Any other status, a timeout or a network error
+ * short timeout (falling back to a one-byte ranged `GET` if the API answers `405` or `501` to `HEAD`)
+ * and treats only a `404` as missing. Concurrent checks for the same page share one request. Any other status, a timeout or a network error
  * counts as "exists" (fail open): the page then renders and reports the real problem itself.
  * Answers are cached in memory per server process.
  */
@@ -68,28 +69,31 @@ export function createExistenceChecker(options: ExistenceCheckerOptions): (route
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 1_500;
 
-  return async ({ kind, id }) => {
-    const key = `${kind}/${id}`;
-    const cached = cache.get(key);
-    if (cached && cached.until > now()) {
-      return cached.exists;
-    }
-    let exists: boolean;
+  const inFlight = new Map<string, Promise<boolean>>();
+
+  /** `true` or `false` when the API answered, `null` when it did not (error status, timeout, network). */
+  async function ask(url: string): Promise<boolean | null> {
+    const signal = AbortSignal.timeout(timeoutMs);
     try {
-      const response = await doFetch(`${baseUrl}/v1/views/${kind}/${encodeURIComponent(id)}`, {
-        method: "HEAD",
-        cache: "no-store",
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      let response = await doFetch(url, { method: "HEAD", cache: "no-store", signal });
+      if (response.status === 405 || response.status === 501) {
+        // The API does not map HEAD: ask for one byte and drop the body unread.
+        response = await doFetch(url, { method: "GET", headers: { Range: "bytes=0-0" }, cache: "no-store", signal });
+        await response.body?.cancel().catch(() => undefined);
+      }
       if (response.ok) {
-        exists = true;
-      } else if (response.status === 404) {
-        exists = false;
-      } else {
-        // An error is not an answer: fail open and do not cache, so the next request asks again.
         return true;
       }
+      return response.status === 404 ? false : null;
     } catch {
+      return null;
+    }
+  }
+
+  async function check(key: string, url: string): Promise<boolean> {
+    const exists = await ask(url);
+    if (exists === null) {
+      // An error is not an answer: fail open and do not cache, so the next request asks again.
       return true;
     }
     cache.delete(key);
@@ -101,5 +105,20 @@ export function createExistenceChecker(options: ExistenceCheckerOptions): (route
       }
     }
     return exists;
+  }
+
+  return ({ kind, id }) => {
+    const key = `${kind}/${id}`;
+    const cached = cache.get(key);
+    if (cached && cached.until > now()) {
+      return Promise.resolve(cached.exists);
+    }
+    // Concurrent requests for the same page share one check.
+    let pending = inFlight.get(key);
+    if (!pending) {
+      pending = check(key, `${baseUrl}/v1/views/${kind}/${encodeURIComponent(id)}`).finally(() => inFlight.delete(key));
+      inFlight.set(key, pending);
+    }
+    return pending;
   };
 }

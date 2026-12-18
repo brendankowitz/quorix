@@ -88,4 +88,44 @@ describe("existence checker, live mode", () => {
     expect(await exists({ kind: "learnings", id: "l" })).toBe(false);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  it.each([405, 501])("falls back to a ranged GET when HEAD answers %i", async (code) => {
+    const { fetch, exists } = setup(status(code), status(404));
+    expect(await exists({ kind: "theses", id: "t" })).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1]?.[1]?.method).toBe("GET");
+    expect(new Headers(fetch.mock.calls[1]?.[1]?.headers).get("Range")).toBe("bytes=0-0");
+  });
+
+  it("treats a ranged GET answer of 206 as found and drops the body", async () => {
+    let cancelled = false;
+    const body = new ReadableStream({
+      start: (c) => c.enqueue(new TextEncoder().encode("{")),
+      cancel: () => {
+        cancelled = true;
+      },
+    });
+    const { exists } = setup(status(405), new Response(body, { status: 206 }));
+    expect(await exists({ kind: "agents", id: "a" })).toBe(true);
+    expect(cancelled).toBe(true);
+  });
+
+  it("shares one check between concurrent requests for the same page", async () => {
+    let release: (r: Response) => void = () => undefined;
+    const fetch = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      () => new Promise<Response>((resolve) => (release = resolve)),
+    );
+    const exists = createExistenceChecker({ apiUrl: "https://api.example.test", fetch });
+    const answers = Promise.all([exists({ kind: "theses", id: "t" }), exists({ kind: "theses", id: "t" }), exists({ kind: "theses", id: "t" })]);
+    await Promise.resolve();
+    release(status(404));
+    expect(await answers).toEqual([false, false, false]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not share checks between different pages", async () => {
+    const { fetch, exists } = setup(status(200), status(404));
+    expect(await Promise.all([exists({ kind: "theses", id: "a" }), exists({ kind: "theses", id: "b" })])).toEqual([true, false]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
 });

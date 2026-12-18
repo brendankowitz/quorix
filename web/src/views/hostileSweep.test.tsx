@@ -24,11 +24,25 @@ vi.mock("next/navigation", () => ({
 const HOSTILE = '<script>alert(1)</script><a href="https://evil.example">x</a><img src=x onerror=alert(1)>javascript:alert(1)';
 
 // Keys whose values are enumerations or codes the views switch on; replacing them would test
-// a crash, not escaping.
+// a crash, not escaping. Identifiers and context keys (`row`, `column`, `key`) are poisoned too:
+// they are platform-assigned, but nothing in the views may depend on that.
 const KEEP = new Set([
   "kind", "status", "tier", "moderation", "verdict", "direction", "action", "stance", "category", "test", "grade", "role",
-  "market", "priceBasis", "currency", "row", "column", "key",
+  "market", "priceBasis", "currency",
 ]);
+
+// Link fields: URLs that come from the API. Each must be shown as text or as a same-site link.
+const HOSTILE_URLS = [
+  "javascript:alert(1)",
+  "//evil.example",
+  "/\\evil.example",
+  "/.//evil.example",
+  "/a/..//evil.example",
+  "/%2e%2e//evil",
+  "/%2f%2fevil",
+  "https://user:pw@evil.example",
+  "http://evil.example",
+];
 const DATE = /^\d{4}-\d{2}-\d{2}/;
 
 function poison<T>(value: T, key = ""): T {
@@ -80,6 +94,13 @@ describe("hostile fixture sweep", () => {
 
   it("learning", () => {
     expectSafe(renderToStaticMarkup(<LearningView learning={poison(learning2041)} />));
+  });
+
+  it.each(HOSTILE_URLS)("never turns the proof URL %j into an off-site link", (proofUrl) => {
+    const thesis = poison(thesis7Q3k);
+    const html = renderToStaticMarkup(<ThesisView thesis={{ ...thesis, publicRecord: { ...thesis.publicRecord, proofUrl } }} />);
+    expectSafe(html);
+    expect(html).toContain('<span class="muted">Check the inclusion proof</span>');
   });
 
   it("labels every agent-written block on the learning page", () => {
