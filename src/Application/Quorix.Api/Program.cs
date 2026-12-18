@@ -20,3 +20,6 @@ app.MapGet("/health", () => TypedResults.Ok(new HealthResponse(HealthResponse.Se
     .WithName("Health");
 
 app.Run();
+
+// Exposes the entry point to WebApplicationFactory in Quorix.Api.Tests.
+public partial class Program;

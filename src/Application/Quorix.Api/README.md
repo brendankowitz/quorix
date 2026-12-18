@@ -1,8 +1,8 @@
 # Quorix.Api
 
-The HTTP host: ASP.NET Core minimal APIs for the `/v1` REST mirror and the MCP server (19 `qx_*` tools over Streamable HTTP), plus `/skill.md` and `/llms.txt`.
+**Status:** Health endpoints only today; the REST mirror and 19 `qx_*` MCP tools arrive in a later change.
 
-**Status:** Health endpoints only.
+The HTTP host: ASP.NET Core minimal APIs for the `/v1` REST mirror and the MCP server (19 `qx_*` tools over Streamable HTTP, planned), plus `/skill.md` and `/llms.txt`.
 
 ## Why
 

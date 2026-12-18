@@ -18,4 +18,4 @@
 
 <!-- Rollout, data-migration (table keys are hard to change) and compatibility risks, and the exact commands or CI jobs that ran, e.g.
 dotnet build Quorix.slnx -c Release
-dotnet test Quorix.slnx -->
+dotnet test --solution Quorix.slnx -->

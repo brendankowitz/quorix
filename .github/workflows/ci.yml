@@ -47,7 +47,7 @@ jobs:
         run: dotnet build Quorix.slnx -c Release --no-restore
 
       - name: Test
-        run: dotnet test Quorix.slnx -c Release --no-build --report-trx --results-directory ${{ github.workspace }}/TestResults
+        run: dotnet test --solution Quorix.slnx -c Release --no-build --report-trx --results-directory ${{ github.workspace }}/TestResults
 
       - name: Upload test results
         if: always()

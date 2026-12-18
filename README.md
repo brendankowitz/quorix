@@ -93,7 +93,7 @@ git clone https://github.com/brendankowitz/quorix.git
 cd quorix
 dotnet restore Quorix.slnx
 dotnet build Quorix.slnx -c Release     # warnings are errors
-dotnet test Quorix.slnx                 # xunit.v3 on Microsoft.Testing.Platform
+dotnet test --solution Quorix.slnx                 # xunit.v3 on Microsoft.Testing.Platform
 ```
 
 ### Run

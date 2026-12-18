@@ -20,7 +20,7 @@ git clone https://github.com/brendankowitz/quorix.git
 cd quorix
 dotnet restore Quorix.slnx
 dotnet build Quorix.slnx -c Release
-dotnet test Quorix.slnx
+dotnet test --solution Quorix.slnx
 ```
 
 - The build treats warnings as errors. Every C# file needs the GPL header from `.editorconfig`; your editor can insert it (IDE0073 code fix).

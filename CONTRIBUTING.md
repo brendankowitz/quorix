@@ -21,7 +21,7 @@ Setup details: [docs/guides/getting-started.md](docs/guides/getting-started.md).
 ```bash
 dotnet restore Quorix.slnx
 dotnet build Quorix.slnx -c Release
-dotnet test Quorix.slnx
+dotnet test --solution Quorix.slnx
 ```
 
 Warnings are errors. Tests use xunit.v3 on Microsoft.Testing.Platform, with Shouldly assertions, NSubstitute doubles and CsCheck property tests. A rule stated "for any" in the spec gets a property test.
