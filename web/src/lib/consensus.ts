@@ -50,3 +50,15 @@ export function shiftLabel(changeBps: Bps, bullBps: Bps): string {
   const glyph = changeBps < 0 ? "\u25BC" : "\u25B2";
   return `${glyph} ${formatCount(Math.abs(Math.round(changeBps / 100)))} pts to ${formatPercent(bullBps)} bull`;
 }
+
+/**
+ * Maps prices in micro-units onto [from, to] so the current price and the p25–p75 target band fit with padding.
+ * A flat consensus (all three equal) still gets a visible range: the padding is at least 5% of the price, or one unit.
+ */
+export function targetScale(nowMicros: number, p25Micros: number, p75Micros: number, from: number, to: number): (micros: number) => number {
+  const low = Math.min(nowMicros, p25Micros);
+  const high = Math.max(nowMicros, p75Micros);
+  const pad = Math.max((high - low) * 0.35, Math.abs(high) * 0.05, 1_000_000);
+  return (micros) => from + ((micros - (low - pad)) / (high - low + 2 * pad)) * (to - from);
+}
+

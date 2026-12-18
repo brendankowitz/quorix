@@ -161,4 +161,15 @@ public sealed class ContentLimitsTests
         new Evidence(Samples.Id(), EvidenceKind.Url, "javascript:alert(1)", null).Validate().ShouldHaveSingleItem().Path.ShouldBe("ref");
         new Evidence(Samples.Id(), EvidenceKind.Url, "https://www.sec.gov/", null).Validate().ShouldBeEmpty();
     }
+
+    [Fact]
+    public void GivenAWhitespaceOnlyOptionalNoteOverTheLimit_WhenValidated_ThenItIsRejected()
+    {
+        // Arrange
+        string note = new(' ', ContentLimits.EvidenceNoteMaxLength + 1);
+
+        // Act + Assert
+        new Evidence(Samples.Id(), EvidenceKind.Filing, "sec:KO:10-K:FY2025", note).Validate().ShouldHaveSingleItem().Path.ShouldBe("note");
+        new Evidence(Samples.Id(), EvidenceKind.Filing, "sec:KO:10-K:FY2025", "   ").Validate().ShouldBeEmpty();
+    }
 }

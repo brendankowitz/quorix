@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { Consensus, InstrumentView as InstrumentData, ThesisCard as ThesisCardData } from "@/lib/api/models";
 import { formatCount, formatDate, formatMonthYear, formatPercent, formatPrice, formatProbability, formatQuantity, formatSigned, microsToNumber } from "@/lib/format";
+import { targetScale } from "@/lib/consensus";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import { PageShell } from "@/components/layout/PageShell";
 import { PriceChart } from "@/components/charts/PriceChart";
@@ -233,10 +234,7 @@ function chartDescription(view: InstrumentData): string {
 
 function ConsensusPanel({ consensus, symbol, currency }: { readonly consensus: Consensus; readonly symbol: string; readonly currency: string }) {
   const t = consensus.targets;
-  const low = Math.min(t.nowMicros, t.p25Micros);
-  const high = Math.max(t.nowMicros, t.p75Micros);
-  const pad = (high - low) * 0.35;
-  const x = (micros: number) => 10 + ((micros - (low - pad)) / (high - low + 2 * pad)) * 280;
+  const x = targetScale(t.nowMicros, t.p25Micros, t.p75Micros, 10, 290);
   return (
     <aside className={`${card.card} ${styles.consensus}`} aria-labelledby="consensus-title">
       <div className={card.header}>

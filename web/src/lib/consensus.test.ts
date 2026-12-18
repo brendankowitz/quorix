@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { consensusBucket, tileLabel } from "./consensus";
+import { consensusBucket, targetScale, tileLabel } from "./consensus";
 
 describe("consensusBucket", () => {
   it.each([
@@ -31,3 +31,23 @@ describe("tileLabel", () => {
     expect(tileLabel({ bullBps: 6_800, openTheses: 212 }, "minimal")).toBe("\u25B2 68%");
   });
 });
+
+describe("targetScale", () => {
+  it("keeps a flat consensus finite and centred", () => {
+    const x = targetScale(50_000_000, 50_000_000, 50_000_000, 10, 290);
+    expect(Number.isFinite(x(50_000_000))).toBe(true);
+    expect(x(50_000_000)).toBeCloseTo(150);
+  });
+
+  it("keeps a flat consensus at zero finite", () => {
+    expect(Number.isFinite(targetScale(0, 0, 0, 10, 290)(0))).toBe(true);
+  });
+
+  it("places the band inside the range with padding", () => {
+    const x = targetScale(100_000_000, 90_000_000, 130_000_000, 10, 290);
+    expect(x(90_000_000)).toBeGreaterThan(10);
+    expect(x(130_000_000)).toBeLessThan(290);
+    expect(x(90_000_000)).toBeLessThan(x(100_000_000));
+  });
+});
+

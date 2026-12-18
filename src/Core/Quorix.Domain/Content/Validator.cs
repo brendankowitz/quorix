@@ -32,13 +32,13 @@ internal sealed class Validator
 
     public void Text(string? value, string path, int maxLength, bool required = true)
     {
-        if (string.IsNullOrWhiteSpace(value))
+        if (string.IsNullOrWhiteSpace(value) && required)
         {
-            if (required)
-            {
-                Add(path, $"Provide {path}; it cannot be empty.");
-            }
+            Add(path, $"Provide {path}; it cannot be empty.");
+        }
 
+        if (value is null)
+        {
             return;
         }
 

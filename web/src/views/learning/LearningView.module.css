@@ -44,9 +44,9 @@
 
 .grid {
   display: grid;
-  grid-template-columns: 160px repeat(4, minmax(150px, 1fr));
+  grid-template-columns: 160px repeat(var(--columns, 4), minmax(150px, 1fr));
   gap: 8px;
-  min-width: 780px;
+  min-width: calc(160px + var(--columns, 4) * 155px);
   font-size: 13px;
 }
 

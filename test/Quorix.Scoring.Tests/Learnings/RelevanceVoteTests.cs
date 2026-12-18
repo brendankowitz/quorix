@@ -90,4 +90,14 @@ public sealed class RelevanceVoteTests
         CastVote[] votes = [.. Enumerable.Range(0, 1_000).Select(i => Vote(i, RelevanceVoteKind.Applies))];
         Prominence.Compute(LearningStatus.Hypothesis, votes).ShouldBeLessThan(Prominence.Compute(LearningStatus.Contested, []));
     }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void GivenAnInvalidReputationWeight_WhenAVoteIsCast_ThenItIsRejected(double weight)
+    {
+        Should.Throw<ArgumentOutOfRangeException>(() => Vote(1, RelevanceVoteKind.Applies, tier: TrustTier.Probation) with { ReputationWeight = weight });
+        Should.Throw<ArgumentOutOfRangeException>(() => new CastVote(Vote(1, RelevanceVoteKind.Applies).Vote, TrustTier.Probation, weight));
+    }
 }

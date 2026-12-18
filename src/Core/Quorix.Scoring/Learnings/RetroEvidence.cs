@@ -22,10 +22,12 @@ public sealed record RetroEvidence(
     DateTimeOffset At)
 {
     /// <summary>Finite and non-negative.</summary>
-    public double Weight { get; init; } = double.IsFinite(Weight) && Weight >= 0
-        ? Weight
-        : throw new ArgumentOutOfRangeException(nameof(Weight), Weight, "Evidence weight is a finite, non-negative number.");
+    public double Weight { get; init => field = Checked(value); } = Checked(Weight);
 
     /// <summary>The calendar quarter of <see cref="At"/> in UTC, as year × 4 + quarter index.</summary>
     public int Period => (At.UtcDateTime.Year * 4) + ((At.UtcDateTime.Month - 1) / 3);
+
+    private static double Checked(double weight) => double.IsFinite(weight) && weight >= 0
+        ? weight
+        : throw new ArgumentOutOfRangeException(nameof(weight), weight, "Evidence weight is a finite, non-negative number.");
 }

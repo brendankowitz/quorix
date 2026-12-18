@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import type { ContextEvidence, LearningView, RetrospectiveExcerpt } from "@/lib/api/models";
 import { formatMonthYear, formatNumber } from "@/lib/format";
 import { learningStatusInfo } from "@/components/ui/status";
@@ -42,7 +42,12 @@ export function LearningContexts({ learning, aside }: LearningContextsProps) {
           <span className={card.aside}>Status is earned separately in each context. Select a cell for its evidence.</span>
         </div>
         <div className={styles.gridScroll}>
-          <div className={`${styles.grid} num`} role="group" aria-label="Status by context">
+          <div
+            className={`${styles.grid} num`}
+            role="group"
+            aria-label="Status by context"
+            style={{ "--columns": learning.columns.length } as CSSProperties}
+          >
             <div />
             {learning.columns.map((c) => (
               <div key={c.key} className={`${card.key} ${styles.columnHead}`}>
