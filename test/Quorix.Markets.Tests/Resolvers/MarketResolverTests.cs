@@ -97,6 +97,26 @@ public sealed class MarketResolverTests
     }
 
     [Fact]
+    public void GivenBothReturnsBeyondTheLongRange_WhenAnExcessReturnClaimIsJudged_ThenTheDifferenceIsTakenBeforeClamping()
+    {
+        // Arrange: both entries are one micro-unit; the instrument doubles the benchmark's huge close, so each
+        // return alone exceeds long.MaxValue micro-units but the excess is still clearly positive.
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
+        DateTimeOffset entryAt = Fixtures.Utc(2026, 3, 9, 20);
+        DateTimeOffset deadline = Fixtures.Utc(2026, 3, 10, 20);
+        PriceObservation entry = new(entryAt, new Quorix.Domain.Units.Price(1));
+        PriceSeries prices = new([entry, new PriceObservation(deadline, new Quorix.Domain.Units.Price(20_000_000_000_000))], deadline);
+        PriceSeries benchmark = new([new PriceObservation(entryAt, new Quorix.Domain.Units.Price(1)), new PriceObservation(deadline, new Quorix.Domain.Units.Price(10_000_000_000_000))], deadline);
+        Claim claim = Fixtures.MakeClaim(ClaimMetrics.ExcessReturn, ComparisonOp.Gt, 0, ClaimTest.At, deadline);
+
+        // Act
+        ClaimResolution resolution = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(prices, benchmark, null), AsOf);
+
+        // Assert
+        resolution.Verdict.ShouldBe(Verdict.Supported);
+    }
+
+    [Fact]
     public void GivenATouchFundamentalsClaimMetByAnEarlyYear_WhenTheWatermarkIsBeforeTheDeadline_ThenItStaysPending()
     {
         // Arrange: FY2025 revenue already meets "> 1000", but FY2026 has not been reported yet.

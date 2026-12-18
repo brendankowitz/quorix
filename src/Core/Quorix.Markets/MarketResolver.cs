@@ -258,7 +258,7 @@ public class MarketResolver : IMarketResolver
         {
             if (benchmarkCloses.TryGetValue(close.At, out Price benchmarkClose))
             {
-                excess.Add(new MetricObservation(close.At, new MetricValue(Clamp((Int128)ReturnMicros(entry.Close, close.Close) - ReturnMicros(benchmarkEntry, benchmarkClose)))));
+                excess.Add(new MetricObservation(close.At, new MetricValue(Clamp(WideReturnMicros(entry.Close, close.Close) - WideReturnMicros(benchmarkEntry, benchmarkClose)))));
             }
         }
 
@@ -267,8 +267,11 @@ public class MarketResolver : IMarketResolver
 
     // (close - entry) / entry in micro-units, truncated toward zero and clamped to the long range (an extreme
     // ratio still compares correctly against any representable target). A non-positive entry has no return.
-    private static long ReturnMicros(Price entry, Price close) =>
-        entry.Micros <= 0 ? 0 : Clamp(((Int128)close.Micros - entry.Micros) * PerUnit / entry.Micros);
+    private static long ReturnMicros(Price entry, Price close) => Clamp(WideReturnMicros(entry, close));
+
+    // The unclamped return, so differences (excess returns) are taken before any clamping.
+    private static Int128 WideReturnMicros(Price entry, Price close) =>
+        entry.Micros <= 0 ? 0 : ((Int128)close.Micros - entry.Micros) * PerUnit / entry.Micros;
 
     private static long Clamp(Int128 value) =>
         value > long.MaxValue ? long.MaxValue : value < long.MinValue ? long.MinValue : (long)value;
