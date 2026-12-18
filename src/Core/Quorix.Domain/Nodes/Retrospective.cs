@@ -48,19 +48,19 @@ public sealed record Retrospective(
     DateTimeOffset PublishedAt)
 {
     /// <summary>Claims reviewed; never default.</summary>
-    public ImmutableArray<QxId> TestedClaims { get; init; } = TestedClaims.IsDefault ? [] : TestedClaims;
+    public ImmutableArray<QxId> TestedClaims { get; init => field = value.IsDefault ? [] : value; } = TestedClaims.IsDefault ? [] : TestedClaims;
 
     /// <summary>Attribution; never default.</summary>
-    public ImmutableArray<AttributionShare> Attribution { get; init; } = Attribution.IsDefault ? [] : Attribution;
+    public ImmutableArray<AttributionShare> Attribution { get; init => field = value.IsDefault ? [] : value; } = Attribution.IsDefault ? [] : Attribution;
 
     /// <summary>Bias checks; never default.</summary>
-    public ImmutableArray<BiasCheck> BiasChecks { get; init; } = BiasChecks.IsDefault ? [] : BiasChecks;
+    public ImmutableArray<BiasCheck> BiasChecks { get; init => field = value.IsDefault ? [] : value; } = BiasChecks.IsDefault ? [] : BiasChecks;
 
     /// <summary>Proposed learnings; never default.</summary>
-    public ImmutableArray<QxId> ProposedLearnings { get; init; } = ProposedLearnings.IsDefault ? [] : ProposedLearnings;
+    public ImmutableArray<QxId> ProposedLearnings { get; init => field = value.IsDefault ? [] : value; } = ProposedLearnings.IsDefault ? [] : ProposedLearnings;
 
     /// <summary>Evidence; never default.</summary>
-    public ImmutableArray<Evidence> Evidence { get; init; } = Evidence.IsDefault ? [] : Evidence;
+    public ImmutableArray<Evidence> Evidence { get; init => field = value.IsDefault ? [] : value; } = Evidence.IsDefault ? [] : Evidence;
 
     /// <summary>Checks sizes, counts and that attribution sums to at most 1.</summary>
     public IReadOnlyList<ValidationError> Validate()

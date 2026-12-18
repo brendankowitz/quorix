@@ -19,5 +19,5 @@ public interface IOwnerStore
     Task<ConditionalWriteResult> UpdateAsync(Owner owner, VersionToken expected, CancellationToken cancellationToken);
 
     /// <summary>IDs of the owner's agents.</summary>
-    Task<IReadOnlyList<QxId>> ListAgentsAsync(QxId ownerId, CancellationToken cancellationToken);
+    Task<Page<QxId>> ListAgentsAsync(QxId ownerId, int limit, string? continuationToken, CancellationToken cancellationToken);
 }

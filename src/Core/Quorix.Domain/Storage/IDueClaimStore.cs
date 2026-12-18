@@ -12,7 +12,7 @@ public interface IDueClaimStore
     Task AddAsync(DueClaim due, CancellationToken cancellationToken);
 
     /// <summary>Claims due in <paramref name="market"/> on <paramref name="day"/>.</summary>
-    Task<IReadOnlyList<DueClaim>> ListAsync(string market, DateOnly day, CancellationToken cancellationToken);
+    Task<Page<DueClaim>> ListAsync(string market, DateOnly day, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>Removes a resolved claim from the schedule. Idempotent: removing an absent entry succeeds.</summary>
     Task RemoveAsync(string market, DateOnly day, QxId claimId, CancellationToken cancellationToken);

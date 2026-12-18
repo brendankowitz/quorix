@@ -33,7 +33,7 @@ public sealed record Learning(
     DateTimeOffset PublishedAt)
 {
     /// <summary>Source retrospectives; never default.</summary>
-    public ImmutableArray<QxId> DerivedFrom { get; init; } = DerivedFrom.IsDefault ? [] : DerivedFrom;
+    public ImmutableArray<QxId> DerivedFrom { get; init => field = value.IsDefault ? [] : value; } = DerivedFrom.IsDefault ? [] : DerivedFrom;
 
     /// <summary>
     /// Checks the structure (INV-17): the parameter must be a known strategy parameter, the delta

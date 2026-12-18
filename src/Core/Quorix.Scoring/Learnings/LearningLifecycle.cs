@@ -10,13 +10,16 @@ namespace Quorix.Scoring.Learnings;
 /// Relevance votes are not an input: they affect <see cref="Prominence"/> only, never status.
 /// </summary>
 /// <remarks>
-/// Evidence with zero weight, evidence dated after <c>asOf</c>, and repeated retrospective IDs are
-/// ignored. The rules are applied in this order; the first that matches decides:
+/// Evidence with zero weight and evidence dated after <c>asOf</c> are ignored. A retrospective ID that
+/// appears more than once counts once if every copy is identical; copies that differ (for example one
+/// supporting and one contradicting) are rejected, so the result never depends on input order.
+/// The rules are applied in this order; the first that matches decides:
 /// <list type="number">
 /// <item><description><b>Untested</b>: no supporting and no contradicting retrospective.</description></item>
 /// <item><description><b>Retired</b>: weighted contradiction exceeds weighted support, or the latest
 /// supporting retrospective is more than 24 months old (or there is none).</description></item>
-/// <item><description><b>Contested</b>: contradiction reaches half of support (2 × contradiction ≥ support, contradiction &gt; 0).</description></item>
+/// <item><description><b>Contested</b>: contradiction reaches half of support (2 × contradiction ≥ support, contradiction &gt; 0).
+/// The tie, support exactly twice contradiction, is Contested.</description></item>
 /// <item><description><b>Adopted</b>: supporting retrospectives from at least 3 distinct owners (6 for a permissive learning),
 /// covering at least 3 distinct instruments or at least 3 distinct calendar quarters, with support ≥ 2 × contradiction.</description></item>
 /// <item><description><b>Hypothesis</b>: anything else with support, including three or more supporting retrospectives
@@ -48,14 +51,25 @@ public static class LearningLifecycle
     };
 
     /// <summary>Evaluates the status in one context.</summary>
+    /// <exception cref="ArgumentException">One retrospective ID appears with different details.</exception>
     public static LearningAssessment Evaluate(LearningDirection direction, IEnumerable<RetroEvidence> evidence, DateTimeOffset asOf)
     {
         ArgumentNullException.ThrowIfNull(evidence);
         int ownersRequired = OwnersRequired(direction);
 
-        List<RetroEvidence> counted = [.. evidence
-            .Where(e => e.Weight > 0 && e.At <= asOf)
-            .DistinctBy(e => e.RetrospectiveId)];
+        List<RetroEvidence> distinct = [];
+        foreach (IGrouping<Domain.Identifiers.QxId, RetroEvidence> copies in evidence.GroupBy(e => e.RetrospectiveId))
+        {
+            RetroEvidence first = copies.First();
+            if (copies.Any(c => c != first))
+            {
+                throw new ArgumentException($"Retrospective {copies.Key} appears more than once with different details; pass each retrospective once.", nameof(evidence));
+            }
+
+            distinct.Add(first);
+        }
+
+        List<RetroEvidence> counted = [.. distinct.Where(e => e.Weight > 0 && e.At <= asOf)];
         List<RetroEvidence> supporting = [.. counted.Where(e => e.Stance == EvidenceStance.Supports)];
         List<RetroEvidence> contradicting = [.. counted.Where(e => e.Stance == EvidenceStance.Contradicts)];
 

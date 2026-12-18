@@ -7,13 +7,20 @@ using System.Numerics;
 namespace Quorix.Domain.Identifiers;
 
 /// <summary>
-/// A 64-bit, time-sortable identifier: the high 48 bits are milliseconds since the Unix epoch and the
-/// low 16 bits a sequence number. It is written as 13 fixed-width Crockford base32 characters, so
-/// ordinal string order equals numeric order equals creation order.
+/// A 64-bit, time-sortable identifier, written as 13 fixed-width Crockford base32 characters so that
+/// ordinal string order equals numeric order equals the order of (milliseconds, instance, sequence).
 /// </summary>
 /// <remarks>
+/// <para>Bit layout, most significant first:</para>
+/// <list type="bullet">
+/// <item><description>48 bits: milliseconds since the Unix epoch.</description></item>
+/// <item><description>4 bits: the generating instance (0-15), so two instances never produce the same ID in the same millisecond.</description></item>
+/// <item><description>12 bits: a per-instance sequence within the millisecond (0-4,095).</description></item>
+/// </list>
+/// <para>
 /// 13 characters carry 65 bits; the top bit is always zero, so the first character is 0-F.
 /// Parsing is case-insensitive; <see cref="ToString()"/> always writes upper case.
+/// </para>
 /// </remarks>
 public readonly struct QxId :
     IEquatable<QxId>,
@@ -24,8 +31,19 @@ public readonly struct QxId :
     /// <summary>Characters in the encoded form.</summary>
     public const int EncodedLength = 13;
 
+    /// <summary>Bits used by the instance part.</summary>
+    public const int InstanceBits = 4;
+
     /// <summary>Bits used by the sequence part.</summary>
-    public const int SequenceBits = 16;
+    public const int SequenceBits = 12;
+
+    /// <summary>The largest instance number.</summary>
+    public const int MaxInstance = (1 << InstanceBits) - 1;
+
+    /// <summary>The largest sequence number within one millisecond and instance.</summary>
+    public const int MaxSequence = (1 << SequenceBits) - 1;
+
+    private const int TimestampShift = InstanceBits + SequenceBits;
 
     /// <summary>The largest timestamp an ID can carry, in milliseconds since the Unix epoch (year 10889).</summary>
     public const long MaxUnixMilliseconds = (1L << 48) - 1;
@@ -39,32 +57,41 @@ public readonly struct QxId :
     public ulong Value => _value;
 
     /// <summary>Milliseconds since the Unix epoch at which the ID was created.</summary>
-    public long UnixMilliseconds => (long)(_value >> SequenceBits);
+    public long UnixMilliseconds => (long)(_value >> TimestampShift);
 
     /// <summary>The creation time encoded in the ID.</summary>
     public DateTimeOffset Timestamp => DateTimeOffset.FromUnixTimeMilliseconds(UnixMilliseconds);
 
-    /// <summary>The sequence part, which orders IDs created in the same millisecond.</summary>
-    public ushort Sequence => (ushort)(_value & 0xFFFF);
+    /// <summary>The instance that generated the ID (0-15).</summary>
+    public int Instance => (int)((_value >> SequenceBits) & MaxInstance);
 
-    /// <summary>Builds an ID from a timestamp and a sequence number.</summary>
-    /// <exception cref="ArgumentOutOfRangeException">The timestamp is before 1970 or after <see cref="MaxUnixMilliseconds"/>.</exception>
-    public static QxId Create(long unixMilliseconds, ushort sequence)
+    /// <summary>The sequence part, which orders IDs created by one instance in the same millisecond (0-4,095).</summary>
+    public int Sequence => (int)(_value & MaxSequence);
+
+    /// <summary>Builds an ID from a timestamp, an instance number and a sequence number.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The timestamp is before 1970 or after <see cref="MaxUnixMilliseconds"/>, or the instance or sequence is out of range.
+    /// </exception>
+    public static QxId Create(long unixMilliseconds, int instance, int sequence)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(unixMilliseconds);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(unixMilliseconds, MaxUnixMilliseconds);
-        return new QxId(((ulong)unixMilliseconds << SequenceBits) | sequence);
+        ArgumentOutOfRangeException.ThrowIfNegative(instance);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(instance, MaxInstance);
+        ArgumentOutOfRangeException.ThrowIfNegative(sequence);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(sequence, MaxSequence);
+        return new QxId(((ulong)unixMilliseconds << TimestampShift) | ((ulong)(uint)instance << SequenceBits) | (uint)sequence);
     }
 
-    /// <inheritdoc cref="Create(long, ushort)"/>
-    public static QxId Create(DateTimeOffset timestamp, ushort sequence) =>
-        Create(timestamp.ToUnixTimeMilliseconds(), sequence);
+    /// <inheritdoc cref="Create(long, int, int)"/>
+    public static QxId Create(DateTimeOffset timestamp, int instance, int sequence) =>
+        Create(timestamp.ToUnixTimeMilliseconds(), instance, sequence);
 
     /// <summary>The smallest ID created at <paramref name="timestamp"/>; useful as an inclusive range bound.</summary>
-    public static QxId MinAt(DateTimeOffset timestamp) => Create(timestamp, ushort.MinValue);
+    public static QxId MinAt(DateTimeOffset timestamp) => Create(timestamp, 0, 0);
 
     /// <summary>The largest ID created at <paramref name="timestamp"/>; useful as an inclusive range bound.</summary>
-    public static QxId MaxAt(DateTimeOffset timestamp) => Create(timestamp, ushort.MaxValue);
+    public static QxId MaxAt(DateTimeOffset timestamp) => Create(timestamp, MaxInstance, MaxSequence);
 
     /// <summary>Writes the 13-character Crockford base32 form.</summary>
     public override string ToString()

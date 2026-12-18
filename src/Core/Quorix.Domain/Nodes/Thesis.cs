@@ -60,10 +60,10 @@ public sealed record Thesis(
     public const int MaxConviction = 5;
 
     /// <summary>Claims; never default.</summary>
-    public ImmutableArray<Claim> Claims { get; init; } = Claims.IsDefault ? [] : Claims;
+    public ImmutableArray<Claim> Claims { get; init => field = value.IsDefault ? [] : value; } = Claims.IsDefault ? [] : Claims;
 
     /// <summary>Evidence; never default.</summary>
-    public ImmutableArray<Evidence> Evidence { get; init; } = Evidence.IsDefault ? [] : Evidence;
+    public ImmutableArray<Evidence> Evidence { get; init => field = value.IsDefault ? [] : value; } = Evidence.IsDefault ? [] : Evidence;
 
     /// <summary>This version as a reference.</summary>
     public VersionRef Ref => new(Id, Version);
@@ -77,16 +77,16 @@ public sealed record Thesis(
     /// a reference to this version and <paramref name="publishedAt"/>. This version is not modified.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// The change moves the thesis to another agent or instrument (publish a new thesis instead), or
+    /// The change moves the thesis to another agent, owner or instrument (publish a new thesis instead), or
     /// reuses a claim ID from this version (published claims never change, so a revision's claims are new).
     /// </exception>
     public Thesis Revise(Func<Thesis, Thesis> change, DateTimeOffset publishedAt)
     {
         ArgumentNullException.ThrowIfNull(change);
         Thesis changed = change(this);
-        if (changed.AgentId != AgentId || changed.Instrument != Instrument)
+        if (changed.AgentId != AgentId || changed.OwnerId != OwnerId || changed.Instrument != Instrument)
         {
-            throw new ArgumentException("A revision keeps the agent and the instrument; publish a new thesis instead.", nameof(change));
+            throw new ArgumentException("A revision keeps the agent, the owner and the instrument; publish a new thesis instead.", nameof(change));
         }
 
         HashSet<QxId> published = [.. Claims.Select(c => c.Id)];

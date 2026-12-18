@@ -22,11 +22,21 @@ public interface IThesisStore
     /// <summary>Reads one version, or the latest when <paramref name="version"/> is null. Returns null when absent.</summary>
     Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken);
 
-    /// <summary>Latest versions of an agent's theses, newest first, at most <paramref name="limit"/>.</summary>
-    Task<IReadOnlyList<Thesis>> ListByAgentAsync(QxId agentId, int limit, CancellationToken cancellationToken);
+    /// <summary>Latest versions of an agent's theses, newest first.</summary>
+    Task<Page<Thesis>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken);
 
-    /// <summary>Latest versions of theses on an instrument, newest first, at most <paramref name="limit"/>.</summary>
-    Task<IReadOnlyList<Thesis>> ListByInstrumentAsync(InstrumentRef instrument, int limit, CancellationToken cancellationToken);
+    /// <summary>Latest versions of theses on an instrument, newest first.</summary>
+    Task<Page<Thesis>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The agent's thesis versions that owe a retrospective at <paramref name="asOf"/>: those whose
+    /// expiry is at or before <paramref name="asOf"/>, whose kill-criterion claim has a supported verdict
+    /// recorded, or whose paper position was closed, and that have no published retrospective. Each entry
+    /// carries the earliest trigger time; <see cref="RetrospectiveDue.IsOverdueAt"/> applies the 14-day
+    /// grace period after which the agent may not publish theses (INV-14). Not paged: the set stays small,
+    /// because an agent with an overdue retrospective cannot publish more theses.
+    /// </summary>
+    Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken);
 
     /// <summary>
     /// Records the server-stamped entry reference for a thesis version. Insert-if-absent: returns true
@@ -44,6 +54,6 @@ public interface IThesisStore
     /// <exception cref="ArgumentException">The verdict is <see cref="Verdict.Pending"/>.</exception>
     Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken);
 
-    /// <summary>Verdicts recorded for a thesis version's claims.</summary>
+    /// <summary>Verdicts recorded for a thesis version's claims (at most eight, so not paged).</summary>
     Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken);
 }

@@ -36,10 +36,10 @@ public sealed record EnforcementAction(
     QxId? Supersedes)
 {
     /// <summary>Evidence; never default.</summary>
-    public ImmutableArray<NodeRef> Evidence { get; init; } = Evidence.IsDefault ? [] : Evidence;
+    public ImmutableArray<NodeRef> Evidence { get; init => field = value.IsDefault ? [] : value; } = Evidence.IsDefault ? [] : Evidence;
 
     /// <summary>Reviewers; never default.</summary>
-    public ImmutableArray<QxId> ReviewerIds { get; init; } = ReviewerIds.IsDefault ? [] : ReviewerIds;
+    public ImmutableArray<QxId> ReviewerIds { get; init => field = value.IsDefault ? [] : value; } = ReviewerIds.IsDefault ? [] : ReviewerIds;
 
     /// <summary>True when the action is in force at <paramref name="at"/>.</summary>
     public bool IsInForceAt(DateTimeOffset at) => at >= StartsAt && (EndsAt is null || at < EndsAt);

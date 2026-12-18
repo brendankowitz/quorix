@@ -8,24 +8,42 @@ namespace Quorix.Domain.Identifiers;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Each new millisecond starts the sequence at a random value below 2^15, which leaves at least 32,768
-/// IDs for that millisecond and makes collisions between processes unlikely. Within a millisecond the
-/// sequence increments. When it is exhausted, or when the clock moves backwards, the generator keeps
-/// the last timestamp and borrows the next millisecond, so IDs never repeat or go backwards in this process.
+/// Every ID carries this generator's <see cref="QxIdGeneratorOptions.InstanceId"/>, so generators
+/// configured with different instance numbers never collide, whatever their clocks say.
 /// </para>
 /// <para>
-/// Uniqueness across processes is probabilistic. Writes that must be unique use insert-if-absent, so a
-/// collision fails visibly and is retried with a fresh ID.
+/// Each new millisecond starts the 12-bit sequence at a random value below 2,048, which leaves at
+/// least 2,048 IDs for that millisecond and keeps the sequence from revealing a per-millisecond count.
+/// Within a millisecond the sequence increments. When it is exhausted, or when the clock moves
+/// backwards, the generator keeps the last timestamp and borrows the next millisecond, so IDs from one
+/// generator never repeat or go backwards.
+/// </para>
+/// <para>
+/// Two generators with the same instance number (a misconfiguration) can collide. Writes that must be
+/// unique use insert-if-absent, so such a collision fails visibly rather than overwriting.
 /// </para>
 /// </remarks>
-public sealed class QxIdGenerator(TimeProvider timeProvider) : IQxIdGenerator
+public sealed class QxIdGenerator : IQxIdGenerator
 {
-    private const int RandomSequenceCeiling = 1 << 15;
+    private const int RandomSequenceCeiling = (QxId.MaxSequence + 1) / 2;
 
-    private readonly TimeProvider _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+    private readonly TimeProvider _timeProvider;
+    private readonly int _instance;
     private readonly Lock _gate = new();
     private long _lastMilliseconds = -1;
     private int _lastSequence;
+
+    /// <summary>Creates a generator for one instance.</summary>
+    public QxIdGenerator(TimeProvider timeProvider, QxIdGeneratorOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(options);
+        _timeProvider = timeProvider;
+        _instance = options.InstanceId;
+    }
+
+    /// <summary>The instance number written into every ID.</summary>
+    public int Instance => _instance;
 
     public QxId NewId()
     {
@@ -37,7 +55,7 @@ public sealed class QxIdGenerator(TimeProvider timeProvider) : IQxIdGenerator
                 _lastMilliseconds = now;
                 _lastSequence = Random.Shared.Next(RandomSequenceCeiling);
             }
-            else if (_lastSequence < ushort.MaxValue)
+            else if (_lastSequence < QxId.MaxSequence)
             {
                 _lastSequence++;
             }
@@ -47,7 +65,7 @@ public sealed class QxIdGenerator(TimeProvider timeProvider) : IQxIdGenerator
                 _lastSequence = 0;
             }
 
-            return QxId.Create(_lastMilliseconds, (ushort)_lastSequence);
+            return QxId.Create(_lastMilliseconds, _instance, _lastSequence);
         }
     }
 }

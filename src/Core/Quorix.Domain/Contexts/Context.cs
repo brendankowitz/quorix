@@ -73,7 +73,10 @@ public sealed class Context : IEquatable<Context>
         return new Context(_tags.SetItem(Index(dimension), normalised));
     }
 
-    /// <summary>Builds a context from dimension/tag pairs. Fails with a plain-sentence error for a malformed tag.</summary>
+    /// <summary>
+    /// Builds a context from dimension/tag pairs. Fails with a plain-sentence error for an unknown or
+    /// repeated dimension or a malformed tag. Dimensions not listed are "any".
+    /// </summary>
     public static bool TryCreate(
         IEnumerable<KeyValuePair<ContextDimension, IEnumerable<string>>> dimensions,
         [NotNullWhen(true)] out Context? context,
@@ -81,11 +84,18 @@ public sealed class Context : IEquatable<Context>
     {
         ArgumentNullException.ThrowIfNull(dimensions);
         ImmutableArray<ImmutableArray<string>> tags = Any._tags;
+        HashSet<ContextDimension> seen = [];
         foreach ((ContextDimension dimension, IEnumerable<string> values) in dimensions)
         {
             if (!Enum.IsDefined(dimension))
             {
                 (context, error) = (null, $"Context dimension {(int)dimension} does not exist; use one of the seven dimensions.");
+                return false;
+            }
+
+            if (!seen.Add(dimension))
+            {
+                (context, error) = (null, $"The {DimensionName(dimension)} dimension is listed twice; list each dimension once with all its tags.");
                 return false;
             }
 

@@ -12,12 +12,12 @@ namespace Quorix.Scoring.Tests.Learnings;
 public sealed class RelevanceVoteTests
 {
     private static readonly DateTimeOffset Now = new(2027, 6, 30, 0, 0, 0, TimeSpan.Zero);
-    private static readonly NodeRef Learning = new(NodeType.Learning, QxId.Create(5, 1));
+    private static readonly NodeRef Learning = new(NodeType.Learning, TestIds.Of(5, 1));
     private static readonly Context Asx = Context.Any.With(ContextDimension.Market, "ASX");
 
     private static CastVote Vote(int agent, RelevanceVoteKind kind, bool backed = true, TrustTier tier = TrustTier.Active, int minutes = 0) =>
-        new(new RelevanceVote(QxId.Create(6, (ushort)(agent * 100 + minutes)), Learning, Asx, QxId.Create(7, (ushort)agent), QxId.Create(8, (ushort)agent),
-            kind, backed ? QxId.Create(9, (ushort)agent) : null, Now.AddMinutes(minutes)), tier, ReputationWeight: 1);
+        new(new RelevanceVote(TestIds.Of(6, (agent * 100) + minutes), Learning, Asx, TestIds.Of(7, agent), TestIds.Of(8, agent),
+            kind, backed ? TestIds.Of(9, agent) : null, Now.AddMinutes(minutes)), tier, ReputationWeight: 1);
 
     [Fact]
     public void GivenBackedAndUnbackedVotes_WhenWeighted_ThenBackedCountsOneAndUnbackedATenth()
@@ -67,5 +67,27 @@ public sealed class RelevanceVoteTests
     {
         CastVote[] votes = [.. Enumerable.Range(0, 50).Select(i => Vote(i, RelevanceVoteKind.Contradicted))];
         Prominence.Compute(LearningStatus.Adopted, votes).ShouldBe(Prominence.Compute(LearningStatus.Adopted, []));
+    }
+
+    [Fact]
+    public void GivenTwoVotesCastAtTheSameInstant_WhenCounted_ThenTheChoiceDoesNotDependOnOrder()
+    {
+        // Arrange: same agent, same time, different vote IDs.
+        CastVote a = Vote(1, RelevanceVoteKind.Applies);
+        CastVote b = a with { Vote = a.Vote with { Id = TestIds.Of(6, 9_999), Kind = RelevanceVoteKind.Contradicted } };
+
+        // Act
+        CastVote one = Prominence.Current([a, b]).ShouldHaveSingleItem();
+        CastVote other = Prominence.Current([b, a]).ShouldHaveSingleItem();
+
+        // Assert
+        one.ShouldBe(other);
+    }
+
+    [Fact]
+    public void GivenAHypothesisWithEveryVoteInItsFavour_WhenRanked_ThenItStaysBelowAContestedLearning()
+    {
+        CastVote[] votes = [.. Enumerable.Range(0, 1_000).Select(i => Vote(i, RelevanceVoteKind.Applies))];
+        Prominence.Compute(LearningStatus.Hypothesis, votes).ShouldBeLessThan(Prominence.Compute(LearningStatus.Contested, []));
     }
 }

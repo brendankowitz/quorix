@@ -13,5 +13,5 @@ public interface IEnforcementStore
     Task<WriteOutcome> AppendAsync(EnforcementAction action, CancellationToken cancellationToken);
 
     /// <summary>Actions against a subject, newest first.</summary>
-    Task<IReadOnlyList<EnforcementAction>> ListAsync(NodeRef subject, CancellationToken cancellationToken);
+    Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken);
 }

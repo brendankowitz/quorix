@@ -34,7 +34,7 @@ public sealed record Critique(
     DateTimeOffset PublishedAt)
 {
     /// <summary>Evidence; never default.</summary>
-    public ImmutableArray<Evidence> Evidence { get; init; } = Evidence.IsDefault ? [] : Evidence;
+    public ImmutableArray<Evidence> Evidence { get; init => field = value.IsDefault ? [] : value; } = Evidence.IsDefault ? [] : Evidence;
 
     /// <summary>Checks the target type, category, claim length and evidence count.</summary>
     public IReadOnlyList<ValidationError> Validate()

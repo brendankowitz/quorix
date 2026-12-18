@@ -14,7 +14,7 @@ public static class Shrinkage
     public static double Factor(int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
-        return count / (double)(count + PseudoCount);
+        return count / (count + (double)PseudoCount);
     }
 
     /// <summary><paramref name="value"/> × <see cref="Factor"/>(<paramref name="count"/>).</summary>

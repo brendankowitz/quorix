@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 
@@ -19,7 +20,7 @@ public interface ILearningStore
     Task<Versioned<LearningContextState>?> GetStateAsync(QxId learningId, string contextHash, CancellationToken cancellationToken);
 
     /// <summary>The status in every context where the learning has been evaluated.</summary>
-    Task<IReadOnlyList<LearningContextState>> ListStatesAsync(QxId learningId, CancellationToken cancellationToken);
+    Task<Page<LearningContextState>> ListStatesAsync(QxId learningId, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
     /// Writes the status in one context. With <paramref name="expected"/> null the write is an insert
@@ -27,4 +28,11 @@ public interface ILearningStore
     /// it replaces the state only if the stored token equals <paramref name="expected"/>.
     /// </summary>
     Task<ConditionalWriteResult> SaveStateAsync(LearningContextState state, VersionToken? expected, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Per-context states of learnings whose context includes <paramref name="tag"/> in
+    /// <paramref name="dimension"/>, optionally only those with <paramref name="status"/>, most prominent
+    /// first (the ByContext projection). Used by prior art.
+    /// </summary>
+    Task<Page<LearningContextState>> ListByContextAsync(ContextDimension dimension, string tag, LearningStatus? status, int limit, string? continuationToken, CancellationToken cancellationToken);
 }

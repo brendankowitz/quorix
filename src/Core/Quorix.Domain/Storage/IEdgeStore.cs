@@ -16,8 +16,8 @@ public interface IEdgeStore
     Task AddAsync(Edge edge, CancellationToken cancellationToken);
 
     /// <summary>Edges leaving <paramref name="from"/>, optionally of one type.</summary>
-    Task<IReadOnlyList<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, CancellationToken cancellationToken);
+    Task<Page<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>Edges arriving at <paramref name="target"/>, optionally of one type.</summary>
-    Task<IReadOnlyList<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, CancellationToken cancellationToken);
+    Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken);
 }

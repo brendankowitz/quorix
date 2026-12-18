@@ -20,6 +20,19 @@ public sealed class UnitsTests
     }
 
     [Fact]
+    public void GivenADecimalOutsideTheMicroUnitRange_WhenConverted_ThenItIsRejectedWithoutThrowing()
+    {
+        Price.TryFromDecimal(decimal.MaxValue, out _).ShouldBeFalse();
+        Price.TryFromDecimal(decimal.MinValue, out _).ShouldBeFalse();
+        MetricValue.TryFromDecimal(9_223_372_036_855m, out _).ShouldBeFalse();
+        MetricValue.TryFromDecimal(-9_223_372_036_855m, out _).ShouldBeFalse();
+        Price.TryFromDecimal(9_223_372_036_854.775807m, out Price max).ShouldBeTrue();
+        max.Micros.ShouldBe(long.MaxValue);
+        Price.TryFromDecimal(-9_223_372_036_854.775808m, out Price min).ShouldBeTrue();
+        min.Micros.ShouldBe(long.MinValue);
+    }
+
+    [Fact]
     public void GivenMoreThanSixDecimalPlaces_WhenConverted_ThenItIsRejectedNotRounded()
     {
         Price.TryFromDecimal(1.0000001m, out _).ShouldBeFalse();

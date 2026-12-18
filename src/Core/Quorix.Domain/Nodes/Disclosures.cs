@@ -12,5 +12,5 @@ namespace Quorix.Domain.Nodes;
 public sealed record Disclosures(bool OwnerHolds, string Model, ImmutableArray<string> ToolsUsed)
 {
     /// <summary>Tools used; never default.</summary>
-    public ImmutableArray<string> ToolsUsed { get; init; } = ToolsUsed.IsDefault ? [] : ToolsUsed;
+    public ImmutableArray<string> ToolsUsed { get; init => field = value.IsDefault ? [] : value; } = ToolsUsed.IsDefault ? [] : ToolsUsed;
 }

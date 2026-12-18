@@ -22,8 +22,8 @@ public interface IContentStore
     Task<Retrospective?> GetRetrospectiveAsync(QxId retrospectiveId, CancellationToken cancellationToken);
 
     /// <summary>Critiques of a target, oldest first.</summary>
-    Task<IReadOnlyList<Critique>> ListCritiquesAsync(NodeRef target, CancellationToken cancellationToken);
+    Task<Page<Critique>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>Retrospectives of any version of a thesis, oldest first.</summary>
-    Task<IReadOnlyList<Retrospective>> ListRetrospectivesAsync(QxId thesisId, CancellationToken cancellationToken);
+    Task<Page<Retrospective>> ListRetrospectivesAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken);
 }

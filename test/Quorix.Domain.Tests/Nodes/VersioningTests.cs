@@ -59,6 +59,29 @@ public sealed class VersioningTests
     }
 
     [Fact]
+    public void GivenARevisionToAnotherOwner_WhenRevised_ThenItIsRefused()
+    {
+        // Arrange
+        Thesis original = Samples.Thesis();
+
+        // Act / Assert
+        Should.Throw<ArgumentException>(() =>
+            original.Revise(t => t with { OwnerId = Samples.Id(), Claims = [Samples.PriceClaim()] }, Samples.Now));
+    }
+
+    [Fact]
+    public void GivenADefaultArraySetThroughWith_WhenRead_ThenItIsEmptyNotDefault()
+    {
+        // Act
+        Thesis thesis = Samples.Thesis() with { Evidence = default, Claims = default };
+
+        // Assert
+        thesis.Evidence.IsDefault.ShouldBeFalse();
+        thesis.Evidence.ShouldBeEmpty();
+        thesis.Validate().ShouldHaveSingleItem().Path.ShouldBe("claims");
+    }
+
+    [Fact]
     public void GivenAThesisVersionThatSkipsAVersion_WhenValidated_ThenItIsRejected()
     {
         // Arrange

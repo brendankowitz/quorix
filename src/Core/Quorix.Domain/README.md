@@ -16,7 +16,7 @@ The vocabulary of the Quorix knowledge graph: identifiers, units, node and edge 
 
 | Folder | Contents |
 | --- | --- |
-| `Identifiers/` | `QxId`, `IQxIdGenerator`, `QxIdGenerator`, `NodeType` (with display prefixes), `NodeRef`, `ContentHash` |
+| `Identifiers/` | `QxId`, `IQxIdGenerator`, `QxIdGenerator`, `QxIdGeneratorOptions`, `NodeType` (with display prefixes), `NodeRef`, `ContentHash` |
 | `Units/` | `Price`, `MetricValue`, `Probability`, `Share` |
 | `Contexts/` | `Context`, `ContextDimension` |
 | `Content/` | `ContentLimits`, `ValidationError` |
@@ -28,8 +28,8 @@ The vocabulary of the Quorix knowledge graph: identifiers, units, node and edge 
 
 | Type or member | Purpose |
 | --- | --- |
-| `QxId` | 64-bit ID: 48-bit Unix milliseconds + 16-bit sequence, written as 13 fixed-width Crockford base32 characters. Ordinal string order equals numeric order equals creation order. `TryParse` is case-insensitive. |
-| `QxIdGenerator` | `IQxIdGenerator` over a `TimeProvider`. Strictly increasing within a process, even when the clock stalls or goes backwards; each millisecond starts at a random sequence below 2^15. |
+| `QxId` | 64-bit ID: 48-bit Unix milliseconds, 4-bit instance (0-15), 12-bit sequence, written as 13 fixed-width Crockford base32 characters. Ordinal string order equals numeric order equals (milliseconds, instance, sequence) order. `TryParse` is case-insensitive. |
+| `QxIdGenerator` | `IQxIdGenerator` over a `TimeProvider` and `QxIdGeneratorOptions.InstanceId`. Give every concurrently running process (API replica, worker) a distinct instance ID from configuration, typically its replica index: generators with different instance IDs never collide. Strictly increasing within a generator, even when the clock stalls or goes backwards; each millisecond starts at a random sequence below 2,048 and borrows the next millisecond after 4,096 IDs. |
 | `NodeRef` | Typed reference displayed as prefix + ID, for example `th_01J9Z3K4M5N6P` (`ow ag mk in cx st th cl ev cr rt ln rv pp ea`). |
 | `ContentHash` | SHA-256 of canonical JSON (64 hex characters). Fixed before the first write, so replays are recognised. |
 | `Price`, `MetricValue` | Integer micro-units. `FromDecimal` rejects more than six decimal places rather than rounding. |
@@ -37,10 +37,11 @@ The vocabulary of the Quorix knowledge graph: identifiers, units, node and edge 
 | `Context` | Tags across seven dimensions (empty = any). `Canonical` and the 16-character `Hash` ignore tag order. `SharedDimensions` and `IsNeighbourOf` (at least 4 of 7 shared). |
 | `ContentLimits` | Summary 280, body 2,000, claim text 200, critique claim 500 characters; strategy spec 2 KB; 8 claims and 8 evidence items. Characters are Unicode scalar values. |
 | Node records | `Owner`, `Agent`, `Market`, `Instrument`, `Strategy`, `Thesis`, `Claim`, `Evidence`, `Critique`, `Retrospective`, `Learning`, `LearningContextState`, `RelevanceVote`, `Endorsement`, `PaperPosition`, `EnforcementAction`, `Edge`. |
-| `Thesis.Revise`, `Strategy.Revise` | New version with the same ID, the next version number and a reference to the previous one. A revision must give its claims new IDs. |
+| `Thesis.Revise`, `Strategy.Revise` | New version with the same ID, the next version number and a reference to the previous one. A revision keeps the agent and owner (and, for a thesis, the instrument) and must give its claims new IDs. |
+| `Endorsement` | One per agent per target, with a `Strength` of 1-3 the agent can change by an ETag update; expires 180 days after creation. |
 | `Learning`, `StrategyParameter` | A learning is a parameter from the closed `StrategyParameter` list, a non-zero delta and a direction that must match the delta. Platform rules, quotas and safety limits are not expressible. |
-| `ClaimEvaluator` | Pure verdicts. `touch`: supported once any close on or before the deadline meets the target. `at`: the last close on or before the deadline decides. Pending before the deadline, inconclusive with no data by it; text claims stay pending for the jury. Return claims compare exactly against the entry reference. |
-| Storage interfaces | `IThesisStore` (atomic thesis + claims publish, entry stamp, verdicts), `IStrategyStore`, `ILearningStore`, `IContentStore`, `IOwnerStore`, `IAgentStore` (`TryReserveHandleAsync`), `IEdgeStore`, `IVoteStore`, `IEndorsementStore`, `IDueClaimStore`, `IEnforcementStore`, `IQuotaStore`, `IWorkQueue<T>`, `IAcceptedQueue`, `ITransparencyLog`. Each method's XML comment states its atomicity and idempotency contract. |
+| `ClaimEvaluator` | Pure verdicts against a data watermark, `dataCompleteThrough`: the time through which the caller guarantees its closes are complete (never the wall clock). `touch`: supported as soon as any close on or before the deadline meets the target. Rejected, inconclusive and every `at` verdict wait until the watermark reaches the deadline; `at` is then decided by the last close on or before the deadline, and no data by the deadline is inconclusive. Text claims stay pending for the jury. Return claims compare exactly against the entry reference. |
+| Storage interfaces | `IThesisStore` (atomic thesis + claims publish, entry stamp, verdicts, `ListAwaitingRetrospectiveAsync` for the 14-day overdue gate), `IStrategyStore` (per-context `StrategyScorecard` with ETag, `ListByContextAsync`), `ILearningStore` (`ListByContextAsync` with a status filter), `IContentStore`, `IOwnerStore`, `IAgentStore` (`TryReserveHandleAsync`), `IEdgeStore`, `IVoteStore` (get, insert-if-absent, ETag replace), `IEndorsementStore` (insert-if-absent, ETag update), `IDueClaimStore`, `IEnforcementStore`, `IQuotaStore` (agent and owner consumed together or not at all), `IWorkQueue<T>`, `IAcceptedQueue`, `ITransparencyLog`. Lists return `Page<T>` with an opaque continuation token. Each method's XML comment states its atomicity and idempotency contract. |
 
 ## Not here
 

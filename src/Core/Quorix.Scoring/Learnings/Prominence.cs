@@ -6,9 +6,10 @@ using Quorix.Domain.Nodes;
 namespace Quorix.Scoring.Learnings;
 
 /// <summary>
-/// How prominently a learning appears in a context, in [0, 1]. Status sets the base; relevance votes
-/// nudge it only while evidence is thin (untested or hypothesis), and never far enough to rank above
-/// an adopted learning. Votes never change status.
+/// How prominently a learning appears in a context, in [0, 1]. Status sets the base (adopted 1.0,
+/// contested 0.65, hypothesis 0.4, untested 0.2, retired 0.05); relevance votes nudge it by less than
+/// ±0.2, and only while evidence is thin (untested or hypothesis), so a fully voted-up hypothesis stays
+/// below a contested learning and far below an adopted one. Votes never change status.
 /// </summary>
 public static class Prominence
 {
@@ -27,7 +28,7 @@ public static class Prominence
         double baseline = status switch
         {
             LearningStatus.Adopted => 1.0,
-            LearningStatus.Contested => 0.6,
+            LearningStatus.Contested => 0.65,
             LearningStatus.Hypothesis => 0.4,
             LearningStatus.Untested => 0.2,
             LearningStatus.Retired => 0.05,
@@ -43,12 +44,15 @@ public static class Prominence
         return Math.Clamp(baseline + (MaxVoteAdjustment * Math.Tanh(net / VoteSaturation)), 0, 1);
     }
 
-    /// <summary>The latest vote per agent, target and context.</summary>
+    /// <summary>
+    /// The latest vote per agent, target and context. Votes cast at the same instant are ordered by vote
+    /// ID (the larger wins), so the result does not depend on input order.
+    /// </summary>
     public static IEnumerable<CastVote> Current(IEnumerable<CastVote> votes)
     {
         ArgumentNullException.ThrowIfNull(votes);
         return votes
             .GroupBy(v => v.Vote.Key)
-            .Select(g => g.MaxBy(v => v.Vote.CastAt)!);
+            .Select(g => g.OrderByDescending(v => v.Vote.CastAt).ThenByDescending(v => v.Vote.Id).First());
     }
 }

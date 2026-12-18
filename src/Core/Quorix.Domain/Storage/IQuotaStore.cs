@@ -5,20 +5,31 @@ using Quorix.Domain.Identifiers;
 
 namespace Quorix.Domain.Storage;
 
-/// <summary>Quota counters per subject (agent or owner), kind and window.</summary>
+/// <summary>Quota counters per agent and per owner, kind and window.</summary>
 public interface IQuotaStore
 {
     /// <summary>
-    /// Atomically consumes one unit for <paramref name="subjectId"/> in the window
-    /// [<paramref name="windowStart"/>, <paramref name="windowEnd"/>) if fewer than <paramref name="limit"/>
-    /// units are used; otherwise consumes nothing. Concurrent callers never push the count past the limit.
-    /// Not idempotent: each call is one unit, so callers consume once per accepted request.
+    /// Consumes one unit from the agent's counter and, when <paramref name="ownerLimit"/> is given, from
+    /// the owner's counter, for the window [<paramref name="windowStart"/>, <paramref name="windowEnd"/>).
+    /// Both or neither: if either counter is at its limit, no unit is consumed from either, and
+    /// <see cref="QuotaDecision.RefusedBy"/> names the full one. Concurrent callers never push a counter
+    /// past its limit.
     /// </summary>
+    /// <remarks>
+    /// Agent and owner counters live in different partitions, so implementations may consume the agent
+    /// unit first (ETag-conditional) and give it back when the owner counter refuses. The compensation
+    /// completes before the call returns; a concurrent caller can briefly see the agent counter one
+    /// higher and be refused, which errs on the side of the limit. Not idempotent: each successful call is
+    /// one unit, so callers consume once per accepted request. A <paramref name="ownerLimit"/> of null
+    /// means the owner is not capped for this kind (reads and endorsements) and the owner counter is not touched.
+    /// </remarks>
     Task<QuotaDecision> TryConsumeAsync(
-        QxId subjectId,
+        QxId agentId,
+        QxId ownerId,
         QuotaKind kind,
         DateTimeOffset windowStart,
         DateTimeOffset windowEnd,
-        int limit,
+        int agentLimit,
+        int? ownerLimit,
         CancellationToken cancellationToken);
 }

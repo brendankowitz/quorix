@@ -18,25 +18,44 @@ public sealed class LearningLifecycleTests
 
     private static int _retro;
 
-    private static QxId Owner(int n) => QxId.Create(1, (ushort)n);
+    private static QxId Owner(int n) => TestIds.Of(1, n);
 
     private static RetroEvidence Support(int owner, int instrument, double weight = 1, int monthsAgo = 1) =>
-        new(QxId.Create(2, (ushort)++_retro), Owner(owner), Instruments[instrument], EvidenceStance.Supports, weight, AsOf.AddMonths(-monthsAgo));
+        new(TestIds.Of(2, Interlocked.Increment(ref _retro)), Owner(owner), Instruments[instrument], EvidenceStance.Supports, weight, AsOf.AddMonths(-monthsAgo));
 
     private static RetroEvidence Contradict(int owner, int instrument, double weight = 1, int monthsAgo = 1) =>
         Support(owner, instrument, weight, monthsAgo) with { Stance = EvidenceStance.Contradicts };
 
-    private static readonly Gen<RetroEvidence> AnyEvidence =
-        Gen.Select(Gen.Int[0, 65_535], Gen.Int[0, 7], Gen.Int[0, 4], Gen.Enum<EvidenceStance>(), Gen.Double[0, 3], Gen.Int[-2, 30])
-            .Select(t => new RetroEvidence(
-                QxId.Create(3, (ushort)t.Item1), Owner(t.Item2), Instruments[t.Item3], t.Item4, t.Item5, AsOf.AddMonths(-t.Item6)));
+    /// <summary>Evidence arrays with unique retrospective IDs, built from per-item parts.</summary>
+    private static Gen<RetroEvidence[]> EvidenceArrays(Gen<EvidenceStance> stance, Gen<double> weight, Gen<int> monthsAgo, int maxCount) =>
+        Gen.Select(Gen.Int[0, 7], Gen.Int[0, 4], stance, weight, monthsAgo)
+            .Array[0, maxCount]
+            .Select(items => items.Select((t, i) => new RetroEvidence(
+                TestIds.Of(3, i), Owner(t.Item1), Instruments[t.Item2], t.Item3, t.Item4, AsOf.AddMonths(-t.Item5))).ToArray());
+
+    /// <summary>Anything: random stances, weights (including zero) and dates (including future and stale).</summary>
+    private static readonly Gen<RetroEvidence[]> AnyEvidence =
+        EvidenceArrays(Gen.Enum<EvidenceStance>(), Gen.Double[0, 3], Gen.Int[-2, 30], 30);
+
+    /// <summary>Mostly recent, supporting evidence from up to eight owners, so adoption is common.</summary>
+    private static readonly Gen<RetroEvidence[]> MostlySupporting =
+        EvidenceArrays(
+            Gen.Int[0, 9].Select(n => n < 9 ? EvidenceStance.Supports : EvidenceStance.Contradicts),
+            Gen.Double[0.5, 2],
+            Gen.Int[0, 12],
+            20);
+
+    private static readonly Gen<RetroEvidence[]> Evidence = Gen.OneOf(AnyEvidence, MostlySupporting);
 
     private static readonly Gen<CastVote> AnyVote =
         Gen.Select(Gen.Int[0, 20], Gen.Enum<RelevanceVoteKind>(), Gen.Bool, Gen.Enum<TrustTier>(), Gen.Double[0, 5])
             .Select(t => new CastVote(
-                new RelevanceVote(QxId.Create(4, (ushort)t.Item1), new NodeRef(NodeType.Learning, Owner(99)), Context.Any,
+                new RelevanceVote(TestIds.Of(4, t.Item1), new NodeRef(NodeType.Learning, Owner(99)), Context.Any,
                     Owner(t.Item1), Owner(t.Item1), t.Item2, t.Item3 ? Owner(500) : null, AsOf.AddDays(-t.Item1)),
                 t.Item4, t.Item5));
+
+    private static bool HasRecentSupport(IEnumerable<RetroEvidence> evidence) =>
+        evidence.Any(e => e.Stance == EvidenceStance.Supports && e.Weight > 0 && e.At <= AsOf && e.At > AsOf.AddMonths(-LearningLifecycle.SupportLapseMonths));
 
     [Fact]
     public void GivenNoEvidence_WhenEvaluated_ThenTheLearningIsUntested()
@@ -97,7 +116,7 @@ public sealed class LearningLifecycleTests
     }
 
     [Fact]
-    public void GivenContradictionAtHalfOfSupport_WhenEvaluated_ThenTheLearningIsContested()
+    public void GivenSupportExactlyTwiceContradiction_WhenEvaluated_ThenTheTieIsContested()
     {
         RetroEvidence[] evidence = [Support(0, 0), Support(1, 1), Support(2, 2), Support(3, 3), Contradict(4, 4), Contradict(5, 0)];
         LearningLifecycle.Evaluate(LearningDirection.Conservative, evidence, AsOf).Status.ShouldBe(LearningStatus.Contested);
@@ -120,7 +139,7 @@ public sealed class LearningLifecycleTests
     }
 
     [Fact]
-    public void GivenZeroWeightOrFutureOrDuplicateEvidence_WhenEvaluated_ThenItIsIgnored()
+    public void GivenZeroWeightOrFutureOrIdenticalDuplicateEvidence_WhenEvaluated_ThenItIsIgnored()
     {
         // Arrange
         RetroEvidence supported = Support(0, 0);
@@ -135,9 +154,22 @@ public sealed class LearningLifecycleTests
     }
 
     [Fact]
-    public void GivenAnyEvidence_WhenAdopted_ThenEnoughDistinctOwnersSupportedItForItsDirection()
+    public void GivenOneRetrospectiveBothSupportingAndContradicting_WhenEvaluated_ThenItIsRejectedRegardlessOfOrder()
     {
-        Gen.Select(AnyEvidence.Array[0, 30], Gen.Enum<LearningDirection>()).Sample((evidence, direction) =>
+        // Arrange
+        RetroEvidence supporting = Support(0, 0);
+        RetroEvidence contradicting = supporting with { Stance = EvidenceStance.Contradicts };
+
+        // Act / Assert
+        Should.Throw<ArgumentException>(() => LearningLifecycle.Evaluate(LearningDirection.Conservative, [supporting, contradicting], AsOf));
+        Should.Throw<ArgumentException>(() => LearningLifecycle.Evaluate(LearningDirection.Conservative, [contradicting, supporting], AsOf));
+    }
+
+    [Fact]
+    public void GivenAnyEvidence_WhenAdopted_ThenEnoughDistinctOwnersAndCoverageSupportedItForItsDirection()
+    {
+        int adopted = 0;
+        Gen.Select(Evidence, Gen.Enum<LearningDirection>()).Sample((evidence, direction) =>
         {
             // Act
             LearningAssessment assessment = LearningLifecycle.Evaluate(direction, evidence, AsOf);
@@ -145,19 +177,23 @@ public sealed class LearningLifecycleTests
             // Assert
             if (assessment.Status == LearningStatus.Adopted)
             {
+                Interlocked.Increment(ref adopted);
                 int owners = evidence
                     .Where(e => e.Stance == EvidenceStance.Supports && e.Weight > 0 && e.At <= AsOf)
                     .Select(e => e.OwnerId).Distinct().Count();
                 owners.ShouldBeGreaterThanOrEqualTo(direction == LearningDirection.Permissive ? 6 : 3);
                 Math.Max(assessment.DistinctInstruments, assessment.DistinctPeriods).ShouldBeGreaterThanOrEqualTo(3);
+                assessment.WeightedSupport.ShouldBeGreaterThanOrEqualTo(2 * assessment.WeightedContradiction);
             }
         });
+
+        adopted.ShouldBeGreaterThan(0, "the generator must produce adopted learnings for this property to mean anything");
     }
 
     [Fact]
     public void GivenAnyEvidence_WhenContradictionExceedsHalfOfSupport_ThenTheLearningIsNeverAdopted()
     {
-        Gen.Select(AnyEvidence.Array[0, 30], Gen.Enum<LearningDirection>()).Sample((evidence, direction) =>
+        Gen.Select(Evidence, Gen.Enum<LearningDirection>()).Sample((evidence, direction) =>
         {
             // Act
             LearningAssessment assessment = LearningLifecycle.Evaluate(direction, evidence, AsOf);
@@ -176,9 +212,51 @@ public sealed class LearningLifecycleTests
     }
 
     [Fact]
+    public void GivenContradictionAtLeastHalfOfButNotAboveSupportWithRecentSupport_WhenEvaluated_ThenTheLearningIsContested()
+    {
+        int contested = 0;
+        Gen.Select(Evidence, Gen.Enum<LearningDirection>()).Sample((evidence, direction) =>
+        {
+            // Act
+            LearningAssessment a = LearningLifecycle.Evaluate(direction, evidence, AsOf);
+
+            // Assert
+            double s = a.WeightedSupport;
+            double c = a.WeightedContradiction;
+            if (c > 0 && c * 2 >= s && c <= s && HasRecentSupport(evidence))
+            {
+                Interlocked.Increment(ref contested);
+                a.Status.ShouldBe(LearningStatus.Contested);
+            }
+        });
+
+        contested.ShouldBeGreaterThan(0);
+    }
+
+    [Fact]
+    public void GivenOneOrTwoRecentSupportingRetrospectivesAndNoSeriousContradiction_WhenEvaluated_ThenTheLearningIsAHypothesis()
+    {
+        int hypotheses = 0;
+        Gen.Select(Evidence, Gen.Enum<LearningDirection>()).Sample((evidence, direction) =>
+        {
+            // Act
+            LearningAssessment a = LearningLifecycle.Evaluate(direction, evidence, AsOf);
+
+            // Assert
+            if (a.SupportingRetrospectives is 1 or 2 && a.WeightedContradiction * 2 < a.WeightedSupport && HasRecentSupport(evidence))
+            {
+                Interlocked.Increment(ref hypotheses);
+                a.Status.ShouldBe(LearningStatus.Hypothesis);
+            }
+        });
+
+        hypotheses.ShouldBeGreaterThan(0);
+    }
+
+    [Fact]
     public void GivenAnyEvidenceAndAnyVotes_WhenAssessed_ThenTheStatusIsTheSameAsWithoutVotes()
     {
-        Gen.Select(AnyEvidence.Array[0, 20], AnyVote.Array[0, 20], Gen.Enum<LearningDirection>()).Sample((evidence, votes, direction) =>
+        Gen.Select(Evidence, AnyVote.Array[0, 20], Gen.Enum<LearningDirection>()).Sample((evidence, votes, direction) =>
         {
             // Act
             LearningContextView withVotes = LearningLifecycle.Assess(direction, evidence, votes, AsOf);

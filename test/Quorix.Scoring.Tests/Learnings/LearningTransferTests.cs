@@ -46,4 +46,18 @@ public sealed class LearningTransferTests
         LearningTransfer.IsAssumedToTransfer(asx, [us]).ShouldBeTrue();
         LearningTransfer.IsAssumedToTransfer(Unrelated(1), [us]).ShouldBeFalse();
     }
+
+    [Fact]
+    public void GivenManyAdoptedContexts_WhenChecked_ThenTheBoundedSearchStillFindsFiveUnrelatedOnes()
+    {
+        // Arrange: 200 near-identical contexts first, then five unrelated ones far past the exact-search bound.
+        Context[] contexts =
+        [
+            .. Enumerable.Range(0, 200).Select(i => Unrelated(0).With(ContextDimension.Regime, $"r{i}")),
+            .. Enumerable.Range(1, 5).Select(Unrelated),
+        ];
+
+        // Act / Assert
+        LearningTransfer.IsGeneral(contexts).ShouldBeTrue();
+    }
 }

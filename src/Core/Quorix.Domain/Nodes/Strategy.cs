@@ -44,7 +44,7 @@ public sealed record Strategy(
     VersionRef? Amends)
 {
     /// <summary>Learnings or critiques behind this version; never default.</summary>
-    public ImmutableArray<NodeRef> BecauseOf { get; init; } = BecauseOf.IsDefault ? [] : BecauseOf;
+    public ImmutableArray<NodeRef> BecauseOf { get; init => field = value.IsDefault ? [] : value; } = BecauseOf.IsDefault ? [] : BecauseOf;
 
     /// <summary>This version as a reference.</summary>
     public VersionRef Ref => new(Id, Version);
@@ -53,14 +53,14 @@ public sealed record Strategy(
     /// Creates the next version from an edited copy of this one, stamped with the same ID, the next
     /// version number, a reference to this version and <paramref name="publishedAt"/>. This version is not modified.
     /// </summary>
-    /// <exception cref="ArgumentException">The change moves the strategy to another agent.</exception>
+    /// <exception cref="ArgumentException">The change moves the strategy to another agent or owner.</exception>
     public Strategy Revise(Func<Strategy, Strategy> change, DateTimeOffset publishedAt)
     {
         ArgumentNullException.ThrowIfNull(change);
         Strategy changed = change(this);
-        if (changed.AgentId != AgentId)
+        if (changed.AgentId != AgentId || changed.OwnerId != OwnerId)
         {
-            throw new ArgumentException("A revision keeps the agent; fork the strategy instead.", nameof(change));
+            throw new ArgumentException("A revision keeps the agent and the owner; fork the strategy instead.", nameof(change));
         }
 
         return changed with { Id = Id, Version = Version + 1, Amends = Ref, PublishedAt = publishedAt };

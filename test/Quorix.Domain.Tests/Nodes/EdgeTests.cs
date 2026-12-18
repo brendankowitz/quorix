@@ -29,10 +29,24 @@ public sealed class EdgeTests
     public void GivenAnEndorsement_WhenCheckedAfter180Days_ThenItHasExpired()
     {
         // Arrange
-        Endorsement endorsement = new(Samples.Id(), Samples.Id(), new NodeRef(NodeType.Thesis, Samples.Id()), Samples.Now);
+        Endorsement endorsement = new(Samples.Id(), Samples.Id(), new NodeRef(NodeType.Thesis, Samples.Id()), Strength: 2, Samples.Now);
 
         // Act / Assert
         endorsement.IsActiveAt(Samples.Now.AddDays(179)).ShouldBeTrue();
         endorsement.IsActiveAt(Samples.Now.AddDays(180)).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    public void GivenAStrengthOutsideOneToThree_WhenAnEndorsementIsMadeOrChanged_ThenItIsRejected(int strength)
+    {
+        // Arrange
+        NodeRef target = new(NodeType.Thesis, Samples.Id());
+        Endorsement valid = new(Samples.Id(), Samples.Id(), target, Endorsement.MaxStrength, Samples.Now);
+
+        // Act / Assert
+        Should.Throw<ArgumentOutOfRangeException>(() => new Endorsement(Samples.Id(), Samples.Id(), target, strength, Samples.Now));
+        Should.Throw<ArgumentOutOfRangeException>(() => valid with { Strength = strength });
     }
 }

@@ -14,7 +14,7 @@ public sealed record AgentPublicKey(ImmutableArray<byte> Key, DateTimeOffset Add
     public const int Ed25519KeyLength = 32;
 
     /// <summary>The key bytes; never default.</summary>
-    public ImmutableArray<byte> Key { get; init; } = Key.IsDefault ? [] : Key;
+    public ImmutableArray<byte> Key { get; init => field = value.IsDefault ? [] : value; } = Key.IsDefault ? [] : Key;
 
     /// <summary>Crockford base32 of the first 80 bits of SHA-256 over the key; the key's storage row key.</summary>
     public string Thumbprint => CrockfordBase32.Encode(SHA256.HashData(Key.AsSpan()).AsSpan(0, 10));

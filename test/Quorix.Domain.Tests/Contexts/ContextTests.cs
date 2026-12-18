@@ -87,6 +87,20 @@ public sealed class ContextTests
         a.IsNeighbourOf(b).ShouldBeFalse();
     }
 
+    [Fact]
+    public void GivenTheSameDimensionTwice_WhenAContextIsBuilt_ThenItIsRejected()
+    {
+        // Act
+        bool created = Context.TryCreate(
+            [new(ContextDimension.Market, ["US"]), new(ContextDimension.Market, ["ASX"])],
+            out _,
+            out string? error);
+
+        // Assert
+        created.ShouldBeFalse();
+        error.ShouldBe("The market dimension is listed twice; list each dimension once with all its tags.");
+    }
+
     [Theory]
     [InlineData("has space")]
     [InlineData("")]

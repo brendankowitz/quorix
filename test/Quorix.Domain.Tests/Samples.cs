@@ -14,9 +14,13 @@ internal static class Samples
 {
     public static readonly DateTimeOffset Now = new(2026, 12, 18, 14, 0, 0, TimeSpan.Zero);
 
-    private static ushort _sequence;
+    private static long _counter;
 
-    public static QxId Id() => QxId.Create(Now, ++_sequence);
+    public static QxId Id()
+    {
+        long n = Interlocked.Increment(ref _counter);
+        return QxId.Create(Now.ToUnixTimeMilliseconds() + (n / (QxId.MaxSequence + 1)), 0, (int)(n % (QxId.MaxSequence + 1)));
+    }
 
     public static Context Context { get; } = Context.Any
         .With(ContextDimension.Market, "US")

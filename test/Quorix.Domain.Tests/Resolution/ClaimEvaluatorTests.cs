@@ -20,20 +20,21 @@ public sealed class ClaimEvaluatorTests
     private static readonly Gen<ClaimCondition> Condition =
         Gen.Select(Gen.Enum<ComparisonOp>(), Gen.Enum<ClaimTest>(), (op, test) => new ClaimCondition(op, Target, test, Deadline));
 
-    private static readonly Gen<DateTimeOffset> AsOf = Gen.Int[-60, 30].Select(day => Deadline.AddDays(day));
+    /// <summary>A data watermark: the time through which the observations are complete.</summary>
+    private static readonly Gen<DateTimeOffset> Watermark = Gen.Int[-60, 30].Select(day => Deadline.AddDays(day));
 
     [Fact]
-    public void GivenASupportedTouchClaim_WhenMoreObservationsArriveLater_ThenItStaysSupported()
+    public void GivenASupportedTouchClaim_WhenMoreObservationsArriveAndTheWatermarkAdvances_ThenItStaysSupported()
     {
-        Gen.Select(Observation.Array[0, 20], Observation.Array[0, 20], AsOf, Gen.Int[0, 40], Gen.Enum<ComparisonOp>())
-            .Sample((seen, later, asOf, laterDays, op) =>
+        Gen.Select(Observation.Array[0, 20], Observation.Array[0, 20], Watermark, Gen.Int[0, 40], Gen.Enum<ComparisonOp>())
+            .Sample((seen, later, watermark, laterDays, op) =>
             {
                 // Arrange
                 ClaimCondition touch = new(op, Target, ClaimTest.Touch, Deadline);
-                Verdict before = ClaimEvaluator.Evaluate(touch, seen, asOf);
+                Verdict before = ClaimEvaluator.Evaluate(touch, seen, watermark);
 
                 // Act
-                Verdict after = ClaimEvaluator.Evaluate(touch, [.. seen, .. later], asOf.AddDays(laterDays));
+                Verdict after = ClaimEvaluator.Evaluate(touch, [.. seen, .. later], watermark.AddDays(laterDays));
 
                 // Assert
                 return before != Verdict.Supported || after == Verdict.Supported;
@@ -41,11 +42,11 @@ public sealed class ClaimEvaluatorTests
     }
 
     [Fact]
-    public void GivenTheDeadlineHasPassed_WhenAnAtClaimIsEvaluated_ThenItEqualsTheConditionOnTheLastCloseByTheDeadline()
+    public void GivenDataCompleteThroughTheDeadline_WhenAnAtClaimIsEvaluated_ThenItEqualsTheConditionOnTheLastCloseByTheDeadline()
     {
         Gen.Select(Observation.Array[1, 20], Gen.Enum<ComparisonOp>(), Gen.Int[0, 30]).Sample((observations, op, daysAfter) =>
         {
-            // Arrange: distinct timestamps, at least one on or before the deadline.
+            // Arrange: distinct timestamps.
             MetricObservation[] distinct = [.. observations.DistinctBy(o => o.At)];
             ClaimCondition at = new(op, Target, ClaimTest.At, Deadline);
             MetricObservation[] byDeadline = [.. distinct.Where(o => o.At <= Deadline)];
@@ -62,16 +63,15 @@ public sealed class ClaimEvaluatorTests
     }
 
     [Fact]
-    public void GivenTheDeadlineHasNotPassed_WhenNoKnownCloseMeetsTheClaim_ThenItIsPending()
+    public void GivenDataIncompleteThroughTheDeadline_WhenNoCloseMeetsTheClaim_ThenItIsPending()
     {
         Gen.Select(Condition, Observation.Array[0, 20], Gen.Int[-60, -1]).Sample((condition, observations, day) =>
         {
             // Arrange
-            DateTimeOffset asOf = Deadline.AddDays(day);
-            bool touched = observations.Any(o => o.At <= asOf && condition.IsMetBy(o.Value));
+            bool touched = observations.Any(o => o.At <= Deadline && condition.IsMetBy(o.Value));
 
             // Act
-            Verdict verdict = ClaimEvaluator.Evaluate(condition, observations, asOf);
+            Verdict verdict = ClaimEvaluator.Evaluate(condition, observations, Deadline.AddDays(day));
 
             // Assert
             verdict.ShouldBe(condition.Test == ClaimTest.Touch && touched ? Verdict.Supported : Verdict.Pending);
@@ -79,22 +79,29 @@ public sealed class ClaimEvaluatorTests
     }
 
     [Fact]
-    public void GivenAnyClaimAndData_WhenEvaluated_ThenObservationsAfterTheDeadlineAndAfterAsOfAreIgnored()
+    public void GivenAWatermarkBeforeTheDeadline_WhenAnyClaimIsEvaluated_ThenItIsNeverRejectedOrInconclusive()
     {
-        Gen.Select(Condition, Observation.Array[0, 20], AsOf).Sample((condition, observations, asOf) =>
+        Gen.Select(Condition, Observation.Array[0, 20], Gen.Int[-60, -1]).Sample((condition, observations, day) =>
+            ClaimEvaluator.Evaluate(condition, observations, Deadline.AddDays(day)) is Verdict.Pending or Verdict.Supported);
+    }
+
+    [Fact]
+    public void GivenAnyClaimAndData_WhenEvaluated_ThenObservationsAfterTheDeadlineAreIgnored()
+    {
+        Gen.Select(Condition, Observation.Array[0, 20], Watermark).Sample((condition, observations, watermark) =>
         {
             // Arrange
-            MetricObservation[] known = [.. observations.Where(o => o.At <= Deadline && o.At <= asOf)];
+            MetricObservation[] byDeadline = [.. observations.Where(o => o.At <= Deadline)];
 
             // Act / Assert
-            ClaimEvaluator.Evaluate(condition, observations, asOf).ShouldBe(ClaimEvaluator.Evaluate(condition, known, asOf));
+            ClaimEvaluator.Evaluate(condition, observations, watermark).ShouldBe(ClaimEvaluator.Evaluate(condition, byDeadline, watermark));
         });
     }
 
     [Theory]
     [InlineData(ClaimTest.Touch)]
     [InlineData(ClaimTest.At)]
-    public void GivenNoDataByTheDeadline_WhenEvaluatedAfterIt_ThenTheClaimIsInconclusive(ClaimTest test)
+    public void GivenNoDataByTheDeadline_WhenDataIsCompleteThroughIt_ThenTheClaimIsInconclusive(ClaimTest test)
     {
         // Arrange
         ClaimCondition condition = new(ComparisonOp.Ge, Target, test, Deadline);
@@ -105,7 +112,7 @@ public sealed class ClaimEvaluatorTests
     }
 
     [Fact]
-    public void GivenATouchClaimMetBeforeTheDeadline_WhenEvaluatedEarly_ThenItIsSupportedAtOnce()
+    public void GivenATouchClaimMetBeforeTheDeadline_WhenDataIsCompleteOnlyThatFar_ThenItIsSupportedAtOnce()
     {
         // Arrange
         Claim claim = Samples.PriceClaim() with { By = Deadline };
@@ -116,7 +123,7 @@ public sealed class ClaimEvaluatorTests
     }
 
     [Fact]
-    public void GivenATouchClaimNeverMet_WhenEvaluatedAfterTheDeadline_ThenItIsRejected()
+    public void GivenATouchClaimNeverMet_WhenDataIsCompleteThroughTheDeadline_ThenItIsRejected()
     {
         // Arrange
         Claim claim = Samples.PriceClaim() with { By = Deadline };

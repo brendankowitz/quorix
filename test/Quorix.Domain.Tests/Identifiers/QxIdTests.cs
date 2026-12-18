@@ -9,7 +9,8 @@ namespace Quorix.Domain.Tests.Identifiers;
 public sealed class QxIdTests
 {
     private static readonly Gen<long> Milliseconds = Gen.Long[0, QxId.MaxUnixMilliseconds];
-    private static readonly Gen<ushort> Sequences = Gen.UShort;
+    private static readonly Gen<int> Instances = Gen.Int[0, QxId.MaxInstance];
+    private static readonly Gen<int> Sequences = Gen.Int[0, QxId.MaxSequence];
 
     [Fact]
     public void GivenAnyId_WhenEncodedAndParsed_ThenItRoundTripsAt13Characters()
@@ -32,24 +33,31 @@ public sealed class QxIdTests
     }
 
     [Fact]
-    public void GivenAnyTwoCreationTimes_WhenIdsAreEncoded_ThenStringOrderEqualsCreationOrder()
+    public void GivenAnyTwoCreationTimes_WhenIdsAreEncoded_ThenStringOrderEqualsMillisecondThenInstanceThenSequenceOrder()
     {
-        Gen.Select(Milliseconds, Sequences, Milliseconds, Sequences).Sample((msA, seqA, msB, seqB) =>
+        Gen<(long Ms, int Instance, int Sequence)> parts = Gen.Select(Milliseconds, Instances, Sequences);
+        Gen.Select(parts, parts).Sample((pa, pb) =>
         {
             // Arrange
-            QxId a = QxId.Create(msA, seqA);
-            QxId b = QxId.Create(msB, seqB);
+            QxId a = QxId.Create(pa.Ms, pa.Instance, pa.Sequence);
+            QxId b = QxId.Create(pb.Ms, pb.Instance, pb.Sequence);
 
             // Act
             int stringOrder = Math.Sign(string.CompareOrdinal(a.ToString(), b.ToString()));
-            int creationOrder = Math.Sign(msA != msB ? msA.CompareTo(msB) : seqA.CompareTo(seqB));
+            int creationOrder = Math.Sign(pa.CompareTo(pb));
 
             // Assert
             stringOrder.ShouldBe(creationOrder);
             Math.Sign(a.CompareTo(b)).ShouldBe(creationOrder);
-            a.UnixMilliseconds.ShouldBe(msA);
-            a.Sequence.ShouldBe(seqA);
+            (a.UnixMilliseconds, a.Instance, a.Sequence).ShouldBe(pa);
         });
+    }
+
+    [Fact]
+    public void GivenAnInstanceOrSequenceOutOfRange_WhenCreatingAnId_ThenItThrows()
+    {
+        Should.Throw<ArgumentOutOfRangeException>(() => QxId.Create(0, QxId.MaxInstance + 1, 0));
+        Should.Throw<ArgumentOutOfRangeException>(() => QxId.Create(0, 0, QxId.MaxSequence + 1));
     }
 
     [Theory]
@@ -82,7 +90,7 @@ public sealed class QxIdTests
     [Fact]
     public void GivenATimeBeforeTheEpoch_WhenCreatingAnId_ThenItThrows()
     {
-        Should.Throw<ArgumentOutOfRangeException>(() => QxId.Create(-1, 0));
+        Should.Throw<ArgumentOutOfRangeException>(() => QxId.Create(-1, 0, 0));
     }
 
     [Fact]
@@ -92,7 +100,7 @@ public sealed class QxIdTests
         DateTimeOffset at = new(2026, 12, 18, 10, 0, 0, TimeSpan.Zero);
 
         // Act
-        QxId id = QxId.Create(at, 1234);
+        QxId id = QxId.Create(at, 7, 1234);
 
         // Assert
         id.ShouldBeGreaterThanOrEqualTo(QxId.MinAt(at));

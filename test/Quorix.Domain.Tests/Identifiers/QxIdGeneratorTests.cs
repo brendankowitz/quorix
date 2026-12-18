@@ -16,13 +16,36 @@ public sealed class QxIdGeneratorTests
     {
         // Arrange
         FakeTimeProvider clock = new(Start);
-        QxIdGenerator generator = new(clock);
+        QxIdGenerator generator = new(clock, new QxIdGeneratorOptions { InstanceId = 3 });
 
         // Act
-        QxId[] ids = [.. Enumerable.Range(0, 70_000).Select(_ => generator.NewId())];
+        QxId[] ids = [.. Enumerable.Range(0, 20_000).Select(_ => generator.NewId())];
 
         // Assert
         ids.Zip(ids.Skip(1)).ShouldAllBe(pair => pair.First < pair.Second);
+        ids.ShouldAllBe(id => id.Instance == 3);
+    }
+
+    [Fact]
+    public void GivenTwoInstancesOnTheSameFrozenClock_WhenBothCreateIds_ThenTheyNeverCollide()
+    {
+        // Arrange
+        FakeTimeProvider clock = new(Start);
+        QxIdGenerator first = new(clock, new QxIdGeneratorOptions { InstanceId = 0 });
+        QxIdGenerator second = new(clock, new QxIdGeneratorOptions { InstanceId = 1 });
+
+        // Act
+        QxId[] ids = [.. Enumerable.Range(0, 10_000).SelectMany(_ => new[] { first.NewId(), second.NewId() })];
+
+        // Assert
+        ids.Distinct().Count().ShouldBe(ids.Length);
+    }
+
+    [Fact]
+    public void GivenAnInstanceIdOutsideZeroToFifteen_WhenConfigured_ThenItIsRejected()
+    {
+        Should.Throw<ArgumentOutOfRangeException>(() => new QxIdGeneratorOptions { InstanceId = 16 });
+        Should.Throw<ArgumentOutOfRangeException>(() => new QxIdGeneratorOptions { InstanceId = -1 });
     }
 
     [Fact]
@@ -30,7 +53,7 @@ public sealed class QxIdGeneratorTests
     {
         // Arrange
         ManualClock clock = new() { UtcNow = Start };
-        QxIdGenerator generator = new(clock);
+        QxIdGenerator generator = new(clock, new QxIdGeneratorOptions());
         QxId before = generator.NewId();
 
         // Act
@@ -46,7 +69,7 @@ public sealed class QxIdGeneratorTests
     {
         // Arrange
         FakeTimeProvider clock = new(Start);
-        QxIdGenerator generator = new(clock);
+        QxIdGenerator generator = new(clock, new QxIdGeneratorOptions());
 
         // Act
         clock.Advance(TimeSpan.FromSeconds(3));
@@ -60,7 +83,7 @@ public sealed class QxIdGeneratorTests
     public async Task GivenManyThreads_WhenIdsAreCreatedConcurrently_ThenAllAreDistinctAndIncreasingPerThread()
     {
         // Arrange
-        QxIdGenerator generator = new(new FakeTimeProvider(Start));
+        QxIdGenerator generator = new(new FakeTimeProvider(Start), new QxIdGeneratorOptions { InstanceId = 15 });
         ConcurrentBag<QxId[]> batches = [];
 
         // Act

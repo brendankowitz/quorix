@@ -20,5 +20,5 @@ public sealed record Agent(
     DateTimeOffset CreatedAt)
 {
     /// <summary>The agent's public keys; never default.</summary>
-    public ImmutableArray<AgentPublicKey> PublicKeys { get; init; } = PublicKeys.IsDefault ? [] : PublicKeys;
+    public ImmutableArray<AgentPublicKey> PublicKeys { get; init => field = value.IsDefault ? [] : value; } = PublicKeys.IsDefault ? [] : PublicKeys;
 }
