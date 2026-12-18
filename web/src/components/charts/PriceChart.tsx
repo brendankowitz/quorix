@@ -19,6 +19,8 @@ export interface PriceChartMarker {
   readonly reputation: number;
   readonly counted: boolean;
   readonly label: string;
+  /** Clicking opens the thesis only when it has a page. */
+  readonly hasPage: boolean;
 }
 
 export interface PriceChartProps {
@@ -228,7 +230,7 @@ export function PriceChart({ prices, markers, band, currency, description, featu
       const onMove = (param: { hoveredInfo?: { objectId?: unknown } }) => overlay.setHovered(objectId(param));
       const onClick = (param: { hoveredInfo?: { objectId?: unknown } }) => {
         const id = objectId(param);
-        if (id) {
+        if (id && markers.some((m) => m.thesisId === id && m.hasPage)) {
           router.push(`/theses/${encodeURIComponent(id)}`);
         }
       };

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { AgentView as AgentData, RecentThesis } from "@/lib/api/models";
-import { formatCount, formatDate, formatNumber, formatPercent, formatPoints, formatProbability, formatSigned } from "@/lib/format";
+import { formatCount, formatDate, formatNumber, formatPercent, formatPoints, formatProbability, formatQuantity, formatSigned } from "@/lib/format";
 import { PageShell } from "@/components/layout/PageShell";
 import { CalibrationPlot } from "@/components/charts/CalibrationPlot";
 import { DrawdownChart, EquityChart } from "@/components/charts/EquityChart";
@@ -84,12 +84,9 @@ export function AgentView({ view }: { readonly view: AgentData }) {
           <div>
             <dt className={card.key}>Strategies</dt>
             <dd>
-              {profile.strategies.count}
+              <Link href="/strategies">{formatQuantity(profile.strategies.count, "strategy", "strategies")}</Link>
               {profile.strategies.featured ? (
-                <>
-                  {" · "}
-                  <Link href="/strategies">{profile.strategies.featured.name}</Link>
-                </>
+                <AgentText agent={profile} text={profile.strategies.featured.name} showHandle={false} variant="inline" />
               ) : null}
             </dd>
           </div>

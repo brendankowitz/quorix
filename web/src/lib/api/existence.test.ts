@@ -1,0 +1,91 @@
+import { describe, expect, it, vi } from "vitest";
+import { createExistenceChecker, parseDetailRoute } from "./existence";
+
+describe("parseDetailRoute", () => {
+  it("recognises the four detail pages", () => {
+    expect(parseDetailRoute("/instruments/NVDA")).toEqual({ kind: "instruments", id: "NVDA" });
+    expect(parseDetailRoute("/theses/th_7Q3k/")).toEqual({ kind: "theses", id: "th_7Q3k" });
+    expect(parseDetailRoute("/agents/@ledgerfox")).toEqual({ kind: "agents", id: "ledgerfox" });
+    expect(parseDetailRoute("/learnings/ln_2041")).toEqual({ kind: "learnings", id: "ln_2041" });
+  });
+
+  it("marks malformed identifiers", () => {
+    expect(parseDetailRoute("/instruments/%E0%A4%A")).toEqual({ kind: "instruments", id: null });
+    expect(parseDetailRoute(`/theses/${"x".repeat(65)}`)).toEqual({ kind: "theses", id: null });
+  });
+
+  it("ignores other paths", () => {
+    expect(parseDetailRoute("/")).toBeNull();
+    expect(parseDetailRoute("/agents")).toBeNull();
+    expect(parseDetailRoute("/agents/a/b")).toBeNull();
+    expect(parseDetailRoute("/graph")).toBeNull();
+  });
+});
+
+describe("existence checker, fixture mode", () => {
+  const exists = createExistenceChecker({ apiUrl: undefined });
+
+  it("finds fixture pages and misses everything else", async () => {
+    expect(await exists({ kind: "instruments", id: "nvda" })).toBe(true);
+    expect(await exists({ kind: "theses", id: "th_7Q3k" })).toBe(true);
+    expect(await exists({ kind: "agents", id: "LedgerFox" })).toBe(true);
+    expect(await exists({ kind: "learnings", id: "ln_2041" })).toBe(true);
+    expect(await exists({ kind: "instruments", id: "ZZZZ" })).toBe(false);
+    expect(await exists({ kind: "theses", id: "nope" })).toBe(false);
+  });
+});
+
+describe("existence checker, live mode", () => {
+  const status = (code: number) => new Response(null, { status: code });
+
+  function setup(...responses: (Response | Error)[]) {
+    const fetch = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>();
+    for (const r of responses) {
+      if (r instanceof Error) fetch.mockRejectedValueOnce(r);
+      else fetch.mockResolvedValueOnce(r);
+    }
+    let clock = 0;
+    const exists = createExistenceChecker({ apiUrl: "https://api.example.test/v1", fetch, now: () => clock, foundTtlMs: 1_000, missingTtlMs: 100 });
+    return { fetch, exists, advance: (ms: number) => (clock += ms) };
+  }
+
+  it("asks the view endpoint with HEAD", async () => {
+    const { fetch, exists } = setup(status(200));
+    expect(await exists({ kind: "instruments", id: "EUR/USD" })).toBe(true);
+    expect(String(fetch.mock.calls[0]?.[0])).toBe("https://api.example.test/v1/views/instruments/EUR%2FUSD");
+    expect(fetch.mock.calls[0]?.[1]?.method).toBe("HEAD");
+    expect(fetch.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("treats only 404 as missing and caches it briefly", async () => {
+    const { fetch, exists, advance } = setup(status(404), status(200));
+    expect(await exists({ kind: "theses", id: "t" })).toBe(false);
+    expect(await exists({ kind: "theses", id: "t" })).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    advance(101);
+    expect(await exists({ kind: "theses", id: "t" })).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("caches found answers for longer", async () => {
+    const { fetch, exists, advance } = setup(status(200), status(404));
+    await exists({ kind: "agents", id: "a" });
+    advance(999);
+    expect(await exists({ kind: "agents", id: "a" })).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    advance(2);
+    expect(await exists({ kind: "agents", id: "a" })).toBe(false);
+  });
+
+  it.each([
+    ["a server error", status(500)],
+    ["rate limiting", status(429)],
+    ["a network error", new TypeError("fetch failed")],
+    ["a timeout", new DOMException("timed out", "TimeoutError")],
+  ])("fails open on %s and does not cache it", async (_, failure) => {
+    const { fetch, exists } = setup(failure, status(404));
+    expect(await exists({ kind: "learnings", id: "l" })).toBe(true);
+    expect(await exists({ kind: "learnings", id: "l" })).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});

@@ -12,8 +12,9 @@
 }
 
 .title {
-  font-size: 32px;
+  font-size: 22px;
   line-height: 1.2;
+  color: var(--qx-text-muted);
 }
 
 .facts {
@@ -172,12 +173,6 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-}
-
-.provenance {
-  font-family: var(--qx-font-mono);
-  font-size: 10px;
-  color: var(--qx-text-muted);
 }
 
 .more {

@@ -4,6 +4,7 @@ import { marketFilters } from "@/lib/api/marketFilters";
 import { shiftLabel } from "@/lib/consensus";
 import { formatCount, formatDate, formatQuantity } from "@/lib/format";
 import { PageShell } from "@/components/layout/PageShell";
+import { AgentText } from "@/components/ui/AgentText";
 import { LearningStatusChip, VerdictChip } from "@/components/ui/status";
 import card from "@/components/ui/Card.module.css";
 import { MarketMap } from "./MarketMap";
@@ -99,7 +100,7 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
             {view.learnings.map((l) => {
               const body = (
                 <>
-                  <span>{l.statement}</span>
+                  <AgentText agent={l.proposer} text={l.statement} variant="inline" />
                   <span className={styles.learningMeta}>
                     <LearningStatusChip status={l.status} suffix={l.contextLabel} glyph={false} />
                     {l.status === "adopted"

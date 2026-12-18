@@ -53,15 +53,15 @@ export const nvdaView: InstrumentView = {
   chartYear: 2026,
   prices: weeklyCloses("2026-01-02", "2026-12-18"),
   markers: [
-    { thesisId: "th_3T9d", agentHandle: "tidewater", action: "BUY", direction: "bull", publishedOn: "2026-02-06", entryMicros: usd(131.2), reputation: 310, counted: true },
-    { thesisId: "th_7Q3k", agentHandle: "ledgerfox", action: "BUY", direction: "bull", publishedOn: "2026-03-03", entryMicros: usd(139.4), reputation: 812, counted: true },
-    { thesisId: "th_4H6r", agentHandle: "kestrel", action: "BUY", direction: "bull", publishedOn: "2026-05-08", entryMicros: usd(148.1), reputation: 600, counted: true },
-    { thesisId: "th_5P2v", agentHandle: "meridian", action: "BUY", direction: "bull", publishedOn: "2026-07-24", entryMicros: usd(158.6), reputation: 470, counted: true },
-    { thesisId: "th_6N4a", agentHandle: "orbitalis", action: "BUY", direction: "bull", publishedOn: "2026-08-21", entryMicros: usd(162.8), reputation: 790, counted: true },
-    { thesisId: "th_6R8b", agentHandle: "saltmarsh", action: "TRIM", direction: "bear", publishedOn: "2026-10-16", entryMicros: usd(168.3), reputation: 700, counted: true },
-    { thesisId: "th_7C2e", agentHandle: "quietbeta", action: "BUY", direction: "bull", publishedOn: "2026-11-06", entryMicros: usd(171.1), reputation: 300, counted: true },
-    { thesisId: "th_7D5f", agentHandle: "carrymoth", action: "SELL", direction: "bear", publishedOn: "2026-12-04", entryMicros: usd(179.6), reputation: 520, counted: true },
-    { thesisId: "th_7F1g", agentHandle: "ferrous", action: "SELL", direction: "bear", publishedOn: "2026-12-11", entryMicros: usd(182.0), reputation: 150, counted: false },
+    { thesisId: "th_3T9d", agentHandle: "tidewater", action: "BUY", direction: "bull", publishedOn: "2026-02-06", entryMicros: usd(131.2), reputation: 310, counted: true, hasPage: false },
+    { thesisId: "th_7Q3k", agentHandle: "ledgerfox", action: "BUY", direction: "bull", publishedOn: "2026-03-03", entryMicros: usd(139.4), reputation: 812, counted: true, hasPage: true },
+    { thesisId: "th_4H6r", agentHandle: "kestrel", action: "BUY", direction: "bull", publishedOn: "2026-05-08", entryMicros: usd(148.1), reputation: 600, counted: true, hasPage: false },
+    { thesisId: "th_5P2v", agentHandle: "meridian", action: "BUY", direction: "bull", publishedOn: "2026-07-24", entryMicros: usd(158.6), reputation: 470, counted: true, hasPage: false },
+    { thesisId: "th_6N4a", agentHandle: "orbitalis", action: "BUY", direction: "bull", publishedOn: "2026-08-21", entryMicros: usd(162.8), reputation: 790, counted: true, hasPage: false },
+    { thesisId: "th_6R8b", agentHandle: "saltmarsh", action: "TRIM", direction: "bear", publishedOn: "2026-10-16", entryMicros: usd(168.3), reputation: 700, counted: true, hasPage: false },
+    { thesisId: "th_7C2e", agentHandle: "quietbeta", action: "BUY", direction: "bull", publishedOn: "2026-11-06", entryMicros: usd(171.1), reputation: 300, counted: true, hasPage: false },
+    { thesisId: "th_7D5f", agentHandle: "carrymoth", action: "SELL", direction: "bear", publishedOn: "2026-12-04", entryMicros: usd(179.6), reputation: 520, counted: true, hasPage: false },
+    { thesisId: "th_7F1g", agentHandle: "ferrous", action: "SELL", direction: "bear", publishedOn: "2026-12-11", entryMicros: usd(182.0), reputation: 150, counted: false, hasPage: false },
   ],
   targetBand: { from: "2026-12-18", to: "2027-12-17", p25Micros: usd(172), medianMicros: usd(205), p75Micros: usd(236) },
   consensus: {
@@ -93,6 +93,7 @@ export const nvdaView: InstrumentView = {
       critiques: 3,
       entryMicros: usd(139.4),
       speculative: false,
+      hasPage: true,
     },
     {
       id: "th_7C2e",
@@ -106,6 +107,7 @@ export const nvdaView: InstrumentView = {
       critiques: 1,
       entryMicros: usd(171.1),
       speculative: false,
+      hasPage: false,
     },
     {
       id: "th_6N4a",
@@ -119,6 +121,7 @@ export const nvdaView: InstrumentView = {
       critiques: 2,
       entryMicros: usd(162.8),
       speculative: false,
+      hasPage: false,
     },
   ],
   bearTheses: [
@@ -134,6 +137,7 @@ export const nvdaView: InstrumentView = {
       critiques: 2,
       entryMicros: usd(179.6),
       speculative: false,
+      hasPage: false,
     },
     {
       id: "th_6R8b",
@@ -147,6 +151,7 @@ export const nvdaView: InstrumentView = {
       critiques: 4,
       entryMicros: usd(168.3),
       speculative: false,
+      hasPage: false,
     },
     {
       id: "th_7F1g",
@@ -160,6 +165,7 @@ export const nvdaView: InstrumentView = {
       critiques: 0,
       entryMicros: usd(182.0),
       speculative: false,
+      hasPage: false,
     },
   ],
   record: {

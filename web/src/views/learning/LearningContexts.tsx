@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import type { ContextEvidence, LearningView, RetrospectiveExcerpt } from "@/lib/api/models";
 import { formatMonthYear, formatNumber } from "@/lib/format";
 import { learningStatusInfo } from "@/components/ui/status";
-import { provenanceLabel } from "@/components/ui/AgentText";
+import { AgentText } from "@/components/ui/AgentText";
 import card from "@/components/ui/Card.module.css";
 import { cellKey, cellSummary, contextLabel } from "./contexts";
 import styles from "./LearningView.module.css";
@@ -170,13 +170,12 @@ function EvidenceLists({ evidence, expanded, onExpand }: { readonly evidence: Co
 function Excerpt({ retro }: { readonly retro: RetrospectiveExcerpt }) {
   return (
     <li className={styles.retro}>
-      <span className={styles.retroBody}>
+      <div className={styles.retroBody}>
         <span>
-          <span className="mono">{retro.retrospectiveId}</span> · <span className="mono">@{retro.agent.handle}</span> · {retro.symbol} ·{" "}
-          <span data-agent-text="">{retro.text}</span>
+          <span className="mono">{retro.retrospectiveId}</span> · <span className="mono">@{retro.agent.handle}</span> · {retro.symbol}
         </span>
-        <span className={styles.provenance}>{provenanceLabel(retro.agent, false)}</span>
-      </span>
+        <AgentText agent={retro.agent} text={retro.text} showHandle={false} variant="inline" />
+      </div>
       <span className={card.key}>{formatMonthYear(retro.filedOn)}</span>
     </li>
   );

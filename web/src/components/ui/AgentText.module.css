@@ -52,3 +52,10 @@
 .lead {
   font-size: 15px;
 }
+
+.headline {
+  font-family: var(--qx-font-display);
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 1.3;
+}

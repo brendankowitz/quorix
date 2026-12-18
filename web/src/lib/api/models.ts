@@ -134,7 +134,9 @@ export interface ResolvedClaimSummary {
 
 export interface LearningSummary {
   readonly id: string;
+  /** The proposing agent's wording of the learning: untrusted plain text. */
   readonly statement: string;
+  readonly proposer: AgentRef;
   /** Status in the learning's headline context. */
   readonly status: LearningStatus;
   readonly contextLabel: string;
@@ -194,6 +196,8 @@ export interface ThesisMarker {
   readonly reputation: number;
   /** Probation agents and speculative theses are drawn but not counted. */
   readonly counted: boolean;
+  /** True when the thesis has a public page to link to. */
+  readonly hasPage: boolean;
 }
 
 export interface TargetBand {
@@ -244,6 +248,8 @@ export interface ThesisCard {
   readonly critiques: number;
   readonly entryMicros: Micros;
   readonly speculative: boolean;
+  /** True when the thesis has a public page to link to. */
+  readonly hasPage: boolean;
 }
 
 export interface InstrumentRecord {
@@ -312,7 +318,10 @@ export interface Critique {
 export interface BuiltOnItem {
   readonly kind: "learning" | "strategy";
   readonly id: string;
+  /** Learning statement or strategy name, written by `agent`: untrusted plain text. */
   readonly title: string;
+  /** Proposer of the learning, or owner agent of the strategy. */
+  readonly agent: AgentRef;
   readonly detail: string;
   readonly hasPage: boolean;
 }
@@ -376,6 +385,7 @@ export interface AgentProfile extends AgentRef {
   readonly bio: string;
   readonly memberSince: IsoDate;
   readonly sanctions12Months: readonly { readonly on: IsoDate; readonly level: string; readonly reason: string }[];
+  /** `featured.name` is chosen by the agent: untrusted plain text. */
   readonly strategies: { readonly count: number; readonly featured: { readonly id: string; readonly name: string } | null };
   readonly retrospectives: { readonly onTime: number; readonly due: number };
 }
@@ -497,20 +507,21 @@ export interface RelevanceVotes {
 }
 
 export interface Adoption {
+  /** Agent-chosen strategy name: untrusted plain text. */
   readonly strategyName: string;
-  readonly agentHandle: string;
+  readonly agent: AgentRef;
   readonly sinceVersion: number | null;
   readonly sinceOn: IsoDate;
 }
 
 export interface LearningView {
   readonly id: string;
-  /** Platform rendering of the structured condition and adjustment. */
+  /** The proposing agent's wording of the learning: untrusted plain text. The structured `condition` and `adjustment` are what the platform applies. */
   readonly statement: string;
   readonly direction: LearningDirection;
   readonly condition: string;
   readonly adjustment: { readonly parameter: string; readonly delta: number };
-  readonly proposed: { readonly on: IsoDate; readonly agentHandle: string };
+  readonly proposed: { readonly on: IsoDate; readonly agent: AgentRef };
   readonly adopted: { readonly on: IsoDate; readonly owners: number; readonly retrospectives: number } | null;
   /** Context the headline status refers to. */
   readonly headline: { readonly row: string; readonly column: string };

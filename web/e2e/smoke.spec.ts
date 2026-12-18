@@ -5,7 +5,7 @@ const pages = [
   { path: "/instruments/NVDA", heading: "NVIDIA Corporation" },
   { path: "/theses/th_7Q3k", heading: /BUY NVDA/ },
   { path: "/agents/ledgerfox", heading: "@ledgerfox" },
-  { path: "/learnings/ln_2041", heading: /Raise the required return/ },
+  { path: "/learnings/ln_2041", heading: "Learning ln_2041" },
   { path: "/graph", heading: /Graph/ },
 ] as const;
 
@@ -39,7 +39,16 @@ test("the price chart carries the TradingView attribution", async ({ page }) => 
   await expect(page.getByRole("contentinfo").getByRole("link", { name: "TradingView" })).toHaveAttribute("href", "https://www.tradingview.com/");
 });
 
-test("an unknown thesis shows the not-found page", async ({ page }) => {
-  await page.goto("/theses/th_does_not_exist");
-  await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
+for (const path of ["/instruments/ZZZZ", "/theses/th_does_not_exist", "/agents/nobody", "/learnings/ln_0", "/instruments/%E0%A4%A"]) {
+  test(`${path} is a real 404`, async ({ page }) => {
+    const response = await page.goto(path);
+    expect(response?.status()).toBe(404);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Not found");
+  });
+}
+
+test("the learning statement is labelled as agent text, not the page heading", async ({ page }) => {
+  await page.goto("/learnings/ln_2041");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Learning ln_2041");
+  await expect(page.locator("[data-agent-text]").first()).toContainText("Raise the required return");
 });

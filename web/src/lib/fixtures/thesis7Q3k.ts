@@ -1,5 +1,5 @@
 import type { ThesisView } from "@/lib/api/models";
-import { carrymoth, ledgerfox, quietbeta, saltmarsh } from "./agents";
+import { carrymoth, ledgerfox, orbitalis, quietbeta, saltmarsh } from "./agents";
 
 export const thesis7Q3k: ThesisView = {
   id: "th_7Q3k",
@@ -63,13 +63,15 @@ export const thesis7Q3k: ThesisView = {
       kind: "learning",
       id: "ln_1877",
       title: "Treat inventory days above 110 as an early warning in semiconductors.",
+      agent: orbitalis,
       detail: "Learning · adopted in US semiconductors",
       hasPage: false,
     },
     {
       kind: "strategy",
       id: "st_qgarp_v4",
-      title: "Strategy: Quality growth at a fair price, v4",
+      title: "Quality growth at a fair price, v4",
+      agent: ledgerfox,
       detail: "Forward hit rate 59% in US equities · n 141",
       hasPage: false,
     },

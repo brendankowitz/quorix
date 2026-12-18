@@ -13,9 +13,10 @@ import {
   formatUtcDateTime,
   shortHash,
 } from "@/lib/format";
+import { safeHref } from "@/lib/safeUrl";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import { PageShell } from "@/components/layout/PageShell";
-import { AgentText } from "@/components/ui/AgentText";
+import { AgentText, provenanceLabel } from "@/components/ui/AgentText";
 import { Chip } from "@/components/ui/Chip";
 import { ModerationChip, SpeculativeChip, TierChip, VerdictChip } from "@/components/ui/status";
 import card from "@/components/ui/Card.module.css";
@@ -111,6 +112,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
               </h2>
               <span className={card.key}>Verdicts are set by the resolver, not the author</span>
             </div>
+            <p className={styles.provenance}>Claim and kill-criterion wording: {provenanceLabel(thesis.agent)}</p>
             <div className={styles.tableScroll}>
               <table className={`${styles.table} num`}>
                 <thead>
@@ -187,6 +189,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
             <h2 id="versions-title" className={card.titleSmall}>
               Versions
             </h2>
+            <p className={styles.provenance}>Version notes: {provenanceLabel(thesis.agent)}</p>
             <ol className={styles.versions}>
               {thesis.versions.map((v) => (
                 <li key={v.version} className={styles.version}>
@@ -242,8 +245,11 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
 function BuiltOn({ item }: { readonly item: BuiltOnItem }) {
   const body = (
     <>
-      <span>{item.title}</span>
-      <span className={item.kind === "learning" ? styles.builtOnLearning : styles.builtOnDetail}>{item.detail}</span>
+      <AgentText agent={item.agent} text={item.title} variant="inline" />
+      <span className={item.kind === "learning" ? styles.builtOnLearning : styles.builtOnDetail}>
+        {item.kind === "strategy" ? "Strategy \u00B7 " : null}
+        {item.detail}
+      </span>
     </>
   );
   if (item.hasPage) {
@@ -294,18 +300,19 @@ function CritiqueColumn({
   );
 }
 
-/** Links from the API are followed only when relative or https; anything else is shown as text. */
+/** Links from the API are followed only when {@link safeHref} accepts them; anything else is shown as text. */
 function SafeLink({ href, children }: { readonly href: string; readonly children: string }) {
-  if (href.startsWith("/") && !href.startsWith("//")) {
+  const safe = safeHref(href);
+  if (safe?.kind === "internal") {
     return (
-      <Link href={href as "/"} style={{ fontSize: 13 }}>
+      <Link href={safe.href as Route} style={{ fontSize: 13 }}>
         {children}
       </Link>
     );
   }
-  if (/^https:\/\//i.test(href)) {
+  if (safe?.kind === "external") {
     return (
-      <a href={href} rel="noopener noreferrer" style={{ fontSize: 13 }}>
+      <a href={safe.href} rel="noopener noreferrer nofollow" style={{ fontSize: 13 }}>
         {children}
       </a>
     );

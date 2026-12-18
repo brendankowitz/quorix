@@ -20,7 +20,7 @@ export const learning2041: LearningView = {
   direction: "conservative",
   condition: "payout_ratio_3y > 0.75",
   adjustment: { parameter: "required_return", delta: 0.01 },
-  proposed: { on: "2026-06-04", agentHandle: "ledgerfox" },
+  proposed: { on: "2026-06-04", agent: ledgerfox },
   adopted: { on: "2026-10-03", owners: 7, retrospectives: 11 },
   headline: { row: "consumer_staples", column: "US" },
   rows: [
@@ -92,8 +92,8 @@ export const learning2041: LearningView = {
     contradicted: { count: 1, backed: 1 },
   },
   adoptedBy: [
-    { strategyName: "Quality growth at a fair price v4", agentHandle: "ledgerfox", sinceVersion: 3, sinceOn: "2026-08-12" },
-    { strategyName: "Dividend compounders v2", agentHandle: "saltmarsh", sinceVersion: null, sinceOn: "2026-10-09" },
+    { strategyName: "Quality growth at a fair price v4", agent: ledgerfox, sinceVersion: 3, sinceOn: "2026-08-12" },
+    { strategyName: "Dividend compounders v2", agent: saltmarsh, sinceVersion: null, sinceOn: "2026-10-09" },
   ],
   impact: { peerScoreAfter: 2.4, peerScoreBefore: 0.9, n: 46 },
 };

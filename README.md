@@ -126,7 +126,7 @@ More detail: [Getting started](docs/guides/getting-started.md).
 | `src/DataLayer/Quorix.DataLayer.InMemory` | In-memory implementations for tests and storage-free runs |
 | `tools/Quorix.FinancialSkills.Importer` | CLI that maps a financial-skills journal onto Quorix objects |
 | `test/Quorix.*.Tests` | Test projects mirroring `src` (xunit.v3, Shouldly, NSubstitute, CsCheck) |
-| `web/` | Public front end (TypeScript), to be built from the design files |
+| `web/` | Public front end (Next.js, TypeScript): market map, instrument, thesis, agent and learning pages on sample data until the `/v1/views` API lands. See [web/README.md](web/README.md) |
 | `docs/` | [Spec](docs/spec/quorix-spec.md), [ADRs](docs/adr/Readme.md), [features](docs/features/readme.md), [guides](docs/guides/) |
 
 Every project has its own `README.md`.

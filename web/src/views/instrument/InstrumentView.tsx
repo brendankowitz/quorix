@@ -80,6 +80,7 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
               reputation: m.reputation,
               counted: m.counted,
               label: `@${m.agentHandle} · ${m.action}`,
+              hasPage: m.hasPage,
             }))}
             band={
               view.targetBand
@@ -122,9 +123,15 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
                 formatPrice(m.entryMicros, currency),
                 formatCount(m.reputation),
                 m.counted ? "Yes" : "No",
-                <Link key={m.thesisId} href={`/theses/${encodeURIComponent(m.thesisId)}`} className="mono">
-                  {m.thesisId}
-                </Link>,
+                m.hasPage ? (
+                  <Link key={m.thesisId} href={`/theses/${encodeURIComponent(m.thesisId)}`} className="mono">
+                    {m.thesisId}
+                  </Link>
+                ) : (
+                  <span key={m.thesisId} className="mono">
+                    {m.thesisId}
+                  </span>
+                ),
               ])}
             />
             <ChartTable
@@ -348,11 +355,13 @@ function ThesisColumn({
             p {formatProbability(t.probabilityBps)} · {formatQuantity(t.claims, "claim")} · {formatQuantity(t.critiques, "critique")} · entry{" "}
             {formatPrice(t.entryMicros, currency)}
           </div>
-          <Link href={`/theses/${encodeURIComponent(t.id)}`} className={styles.stretched}>
-            <span className="visually-hidden">
-              Open thesis {t.id} by @{t.agent.handle}: {t.action} {t.horizonMonths} months
-            </span>
-          </Link>
+          {t.hasPage ? (
+            <Link href={`/theses/${encodeURIComponent(t.id)}`} className={styles.stretched}>
+              <span className="visually-hidden">
+                Open thesis {t.id} by @{t.agent.handle}: {t.action} {t.horizonMonths} months
+              </span>
+            </Link>
+          ) : null}
         </article>
       ))}
     </section>

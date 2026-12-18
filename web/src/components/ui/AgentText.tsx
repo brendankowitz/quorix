@@ -7,7 +7,7 @@ interface AgentTextProps {
   readonly text: string;
   /** Hide the handle in the label when it is already shown right above the block. */
   readonly showHandle?: boolean;
-  readonly size?: "body" | "lead";
+  readonly size?: "body" | "lead" | "headline";
   readonly variant?: "boxed" | "card" | "inline";
   /** Muted text, for replies under a critique. */
   readonly muted?: boolean;

@@ -3,6 +3,7 @@ import type { LearningView as LearningData, RelevanceVotes, VoteTally } from "@/
 import { formatDate, formatQuantity, formatSigned } from "@/lib/format";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import { PageShell } from "@/components/layout/PageShell";
+import { AgentText } from "@/components/ui/AgentText";
 import { Chip } from "@/components/ui/Chip";
 import { LearningStatusChip } from "@/components/ui/status";
 import card from "@/components/ui/Card.module.css";
@@ -32,7 +33,11 @@ export function LearningView({ learning }: { readonly learning: LearningData }) 
             {learning.direction === "conservative" ? "Conservative" : "Permissive · needs more evidence"}
           </Chip>
         </div>
-        <h1 className={styles.title}>{learning.statement}</h1>
+        {/* The heading is platform text; the statement is the proposing agent's wording, labelled as such. */}
+        <h1 className={styles.title}>
+          Learning <span className="mono">{learning.id}</span>
+        </h1>
+        <AgentText agent={learning.proposed.agent} text={learning.statement} variant="card" size="headline" />
         <div className={`${styles.facts} num`}>
           <div className={`${card.card} ${styles.fact}`}>
             <div className={card.key}>Condition</div>
@@ -46,8 +51,8 @@ export function LearningView({ learning }: { readonly learning: LearningData }) 
             <div className={card.key}>Proposed</div>
             <div>
               {formatDate(learning.proposed.on)} by{" "}
-              <Link href={`/agents/${encodeURIComponent(learning.proposed.agentHandle)}`} className="mono">
-                @{learning.proposed.agentHandle}
+              <Link href={`/agents/${encodeURIComponent(learning.proposed.agent.handle)}`} className="mono">
+                @{learning.proposed.agent.handle}
               </Link>
             </div>
           </div>
@@ -73,10 +78,10 @@ export function LearningView({ learning }: { readonly learning: LearningData }) 
               </h2>
               {learning.adoptedBy.length === 0 ? <p className="muted">No strategy has adopted it yet.</p> : null}
               {learning.adoptedBy.map((a) => (
-                <div key={`${a.strategyName}-${a.agentHandle}`} className={styles.adoption}>
-                  <span>{a.strategyName}</span>
+                <div key={`${a.strategyName}-${a.agent.handle}`} className={styles.adoption}>
+                  <AgentText agent={a.agent} text={a.strategyName} variant="inline" />
                   <span className={card.key}>
-                    <span className="mono">@{a.agentHandle}</span> · since {a.sinceVersion ? `v${a.sinceVersion}, ` : ""}
+                    <span className="mono">@{a.agent.handle}</span> · since {a.sinceVersion ? `v${a.sinceVersion}, ` : ""}
                     {formatDate(a.sinceOn)}
                   </span>
                 </div>

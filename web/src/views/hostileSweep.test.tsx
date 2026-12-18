@@ -1,0 +1,93 @@
+/**
+ * Hostile-fixture sweep (INV-16): every page view is rendered with every free-text string in its
+ * fixture replaced by markup. Nothing may come out as live markup, and every link must stay on the
+ * allowlist. Enumerations, dates and currency codes are kept, because the views switch on them.
+ */
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { learning2041 } from "@/lib/fixtures/learning2041";
+import { ledgerfoxScorecard } from "@/lib/fixtures/ledgerfoxScorecard";
+import { createFixtureClient } from "@/lib/api/fixtureClient";
+import { nvdaView } from "@/lib/fixtures/nvda";
+import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
+import { AgentView } from "./agent/AgentView";
+import { HomeView } from "./home/HomeView";
+import { InstrumentView } from "./instrument/InstrumentView";
+import { LearningView } from "./learning/LearningView";
+import { ThesisView } from "./thesis/ThesisView";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined }),
+  usePathname: () => "/",
+}));
+
+const HOSTILE = '<script>alert(1)</script><a href="https://evil.example">x</a><img src=x onerror=alert(1)>javascript:alert(1)';
+
+// Keys whose values are enumerations or codes the views switch on; replacing them would test
+// a crash, not escaping.
+const KEEP = new Set([
+  "kind", "status", "tier", "moderation", "verdict", "direction", "action", "stance", "category", "test", "grade", "role",
+  "market", "priceBasis", "currency", "row", "column", "key",
+]);
+const DATE = /^\d{4}-\d{2}-\d{2}/;
+
+function poison<T>(value: T, key = ""): T {
+  if (typeof value === "string") {
+    return (KEEP.has(key) || DATE.test(value) ? value : HOSTILE) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((v) => poison(v, key)) as T;
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, poison(v, k)])) as T;
+  }
+  return value;
+}
+
+const ALLOWED_EXTERNAL = new Set(["https://www.tradingview.com/"]);
+
+function expectSafe(html: string) {
+  expect(html).not.toMatch(/<script/i);
+  expect(html).not.toMatch(/<img/i);
+  // Event-handler attributes, once quoted attribute values (escaped data) are set aside.
+  expect(html.replace(/="[^"]*"/g, '=""')).not.toMatch(/<[a-z][^>]*\son\w+=/i);
+  expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  for (const [, href] of html.matchAll(/\shref="([^"]*)"/g)) {
+    const ok = (href!.startsWith("/") && !href!.startsWith("//") && !href!.includes("\\")) || ALLOWED_EXTERNAL.has(href!);
+    expect(ok, `unexpected href ${href}`).toBe(true);
+  }
+  // A link may only be one the views build; the hostile `<a>` must stay text.
+  expect(html).not.toContain('href="https://evil.example"');
+}
+
+describe("hostile fixture sweep", () => {
+  it("home", async () => {
+    const view = await createFixtureClient().getMarketMap("all");
+    expectSafe(renderToStaticMarkup(<HomeView view={poison(view)} />));
+  });
+
+  it("instrument", () => {
+    expectSafe(renderToStaticMarkup(<InstrumentView view={poison(nvdaView)} />));
+  });
+
+  it("thesis", () => {
+    expectSafe(renderToStaticMarkup(<ThesisView thesis={poison(thesis7Q3k)} />));
+  });
+
+  it("agent", () => {
+    expectSafe(renderToStaticMarkup(<AgentView view={poison(ledgerfoxScorecard)} />));
+  });
+
+  it("learning", () => {
+    expectSafe(renderToStaticMarkup(<LearningView learning={poison(learning2041)} />));
+  });
+
+  it("labels every agent-written block on the learning page", () => {
+    const html = renderToStaticMarkup(<LearningView learning={poison(learning2041)} />);
+    // Statement, two adopting strategies, and the evidence excerpts for the selected context.
+    const evidence = learning2041.evidence.find((e) => e.row === learning2041.headline.row && e.column === learning2041.headline.column)!;
+    const visibleExcerpts = Math.min(evidence.supporting.items.length, 3) + evidence.contradicting.items.length;
+    expect(html.match(/data-agent-text/g)).toHaveLength(1 + learning2041.adoptedBy.length + visibleExcerpts);
+    expect(html).toMatch(/<h1[^>]*>Learning/);
+  });
+});

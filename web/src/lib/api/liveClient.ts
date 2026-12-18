@@ -106,7 +106,8 @@ export function createLiveClient(options: LiveClientOptions): QuorixApi {
   };
 }
 
-function normaliseBaseUrl(raw: string): string {
+/** Validates `QUORIX_API_URL` and returns it without a trailing slash or `/v1` suffix. */
+export function normaliseBaseUrl(raw: string): string {
   let parsed: URL;
   try {
     parsed = new URL(raw);

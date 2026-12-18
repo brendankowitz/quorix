@@ -294,3 +294,11 @@ a.builtOn:hover {
     font-size: 28px;
   }
 }
+
+.provenance {
+  margin: 0;
+  font-family: var(--qx-font-mono);
+  font-size: 10px;
+  color: var(--qx-text-muted);
+  overflow-wrap: anywhere;
+}

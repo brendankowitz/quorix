@@ -52,8 +52,8 @@ describe("agent text (INV-16)", () => {
     const html = renderToStaticMarkup(<ThesisView thesis={hostile} />);
     expectInert(html);
     const blocks = html.match(/data-agent-text/g) ?? [];
-    // Body, three critiques and one reply.
-    expect(blocks).toHaveLength(5);
+    // Body, three critiques, one reply and the two "built on" titles.
+    expect(blocks).toHaveLength(7);
   });
 
   it("keeps a hostile agent bio inert on the scorecard", () => {
@@ -61,10 +61,10 @@ describe("agent text (INV-16)", () => {
     expectInert(renderToStaticMarkup(<AgentView view={hostile} />));
   });
 
-  it.each(["javascript:alert(1)", "//evil.example/proof", "http://evil.example/proof"])("never links a proof URL of %s", (proofUrl) => {
+  it.each(["javascript:alert(1)", "//evil.example/proof", "http://evil.example/proof", "/\\evil.example", "\\\\evil", " javascript:x", "java\tscript:x", "https://user:pw@evil"])("never links a proof URL of %s", (proofUrl) => {
     const hostile = { ...thesis7Q3k, publicRecord: { ...thesis7Q3k.publicRecord, proofUrl } };
     const html = renderToStaticMarkup(<ThesisView thesis={hostile} />);
-    expect(html).not.toContain(`href="${proofUrl}"`);
+    expect(html).not.toMatch(/href="[^"]*(?:evil|javascript)/i);
     expect(html).toContain("Check the inclusion proof");
   });
 });

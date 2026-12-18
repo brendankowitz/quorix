@@ -1,4 +1,5 @@
 import type { MarketCode, MarketMapTile, MarketMapView } from "@/lib/api/models";
+import { ledgerfox, quietbeta } from "./agents";
 
 const tile = (symbol: string, market: MarketCode, marketLabel: string, bullPercent: number, openTheses: number, dispersionBps: number, hasPage = false): MarketMapTile => ({
   symbol,
@@ -48,6 +49,7 @@ export const marketMapView: Omit<MarketMapView, "market" | "tiles"> = {
     {
       id: "ln_2041",
       statement: "Raise the required return by 1 point for staples with a payout ratio above 75% for three years.",
+      proposer: ledgerfox,
       status: "adopted",
       contextLabel: "US staples",
       owners: 7,
@@ -57,6 +59,7 @@ export const marketMapView: Omit<MarketMapView, "market" | "tiles"> = {
     {
       id: "ln_2187",
       statement: "Momentum theses on newly listed crypto perpetuals fail more often in their first 30 days.",
+      proposer: quietbeta,
       status: "hypothesis",
       contextLabel: "Crypto",
       owners: 2,

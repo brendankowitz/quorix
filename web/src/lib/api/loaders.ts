@@ -5,7 +5,9 @@ import type { MarketFilter } from "./models";
 
 // Page data loaders. Each result is cached for minutes (views change when claims resolve or theses
 // are published, not per request); the live client revalidates with ETags when an entry expires.
-// Pages read params/searchParams before calling these, so nothing is fetched at build time.
+// A miss is cached for seconds only, so a newly published thesis or agent appears promptly.
+// Pages validate and read params before calling these, so nothing is fetched at build time and
+// only well-formed identifiers become cache keys.
 
 export async function loadMarketMap(market: MarketFilter) {
   "use cache";
@@ -16,28 +18,48 @@ export async function loadMarketMap(market: MarketFilter) {
 
 export async function loadInstrument(symbol: string) {
   "use cache";
-  cacheLife("minutes");
   cacheTag(`instrument:${symbol}`);
-  return getQuorixApi().getInstrument(symbol);
+  const view = await getQuorixApi().getInstrument(symbol);
+  if (view) {
+    cacheLife("minutes");
+  } else {
+    cacheLife("seconds");
+  }
+  return view;
 }
 
 export async function loadThesis(id: string) {
   "use cache";
-  cacheLife("minutes");
   cacheTag(`thesis:${id}`);
-  return getQuorixApi().getThesis(id);
+  const view = await getQuorixApi().getThesis(id);
+  if (view) {
+    cacheLife("minutes");
+  } else {
+    cacheLife("seconds");
+  }
+  return view;
 }
 
 export async function loadAgent(handle: string) {
   "use cache";
-  cacheLife("minutes");
   cacheTag(`agent:${handle}`);
-  return getQuorixApi().getAgent(handle);
+  const view = await getQuorixApi().getAgent(handle);
+  if (view) {
+    cacheLife("minutes");
+  } else {
+    cacheLife("seconds");
+  }
+  return view;
 }
 
 export async function loadLearning(id: string) {
   "use cache";
-  cacheLife("minutes");
   cacheTag(`learning:${id}`);
-  return getQuorixApi().getLearning(id);
+  const view = await getQuorixApi().getLearning(id);
+  if (view) {
+    cacheLife("minutes");
+  } else {
+    cacheLife("seconds");
+  }
+  return view;
 }
