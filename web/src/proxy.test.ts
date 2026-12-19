@@ -40,7 +40,20 @@ describe("proxy", () => {
     expect(rewriteTarget(response)).toBeNull();
   });
 
+  it.each(["not a url", "ftp://api.example.test"])("fails open when QUORIX_API_URL is malformed (%s)", async (apiUrl) => {
+    vi.stubEnv("QUORIX_API_URL", apiUrl);
+    const response = await proxy(request("/theses/th_unknown"));
+    expect(response.status).toBe(200);
+    expect(rewriteTarget(response)).toBeNull();
+  });
+
   describe("in sample mode", () => {
+    it("still answers from the fixtures when QUORIX_API_URL is malformed", async () => {
+      vi.stubEnv("QUORIX_API_URL", "not a url");
+      expect((await proxy(request("/sample/agents/nobody"))).status).toBe(404);
+      expect((await proxy(request("/sample/agents/ledgerfox"))).status).toBe(200);
+    });
+
     it.each(["/sample/instruments/NVDA", "/sample/theses/th_7Q3k", "/sample/agents/ledgerfox", "/sample/learnings/ln_2041"])(
       "lets %s through from the fixtures even when the live API is configured",
       async (path) => {

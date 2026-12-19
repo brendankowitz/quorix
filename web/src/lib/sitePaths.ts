@@ -28,6 +28,12 @@ export function stripSiteBase(pathname: string): string {
   return pathname.slice(SAMPLE_BASE.length).replace(/^\/+/, "/") || "/";
 }
 
+/** The live-site URL a sample page mirrors, keeping its query: `/sample/search`, `q=nvda` → `/search?q=nvda`. */
+export function liveHref(pathname: string, search: string): string {
+  const query = search.replace(/^\?/, "");
+  return `${stripSiteBase(pathname)}${query === "" ? "" : `?${query}`}`;
+}
+
 /**
  * Puts a site-relative href under `base`, keeping its query and fragment: `/` → `/sample`,
  * `/agents/x?y=1` → `/sample/agents/x?y=1`. Hrefs that are not site-relative paths (absolute URLs,

@@ -69,6 +69,13 @@ test("the banner links to the same page on the live site", async ({ page }) => {
   await expect(page.getByRole("region", { name: "Sample data notice" })).toHaveCount(0);
 });
 
+test("the banner keeps the query on the way to the live page", async ({ page }) => {
+  await page.goto("/sample?market=asx");
+  await expect(page.getByRole("link", { name: "Go to the live page" })).toHaveAttribute("href", "/?market=asx");
+  await page.goto("/sample/search?q=nvda");
+  await expect(page.getByRole("link", { name: "Go to the live page" })).toHaveAttribute("href", "/search?q=nvda");
+});
+
 test("a missing sample page is a real 404 that points back to /sample", async ({ page }) => {
   for (const path of ["/sample/agents/nobody", "/sample/no-such-page"]) {
     const response = await page.goto(path);
@@ -108,6 +115,21 @@ test.describe("live mode with no data", () => {
   test("the market filter carries over to the sample page", async ({ page }) => {
     await page.goto(`${liveBase}/?market=asx`);
     await expect(page.getByRole("link", { name: sampleLinkText }).first()).toHaveAttribute("href", "/sample?market=asx");
+  });
+
+  test("a sample page requests no live page, even when the exit link is hovered", async ({ page }) => {
+    const livePages: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.origin === liveBase && !url.pathname.startsWith("/sample") && !url.pathname.startsWith("/_next/") && url.pathname !== "/icon.svg") {
+        livePages.push(`${url.pathname}${url.search}`);
+      }
+    });
+    await page.goto(`${liveBase}/sample/agents/ledgerfox`);
+    await page.waitForLoadState("networkidle");
+    await page.getByRole("link", { name: "Go to the live page" }).hover();
+    await page.waitForTimeout(500);
+    expect(livePages).toEqual([]);
   });
 
   test("sample detail pages read the fixtures, not the configured API", async ({ page }) => {

@@ -17,10 +17,11 @@ import { InstrumentView } from "./instrument/InstrumentView";
 import { LearningView } from "./learning/LearningView";
 import { ThesisView } from "./thesis/ThesisView";
 
-const navigation = vi.hoisted(() => ({ pathname: "/" }));
+const navigation = vi.hoisted(() => ({ pathname: "/", search: "" }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: () => undefined }),
   usePathname: () => navigation.pathname,
+  useSearchParams: () => new URLSearchParams(navigation.search),
 }));
 
 const hrefs = (html: string) => [...html.matchAll(/\s(?:href|action)="([^"]*)"/g)].map((m) => m[1]!.replaceAll("&amp;", "&"));
@@ -38,6 +39,7 @@ const emptyLiveMap: MarketMapView = {
 
 beforeEach(() => {
   navigation.pathname = "/";
+  navigation.search = "";
 });
 
 describe("sample banner", () => {
@@ -52,6 +54,18 @@ describe("sample banner", () => {
   it("links the sample home page to the live home page", () => {
     navigation.pathname = "/sample";
     expect(hrefs(renderToStaticMarkup(<SampleBanner />))).toEqual(["/"]);
+  });
+
+  it("keeps the market filter on the way to the live page", () => {
+    navigation.pathname = "/sample";
+    navigation.search = "market=asx";
+    expect(hrefs(renderToStaticMarkup(<SampleBanner />))).toEqual(["/?market=asx"]);
+  });
+
+  it("keeps the search query on the way to the live page", () => {
+    navigation.pathname = "/sample/search";
+    navigation.search = "q=nvda";
+    expect(hrefs(renderToStaticMarkup(<SampleBanner />))).toEqual(["/search?q=nvda"]);
   });
 });
 

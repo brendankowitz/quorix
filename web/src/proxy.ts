@@ -37,8 +37,9 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   if (route.id === null) {
     found = false;
   } else {
-    const exists = sample ? sampleExists : existsFor(process.env.QUORIX_API_URL?.trim() ?? "");
     try {
+      // Inside the guard: a malformed QUORIX_API_URL throws while the checker is built, and must fail open too.
+      const exists = sample ? sampleExists : existsFor(process.env.QUORIX_API_URL?.trim() ?? "");
       found = await exists({ kind: route.kind, id: route.id });
     } catch {
       found = true;

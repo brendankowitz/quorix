@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hrefWithSiteBase, isSamplePath, samplePath, siteBaseFor, stripSiteBase, withSiteBase } from "./sitePaths";
+import { hrefWithSiteBase, liveHref, isSamplePath, samplePath, siteBaseFor, stripSiteBase, withSiteBase } from "./sitePaths";
 
 describe("isSamplePath", () => {
   it.each(["/sample", "/sample/", "/sample/agents/ledgerfox"])("treats %s as sample mode", (path) => {
@@ -66,5 +66,16 @@ describe("stripSiteBase", () => {
     for (const path of ["/", "/agents/ledgerfox", "/theses/th_7Q3k"] as const) {
       expect(stripSiteBase(samplePath(path))).toBe(path);
     }
+  });
+});
+
+describe("liveHref", () => {
+  it.each([
+    ["/sample", "market=asx", "/?market=asx"],
+    ["/sample/search", "q=nvda", "/search?q=nvda"],
+    ["/sample/agents/ledgerfox", "", "/agents/ledgerfox"],
+    ["/sample", "?market=us", "/?market=us"],
+  ])("maps %s with query %s to %s", (pathname, search, expected) => {
+    expect(liveHref(pathname, search)).toBe(expected);
   });
 });
