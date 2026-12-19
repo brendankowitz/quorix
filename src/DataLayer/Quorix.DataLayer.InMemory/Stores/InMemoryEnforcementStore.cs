@@ -27,6 +27,23 @@ public sealed class InMemoryEnforcementStore(InMemoryDatabase database) : IEnfor
         }
     }
 
+    public Task<EnforcementAction> AppendSuccessorAsync(EnforcementAction successor, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(successor);
+        QxId superseded = successor.Supersedes ?? throw new ArgumentException("A successor must supersede an action.", nameof(successor));
+        lock (_db.Gate)
+        {
+            if (!_db.EnforcementSuccessors.TryGetValue(superseded, out EnforcementAction? winner))
+            {
+                winner = successor;
+                _db.EnforcementSuccessors[superseded] = winner;
+            }
+
+            _db.Enforcement.TryAdd(winner.Id, winner);
+            return Task.FromResult(winner);
+        }
+    }
+
     public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

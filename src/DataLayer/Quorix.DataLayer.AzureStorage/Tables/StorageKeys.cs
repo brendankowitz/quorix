@@ -163,6 +163,9 @@ public static class StorageKeys
     /// <summary><c>Enforcement</c>: an action under its subject, newest first.</summary>
     public static string EnforcementRow(QxId actionId) => $"{ReverseTime(actionId)}:{actionId}";
 
+    /// <summary><c>Enforcement</c>: the one successor reserved under a superseded action's own partition.</summary>
+    public const string SuccessorRow = "successor";
+
     /// <summary><c>LogLeaves</c>: one leaf of a node (<c>-</c> for an unversioned node).</summary>
     public static string LogLeafRow(int? version, ContentHash hash) =>
         $"{(version is { } v ? v.ToString("D6", CultureInfo.InvariantCulture) : "-")}:{hash}";

@@ -293,6 +293,84 @@ public sealed class SanctionPolicyTests
         host.Agents.All.Single().Tier.ShouldBe(TrustTier.Banned);
     }
 
+    [Fact]
+    public async Task GivenAnotherReviewersDecisionReservedFirst_WhenAReviewerDecidesTheOpposite_ThenItIsRefusedAndTheFirstIsCompleted()
+    {
+        // Arrange: reviewer B's upheld decision won the reservation, then crashed before it was appended.
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync(TrustTier.Active);
+        NodeRef agent = new(NodeType.Agent, agentId);
+        EnforcementAction ban = await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.AgentBan, "fund_extraction", [agent], DecisionMaker.Human, [TestHost.NewId()], null));
+        QxId appealId = await RequestAppealAsync(host, agent, ban.Id);
+        EnforcementAction requested = host.Enforcement.All.Single(a => a.Id == appealId);
+        QxId reviewerB = TestHost.NewId();
+        EnforcementAction upheld = requested with
+        {
+            Id = TestHost.NewId(),
+            Supersedes = appealId,
+            Appeal = AppealState.Upheld,
+            DecidedBy = DecisionMaker.Human,
+            ReviewerIds = [.. requested.ReviewerIds, reviewerB],
+        };
+        host.Enforcement.ReserveOnly(upheld);
+
+        // Act
+        QxResult<EnforcementAction> overturn = await DecideAsync(host, agent, appealId, TestHost.NewId(), overturn: true);
+        QxResult<EnforcementAction> retry = await DecideAsync(host, agent, appealId, reviewerB, overturn: false);
+
+        // Assert
+        overturn.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        retry.IsSuccess.ShouldBeTrue(retry.Error?.ToString());
+        retry.Value.Id.ShouldBe(upheld.Id);
+        host.Enforcement.All.Where(a => a.Supersedes == appealId).Select(a => a.Id).ShouldBe([upheld.Id]);
+        host.Agents.All.Single().Tier.ShouldBe(TrustTier.Banned);
+    }
+
+    [Fact]
+    public async Task GivenTwoReviewersDecidingOppositelyAtOnce_WhenBothRun_ThenExactlyOneDecisionIsRecorded()
+    {
+        for (int round = 0; round < 25; round++)
+        {
+            // Arrange
+            using TestHost host = new();
+            (QxId agentId, _) = await host.SeedAgentAsync(TrustTier.Active);
+            NodeRef agent = new(NodeType.Agent, agentId);
+            EnforcementAction ban = await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.AgentBan, "fund_extraction", [agent], DecisionMaker.Human, [TestHost.NewId()], null));
+            QxId appealId = await RequestAppealAsync(host, agent, ban.Id);
+
+            // Act
+            QxResult<EnforcementAction>[] results = await Task.WhenAll(
+                Task.Run(() => DecideAsync(host, agent, appealId, TestHost.NewId(), overturn: true), TestContext.Current.CancellationToken),
+                Task.Run(() => DecideAsync(host, agent, appealId, TestHost.NewId(), overturn: false), TestContext.Current.CancellationToken));
+
+            // Assert
+            results.Count(r => r.IsSuccess).ShouldBe(1);
+            results.Single(r => !r.IsSuccess).Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+            EnforcementAction decided = host.Enforcement.All.Single(a => a.Supersedes == appealId);
+            host.Agents.All.Single().Tier.ShouldBe(decided.Appeal == AppealState.Overturned ? TrustTier.Active : TrustTier.Banned);
+        }
+    }
+
+    [Fact]
+    public async Task GivenAnAppealRequestReservedFirst_WhenTheQuarantineIsWithdrawn_ThenTheWithdrawalEndsTheAppealedLink()
+    {
+        // Arrange
+        using TestHost host = new();
+        NodeRef thesis = new(NodeType.Thesis, TestHost.NewId());
+        EnforcementAction quarantine = await host.ApplySanctionAsync(new SanctionDecision(thesis, SanctionStep.ContentQuarantine, "spam", [thesis], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        EnforcementAction requested = quarantine with { Id = TestHost.NewId(), Supersedes = quarantine.Id, Appeal = AppealState.Requested };
+        host.Enforcement.ReserveOnly(requested);
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+
+        // Act
+        await scope.Resolve<EnforcementService>().WithdrawAsync(thesis, quarantine.Id, TestContext.Current.CancellationToken);
+
+        // Assert
+        EnforcementAction withdrawn = host.Enforcement.All.Single(a => a.Supersedes == requested.Id);
+        withdrawn.IsInForceAt(host.Time.GetUtcNow()).ShouldBeFalse();
+        host.Enforcement.All.Single(a => a.Supersedes == quarantine.Id).Id.ShouldBe(requested.Id);
+    }
+
     private static async Task<QxId> RequestAppealAsync(TestHost host, NodeRef subject, QxId actionId)
     {
         await using ILifetimeScope scope = host.Root.BeginLifetimeScope();

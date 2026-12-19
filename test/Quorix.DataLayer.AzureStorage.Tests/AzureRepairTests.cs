@@ -223,6 +223,27 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenASuccessorReservedButNeverAppended_WhenARivalSuccessorIsAppended_ThenTheReservedOneIsAppendedAndReturned()
+    {
+        // Arrange: a crash after the reservation, before the action rows (simulated by deleting them).
+        await using StorageHarness storage = await fixture.CreateAsync();
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        EnforcementAction appealed = Samples.Enforcement(subject) with { Appeal = AppealState.Requested };
+        await storage.Enforcement.AppendAsync(appealed, Ct);
+        EnforcementAction upheld = appealed with { Id = Samples.NewId(), Supersedes = appealed.Id, Appeal = AppealState.Upheld, DecidedBy = DecisionMaker.Human, ReviewerIds = [Samples.NewId()] };
+        await storage.Enforcement.AppendSuccessorAsync(upheld, Ct);
+        await fixture.Tables.Enforcement.DeleteEntityAsync(StorageKeys.NodePartition(new NodeRef(NodeType.EnforcementAction, upheld.Id)), StorageKeys.Head, ETag.All, Ct);
+        await fixture.Tables.Enforcement.DeleteEntityAsync(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(upheld.Id), ETag.All, Ct);
+
+        // Act
+        EnforcementAction winner = await storage.Enforcement.AppendSuccessorAsync(upheld with { Id = Samples.NewId(), Appeal = AppealState.Overturned }, Ct);
+
+        // Assert
+        winner.ShouldBeEquivalentJson(upheld);
+        (await storage.Enforcement.ListAsync(subject, 10, null, Ct)).Items.Select(a => a.Id).ShouldBe([upheld.Id, appealed.Id]);
+    }
+
+    [Fact]
     public async Task GivenASaveWhoseProjectionFailed_WhenTheNextSaveRuns_ThenEveryStalePointerIsRemoved()
     {
         // Arrange: save 1 projects normally; save 2 commits its home row but every ByContext write fails.

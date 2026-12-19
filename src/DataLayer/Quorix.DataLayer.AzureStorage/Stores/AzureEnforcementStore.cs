@@ -13,7 +13,9 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// <summary>
 /// <see cref="IEnforcementStore"/> over the <c>Enforcement</c> table. Each action is first inserted under
 /// its own reference (<c>ea_{id}</c>/<c>head</c>), which makes it unique by ID; then it is listed under its
-/// subject with a reverse-time row key, newest first. The list row is rewritten on every replay.
+/// subject with a reverse-time row key, newest first. The list row is rewritten on every replay. A
+/// successor is first reserved, whole, in the superseded action's partition (<c>ea_{id}</c>/<c>successor</c>)
+/// with an insert that fails if the row exists, so one successor wins per action.
 /// </summary>
 public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementStore
 {
@@ -31,6 +33,23 @@ public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementSt
         }
 
         return outcome;
+    }
+
+    public async Task<EnforcementAction> AppendSuccessorAsync(EnforcementAction successor, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(successor);
+        QxId superseded = successor.Supersedes ?? throw new ArgumentException("A successor must supersede an action.", nameof(successor));
+        string partition = StorageKeys.NodePartition(new NodeRef(NodeType.EnforcementAction, superseded));
+        EnforcementAction winner = successor;
+        if (await _tables.Enforcement.TryAddAsync(GraphEntities.Enforcement(successor, partition, StorageKeys.SuccessorRow), cancellationToken) is null)
+        {
+            TableEntity stored = await _tables.Enforcement.GetAsync(partition, StorageKeys.SuccessorRow, cancellationToken)
+                ?? throw new InvalidOperationException($"The successor of enforcement action {superseded} was reported present but cannot be read.");
+            winner = GraphEntities.ToEnforcement(stored);
+        }
+
+        await AppendAsync(winner, cancellationToken);
+        return winner;
     }
 
     public async Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)

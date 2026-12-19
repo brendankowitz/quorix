@@ -69,6 +69,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, EnforcementAction> Enforcement { get; } = [];
 
+    // Superseded action ID to its one successor.
+    internal Dictionary<QxId, EnforcementAction> EnforcementSuccessors { get; } = [];
+
     internal Dictionary<(QuotaSubject Subject, QxId Id, QuotaKind Kind, DateTimeOffset WindowStart), int> Quotas { get; } = [];
 
     internal Dictionary<(NodeRef Node, int? Version, ContentHash Hash), TransparencyLogEntry> LogLeaves { get; } = [];

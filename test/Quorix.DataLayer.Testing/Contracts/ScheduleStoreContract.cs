@@ -65,6 +65,46 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
         listed[2].ShouldBeEquivalentJson(first);
     }
 
+    [Fact]
+    public async Task GivenSuccessorsRacingForOneAction_WhenAppended_ThenExactlyOneWinsAndEveryCallerIsToldWhich()
+    {
+        for (int round = 0; round < 5; round++)
+        {
+            // Arrange
+            NodeRef subject = new(NodeType.Agent, Samples.NewId());
+            EnforcementAction appealed = Samples.Enforcement(subject) with { Appeal = AppealState.Requested };
+            await Storage.Enforcement.AppendAsync(appealed, Ct);
+            List<EnforcementAction> rivals = [.. Enumerable.Range(0, 6).Select(i => appealed with
+            {
+                Id = Samples.NewId(),
+                Supersedes = appealed.Id,
+                Appeal = i % 2 == 0 ? AppealState.Overturned : AppealState.Upheld,
+                DecidedBy = DecisionMaker.Human,
+                ReviewerIds = [Samples.NewId()],
+            })];
+
+            // Act
+            EnforcementAction[] winners = await Task.WhenAll(rivals.Select(r => Task.Run(() => Storage.Enforcement.AppendSuccessorAsync(r, Ct), Ct)));
+            EnforcementAction retry = await Storage.Enforcement.AppendSuccessorAsync(rivals[0] with { Id = Samples.NewId() }, Ct);
+            List<EnforcementAction> listed = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListAsync(subject, 10, t, Ct));
+
+            // Assert
+            winners.Select(w => w.Id).Distinct().ShouldHaveSingleItem();
+            EnforcementAction winner = rivals.Single(r => r.Id == winners[0].Id);
+            winners.ShouldAllBe(w => w.Appeal == winner.Appeal && w.ReviewerIds.SequenceEqual(winner.ReviewerIds));
+            retry.Id.ShouldBe(winner.Id);
+            listed.Where(a => a.Supersedes == appealed.Id).Select(a => a.Id).ShouldBe([winner.Id]);
+            listed.Single(a => a.Id == winner.Id).ShouldBeEquivalentJson(winner);
+        }
+    }
+
+    [Fact]
+    public async Task GivenAnActionWithoutASupersededLink_WhenAppendedAsASuccessor_ThenItIsRejected()
+    {
+        EnforcementAction action = Samples.Enforcement(new NodeRef(NodeType.Agent, Samples.NewId()));
+        await Should.ThrowAsync<ArgumentException>(() => Storage.Enforcement.AppendSuccessorAsync(action, Ct));
+    }
+
     [Theory]
     [InlineData("nyse")]
     [InlineData("NY SE")]

@@ -47,7 +47,7 @@ The row-key encodings are:
 | `Votes` | `{target}:{contextHash}` | agent id | one relevance vote per agent, target and context |
 | `Endorsements` | target node | agent id | one endorsement per agent and target |
 | `Due` | `{market}:{yyyyMMdd}` (market validated like `InstrumentRef`) | claim id | claims due on a market day |
-| `Enforcement` | subject node (plus `ea_{id}` anchors) | `{rev(id)}:{id}` | actions on a subject, newest first |
+| `Enforcement` | subject node (plus `ea_{id}` anchors) | `{rev(id)}:{id}` (anchors: `head`, `successor`) | actions on a subject, newest first; `successor` reserves the one action that supersedes `ea_{id}` |
 | `LogLeaves` | node ref | `{n or -}:{hash}` | idempotent transparency-log appends |
 | `Reports` | target node (plus report-id anchors) | `{rev(id)}:{id}` (anchors: `head`) | content reports on a target, newest first; the anchor makes `AddAsync` idempotent by report ID |
 

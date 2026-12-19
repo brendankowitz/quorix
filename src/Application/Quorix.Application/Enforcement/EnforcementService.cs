@@ -209,7 +209,12 @@ public sealed class EnforcementService(
             return QxResult.Failure<EnforcementAction>(QxError.Conflict("The 30-day appeal window for this sanction has closed."));
         }
 
-        return QxResult.Success(await SupersedeAsync(current, current with { Appeal = AppealState.Requested }, cancellationToken));
+        // A concurrent request for the same appeal wins the same way; anything else that superseded the
+        // sanction first (a decision, a withdrawal) means it changed under us.
+        EnforcementAction recorded = await SupersedeAsync(current, current with { Appeal = AppealState.Requested }, cancellationToken);
+        return recorded.Appeal == AppealState.Requested
+            ? QxResult.Success(recorded)
+            : QxResult.Failure<EnforcementAction>(QxError.Conflict("This sanction changed while the appeal was being filed; read it again."));
     }
 
     /// <summary>
@@ -233,11 +238,7 @@ public sealed class EnforcementService(
 
         if (current.Appeal is AppealState.Overturned or AppealState.Upheld)
         {
-            bool sameDecision = current.DecidedBy == DecisionMaker.Human
-                && current.ReviewerIds.Length > 0
-                && current.ReviewerIds[^1] == reviewerId
-                && (current.Appeal == AppealState.Overturned) == overturn;
-            if (!sameDecision)
+            if (!IsDecision(current, reviewerId, overturn))
             {
                 return QxResult.Failure<EnforcementAction>(QxError.Conflict("This appeal has already been decided."));
             }
@@ -262,26 +263,50 @@ public sealed class EnforcementService(
             DecidedBy = DecisionMaker.Human,
             ReviewerIds = [.. current.ReviewerIds, reviewerId],
         };
+        // One successor per action: of two reviewers deciding at once, the first reserved wins. The other
+        // is refused, unless it is the same reviewer sending the same decision again (a retry).
         EnforcementAction recorded = await SupersedeAsync(current, outcome, cancellationToken);
+        if (!IsDecision(recorded, reviewerId, overturn))
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.Conflict("This appeal has already been decided."));
+        }
+
         await CompleteDecisionAsync(recorded, cancellationToken);
         return QxResult.Success(recorded);
     }
 
+    private static bool IsDecision(EnforcementAction action, QxId reviewerId, bool overturn) =>
+        action.Appeal is AppealState.Overturned or AppealState.Upheld
+        && action.DecidedBy == DecisionMaker.Human
+        && action.ReviewerIds.Length > 0
+        && action.ReviewerIds[^1] == reviewerId
+        && (action.Appeal == AppealState.Overturned) == overturn;
+
     /// <summary>
     /// Ends an automated action early because the write it was applied with did not land (it lost a
     /// version race or never reached storage), by appending a link that supersedes it and ends now.
-    /// Idempotent: an unknown action or one no longer in force is left alone.
+    /// Idempotent: an unknown action or one no longer in force is left alone. If another link superseded
+    /// the action first (an appeal request), the withdrawal is applied to that link instead.
     /// </summary>
     public async Task WithdrawAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)
     {
-        DateTimeOffset now = timeProvider.GetUtcNow();
-        EnforcementAction? current = await FindCurrentAsync(subject, actionId, cancellationToken);
-        if (current is null || !current.IsInForceAt(now))
+        for (int attempt = 0; attempt < MaxUpdateAttempts; attempt++)
         {
-            return;
+            DateTimeOffset now = timeProvider.GetUtcNow();
+            EnforcementAction? current = await FindCurrentAsync(subject, actionId, cancellationToken);
+            if (current is null || !current.IsInForceAt(now))
+            {
+                return;
+            }
+
+            EnforcementAction recorded = await SupersedeAsync(current, current with { EndsAt = now, DecidedBy = DecisionMaker.Automated }, cancellationToken);
+            if (!recorded.IsInForceAt(now))
+            {
+                return;
+            }
         }
 
-        await SupersedeAsync(current, current with { EndsAt = now, DecidedBy = DecisionMaker.Automated }, cancellationToken);
+        throw new InvalidOperationException($"Could not withdraw enforcement action {actionId} after {MaxUpdateAttempts} attempts; it kept being superseded.");
     }
 
     // An overturned ban gives each agent back the tier recorded on the ban (Probation when none was).
@@ -340,12 +365,9 @@ public sealed class EnforcementService(
         throw new InvalidOperationException($"Could not restore agent {agentId} after {MaxUpdateAttempts} attempts; the overturn is recorded and standing no longer counts the ban; send the same decision again to complete it.");
     }
 
-    private async Task<EnforcementAction> SupersedeAsync(EnforcementAction current, EnforcementAction next, CancellationToken cancellationToken)
-    {
-        EnforcementAction appended = next with { Id = ids.NewId(), Supersedes = current.Id, RulesVersion = rules.CurrentVersion };
-        await enforcement.AppendAsync(appended, cancellationToken);
-        return appended;
-    }
+    // Returns the link that won: ours, or one another caller reserved first. Callers check which.
+    private Task<EnforcementAction> SupersedeAsync(EnforcementAction current, EnforcementAction next, CancellationToken cancellationToken) =>
+        enforcement.AppendSuccessorAsync(next with { Id = ids.NewId(), Supersedes = current.Id, RulesVersion = rules.CurrentVersion }, cancellationToken);
 
     // Follows the supersedes chain from actionId to its latest link, so appeals act on the current state.
     private async Task<EnforcementAction?> FindCurrentAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)

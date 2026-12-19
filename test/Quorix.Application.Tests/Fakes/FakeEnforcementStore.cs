@@ -11,6 +11,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
 {
     private readonly Lock _gate = new();
     private readonly List<EnforcementAction> _actions = [];
+    private readonly Dictionary<QxId, EnforcementAction> _successors = [];
 
     public IReadOnlyList<EnforcementAction> All { get { lock (_gate) { return [.. _actions]; } } }
 
@@ -19,6 +20,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         lock (_gate)
         {
             _actions.Clear();
+            _successors.Clear();
         }
     }
 
@@ -33,6 +35,35 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
 
             _actions.Add(action);
             return Task.FromResult(WriteOutcome.Created);
+        }
+    }
+
+    /// <summary>Reserves a successor without appending it, as a crash between the two writes would leave it.</summary>
+    public void ReserveOnly(EnforcementAction successor)
+    {
+        lock (_gate)
+        {
+            _successors.TryAdd(successor.Supersedes!.Value, successor);
+        }
+    }
+
+    public Task<EnforcementAction> AppendSuccessorAsync(EnforcementAction successor, CancellationToken cancellationToken)
+    {
+        QxId superseded = successor.Supersedes ?? throw new ArgumentException("A successor must supersede an action.", nameof(successor));
+        lock (_gate)
+        {
+            if (!_successors.TryGetValue(superseded, out EnforcementAction? winner))
+            {
+                winner = successor;
+                _successors[superseded] = winner;
+            }
+
+            if (!_actions.Any(a => a.Id == winner.Id))
+            {
+                _actions.Add(winner);
+            }
+
+            return Task.FromResult(winner);
         }
     }
 
