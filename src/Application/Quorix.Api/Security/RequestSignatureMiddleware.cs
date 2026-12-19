@@ -1,0 +1,188 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Extensions.Primitives;
+using Quorix.Api.Errors;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Api.Security;
+
+/// <summary>
+/// Verifies RFC 9421 HTTP Message Signatures on endpoints marked <see cref="RequireSignatureAttribute"/>.
+/// Profile (a subset of the Web Bot Auth draft): exactly one signature; Ed25519 (<c>alg="ed25519"</c>,
+/// optional); <c>keyid</c> = the thumbprint of the key the access token is bound to; covered components
+/// include <c>@method</c>, <c>@target-uri</c> (under the configured public origin) and <c>content-digest</c>
+/// (RFC 9530, sha-256, checked against the body); <c>created</c> at most five minutes old and 30 s
+/// ahead; optional <c>expires</c> honoured; a <c>nonce</c> of 16 to 128 characters, fresh for every
+/// signature. Ed25519 is deterministic and <c>created</c> has one-second resolution, so without the nonce
+/// two honest signatures of the same request (a retry) would be byte-identical. Each signature is accepted
+/// once (replay store), so a captured request cannot be sent again; a retry is signed afresh and carries
+/// the same <c>Idempotency-Key</c>. Other header components may be covered and must be present.
+/// </summary>
+public sealed class RequestSignatureMiddleware(RequestDelegate next)
+{
+    public static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(5);
+
+    public static readonly TimeSpan FutureSkew = TimeSpan.FromSeconds(30);
+
+    public const int MinNonceLength = 16;
+
+    public const int MaxNonceLength = 128;
+
+    private static readonly string[] RequiredComponents = ["@method", "@target-uri", "content-digest"];
+
+    public async Task InvokeAsync(HttpContext context, PublicUrls urls, IUseOnceStore useOnce, TimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.GetEndpoint()?.Metadata.GetMetadata<RequireSignatureAttribute>() is null
+            || context.Features.Get<AuthenticatedAgent>() is not { } caller)
+        {
+            await next(context);
+            return;
+        }
+
+        BufferedBody? body = await BufferedBody.ReadAsync(context);
+        if (body is null)
+        {
+            return;
+        }
+
+        string? failure = await VerifyAsync(context, caller, body, urls, useOnce, timeProvider.GetUtcNow());
+        if (failure is not null)
+        {
+            context.Response.Headers.WWWAuthenticate = "Signature";
+            await Problems.WriteAsync(context, Problems.Codes.SignatureInvalid, failure);
+            return;
+        }
+
+        await next(context);
+    }
+
+    private static async Task<string?> VerifyAsync(HttpContext context, AuthenticatedAgent caller, BufferedBody body, PublicUrls urls, IUseOnceStore useOnce, DateTimeOffset now)
+    {
+        if (!SignatureInput.TryParse(context.Request.Headers["Signature-Input"], out SignatureInput? input) || input is null)
+        {
+            return "Sign the request (RFC 9421): send one Signature-Input member covering @method, @target-uri and content-digest with created, keyid and nonce.";
+        }
+
+        if (RequiredComponents.Except(input.Components).Any())
+        {
+            return "The signature must cover @method, @target-uri and content-digest.";
+        }
+
+        if (input.KeyId != caller.Token.KeyThumbprint)
+        {
+            return "keyid must be the thumbprint of the key the access token was issued for.";
+        }
+
+        if (input.Nonce is not { Length: >= MinNonceLength and <= MaxNonceLength })
+        {
+            return "nonce must be a fresh random string of 16 to 128 characters for every signature.";
+        }
+
+        if (input.Algorithm is not (null or "ed25519"))
+        {
+            return "Only alg=\"ed25519\" is accepted.";
+        }
+
+        if (input.Created is not { } created || DateTimeOffset.FromUnixTimeSeconds(Math.Clamp(created, 0, 253402300799)) is var at && (at < now - MaxAge || at > now + FutureSkew))
+        {
+            return "created must be the signing time, at most five minutes ago.";
+        }
+
+        if (input.Expires is { } expires && DateTimeOffset.FromUnixTimeSeconds(Math.Clamp(expires, 0, 253402300799)) <= now)
+        {
+            return "The signature has expired.";
+        }
+
+        if (!DigestMatches(context.Request.Headers["Content-Digest"], body.Bytes))
+        {
+            return "Content-Digest must be sha-256=:base64: of the exact body sent.";
+        }
+
+        if (!SignatureInput.TryParseSignature(context.Request.Headers["Signature"], input.Label, out byte[] signature))
+        {
+            return "Send Signature with the same label as Signature-Input.";
+        }
+
+        string? signatureBase = Base(context, input, urls);
+        if (signatureBase is null)
+        {
+            return "A covered component is missing from the request or not supported.";
+        }
+
+        if (!Ed25519.Verify(caller.Key.Key.AsSpan(), Encoding.UTF8.GetBytes(signatureBase), signature))
+        {
+            return "The signature does not verify; check the covered components and the target URI.";
+        }
+
+        ContentHash marker = ContentHash.Of(signature);
+        if (!await useOnce.TryUseAsync(new UseOnceKey(UseOnceKind.RequestSignature, caller.Agent.Id, marker), at + MaxAge + FutureSkew, context.RequestAborted))
+        {
+            return "This signature was already used; sign each request afresh.";
+        }
+
+        return null;
+    }
+
+    /// <summary>The RFC 9421 signature base, or null when a component cannot be produced.</summary>
+    public static string? Base(HttpContext context, SignatureInput input, PublicUrls urls)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(urls);
+        StringBuilder text = new();
+        foreach (string component in input.Components)
+        {
+            string? value = component switch
+            {
+                "@method" => context.Request.Method,
+                "@target-uri" => urls.TargetUri(context),
+                "@authority" => urls.Authority(context),
+                "@path" => context.Request.PathBase.ToUriComponent() + context.Request.Path.ToUriComponent() is { Length: > 0 } path ? path : "/",
+                "@query" => context.Request.QueryString.HasValue ? context.Request.QueryString.ToUriComponent() : "?",
+                _ when component.StartsWith('@') || !string.Equals(component, component.ToLowerInvariant(), StringComparison.Ordinal) => null,
+                _ => Header(context.Request.Headers[component]),
+            };
+            if (value is null)
+            {
+                return null;
+            }
+
+            text.Append('"').Append(component).Append("\": ").Append(value).Append('\n');
+        }
+
+        return text.Append("\"@signature-params\": ").Append(input.Serialize()).ToString();
+    }
+
+    private static string? Header(StringValues values) =>
+        values.Count == 0 ? null : string.Join(", ", values.Select(v => v?.Trim()));
+
+    private static bool DigestMatches(StringValues header, byte[] body)
+    {
+        if (header.Count != 1 || header[0] is not { Length: > 0 and <= 1024 } value)
+        {
+            return false;
+        }
+
+        foreach (string member in value.Split(',', StringSplitOptions.TrimEntries))
+        {
+            if (member.StartsWith("sha-256=:", StringComparison.Ordinal) && member.EndsWith(':') && member.Length > 10)
+            {
+                try
+                {
+                    return CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(member[9..^1]), SHA256.HashData(body));
+                }
+                catch (FormatException)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return false;
+    }
+}

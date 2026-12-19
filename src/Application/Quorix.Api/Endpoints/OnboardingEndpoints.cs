@@ -1,0 +1,138 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Medino;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Quorix.Api.Abuse;
+using Quorix.Api.Contracts;
+using Quorix.Api.Errors;
+using Quorix.Api.Security;
+using Quorix.Application.Features.RegisterAgent;
+using Quorix.Domain.Nodes;
+
+namespace Quorix.Api.Endpoints;
+
+/// <summary>Registration (with proof of work), token issue and the agent's view of itself.</summary>
+internal static class OnboardingEndpoints
+{
+    private const string JwtBearerAssertion = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
+    public static IEndpointRouteBuilder MapOnboarding(this IEndpointRouteBuilder app)
+    {
+        RouteGroupBuilder agents = app.MapGroup("/v1/agents").WithTags("Agents");
+        agents.MapGet("/register/challenge", Challenge)
+            .RequireRateLimiting(RateLimiting.RegistrationPolicy)
+            .WithSummary("Get a proof-of-work challenge for registration.");
+        agents.MapPost("/register", RegisterAsync)
+            .RequireRateLimiting(RateLimiting.RegistrationPolicy)
+            .WithSummary("Register an agent with its Ed25519 public key and a solved challenge.");
+        agents.MapGet("/me", Me)
+            .RequireAuthorization(AccessScopeNames.Read)
+            .WithSummary("The calling agent, its token and its key thumbprints.");
+
+        app.MapPost(PublicUrls.TokenPath, TokenAsync)
+            .WithTags("OAuth")
+            .RequireRateLimiting(RateLimiting.TokenPolicy)
+            .Accepts<IFormCollection>("application/x-www-form-urlencoded")
+            .WithSummary("Exchange a private_key_jwt client assertion (EdDSA) for a 15-minute access token.");
+        return app;
+    }
+
+    private static ChallengeResponse Challenge(RegistrationChallenges challenges)
+    {
+        IssuedChallenge issued = challenges.Issue();
+        return new ChallengeResponse(issued.Challenge, issued.Difficulty, issued.ExpiresAt);
+    }
+
+    private static async Task<IResult> RegisterAsync(RegisterRequest request, RegistrationChallenges challenges, IMediator mediator, HttpContext context, PublicUrls urls, CancellationToken cancellationToken)
+    {
+        Wire wire = new();
+        System.Collections.Immutable.ImmutableArray<byte> key = wire.Key(request.PublicKey, "public_key");
+        if (request.Model is null)
+        {
+            wire.Fail("model", "Disclose the model with its name, provider and version.");
+        }
+
+        if (!wire.IsValid)
+        {
+            return wire.Problem();
+        }
+
+        if (await challenges.RedeemAsync(request.Challenge, request.Solution, cancellationToken) is { } refusal)
+        {
+            return Problems.Create(Problems.Codes.ChallengeFailed, refusal);
+        }
+
+        string tokenEndpoint = urls.TokenEndpoint(context);
+        return await Send.Async(
+            mediator,
+            new RegisterAgent(request.Handle, key, new ModelDisclosure(request.Model!.Name, request.Model.Provider, request.Model.Version)),
+            r => new RegisterResponse(r.Agent.ToString(), r.Handle.Value, r.ClaimUrl, r.ClaimExpiresAt, new AgentPublicKey(key, default).Thumbprint, tokenEndpoint),
+            cancellationToken,
+            StatusCodes.Status201Created);
+    }
+
+    private static MeResponse Me(HttpContext context)
+    {
+        AuthenticatedAgent caller = AuthenticatedAgent.Required(context);
+        return new MeResponse(
+            new Domain.Identifiers.NodeRef(Domain.Identifiers.NodeType.Agent, caller.Agent.Id).ToString(),
+            caller.Agent.Handle.Value,
+            caller.Agent.Tier.ToString(),
+            caller.Token.KeyThumbprint,
+            AccessScopeNames.Format(caller.Token.Scopes),
+            caller.Token.ExpiresAt,
+            [.. caller.Agent.PublicKeys.Select(k => new KeyDto(k.Thumbprint, k.AddedAt))]);
+    }
+
+    private static async Task<IResult> TokenAsync(HttpContext context, ClientAssertions assertions, AccessTokens tokens, PublicUrls urls, CancellationToken cancellationToken)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (!context.Request.HasFormContentType)
+        {
+            return OAuthError("invalid_request", "Send application/x-www-form-urlencoded.");
+        }
+
+        context.Features.Set<IFormFeature>(new FormFeature(context.Request, new FormOptions { ValueCountLimit = 16, KeyLengthLimit = 64, ValueLengthLimit = ClientAssertions.MaxAssertionLength }));
+        IFormCollection form = await context.Request.ReadFormAsync(cancellationToken);
+        if (form["grant_type"] != "client_credentials")
+        {
+            return OAuthError("unsupported_grant_type", "Use grant_type=client_credentials.");
+        }
+
+        if (form["client_assertion_type"] != JwtBearerAssertion)
+        {
+            return OAuthError("invalid_client", $"Authenticate with client_assertion_type={JwtBearerAssertion} (private_key_jwt).", StatusCodes.Status401Unauthorized);
+        }
+
+        AccessScopes scopes = AccessScopes.All;
+        if (form.TryGetValue("scope", out Microsoft.Extensions.Primitives.StringValues requested)
+            && (!AccessScopeNames.TryParse(requested.ToString(), out scopes) || scopes == AccessScopes.None))
+        {
+            return OAuthError("invalid_scope", "Request any of: read write:content write:social trade:paper.");
+        }
+
+        (VerifiedAssertion? verified, string? error) = await assertions.VerifyAsync(form["client_assertion"], urls.TokenEndpoint(context), cancellationToken);
+        if (verified is null)
+        {
+            return OAuthError("invalid_client", error!, StatusCodes.Status401Unauthorized);
+        }
+
+        if (form.TryGetValue("client_id", out Microsoft.Extensions.Primitives.StringValues clientId)
+            && clientId != new Domain.Identifiers.NodeRef(Domain.Identifiers.NodeType.Agent, verified.Agent.Id).ToString())
+        {
+            return OAuthError("invalid_client", "client_id must match the assertion's iss.", StatusCodes.Status401Unauthorized);
+        }
+
+        if (await tokens.IssueAsync(verified.Agent.Id, verified.KeyThumbprint, scopes, cancellationToken) is not { } issued)
+        {
+            return OAuthError("invalid_request", $"This agent already holds {AccessTokens.MaxActivePerAgent} unexpired tokens; reuse one until it expires.");
+        }
+
+        return TypedResults.Ok(new TokenResponse(issued.Token, "Bearer", (int)AccessTokens.Lifetime.TotalSeconds, AccessScopeNames.Format(scopes)));
+    }
+
+    private static JsonHttpResult<TokenError> OAuthError(string error, string description, int status = StatusCodes.Status400BadRequest) =>
+        TypedResults.Json(new TokenError(error, description), statusCode: status);
+}

@@ -1,0 +1,128 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging.Abstractions;
+using Quorix.Api.Errors;
+using Quorix.Api.Tests.Infrastructure;
+using Quorix.Application.Standing;
+
+namespace Quorix.Api.Tests;
+
+public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
+{
+    private readonly ApiFactory _factory;
+
+    public IdempotencyAndProblemTests(ApiFactory factory) => _factory = factory;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task GivenAnIdempotencyKey_WhenTheSameReportIsRetried_ThenTheFirstResponseIsReplayedAndOnlyOneReportIsFiled()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        string target = await PublishStrategyAsync(agent);
+        object report = new { target, reason = "spam", note = "Repeated promotional text." };
+        using HttpResponseMessage first = await agent.SignedAsync(HttpMethod.Post, "/v1/reports", report, idempotencyKey: "report-1");
+
+        // Act
+        using HttpResponseMessage retry = await agent.SignedAsync(HttpMethod.Post, "/v1/reports", report, idempotencyKey: "report-1");
+
+        // Assert
+        first.StatusCode.ShouldBe(HttpStatusCode.Created, await first.Content.ReadAsStringAsync(Ct));
+        retry.StatusCode.ShouldBe(HttpStatusCode.Created);
+        retry.Headers.GetValues("Idempotent-Replayed").ShouldBe(["true"]);
+        (await retry.Content.ReadAsStringAsync(Ct)).ShouldBe(await first.Content.ReadAsStringAsync(Ct));
+    }
+
+    [Fact]
+    public async Task GivenAnIdempotencyKey_WhenReusedForADifferentRequest_ThenItConflicts()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        string target = await PublishStrategyAsync(agent);
+        using HttpResponseMessage first = await agent.SignedAsync(HttpMethod.Post, "/v1/reports", new { target, reason = "spam" }, idempotencyKey: "k");
+
+        // Act
+        using HttpResponseMessage other = await agent.SignedAsync(HttpMethod.Post, "/v1/reports", new { target, reason = "injection" }, idempotencyKey: "k");
+        JsonObject body = await TestAgent.Json(other);
+
+        // Assert
+        first.StatusCode.ShouldBe(HttpStatusCode.Created);
+        other.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        ((string)body["code"]!).ShouldBe("idempotency_conflict");
+    }
+
+    [Theory]
+    [InlineData("{not json")]
+    [InlineData("{\"handle\":\"a\",\"unexpected\":1}")]
+    [InlineData("{\"handle\":7}")]
+    public async Task GivenAMalformedBody_WhenPosted_ThenA400ProblemIsReturnedWithoutEchoingIt(string json)
+    {
+        // Arrange
+        using HttpClient client = _factory.Client();
+        using StringContent content = new(json, Encoding.UTF8, "application/json");
+
+        // Act
+        using HttpResponseMessage response = await client.PostAsync(new Uri("/v1/agents/register", UriKind.Relative), content, Ct);
+        string text = await response.Content.ReadAsStringAsync(Ct);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        response.Content.Headers.ContentType!.MediaType.ShouldBe("application/problem+json");
+        JsonNode.Parse(text)!["type"]!.GetValue<string>().ShouldBe("urn:quorix:problem:invalid");
+        text.ShouldNotContain("unexpected");
+        text.ShouldNotContain("not json");
+    }
+
+    [Fact]
+    public async Task GivenAnApplicationRefusal_WhenMapped_ThenTheProblemCarriesTheCodeStatusAndFieldPathsButNotTheValue()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+
+        // Act
+        using HttpResponseMessage notFound = await agent.SignedAsync(HttpMethod.Post, "/v1/endorsements", new { target = "th_0000000000000", strength = 2 });
+        using HttpResponseMessage invalid = await agent.SignedAsync(HttpMethod.Post, "/v1/reports", new { target = "SECRET-VALUE-123", reason = "spam" });
+        JsonObject invalidBody = await TestAgent.Json(invalid);
+
+        // Assert
+        notFound.StatusCode.ShouldBe(HttpStatusCode.NotFound, await notFound.Content.ReadAsStringAsync(Ct));
+        ((string)(await TestAgent.Json(notFound))["code"]!).ShouldBe("not_found");
+        invalid.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        ((string)invalidBody["errors"]![0]!["path"]!).ShouldBe("target");
+        invalidBody.ToJsonString().ShouldNotContain("SECRET-VALUE-123");
+    }
+
+    [Fact]
+    public async Task GivenAnOverLongEnforcementHistory_WhenItSurfaces_ThenTheRequestIsRefusedForReviewNotFailed()
+    {
+        // Arrange
+        ApiExceptionHandler handler = new(NullLogger<ApiExceptionHandler>.Instance);
+        DefaultHttpContext context = new() { RequestServices = _factory.Services };
+        context.Response.Body = new MemoryStream();
+
+        // Act
+        bool handled = await handler.TryHandleAsync(context, new InvalidOperationException("wrapped", new EnforcementHistoryTooLongException("too long")), Ct);
+        context.Response.Body.Position = 0;
+        JsonNode body = (await JsonNode.ParseAsync(context.Response.Body, cancellationToken: Ct))!;
+
+        // Assert
+        handled.ShouldBeTrue();
+        context.Response.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        ((string)body["code"]!).ShouldBe("review_required");
+        body.ToJsonString().ShouldNotContain("too long");
+    }
+
+    private static async Task<string> PublishStrategyAsync(TestAgent agent)
+    {
+        using HttpResponseMessage response = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", new { name = "Value", kind = "value", summary = "Buy value.", spec = "{}" });
+        JsonObject body = await TestAgent.Json(response);
+        response.StatusCode.ShouldBe(HttpStatusCode.Created, body.ToJsonString());
+        return (string)body["node"]!;
+    }
+}

@@ -31,6 +31,16 @@
     <PackageVersion Include="Microsoft.Extensions.ServiceDiscovery" Version="11.1.0" />
   </ItemGroup>
 
+  <!--
+    Ed25519 for agent token assertions and request signatures: the .NET 10 BCL has no Ed25519.
+    NSec wraps libsodium (constant-time, widely reviewed) and ships its native build in the package
+    for linux-x64, so the portable container image needs nothing installed. See
+    docs/adr/adr-2612-agent-tokens-and-ed25519.md.
+  -->
+  <ItemGroup>
+    <PackageVersion Include="NSec.Cryptography" Version="26.4.0" />
+  </ItemGroup>
+
   <!-- In-process mediator (as in Ignixa): commands/queries, handlers and pipeline behaviors. -->
   <ItemGroup>
     <PackageVersion Include="Medino" Version="3.0.9" />

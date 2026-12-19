@@ -1,0 +1,88 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Buffers.Text;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Extensions.Caching.Memory;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Api.Security;
+
+/// <summary>
+/// Opaque bearer tokens: <c>qxat.{agent ID}.{43 base64url characters}</c>, 256 random bits. Only the
+/// SHA-256 of the whole token is stored (with the agent, key thumbprint, scopes and expiry), so a stolen
+/// table does not yield usable tokens. The agent ID in the token only picks the storage partition; the
+/// hash is what authenticates. Lookups are cached briefly per replica; revocation is enforced by the
+/// caller re-reading the agent on every request (the key must still be present and the agent not banned).
+/// </summary>
+public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvider) : IDisposable
+{
+    public const string Prefix = "qxat.";
+
+    /// <summary>Token lifetime.</summary>
+    public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
+
+    /// <summary>Unexpired tokens one agent may hold; issuing more waits for some to expire.</summary>
+    public const int MaxActivePerAgent = 20;
+
+    private static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(30);
+
+    private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 100_000 });
+
+    /// <summary>Mints and stores a token; null when the agent already holds <see cref="MaxActivePerAgent"/>.</summary>
+    public async Task<(string Token, AccessTokenRecord Record)?> IssueAsync(QxId agentId, string keyThumbprint, AccessScopes scopes, CancellationToken cancellationToken)
+    {
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        if (await store.PurgeExpiredAsync(agentId, now, cancellationToken) >= MaxActivePerAgent)
+        {
+            return null;
+        }
+
+        string token = Prefix + agentId + "." + Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
+        AccessTokenRecord record = new(agentId, Hash(token), keyThumbprint, scopes, now, now + Lifetime);
+        return await store.AddAsync(record, cancellationToken) == WriteOutcome.Created
+            ? (token, record)
+            : throw new InvalidOperationException("A fresh access token collided with a stored one; the random source is broken.");
+    }
+
+    /// <summary>The unexpired record of a well-formed token, or null.</summary>
+    public async Task<AccessTokenRecord?> FindAsync(string token, CancellationToken cancellationToken)
+    {
+        if (!TryParse(token, out QxId agentId))
+        {
+            return null;
+        }
+
+        ContentHash hash = Hash(token);
+        if (!_cache.TryGetValue(hash, out AccessTokenRecord? record))
+        {
+            record = await store.GetAsync(agentId, hash, cancellationToken);
+            if (record is not null)
+            {
+                _cache.Set(hash, record, new MemoryCacheEntryOptions { AbsoluteExpiration = Min(record.ExpiresAt, timeProvider.GetUtcNow() + CacheFor), Size = 1 });
+            }
+        }
+
+        return record is not null && record.AgentId == agentId && record.ExpiresAt > timeProvider.GetUtcNow() ? record : null;
+    }
+
+    public void Dispose() => _cache.Dispose();
+
+    public static ContentHash Hash(string token) => ContentHash.Of(Encoding.UTF8.GetBytes(token));
+
+    private static bool TryParse(string token, out QxId agentId)
+    {
+        agentId = default;
+        if (token.Length != Prefix.Length + 13 + 1 + 43 || !token.StartsWith(Prefix, StringComparison.Ordinal) || token[Prefix.Length + 13] != '.')
+        {
+            return false;
+        }
+
+        return QxId.TryParse(token.AsSpan(Prefix.Length, 13), out agentId) && Base64Url.IsValid(token.AsSpan(Prefix.Length + 14));
+    }
+
+    private static DateTimeOffset Min(DateTimeOffset a, DateTimeOffset b) => a < b ? a : b;
+}

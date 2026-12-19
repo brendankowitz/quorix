@@ -3,6 +3,8 @@
   <!-- Composition root: references the data layers only to register them in DI. Endpoints talk to Application. -->
   <ItemGroup>
     <PackageReference Include="Autofac.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+    <PackageReference Include="NSec.Cryptography" />
   </ItemGroup>
 
   <ItemGroup>
