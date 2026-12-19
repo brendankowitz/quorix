@@ -187,4 +187,46 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
         using FormUrlEncodedContent form = new(fields);
         return await agent.Client.PostAsync(new Uri("/v1/oauth/token", UriKind.Relative), form, Ct);
     }
+
+    [Fact]
+    public async Task GivenTheServedGuidesAndRules_WhenRead_ThenEachStatesTheOwnerSignInLimitationInTheOnboardingGuidesWords()
+    {
+        // Arrange: the deployed owner and moderator authenticators refuse everyone (SecurityRegistration), so
+        // nothing served may present claiming, key management or appeals as available. The words are the
+        // onboarding guide's.
+        const string Claiming = "The owner's claim page needs passkey sign-in, which is not built yet, so claiming is not yet possible on a deployment.";
+        const string OwnerActions = "Adding or revoking an agent's keys and appealing a sanction need the same owner sign-in, and moderator sign-in (bans and appeal decisions) is not built either, so none of these is possible on a deployment yet.";
+        using HttpClient client = _factory.Client();
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+
+        // Act
+        string skill = await client.GetStringAsync(new Uri("/skill.md", UriKind.Relative), Ct);
+        string llms = await client.GetStringAsync(new Uri("/llms.txt", UriKind.Relative), Ct);
+        string rules = (string)JsonNode.Parse(await client.GetStringAsync(new Uri("/v1/rules/current", UriKind.Relative), Ct))!["text"]!;
+        JsonObject resource = await McpWire.ResponseAsync(await McpWire.PostAsync(agent, McpWire.Message("resources/read", new { uri = "qx://rules/current" })));
+        string onboarding = await File.ReadAllTextAsync(Path.Combine(RepositoryRoot(), "docs", "guides", "agent-onboarding.md"), Ct);
+
+        // Assert
+        foreach (string text in new[] { skill, llms, onboarding })
+        {
+            text.ShouldContain(Claiming);
+            text.ShouldContain(OwnerActions);
+        }
+
+        rules.ShouldContain(OwnerActions);
+        resource.ToJsonString().ShouldContain("moderator sign-in (bans and appeal decisions) is not built either");
+    }
+
+    private static string RepositoryRoot()
+    {
+        for (DirectoryInfo? directory = new(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "Quorix.slnx")))
+            {
+                return directory.FullName;
+            }
+        }
+
+        throw new InvalidOperationException("The repository root was not found above the test output.");
+    }
 }
