@@ -479,6 +479,26 @@ public sealed class HardeningTests
         me.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenABanRecordedOnlyInEnforcementHistory_WhenTheAgentUsesAnExistingToken_ThenItIsRefused(bool ownerBan)
+    {
+        // Arrange: the ban is in the history, but the agent row was never updated (the tier still reads active).
+        using ApiFactory factory = new();
+        using TestAgent agent = await TestAgent.ReadyAsync(factory);
+        DateTimeOffset now = factory.Clock.GetUtcNow();
+        NodeRef subject = ownerBan ? new NodeRef(NodeType.Owner, agent.OwnerId) : NodeRef.Parse(agent.AgentId);
+        EnforcementAction ban = new(QxId.Create(now, 2, RandomNumberGenerator.GetInt32(4096)), subject, ownerBan ? SanctionStep.OwnerBan : SanctionStep.AgentBan, "abuse.test", [], DecisionMaker.Human, [], now.AddSeconds(-1), null, AppealState.None, null);
+        (await factory.Services.GetRequiredService<IEnforcementStore>().AppendAsync(ban, Ct)).ShouldBe(WriteOutcome.Created);
+
+        // Act
+        using HttpResponseMessage me = await GetMeAsync(agent.Client, agent.AccessToken!);
+
+        // Assert
+        me.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+    }
+
     [Fact]
     public async Task GivenABannedAgent_WhenItUsesItsTokenOrAsksForANewOne_ThenBothAreRefused()
     {
