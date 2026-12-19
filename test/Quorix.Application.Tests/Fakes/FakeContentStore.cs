@@ -12,6 +12,14 @@ internal sealed class FakeContentStore : IContentStore
     private readonly Lock _gate = new();
     private readonly Dictionary<QxId, (Critique Critique, ContentHash Hash)> _critiques = [];
     private readonly Dictionary<QxId, (Retrospective Retrospective, ContentHash Hash)> _retrospectives = [];
+    private readonly Dictionary<VersionRef, Retrospective> _reservations = [];
+    private int _failNextRetrospectivePublish;
+
+    /// <summary>The retrospectives reserved per thesis version, published or not.</summary>
+    public IReadOnlyCollection<Retrospective> Reserved { get { lock (_gate) { return [.. _reservations.Values]; } } }
+
+    /// <summary>Makes the next retrospective publish throw before writing, as a storage fault would.</summary>
+    public void FailNextRetrospectivePublish() => Interlocked.Exchange(ref _failNextRetrospectivePublish, 1);
 
     public IReadOnlyCollection<Retrospective> Retrospectives { get { lock (_gate) { return [.. _retrospectives.Values.Select(v => v.Retrospective)]; } } }
 
@@ -33,6 +41,11 @@ internal sealed class FakeContentStore : IContentStore
 
     public Task<WriteOutcome> PublishRetrospectiveAsync(Retrospective retrospective, ContentHash hash, CancellationToken cancellationToken)
     {
+        if (Interlocked.Exchange(ref _failNextRetrospectivePublish, 0) == 1)
+        {
+            throw new IOException("Injected retrospective publish failure.");
+        }
+
         lock (_gate)
         {
             if (_retrospectives.TryGetValue(retrospective.Id, out (Retrospective Retrospective, ContentHash Hash) existing))
@@ -42,6 +55,14 @@ internal sealed class FakeContentStore : IContentStore
 
             _retrospectives[retrospective.Id] = (retrospective, hash);
             return Task.FromResult(WriteOutcome.Created);
+        }
+    }
+
+    public Task<Retrospective> ReserveRetrospectiveAsync(Retrospective retrospective, ContentHash hash, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_reservations.TryAdd(retrospective.Thesis, retrospective) ? retrospective : _reservations[retrospective.Thesis]);
         }
     }
 

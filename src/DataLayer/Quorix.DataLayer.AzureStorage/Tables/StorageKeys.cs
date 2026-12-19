@@ -138,6 +138,9 @@ public static class StorageKeys
     /// <summary><c>Content</c>: a retrospective listed under its thesis (all versions), oldest first.</summary>
     public static string RetrospectiveListRow(QxId retrospectiveId) => $"rt:{retrospectiveId}";
 
+    /// <summary><c>Content</c>: the one retrospective reserved for a thesis version, under the thesis.</summary>
+    public static string RetrospectiveReservationRow(int version) => $"rr:{VersionRow(version)}";
+
     /// <summary>Prefix of the <see cref="RetrospectiveListRow"/> rows.</summary>
     public const string RetrospectiveListPrefix = "rt:";
 

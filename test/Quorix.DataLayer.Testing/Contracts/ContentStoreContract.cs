@@ -74,4 +74,32 @@ public abstract class ContentStoreContract(IStorageFactory factory) : StorageCon
         List<Retrospective> listed = await Equivalence.ReadAllAsync(t => Store.ListRetrospectivesAsync(thesis, 1, t, Ct));
         listed.Select(r => r.Id).ShouldBe([first.Id, second.Id]);
     }
+
+    [Fact]
+    public async Task GivenRetrospectivesRacingForOneThesisVersion_WhenReserved_ThenExactlyOneWinsWholeAndNothingIsPublished()
+    {
+        for (int round = 0; round < 5; round++)
+        {
+            // Arrange
+            QxId thesis = Samples.NewId();
+            VersionRef version = new(thesis, 1);
+            List<Retrospective> rivals = [.. Enumerable.Range(0, 6).Select(i => Samples.Retrospective(version) with { Body = $"Account {i}." })];
+
+            // Act
+            Retrospective[] winners = await Task.WhenAll(rivals.Select((r, i) => Task.Run(() => Store.ReserveRetrospectiveAsync(r, Samples.Hash($"r{i}"), Ct), Ct)));
+            Retrospective later = await Store.ReserveRetrospectiveAsync(Samples.Retrospective(version), Samples.Hash("late"), Ct);
+            Retrospective otherVersion = Samples.Retrospective(new VersionRef(thesis, 2));
+            Retrospective other = await Store.ReserveRetrospectiveAsync(otherVersion, Samples.Hash("v2"), Ct);
+
+            // Assert
+            winners.Select(w => w.Id).Distinct().ShouldHaveSingleItem();
+            Retrospective winner = rivals.Single(r => r.Id == winners[0].Id);
+            winners.ShouldAllBe(w => w.Body == winner.Body);
+            winners[0].ShouldBeEquivalentJson(winner);
+            later.Id.ShouldBe(winner.Id);
+            other.ShouldBeEquivalentJson(otherVersion);
+            (await Store.GetRetrospectiveAsync(winner.Id, Ct)).ShouldBeNull();
+            (await Equivalence.ReadAllAsync(t => Store.ListRetrospectivesAsync(thesis, 10, t, Ct))).ShouldBeEmpty();
+        }
+    }
 }

@@ -15,6 +15,13 @@ public interface IContentStore
     /// <summary>Writes a retrospective. Idempotent by ID and <paramref name="hash"/>; never overwrites.</summary>
     Task<WriteOutcome> PublishRetrospectiveAsync(Retrospective retrospective, ContentHash hash, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Reserves the one retrospective of a thesis version (<see cref="Retrospective.Thesis"/>), insert-if-absent,
+    /// before it is published, so of two concurrent filings exactly one wins. Returns the reserved
+    /// retrospective: <paramref name="retrospective"/>, or the one reserved earlier. Does not publish it.
+    /// </summary>
+    Task<Retrospective> ReserveRetrospectiveAsync(Retrospective retrospective, ContentHash hash, CancellationToken cancellationToken);
+
     /// <summary>Reads a critique, or null.</summary>
     Task<Critique?> GetCritiqueAsync(QxId critiqueId, CancellationToken cancellationToken);
 

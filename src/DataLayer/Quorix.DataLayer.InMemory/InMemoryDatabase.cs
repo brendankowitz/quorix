@@ -69,6 +69,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, EnforcementAction> Enforcement { get; } = [];
 
+    // Thesis version to the one retrospective reserved for it.
+    internal Dictionary<VersionRef, Retrospective> RetrospectiveReservations { get; } = [];
+
     // Superseded action ID to its one successor.
     internal Dictionary<QxId, EnforcementAction> EnforcementSuccessors { get; } = [];
 

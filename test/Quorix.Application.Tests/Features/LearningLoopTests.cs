@@ -88,6 +88,65 @@ public sealed class LearningLoopTests
     }
 
     [Fact]
+    public async Task GivenARetrospectiveFiledForAVersion_WhenADifferentOneIsFiledForIt_ThenItIsRefusedAndOneIsKept()
+    {
+        // Arrange: the fake keeps the version owed, as it still is for a request that read it before the first published.
+        using TestHost host = new();
+        (QxId agentId, Thesis thesis) = await PublishOwedThesisAsync(host);
+        QxResult<WriteReceipt> first = await host.SendAsync(Retro(agentId, thesis));
+
+        // Act
+        QxResult<WriteReceipt> second = await host.SendAsync(Retro(agentId, thesis) with { Body = "A second account of the same version." });
+
+        // Assert
+        first.IsSuccess.ShouldBeTrue(first.Error?.ToString());
+        second.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        host.Content.Retrospectives.Select(r => r.Id).ShouldBe([first.Value.Node.Id]);
+    }
+
+    [Fact]
+    public async Task GivenTwoRetrospectivesFiledAtOnceForOneVersion_WhenBothRun_ThenExactlyOneIsPublished()
+    {
+        for (int round = 0; round < 25; round++)
+        {
+            // Arrange
+            using TestHost host = new();
+            (QxId agentId, Thesis thesis) = await PublishOwedThesisAsync(host);
+
+            // Act
+            QxResult<WriteReceipt>[] results = await Task.WhenAll(
+                Task.Run(() => host.SendAsync(Retro(agentId, thesis)), TestContext.Current.CancellationToken),
+                Task.Run(() => host.SendAsync(Retro(agentId, thesis) with { Body = "A rival account of the same version." }), TestContext.Current.CancellationToken));
+
+            // Assert
+            results.Count(r => r.IsSuccess).ShouldBe(1);
+            results.Single(r => !r.IsSuccess).Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+            host.Content.Retrospectives.ShouldHaveSingleItem().Id.ShouldBe(results.Single(r => r.IsSuccess).Value.Node.Id);
+        }
+    }
+
+    [Fact]
+    public async Task GivenARetrospectiveReservedButNotPublished_WhenTheSameRequestIsSentAgain_ThenTheReservedOneIsPublished()
+    {
+        // Arrange: the home write fails after the reservation.
+        using TestHost host = new();
+        (QxId agentId, Thesis thesis) = await PublishOwedThesisAsync(host);
+        host.Content.FailNextRetrospectivePublish();
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(Retro(agentId, thesis)));
+        Retrospective reserved = host.Content.Reserved.ShouldHaveSingleItem();
+        host.Content.Retrospectives.ShouldBeEmpty();
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+
+        // Act
+        QxResult<WriteReceipt> retry = await host.SendAsync(Retro(agentId, thesis));
+
+        // Assert
+        retry.IsSuccess.ShouldBeTrue(retry.Error?.ToString());
+        retry.Value.Node.Id.ShouldBe(reserved.Id);
+        host.Content.Retrospectives.ShouldHaveSingleItem().PublishedAt.ShouldBe(reserved.PublishedAt);
+    }
+
+    [Fact]
     public async Task GivenALearningOutsideTheClosedParameterList_WhenProposed_ThenItIsRefusedAsUnableToChangePlatformRules()
     {
         // Arrange

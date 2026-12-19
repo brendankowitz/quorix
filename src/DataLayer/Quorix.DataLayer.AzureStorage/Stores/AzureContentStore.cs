@@ -51,6 +51,20 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
         return outcome;
     }
 
+    public async Task<Retrospective> ReserveRetrospectiveAsync(Retrospective retrospective, ContentHash hash, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(retrospective);
+        TableEntity row = ContentEntities.RetrospectiveReservation(retrospective, hash);
+        if (await _tables.Content.TryAddAsync(row, cancellationToken) is not null)
+        {
+            return retrospective;
+        }
+
+        TableEntity stored = await _tables.Content.GetAsync(row.PartitionKey, row.RowKey, cancellationToken)
+            ?? throw new InvalidOperationException($"The retrospective reservation of {retrospective.Thesis} was reported present but cannot be read.");
+        return ContentEntities.FromRetrospectiveReservation(stored);
+    }
+
     public async Task<Critique?> GetCritiqueAsync(QxId critiqueId, CancellationToken cancellationToken) =>
         await _tables.Content.GetAsync(StorageKeys.NodePartition(new NodeRef(NodeType.Critique, critiqueId)), StorageKeys.Head, cancellationToken) is { } row
             ? ContentEntities.ToCritique(row)

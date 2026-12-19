@@ -58,7 +58,16 @@ public sealed class PostRetrospectiveHandler(
             }
         }
 
-        Retrospective retrospective = request.Draft(ids.NewId(), [.. request.Evidence.Select(_ => ids.NewId())], ownerId, thesis, due.Trigger, now);
+        // One retrospective per thesis version: concurrent filings race for the reservation and one wins.
+        // A loser is refused, unless it is the same request again (a retry after a crash or a lost
+        // response), which completes the reserved retrospective under its reserved IDs and time.
+        Retrospective draft = request.Draft(ids.NewId(), [.. request.Evidence.Select(_ => ids.NewId())], ownerId, thesis, due.Trigger, now);
+        Retrospective retrospective = await content.ReserveRetrospectiveAsync(draft, CanonicalJson.Hash(draft), cancellationToken);
+        if (retrospective.Id != draft.Id && !IsSameRequest(request, retrospective, ownerId, thesis))
+        {
+            return Fail(QxError.Conflict("A different retrospective for this thesis version is already being filed; only one is accepted."));
+        }
+
         ContentHash hash = CanonicalJson.Hash(retrospective);
         return await committer.CommitAsync(
             new PendingWrite(
@@ -70,6 +79,12 @@ public sealed class PostRetrospectiveHandler(
                 ct => projector.ProjectRetrospectiveAsync(retrospective, ct)),
             cancellationToken);
     }
+
+    // The request redrafted with the reserved retrospective's IDs, trigger and time matches it exactly.
+    private static bool IsSameRequest(PostRetrospective request, Retrospective reserved, QxId ownerId, Thesis thesis) =>
+        reserved.AgentId == request.AgentId
+        && reserved.Evidence.Length == request.Evidence.Length
+        && CanonicalJson.Hash(request.Draft(reserved.Id, [.. reserved.Evidence.Select(e => e.Id)], ownerId, thesis, reserved.Trigger, reserved.PublishedAt)) == CanonicalJson.Hash(reserved);
 
     private static QxResult<WriteReceipt> Fail(QxError error) => QxResult.Failure<WriteReceipt>(error);
 }

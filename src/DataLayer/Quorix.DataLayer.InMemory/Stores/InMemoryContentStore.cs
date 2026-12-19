@@ -42,6 +42,17 @@ public sealed class InMemoryContentStore(InMemoryDatabase database) : IContentSt
         }
     }
 
+    public Task<Retrospective> ReserveRetrospectiveAsync(Retrospective retrospective, ContentHash hash, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(retrospective);
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.RetrospectiveReservations.TryAdd(retrospective.Thesis, retrospective)
+                ? retrospective
+                : _db.RetrospectiveReservations[retrospective.Thesis]);
+        }
+    }
+
     public Task<Critique?> GetCritiqueAsync(QxId critiqueId, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

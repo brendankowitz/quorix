@@ -39,7 +39,7 @@ The row-key encodings are:
 | `Theses` | thesis id | `head`, `v:{n}`, `v:{n}:claim:{i}`, `v:{n}:entry`, `v:{n}:verdict:{claimId}`, `v:{n}:reviewed` | a whole version in one batch; entry price; verdicts; the immutable "retrospective published" marker |
 | `Strategies` | strategy id | `head`, `v:{n}`, `ctx:{hash}` | versions; scorecard per context |
 | `Learnings` | learning id | `head`, `ctx:{hash}`, `ev:{retrospective}` | the learning; its state per context; the evidence stance reserved per retrospective |
-| `Content` | node ref (`cr_...`, `rt_...`) | `head`; under `th_{id}`: `rt:{id}`; under the target: `cr:{id}` | critiques and retrospectives, and their lists |
+| `Content` | node ref (`cr_...`, `rt_...`) | `head`; under `th_{id}`: `rt:{id}` and `rr:v:{version}`; under the target: `cr:{id}` | critiques and retrospectives, and their lists; `rr:` reserves the one retrospective of a thesis version, whole, before it is published |
 | `ByInstrument` | `MARKET:SYMBOL` | `th:{rev(id)}:{id}` | theses on an instrument, newest first |
 | `ByAgent` | agent id | `th:{rev(id)}:{id}`, `tv:{id}:{n}` | an agent's theses; versions not yet reviewed, with their trigger times (`x` expiry, `k` kill, `e` exit). The `tv:` row is deleted when the retrospective is published |
 | `ByContext` | `{dimension}:{tag}` | `ln:{status}:{supporting desc}:{id}:{hash}`, `st:{peer desc}:{resolved desc}:{id}:{hash}` | learnings and strategies by prominence; the home `ctx:` row's `pk` lists the pointer keys that may exist |

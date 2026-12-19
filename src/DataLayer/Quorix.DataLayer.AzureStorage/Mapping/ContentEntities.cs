@@ -59,6 +59,22 @@ internal static class ContentEntities
             ["h"] = hash.Value,
         };
 
+    /// <summary>The whole retrospective, reserved under its thesis version; <c>ri</c> holds its ID.</summary>
+    public static TableEntity RetrospectiveReservation(Retrospective r, ContentHash hash)
+    {
+        TableEntity row = Retrospective(r, hash);
+        row.PartitionKey = StorageKeys.NodePartition(new NodeRef(NodeType.Thesis, r.Thesis.Id));
+        row.RowKey = StorageKeys.RetrospectiveReservationRow(r.Thesis.Version);
+        row["ri"] = r.Id.ToString();
+        return row;
+    }
+
+    public static Retrospective FromRetrospectiveReservation(TableEntity e)
+    {
+        e.PartitionKey = StorageKeys.NodePartition(new NodeRef(NodeType.Retrospective, Values.Id(e, "ri")));
+        return ToRetrospective(e);
+    }
+
     public static Retrospective ToRetrospective(TableEntity e) => new(
         NodeRef.Parse(e.PartitionKey).Id,
         Values.Id(e, "a"),
