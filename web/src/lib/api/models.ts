@@ -264,6 +264,8 @@ export interface ThesisCard {
   readonly probabilityBps: Bps;
   readonly claims: number;
   readonly critiques: number;
+  /** True when the thesis has more critiques than a read lists: `critiques` is then a lower bound. */
+  readonly critiquesLimited: boolean;
   /** Server-stamped entry price; `null` before it is stamped or when the market's prices may not be shown. */
   readonly entryMicros: Micros | null;
   readonly speculative: boolean;
@@ -404,6 +406,8 @@ export interface ThesisView {
   readonly claims: readonly Claim[];
   readonly killCriteria: readonly KillCriterion[];
   readonly critiques: readonly Critique[];
+  /** True when the thesis has more critiques than a read lists: `critiques` are the oldest ones only. */
+  readonly critiquesLimited: boolean;
   readonly builtOn: readonly BuiltOnItem[];
   readonly versions: readonly ThesisVersion[];
   readonly evidence: readonly EvidenceItem[];

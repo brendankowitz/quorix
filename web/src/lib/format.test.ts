@@ -9,6 +9,7 @@ import {
   formatPrice,
   formatProbability,
   formatQuantity,
+  formatAtLeast,
   formatSigned,
   formatSpread,
   formatUtcDateTime,
@@ -70,6 +71,8 @@ describe("counts and dates", () => {
     expect(formatCount(1_284)).toBe("1,284");
     expect(formatQuantity(1, "critique")).toBe("1 critique");
     expect(formatQuantity(3, "critique")).toBe("3 critiques");
+    expect(formatAtLeast(200, "critique", true)).toBe("200+ critiques");
+    expect(formatAtLeast(1, "critique", false)).toBe("1 critique");
     expect(formatQuantity(2, "retrospective", "retros")).toBe("2 retros");
   });
 

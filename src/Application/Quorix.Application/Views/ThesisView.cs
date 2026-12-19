@@ -11,6 +11,7 @@ namespace Quorix.Application.Views;
 /// <para><c>ReturnBps</c>: Return from entry to now, or null when either is missing.</para>
 /// <para><c>Benchmark</c>: Null: benchmark returns are not computed for views yet.</para>
 /// <para><c>PublicRecord</c>: The version's transparency-log leaf, or null before it is logged.</para>
+/// <para><c>CritiquesLimited</c>: True when the thesis has more critiques than a read lists (the oldest <c>PublicTheses.MaxCritiques</c>), so <c>Critiques</c> is not all of them.</para>
 /// </remarks>
 public sealed record ThesisView(
     string Id,
@@ -34,6 +35,7 @@ public sealed record ThesisView(
     IReadOnlyList<ThesisClaim> Claims,
     IReadOnlyList<KillCriterion> KillCriteria,
     IReadOnlyList<CritiqueItem> Critiques,
+    bool CritiquesLimited,
     IReadOnlyList<BuiltOnItem> BuiltOn,
     IReadOnlyList<ThesisVersion> Versions,
     IReadOnlyList<EvidenceItem> Evidence,

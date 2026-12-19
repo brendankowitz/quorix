@@ -121,6 +121,7 @@ public sealed class GetThesisViewHandler(
             claims,
             kills,
             await CritiquesAsync(thesis, cancellationToken),
+            theses.IsCut(new NodeRef(NodeType.Thesis, thesis.Id)),
             await BuiltOnAsync(thesis, cancellationToken),
             await VersionsAsync(thesis, cancellationToken),
             hidden ? [] : [.. thesis.Evidence.Select(Evidence)],

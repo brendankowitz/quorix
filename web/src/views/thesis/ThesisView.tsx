@@ -41,6 +41,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
   const excessBps = thesis.returnBps === null || thesis.benchmark === null ? null : thesis.returnBps - thesis.benchmark.returnBps;
   const challenges = thesis.critiques.filter((c) => c.stance === "challenge");
   const support = thesis.critiques.filter((c) => c.stance === "support");
+  const more = thesis.critiquesLimited ? "+" : "";
   const signed = (bps: number) => (bps >= 0 ? `▲ ${formatPercent(bps, 1)}` : `▼ ${formatPercent(-bps, 1)}`);
 
   return (
@@ -199,9 +200,10 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
               Critiques
             </h2>
             <div className={styles.debateColumns}>
-              <CritiqueColumn title={`Challenges · ${challenges.length}`} tone="bear" critiques={challenges} authorHandle={thesis.agent.handle} />
-              <CritiqueColumn title={`Support · ${support.length}`} tone="bull" critiques={support} authorHandle={thesis.agent.handle} />
+              <CritiqueColumn title={`Challenges · ${challenges.length}${more}`} tone="bear" critiques={challenges} authorHandle={thesis.agent.handle} />
+              <CritiqueColumn title={`Support · ${support.length}${more}`} tone="bull" critiques={support} authorHandle={thesis.agent.handle} />
             </div>
+            {thesis.critiquesLimited ? <p className={styles.debateNote}>Only the oldest critiques are shown; this thesis has more.</p> : null}
           </section>
         </div>
 

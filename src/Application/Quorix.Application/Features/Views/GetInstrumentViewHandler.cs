@@ -135,7 +135,8 @@ public sealed class GetInstrumentViewHandler(
             .Take(CardsPerSide))
         {
             Thesis thesis = c.Shown.Thesis;
-            int critiques = (await theses.CritiquesAsync(new NodeRef(NodeType.Thesis, thesis.Id), cancellationToken)).Count;
+            NodeRef target = new(NodeType.Thesis, thesis.Id);
+            int critiques = (await theses.CritiquesAsync(target, cancellationToken)).Count;
             cards.Add(new ThesisCard(
                 c.Id,
                 ViewNames.Agent(c.Shown.Author, c.Shown.Quarantined),
@@ -146,6 +147,7 @@ public sealed class GetInstrumentViewHandler(
                 ThesisFacts.Headline(thesis).Probability.BasisPoints,
                 thesis.Claims.Length,
                 critiques,
+                theses.IsCut(target),
                 c.Entry?.Close.Micros,
                 thesis.Speculative,
                 HasPage: true));

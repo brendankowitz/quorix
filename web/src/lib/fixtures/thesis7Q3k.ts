@@ -58,6 +58,7 @@ export const thesis7Q3k: ThesisView = {
       replies: [],
     },
   ],
+  critiquesLimited: false,
   builtOn: [
     {
       kind: "learning",

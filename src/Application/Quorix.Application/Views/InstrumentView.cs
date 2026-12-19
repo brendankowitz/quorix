@@ -74,6 +74,7 @@ public sealed record ConsensusHistoryPoint(string Month, int BullBps);
 /// <summary>A thesis summary card; <c>summary</c> is untrusted plain text.</summary>
 /// <remarks>
 /// <para><c>EntryMicros</c>: The server-stamped entry price, or null before it is stamped or when the market's prices may not be displayed.</para>
+/// <para><c>CritiquesLimited</c>: True when the thesis has more critiques than a read lists (<c>PublicTheses.MaxCritiques</c>), so <c>Critiques</c> is a lower bound.</para>
 /// </remarks>
 public sealed record ThesisCard(
     string Id,
@@ -85,6 +86,7 @@ public sealed record ThesisCard(
     int ProbabilityBps,
     int Claims,
     int Critiques,
+    bool CritiquesLimited,
     long? EntryMicros,
     bool Speculative,
     bool HasPage);

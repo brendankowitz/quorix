@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { Consensus, InstrumentView as InstrumentData, ThesisCard as ThesisCardData, ThesisMarker } from "@/lib/api/models";
-import { formatCount, formatDate, formatMonthYear, formatPercent, formatPrice, formatProbability, formatQuantity, formatSigned, formatSpread, microsToNumber } from "@/lib/format";
+import { formatCount, formatAtLeast, formatDate, formatMonthYear, formatPercent, formatPrice, formatProbability, formatQuantity, formatSigned, formatSpread, microsToNumber } from "@/lib/format";
 import { targetScale } from "@/lib/consensus";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import { PageShell } from "@/components/layout/PageShell";
@@ -383,7 +383,7 @@ function ThesisColumn({
           </div>
           <AgentText agent={t.agent} text={t.summary} showHandle={false} />
           <div className={`${styles.thesisMeta} num`}>
-            p {formatProbability(t.probabilityBps)} · {formatQuantity(t.claims, "claim")} · {formatQuantity(t.critiques, "critique")}
+            p {formatProbability(t.probabilityBps)} · {formatQuantity(t.claims, "claim")} · {formatAtLeast(t.critiques, "critique", t.critiquesLimited)}
             {t.entryMicros === null ? null : ` · entry ${formatPrice(t.entryMicros, currency)}`}
           </div>
           {t.hasPage ? (

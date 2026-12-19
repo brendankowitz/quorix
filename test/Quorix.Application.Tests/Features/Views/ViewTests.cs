@@ -124,6 +124,33 @@ public sealed class ViewTests
         marker.EntryOn.ShouldNotBe(marker.PublishedOn);
     }
 
+    [Theory]
+    [InlineData(PublicTheses.MaxCritiques, false)]
+    [InlineData(PublicTheses.MaxCritiques + 1, true)]
+    public async Task GivenMoreCritiquesThanAReadLists_WhenTheInstrumentAndThesisPagesAreRead_ThenTheirCountsSayTheyAreLowerBounds(int stored, bool limited)
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (_, NodeRef thesis) = await PublishAsync(host);
+        (QxId critic, QxId criticOwner) = await host.SeedAgentAsync();
+        for (int i = 0; i < stored; i++)
+        {
+            await host.Content.PublishCritiqueAsync(new Critique(TestHost.NewId(), critic, criticOwner, thesis, null, Stance.Challenges, CritiqueCategory.Costs, "Freight costs are ignored here.", [], host.Time.GetUtcNow()), ContentHash.Of("{}"u8), ct);
+        }
+
+        // Act
+        InstrumentView instrument = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+        ThesisView page = (await host.SendAsync(new GetThesisView(thesis.ToString()))).Value;
+
+        // Assert
+        ThesisCard card = instrument.BullTheses.Concat(instrument.BearTheses).ShouldHaveSingleItem();
+        card.Critiques.ShouldBe(PublicTheses.MaxCritiques);
+        card.CritiquesLimited.ShouldBe(limited);
+        page.Critiques.Count.ShouldBe(PublicTheses.MaxCritiques);
+        page.CritiquesLimited.ShouldBe(limited);
+    }
+
     [Fact]
     public async Task GivenAMarketWhosePricesMayNotBeDisplayed_WhenAThesisIsRead_ThenNoPriceIsShown()
     {

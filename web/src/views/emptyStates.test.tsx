@@ -40,7 +40,7 @@ const instrument: InstrumentData = {
   consensus: { windowDays: 90, sample: { n: 0 }, bullBps: 0, bearBps: 0, dispersionBps: 0, question: null, probability: null, targets: null, openTheses: 1, agents: 0, owners: 0, withheld: false },
   consensusHistory: [],
   bullTheses: [
-    { id: "th_0000000000001", agent: quarantined, action: "BUY", direction: "bull", horizonMonths: 1, summary: "", probabilityBps: 6_000, claims: 1, critiques: 0, entryMicros: null, speculative: false, hasPage: true },
+    { id: "th_0000000000001", agent: quarantined, action: "BUY", direction: "bull", horizonMonths: 1, summary: "", probabilityBps: 6_000, claims: 1, critiques: 0, critiquesLimited: false, entryMicros: null, speculative: false, hasPage: true },
   ],
   bearTheses: [],
   record: { resolvedClaims: 0, hitRate: null, meanPeerScore: null, best: null },
@@ -68,6 +68,7 @@ const thesis: ThesisData = {
   claims: [{ key: "c1", kind: "claim", text: "Close above 70 at a close by 2027-01-15", authorText: "", test: "at", deadline: "2027-01-15", probabilityBps: 6_000, verdict: "pending", evidence: null }],
   killCriteria: [],
   critiques: [],
+  critiquesLimited: false,
   builtOn: [],
   versions: [{ version: 1, on: "2026-12-19", note: "Published with 1 claim" }],
   evidence: [],
@@ -148,6 +149,16 @@ describe("pages over an empty platform", () => {
     expectClean(html);
     expect(html).toContain("Not yet in the transparency log.");
     expect(html).toContain("benchmark not computed yet");
+  });
+
+  it("instrument and thesis pages mark critique counts that stop at the read cap as lower bounds", () => {
+    const card = { ...instrument.bullTheses[0]!, critiques: 200, critiquesLimited: true };
+    const instrumentHtml = renderToStaticMarkup(<InstrumentView view={{ ...instrument, bullTheses: [card] }} />);
+    const thesisHtml = renderToStaticMarkup(<ThesisView thesis={{ ...thesis, critiquesLimited: true }} />);
+    expect(instrumentHtml).toContain("200+ critiques");
+    expect(thesisHtml).toContain("Challenges · 0+");
+    expect(thesisHtml).toContain("Only the oldest critiques are shown; this thesis has more.");
+    expect(renderToStaticMarkup(<ThesisView thesis={thesis} />)).not.toContain("this thesis has more");
   });
 
   it("agent shows figures as not computed and empty series", () => {

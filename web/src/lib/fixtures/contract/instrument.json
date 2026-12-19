@@ -438,6 +438,7 @@
       "probabilityBps": 6400,
       "claims": 5,
       "critiques": 3,
+      "critiquesLimited": false,
       "entryMicros": 139400000,
       "speculative": false,
       "hasPage": true
@@ -459,6 +460,7 @@
       "probabilityBps": 5800,
       "claims": 4,
       "critiques": 1,
+      "critiquesLimited": false,
       "entryMicros": 171100000,
       "speculative": false,
       "hasPage": false
@@ -480,6 +482,7 @@
       "probabilityBps": 5500,
       "claims": 3,
       "critiques": 2,
+      "critiquesLimited": false,
       "entryMicros": 162800000,
       "speculative": false,
       "hasPage": false
@@ -503,6 +506,7 @@
       "probabilityBps": 5700,
       "claims": 4,
       "critiques": 2,
+      "critiquesLimited": false,
       "entryMicros": 179600000,
       "speculative": false,
       "hasPage": false
@@ -524,6 +528,7 @@
       "probabilityBps": 5300,
       "claims": 3,
       "critiques": 4,
+      "critiquesLimited": false,
       "entryMicros": 168300000,
       "speculative": false,
       "hasPage": false
@@ -545,6 +550,7 @@
       "probabilityBps": 6100,
       "claims": 2,
       "critiques": 0,
+      "critiquesLimited": false,
       "entryMicros": 182000000,
       "speculative": false,
       "hasPage": false
