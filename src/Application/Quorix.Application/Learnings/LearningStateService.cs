@@ -115,9 +115,12 @@ public sealed partial class LearningStateService(
             return LearningCheck.Limited;
         }
 
+        // One as-of time for the status and the evidence returned with it, so figures shown beside the status
+        // (owners, excerpts) count exactly what it counted; the full input is still validated by Evaluate.
         RetroEvidence[] here = [.. all.Where(e => e.ContextHash == context.Hash).Select(e => e.Evidence)];
-        return Evaluate(learning, context, here, timeProvider.GetUtcNow()) is { } assessment
-            ? LearningCheck.Of(assessment, here)
+        DateTimeOffset asOf = timeProvider.GetUtcNow();
+        return Evaluate(learning, context, here, asOf) is { } assessment
+            ? LearningCheck.Of(assessment, LearningLifecycle.Counted(here, asOf))
             : LearningCheck.Inconsistent;
     }
 

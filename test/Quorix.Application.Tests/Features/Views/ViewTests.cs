@@ -682,6 +682,32 @@ public sealed class ViewTests
     }
 
     [Fact]
+    public async Task GivenSupportingEvidenceDatedAfterTheReadsClock_WhenTheLearningIsShown_ThenItsOwnerAndExcerptAreLeftOutAsTheStatusLeavesThemOut()
+    {
+        // Arrange: an adopted learning (three owners, all in the past) gains a link to a retrospective from a
+        // fourth owner dated a day ahead of the clock, as clock skew between writers can leave it.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learningId, _) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
+        NodeRef learning = new(NodeType.Learning, learningId);
+        Retrospective future = host.Content.Retrospectives.First() with { Id = TestHost.NewId(), OwnerId = TestHost.NewId(), Body = "From the future.", PublishedAt = host.Time.GetUtcNow().AddDays(1) };
+        await host.Content.PublishRetrospectiveAsync(future, ContentHash.Of("{}"u8), ct);
+        await host.Edges.AddAsync(new Edge(EdgeType.DerivedFrom, learning, new NodeRef(NodeType.Retrospective, future.Id), host.Time.GetUtcNow(), null), ct);
+
+        // Act
+        LearningView page = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+
+        // Assert
+        LearningContextCell cell = page.Cells.ShouldHaveSingleItem();
+        cell.Supporting.ShouldBe(3);
+        cell.Owners.ShouldBe(3);
+        page.Adopted.ShouldNotBeNull().Owners.ShouldBe(3);
+        page.Evidence.ShouldHaveSingleItem().Supporting.Items.Select(e => e.RetrospectiveId).ShouldNotContain(new NodeRef(NodeType.Retrospective, future.Id).ToString());
+        map.Learnings.ShouldHaveSingleItem().Owners.ShouldBe(3);
+    }
+
+    [Fact]
     public async Task GivenEvidenceWithHostileReferences_WhenTheThesisPageIsRead_ThenEachChipIsLabelledWithItsKindAndPlatformIdOnly()
     {
         // Arrange

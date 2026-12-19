@@ -32,8 +32,9 @@ public sealed record LearningCheck
     public LearningAssessment? Assessment { get; }
 
     /// <summary>
-    /// Every retrospective the assessment counted in the context, each once, so figures shown beside the
-    /// status (distinct owners, excerpt totals) come from the same complete evidence; empty unless assessed.
+    /// Every retrospective the assessment counted in the context (<see cref="LearningLifecycle.Counted"/> at
+    /// the assessment's as-of time), so figures shown beside the status (distinct owners, excerpts) come from
+    /// exactly the evidence it counted; empty unless assessed.
     /// </summary>
     public IReadOnlyList<RetroEvidence> Evidence { get; }
 
@@ -44,6 +45,6 @@ public sealed record LearningCheck
     {
         ArgumentNullException.ThrowIfNull(assessment);
         ArgumentNullException.ThrowIfNull(evidence);
-        return new LearningCheck(assessment, [.. evidence.DistinctBy(e => e.RetrospectiveId)], isLimited: false);
+        return new LearningCheck(assessment, evidence, isLimited: false);
     }
 }

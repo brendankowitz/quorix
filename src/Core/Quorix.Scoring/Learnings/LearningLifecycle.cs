@@ -50,13 +50,15 @@ public static class LearningLifecycle
         _ => throw new ArgumentOutOfRangeException(nameof(direction), direction, "Unknown learning direction."),
     };
 
-    /// <summary>Evaluates the status in one context.</summary>
+    /// <summary>
+    /// The evidence <see cref="Evaluate"/> counts as of <paramref name="asOf"/>: each retrospective once, with a
+    /// positive weight, dated at or before <paramref name="asOf"/>. Reads that show figures beside a status
+    /// (owners, excerpts) take them from this, with the same <paramref name="asOf"/>, so they agree with it.
+    /// </summary>
     /// <exception cref="ArgumentException">One retrospective ID appears with different details.</exception>
-    public static LearningAssessment Evaluate(LearningDirection direction, IEnumerable<RetroEvidence> evidence, DateTimeOffset asOf)
+    public static IReadOnlyList<RetroEvidence> Counted(IEnumerable<RetroEvidence> evidence, DateTimeOffset asOf)
     {
         ArgumentNullException.ThrowIfNull(evidence);
-        int ownersRequired = OwnersRequired(direction);
-
         List<RetroEvidence> distinct = [];
         foreach (IGrouping<Domain.Identifiers.QxId, RetroEvidence> copies in evidence.GroupBy(e => e.RetrospectiveId))
         {
@@ -69,7 +71,16 @@ public static class LearningLifecycle
             distinct.Add(first);
         }
 
-        List<RetroEvidence> counted = [.. distinct.Where(e => e.Weight > 0 && e.At <= asOf)];
+        return [.. distinct.Where(e => e.Weight > 0 && e.At <= asOf)];
+    }
+
+    /// <summary>Evaluates the status in one context.</summary>
+    /// <exception cref="ArgumentException">One retrospective ID appears with different details.</exception>
+    public static LearningAssessment Evaluate(LearningDirection direction, IEnumerable<RetroEvidence> evidence, DateTimeOffset asOf)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        int ownersRequired = OwnersRequired(direction);
+        IReadOnlyList<RetroEvidence> counted = Counted(evidence, asOf);
         List<RetroEvidence> supporting = [.. counted.Where(e => e.Stance == EvidenceStance.Supports)];
         List<RetroEvidence> contradicting = [.. counted.Where(e => e.Stance == EvidenceStance.Contradicts)];
 
