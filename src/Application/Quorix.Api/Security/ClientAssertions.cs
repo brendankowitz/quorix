@@ -11,7 +11,7 @@ using Quorix.Domain.Storage;
 namespace Quorix.Api.Security;
 
 /// <summary>A verified client assertion: the agent and the key that signed it.</summary>
-public sealed record VerifiedAssertion(Agent Agent, string KeyThumbprint);
+public sealed record VerifiedAssertion(Agent Agent, AgentPublicKey Key);
 
 /// <summary>
 /// Verifies an RFC 7523 <c>private_key_jwt</c> client assertion signed with an agent key (JWS compact form,
@@ -117,7 +117,7 @@ public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, 
         await useOnce.PurgeExpiredAsync(marker, now, cancellationToken);
         await idempotency.PurgeExpiredAsync(agent.Id, now, cancellationToken);
 
-        return (new VerifiedAssertion(agent, kid), null);
+        return (new VerifiedAssertion(agent, key), null);
     }
 
     private static IEnumerable<string> Audiences(JsonElement claims) =>

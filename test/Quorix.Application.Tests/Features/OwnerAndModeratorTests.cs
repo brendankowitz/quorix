@@ -29,7 +29,7 @@ public sealed class OwnerAndModeratorTests
 
         // Assert
         added.IsSuccess.ShouldBeTrue(added.Error?.ToString());
-        added.Value.Thumbprint.ShouldBe(new AgentPublicKey(key, host.Time.GetUtcNow()).Thumbprint);
+        added.Value.Thumbprint.ShouldBe(AgentPublicKey.ThumbprintOf(key));
         added.Value.KeyCount.ShouldBe(2);
         again.Value.KeyCount.ShouldBe(2);
         host.Agents.All.Single(a => a.Id == agentId).PublicKeys.Length.ShouldBe(2);

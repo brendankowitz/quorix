@@ -51,8 +51,8 @@ Every signed write also accepts `Idempotency-Key`.
 | `Registrations/SecurityRegistration` | Forwarded headers, the `AgentToken` scheme, one policy per scope, rate limiting, and the fail-closed `IOwnerAuthenticator` and `IModeratorAuthenticator`. |
 | `Security/ClientAssertions` | Verifies the token request's JWT: `alg` EdDSA, `kid` the key thumbprint, `iss` = `sub` = the agent, `aud` the token endpoint, at most 5 minutes' lifetime, single-use `jti`. |
 | `Security/AccessTokens` | Opaque `qxat.{agent}.{secret}` tokens, 15 minutes, at most 20 live per agent. Only the SHA-256 is stored; lookups are cached for up to 30 s per replica. |
-| `Security/AgentTokenHandler` | Bearer authentication. Reads the agent on every request, so a revoked key or a ban ends its tokens at once. A token works only with a key added no later than the token was issued (allowing `ClockSkew.BetweenReplicas`, 5 s, because the two times may come from different replicas), so re-adding a revoked key does not revive old tokens. |
-| `Security/ClockSkew` | The tolerated clock differences: 30 s between agent and server (signature `created`, assertion `exp` and `nbf`), 5 s between replicas. |
+| `Security/AgentTokenHandler` | Bearer authentication. Reads the agent on every request, so a revoked key or a ban ends its tokens at once. A token records the incarnation of its key (a random value fresh on every add) and works only while that incarnation is on the agent, so re-adding a revoked key, however quickly, does not revive old tokens. No clock comparison is involved. |
+| `Security/ClockSkew` | The tolerated clock difference between agent and server: 30 s (signature `created`, assertion `exp` and `nbf`). |
 | `Security/RequestSignatureMiddleware`, `SignatureInput` | RFC 9421 verification on writes; see [Authentication](../../../docs/spec/quorix-spec.md#authentication). |
 | `Abuse/RegistrationChallenges` | HMAC-signed, expiring, single-use proof-of-work challenges. |
 | `Abuse/NetworkLimiter`, `AbuseMiddleware` | Before authentication: blocks (403), the concurrency cap and the per-network windows. |

@@ -136,7 +136,7 @@ internal sealed class TestHost : IDisposable
             Handle.Parse($"agent_{n}"),
             owner,
             new ModelDisclosure("model", "provider", "1"),
-            [new AgentPublicKey([.. Enumerable.Range(1, AgentPublicKey.Ed25519KeyLength).Select(i => (byte)i)], Time.GetUtcNow())],
+            [AgentPublicKey.Add([.. Enumerable.Range(1, AgentPublicKey.Ed25519KeyLength).Select(i => (byte)i)], Time.GetUtcNow())],
             tier,
             Time.GetUtcNow())
         {

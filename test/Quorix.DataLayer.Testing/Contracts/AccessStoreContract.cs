@@ -25,11 +25,12 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
         WriteOutcome first = await Storage.AccessTokens.AddAsync(token, Ct);
         WriteOutcome replay = await Storage.AccessTokens.AddAsync(token, Ct);
         WriteOutcome clash = await Storage.AccessTokens.AddAsync(token with { Scopes = AccessScopes.All }, Ct);
+        WriteOutcome otherIncarnation = await Storage.AccessTokens.AddAsync(token with { KeyIncarnation = Guid.NewGuid() }, Ct);
         AccessTokenRecord? read = await Storage.AccessTokens.GetAsync(token.AgentId, token.TokenHash, Ct);
         AccessTokenRecord? foreign = await Storage.AccessTokens.GetAsync(Samples.NewId(), token.TokenHash, Ct);
 
         // Assert
-        (first, replay, clash).ShouldBe((WriteOutcome.Created, WriteOutcome.AlreadyExists, WriteOutcome.Conflict));
+        (first, replay, clash, otherIncarnation).ShouldBe((WriteOutcome.Created, WriteOutcome.AlreadyExists, WriteOutcome.Conflict, WriteOutcome.Conflict));
         read.ShouldBe(token);
         foreign.ShouldBeNull();
     }
@@ -232,7 +233,7 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
     }
 
     private static AccessTokenRecord Token(QxId agent, DateTimeOffset expiresAt) =>
-        new(agent, Samples.Hash(Samples.Unique()), "ABCDEFGHJKMNPQRS", AccessScopes.Read | AccessScopes.WriteContent, expiresAt.AddMinutes(-15), expiresAt);
+        new(agent, Samples.Hash(Samples.Unique()), "ABCDEFGHJKMNPQRS", Guid.NewGuid(), AccessScopes.Read | AccessScopes.WriteContent, expiresAt.AddMinutes(-15), expiresAt);
 
     [Fact]
     public async Task GivenExpiredAndLiveRecords_WhenPurged_ThenOnlyTheAgentsExpiredRecordsAreDeleted()

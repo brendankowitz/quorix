@@ -65,7 +65,7 @@ Encoding rules:
 ### Key-design notes (the spec's "Tables and keys" records these)
 
 - Claims sit under their version (`v:{n}:claim:{i}`) instead of `claim:{n}`. A version and its claims then share one key prefix and one batch.
-- An agent's public keys live on its profile row, not in separate `key:` rows. The stores cap them at 10, so the row stays small.
+- An agent's public keys live on its profile row, not in separate `key:` rows. The stores cap them at 10, so the row stays small. Each key carries its incarnation (`n`, a GUID fresh on every add), and each access-token row records the incarnation it was issued for (`n`); rows written before incarnations existed read as the empty GUID.
 - `LogLeaves` is an additional table. It makes log appends idempotent.
 - `Reports` is an additional table for `IReportStore`. A report's anchor row is keyed by its ID, so a replay under another target is refused as a conflict.
 - Agent slots use `slot:{id}` rows, separate from the `agent:{id}` listing rows, so a slot held during a claim never shows in `ListAgentsAsync` before the profile names the owner.

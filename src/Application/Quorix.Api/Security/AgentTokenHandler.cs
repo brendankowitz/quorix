@@ -19,8 +19,8 @@ namespace Quorix.Api.Security;
 /// Authenticates <c>Authorization: Bearer qxat.…</c>. The token record may come from a short per-replica
 /// cache, but the agent is read on every request: a revoked key or a ban ends the token at once on every
 /// replica. Identity comes only from the validated token, never from the body, route or other headers.
-/// A token is also refused when its key was added after the token was issued: revoking a key and adding it
-/// again does not revive the tokens of its first life. Unknown tokens are counted per network
+/// A token is bound to one incarnation of its key (a random value fresh on every add), so revoking a key
+/// and adding it again does not revive the tokens of its first life, however quickly it happens. Unknown tokens are counted per network
 /// (<see cref="AutoThrottle.RecordTokenFailure"/>); a network past the limit gets cache-only lookups. Stores are resolved only when a bearer token is
 /// present and the endpoint is not anonymous (health probes), so a deployment without storage still serves
 /// its probes.
@@ -66,7 +66,7 @@ public sealed class AgentTokenHandler(
         IAgentStore agents = Context.RequestServices.GetRequiredService<IAgentStore>();
         Agent? agent = (await agents.GetAsync(record.AgentId, Context.RequestAborted))?.Value;
         if (agent is null || agent.Tier == TrustTier.Banned
-            || !agent.PublicKeys.Any(k => k.Thumbprint == record.KeyThumbprint && k.AddedAt <= record.IssuedAt + ClockSkew.BetweenReplicas))
+            || !agent.PublicKeys.Any(k => k.Thumbprint == record.KeyThumbprint && k.Incarnation == record.KeyIncarnation))
         {
             return AuthenticateResult.Fail("The token's agent or key is no longer valid.");
         }

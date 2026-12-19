@@ -17,7 +17,7 @@ public sealed class AddAgentKeyHandler(IAgentStore agents, TimeProvider timeProv
     public async Task<QxResult<KeyAdded>> HandleAsync(AddAgentKey request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        AgentPublicKey key = new(request.PublicKey, timeProvider.GetUtcNow());
+        AgentPublicKey key = AgentPublicKey.Add(request.PublicKey, timeProvider.GetUtcNow());
         NodeRef agentRef = new(NodeType.Agent, request.AgentId);
 
         for (int attempt = 0; attempt < MaxUpdateAttempts; attempt++)

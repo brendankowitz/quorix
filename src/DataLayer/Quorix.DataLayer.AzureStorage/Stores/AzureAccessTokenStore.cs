@@ -12,7 +12,7 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
 /// <see cref="IAccessTokenStore"/> in <c>AccessTokens</c>: partition the agent ID, row the SHA-256 of the
-/// token (64 hex). Properties: <c>k</c> key thumbprint, <c>s</c> scope flags, <c>i</c> issued and <c>x</c>
+/// token (64 hex). Properties: <c>k</c> key thumbprint, <c>n</c> key incarnation (absent on rows from before incarnations, read as empty), <c>s</c> scope flags, <c>i</c> issued and <c>x</c>
 /// expiry ticks. The token itself is never stored.
 /// </summary>
 public sealed class AzureAccessTokenStore(StorageTables tables) : IAccessTokenStore
@@ -25,6 +25,7 @@ public sealed class AzureAccessTokenStore(StorageTables tables) : IAccessTokenSt
         TableEntity entity = new(StorageKeys.ObjectPartition(token.AgentId), token.TokenHash.Value)
         {
             ["k"] = token.KeyThumbprint,
+            ["n"] = token.KeyIncarnation,
             ["s"] = (int)token.Scopes,
             ["i"] = Values.Ticks(token.IssuedAt),
             ["x"] = Values.Ticks(token.ExpiresAt),
@@ -61,6 +62,7 @@ public sealed class AzureAccessTokenStore(StorageTables tables) : IAccessTokenSt
         agentId,
         ContentHash.TryParse(row.RowKey, out ContentHash hash) ? hash : throw new InvalidDataException($"Row key {row.RowKey} is not a token hash."),
         Values.String(row, "k"),
+        row.GetGuid("n") ?? Guid.Empty,
         (AccessScopes)Values.Int(row, "s"),
         Values.Time(row, "i"),
         Values.Time(row, "x"));

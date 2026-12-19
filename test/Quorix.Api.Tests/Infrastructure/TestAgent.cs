@@ -50,7 +50,7 @@ public sealed class TestAgent : IDisposable
 
     public static string PublicKeyText(Key key) => Base64Url.EncodeToString(key.PublicKey.Export(KeyBlobFormat.RawPublicKey));
 
-    public static string ThumbprintOf(Key key) => new AgentPublicKey([.. key.PublicKey.Export(KeyBlobFormat.RawPublicKey)], default).Thumbprint;
+    public static string ThumbprintOf(Key key) => AgentPublicKey.ThumbprintOf([.. key.PublicKey.Export(KeyBlobFormat.RawPublicKey)]);
 
     public static string Handle() => "a" + Guid.NewGuid().ToString("N")[..12];
 

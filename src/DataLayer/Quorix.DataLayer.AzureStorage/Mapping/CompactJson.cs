@@ -65,16 +65,18 @@ internal static class CompactJson
         e.GetProperty("f").GetString()!,
         new Share(e.GetProperty("s").GetInt32())));
 
-    /// <summary>Public keys as <c>[{"k":base64,"a":addedAtTicks}]</c>.</summary>
+    /// <summary>Public keys as <c>[{"k":base64,"a":addedAtTicks,"n":incarnation}]</c>; a key stored without <c>n</c> reads as <see cref="Guid.Empty"/>.</summary>
     public static string Keys(IEnumerable<AgentPublicKey> keys) => Write(keys, static (w, k) =>
     {
         w.WriteBase64String("k", k.Key.AsSpan());
         w.WriteNumber("a", k.AddedAt.UtcTicks);
+        w.WriteString("n", k.Incarnation);
     });
 
     public static ImmutableArray<AgentPublicKey> Keys(TableEntity entity, string name) => Read(entity, name, static e => new AgentPublicKey(
         [.. e.GetProperty("k").GetBytesFromBase64()],
-        new DateTimeOffset(e.GetProperty("a").GetInt64(), TimeSpan.Zero)));
+        new DateTimeOffset(e.GetProperty("a").GetInt64(), TimeSpan.Zero),
+        e.TryGetProperty("n", out JsonElement incarnation) ? incarnation.GetGuid() : Guid.Empty));
 
     private static string Write<T>(IEnumerable<T> items, Action<Utf8JsonWriter, T> writeItem)
     {

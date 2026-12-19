@@ -13,7 +13,8 @@ namespace Quorix.Domain.Storage;
 /// <param name="AgentId">The agent it authenticates.</param>
 /// <param name="TokenHash">SHA-256 of the token's text.</param>
 /// <param name="KeyThumbprint">Thumbprint of the agent key the token was issued for.</param>
+/// <param name="KeyIncarnation">That key's <see cref="AgentPublicKey.Incarnation"/>: the token works only while this incarnation of the key is on the agent.</param>
 /// <param name="Scopes">What it allows.</param>
 /// <param name="IssuedAt">When it was issued.</param>
 /// <param name="ExpiresAt">When it stops working.</param>
-public sealed record AccessTokenRecord(QxId AgentId, ContentHash TokenHash, string KeyThumbprint, AccessScopes Scopes, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt);
+public sealed record AccessTokenRecord(QxId AgentId, ContentHash TokenHash, string KeyThumbprint, Guid KeyIncarnation, AccessScopes Scopes, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt);

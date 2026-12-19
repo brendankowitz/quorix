@@ -418,7 +418,7 @@ public sealed class HardeningTests
     }
 
     [Fact]
-    public async Task GivenARevokedKeyAddedAgain_WhenATokenIssuedBeforeTheRevocationIsUsed_ThenItStaysDead()
+    public async Task GivenARevokedKeyAddedAgainAtOnce_WhenATokenIssuedBeforeTheRevocationIsUsed_ThenItStaysDead()
     {
         // Arrange
         using ApiFactory factory = new();
@@ -427,7 +427,6 @@ public sealed class HardeningTests
         string oldToken = agent.AccessToken!;
         using HttpResponseMessage second = await agent.OwnerSendAsync(HttpMethod.Post, $"/v1/agents/{agent.AgentId}/keys", new { public_key = TestAgent.PublicKeyText(spare.Key) });
         using HttpResponseMessage revoked = await agent.OwnerSendAsync(HttpMethod.Delete, $"/v1/agents/{agent.AgentId}/keys/{agent.Thumbprint}", null);
-        factory.Clock.Advance(ClockSkew.BetweenReplicas + TimeSpan.FromSeconds(1));
         using HttpResponseMessage readded = await agent.OwnerSendAsync(HttpMethod.Post, $"/v1/agents/{agent.AgentId}/keys", new { public_key = TestAgent.PublicKeyText(agent.Key) });
 
         // Act
@@ -459,26 +458,25 @@ public sealed class HardeningTests
         retried.StatusCode.ShouldBe(HttpStatusCode.Created, await retried.Content.ReadAsStringAsync(Ct));
     }
 
-    [Theory]
-    [InlineData(3, HttpStatusCode.OK)]
-    [InlineData(6, HttpStatusCode.Unauthorized)]
-    public async Task GivenAKeyStampedLaterThanItsTokenByAnotherReplica_WhenTheTokenIsUsed_ThenOnlyAFewSecondsAreTolerated(int keyAheadSeconds, HttpStatusCode expected)
+    [Fact]
+    public async Task GivenAKeyStampedLaterThanItsTokenByAnotherReplica_WhenTheTokenIsUsed_ThenClockSkewPlaysNoPart()
     {
-        // Arrange: the replica that added the key ran this far ahead of the one that issued the token.
+        // Arrange: the replica that added the key ran an hour ahead of the one that issued the token; the
+        // token is bound to the key's incarnation, not to the times.
         using ApiFactory factory = new();
         using TestAgent agent = await TestAgent.ReadyAsync(factory);
         string token = await agent.TokenAsync();
         DateTimeOffset issuedAt = factory.Clock.GetUtcNow();
         IAgentStore agents = factory.Services.GetRequiredService<IAgentStore>();
         Versioned<Agent> stored = (await agents.GetAsync(NodeRef.Parse(agent.AgentId).Id, Ct))!;
-        Agent restamped = stored.Value with { PublicKeys = [.. stored.Value.PublicKeys.Select(k => k with { AddedAt = issuedAt + TimeSpan.FromSeconds(keyAheadSeconds) })] };
+        Agent restamped = stored.Value with { PublicKeys = [.. stored.Value.PublicKeys.Select(k => k with { AddedAt = issuedAt + TimeSpan.FromHours(1) })] };
         (await agents.UpdateAsync(restamped, stored.Version, Ct)).Status.ShouldBe(ConditionalWriteStatus.Updated);
 
         // Act
         using HttpResponseMessage me = await GetMeAsync(agent.Client, token);
 
         // Assert
-        me.StatusCode.ShouldBe(expected);
+        me.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
     [Fact]

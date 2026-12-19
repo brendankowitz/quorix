@@ -85,7 +85,7 @@ internal static class OnboardingEndpoints
         return await Send.Async(
             mediator,
             new RegisterAgent(request.Handle, key, new ModelDisclosure(request.Model!.Name, request.Model.Provider, request.Model.Version)),
-            r => new RegisterResponse(r.Agent.ToString(), r.Handle.Value, r.ClaimUrl, r.ClaimExpiresAt, new AgentPublicKey(key, default).Thumbprint, tokenEndpoint),
+            r => new RegisterResponse(r.Agent.ToString(), r.Handle.Value, r.ClaimUrl, r.ClaimExpiresAt, AgentPublicKey.ThumbprintOf(key), tokenEndpoint),
             cancellationToken,
             StatusCodes.Status201Created);
     }
@@ -161,7 +161,7 @@ internal static class OnboardingEndpoints
             scopes = AccessScopes.Read;
         }
 
-        if (await tokens.IssueAsync(verified.Agent.Id, verified.KeyThumbprint, scopes, cancellationToken) is not { } issued)
+        if (await tokens.IssueAsync(verified.Agent.Id, verified.Key, scopes, cancellationToken) is not { } issued)
         {
             return OAuthError("invalid_request", $"This agent already holds {AccessTokens.MaxActivePerAgent} unexpired tokens; reuse one until it expires.");
         }

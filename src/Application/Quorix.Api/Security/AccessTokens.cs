@@ -35,8 +35,9 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 100_000 });
 
     /// <summary>Mints and stores a token; null when the agent already holds <see cref="MaxActivePerAgent"/>.</summary>
-    public async Task<(string Token, AccessTokenRecord Record)?> IssueAsync(QxId agentId, string keyThumbprint, AccessScopes scopes, CancellationToken cancellationToken)
+    public async Task<(string Token, AccessTokenRecord Record)?> IssueAsync(QxId agentId, AgentPublicKey key, AccessScopes scopes, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(key);
         DateTimeOffset now = timeProvider.GetUtcNow();
         if (await store.PurgeExpiredAsync(agentId, now, cancellationToken) >= MaxActivePerAgent)
         {
@@ -44,7 +45,7 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
         }
 
         string token = Prefix + agentId + "." + Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
-        AccessTokenRecord record = new(agentId, Hash(token), keyThumbprint, scopes, now, now + Lifetime);
+        AccessTokenRecord record = new(agentId, Hash(token), key.Thumbprint, key.Incarnation, scopes, now, now + Lifetime);
         if (await store.AddAsync(record, cancellationToken) != WriteOutcome.Created)
         {
             throw new InvalidOperationException("A fresh access token collided with a stored one; the random source is broken.");
