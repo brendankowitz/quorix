@@ -23,6 +23,7 @@ internal static class TableOperations
     private const int PreconditionFailed = 412;
     private const string EntityAlreadyExists = "EntityAlreadyExists";
     private const string ResourceNotFound = "ResourceNotFound";
+    private const string UpdateConditionNotSatisfied = "UpdateConditionNotSatisfied";
     private const string ContinuationPrefix = "q2.";
     private const int ScopeTagLength = 12;
 
@@ -215,7 +216,9 @@ internal static class TableOperations
 
     /// <summary>
     /// Submits one transaction; false when a row it reads as absent appeared, or one it expects changed or went
-    /// (the service's 404, 409 or 412), so the caller reads again. Other faults propagate.
+    /// (entity-level 404 <c>ResourceNotFound</c>, 409 <c>EntityAlreadyExists</c>, 412 <c>UpdateConditionNotSatisfied</c>),
+    /// so the caller reads again. Other faults propagate, a missing table (404 <c>TableNotFound</c>) or a table being
+    /// deleted (409 <c>TableBeingDeleted</c>) included: those are outages, not lost races.
     /// </summary>
     public static async Task<bool> TrySubmitAsync(this TableClient table, IReadOnlyList<TableTransactionAction> actions, CancellationToken cancellationToken)
     {
@@ -224,11 +227,14 @@ internal static class TableOperations
             await table.SubmitTransactionAsync(actions, cancellationToken);
             return true;
         }
-        catch (TableTransactionFailedException exception) when (exception.Status is 404 or 409 or 412)
+        catch (TableTransactionFailedException exception) when (IsLostRace(exception))
         {
             return false;
         }
     }
+
+    private static bool IsLostRace(RequestFailedException exception) =>
+        (exception.Status, exception.ErrorCode) is (NotFound, ResourceNotFound) or (Conflict, EntityAlreadyExists) or (PreconditionFailed, UpdateConditionNotSatisfied);
 
     /// <summary>The entity's concurrency token.</summary>
     public static VersionToken Token(this TableEntity entity) => new(entity.ETag.ToString());

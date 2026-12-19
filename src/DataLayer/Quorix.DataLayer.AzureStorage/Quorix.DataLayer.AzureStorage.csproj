@@ -12,6 +12,11 @@
     <ProjectReference Include="../../Core/Quorix.Domain/Quorix.Domain.csproj" />
   </ItemGroup>
 
+  <!-- The tests pin how the table helpers map the service's error codes. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Quorix.DataLayer.AzureStorage.Tests" />
+  </ItemGroup>
+
   <!-- List order keys shared with the in-memory implementation, so both list in exactly the same order. -->
   <ItemGroup>
     <Compile Include="../Shared/OrderKeys.cs" Link="Shared/OrderKeys.cs" />

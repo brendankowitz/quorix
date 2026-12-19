@@ -595,6 +595,30 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenTransactionsThatLoseARaceOrHitAMissingTable_WhenSubmitted_ThenOnlyTheLostRacesReadAsFalse()
+    {
+        // Arrange
+        TableClient table = fixture.Tables.Jobs;
+        string partition = "submit" + Samples.Unique(8);
+        TableEntity stored = new(partition, "a");
+        await table.AddEntityAsync(stored, Ct);
+        TableEntity current = (await table.GetEntityAsync<TableEntity>(partition, "a", cancellationToken: Ct)).Value;
+        await table.UpdateEntityAsync(new TableEntity(partition, "a") { ["v"] = 1 }, current.ETag, TableUpdateMode.Merge, Ct);
+        TableClient missing = fixture.Clients.Tables.GetTableClient("missing" + Samples.Unique(8));
+
+        // Act
+        bool exists = await table.TrySubmitAsync([new TableTransactionAction(TableTransactionActionType.Add, new TableEntity(partition, "a"))], Ct);
+        bool stale = await table.TrySubmitAsync([new TableTransactionAction(TableTransactionActionType.UpdateMerge, new TableEntity(partition, "a"), current.ETag)], Ct);
+        bool gone = await table.TrySubmitAsync([new TableTransactionAction(TableTransactionActionType.UpdateMerge, new TableEntity(partition, "b"), ETag.All)], Ct);
+        RequestFailedException outage = await Should.ThrowAsync<RequestFailedException>(
+            () => missing.TrySubmitAsync([new TableTransactionAction(TableTransactionActionType.Add, new TableEntity(partition, "a"))], Ct));
+
+        // Assert
+        (exists, stale, gone).ShouldBe((false, false, false));
+        outage.Status.ShouldBe(404, "a missing table is an outage, never a lost race");
+    }
+
+    [Fact]
     public async Task GivenTalliesThatDisagreeWithTheirContributionRows_WhenRecounted_ThenTheyAreRebuiltFromTheRows()
     {
         // Arrange: two agents' contributions on one instrument, then the agent's total, one agent's row there and the
