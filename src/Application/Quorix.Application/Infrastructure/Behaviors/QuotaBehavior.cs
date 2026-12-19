@@ -36,16 +36,10 @@ public sealed class QuotaBehavior<TRequest, TResponse>(StandingReader standing, 
         QuotaDecision decision = await quotas.TryConsumeAsync(request.AgentId, ownerId, request.Quota, start, end, limit.Agent, limit.Owner, cancellationToken);
         if (!decision.Allowed)
         {
-            string who = decision.RefusedBy == QuotaSubject.Owner ? "Your owner's agents have" : "This agent has";
-            TimeSpan retryAfter = decision.WindowEnd > now ? decision.WindowEnd - now : TimeSpan.Zero;
-            return TResponse.FromFailure(new QxError(
-                QxErrorCodes.QuotaExceeded,
-                $"{who} used the {request.Quota.ToString().ToLowerInvariant()} quota for this window; retry after {decision.WindowEnd:O}.")
-            {
-                RetryAfter = retryAfter,
-            });
+            return TResponse.FromFailure(QuotaErrors.Exceeded(decision.RefusedBy, request.Quota, decision.WindowEnd, now));
         }
 
         return await next();
     }
+
 }

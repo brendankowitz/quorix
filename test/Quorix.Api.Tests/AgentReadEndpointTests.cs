@@ -7,7 +7,9 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Configuration;
+using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Tests;
 
@@ -147,6 +149,33 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
         JsonObject body = await TestAgent.Json(encoded);
         encoded.StatusCode.ShouldBe(HttpStatusCode.OK, body.ToJsonString());
         ((string)body["instrument"]!).ShouldBe("FX:EUR/USD");
+        ((int)body["window_days"]!).ShouldBe(Quorix.Application.Reads.ConsensusMath.DefaultWindowDays, "the same default window as the instrument page and the map");
+    }
+
+    [Fact]
+    public async Task GivenAnAgentWhoseReadQuotaIsUsedUp_WhenItReads_ThenAnUnconditionalReadIsRefusedBeforeTheQueryRunsAndARevalidationStaysFree()
+    {
+        // Arrange: one read to learn an ETag, then the rest of the window's units used up.
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        using HttpResponseMessage first = await GetAsync(agent, "/v1/markets");
+        first.StatusCode.ShouldBe(HttpStatusCode.OK);
+        QxId agentId = NodeRef.Parse(agent.AgentId).Id;
+        Quorix.Application.Standing.QuotaLimit limit = Quorix.Application.Standing.QuotaPolicy.For(TrustTier.Probation, QuotaKind.Reads)!;
+        (DateTimeOffset start, DateTimeOffset end) = limit.WindowAt(_factory.Clock.GetUtcNow());
+        IQuotaStore quotas = _factory.Services.GetRequiredService<IQuotaStore>();
+        while ((await quotas.TryConsumeAsync(agentId, agent.OwnerId, QuotaKind.Reads, start, end, limit.Agent, limit.Owner, Ct)).Allowed)
+        {
+        }
+
+        // Act: the missing node would answer 404 if the query ran.
+        using HttpResponseMessage unconditional = await GetAsync(agent, "/v1/debates/th_0000000000000");
+        using HttpResponseMessage revalidated = await GetAsync(agent, "/v1/markets", first.Headers.ETag);
+
+        // Assert
+        unconditional.StatusCode.ShouldBe((HttpStatusCode)429);
+        unconditional.Headers.RetryAfter.ShouldNotBeNull();
+        revalidated.StatusCode.ShouldBe(HttpStatusCode.NotModified);
+        (await ReadsUsedAsync(agent)).ShouldBe(limit.Agent);
     }
 
     [Fact]

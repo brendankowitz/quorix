@@ -68,6 +68,14 @@ public sealed record ChargeRead(QxId AgentId) : IRequest<QxResult<ReadCharged>>,
     public QuotaKind Quota => QuotaKind.Reads;
 }
 
+/// <summary>
+/// Whether the agent has a read unit left, consuming nothing. The host sends it before an unconditional
+/// read, so an agent whose read quota is used up is refused before the read does its storage work; a
+/// conditional read skips it, since it may end in a free 304. <see cref="ChargeRead"/> stays the atomic
+/// charge: a unit can still run out between the two.
+/// </summary>
+public sealed record CheckReadQuota(QxId AgentId) : IRequest<QxResult<ReadCharged>>, IAgentRequest;
+
 /// <summary>The read was counted.</summary>
 public sealed record ReadCharged;
 
