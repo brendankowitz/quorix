@@ -1,0 +1,127 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using Quorix.Application.Infrastructure;
+using Quorix.Application.Tests.Fakes;
+using Quorix.Domain.Identifiers;
+
+namespace Quorix.Application.Tests.Infrastructure;
+
+public sealed class InstanceSlotLeaserTests
+{
+    private static readonly DateTimeOffset Start = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task GivenSixteenProcesses_WhenEachClaims_ThenEachHoldsADistinctInstanceAndASeventeenthHoldsNone()
+    {
+        // Arrange
+        FakeTimeProvider clock = new(Start);
+        FakeInstanceSlotStore store = new();
+        InstanceSlotLeaser[] processes = [.. Enumerable.Range(0, QxId.MaxInstance + 2).Select(_ => Leaser(store, clock))];
+
+        // Act
+        foreach (InstanceSlotLeaser process in processes)
+        {
+            await process.TickAsync(Ct);
+        }
+
+        // Assert
+        int[] held = [.. processes[..^1].Select(p => p.TryGetInstance(out int instance) ? instance : -1)];
+        held.ShouldBe(Enumerable.Range(0, QxId.MaxInstance + 1), ignoreOrder: true);
+        processes[^1].IsHolding.ShouldBeFalse();
+        Should.Throw<InstanceUnavailableException>(() => new QxIdGenerator(clock, processes[^1]).NewId());
+    }
+
+    [Fact]
+    public async Task GivenRenewalsFailing_WhenTheSafetyMarginIsReached_ThenMintingStopsBeforeTheLeaseExpires()
+    {
+        // Arrange
+        FakeTimeProvider clock = new(Start);
+        FakeInstanceSlotStore store = new();
+        InstanceSlotLeaser leaser = Leaser(store, clock);
+        await leaser.TickAsync(Ct);
+        store.Unreachable = true;
+
+        // Act
+        clock.Advance(InstanceSlotLeaser.RenewEvery);
+        await leaser.TickAsync(Ct);
+        bool beforeMargin = leaser.IsHolding;
+        clock.Advance(InstanceSlotLeaser.LeaseDuration - InstanceSlotLeaser.SafetyMargin - InstanceSlotLeaser.RenewEvery);
+
+        // Assert
+        beforeMargin.ShouldBeTrue();
+        leaser.IsHolding.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenTheSlotWasTakenOver_WhenRenewing_ThenTheLeaserStopsAndClaimsAnotherSlot()
+    {
+        // Arrange
+        FakeTimeProvider clock = new(Start);
+        FakeInstanceSlotStore store = new();
+        InstanceSlotLeaser leaser = Leaser(store, clock);
+        await leaser.TickAsync(Ct);
+        leaser.TryGetInstance(out int first).ShouldBeTrue();
+        store.Steal(InstanceSlotLeaser.Pool, first, Start.AddHours(1));
+
+        // Act
+        clock.Advance(InstanceSlotLeaser.RenewEvery);
+        await leaser.TickAsync(Ct);
+
+        // Assert
+        leaser.TryGetInstance(out int second).ShouldBeTrue();
+        second.ShouldNotBe(first);
+    }
+
+    [Fact]
+    public async Task GivenHealthyRenewals_WhenTimePasses_ThenTheInstanceIsKept()
+    {
+        // Arrange
+        FakeTimeProvider clock = new(Start);
+        FakeInstanceSlotStore store = new();
+        InstanceSlotLeaser leaser = Leaser(store, clock);
+        await leaser.TickAsync(Ct);
+        leaser.TryGetInstance(out int first).ShouldBeTrue();
+
+        // Act
+        for (int i = 0; i < 20; i++)
+        {
+            clock.Advance(InstanceSlotLeaser.RenewEvery);
+            await leaser.TickAsync(Ct);
+        }
+
+        // Assert
+        leaser.TryGetInstance(out int later).ShouldBeTrue();
+        later.ShouldBe(first);
+    }
+
+    [Fact]
+    public async Task GivenAHeldSlot_WhenReleased_ThenAnotherProcessCanClaimItAtOnce()
+    {
+        // Arrange
+        FakeTimeProvider clock = new(Start);
+        FakeInstanceSlotStore store = new();
+        InstanceSlotLeaser[] processes = [.. Enumerable.Range(0, QxId.MaxInstance + 1).Select(_ => Leaser(store, clock))];
+        foreach (InstanceSlotLeaser process in processes)
+        {
+            await process.TickAsync(Ct);
+        }
+
+        InstanceSlotLeaser late = Leaser(store, clock);
+
+        // Act
+        await processes[0].ReleaseAsync();
+        await late.TickAsync(Ct);
+
+        // Assert
+        processes[0].IsHolding.ShouldBeFalse();
+        late.IsHolding.ShouldBeTrue();
+    }
+
+    private static InstanceSlotLeaser Leaser(FakeInstanceSlotStore store, TimeProvider clock) =>
+        new(store, clock, NullLogger<InstanceSlotLeaser>.Instance);
+}

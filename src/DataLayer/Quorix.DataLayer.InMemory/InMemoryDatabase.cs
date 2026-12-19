@@ -88,6 +88,8 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, NetworkSanction> NetworkSanctions { get; } = [];
 
+    internal Dictionary<(string Pool, int Slot), (InstanceSlotLease Lease, VersionToken Token)> InstanceSlots { get; } = [];
+
     // Sanctions that may be in force: not lifted and not yet pruned after expiry.
     internal HashSet<QxId> ActiveNetworkSanctions { get; } = [];
 

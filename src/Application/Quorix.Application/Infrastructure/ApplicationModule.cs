@@ -23,8 +23,9 @@ namespace Quorix.Application.Infrastructure;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The host must register: <see cref="TimeProvider"/>, <see cref="QxIdGeneratorOptions"/> (with an
-/// <c>InstanceId</c> unique among running processes), <see cref="RulesOptions"/>,
+/// The host must register: <see cref="TimeProvider"/>, an <see cref="IInstanceIdSource"/> (normally
+/// <see cref="InstanceSlotLeaser"/>) or <see cref="QxIdGeneratorOptions"/> with an <c>InstanceId</c> unique
+/// among running processes, <see cref="RulesOptions"/>,
 /// <see cref="OnboardingOptions"/>, <see cref="MarketCatalog"/>, <see cref="IClaimDeadlines"/> and the <c>Quorix.Domain.Storage</c>
 /// interfaces. Nothing has a default: a missing service fails the first resolution that needs it, and in
 /// particular there is no default ID instance, because two processes sharing one could mint the same ID.
@@ -90,11 +91,14 @@ public sealed class ApplicationModule : Module
             builder.RegisterGeneric(behavior).As(typeof(IPipelineBehavior<,>)).InstancePerLifetimeScope();
         }
 
-        // No default instance: two processes sharing one could mint the same ID.
-        builder.Register(c => new QxIdGenerator(
-                c.Resolve<TimeProvider>(),
-                c.ResolveOptional<QxIdGeneratorOptions>()
-                    ?? throw new InvalidOperationException("Register QxIdGeneratorOptions with an InstanceId unique among running processes; there is no default.")))
+        // No default instance: two processes sharing one could mint the same ID. The host registers either
+        // an IInstanceIdSource (normally InstanceSlotLeaser) or fixed QxIdGeneratorOptions (tests, tools).
+        builder.Register(c => c.ResolveOptional<IInstanceIdSource>() is { } instances
+                ? new QxIdGenerator(c.Resolve<TimeProvider>(), instances)
+                : new QxIdGenerator(
+                    c.Resolve<TimeProvider>(),
+                    c.ResolveOptional<QxIdGeneratorOptions>()
+                        ?? throw new InvalidOperationException("Register an IInstanceIdSource, or QxIdGeneratorOptions with an InstanceId unique among running processes; there is no default.")))
             .As<IQxIdGenerator>()
             .SingleInstance();
         builder.RegisterType<HeuristicContentClassifier>().As<IContentClassifier>().SingleInstance();

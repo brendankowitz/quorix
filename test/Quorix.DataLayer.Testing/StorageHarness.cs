@@ -48,6 +48,8 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required INetworkSanctionStore NetworkSanctions { get; init; }
 
+    public required IInstanceSlotStore InstanceSlots { get; init; }
+
     /// <summary>A queue used by this test only, poisoning after <see cref="QueueMaxDequeueCount"/> deliveries.</summary>
     public required IAcceptedQueue Accepted { get; init; }
 

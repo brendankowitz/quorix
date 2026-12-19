@@ -44,6 +44,9 @@ public static class TableNames
     /// <summary>Network sanctions: one partition holding the append-only log and the active set.</summary>
     public const string NetworkSanctions = "NetworkSanctions";
 
+    /// <summary>ID generator instance leases: partition the pool, row the slot number.</summary>
+    public const string InstanceSlots = "InstanceSlots";
+
     /// <summary>
     /// Every table a store of this assembly uses, in the order the initializer creates them.
     /// <see cref="Markets"/>, <see cref="Instruments"/> and <see cref="Contexts"/> are named here for
@@ -53,6 +56,6 @@ public static class TableNames
     [
         Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
-        AccessTokens, UseOnce, Idempotency, NetworkSanctions,
+        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots,
     ];
 }
