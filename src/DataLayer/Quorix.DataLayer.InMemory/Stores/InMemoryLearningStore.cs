@@ -91,4 +91,17 @@ public sealed class InMemoryLearningStore(InMemoryDatabase database) : ILearning
                 continuationToken));
         }
     }
+
+    public Task<EdgeType> ReserveEvidenceStanceAsync(QxId learningId, QxId retrospectiveId, EdgeType stance, CancellationToken cancellationToken)
+    {
+        if (stance is not (EdgeType.DerivedFrom or EdgeType.ContradictedBy))
+        {
+            throw new ArgumentOutOfRangeException(nameof(stance), stance, "An evidence stance is DerivedFrom or ContradictedBy.");
+        }
+
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.EvidenceStances.TryAdd((learningId, retrospectiveId), stance) ? stance : _db.EvidenceStances[(learningId, retrospectiveId)]);
+        }
+    }
 }

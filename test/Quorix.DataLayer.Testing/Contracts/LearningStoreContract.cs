@@ -33,6 +33,44 @@ public abstract class LearningStoreContract(IStorageFactory factory) : StorageCo
     }
 
     [Fact]
+    public async Task GivenAnEvidenceStance_WhenReservedAgainAndThenWithTheOtherStance_ThenTheFirstStanceIsKept()
+    {
+        // Arrange
+        QxId learning = Samples.NewId();
+        QxId retrospective = Samples.NewId();
+
+        // Act
+        EdgeType first = await Store.ReserveEvidenceStanceAsync(learning, retrospective, EdgeType.ContradictedBy, Ct);
+        EdgeType repeat = await Store.ReserveEvidenceStanceAsync(learning, retrospective, EdgeType.ContradictedBy, Ct);
+        EdgeType other = await Store.ReserveEvidenceStanceAsync(learning, retrospective, EdgeType.DerivedFrom, Ct);
+        EdgeType otherPair = await Store.ReserveEvidenceStanceAsync(learning, Samples.NewId(), EdgeType.DerivedFrom, Ct);
+
+        // Assert
+        first.ShouldBe(EdgeType.ContradictedBy);
+        repeat.ShouldBe(EdgeType.ContradictedBy);
+        other.ShouldBe(EdgeType.ContradictedBy);
+        otherPair.ShouldBe(EdgeType.DerivedFrom);
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => Store.ReserveEvidenceStanceAsync(learning, Samples.NewId(), EdgeType.Cites, Ct));
+    }
+
+    [Fact]
+    public async Task GivenConcurrentReservationsWithOppositeStances_WhenTheyRace_ThenEveryCallerSeesOneWinningStance()
+    {
+        // Arrange
+        QxId learning = Samples.NewId();
+        QxId retrospective = Samples.NewId();
+
+        // Act
+        EdgeType[] results = await Task.WhenAll(Enumerable.Range(0, 16).Select(i => Task.Run(
+            () => Store.ReserveEvidenceStanceAsync(learning, retrospective, i % 2 == 0 ? EdgeType.DerivedFrom : EdgeType.ContradictedBy, Ct),
+            Ct)));
+
+        // Assert
+        results.Distinct().ShouldHaveSingleItem();
+        (await Store.ReserveEvidenceStanceAsync(learning, retrospective, EdgeType.DerivedFrom, Ct)).ShouldBe(results[0]);
+    }
+
+    [Fact]
     public async Task GivenStates_WhenSavedWithTokens_ThenOnlyMatchingTokensWriteAndEveryContextIsListed()
     {
         // Arrange

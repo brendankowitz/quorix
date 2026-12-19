@@ -13,6 +13,7 @@ internal sealed class FakeLearningStore : ILearningStore
     private readonly Lock _gate = new();
     private readonly Dictionary<QxId, (Learning Learning, ContentHash Hash)> _learnings = [];
     private readonly Dictionary<(QxId, string), Versioned<LearningContextState>> _states = [];
+    private readonly Dictionary<(QxId, QxId), EdgeType> _stances = [];
 
     public IReadOnlyCollection<LearningContextState> States { get { lock (_gate) { return [.. _states.Values.Select(v => v.Value)]; } } }
 
@@ -70,4 +71,17 @@ internal sealed class FakeLearningStore : ILearningStore
         Task.FromResult(new Page<LearningContextState>(
             [.. States.Where(s => s.Context[dimension].Contains(tag) && (status is null || s.Status == status)).OrderByDescending(s => s.Status == LearningStatus.Adopted)],
             null));
+
+    public Task<EdgeType> ReserveEvidenceStanceAsync(QxId learningId, QxId retrospectiveId, EdgeType stance, CancellationToken cancellationToken)
+    {
+        if (stance is not (EdgeType.DerivedFrom or EdgeType.ContradictedBy))
+        {
+            throw new ArgumentOutOfRangeException(nameof(stance), stance, "An evidence stance is DerivedFrom or ContradictedBy.");
+        }
+
+        lock (_gate)
+        {
+            return Task.FromResult(_stances.TryAdd((learningId, retrospectiveId), stance) ? stance : _stances[(learningId, retrospectiveId)]);
+        }
+    }
 }

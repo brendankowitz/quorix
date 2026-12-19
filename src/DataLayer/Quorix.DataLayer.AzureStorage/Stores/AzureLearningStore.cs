@@ -12,8 +12,9 @@ using Quorix.Domain.Storage;
 namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
-/// <see cref="ILearningStore"/> over the <c>Learnings</c> table (<c>head</c> and <c>ctx:{hash}</c> per
-/// learning) with per-context states projected into <c>ByContext</c>, most prominent first.
+/// <see cref="ILearningStore"/> over the <c>Learnings</c> table (<c>head</c>, <c>ctx:{hash}</c> and
+/// <c>ev:{retrospective}</c> per learning) with per-context states projected into <c>ByContext</c>, most
+/// prominent first.
 /// </summary>
 public sealed class AzureLearningStore(StorageTables tables) : ILearningStore
 {
@@ -58,6 +59,24 @@ public sealed class AzureLearningStore(StorageTables tables) : ILearningStore
             row => StorageKeys.LearningByContextRow(LearningEntities.ToState(row)),
             (partition, key) => new TableEntity(partition, key) { ["i"] = state.LearningId.ToString(), ["ch"] = state.Context.Hash },
             cancellationToken);
+    }
+
+    public async Task<EdgeType> ReserveEvidenceStanceAsync(QxId learningId, QxId retrospectiveId, EdgeType stance, CancellationToken cancellationToken)
+    {
+        if (stance is not (EdgeType.DerivedFrom or EdgeType.ContradictedBy))
+        {
+            throw new ArgumentOutOfRangeException(nameof(stance), stance, "An evidence stance is DerivedFrom or ContradictedBy.");
+        }
+        string partition = StorageKeys.ObjectPartition(learningId);
+        string row = StorageKeys.EvidenceStanceRow(retrospectiveId);
+        if (await _tables.Learnings.TryAddAsync(new TableEntity(partition, row) { ["t"] = (int)stance }, cancellationToken) is not null)
+        {
+            return stance;
+        }
+
+        TableEntity stored = await _tables.Learnings.GetAsync(partition, row, cancellationToken)
+            ?? throw new InvalidOperationException($"The evidence stance of {retrospectiveId} for learning {learningId} was reported present but cannot be read.");
+        return (EdgeType)Values.Int(stored, "t");
     }
 
     public Task<Page<LearningContextState>> ListByContextAsync(ContextDimension dimension, string tag, LearningStatus? status, int limit, string? continuationToken, CancellationToken cancellationToken)

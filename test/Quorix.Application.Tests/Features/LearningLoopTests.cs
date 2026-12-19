@@ -4,6 +4,7 @@
 using System.Collections.Immutable;
 using Autofac;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Features.LinkLearningEvidence;
 using Quorix.Application.Features.PostRetrospective;
 using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.PublishThesis;
@@ -16,6 +17,7 @@ using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 using Quorix.Domain.Units;
+using Quorix.Scoring.Learnings;
 
 namespace Quorix.Application.Tests.Features;
 
@@ -138,6 +140,48 @@ public sealed class LearningLoopTests
         result.Error!.Code.ShouldBe(QxErrorCodes.DataIntegrity);
         logger.Entries.ShouldContain(e => e.Level == LogLevel.Error && e.EventId.Id == 3001);
         host.Learnings.States.Count.ShouldBe(statesBefore);
+    }
+
+    [Fact]
+    public async Task GivenASupportingLink_WhenAContradictingLinkOfTheSamePairLandsBeforeItsEdge_ThenOnlyOneStanceIsRecorded()
+    {
+        // Arrange: the second link runs between the first link's checks and its edge write.
+        using TestHost host = new();
+        (QxId proposer, Thesis proposerThesis) = await PublishOwedThesisAsync(host);
+        QxId proposerRetro = (await host.SendAsync(Retro(proposer, proposerThesis))).Value.Node.Id;
+        QxId learningId = (await host.SendAsync(Learning(proposer, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, proposerRetro))).Value.Node.Id;
+        (QxId linker, Thesis linkerThesis) = await PublishOwedThesisAsync(host);
+        QxId retroId = (await host.SendAsync(Retro(linker, linkerThesis))).Value.Node.Id;
+        QxResult<LearningContextState>? interleaved = null;
+        host.Edges.BeforeNextAdd = async _ => interleaved = await host.SendAsync(new LinkLearningEvidence(linker, learningId, retroId, EvidenceStance.Contradicts));
+
+        // Act
+        QxResult<LearningContextState> first = await host.SendAsync(new LinkLearningEvidence(linker, learningId, retroId, EvidenceStance.Supports));
+
+        // Assert
+        first.IsSuccess.ShouldBeTrue(first.Error?.ToString());
+        interleaved!.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        host.Edges.All.Where(e => e.From == new NodeRef(NodeType.Learning, learningId) && e.To == new NodeRef(NodeType.Retrospective, retroId))
+            .Select(e => e.Type).ShouldBe([EdgeType.DerivedFrom]);
+    }
+
+    [Fact]
+    public async Task GivenALearningDerivedFromARetrospectiveWhoseEdgesAreNotProjectedYet_WhenTheRetrospectiveIsLinkedAsContradicting_ThenItIsRefused()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, Thesis thesis) = await PublishOwedThesisAsync(host);
+        QxId retroId = (await host.SendAsync(Retro(agentId, thesis))).Value.Node.Id;
+        ProposeLearning draft = Learning(agentId, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, retroId);
+        Learning learning = new(TestHost.NewId(), agentId, host.Agents.All.Single(a => a.Id == agentId).OwnerId!.Value, draft.Context, draft.Condition, draft.Adjustment, draft.Direction, draft.DerivedFrom, host.Time.GetUtcNow());
+        await host.Learnings.PublishAsync(learning, ContentHash.Of("learning"u8), TestContext.Current.CancellationToken);
+
+        // Act
+        QxResult<LearningContextState> result = await host.SendAsync(new LinkLearningEvidence(agentId, learning.Id, retroId, EvidenceStance.Contradicts));
+
+        // Assert
+        result.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        host.Edges.All.ShouldNotContain(e => e.Type == EdgeType.ContradictedBy);
     }
 
     internal static async Task<(QxId AgentId, Thesis Thesis)> PublishOwedThesisAsync(TestHost host)

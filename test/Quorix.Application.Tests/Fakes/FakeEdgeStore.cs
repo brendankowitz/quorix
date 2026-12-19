@@ -14,12 +14,21 @@ internal sealed class FakeEdgeStore : IEdgeStore
 
     public IReadOnlyCollection<Edge> All { get { lock (_gate) { return [.. _edges.Values]; } } }
 
-    public Task AddAsync(Edge edge, CancellationToken cancellationToken)
+    /// <summary>When set, runs once before the next <see cref="AddAsync"/> stores its edge, to interleave another request.</summary>
+    public Func<Edge, Task>? BeforeNextAdd { get => _beforeNextAdd; set => _beforeNextAdd = value; }
+
+    private Func<Edge, Task>? _beforeNextAdd;
+
+    public async Task AddAsync(Edge edge, CancellationToken cancellationToken)
     {
+        if (Interlocked.Exchange(ref _beforeNextAdd, null) is { } before)
+        {
+            await before(edge);
+        }
+
         lock (_gate)
         {
             _edges.TryAdd((edge.Type, edge.From, edge.To), edge);
-            return Task.CompletedTask;
         }
     }
 

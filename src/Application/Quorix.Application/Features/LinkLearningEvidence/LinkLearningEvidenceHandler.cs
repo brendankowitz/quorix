@@ -12,6 +12,13 @@ using Quorix.Scoring.Learnings;
 namespace Quorix.Application.Features.LinkLearningEvidence;
 
 /// <summary>Adds the derived_from or contradicted_by edge (idempotent) and refreshes the status.</summary>
+/// <remarks>
+/// A retrospective counts one way only. The stance is reserved in storage per (learning, retrospective)
+/// pair before the edge is written, so concurrent links with opposite stances cannot both land; a crash
+/// after the reservation is completed by retrying the same stance. The edge check covers pairs linked
+/// before reservations existed, and a learning's own <see cref="Learning.DerivedFrom"/> fixes those
+/// retrospectives as supporting.
+/// </remarks>
 public sealed class LinkLearningEvidenceHandler(
     ILearningStore learnings,
     IContentStore content,
@@ -43,9 +50,18 @@ public sealed class LinkLearningEvidenceHandler(
         NodeRef to = new(NodeType.Retrospective, retrospective.Id);
         EdgeType wanted = request.Stance == EvidenceStance.Supports ? EdgeType.DerivedFrom : EdgeType.ContradictedBy;
         EdgeType opposite = wanted == EdgeType.DerivedFrom ? EdgeType.ContradictedBy : EdgeType.DerivedFrom;
-        if (await IsLinkedAsync(from, to, opposite, cancellationToken))
+
+        // A retrospective the learning was derived from supports it by definition; the learning is
+        // immutable and readable before its edges are projected, so this needs no reservation.
+        bool derivedFrom = learning.DerivedFrom.Contains(retrospective.Id);
+        if ((derivedFrom && wanted != EdgeType.DerivedFrom) || await IsLinkedAsync(from, to, opposite, cancellationToken))
         {
-            return Fail(QxError.Conflict("This retrospective is already linked to the learning with the opposite stance; a retrospective counts one way only."));
+            return Fail(OppositeStance());
+        }
+
+        if (await learnings.ReserveEvidenceStanceAsync(learning.Id, retrospective.Id, wanted, cancellationToken) != wanted)
+        {
+            return Fail(OppositeStance());
         }
 
         await edges.AddAsync(new Edge(wanted, from, to, timeProvider.GetUtcNow(), null), cancellationToken);
@@ -69,6 +85,9 @@ public sealed class LinkLearningEvidenceHandler(
 
         return false;
     }
+
+    private static QxError OppositeStance() =>
+        QxError.Conflict("This retrospective is already linked to the learning with the opposite stance; a retrospective counts one way only.");
 
     private static QxResult<LearningContextState> Fail(QxError error) => QxResult.Failure<LearningContextState>(error);
 }

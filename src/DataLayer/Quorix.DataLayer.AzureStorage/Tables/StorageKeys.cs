@@ -78,6 +78,9 @@ public static class StorageKeys
     /// <summary><c>Theses</c>: the verdict of one claim of a version.</summary>
     public static string VerdictRow(int version, QxId claimId) => $"{VersionRow(version)}:verdict:{claimId}";
 
+    /// <summary><c>Learnings</c>: the reserved evidence stance of one retrospective, keyed without the stance.</summary>
+    public static string EvidenceStanceRow(QxId retrospectiveId) => $"ev:{retrospectiveId}";
+
     /// <summary><c>Strategies</c>/<c>Learnings</c>: the per-context scorecard or status.</summary>
     public static string ContextRow(string contextHash) => $"ctx:{contextHash}";
 
