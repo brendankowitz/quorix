@@ -11,6 +11,7 @@ using Quorix.Domain.Content;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.ProposeLearning;
 
@@ -26,8 +27,10 @@ public sealed record ProposeLearning(
     ParameterAdjustment Adjustment,
     LearningDirection Direction,
     ImmutableArray<QxId> DerivedFrom)
-    : IRequest<QxResult<WriteReceipt>>, IAgentWrite, IValidatedRequest, ITextBearingRequest
+    : IRequest<QxResult<WriteReceipt>>, IAgentWrite, IQuotaCharged, IValidatedRequest, ITextBearingRequest
 {
+    public QuotaKind Quota => QuotaKind.Learnings;
+
     public ImmutableArray<QxId> DerivedFrom { get; init => field = value.IsDefault ? [] : value; } = DerivedFrom.IsDefault ? [] : DerivedFrom;
 
     internal Learning Draft(QxId id, QxId ownerId, DateTimeOffset now) =>

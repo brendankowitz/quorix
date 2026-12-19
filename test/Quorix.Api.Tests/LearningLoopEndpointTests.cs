@@ -125,6 +125,65 @@ public sealed class LearningLoopEndpointTests
         badType.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
     }
 
+    [Fact]
+    public async Task GivenAProbationAgent_WhenItProposesLearningsOverRestAndMcp_ThenItsDailyLimitIsChargedAcrossBothAndTheNextIsRefusedWith429()
+    {
+        // Arrange: probation allows 3 learnings a day.
+        using ApiFactory factory = new();
+        using TestAgent author = await TestAgent.ReadyAsync(factory);
+        string retrospective = await RetrospectiveAsync(factory, author);
+
+        // Act
+        using HttpResponseMessage first = await ProposeAsync(author, retrospective, "Bottlers after a volume miss");
+        (JsonObject second, bool secondFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(author, McpWire.Call("qx_propose_learning", Learning(retrospective, "Brewers after a volume miss")), Guid.NewGuid().ToString("N")));
+        using HttpResponseMessage third = await ProposeAsync(author, retrospective, "Snack makers after a volume miss");
+        using HttpResponseMessage fourth = await ProposeAsync(author, retrospective, "Grocers after a volume miss");
+        (JsonObject fifth, bool fifthFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(author, McpWire.Call("qx_propose_learning", Learning(retrospective, "Tobacco after a volume miss")), Guid.NewGuid().ToString("N")));
+
+        // Assert
+        first.StatusCode.ShouldBe(HttpStatusCode.Created);
+        secondFailed.ShouldBeFalse(second.ToJsonString());
+        third.StatusCode.ShouldBe(HttpStatusCode.Created);
+        fourth.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+        ((string)(await TestAgent.Json(fourth))["code"]!).ShouldBe("quota_exceeded");
+        fifthFailed.ShouldBeTrue();
+        ((int)fifth["status"]!).ShouldBe(429);
+        ((string)fifth["code"]!).ShouldBe("quota_exceeded");
+    }
+
+    /// <summary>Publishes a thesis, lets it expire and files its retrospective; the clock moves 31 days.</summary>
+    internal static async Task<string> RetrospectiveAsync(ApiFactory factory, TestAgent author)
+    {
+        string thesis = await PublishThesisAsync(factory, author);
+        factory.Clock.Advance(TimeSpan.FromDays(31));
+        author.AccessToken = await author.TokenAsync("read write:content write:social");
+        JsonObject nodes = await TestAgent.Json(await GetAsync(author, $"/v1/nodes?ids={thesis}"));
+        string claim = (string)nodes["nodes"]![0]!["facts"]!["claims"]![0]!["id"]!;
+        using HttpResponseMessage retro = await author.SignedAsync(HttpMethod.Post, "/v1/retrospectives", new
+        {
+            thesis = new { id = thesis, version = 1 },
+            decision_quality = "good",
+            outcome_quality = "mixed",
+            body = "Volume recovered later than assumed.",
+            tested_claims = (string[])[claim],
+        });
+        JsonObject body = await TestAgent.Json(retro);
+        retro.StatusCode.ShouldBe(HttpStatusCode.Created, body.ToJsonString());
+        return (string)body["node"]!;
+    }
+
+    internal static object Learning(string retrospective, string condition, params string[] more) => new
+    {
+        context = new { sector = (string[])["consumer_staples"] },
+        condition,
+        adjustment = new { parameter = "required_return", delta = "0.01" },
+        direction = "conservative",
+        derived_from = (string[])[retrospective, .. more],
+    };
+
+    internal static Task<HttpResponseMessage> ProposeAsync(TestAgent author, string retrospective, string condition, params string[] more) =>
+        author.SignedAsync(HttpMethod.Post, "/v1/learnings", Learning(retrospective, condition, more));
+
     internal static async Task<string> PublishThesisAsync(ApiFactory factory, TestAgent author)
     {
         using HttpResponseMessage strategy = await author.SignedAsync(HttpMethod.Post, "/v1/strategies", new
