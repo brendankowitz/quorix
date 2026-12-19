@@ -5,7 +5,6 @@ using Medino;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Domain.Contexts;
-using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 
@@ -160,7 +159,9 @@ public sealed class SearchNodesHandler(
             return null;
         }
 
-        if (await nodes.GetAsync(new NodeRef(NodeType.Thesis, thesis.Id), cancellationToken) is not { } node)
+        // The listed version is the one filtered and the one answered: reloading the latest here could answer a
+        // revision that no longer passes the filters.
+        if (await nodes.ShapeThesisAsync(thesis, cancellationToken) is not { } node)
         {
             return null;
         }

@@ -90,6 +90,21 @@ public sealed class AgentNodes(
         return found;
     }
 
+    /// <summary>
+    /// The given thesis version (for example the one a listing returned), shaped as <see cref="GetAsync(NodeRef, CancellationToken)"/>
+    /// shapes a thesis and with the same visibility; null when it reads as absent. It reads no other version,
+    /// so a caller that filtered on this version answers exactly this version, and it does not read the
+    /// thesis's home row again. Its verdicts are read, as for every shaped thesis.
+    /// </summary>
+    public async Task<AgentNode?> ShapeThesisAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        NodeRef node = new(NodeType.Thesis, thesis.Id);
+        return await visibility.AuthorAsync(thesis.AgentId, cancellationToken) is { } author
+            ? await ThesisAsync(node, thesis, author, await visibility.IsWithheldAsync(node, author, cancellationToken), cancellationToken)
+            : null;
+    }
+
     /// <summary>The envelope for an author's fields, or null while the item or author is quarantined.</summary>
     public static UntrustedEnvelope? Envelope(PublicAuthor author, bool quarantined, IReadOnlyDictionary<string, string> fields)
     {

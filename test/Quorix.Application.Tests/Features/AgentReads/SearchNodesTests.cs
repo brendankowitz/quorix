@@ -353,6 +353,30 @@ public sealed class SearchNodesTests
     }
 
     [Fact]
+    public async Task GivenARevisionThatDropsTheTagLandingAfterTheListingIsRead_WhenSearchedByThatTag_ThenTheAnswerIsTheListedVersionThatPassedTheFilter()
+    {
+        // Arrange: version 2 removes the situation tag and lands between the listing read and the answer.
+        using TestHost host = NewHost();
+        (QxId reader, _) = await host.SeedAgentAsync();
+        NodeRef tagged = await PublishAsync(host, "Earnings beat ahead.", Context.Any.With(ContextDimension.Situation, "earnings"));
+        Thesis first = (await host.Theses.GetAsync(tagged.Id, 1, TestContext.Current.CancellationToken))!;
+        Thesis untagged = first with { Version = 2, Context = Context.Any, Summary = "Earnings no longer matter here." };
+        host.Theses.AfterNextListing = () => host.Theses.PublishAsync(untagged, ContentHash.Of("v2"u8), CancellationToken.None).GetAwaiter().GetResult();
+        int homeReads = host.Theses.HomeReads;
+
+        // Act
+        SearchResult result = (await host.SendAsync(Search(reader, context: "situation:earnings"))).Value;
+
+        // Assert: never an item that fails the filter it was found by.
+        AgentNode item = result.Items.ShouldHaveSingleItem();
+        item.Facts["version"].ShouldBe(1);
+        ((string)item.Facts["context"]!).ShouldContain("situation=earnings");
+        item.UntrustedText!.Text["summary"].ShouldBe("Earnings beat ahead.");
+        host.Theses.HomeReads.ShouldBe(homeReads, "the listed thesis is shaped as listed, without reading its home row again");
+        (await host.Theses.GetAsync(tagged.Id, null, TestContext.Current.CancellationToken))!.Version.ShouldBe(2, "the revision did land");
+    }
+
+    [Fact]
     public async Task GivenAThesisContextFilter_WhenSearched_ThenOnlyThesesCarryingTheTagComeBack()
     {
         // Arrange

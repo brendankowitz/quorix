@@ -72,8 +72,14 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>How many reads named a version, so tests can bound the work a read does.</summary>
     public int VersionReads => Volatile.Read(ref _versionReads);
 
+    /// <summary>How many home reads ran, of a named version or the latest.</summary>
+    public int HomeReads => Volatile.Read(ref _homeReads);
+
+    private int _homeReads;
+
     public Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref _homeReads);
         if (version is not null)
         {
             Interlocked.Increment(ref _versionReads);
@@ -126,10 +132,22 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>When set, instrument listings throw it, as a store refusing a page token or failing on a stored row would.</summary>
     public Exception? ListingFault { get; set; }
 
-    public Task<Page<Listed<Thesis>>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        ListingFault is { } fault
-            ? Task.FromException<Page<Listed<Thesis>>>(fault)
-            : Task.FromResult(Paged([.. Latest().Where(t => t.Instrument == instrument)], limit, continuationToken));
+    /// <summary>Runs once after the next instrument listing is read, as a write landing between the listing and what follows it.</summary>
+    public Action? AfterNextListing { get; set; }
+
+    public Task<Page<Listed<Thesis>>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        if (ListingFault is { } fault)
+        {
+            return Task.FromException<Page<Listed<Thesis>>>(fault);
+        }
+
+        Page<Listed<Thesis>> page = Paged([.. Latest().Where(t => t.Instrument == instrument)], limit, continuationToken);
+        Action? after = AfterNextListing;
+        AfterNextListing = null;
+        after?.Invoke();
+        return Task.FromResult(page);
+    }
 
     // Newest thesis first, as the stores key their listings; the token is the offset of the next page.
     private Page<Listed<Thesis>> Paged(List<Thesis> matches, int limit, string? continuationToken)
