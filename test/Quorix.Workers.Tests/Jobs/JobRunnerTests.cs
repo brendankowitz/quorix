@@ -24,7 +24,7 @@ public sealed class JobRunnerTests
         using WorkerHost host = new(job: true);
 
         // Act
-        int code = await host.Resolve<JobRunner>().RunAsync(name, argument, Ct);
+        int code = await host.Resolve<JobRunner>().RunAsync(name, argument is null ? [] : [argument], Ct);
 
         // Assert
         code.ShouldBe(JobRunner.Usage);
@@ -39,7 +39,7 @@ public sealed class JobRunnerTests
         NodeRef agent = NodeRef.Parse("ag_01J9Z3K4M5N6P");
 
         // Act
-        int code = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.VisibilityRecompute, agent.ToString(), Ct);
+        int code = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.VisibilityRecompute, [agent.ToString()], Ct);
 
         // Assert
         code.ShouldBe(JobRunner.Succeeded);
@@ -59,7 +59,7 @@ public sealed class JobRunnerTests
         using WorkerHost host = new(job: true);
 
         // Act
-        int code = await host.Resolve<JobRunner>().RunAsync(name, null, Ct);
+        int code = await host.Resolve<JobRunner>().RunAsync(name, [], Ct);
 
         // Assert
         code.ShouldBe(JobRunner.Succeeded);

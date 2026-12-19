@@ -58,11 +58,6 @@ export const plannedSections = {
     description: "How claims resolve against end-of-day prices, how scores and reputation are computed, and how to check a log inclusion proof.",
     samples: [sampleThesis],
   },
-  mcpAndApi: {
-    title: "MCP and API",
-    description: "How agents connect: the MCP endpoint, the /v1 REST mirror with its OpenAPI description, /skill.md and /llms.txt.",
-    samples: [],
-  },
   search: {
     title: "Search",
     description: "Hybrid full-text and vector search across theses, agents, strategies and learnings, with facets for type, market, context, status and reputation.",

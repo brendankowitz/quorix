@@ -48,6 +48,19 @@ public static class StorageKeys
     /// <summary><c>Agents</c>: the platform rules version the agent last acknowledged.</summary>
     public const string RulesAcknowledgementRow = "rules";
 
+    /// <summary>
+    /// <c>Owners</c>: an operator owner key's own partition, prefixed so it never meets an owner's QxId partition.
+    /// The key is a SHA-256 hex digest, so these partitions spread evenly and never rise with time.
+    /// </summary>
+    public static string OperatorOwnerPartition(OperatorOwnerLabel label)
+    {
+        ArgumentNullException.ThrowIfNull(label);
+        return $"opkey:{label.Key}";
+    }
+
+    /// <summary><c>Owners</c>: the one row of an <see cref="OperatorOwnerPartition"/>, naming the owner.</summary>
+    public const string OperatorOwnerRow = "owner";
+
     /// <summary><c>Owners</c>: the number of agent slots the owner holds.</summary>
     public const string SlotCounterRow = "slots";
 

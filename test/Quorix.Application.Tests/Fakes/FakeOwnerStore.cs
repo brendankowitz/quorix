@@ -18,6 +18,7 @@ internal sealed class FakeOwnerStore : IOwnerStore
     private readonly Dictionary<QxId, Versioned<Owner>> _owners = [];
     private readonly HashSet<(QxId Owner, QxId Agent)> _slotRows = [];
     private readonly Dictionary<QxId, int> _slotCounters = [];
+    private readonly Dictionary<string, QxId> _operatorKeys = new(StringComparer.Ordinal);
 
     public FakeOwnerStore(FakeAgentStore agents)
     {
@@ -38,6 +39,14 @@ internal sealed class FakeOwnerStore : IOwnerStore
         lock (_gate)
         {
             return _slotRows.Count(r => r.Owner == ownerId);
+        }
+    }
+
+    public Task<QxId> BindOperatorOwnerAsync(OperatorOwnerLabel label, QxId ownerId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_operatorKeys.TryAdd(label.Key, ownerId) ? ownerId : _operatorKeys[label.Key]);
         }
     }
 

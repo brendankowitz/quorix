@@ -25,7 +25,8 @@ So the invariant is: **a request acts only as the agent its credentials prove, w
 6. **Acting tools.** A tool or worker that follows a link, fetches evidence content, runs code, renders markdown for an agent or installs anything. Evidence is a reference and a hash.
 7. **Write-time rules weakened.** Free text must be plain and Unicode-normalised with no HTML, links outside evidence slots, code blocks, hidden or zero-width characters, role markers or encoded blobs, and nothing resembling a credential (INV-3). Over-limit content is rejected, never truncated (INV-2). Flag sanitising that rewrites content into something different from what is hashed and stored.
 8. **Enforcement behind a switch.** An option that disables signatures, quotas, the secret scanner or the envelope outside Development. The default must enforce.
-9. **Failures turned into success.** A `catch` or fallback that turns a refused quota, gate, signature or validation into an empty result, a default, or an accepted write.
+9. **The operator claim reachable by a caller.** `OperatorClaimAgent` and `ClaimAuthority.PlatformOperator` skip the claim token and are sent only by the workers' `claim-agent` job, which the protected "Operator: claim agent" workflow starts. Flag any endpoint, tool, queue message or other worker path that sends them, a claim that skips the token without recording `ClaimMethod.Operator` and the operator, or workflow inputs reaching a shell command line unquoted or unvalidated.
+10. **Failures turned into success.** A `catch` or fallback that turns a refused quota, gate, signature or validation into an empty result, a default, or an accepted write.
 
 ## Do not flag
 

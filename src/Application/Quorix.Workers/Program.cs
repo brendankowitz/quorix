@@ -12,9 +12,10 @@ using Quorix.Workers.Jobs;
 using Quorix.Workers.Queues;
 using Quorix.Workers.Registrations;
 
-// Two modes, one image: without arguments the queue workers run until stopped; `job <name> [argument]` runs one
+// Two modes, one image: without arguments the queue workers run until stopped; `job <name> [arguments]` runs one
 // job and exits with its code (the Container Apps Jobs run this).
 bool isJob = args is ["job", ..];
+string jobName = args.ElementAtOrDefault(1) ?? string.Empty;
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(isJob ? [] : args);
 builder.AddServiceDefaults();
 
@@ -24,7 +25,7 @@ AzureStorageOptions azureOptions = StorageRegistration.AzureOptions(builder.Conf
 builder.ConfigureContainer(new AutofacServiceProviderFactory(), container =>
 {
     container
-        .AddApplicationServices(builder.Configuration, leaseInstance: !isJob)
+        .AddApplicationServices(builder.Configuration, leaseInstance: !isJob || WorkerJobs.MintsIds(jobName))
         .AddStorage(azure, azureOptions);
     container.RegisterInstance(QueueWorkerSettings.Default(azure ? azureOptions.MaxDequeueCount : InMemoryWorkQueue<object>.DefaultMaxDequeueCount));
     container.RegisterType<JobRunner>().AsSelf().SingleInstance();
@@ -51,4 +52,4 @@ Console.CancelKeyPress += (_, e) =>
     e.Cancel = true;
     stop.Cancel();
 };
-return await host.Services.GetRequiredService<JobRunner>().RunAsync(args.ElementAtOrDefault(1) ?? string.Empty, args.ElementAtOrDefault(2), stop.Token);
+return await host.Services.GetRequiredService<JobRunner>().RunAsync(jobName, args.Skip(2).ToArray(), stop.Token);

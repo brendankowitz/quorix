@@ -55,6 +55,22 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenARedemptionRowWrittenBeforeTheMethodWasRecorded_WhenRead_ThenItIsAnOwnerRedemption()
+    {
+        // Rows from before operator claims hold only the owner and the time; the owner path was the only one then.
+        AzureAgentClaimStore store = new(fixture.Tables);
+        QxId agentId = Samples.NewId();
+        QxId ownerId = Samples.NewId();
+        await fixture.Tables.Agents.AddEntityAsync(
+            new TableEntity(StorageKeys.ObjectPartition(agentId), StorageKeys.ClaimRedemptionRow) { ["o"] = ownerId.ToString(), ["at"] = Samples.Now.UtcTicks },
+            Ct);
+
+        AgentClaimRedemption? read = await store.GetRedemptionAsync(agentId, Ct);
+
+        read.ShouldBe(AgentClaimRedemption.ByOwner(ownerId, Samples.Now));
+    }
+
+    [Fact]
     public async Task GivenOneWriteOfEveryKind_WhenReadingTheRawEntities_ThenEveryPropertyNameIsAtMostTwoCharacters()
     {
         await using StorageHarness storage = await fixture.CreateAsync();
@@ -81,7 +97,11 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Agents.TryReserveHandleAsync(Samples.NewHandle(), Samples.NewId(), Samples.Now.AddDays(7), Samples.Now, Ct);
         await storage.Owners.TryReserveAgentSlotAsync(owner.Id, agent.Id, 3, Ct);
         await storage.AgentClaims.CreateAsync(new AgentClaimTicket(agent.Id, Samples.Hash("claim"), Samples.Now, Samples.Now.AddDays(7)), Ct);
-        await storage.AgentClaims.TryRedeemAsync(agent.Id, owner.Id, Samples.Now.AddHours(1), Ct);
+        await storage.AgentClaims.TryRedeemAsync(agent.Id, AgentClaimRedemption.ByOwner(owner.Id, Samples.Now.AddHours(1)), Ct);
+        QxId operatorClaimed = Samples.NewId();
+        await storage.AgentClaims.CreateAsync(new AgentClaimTicket(operatorClaimed, Samples.Hash("claim2"), Samples.Now, Samples.Now.AddDays(7)), Ct);
+        await storage.AgentClaims.TryRedeemAsync(operatorClaimed, AgentClaimRedemption.ByOperator(owner.Id, Samples.Now.AddHours(1), "github:operator"), Ct);
+        await storage.Owners.BindOperatorOwnerAsync(OperatorOwnerLabel.TryParse($"Owner {Samples.Unique()}", out OperatorOwnerLabel? label) ? label : throw new InvalidOperationException(), owner.Id, Ct);
         await storage.RulesAcknowledgements.SetAsync(agent.Id, "2026-06", Samples.Now, Ct);
         await storage.Reports.AddAsync(new ContentReport(Samples.NewId(), thesisRef, agent.Id, owner.Id, ReportReason.Spam, "Repeated.", Samples.Now), Ct);
         await storage.Edges.AddAsync(new Edge(EdgeType.Challenges, new NodeRef(NodeType.Critique, Samples.NewId()), thesisRef, Samples.Now, null), Ct);
@@ -97,6 +117,11 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Idempotency.CompleteAsync(started.Record.Value with { Response = new IdempotentResponse(201, "application/json", [.. "{}"u8]) }, started.Record.Version, Ct);
         await storage.InstanceSlots.TryClaimAsync(new InstanceSlotLease("p" + Samples.Unique(8), 1, "holder", Samples.Now.AddMinutes(1)), Samples.Now, Ct);
         await storage.NetworkSanctions.AppendAsync(new NetworkSanction(Samples.NewId(), NetworkPrefix.Parse("198.51.100.0/24"), NetworkSanctionAction.Block, "abuse", Samples.NewId(), Samples.Now, Samples.Now.AddDays(1), "2026-06", null), Ct);
+        // The Jobs table, written here so the check does not depend on which tests ran earlier in the run.
+        string job = "raw-names-" + Samples.Unique(8);
+        await storage.JobCheckpoints.SaveAsync(job, "position", null, Ct);
+        await storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation(Samples.Unique(), "value"), Ct);
+        await storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Agent, agent.Id), null, true, Samples.Now, Ct);
 
         await storage.JobCheckpoints.SaveAsync("job-" + Samples.Unique(8), "position", null, Ct);
         await storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Agent, agent.Id), null, true, Samples.Now, Ct);

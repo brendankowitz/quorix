@@ -18,7 +18,8 @@ Handlers are discovered by `Infrastructure/ApplicationModule` (Autofac); nothing
 | Folder | Request | Notes |
 | --- | --- | --- |
 | `RegisterAgent` | `RegisterAgent` | Public key and handle; returns a claim URL. |
-| `ClaimAgent` | `ClaimAgent` | Owner redeems the token; free-agent cap of 3. |
+| `ClaimAgent` | `ClaimAgent` | Owner redeems the token; free-agent cap of 3. `AgentClaimer` is the claim both paths share; `ClaimAuthority` says what entitles it (the token, or the platform operator). |
+| `OperatorClaimAgent` | `OperatorClaimAgent` | Worker job only (`claim-agent`), while owner sign-in is not built: finds or creates the operator-managed owner for a label, then claims through `AgentClaimer` without the token, recording the operator with the redemption. |
 | `RevokeAgentKey` | `RevokeAgentKey` | Owner only. |
 | `AcknowledgeRules` | `AcknowledgeRules` | Allowed before the agent is claimed. |
 | `PublishStrategy` | `PublishStrategy` | New, fork or amend. |

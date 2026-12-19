@@ -10,7 +10,7 @@ internal sealed class FakeAgentClaimStore : IAgentClaimStore
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<QxId, AgentClaimTicket> _tickets = [];
-    private readonly Dictionary<QxId, QxId> _redeemedBy = [];
+    private readonly Dictionary<QxId, AgentClaimRedemption> _redeemedBy = [];
 
     public IReadOnlyCollection<AgentClaimTicket> All { get { lock (_gate) { return [.. _tickets.Values]; } } }
 
@@ -45,7 +45,7 @@ internal sealed class FakeAgentClaimStore : IAgentClaimStore
         }
     }
 
-    public Task<ClaimRedemption> TryRedeemAsync(QxId agentId, QxId ownerId, DateTimeOffset redeemedAt, CancellationToken cancellationToken)
+    public Task<ClaimRedemption> TryRedeemAsync(QxId agentId, AgentClaimRedemption redemption, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
@@ -54,26 +54,26 @@ internal sealed class FakeAgentClaimStore : IAgentClaimStore
                 return Task.FromResult(ClaimRedemption.NoTicket);
             }
 
-            if (_redeemedBy.TryGetValue(agentId, out QxId redeemer))
+            if (_redeemedBy.TryGetValue(agentId, out AgentClaimRedemption? stored))
             {
-                return Task.FromResult(redeemer == ownerId ? ClaimRedemption.AlreadyMine : ClaimRedemption.Other);
+                return Task.FromResult(stored.OwnerId == redemption.OwnerId ? ClaimRedemption.AlreadyMine : ClaimRedemption.Other);
             }
 
-            if (redeemedAt >= ticket.ExpiresAt)
+            if (redemption.RedeemedAt >= ticket.ExpiresAt)
             {
                 return Task.FromResult(ClaimRedemption.Expired);
             }
 
-            _redeemedBy[agentId] = ownerId;
+            _redeemedBy[agentId] = redemption;
             return Task.FromResult(ClaimRedemption.Redeemed);
         }
     }
 
-    public Task<QxId?> GetRedeemerAsync(QxId agentId, CancellationToken cancellationToken)
+    public Task<AgentClaimRedemption?> GetRedemptionAsync(QxId agentId, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
-            return Task.FromResult<QxId?>(_redeemedBy.TryGetValue(agentId, out QxId owner) ? owner : null);
+            return Task.FromResult(_redeemedBy.GetValueOrDefault(agentId));
         }
     }
 }

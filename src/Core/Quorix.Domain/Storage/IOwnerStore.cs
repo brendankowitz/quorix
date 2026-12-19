@@ -18,6 +18,15 @@ public interface IOwnerStore
     /// <summary>Replaces an owner only if the stored token equals <paramref name="expected"/>.</summary>
     Task<ConditionalWriteResult> UpdateAsync(Owner owner, VersionToken expected, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Binds <paramref name="label"/>'s <see cref="OperatorOwnerLabel.Key"/> to <paramref name="ownerId"/> unless the key
+    /// is already bound, and returns the owner the key is bound to: <paramref name="ownerId"/> when this call bound
+    /// it, otherwise the earlier owner. Storage contract: one row per key, written insert-if-absent, never changed or
+    /// deleted; on an insert conflict the stored row decides, so concurrent callers with different candidate IDs all
+    /// get the one winner. Binding does not create the <see cref="Owner"/> record; the caller creates it next.
+    /// </summary>
+    Task<QxId> BindOperatorOwnerAsync(OperatorOwnerLabel label, QxId ownerId, CancellationToken cancellationToken);
+
     /// <summary>IDs of the owner's agents.</summary>
     Task<Page<QxId>> ListAgentsAsync(QxId ownerId, int limit, string? continuationToken, CancellationToken cancellationToken);
 

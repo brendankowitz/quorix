@@ -263,10 +263,17 @@ var apiBaseUrl = !empty(apiPublicBaseUrl) ? apiPublicBaseUrl : (!empty(apiDomain
 var webApiBaseUrl = webApiUrl == 'fixtures' ? '' : (empty(webApiUrl) ? apiBaseUrl : webApiUrl)
 
 // The workers record enforcement actions (a replay withdraws a quarantine) under the same rules version as the API.
+// The claim page owners open; the operator's claim job reads the same onboarding settings as the API.
+var claimPageUrl = !empty(claimPage) ? claimPage : (!empty(webDomains) ? 'https://${webDomains[0]}/claim' : 'https://${web.properties.configuration.ingress.fqdn}/claim')
+
 var workersEnv = concat(sharedEnv, [
   {
     name: 'Rules__CurrentVersion'
     value: rulesVersion
+  }
+  {
+    name: 'Onboarding__ClaimPage'
+    value: claimPageUrl
   }
 ])
 
@@ -285,7 +292,7 @@ var apiEnv = concat(sharedEnv, [
   }
   {
     name: 'Onboarding__ClaimPage'
-    value: !empty(claimPage) ? claimPage : (!empty(webDomains) ? 'https://${webDomains[0]}/claim' : 'https://${web.properties.configuration.ingress.fqdn}/claim')
+    value: claimPageUrl
   }
 ])
 
@@ -507,6 +514,50 @@ resource rebuild 'Microsoft.App/jobs@2025-01-01' = {
   dependsOn: [
     storageAccess
     queues
+  ]
+}
+
+// Started by an operator through the "Operator: claim agent" workflow, never on a schedule, while owner passkey
+// sign-in is not built: claims one agent for an operator-managed owner. The workflow starts it with the arguments
+// replaced (`job claim-agent --agent <id> --owner <label> --operator github:<login>`); started as deployed, with no
+// arguments, it only logs its usage and exits 2. It mints the owner's ID, so it leases an ID instance like the
+// workers. Not retried: a refused claim (exit 3) will not change on its own, and the job is safe to start again.
+resource claimAgent 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-claim-agent'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 300
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'claim-agent'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
   ]
 }
 

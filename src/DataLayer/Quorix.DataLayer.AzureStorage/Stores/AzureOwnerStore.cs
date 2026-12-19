@@ -13,7 +13,8 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// <summary>
 /// <see cref="IOwnerStore"/> over the <c>Owners</c> table: the <c>profile</c> row, one <c>agent:{id}</c>
 /// row per agent, and the agent slots: one <c>slot:{id}</c> row per agent holding a slot plus the
-/// <c>slots</c> counter row, always changed together in one entity-group transaction.
+/// <c>slots</c> counter row, always changed together in one entity-group transaction. Operator owner keys live
+/// in their own <c>opkey:{key}</c> partitions, one insert-only row each.
 /// </summary>
 public sealed class AzureOwnerStore(StorageTables tables) : IOwnerStore
 {
@@ -39,6 +40,20 @@ public sealed class AzureOwnerStore(StorageTables tables) : IOwnerStore
     {
         ArgumentNullException.ThrowIfNull(owner);
         return _tables.Owners.TryReplaceAsync(AccountEntities.Owner(owner), expected, cancellationToken);
+    }
+
+    public async Task<QxId> BindOperatorOwnerAsync(OperatorOwnerLabel label, QxId ownerId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(label);
+        if (await _tables.Owners.TryAddAsync(AccountEntities.OperatorOwner(label, ownerId), cancellationToken) is not null)
+        {
+            return ownerId;
+        }
+
+        // The key is bound already (perhaps by a concurrent caller): the stored row decides.
+        TableEntity row = await _tables.Owners.GetAsync(StorageKeys.OperatorOwnerPartition(label), StorageKeys.OperatorOwnerRow, cancellationToken)
+            ?? throw new InvalidOperationException("An operator owner key reported as existing cannot be read.");
+        return Values.Id(row, "o");
     }
 
     public async Task<Page<QxId>> ListAgentsAsync(QxId ownerId, int limit, string? continuationToken, CancellationToken cancellationToken)
