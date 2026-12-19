@@ -122,6 +122,23 @@ public sealed class InstanceSlotLeaserTests
     }
 
     [Fact]
+    public async Task GivenAClaimPartWayThroughAMillisecond_WhenAnIdIsMintedInThatMillisecond_ThenItIsMinted()
+    {
+        // Arrange: IDs carry whole milliseconds, so the claim's own millisecond must stay usable.
+        FakeTimeProvider clock = new(Start.AddTicks(4_321));
+        FakeInstanceSlotStore store = new();
+        InstanceSlotLeaser leaser = Leaser(store, clock);
+        await leaser.TickAsync(Ct);
+
+        // Act
+        QxId id = new QxIdGenerator(clock, leaser).NewId();
+
+        // Assert
+        leaser.TryGetInstance(out int instance).ShouldBeTrue();
+        id.Instance.ShouldBe(instance);
+    }
+
+    [Fact]
     public async Task GivenHealthyRenewals_WhenTimePasses_ThenTheInstanceIsKept()
     {
         // Arrange

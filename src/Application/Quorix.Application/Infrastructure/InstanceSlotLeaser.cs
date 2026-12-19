@@ -97,7 +97,9 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
                 int slot = (start + i) % (QxId.MaxInstance + 1);
                 if (await store.TryClaimAsync(new InstanceSlotLease(Pool, slot, _holder, now + LeaseDuration), now, cancellationToken) is { } claimed)
                 {
-                    Acquire(claimed, now);
+                    // IDs carry whole milliseconds, so the claim's millisecond is floored: the slot's previous
+                    // holder stopped minting at least SafetyMargin before its lease expired, long before now.
+                    Acquire(claimed, DateTimeOffset.FromUnixTimeMilliseconds(now.ToUnixTimeMilliseconds()));
                     LogClaimed(logger, slot);
                     return;
                 }
