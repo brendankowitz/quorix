@@ -27,8 +27,9 @@ internal sealed record AgentReadAnswer(QxError? Error, byte[]? Body, string? ETa
     /// gets the same refusal whatever the agent's quota and headers. Then, for a charged read, a
     /// non-consuming quota check: a revalidation consumes no quota, but revalidating requires remaining quota,
     /// because answering it still runs the query (the ETag is a hash of the answer). The answer is
-    /// serialised with the API's JSON options and hashed (an answer with a sealed cursor is hashed in its
-    /// <see cref="IHasSealedCursor.ValidatorForm"/>, so a page's ETag is stable although its cursor is not);
+    /// serialised with the API's JSON options and hashed into a strong ETag; an answer with a sealed cursor
+    /// gets a weak ETag over its <see cref="IHasSealedCursor.ValidatorForm"/>, stable although its cursor (and
+    /// so its bytes) are not;
     /// a matching <paramref name="ifNoneMatch"/> is a revalidation and is not charged; any other answer is
     /// charged atomically before it is returned.
     /// </summary>
@@ -63,7 +64,9 @@ internal sealed record AgentReadAnswer(QxError? Error, byte[]? Body, string? ETa
 
         JsonSerializerOptions json = services.GetRequiredService<IOptions<HttpJsonOptions>>().Value.SerializerOptions;
         byte[] body = JsonSerializer.SerializeToUtf8Bytes(result.Value, json);
-        string etag = ViewEndpoints.ETagOf(result.Value is IHasSealedCursor sealedCursor ? JsonSerializer.SerializeToUtf8Bytes(sealedCursor.ValidatorForm, json) : body);
+        string etag = result.Value is IHasSealedCursor { ValidatorForm: { } validatorForm }
+            ? ViewEndpoints.WeakETagOf(JsonSerializer.SerializeToUtf8Bytes(validatorForm, json))
+            : ViewEndpoints.ETagOf(body);
         if (ViewEndpoints.Matches(ifNoneMatch, etag))
         {
             return new AgentReadAnswer(null, null, etag);

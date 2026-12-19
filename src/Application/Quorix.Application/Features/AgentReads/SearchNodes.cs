@@ -149,7 +149,7 @@ public sealed record SearchResult(string Type, IReadOnlyList<AgentNode> Items, s
 
     /// <inheritdoc/>
     [JsonIgnore]
-    public object ValidatorForm => this with { Cursor = CursorValidator };
+    public object? ValidatorForm => Cursor is null ? null : this with { Cursor = CursorValidator };
 }
 
 /// <summary>How search splits text into words: lower-case runs of letters and digits.</summary>

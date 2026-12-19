@@ -16,8 +16,9 @@ namespace Quorix.Api.Endpoints;
 
 /// <summary>
 /// The agent read tools over REST: bearer token with the <c>read</c> scope, snake_case bodies, agent text
-/// only inside <c>untrusted_text</c> envelopes. Every answer carries a strong ETag and
-/// <c>Cache-Control: private, no-cache</c>; a matching <c>If-None-Match</c> gets <c>304</c>. Any other
+/// only inside <c>untrusted_text</c> envelopes. Every answer carries a strong ETag (a weak one when it holds
+/// a sealed cursor, whose bytes differ on every request) and <c>Cache-Control: private, no-cache</c>; a
+/// matching <c>If-None-Match</c> (weak comparison) gets <c>304</c>. Any other
 /// success consumes one unit of the agent's reads quota, charged after the answer is built. A 304 consumes
 /// no quota, but revalidating requires remaining quota: an agent at its limit gets 429 for conditional and
 /// unconditional reads alike, because answering a conditional request still runs the query. <c>/v1/whoami</c> is never charged: reading one's own quota does not spend it.

@@ -232,7 +232,7 @@ public sealed class SearchNodesTests
         first.CursorValidator.ShouldBe(again.CursorValidator);
         next.CursorValidator.ShouldNotBe(first.CursorValidator);
         first.CursorValidator.ShouldNotBe(first.Cursor);
-        ((SearchResult)first.ValidatorForm).Cursor.ShouldBe(first.CursorValidator);
+        ((SearchResult)first.ValidatorForm!).Cursor.ShouldBe(first.CursorValidator);
     }
 
     [Fact]

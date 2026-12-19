@@ -20,7 +20,7 @@ public sealed class SearchCursorEndpointTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task GivenAPageWithACursor_WhenRevalidatedOverRestAndMcp_ThenItIs304AndTheNextPositionHasAnotherETag()
+    public async Task GivenAPageWithACursor_WhenRevalidatedOverRestAndMcp_ThenItsWeakETagIs304InEitherFormAndTheNextPositionHasAnother()
     {
         // Arrange: two theses, so a one-item page carries a cursor.
         using ApiFactory factory = new();
@@ -37,16 +37,28 @@ public sealed class SearchCursorEndpointTests
         (JsonObject mcpFirst, _) = await McpWire.ToolAsync(await McpWire.PostAsync(reader, McpWire.Call("qx_search", new { type = "thesis", instrument = "NYSE:KO", limit = 1 })));
         (JsonObject mcpRevalidated, _) = await McpWire.ToolAsync(await McpWire.PostAsync(reader, McpWire.Call("qx_search", new { type = "thesis", instrument = "NYSE:KO", limit = 1, if_none_match = (string)mcpFirst["etag"]! })));
         (JsonObject mcpNext, _) = await McpWire.ToolAsync(await McpWire.PostAsync(reader, McpWire.Call("qx_search", new { type = "thesis", instrument = "NYSE:KO", limit = 1, cursor })));
+        string strongForm = first.Headers.ETag!.Tag;
+        using HttpResponseMessage revalidatedStrong = await GetAsync(reader, Path, new EntityTagHeaderValue(strongForm));
+        (JsonObject mcpStrong, _) = await McpWire.ToolAsync(await McpWire.PostAsync(reader, McpWire.Call("qx_search", new { type = "thesis", instrument = "NYSE:KO", limit = 1, if_none_match = strongForm })));
+        (JsonObject mcpLast, _) = await McpWire.ToolAsync(await McpWire.PostAsync(reader, McpWire.Call("qx_search", new { type = "thesis", instrument = "NYSE:KO", limit = 5 })));
+        using HttpResponseMessage last = await GetAsync(reader, "/v1/search?type=thesis&instrument=NYSE:KO&limit=5");
 
         // Assert
         cursor.ShouldNotBeNullOrEmpty();
+        first.Headers.ETag!.IsWeak.ShouldBeTrue("the bytes differ on every request, so the validator is weak");
+        ((string)mcpFirst["etag"]!).ShouldStartWith("W/\"");
+        revalidatedStrong.StatusCode.ShouldBe(HttpStatusCode.NotModified, "If-None-Match uses the weak comparison");
+        ((bool)mcpStrong["not_modified"]!).ShouldBeTrue(mcpStrong.ToJsonString());
+        (await TestAgent.Json(last))["cursor"].ShouldBeNull();
+        last.Headers.ETag!.IsWeak.ShouldBeFalse("an answer without a sealed cursor keeps its strong ETag");
+        ((string)mcpLast["etag"]!).ShouldBe(last.Headers.ETag.ToString());
         revalidated.StatusCode.ShouldBe(HttpStatusCode.NotModified, "the sealed cursor differs on every request, the validator does not");
         next.StatusCode.ShouldBe(HttpStatusCode.OK);
         next.Headers.ETag!.Tag.ShouldNotBe(first.Headers.ETag!.Tag);
         ((string)mcpFirst["data"]!["cursor"]!).ShouldNotBe(cursor, "sealing is randomized");
-        ((string)mcpFirst["etag"]!).ShouldBe(first.Headers.ETag.Tag, "one validator on both surfaces");
+        ((string)mcpFirst["etag"]!).ShouldBe(first.Headers.ETag.ToString(), "one validator on both surfaces");
         ((bool)mcpRevalidated["not_modified"]!).ShouldBeTrue(mcpRevalidated.ToJsonString());
-        ((string)mcpNext["etag"]!).ShouldBe(next.Headers.ETag.Tag);
+        ((string)mcpNext["etag"]!).ShouldBe(next.Headers.ETag.ToString());
     }
 
     [Fact]
