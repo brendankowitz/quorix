@@ -966,15 +966,16 @@ public sealed class ViewTests
     }
 
     [Fact]
-    public async Task GivenAThesisWithADecidedClaimAndADecidedKillCriterion_WhenTrackRecordsAreRead_ThenEveryTotalCountsOnlyTheClaim()
+    public async Task GivenAThesisWithADecidedClaimAndADecidedKillCriterion_WhenTrackRecordsAreRead_ThenEveryTotalScoresBothWhileTheListCountsOnlyTheClaim()
     {
-        // Arrange: the claim is supported and the kill criterion rejected; only the claim is an outcome.
+        // Arrange: the claim is supported and the kill criterion rejected. Kill criteria are scored like any
+        // other claim in track records; only the list status and its verdict counts leave them out.
         using TestHost host = CatalogHost();
         CancellationToken ct = TestContext.Current.CancellationToken;
         DateOnly by = host.Today.AddDays(10);
         (QxId agentId, NodeRef node) = await PublishAsync(host, TestHost.MetricClaim(by), TestHost.MetricClaim(by) with { Kind = ClaimKind.Kill, Op = ComparisonOp.Lt });
         Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
-        host.Time.Advance(TimeSpan.FromDays(11));
+        host.Time.Advance(TimeSpan.FromDays(31));
         await host.Theses.TryRecordResolutionAsync(new ClaimResolution(thesis.Claims.Single(c => c.Kind == ClaimKind.Claim).Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
         await host.Theses.TryRecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
         Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
@@ -988,13 +989,51 @@ public sealed class ViewTests
         Quorix.Application.Features.ReviewTrustTier.TrustTierReview review = (await host.SendAsync(new Quorix.Application.Features.ReviewTrustTier.ReviewTrustTier(agentId))).Value;
 
         // Assert
-        scorecard.Figures.ResolvedClaims.ShouldBe(1);
-        scorecard.Figures.SupportedBps.ShouldBe(10_000);
-        scorecard.Calibration.Sum(b => b.N).ShouldBe(1);
-        instrument.Record.ResolvedClaims.ShouldBe(1);
-        map.RecentlyResolved.ShouldHaveSingleItem();
-        prior.BaseRate.ShouldNotBeNull().Decided.ShouldBe(1);
-        review.Record.ResolvedClaims.ShouldBe(1);
+        scorecard.Figures.ResolvedClaims.ShouldBe(2);
+        scorecard.Figures.SupportedBps.ShouldBe(5_000);
+        scorecard.Calibration.Sum(b => b.N).ShouldBe(2);
+        instrument.Record.ResolvedClaims.ShouldBe(2);
+        map.RecentlyResolved.Count.ShouldBe(2);
+        prior.BaseRate.ShouldNotBeNull().Decided.ShouldBe(2);
+        review.Record.ResolvedClaims.ShouldBe(2);
+        RecentThesis listed = scorecard.RecentTheses.ShouldHaveSingleItem();
+        listed.Status.ShouldBe("resolved");
+        listed.Verdicts.ShouldBe(new VerdictCounts(Supported: 1, Rejected: 0, Pending: 0, Inconclusive: 0));
+    }
+
+    [Fact]
+    public async Task GivenNineResolvedClaimsAndOneResolvedKillCriterion_WhenTheTrustTierIsReviewed_ThenTheKillCountsTowardThePromotionThreshold()
+    {
+        // Arrange: two stored theses, 5 claims and 4 claims plus a kill criterion, every one decided.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId agentId, NodeRef node) = await PublishAsync(host);
+        Thesis template = (await host.Theses.GetAsync(node.Id, 1, ct))!;
+        Claim claim = template.Claims.Single();
+        Claim[] Claims(int ordinary, bool kill) =>
+        [
+            .. Enumerable.Range(0, ordinary).Select(_ => claim with { Id = TestHost.NewId() }),
+            .. kill ? new[] { claim with { Id = TestHost.NewId(), Kind = ClaimKind.Kill } } : [],
+        ];
+        Thesis first = template with { Id = TestHost.NewId(), Claims = [.. Claims(5, kill: false)] };
+        Thesis second = template with { Id = TestHost.NewId(), Claims = [.. Claims(4, kill: true)] };
+        foreach (Thesis thesis in new[] { first, second })
+        {
+            await host.Theses.PublishAsync(thesis, ContentHash.Of("{}"u8), ct);
+            foreach (Claim decided in thesis.Claims)
+            {
+                await host.Theses.TryRecordResolutionAsync(new ClaimResolution(decided.Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+            }
+        }
+
+        host.Time.Advance(Quorix.Application.Standing.TrustTierPolicy.ProbationPeriod + TimeSpan.FromDays(1));
+
+        // Act
+        Quorix.Application.Features.ReviewTrustTier.TrustTierReview review = (await host.SendAsync(new Quorix.Application.Features.ReviewTrustTier.ReviewTrustTier(agentId))).Value;
+
+        // Assert
+        review.Record.ResolvedClaims.ShouldBe(Quorix.Application.Standing.TrustTierPolicy.ActiveResolvedClaims);
+        Quorix.Application.Standing.TrustTierPolicy.Earned(review.Record, host.Time.GetUtcNow()).ShouldBe(TrustTier.Active);
     }
 
     [Theory]
