@@ -36,7 +36,9 @@ namespace Quorix.Application.Features.ClaimAgent;
 /// <para>
 /// Trade-off: an owner at the cap who claims a new agent redeems the ticket before the slot is refused. The
 /// ticket is then this owner's; after freeing a slot the same owner retries and the claim completes
-/// (<see cref="ClaimRedemption.AlreadyMine"/>), but no other owner can claim that agent.
+/// (<see cref="ClaimRedemption.AlreadyMine"/>), but no other owner can claim that agent, and its handle stays provisional and cannot be taken
+/// over (the redemption blocks takeover) until this owner completes the claim. The planned sweeper for
+/// unclaimed agents releases agents redeemed but never bound after a set period.
 /// </para>
 /// </remarks>
 public sealed class ClaimAgentHandler(
