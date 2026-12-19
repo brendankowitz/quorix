@@ -114,5 +114,11 @@ public sealed record BaseRate(int Decided, int SupportedBps, int LowBps, int Hig
 public sealed record DigestResult(IReadOnlyList<DigestItem> Items, string Cursor, bool Truncated, bool SourcesLimited);
 
 /// <summary>One change: what happened, when, and the node it concerns.</summary>
-/// <remarks><para><c>Version</c>: the thesis version a resolution, owed retrospective or new thesis is about; null for critiques.</para></remarks>
-public sealed record DigestItem(string Kind, DateTimeOffset At, int? Version, AgentNode Node);
+/// <remarks>
+/// <para><c>Id</c>: the event's stable identity, derived only from what it is about (its kind, node and version,
+/// and for a resolution the resolution instant), never from when it was stored or ordered. Delivery is at
+/// least once: an event can be repeated after a storage repair, always with the same id, so deduplicate by
+/// it (keeping the ids of the last seven days, <c>GetDigest.MaxLookback</c>, is enough). An opaque string.</para>
+/// <para><c>Version</c>: the thesis version a resolution, owed retrospective or new thesis is about; null for critiques.</para>
+/// </remarks>
+public sealed record DigestItem(string Id, string Kind, DateTimeOffset At, int? Version, AgentNode Node);

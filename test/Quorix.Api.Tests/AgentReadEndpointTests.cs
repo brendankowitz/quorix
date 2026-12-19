@@ -98,7 +98,8 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
         // Assert
         ((string)debate["challenges"]![0]!["critique"]!["id"]!).ShouldBe((string)critique["node"]!);
         lineage["edges"]!.AsArray().ShouldContain(e => (string)e!["type"]! == "challenges");
-        digest["items"]!.AsArray().ShouldContain(i => (string)i!["kind"]! == "critique_received");
+        JsonObject received = digest["items"]!.AsArray().Single(i => (string)i!["kind"]! == "critique_received")!.AsObject();
+        ((string)received["id"]!).ShouldNotBeNullOrWhiteSpace("every digest event carries its stable id for deduplication");
         ((string)digest["cursor"]!).ShouldNotBeNullOrEmpty();
     }
 

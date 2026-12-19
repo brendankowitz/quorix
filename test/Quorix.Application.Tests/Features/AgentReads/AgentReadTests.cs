@@ -317,7 +317,7 @@ public sealed class AgentReadTests
     }
 
     [Fact]
-    public async Task GivenAVerdictStoredAfterAPollPassedItsResolutionTime_WhenTheDigestIsPolledAgain_ThenItArrivesExactlyOnce()
+    public async Task GivenAVerdictStoredAfterAPollPassedItsResolutionTime_WhenTheDigestIsPolledAgain_ThenItIsNotLostAndArrivesOnce()
     {
         // Arrange: the verdict's resolution time is an hour after publication, but it is stored a day later,
         // after a poll has moved the cursor past that hour.
@@ -343,7 +343,7 @@ public sealed class AgentReadTests
     }
 
     [Fact]
-    public async Task GivenTheCallersOwnListingIsRepairedAfterAPoll_WhenTheDigestIsPolledAgain_ThenAnotherOwnersEarlierThesisOnTheInstrumentArrivesExactlyOnce()
+    public async Task GivenTheCallersOwnListingIsRepairedAfterAPoll_WhenTheDigestIsPolledAgain_ThenAnotherOwnersEarlierThesisOnTheInstrumentIsNotLost()
     {
         // Arrange: two agents under different owners publish on KO; the caller's own listing entry is lost,
         // so its first poll cannot find the instrument, and is repaired a day later.
@@ -367,7 +367,7 @@ public sealed class AgentReadTests
     }
 
     [Fact]
-    public async Task GivenAFiledObligationFoundOnlyThroughAnOwnListingRepairedAfterAPoll_WhenTheDigestIsPolledAgain_ThenItArrivesExactlyOnce()
+    public async Task GivenAFiledObligationFoundOnlyThroughAnOwnListingRepairedAfterAPoll_WhenTheDigestIsPolledAgain_ThenItIsNotLost()
     {
         // Arrange: a kill made the version owe a retrospective, which was filed (so no obligation lists it any
         // more), while the caller's own listing entry was lost; the entry is repaired after a poll.
@@ -411,11 +411,37 @@ public sealed class AgentReadTests
 
         // Assert
         first.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem();
-        second.Items.ShouldBeEmpty("an event found through several paths is ordered by the earliest one");
+        second.Items.ShouldBeEmpty("while both paths exist, an event is ordered by the earliest one and arrives once");
     }
 
     [Fact]
-    public async Task GivenTheDigestIsPaged_WhenReadOneItemAtATime_ThenEveryItemArrivesExactlyOnce()
+    public async Task GivenAnObligationDeliveredBeforeItsOwnListingWasRepairedAndThenFiled_WhenTheDigestIsPolledAgain_ThenAnyRepeatCarriesTheSameIdSoTheAgentCanDeduplicate()
+    {
+        // Arrange: the obligation list delivers the owed version while the own listing entry is lost; the
+        // entry is then repaired and the retrospective filed, so only the later own-listing path remains.
+        using TestHost host = new();
+        (QxId author, NodeRef own) = await PublishAsync(host);
+        host.Theses.LoseAgentListing(own.Id);
+        DateTimeOffset killed = host.Time.GetUtcNow().AddHours(1);
+        RetrospectiveDue due = new(new VersionRef(own.Id, 1), RetroTrigger.KillCriterionMet, killed);
+        host.Theses.Owe(due, killed);
+        host.Time.Advance(TimeSpan.FromDays(1));
+        DigestResult first = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        host.Theses.RepairAgentListing(own.Id);
+        host.Theses.Owed.Remove(due);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult second = (await host.SendAsync(new GetDigest(author, first.Cursor, 20))).Value;
+
+        // Assert: never lost, at least once, and a repeat after the repair has the id of the first delivery.
+        string id = first.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem().Id;
+        second.Items.ShouldAllBe(i => i.Id == id, "an event repeated after a storage repair keeps its id");
+        first.Items.Concat(second.Items).Select(i => i.Id).Distinct().ShouldBe([id], "deduplicating by id leaves one event");
+    }
+
+    [Fact]
+    public async Task GivenTheDigestIsPaged_WhenReadOneItemAtATimeWithoutARepair_ThenEveryItemArrivesOnce()
     {
         // Arrange
         using TestHost host = new();
@@ -473,7 +499,7 @@ public sealed class AgentReadTests
     }
 
     [Fact]
-    public async Task GivenACritiqueWhoseListingIsRepairedLongAfterALaterEventWasDelivered_WhenTheDigestIsReadOn_ThenItIsDeliveredExactlyOnce()
+    public async Task GivenACritiqueWhoseListingIsRepairedLongAfterALaterEventWasDelivered_WhenTheDigestIsReadOn_ThenItIsNotLostAndArrivesOnce()
     {
         // Arrange: A's home row is written but its listing is lost; B is posted and delivered; a replay
         // repairs A's listing well after the settle time (the replay's own abandon time).
@@ -641,7 +667,7 @@ public sealed class AgentReadTests
     }
 
     [Fact]
-    public async Task GivenAnObligationWhoseProjectionIsRepairedAfterALaterEventWasDelivered_WhenTheDigestIsReadOn_ThenItIsDeliveredExactlyOnce()
+    public async Task GivenAnObligationWhoseProjectionIsRepairedAfterALaterEventWasDelivered_WhenTheDigestIsReadOn_ThenItIsNotLostAndArrivesOnce()
     {
         // Arrange: a critique is delivered; then the thesis's obligation row, owed since before that critique,
         // becomes readable only now (a replay repaired it).

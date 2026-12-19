@@ -27,8 +27,11 @@ namespace Quorix.Application.Features.AgentReads;
 /// history row). Stores keep those times across replays and repairs, so a record that lands late, at any
 /// age, sorts after every cursor already returned, and a second repair does not deliver it again. An event
 /// reachable through several paths is ordered by the earliest of them; if that path later disappears
-/// (an obligation is reviewed) while a later one remains, the event can be delivered a second time, never
-/// lost. A record on a path with no stored time of its own is covered because it cannot become readable
+/// (an obligation is reviewed) while a later one remains, the event can be delivered a second time.
+/// Delivery guarantee: never lost; at least once; deduplicate by id. Every event becomes deliverable after
+/// the last cursor; a repeat (only after a storage repair) carries the same <see cref="DigestItem.Id"/>, which
+/// is derived only from what the event is about, never from ordering times. Exactly once would need
+/// per-agent delivery state, which the digest does not keep. A record on a path with no stored time of its own is covered because it cannot become readable
 /// after a record that has one: a critique's home is written before its pointer, a version's home within
 /// <see cref="SettleTime"/> of its publication (the accepted-write replay abandons it after that), a
 /// verdict only for a stored version, and a trigger's history row only after its obligation row.
@@ -109,7 +112,7 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
                 .GroupBy(r => (r.Item.Thesis.Version, r.Item.ResolvedAt)))
             {
                 DateTimeOffset stored = run.Max(r => r.ListedAt);
-                events.Add(new Event(run.Key.At, Latest(run.Key.At, Latest(ownListed, stored)), "claim_resolved", thesis, run.Key.Version));
+                events.Add(new Event(run.Key.At, Latest(run.Key.At, Latest(ownListed, stored)), ResolvedKind, thesis, run.Key.Version));
             }
         }
 
@@ -215,7 +218,7 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
 
             if (await nodes.GetAsync(e.Node, e.Version, cancellationToken) is { } shown)
             {
-                items.Add(new DigestItem(e.Kind, e.At, e.Version, shown));
+                items.Add(new DigestItem(e.Key, e.Kind, e.At, e.Version, shown));
             }
 
             last = new DigestCursor(request.AgentId, e.Seen, e.Key);
@@ -240,12 +243,22 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
     /// <summary>
     /// One change. <see cref="At"/> is when it happened; <see cref="Seen"/>, the ordering time, is the
     /// latest of that and the first-stored time of every record on the path it was found through (see the
-    /// ordering invariant), so it is fixed once readable and never earlier than the moment it became readable. Its key is unique per node, kind,
-    /// version and own time, so two events that share an ordering time (resolutions at different instants
-    /// found through one late-repaired listing) stay distinct, and a page boundary never splits equals.
+    /// ordering invariant), so it is fixed once readable and never earlier than the moment it became readable.
+    /// <see cref="Key"/> is the event's stable id (<see cref="DigestItem.Id"/>): its kind, node and version,
+    /// plus the resolution instant for a resolution (a version can be resolved at several instants), and
+    /// nothing else, so an event repeated after a repair carries the same id even if another trigger or path
+    /// now produces it. It is unique per event, so it also breaks ties between equal ordering times and a page
+    /// boundary never splits equals.
     /// </summary>
     private sealed record Event(DateTimeOffset At, DateTimeOffset Seen, string Kind, NodeRef Node, int? Version)
     {
-        public string Key { get; } = $"{Node}~{Kind}~{Version?.ToString("D5", CultureInfo.InvariantCulture) ?? "-"}~{At.UtcTicks.ToString("D19", CultureInfo.InvariantCulture)}";
+        public string Key { get; } = string.Join(
+            '~',
+            Kind,
+            Node.ToString(),
+            Version?.ToString("D5", CultureInfo.InvariantCulture) ?? "-",
+            Kind == ResolvedKind ? At.UtcTicks.ToString("D19", CultureInfo.InvariantCulture) : "-");
     }
+
+    private const string ResolvedKind = "claim_resolved";
 }
