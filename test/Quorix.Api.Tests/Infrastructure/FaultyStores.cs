@@ -60,6 +60,9 @@ public sealed class FaultyTransparencyLog(ITransparencyLog inner) : ITransparenc
 
     public Task<IReadOnlyList<TransparencyLogEntry>> AppendAsync(IReadOnlyList<TransparencyLogLeaf> leaves, DateTimeOffset appendedAt, CancellationToken cancellationToken) =>
         inner.AppendAsync(leaves, appendedAt, cancellationToken);
+
+    public Task<IReadOnlyList<TransparencyLogEntry>> FindAsync(NodeRef node, int? version, CancellationToken cancellationToken) =>
+        inner.FindAsync(node, version, cancellationToken);
 }
 
 /// <summary>An idempotency store that drops lease releases, as a process that crashed before releasing would.</summary>
