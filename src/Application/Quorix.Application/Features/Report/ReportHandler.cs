@@ -30,7 +30,12 @@ public sealed class ReportHandler(
 
         DateTimeOffset now = timeProvider.GetUtcNow();
         ContentReport report = new(ids.NewId(), request.Target, request.AgentId, ownerId, request.Reason, request.Note, now);
-        await reports.AddAsync(report, cancellationToken);
+        if (await reports.AddAsync(report, cancellationToken) == WriteOutcome.Conflict)
+        {
+            // The ID is fresh, so another report under it means the generator or storage is broken.
+            return QxResult.Failure<ReportFiled>(QxError.DataIntegrity($"Report {report.Id} is already recorded with different content; operators must investigate."));
+        }
+
         return QxResult.Success(new ReportFiled(report.Id, report.Target, now));
     }
 }
