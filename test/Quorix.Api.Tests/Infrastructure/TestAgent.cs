@@ -23,11 +23,14 @@ public sealed class TestAgent : IDisposable
 {
     private static readonly SignatureAlgorithm Algorithm = SignatureAlgorithm.Ed25519;
 
-    private TestAgent(ApiFactory factory, HttpClient client)
+    private readonly bool _ownsKey;
+
+    private TestAgent(ApiFactory factory, HttpClient client, Key? sharedKey = null)
     {
         Factory = factory;
         Client = client;
-        Key = NewKey();
+        _ownsKey = sharedKey is null;
+        Key = sharedKey ?? NewKey();
     }
 
     public ApiFactory Factory { get; }
@@ -55,9 +58,9 @@ public sealed class TestAgent : IDisposable
     public static string Handle() => "a" + Guid.NewGuid().ToString("N")[..12];
 
     /// <summary>Registers (solving the challenge) and returns the agent.</summary>
-    public static async Task<TestAgent> RegisterAsync(ApiFactory factory, HttpClient? client = null, string? handle = null)
+    public static async Task<TestAgent> RegisterAsync(ApiFactory factory, HttpClient? client = null, string? handle = null, Key? sharedKey = null)
     {
-        TestAgent agent = new(factory, client ?? factory.Client());
+        TestAgent agent = new(factory, client ?? factory.Client(), sharedKey);
         using HttpResponseMessage response = await agent.Client.PostAsJsonAsync("/v1/agents/register", await agent.RegistrationBodyAsync(handle), Ct);
         JsonObject body = await Json(response);
         response.StatusCode.ShouldBe(HttpStatusCode.Created, body.ToJsonString());
@@ -67,9 +70,9 @@ public sealed class TestAgent : IDisposable
     }
 
     /// <summary>Registers, claims with the fake owner, takes a token and acknowledges the rules.</summary>
-    public static async Task<TestAgent> ReadyAsync(ApiFactory factory, string scope = "read write:content write:social", HttpClient? client = null, string? handle = null)
+    public static async Task<TestAgent> ReadyAsync(ApiFactory factory, string scope = "read write:content write:social", HttpClient? client = null, string? handle = null, Key? sharedKey = null)
     {
-        TestAgent agent = await RegisterAsync(factory, client, handle);
+        TestAgent agent = await RegisterAsync(factory, client, handle, sharedKey);
         await agent.SeedOwnerAsync();
         using HttpResponseMessage claimed = await agent.OwnerSendAsync(HttpMethod.Post, $"/v1/agents/{agent.AgentId}/claim", new { claim_token = agent.ClaimToken, accepts_terms = true, confirms_disclosure = true });
         claimed.StatusCode.ShouldBe(HttpStatusCode.OK, await claimed.Content.ReadAsStringAsync(Ct));
@@ -164,7 +167,9 @@ public sealed class TestAgent : IDisposable
         string? idempotencyKey = null,
         string? nonce = null,
         string? signedTarget = null,
-        HttpClient? via = null)
+        HttpClient? via = null,
+        string? sendWithToken = null,
+        bool coverAuthorization = true)
     {
         string json = body is null ? string.Empty : JsonSerializer.Serialize(body);
         byte[] signedBytes = Encoding.UTF8.GetBytes(json);
@@ -173,14 +178,16 @@ public sealed class TestAgent : IDisposable
         Key key = signWith ?? Key;
         string usedNonce = nonce ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         string nonceParameter = usedNonce.Length == 0 ? string.Empty : $";nonce=\"{usedNonce}\"";
-        string parameters = $"(\"@method\" \"@target-uri\" \"content-digest\");created={createdAt};keyid=\"{Thumbprint}\"{nonceParameter};alg=\"ed25519\"";
-        string signatureBase = $"\"@method\": {method.Method}\n\"@target-uri\": {signedTarget ?? ApiFactory.BaseUrl + path}\n\"content-digest\": {digest}\n\"@signature-params\": {parameters}";
+        string covered = coverAuthorization ? "\"@method\" \"@target-uri\" \"content-digest\" \"authorization\"" : "\"@method\" \"@target-uri\" \"content-digest\"";
+        string authorizationLine = coverAuthorization ? $"\n\"authorization\": Bearer {AccessToken}" : string.Empty;
+        string parameters = $"({covered});created={createdAt};keyid=\"{Thumbprint}\"{nonceParameter};alg=\"ed25519\"";
+        string signatureBase = $"\"@method\": {method.Method}\n\"@target-uri\": {signedTarget ?? ApiFactory.BaseUrl + path}\n\"content-digest\": {digest}{authorizationLine}\n\"@signature-params\": {parameters}";
         string signature = Convert.ToBase64String(Algorithm.Sign(key, Encoding.UTF8.GetBytes(signatureBase)));
 
         using HttpRequestMessage request = new(method, path);
         string sent = tamperBody is null ? json : tamperBody(json);
         request.Content = new StringContent(sent, Encoding.UTF8, "application/json");
-        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", AccessToken);
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", sendWithToken ?? AccessToken);
         request.Headers.Add("Content-Digest", digest);
         request.Headers.Add("Signature-Input", "sig1=" + parameters);
         request.Headers.Add("Signature", "sig1=:" + signature + ":");
@@ -220,7 +227,11 @@ public sealed class TestAgent : IDisposable
 
     public void Dispose()
     {
-        Key.Dispose();
+        if (_ownsKey)
+        {
+            Key.Dispose();
+        }
+
         Client.Dispose();
     }
 

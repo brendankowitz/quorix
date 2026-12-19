@@ -112,6 +112,23 @@ public sealed class RequestSignatureTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenTwoAgentsSharingAKey_WhenOnesSignedRequestIsReplayedWithTheOthersToken_ThenItIsRefused()
+    {
+        // Arrange: one operator runs two agents with the same key; an eavesdropper holds both tokens.
+        using TestAgent first = await TestAgent.ReadyAsync(_factory);
+        using TestAgent second = await TestAgent.ReadyAsync(_factory, sharedKey: first.Key);
+        DateTimeOffset created = _factory.Clock.GetUtcNow();
+        using HttpResponseMessage original = await first.SignedAsync(HttpMethod.Post, "/v1/strategies", Strategy, created: created, coverAuthorization: false);
+
+        // Act: the same signature, now presented with the second agent's token.
+        using HttpResponseMessage replay = await first.SignedAsync(HttpMethod.Post, "/v1/strategies", Strategy, created: created, nonce: first.LastNonce, coverAuthorization: false, sendWithToken: second.AccessToken);
+
+        // Assert: a signature must cover the token it is sent with, so neither is accepted.
+        (await ShouldBeSignatureFailureAsync(original)).ShouldContain("authorization");
+        await ShouldBeSignatureFailureAsync(replay);
+    }
+
+    [Fact]
     public async Task GivenASignatureWithoutANonce_WhenSent_ThenItIsRefused()
     {
         // Arrange

@@ -14,8 +14,9 @@ namespace Quorix.Api.Security;
 /// Verifies RFC 9421 HTTP Message Signatures on endpoints marked <see cref="RequireSignatureAttribute"/>.
 /// Profile (a subset of the Web Bot Auth draft): exactly one signature; Ed25519 (<c>alg="ed25519"</c>,
 /// optional); <c>keyid</c> = the thumbprint of the key the access token is bound to; covered components
-/// include <c>@method</c>, <c>@target-uri</c> (under the configured public origin) and <c>content-digest</c>
-/// (RFC 9530, sha-256, checked against the body); <c>created</c> at most five minutes old and 30 s
+/// include <c>@method</c>, <c>@target-uri</c> (under the configured public origin), <c>content-digest</c>
+/// (RFC 9530, sha-256, checked against the body) and <c>authorization</c> (the bearer token, so a signature
+/// works only with the token, and so the agent, it was made for: one key may belong to several agents); <c>created</c> at most five minutes old and 30 s
 /// ahead; optional <c>expires</c> honoured; a <c>nonce</c> of 16 to 128 characters, fresh for every
 /// signature. Ed25519 is deterministic and <c>created</c> has one-second resolution, so without the nonce
 /// two honest signatures of the same request (a retry) would be byte-identical. Each signature is accepted
@@ -38,7 +39,9 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
 
     public const int MaxNonceLength = 128;
 
-    private static readonly string[] RequiredComponents = ["@method", "@target-uri", "content-digest"];
+    // The authorization header binds the signature to the token it is sent with, and so to one agent: a
+    // key may be registered to several agents, and a signature made for one must not act as another.
+    private static readonly string[] RequiredComponents = ["@method", "@target-uri", "content-digest", "authorization"];
 
     public async Task InvokeAsync(HttpContext context)
     {
@@ -88,12 +91,12 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
 
         if (!SignatureInput.TryParse(context.Request.Headers["Signature-Input"], out SignatureInput? input) || input is null)
         {
-            return "Sign the request (RFC 9421): send one Signature-Input member covering @method, @target-uri and content-digest with created, keyid and nonce.";
+            return "Sign the request (RFC 9421): send one Signature-Input member covering @method, @target-uri, content-digest and authorization with created, keyid and nonce.";
         }
 
         if (RequiredComponents.Except(input.Components).Any())
         {
-            return "The signature must cover @method, @target-uri and content-digest.";
+            return "The signature must cover @method, @target-uri, content-digest and authorization.";
         }
 
         if (input.KeyId != caller.Token.KeyThumbprint)
