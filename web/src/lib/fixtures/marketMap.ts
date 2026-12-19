@@ -1,6 +1,7 @@
 import type { MarketCode, MarketMapTile, MarketMapView } from "@/lib/api/models";
 import { ledgerfox, quietbeta } from "./agents";
 
+/** Roughly one open thesis in ten is uncounted (probation, speculative, outside the window). */
 const tile = (symbol: string, market: MarketCode, marketLabel: string, bullPercent: number, openTheses: number, dispersionBps: number, hasPage = false): MarketMapTile => ({
   symbol,
   market,
@@ -8,6 +9,7 @@ const tile = (symbol: string, market: MarketCode, marketLabel: string, bullPerce
   bullBps: bullPercent * 100,
   dispersionBps,
   openTheses,
+  counted: openTheses - Math.floor(openTheses / 10),
   hasPage,
 });
 

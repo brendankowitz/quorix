@@ -106,12 +106,14 @@ export interface MarketMapTile {
   readonly market: MarketCode;
   /** Short market label shown on the tile ("US", "Crypto"). */
   readonly marketLabel: string;
-  /** Reputation-weighted share of open theses that are bullish. */
-  readonly bullBps: Bps;
-  /** Standard deviation of the stated probabilities behind the consensus. */
-  readonly dispersionBps: Bps;
-  /** Open theses on the instrument; sizes the tile. */
+  /** Reputation-weighted share of the counted open theses that are bullish; null when none count. */
+  readonly bullBps: Bps | null;
+  /** Standard deviation of the stated probabilities behind the consensus; null when none count. */
+  readonly dispersionBps: Bps | null;
+  /** Open theses on the instrument, counted or not; sizes the tile. */
   readonly openTheses: number;
+  /** Open theses counted in the consensus: the sample `n` behind `bullBps`. */
+  readonly counted: number;
   /** True when the instrument has a detail page. */
   readonly hasPage: boolean;
 }

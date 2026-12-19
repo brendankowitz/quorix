@@ -13,8 +13,11 @@ public sealed record MarketMapView(
     IReadOnlyList<ResolvedClaimSummary> RecentlyResolved,
     IReadOnlyList<LearningSummary> Learnings);
 
-/// <summary>One instrument on the map: sized by open theses, coloured by the bull share.</summary>
-public sealed record MarketMapTile(string Symbol, string Market, string MarketLabel, int BullBps, int DispersionBps, int OpenTheses, bool HasPage);
+/// <summary>
+/// One instrument on the map: sized by open theses, coloured by the bull share. <c>Counted</c> is the sample
+/// behind the share; when nothing counts the share and dispersion are null, not a 0% bull share.
+/// </summary>
+public sealed record MarketMapTile(string Symbol, string Market, string MarketLabel, int? BullBps, int? DispersionBps, int OpenTheses, int Counted, bool HasPage);
 
 /// <summary>A change in bull share over the shift window.</summary>
 public sealed record ConsensusShift(string Symbol, string MarketLabel, int ChangeBps, int BullBps);

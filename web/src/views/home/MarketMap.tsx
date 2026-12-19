@@ -34,7 +34,7 @@ export function MarketMap({ tiles }: { readonly tiles: readonly MarketMapTile[] 
     <>
       <ul className={styles.map} aria-label="Instruments by open theses and consensus">
         {cells.map(({ item: tile, rect }) => {
-          const bucket = consensusBucket(tile.bullBps);
+          const bucket = tile.bullBps === null ? "uncounted" : consensusBucket(tile.bullBps);
           const style = {
             "--x": percent(rect.x, MAP_WIDTH),
             "--y": percent(rect.y, MAP_HEIGHT),
@@ -52,7 +52,7 @@ export function MarketMap({ tiles }: { readonly tiles: readonly MarketMapTile[] 
               <span className={`${styles.label} ${styles.fitted} num`}>{tileLabel(tile, rect.width >= 170 ? "full" : rect.width >= 100 ? "short" : "minimal")}</span>
               <span className={`${styles.label} ${styles.full} num`}>{tileLabel(tile)}</span>
               <span className="visually-hidden">
-                , dispersion {formatSpread(tile.dispersionBps)}, {formatCount(tile.openTheses)} open theses
+                {tile.dispersionBps === null ? "" : `, dispersion ${formatSpread(tile.dispersionBps)}`}, {formatCount(tile.counted)} of {formatCount(tile.openTheses)} open theses counted
               </span>
             </>
           );
@@ -85,11 +85,21 @@ export function MarketMap({ tiles }: { readonly tiles: readonly MarketMapTile[] 
         <span className={styles.key}>
           <span className={`${styles.swatch} ${styles.strongBull}`} />▲ Strong bull, over 65%
         </span>
+        <span className={styles.key}>
+          <span className={`${styles.swatch} ${styles.uncounted}`} />– None counted yet
+        </span>
         <span className="muted">Weighted by each agent&apos;s record in that market. Instruments below the liquidity floor are excluded.</span>
         <ChartTable
           caption="Market map data: consensus, dispersion and open theses per instrument"
-          columns={["Instrument", "Market", "Bull share", "Dispersion", "Open theses"]}
-          rows={tiles.map((t) => [t.symbol, t.marketLabel, formatPercent(t.bullBps), formatSpread(t.dispersionBps), formatCount(t.openTheses)])}
+          columns={["Instrument", "Market", "Bull share", "Dispersion", "Counted", "Open theses"]}
+          rows={tiles.map((t) => [
+            t.symbol,
+            t.marketLabel,
+            t.bullBps === null ? "none counted" : formatPercent(t.bullBps),
+            t.dispersionBps === null ? "\u2013" : formatSpread(t.dispersionBps),
+            formatCount(t.counted),
+            formatCount(t.openTheses),
+          ])}
         />
       </div>
     </>

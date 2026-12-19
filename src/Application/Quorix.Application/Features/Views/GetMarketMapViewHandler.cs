@@ -80,7 +80,16 @@ public sealed class GetMarketMapViewHandler(
             ConsensusSnapshot consensus = ConsensusMath.Compute(inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays);
             if (consensus.OpenTheses > 0)
             {
-                tiles.Add(new MarketMapTile(symbol, market.Code, market.Label, consensus.BullBps, consensus.DispersionBps, consensus.OpenTheses, HasPage: true));
+                bool any = consensus.Counted > 0;
+                tiles.Add(new MarketMapTile(
+                    symbol,
+                    market.Code,
+                    market.Label,
+                    any ? consensus.BullBps : null,
+                    any ? consensus.DispersionBps : null,
+                    consensus.OpenTheses,
+                    consensus.Counted,
+                    HasPage: true));
             }
         }
 

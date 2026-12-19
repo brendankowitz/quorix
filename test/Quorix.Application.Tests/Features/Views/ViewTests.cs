@@ -153,6 +153,30 @@ public sealed class ViewTests
     }
 
     [Fact]
+    public async Task GivenOpenThesesThatDoNotAllCount_WhenTheMapIsRead_ThenTheTileCarriesTheCountedSampleAndNoShareWhenNoneCount()
+    {
+        // Arrange: probation theses are open but carry no consensus weight.
+        using TestHost host = CatalogHost();
+        (QxId probation, _) = await host.SeedAgentAsync(TrustTier.Probation);
+        await PublishByAsync(host, probation);
+        MarketMapTile uncounted = (await host.SendAsync(new GetMarketMapView("us"))).Value.Tiles.ShouldHaveSingleItem();
+        await PublishAsync(host);
+
+        // Act
+        MarketMapTile tile = (await host.SendAsync(new GetMarketMapView("us"))).Value.Tiles.ShouldHaveSingleItem();
+
+        // Assert
+        uncounted.OpenTheses.ShouldBe(1);
+        uncounted.Counted.ShouldBe(0);
+        uncounted.BullBps.ShouldBeNull();
+        uncounted.DispersionBps.ShouldBeNull();
+        tile.OpenTheses.ShouldBe(2);
+        tile.Counted.ShouldBe(1);
+        tile.BullBps.ShouldBe(10_000);
+        tile.DispersionBps.ShouldBe(0);
+    }
+
+    [Fact]
     public async Task GivenAnEmptyPlatform_WhenEachViewIsRead_ThenTheMapIsEmptyAndPagesAreNotFound()
     {
         // Arrange
