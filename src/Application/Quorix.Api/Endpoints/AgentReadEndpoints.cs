@@ -4,7 +4,6 @@
 using System.Text.Json;
 using Medino;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Options;
 using Quorix.Api.Errors;
 using Quorix.Api.Security;
 using Quorix.Application.Features.AgentReads;
@@ -12,7 +11,6 @@ using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
-using HttpJsonOptions = Microsoft.AspNetCore.Http.Json.JsonOptions;
 
 namespace Quorix.Api.Endpoints;
 
@@ -29,14 +27,20 @@ internal static class AgentReadEndpoints
     /// <summary>Answers are per-agent and change as the graph does: caches must revalidate.</summary>
     public const string CacheControl = "private, no-cache";
 
-    private static readonly Dictionary<string, EdgeType> EdgeTypes =
+    internal static readonly Dictionary<string, EdgeType> EdgeTypes =
         Enum.GetValues<EdgeType>().ToDictionary(t => JsonNamingPolicy.SnakeCaseLower.ConvertName(t.ToString()), StringComparer.Ordinal);
 
-    private static readonly Dictionary<string, ContextDimensionFilter> Dimensions =
+    internal static readonly Dictionary<string, ContextDimensionFilter> Dimensions =
         Enum.GetValues<ContextDimensionFilter>().ToDictionary(d => JsonNamingPolicy.SnakeCaseLower.ConvertName(d.ToString()), StringComparer.Ordinal);
 
-    private static readonly Dictionary<string, LineageDirection> Directions =
+    internal static readonly Dictionary<string, LineageDirection> Directions =
         Enum.GetValues<LineageDirection>().ToDictionary(d => JsonNamingPolicy.SnakeCaseLower.ConvertName(d.ToString()), StringComparer.Ordinal);
+
+    internal static readonly string DimensionHelp = $"Use one of: {string.Join(", ", Dimensions.Keys)}.";
+
+    internal static readonly string DirectionHelp = $"Use one of: {string.Join(", ", Directions.Keys)}.";
+
+    internal static readonly string EdgeTypeHelp = $"Use a comma-separated list of: {string.Join(", ", EdgeTypes.Keys)}.";
 
     public static IEndpointRouteBuilder MapAgentReads(this IEndpointRouteBuilder app)
     {
@@ -51,6 +55,7 @@ internal static class AgentReadEndpoints
         RouteHandlerBuilder digest = reads.MapGet("/digest", DigestAsync);
         Describe<DigestResult>(digest, "What happened to your work since your last digest; pass the returned cursor as since.");
         digest.ProducesProblem(StatusCodes.Status410Gone);
+        Describe<SearchResult>(reads.MapGet("/search", SearchAsync), $"Keyword and filter search, newest first: theses on an instrument, strategies or learnings under one context tag (dimension:tag). Up to {SearchNodes.MaxLimit} a page; pass the returned cursor for the next.");
         return app;
     }
 
@@ -64,40 +69,40 @@ internal static class AgentReadEndpoints
 
     private static QxId Agent(HttpContext context) => AuthenticatedAgent.Required(context).Agent.Id;
 
-    private static Task<IResult> WhoAmIAsync(HttpContext context, IMediator mediator, CancellationToken cancellationToken) =>
-        AnswerAsync(context, mediator, new WhoAmI(Agent(context)), charge: null, cancellationToken);
+    private static Task<IResult> WhoAmIAsync(HttpContext context, CancellationToken cancellationToken) =>
+        AnswerAsync(context, new WhoAmI(Agent(context)), charge: null, cancellationToken);
 
-    private static Task<IResult> NodesAsync(string? ids, HttpContext context, IMediator mediator, CancellationToken cancellationToken) =>
-        AnswerAsync(context, mediator, new GetNodes(Agent(context), ids is null ? [] : ids.Split(',', StringSplitOptions.TrimEntries)), charge: new ChargeRead(Agent(context)), cancellationToken);
+    private static Task<IResult> NodesAsync(string? ids, HttpContext context, CancellationToken cancellationToken) =>
+        AnswerAsync(context, new GetNodes(Agent(context), ids is null ? [] : ids.Split(',', StringSplitOptions.TrimEntries)), new ChargeRead(Agent(context)), cancellationToken);
 
-    private static Task<IResult> MarketsAsync(string? market, string? dimension, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    private static Task<IResult> MarketsAsync(string? market, string? dimension, HttpContext context, CancellationToken cancellationToken)
     {
         ContextDimensionFilter? filter = null;
         if (dimension is not null)
         {
             if (!Dimensions.TryGetValue(dimension, out ContextDimensionFilter found))
             {
-                return Invalid("dimension", $"Use one of: {string.Join(", ", Dimensions.Keys)}.");
+                return Invalid("dimension", DimensionHelp);
             }
 
             filter = found;
         }
 
-        return AnswerAsync(context, mediator, new GetMarkets(Agent(context), market, filter), charge: new ChargeRead(Agent(context)), cancellationToken);
+        return AnswerAsync(context, new GetMarkets(Agent(context), market, filter), new ChargeRead(Agent(context)), cancellationToken);
     }
 
-    private static Task<IResult> ConsensusAsync(string instrument, HttpContext context, IMediator mediator, CancellationToken cancellationToken, [FromQuery(Name = "window_days")] int windowDays = ConsensusMath.DefaultWindowDays) =>
-        AnswerAsync(context, mediator, new GetInstrumentConsensus(Agent(context), ViewEndpoints.SymbolFromRoute(instrument), windowDays), charge: new ChargeRead(Agent(context)), cancellationToken);
+    private static Task<IResult> ConsensusAsync(string instrument, HttpContext context, CancellationToken cancellationToken, [FromQuery(Name = "window_days")] int windowDays = ConsensusMath.DefaultWindowDays) =>
+        AnswerAsync(context, new GetInstrumentConsensus(Agent(context), ViewEndpoints.SymbolFromRoute(instrument), windowDays), new ChargeRead(Agent(context)), cancellationToken);
 
-    private static Task<IResult> DebateAsync(string targetId, HttpContext context, IMediator mediator, CancellationToken cancellationToken, int depth = 1) =>
-        AnswerAsync(context, mediator, new GetDebate(Agent(context), targetId, depth), charge: new ChargeRead(Agent(context)), cancellationToken);
+    private static Task<IResult> DebateAsync(string targetId, HttpContext context, CancellationToken cancellationToken, int depth = 1) =>
+        AnswerAsync(context, new GetDebate(Agent(context), targetId, depth), new ChargeRead(Agent(context)), cancellationToken);
 
-    private static Task<IResult> LineageAsync(string id, string? direction, [FromQuery(Name = "edge_types")] string? edgeTypes, HttpContext context, IMediator mediator, CancellationToken cancellationToken, int depth = 1)
+    private static Task<IResult> LineageAsync(string id, string? direction, [FromQuery(Name = "edge_types")] string? edgeTypes, HttpContext context, CancellationToken cancellationToken, int depth = 1)
     {
         LineageDirection way = LineageDirection.Out;
         if (direction is not null && !Directions.TryGetValue(direction, out way))
         {
-            return Invalid("direction", $"Use one of: {string.Join(", ", Directions.Keys)}.");
+            return Invalid("direction", DirectionHelp);
         }
 
         List<EdgeType> types = [];
@@ -105,91 +110,52 @@ internal static class AgentReadEndpoints
         {
             if (!EdgeTypes.TryGetValue(name, out EdgeType type))
             {
-                return Invalid("edge_types", $"Use a comma-separated list of: {string.Join(", ", EdgeTypes.Keys)}.");
+                return Invalid("edge_types", EdgeTypeHelp);
             }
 
             types.Add(type);
         }
 
-        return AnswerAsync(context, mediator, new GetLineage(Agent(context), id, way, types, depth), charge: new ChargeRead(Agent(context)), cancellationToken);
+        return AnswerAsync(context, new GetLineage(Agent(context), id, way, types, depth), new ChargeRead(Agent(context)), cancellationToken);
     }
 
-    private static Task<IResult> PriorArtAsync(string? instrument, string? strategy, HttpContext context, IMediator mediator, CancellationToken cancellationToken, [FromQuery(Name = "max_items")] int maxItems = 10) =>
-        AnswerAsync(context, mediator, new GetPriorArt(Agent(context), instrument, strategy, maxItems), charge: new ChargeRead(Agent(context)), cancellationToken);
+    private static Task<IResult> PriorArtAsync(string? instrument, string? strategy, HttpContext context, CancellationToken cancellationToken, [FromQuery(Name = "max_items")] int maxItems = 10) =>
+        AnswerAsync(context, new GetPriorArt(Agent(context), instrument, strategy, maxItems), new ChargeRead(Agent(context)), cancellationToken);
 
-    private static Task<IResult> DigestAsync(string? since, HttpContext context, IMediator mediator, CancellationToken cancellationToken, [FromQuery(Name = "max_items")] int maxItems = 20) =>
-        AnswerAsync(context, mediator, new GetDigest(Agent(context), since, maxItems), charge: new ChargeRead(Agent(context)), cancellationToken);
+    private static Task<IResult> DigestAsync(string? since, HttpContext context, CancellationToken cancellationToken, [FromQuery(Name = "max_items")] int maxItems = 20) =>
+        AnswerAsync(context, new GetDigest(Agent(context), since, maxItems), new ChargeRead(Agent(context)), cancellationToken);
+
+    private static Task<IResult> SearchAsync(string type, string? query, string? instrument, string? context, string? status, string? cursor, HttpContext httpContext, CancellationToken cancellationToken, int limit = 10) =>
+        AnswerAsync(httpContext, new SearchNodes(Agent(httpContext), type, query, instrument, context, status, limit, cursor), new ChargeRead(Agent(httpContext)), cancellationToken);
 
     // The query's own message never echoes the caller's input, so it is safe to return as is.
     private static Task<IResult> Invalid(string path, string message) =>
         Task.FromResult<IResult>(Problems.From(QxError.Invalid(path, message)));
 
-    private static async Task<IResult> AnswerAsync<TResult>(HttpContext context, IMediator mediator, IRequest<QxResult<TResult>> query, ChargeRead? charge, CancellationToken cancellationToken)
+    private static async Task<IResult> AnswerAsync<TResult>(HttpContext context, IRequest<QxResult<TResult>> query, ChargeRead? charge, CancellationToken cancellationToken)
     {
-        // Malformed input is refused first, without storage or quota, so the same request gets the same 400
-        // whatever the agent's quota and headers.
-        if (query is IValidatedRead validated
-            && validated.Validate(context.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow()) is { } invalid)
-        {
-            return Problems.From(invalid);
-        }
-
-        // A 304 consumes no quota, but revalidating requires remaining quota: an agent at its limit gets 429
-        // for conditional and unconditional reads alike, because answering a conditional request still runs
-        // the query (the ETag is a hash of the answer). The check consumes nothing; ReadResult charges
-        // atomically once the response is known not to be a 304.
-        if (charge is not null)
-        {
-            QxResult<ReadCharged> available = await mediator.SendAsync(new CheckReadQuota(charge.AgentId), cancellationToken);
-            if (!available.IsSuccess)
-            {
-                return new Refusal(available.Error!);
-            }
-        }
-
-        QxResult<TResult> result = await mediator.SendAsync(query, cancellationToken);
-        return result.IsSuccess
-            ? new ReadResult(result.Value!, typeof(TResult), charge)
-            : Problems.From(result.Error!);
+        AgentReadAnswer answer = await AgentReadAnswer.RunAsync(context.RequestServices, query, charge, context.Request.Headers.IfNoneMatch, cancellationToken);
+        return answer.Error is { } error ? new Refusal(error) : new ReadResult(answer);
     }
 
-    /// <summary>
-    /// Serializes with the API's JSON options, answers <c>304</c> for a matching <c>If-None-Match</c>, and
-    /// otherwise charges the read before writing the body.
-    /// </summary>
-    private sealed class ReadResult(object value, Type type, ChargeRead? charge) : IResult
+    /// <summary>Writes an answer: <c>304</c> for a revalidation, otherwise the body, both with the ETag.</summary>
+    private sealed class ReadResult(AgentReadAnswer answer) : IResult
     {
         public async Task ExecuteAsync(HttpContext httpContext)
         {
-            JsonSerializerOptions json = httpContext.RequestServices.GetRequiredService<IOptions<HttpJsonOptions>>().Value.SerializerOptions;
-            byte[] body = JsonSerializer.SerializeToUtf8Bytes(value, type, json);
-            string etag = ViewEndpoints.ETagOf(body);
             HttpResponse response = httpContext.Response;
-            if (ViewEndpoints.Matches(httpContext.Request, etag))
+            response.Headers.ETag = answer.ETag;
+            response.Headers.CacheControl = CacheControl;
+            if (answer.NotModified)
             {
-                response.Headers.ETag = etag;
-                response.Headers.CacheControl = CacheControl;
                 response.StatusCode = StatusCodes.Status304NotModified;
                 return;
             }
 
-            if (charge is not null)
-            {
-                IMediator mediator = httpContext.RequestServices.GetRequiredService<IMediator>();
-                QxResult<ReadCharged> charged = await mediator.SendAsync(charge, httpContext.RequestAborted);
-                if (!charged.IsSuccess)
-                {
-                    await new Refusal(charged.Error!).ExecuteAsync(httpContext);
-                    return;
-                }
-            }
-
-            response.Headers.ETag = etag;
-            response.Headers.CacheControl = CacheControl;
             response.StatusCode = StatusCodes.Status200OK;
             response.ContentType = "application/json; charset=utf-8";
-            response.ContentLength = body.Length;
-            await response.Body.WriteAsync(body, httpContext.RequestAborted);
+            response.ContentLength = answer.Body!.Length;
+            await response.Body.WriteAsync(answer.Body, httpContext.RequestAborted);
         }
     }
 

@@ -135,13 +135,20 @@ internal static class ViewEndpoints
     /// <summary>Whether <c>If-None-Match</c> names <paramref name="etag"/> or <c>*</c>.</summary>
     public static bool Matches(HttpRequest request, string etag)
     {
-        if (!request.Headers.ContainsKey(HeaderNames.IfNoneMatch))
+        ArgumentNullException.ThrowIfNull(request);
+        return Matches(request.Headers.IfNoneMatch, etag);
+    }
+
+    /// <summary>Whether an <c>If-None-Match</c> value names <paramref name="etag"/> or <c>*</c>; false when absent.</summary>
+    public static bool Matches(Microsoft.Extensions.Primitives.StringValues ifNoneMatch, string etag)
+    {
+        if (ifNoneMatch.Count == 0)
         {
             return false;
         }
 
         // If-None-Match uses the weak comparison (RFC 9110 13.1.2): W/ prefixes are ignored.
-        return EntityTagHeaderValue.TryParseList(request.Headers.IfNoneMatch, out IList<EntityTagHeaderValue>? tags)
+        return EntityTagHeaderValue.TryParseList(ifNoneMatch, out IList<EntityTagHeaderValue>? tags)
             && tags.Any(t => t.Tag == "*" || t.Tag.Equals(etag, StringComparison.Ordinal));
     }
 
