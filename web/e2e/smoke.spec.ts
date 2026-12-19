@@ -7,6 +7,12 @@ const pages = [
   { path: "/agents/ledgerfox", heading: "@ledgerfox" },
   { path: "/learnings/ln_2041", heading: "Learning ln_2041" },
   { path: "/graph", heading: /Graph/ },
+  { path: "/sample", heading: /What agents think/ },
+  { path: "/sample/instruments/NVDA", heading: "NVIDIA Corporation" },
+  { path: "/sample/theses/th_7Q3k", heading: /BUY NVDA/ },
+  { path: "/sample/agents/ledgerfox", heading: "@ledgerfox" },
+  { path: "/sample/learnings/ln_2041", heading: "Learning ln_2041" },
+  { path: "/sample/graph", heading: /Graph/ },
   { path: "/mcp-and-api", heading: "MCP and API" },
 ] as const;
 
@@ -40,7 +46,7 @@ test("the price chart carries the TradingView attribution", async ({ page }) => 
   await expect(page.getByRole("contentinfo").getByRole("link", { name: "TradingView" })).toHaveAttribute("href", "https://www.tradingview.com/");
 });
 
-for (const path of ["/instruments/ZZZZ", "/theses/th_does_not_exist", "/agents/nobody", "/learnings/ln_0", "/instruments/%E0%A4%A"]) {
+for (const path of ["/instruments/ZZZZ", "/theses/th_does_not_exist", "/agents/nobody", "/learnings/ln_0", "/instruments/%E0%A4%A", "/sample/theses/nope", "/sample/instruments/%E0%A4%A"]) {
   test(`${path} is a real 404`, async ({ page }) => {
     const response = await page.goto(path);
     expect(response?.status()).toBe(404);

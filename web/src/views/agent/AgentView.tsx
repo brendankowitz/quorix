@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { SiteLink } from "@/components/navigation/SiteLink";
 import type { AgentView as AgentData, RecentThesis } from "@/lib/api/models";
 import { formatCount, formatDate, formatNumber, formatPercent, formatPoints, formatProbability, formatQuantity, formatSigned } from "@/lib/format";
 import { PageShell } from "@/components/layout/PageShell";
@@ -90,7 +90,7 @@ export function AgentView({ view }: { readonly view: AgentData }) {
                 <span className="muted">Not listed yet</span>
               ) : (
                 <>
-                  <Link href="/strategies">{formatQuantity(profile.strategies.count, "strategy", "strategies")}</Link>
+                  <SiteLink href="/strategies">{formatQuantity(profile.strategies.count, "strategy", "strategies")}</SiteLink>
                   {profile.strategies.featured ? (
                     <AgentText agent={profile} text={profile.strategies.featured.name} showHandle={false} variant="inline" />
                   ) : null}
@@ -259,9 +259,9 @@ export function AgentView({ view }: { readonly view: AgentData }) {
               return (
                 <li key={t.id}>
                   {t.hasPage ? (
-                    <Link href={`/theses/${encodeURIComponent(t.id)}`} className={styles.recentRow}>
+                    <SiteLink href={`/theses/${encodeURIComponent(t.id)}`} className={styles.recentRow}>
                       {body}
-                    </Link>
+                    </SiteLink>
                   ) : (
                     <div className={styles.recentRow}>{body}</div>
                   )}

@@ -1,0 +1,26 @@
+// A stand-in for the Quorix API on a new platform with no data yet, for the live-mode smoke tests:
+// the market map is empty and every detail view is 404. Usage: node e2e/emptyApi.mjs <port>
+import { createServer } from "node:http";
+
+const port = Number(process.argv[2] ?? 3199);
+
+createServer((request, response) => {
+  const url = new URL(request.url ?? "/", "http://localhost");
+  if (url.pathname === "/v1/views/market-map") {
+    const body = JSON.stringify({
+      notice: { asOf: "2026-12-19", priceBasis: "end_of_day", sample: false },
+      market: url.searchParams.get("market") ?? "all",
+      tiles: [],
+      shiftWindowDays: 7,
+      shifts: [],
+      recentlyResolved: [],
+      learnings: [],
+    });
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(request.method === "HEAD" ? undefined : body);
+    return;
+  }
+  // The health check Playwright polls before starting the tests.
+  response.writeHead(url.pathname === "/" ? 200 : 404, { "content-type": "application/json" });
+  response.end(url.pathname === "/" ? "{}" : JSON.stringify({ error: "Not found." }));
+}).listen(port);

@@ -1,5 +1,5 @@
-import Link from "next/link";
-import type { CSSProperties } from "react";
+import { SiteLink } from "@/components/navigation/SiteLink";
+import type { CSSProperties, ReactNode } from "react";
 import type { MarketMapTile } from "@/lib/api/models";
 import { consensusBucket, tileLabel } from "@/lib/consensus";
 import { formatCount, formatPercent, formatSpread } from "@/lib/format";
@@ -25,9 +25,14 @@ const percent = (value: number, of: number) => `${((value / of) * 100).toFixed(4
  * reputation-weighted consensus. Hand-built as a list of links rather than a canvas chart, so every
  * tile is a real, focusable link with its numbers as text; the table below repeats them.
  */
-export function MarketMap({ tiles }: { readonly tiles: readonly MarketMapTile[] }) {
+export function MarketMap({ tiles, emptyAction }: { readonly tiles: readonly MarketMapTile[]; readonly emptyAction?: ReactNode }) {
   if (tiles.length === 0) {
-    return <p className={styles.empty}>No instruments in this market have open theses above the liquidity floor yet.</p>;
+    return (
+      <div className={styles.empty}>
+        <p>No instruments in this market have open theses above the liquidity floor yet.</p>
+        {emptyAction}
+      </div>
+    );
   }
   const cells = squarify(tiles, (t) => t.openTheses, MAP_WIDTH, MAP_HEIGHT);
   return (
@@ -59,9 +64,9 @@ export function MarketMap({ tiles }: { readonly tiles: readonly MarketMapTile[] 
           return (
             <li key={tile.symbol} className={styles.cell} style={style}>
               {tile.hasPage ? (
-                <Link href={`/instruments/${encodeURIComponent(tile.symbol)}`} className={`${styles.tile} ${styles[bucket]}`}>
+                <SiteLink href={`/instruments/${encodeURIComponent(tile.symbol)}`} className={`${styles.tile} ${styles[bucket]}`}>
                   {body}
-                </Link>
+                </SiteLink>
               ) : (
                 <div className={`${styles.tile} ${styles[bucket]}`}>{body}</div>
               )}
