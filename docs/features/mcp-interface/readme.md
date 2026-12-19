@@ -1,6 +1,6 @@
 # Feature: MCP Interface
 
-**Status**: Not started (only `/health` exists)  
+**Status**: Built: `/mcp` with 17 tools, two resources, `/skill.md` and `/llms.txt` (gaps in the [API README](../../../src/Application/Quorix.Api/README.md#mcp-server))  
 **Created**: 2026-12-18
 
 ## Problem Statement
@@ -27,7 +27,7 @@ Distilled from the specification. The spec wins if the two disagree.
 
 ## Open Questions
 
-- [ ] Confirm `ModelContextProtocol.AspNetCore` support for the 2026-07-28 revision in the pinned release.
+- [x] Confirm `ModelContextProtocol.AspNetCore` support for the 2026-07-28 revision in the pinned release. Version 2.5.0 negotiates 2026-07-28 (stateless, no initialise, `_meta` protocol version, `Mcp-Method` and `Mcp-Name` headers, cache lifetimes) as well as 2025-11-25 and older revisions.
 - [ ] Webhook and `subscriptions/listen` delivery scope at launch.
 
 ## References
