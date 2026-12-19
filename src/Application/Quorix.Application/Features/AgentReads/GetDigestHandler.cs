@@ -15,7 +15,9 @@ namespace Quorix.Application.Features.AgentReads;
 /// <summary>
 /// What changed for the agent, oldest first: critiques of its theses by others, verdicts on its claims
 /// (on every version, one event per version and resolution instant), retrospectives it came to owe, and
-/// new theses or versions by others on instruments it has written about.
+/// new theses or versions by others on instruments it has written about (every version published since the
+/// cursor, not only the latest, up to <see cref="MaxVersions"/> per thesis). A versioned event's node is
+/// that version.
 /// <para>
 /// Events are ordered by their own time, and an event can become listable some time after that time (an
 /// accepted write reaches its listings up to <see cref="SettleTime"/> later, after a crash and replay). The
@@ -111,9 +113,35 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
         {
             foreach (VisibleThesis other in await theses.OnInstrumentAsync(instrument, cancellationToken))
             {
-                if (other.Thesis.AgentId != request.AgentId)
+                if (other.Thesis.AgentId == request.AgentId)
                 {
-                    events.Add(new Event(other.Thesis.PublishedAt, "thesis_on_your_instrument", new NodeRef(NodeType.Thesis, other.Thesis.Id), other.Thesis.Version));
+                    continue;
+                }
+
+                // The listing holds each thesis's latest version only; earlier versions published since the
+                // cursor are their own events, read back newest first until one is older than the cursor.
+                NodeRef node = new(NodeType.Thesis, other.Thesis.Id);
+                Thesis version = other.Thesis;
+                for (int read = 1; ; read++)
+                {
+                    events.Add(new Event(version.PublishedAt, "thesis_on_your_instrument", node, version.Version));
+                    if (version.Version == 1 || version.PublishedAt < from.At)
+                    {
+                        break;
+                    }
+
+                    if (read == MaxVersions)
+                    {
+                        limited = true;
+                        break;
+                    }
+
+                    if (await store.GetAsync(version.Id, version.Version - 1, cancellationToken) is not { } earlier)
+                    {
+                        break;
+                    }
+
+                    version = earlier;
                 }
             }
 
@@ -136,7 +164,7 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
                 break;
             }
 
-            if (await nodes.GetAsync(e.Node, cancellationToken) is { } shown)
+            if (await nodes.GetAsync(e.Node, e.Version, cancellationToken) is { } shown)
             {
                 items.Add(new DigestItem(e.Kind, e.At, e.Version, shown));
             }

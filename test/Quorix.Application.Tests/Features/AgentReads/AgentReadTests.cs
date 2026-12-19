@@ -271,6 +271,32 @@ public sealed class AgentReadTests
     }
 
     [Fact]
+    public async Task GivenAnotherAgentPublishesAndRevisesInsideTheSettleTime_WhenTheDigestIsRead_ThenBothVersionsAreDeliveredEachWithItsOwnContent()
+    {
+        // Arrange
+        using TestHost host = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId reader, _) = await PublishAsync(host);
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        (_, NodeRef other) = await PublishAsync(host);
+        Thesis v1 = (await host.Theses.GetAsync(other.Id, 1, ct))!;
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        await host.Theses.PublishAsync(v1 with { Version = 2, Summary = "Revised: margins recover later.", PublishedAt = host.Time.GetUtcNow() }, ContentHash.Of("{}"u8), ct);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult digest = (await host.SendAsync(new GetDigest(reader, null, 20))).Value;
+
+        // Assert
+        DigestItem[] published = [.. digest.Items.Where(i => i.Kind == "thesis_on_your_instrument")];
+        published.Select(i => i.Version).ShouldBe([1, 2]);
+        published.Select(i => i.Node.Facts["version"]).ShouldBe([1, 2]);
+        published[0].Node.UntrustedText!.Text["summary"].ShouldBe(v1.Summary);
+        published[1].Node.UntrustedText!.Text["summary"].ShouldBe("Revised: margins recover later.");
+        digest.SourcesLimited.ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task GivenAClaimOfARevisedVersionIsResolved_WhenTheDigestIsRead_ThenTheResolutionIsDeliveredWithItsVersion()
     {
         // Arrange
@@ -288,6 +314,7 @@ public sealed class AgentReadTests
         DigestItem resolved = digest.Items.Where(i => i.Kind == "claim_resolved").ShouldHaveSingleItem();
         resolved.Version.ShouldBe(1);
         resolved.Node.Id.ShouldBe(thesis.ToString());
+        resolved.Node.Facts["version"].ShouldBe(1, "the node is the resolved version, not the latest");
     }
 
     [Fact]

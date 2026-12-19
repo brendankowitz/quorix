@@ -22,10 +22,12 @@ public sealed class AgentNodes(
     NodeReader reader,
     PublicTheses theses,
     ILearningStore learnings,
+    IThesisStore store,
     ReadVisibility visibility,
     TimeProvider timeProvider)
 {
     private readonly Dictionary<NodeRef, AgentNode?> _nodes = [];
+    private readonly Dictionary<(NodeRef, int), AgentNode?> _versions = [];
 
     /// <summary>The node, or null when it is absent, of a type the tools do not return, or hidden.</summary>
     public async Task<AgentNode?> GetAsync(NodeRef node, CancellationToken cancellationToken)
@@ -53,6 +55,35 @@ public sealed class AgentNodes(
         }
 
         _nodes[node] = found;
+        return found;
+    }
+
+    /// <summary>
+    /// One version of a thesis, shaped as <see cref="GetAsync(NodeRef, CancellationToken)"/> shapes the latest; null when the thesis
+    /// reads as absent or the version does not exist. Visibility is the thesis's, which every version shares.
+    /// Any other node type, or a null version, is <see cref="GetAsync(NodeRef, CancellationToken)"/>.
+    /// </summary>
+    public async Task<AgentNode?> GetAsync(NodeRef node, int? version, CancellationToken cancellationToken)
+    {
+        if (node.Type != NodeType.Thesis || version is null
+            || await GetAsync(node, cancellationToken) is not { } latest || latest.Facts["version"] is int current && current == version)
+        {
+            return await GetAsync(node, cancellationToken);
+        }
+
+        if (_versions.TryGetValue((node, version.Value), out AgentNode? cached))
+        {
+            return cached;
+        }
+
+        AgentNode? found = null;
+        if (await store.GetAsync(node.Id, version.Value, cancellationToken) is { } thesis
+            && await visibility.AuthorAsync(thesis.AgentId, cancellationToken) is { } author)
+        {
+            found = await ThesisAsync(node, thesis, author, await visibility.IsWithheldAsync(node, author, cancellationToken), cancellationToken);
+        }
+
+        _versions[(node, version.Value)] = found;
         return found;
     }
 
