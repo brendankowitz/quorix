@@ -15,6 +15,7 @@ using Quorix.DataLayer.Testing;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
 namespace Quorix.DataLayer.AzureStorage.Tests;
@@ -342,6 +343,69 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         // Assert
         due.ShouldBeEmpty();
         (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, row, cancellationToken: Ct)).HasValue.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenAnObligationProjectedBeforeTheTriggerHistoryExisted_WhenItIsListed_ThenItsHistoryIsWrittenOnceVisibleFromTheRepair()
+    {
+        // Arrange: rewind a projected version to the Task 6a shape, an obligation row without history flags
+        // and no history row.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
+        string row = StorageKeys.ThesisVersionRow(thesis.Ref);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, row) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks }, TableUpdateMode.Replace, Ct);
+        await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.TriggerRow(1, RetroTrigger.Expiry), cancellationToken: Ct);
+        IReadOnlyList<RetrospectiveTrigger> before = await storage.Theses.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
+        DateTimeOffset rewound = (await fixture.Tables.ByAgent.GetEntityAsync<TableEntity>(partition, row, cancellationToken: Ct)).Value.Timestamp!.Value;
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+
+        // Act
+        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+        IReadOnlyList<RetrospectiveTrigger> repaired = await storage.Theses.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+        await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+        IReadOnlyList<RetrospectiveTrigger> again = await storage.Theses.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
+
+        // Assert
+        before.ShouldBeEmpty();
+        due.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt)]);
+        RetrospectiveTrigger expiry = repaired.ShouldHaveSingleItem();
+        expiry.Trigger.ShouldBe(RetroTrigger.Expiry);
+        expiry.At.ShouldBe(thesis.ExpiresAt);
+        expiry.VisibleAt.ShouldBeGreaterThan(rewound);
+        again.ShouldBe(repaired);
+        (await fixture.Tables.ByAgent.GetEntityAsync<TableEntity>(partition, row, cancellationToken: Ct)).Value.GetBoolean("hx").ShouldBe(true);
+    }
+
+    [Fact]
+    public async Task GivenAKillVerdictWhoseProjectionWasLost_WhenTheVerdictIsRecordedAgain_ThenTheKillIsVisibleFromTheRepairNotFromThePublication()
+    {
+        // Arrange: the verdict row landed, then the process stopped before the kill was projected.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null);
+        await storage.Theses.TryRecordResolutionAsync(kill, Ct);
+        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
+        string row = StorageKeys.ThesisVersionRow(thesis.Ref);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, row) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks, ["hx"] = true }, TableUpdateMode.Replace, Ct);
+        await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.TriggerRow(1, RetroTrigger.KillCriterionMet), cancellationToken: Ct);
+        DateTimeOffset lost = (await fixture.Tables.ByAgent.GetEntityAsync<TableEntity>(partition, row, cancellationToken: Ct)).Value.Timestamp!.Value;
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+
+        // Act: the resolution worker's replay records the same verdict again.
+        bool recorded = await storage.Theses.TryRecordResolutionAsync(kill, Ct);
+        IReadOnlyList<RetrospectiveTrigger> history = await storage.Theses.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
+
+        // Assert
+        recorded.ShouldBeFalse();
+        RetrospectiveTrigger killed = history.Single(t => t.Trigger == RetroTrigger.KillCriterionMet);
+        killed.At.ShouldBe(kill.ResolvedAt);
+        killed.VisibleAt.ShouldBeGreaterThan(lost);
+        killed.VisibleAt.ShouldBeGreaterThan(history.Single(t => t.Trigger == RetroTrigger.Expiry).VisibleAt);
+        (await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, kill.ResolvedAt.AddDays(1), Ct)).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, kill.ResolvedAt)]);
     }
 
     [Fact]

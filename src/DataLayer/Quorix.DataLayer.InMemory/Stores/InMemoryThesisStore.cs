@@ -42,7 +42,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
             versions[thesis.Version] = (thesis, hash);
             _db.ListedAt.TryAdd(thesis.Id, _db.Clock.GetUtcNow());
-            _db.ObligationListedAt.TryAdd(thesis.Ref, _db.Clock.GetUtcNow());
+            RecordTrigger(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt);
             return Task.FromResult(WriteOutcome.Created);
         }
     }
@@ -107,11 +107,23 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
                 if (triggers.Count > 0)
                 {
-                    due.Add(triggers.OrderBy(t => t.OwedSince).ThenBy(t => t.Trigger).First() with { ListedAt = _db.ObligationListedAt.TryGetValue(thesis.Ref, out DateTimeOffset at) ? at : null });
+                    due.Add(triggers.OrderBy(t => t.OwedSince).ThenBy(t => t.Trigger).First());
                 }
             }
 
             return Task.FromResult<IReadOnlyList<RetrospectiveDue>>([.. due.OrderBy(d => d.OwedSince).ThenBy(d => d.Thesis.Id).ThenBy(d => d.Thesis.Version)]);
+        }
+    }
+
+    public Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult<IReadOnlyList<RetrospectiveTrigger>>([.. _db.Triggers
+                .Where(t => t.Key.Thesis.Id == thesisId && t.Key.Thesis.Version >= fromVersion)
+                .Select(t => new RetrospectiveTrigger(t.Key.Thesis, t.Key.Trigger, t.Value.At, t.Value.VisibleAt))
+                .OrderBy(t => t.Thesis.Version)
+                .ThenBy(t => t.Trigger)]);
         }
     }
 
@@ -130,6 +142,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
                 _db.Exits[thesis] = exitedAt;
             }
 
+            RecordTrigger(thesis, RetroTrigger.Exit, exitedAt);
             return Task.CompletedTask;
         }
     }
@@ -160,7 +173,14 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
         lock (_db.Gate)
         {
-            return Task.FromResult(_db.Resolutions.TryAdd((resolution.Thesis, resolution.ClaimId), resolution));
+            bool recorded = _db.Resolutions.TryAdd((resolution.Thesis, resolution.ClaimId), resolution);
+            ClaimResolution kept = _db.Resolutions[(resolution.Thesis, resolution.ClaimId)];
+            if (kept.Verdict == Verdict.Supported && Find(kept.Thesis.Id, kept.Thesis.Version) is { } thesis && thesis.KillCriteria.Any(k => k.Id == kept.ClaimId))
+            {
+                RecordTrigger(kept.Thesis, RetroTrigger.KillCriterionMet, kept.ResolvedAt);
+            }
+
+            return Task.FromResult(recorded);
         }
     }
 
@@ -184,6 +204,16 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
                 .Select(r => r.Value)
                 .OrderBy(r => r.Thesis.Version)
                 .ThenBy(r => r.ClaimId)]);
+        }
+    }
+
+    // Insert-if-absent, as the Azure store's history row, and only while the version owes nothing yet:
+    // called under the gate.
+    private void RecordTrigger(VersionRef thesis, RetroTrigger trigger, DateTimeOffset at)
+    {
+        if (!_db.Retrospectives.Values.Any(r => r.Retrospective.Thesis == thesis))
+        {
+            _db.Triggers.TryAdd((thesis, trigger), (new DateTimeOffset(at.UtcTicks, TimeSpan.Zero), _db.Clock.GetUtcNow()));
         }
     }
 

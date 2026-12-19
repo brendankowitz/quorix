@@ -39,8 +39,11 @@ public sealed class InMemoryDatabase
     /// <summary>When each listed node (a critique, a thesis) was first listed. Written once, with the node's first write.</summary>
     internal Dictionary<QxId, DateTimeOffset> ListedAt { get; } = [];
 
-    /// <summary>When each version's retrospective obligation was first readable (<see cref="RetrospectiveDue.ListedAt"/>).</summary>
-    internal Dictionary<VersionRef, DateTimeOffset> ObligationListedAt { get; } = [];
+    /// <summary>
+    /// The durable retrospective trigger history (<see cref="IThesisStore.ListRetrospectiveTriggersAsync"/>): each
+    /// version's triggers with their time and when they were first projected. Written once, never removed.
+    /// </summary>
+    internal Dictionary<(VersionRef Thesis, RetroTrigger Trigger), (DateTimeOffset At, DateTimeOffset VisibleAt)> Triggers { get; } = [];
 
     internal Dictionary<string, (QxId Agent, DateTimeOffset? UnclaimedUntil)> Handles { get; } = new(StringComparer.Ordinal);
 

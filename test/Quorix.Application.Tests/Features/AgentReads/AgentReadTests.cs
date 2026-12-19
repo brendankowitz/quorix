@@ -557,7 +557,7 @@ public sealed class AgentReadTests
         host.Time.Advance(GetDigestHandler.SettleTime);
         DigestResult first = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
         host.Time.Advance(TimeSpan.FromHours(1));
-        host.Theses.Owed.Add(new RetrospectiveDue(stored.Ref, RetroTrigger.Expiry, owedSince) { ListedAt = host.Time.GetUtcNow() });
+        host.Theses.Owe(new RetrospectiveDue(stored.Ref, RetroTrigger.Expiry, owedSince), host.Time.GetUtcNow());
 
         // Act
         host.Time.Advance(GetDigestHandler.SettleTime);
@@ -569,6 +569,84 @@ public sealed class AgentReadTests
         DigestItem owed = next.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem();
         owed.At.ShouldBe(owedSince);
         after.Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenARetrospectiveFiledWithinTheSettleTimeOfItsTrigger_WhenTheDigestIsRead_ThenTheObligationIsStillReported()
+    {
+        // Arrange: the version expired and its retrospective was filed at once, so nothing is owed any more;
+        // the trigger history keeps the expiry.
+        using TestHost host = new();
+        (QxId author, NodeRef thesis) = await PublishAsync(host);
+        Thesis stored = (await host.Theses.GetAsync(thesis.Id, 1, TestContext.Current.CancellationToken))!;
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        DigestResult first = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        DateTimeOffset expired = host.Time.GetUtcNow();
+        host.Theses.Triggers.Add(new RetrospectiveTrigger(stored.Ref, RetroTrigger.Expiry, expired, stored.PublishedAt));
+        host.Time.Advance(GetDigestHandler.SettleTime + TimeSpan.FromMinutes(1));
+
+        // Act
+        DigestResult next = (await host.SendAsync(new GetDigest(author, first.Cursor, 20))).Value;
+
+        // Assert
+        (await host.Theses.ListAwaitingRetrospectiveAsync(author, host.Time.GetUtcNow(), TestContext.Current.CancellationToken)).ShouldBeEmpty();
+        DigestItem owed = next.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem();
+        owed.At.ShouldBe(expired);
+        owed.Version.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenAKillWhoseProjectionLandsAfterALaterEventWasDelivered_WhenTheDigestIsReadOn_ThenTheObligationIsDeliveredOnceAtItsOwnTime()
+    {
+        // Arrange: the kill verdict is from before the delivered critique, but its projection was repaired
+        // only after that digest.
+        using TestHost host = new();
+        (QxId author, NodeRef thesis) = await PublishAsync(host);
+        Thesis stored = (await host.Theses.GetAsync(thesis.Id, 1, TestContext.Current.CancellationToken))!;
+        DateTimeOffset killedAt = host.Time.GetUtcNow();
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        (QxId critic, _) = await host.SeedAgentAsync();
+        (await host.SendAsync(new PostCritique(critic, thesis, null, Stance.Challenges, CritiqueCategory.Costs, "Freight costs are ignored here.", []))).IsSuccess.ShouldBeTrue();
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        DigestResult first = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        host.Time.Advance(TimeSpan.FromHours(1));
+        host.Theses.Owe(new RetrospectiveDue(stored.Ref, RetroTrigger.KillCriterionMet, killedAt), host.Time.GetUtcNow());
+
+        // Act
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        DigestResult next = (await host.SendAsync(new GetDigest(author, first.Cursor, 20))).Value;
+        DigestResult after = (await host.SendAsync(new GetDigest(author, next.Cursor, 20))).Value;
+
+        // Assert
+        first.Items.ShouldContain(i => i.Kind == "critique_received");
+        first.Items.ShouldNotContain(i => i.Kind == "retrospective_owed");
+        next.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem().At.ShouldBe(killedAt);
+        after.Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnObligationOnAThesisOlderThanTheDigestLooksAt_WhenTheDigestIsRead_ThenItIsStillReported()
+    {
+        // Arrange: the agent's first thesis is past the newest MaxOwnTheses and owes a retrospective.
+        using TestHost host = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId author, NodeRef oldest) = await PublishAsync(host);
+        Thesis template = (await host.Theses.GetAsync(oldest.Id, 1, ct))!;
+        for (int i = 0; i < GetDigestHandler.MaxOwnTheses; i++)
+        {
+            host.Time.Advance(TimeSpan.FromSeconds(1));
+            await host.Theses.PublishAsync(template with { Id = TestHost.NewId(), PublishedAt = host.Time.GetUtcNow() }, Quorix.Domain.Identifiers.ContentHash.Of("{}"u8), ct);
+        }
+
+        DateTimeOffset owedSince = host.Time.GetUtcNow();
+        host.Theses.Owe(new RetrospectiveDue(template.Ref, RetroTrigger.Exit, owedSince), owedSince);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult digest = (await host.SendAsync(new GetDigest(author, null, GetDigest.MaxMaxItems))).Value;
+
+        // Assert
+        digest.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem().Node.Id.ShouldBe(oldest.ToString());
     }
 
     [Fact]

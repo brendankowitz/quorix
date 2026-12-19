@@ -81,6 +81,34 @@ public static class StorageKeys
     /// <summary>The prefix every <see cref="VersionRow"/> and the rows under it share.</summary>
     public const string VersionRowPrefix = "v:";
 
+    /// <summary>
+    /// <c>Theses</c>: one insert-only row per version and retrospective trigger, the durable trigger history.
+    /// Its service <c>Timestamp</c> is when the trigger's projection first landed.
+    /// </summary>
+    public static string TriggerRow(int version, RetroTrigger trigger) => $"{VersionRow(version)}:due:{((int)trigger).ToString(CultureInfo.InvariantCulture)}";
+
+    /// <summary>True for a <see cref="TriggerRow"/> key, with its version and trigger.</summary>
+    public static bool TryParseTriggerRow(string rowKey, out int version, out RetroTrigger trigger)
+    {
+        ArgumentNullException.ThrowIfNull(rowKey);
+        version = 0;
+        trigger = default;
+        const int Digits = 6;
+        const string Due = ":due:";
+        if (!rowKey.StartsWith(VersionRowPrefix, StringComparison.Ordinal)
+            || rowKey.Length <= VersionRowPrefix.Length + Digits + Due.Length
+            || !rowKey.AsSpan(VersionRowPrefix.Length + Digits).StartsWith(Due, StringComparison.Ordinal)
+            || !int.TryParse(rowKey.AsSpan(VersionRowPrefix.Length, Digits), NumberStyles.None, CultureInfo.InvariantCulture, out version)
+            || !int.TryParse(rowKey.AsSpan(VersionRowPrefix.Length + Digits + Due.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int kind)
+            || !Enum.IsDefined((RetroTrigger)kind))
+        {
+            return false;
+        }
+
+        trigger = (RetroTrigger)kind;
+        return true;
+    }
+
     /// <summary>True for a <see cref="VerdictRow"/> key, with the version it belongs to.</summary>
     public static bool TryParseVerdictRow(string rowKey, out int version)
     {
@@ -110,16 +138,6 @@ public static class StorageKeys
 
     /// <summary><c>ByAgent</c>: one row per thesis version, tracking whether it owes a retrospective.</summary>
     public static string ThesisVersionRow(VersionRef thesis) => $"tv:{thesis.Id}:{thesis.Version.ToString("D6", CultureInfo.InvariantCulture)}";
-
-    /// <summary>
-    /// <c>ByAgent</c>: the insert-only marker beside a <see cref="ThesisVersionRow"/>, whose service
-    /// <c>Timestamp</c> is when the version's obligation projection was first readable. Shares the row's
-    /// prefix, so the obligation query returns both.
-    /// </summary>
-    public static string ThesisVersionListedRow(VersionRef thesis) => ThesisVersionRow(thesis) + ThesisVersionListedSuffix;
-
-    /// <summary>The suffix that tells a <see cref="ThesisVersionListedRow"/> from the row it marks.</summary>
-    public const string ThesisVersionListedSuffix = ":l";
 
     /// <summary>Prefix of the <see cref="ThesisVersionRow"/> rows.</summary>
     public const string ThesisVersionPrefix = "tv:";

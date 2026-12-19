@@ -12,7 +12,6 @@ internal sealed class FakeThesisStore : IThesisStore
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<QxId, DateTimeOffset> _listedAt = [];
-    private readonly Dictionary<VersionRef, DateTimeOffset> _obligationListedAt = [];
     private int _versionReads;
     private readonly Dictionary<VersionRef, (Thesis Thesis, ContentHash Hash)> _versions = [];
     private readonly Dictionary<VersionRef, PriceObservation> _entries = [];
@@ -24,6 +23,22 @@ internal sealed class FakeThesisStore : IThesisStore
     /// Exits recorded through <see cref="RecordExitAsync"/> are owed as well, as in the real store.
     /// </summary>
     public List<RetrospectiveDue> Owed { get; } = [];
+
+    /// <summary>
+    /// The durable trigger history, set by tests (the real stores write it as triggers are projected).
+    /// Exits recorded through <see cref="RecordExitAsync"/> are added, visible from <see cref="Clock"/>'s time.
+    /// </summary>
+    public List<RetrospectiveTrigger> Triggers { get; } = [];
+
+    /// <summary>Makes a version owe a retrospective and records its trigger in the history, visible from <paramref name="visibleAt"/>.</summary>
+    public void Owe(RetrospectiveDue due, DateTimeOffset visibleAt)
+    {
+        lock (_gate)
+        {
+            Owed.Add(due);
+            Triggers.Add(new RetrospectiveTrigger(due.Thesis, due.Trigger, due.OwedSince, visibleAt));
+        }
+    }
 
     public int PublishCalls { get; private set; }
 
@@ -50,7 +65,6 @@ internal sealed class FakeThesisStore : IThesisStore
 
             _versions[thesis.Ref] = (thesis, hash);
             _listedAt.TryAdd(thesis.Id, Clock.GetUtcNow());
-            _obligationListedAt.TryAdd(thesis.Ref, Clock.GetUtcNow());
             return Task.FromResult(WriteOutcome.Created);
         }
     }
@@ -105,8 +119,26 @@ internal sealed class FakeThesisStore : IThesisStore
             return Task.FromResult<IReadOnlyList<RetrospectiveDue>>([.. owed
                 .Where(d => d.OwedSince <= asOf && _versions.TryGetValue(d.Thesis, out (Thesis Thesis, ContentHash Hash) v) && v.Thesis.AgentId == agentId)
                 .GroupBy(d => d.Thesis)
-                .Select(g => g.MinBy(d => d.OwedSince)!)
-                .Select(d => d.ListedAt is null && _obligationListedAt.TryGetValue(d.Thesis, out DateTimeOffset at) ? d with { ListedAt = at } : d)]);
+                .Select(g => g.MinBy(d => d.OwedSince)!)]);
+        }
+    }
+
+    /// <summary>How many trigger-history reads have been made.</summary>
+    public int TriggerReads => Volatile.Read(ref _triggerReads);
+
+    private int _triggerReads;
+
+    public Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _triggerReads);
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<RetrospectiveTrigger>>([.. Triggers
+                .Where(t => t.Thesis.Id == thesisId && t.Thesis.Version >= fromVersion)
+                .GroupBy(t => (t.Thesis, t.Trigger))
+                .Select(g => g.First())
+                .OrderBy(t => t.Thesis.Version)
+                .ThenBy(t => t.Trigger)]);
         }
     }
 
@@ -168,6 +200,11 @@ internal sealed class FakeThesisStore : IThesisStore
             }
 
             _exits[thesis] = _exits.TryGetValue(thesis, out DateTimeOffset earlier) && earlier <= at ? earlier : at;
+            if (!Triggers.Exists(t => t.Thesis == thesis && t.Trigger == RetroTrigger.Exit))
+            {
+                Triggers.Add(new RetrospectiveTrigger(thesis, RetroTrigger.Exit, at, Clock.GetUtcNow()));
+            }
+
             return Task.CompletedTask;
         }
     }

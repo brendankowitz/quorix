@@ -14,7 +14,8 @@ namespace Quorix.Application.Features.AgentReads;
 
 /// <summary>
 /// What changed for the agent, oldest first: critiques of its theses by others, verdicts on its claims
-/// (on every version, one event per version and resolution instant), retrospectives it came to owe, and
+/// (on every version, one event per version and resolution instant), retrospectives it came to owe (one
+/// event per version, from the durable trigger history, delivered even if the retrospective was filed since), and
 /// new theses or versions by others on instruments it has written about (every version published since the
 /// cursor, not only the latest, up to <see cref="MaxVersions"/> per thesis). A versioned event's node is
 /// that version.
@@ -70,6 +71,7 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
         DigestCursor from = request.Cursor ?? new(request.AgentId, now - GetDigest.MaxLookback, string.Empty);
 
         List<Event> events = [];
+        Dictionary<QxId, int> triggerSources = [];
         IReadOnlyList<VisibleThesis> mine = await theses.ByAgentAsync(request.AgentId, cancellationToken);
         bool limited = theses.IsCut(request.AgentId) || mine.Count > MaxOwnTheses;
         IReadOnlyList<VisibleThesis> own = [.. mine.Take(MaxOwnTheses)];
@@ -90,6 +92,7 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             limited |= theses.IsCut(thesis);
             int oldest = Math.Max(1, shown.Thesis.Version - MaxVersions + 1);
             limited |= oldest > 1;
+            triggerSources[shown.Thesis.Id] = oldest;
 
             // One range read per thesis for every version's verdicts. A run stamps every claim it resolves with
             // one instant, so one event per version and instant.
@@ -102,13 +105,25 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             }
         }
 
+        // Retrospectives owed come from the durable trigger history, which keeps a trigger after the
+        // retrospective is filed, so one filed within the settle time is still reported. The history of every
+        // own thesis looked at is read, and of any older thesis that owes one now (that read also writes any
+        // history an obligation projected before the history existed is missing, visible from then on).
         foreach (RetrospectiveDue owed in await store.ListAwaitingRetrospectiveAsync(request.AgentId, now, cancellationToken))
         {
-            // Ordered by when the obligation's own projection was first readable, which a repair never moves;
-            // one whose projection is still incomplete is left for a later digest, once its replay completes it.
-            if (owed.ListedAt is { } listed)
+            triggerSources[owed.Thesis.Id] = Math.Min(triggerSources.GetValueOrDefault(owed.Thesis.Id, owed.Thesis.Version), owed.Thesis.Version);
+        }
+
+        foreach ((QxId thesisId, int fromVersion) in triggerSources)
+        {
+            // A version's obligation is one event, at the trigger that was first both due and readable: each
+            // trigger's ordering time is the later of its own time and when its projection first landed, which
+            // no repair moves. A trigger projected later is readable later, so it can never sort before one
+            // already delivered; it only replaces one not delivered yet (an expiry still in the future).
+            foreach (IGrouping<int, RetrospectiveTrigger> version in (await store.ListRetrospectiveTriggersAsync(thesisId, fromVersion, cancellationToken)).GroupBy(t => t.Thesis.Version))
             {
-                events.Add(new Event(owed.OwedSince, Latest(owed.OwedSince, listed), "retrospective_owed", new NodeRef(NodeType.Thesis, owed.Thesis.Id), owed.Thesis.Version));
+                RetrospectiveTrigger first = version.MinBy(t => (Latest(t.At, t.VisibleAt), t.At))!;
+                events.Add(new Event(first.At, Latest(first.At, first.VisibleAt), "retrospective_owed", new NodeRef(NodeType.Thesis, thesisId), version.Key));
             }
         }
 

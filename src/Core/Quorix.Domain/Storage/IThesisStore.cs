@@ -37,9 +37,21 @@ public interface IThesisStore
     /// recorded, or whose paper position was closed, and that have no published retrospective. Each entry
     /// carries the earliest trigger time; <see cref="RetrospectiveDue.IsOverdueAt"/> applies the 14-day
     /// grace period after which the agent may not publish theses (INV-14). Not paged: the set stays small,
-    /// because an agent with an overdue retrospective cannot publish more theses.
+    /// because an agent with an overdue retrospective cannot publish more theses. A store that kept
+    /// obligations before <see cref="ListRetrospectiveTriggersAsync"/> existed writes the missing history
+    /// entries of the obligations it reads here, insert-if-absent, so they are visible from that repair on.
     /// </summary>
     Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The durable trigger history of a thesis's versions from <paramref name="fromVersion"/> on: one entry per
+    /// version and trigger (expiry, kill criterion met, exit) projected while the version owed nothing yet,
+    /// each with the time its projection first landed (<see cref="RetrospectiveTrigger.VisibleAt"/>, which a
+    /// repair never moves). Unlike <see cref="ListAwaitingRetrospectiveAsync"/>, entries stay after the
+    /// retrospective is published. An expiry is recorded when the version is projected, whether or not it has
+    /// passed. One partition range read; empty for an unknown thesis.
+    /// </summary>
+    Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken);
 
     /// <summary>
     /// Records the server-stamped entry reference for a thesis version. Insert-if-absent: returns true

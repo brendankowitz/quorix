@@ -97,7 +97,8 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
 
     /// <summary>
     /// Writes the immutable reviewed marker in the thesis partition (the truth that the version owes
-    /// nothing), then removes the version's <c>ByAgent</c> row so the obligation query stays small. A
+    /// nothing), then removes the version's <c>ByAgent</c> row so the obligation query stays small. The
+    /// trigger history rows in the thesis partition stay. A
     /// crash between the two leaves the row; <c>ListAwaitingRetrospectiveAsync</c> removes it on read.
     /// </summary>
     private async Task MarkReviewedAsync(Retrospective retrospective, CancellationToken cancellationToken)
@@ -110,7 +111,6 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
         {
             string agent = StorageKeys.ObjectPartition(Values.Id(version, "a"));
             await _tables.ByAgent.DeleteIfExistsAsync(agent, StorageKeys.ThesisVersionRow(thesis), cancellationToken);
-            await _tables.ByAgent.DeleteIfExistsAsync(agent, StorageKeys.ThesisVersionListedRow(thesis), cancellationToken);
         }
     }
 }
