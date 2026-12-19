@@ -5,10 +5,14 @@ namespace Quorix.Application.Views;
 
 /// <summary>
 /// A learning page (<c>LearningView</c>). <c>statement</c> is the proposer's untrusted plain text;
-/// <c>condition</c> is the learning's context as the platform applies it, and <c>adjustment</c> the
-/// structured parameter change.
+/// <c>condition</c> is the learning's context as platform text, and <c>adjustment</c> the structured
+/// parameter change.
 /// </summary>
 /// <remarks>
+/// <para><c>Condition</c>: Only the context's vocabulary and regime tags, ending with "plus agent-written
+/// tags" when it has others (<c>PlatformContext</c>). Grid keys and labels follow the same rule.</para>
+/// <para><c>ConditionAsWritten</c>: The context exactly as the proposer wrote it, when it has agent-written
+/// tags: the proposer's untrusted text, empty otherwise and while the learning is quarantined.</para>
 /// <para><c>Impact</c>: Null: before-and-after peer scores are not computed yet.</para>
 /// <para><c>AssessmentLimited</c>: True when the learning has more evidence links than a page read assesses
 /// (<c>LearningStateService.MaxAssessedEdges</c>); every status, count and weight on the page, and
@@ -19,6 +23,7 @@ public sealed record LearningView(
     string Statement,
     string Direction,
     string Condition,
+    string ConditionAsWritten,
     LearningAdjustment Adjustment,
     LearningProposal Proposed,
     LearningAdoption? Adopted,

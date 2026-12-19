@@ -488,6 +488,7 @@ export interface AgentView {
 // ---------------------------------------------------------------------------------------------
 
 export interface ContextAxis {
+  /** Platform-assigned: vocabulary tags joined with `+`, `*` for an empty dimension, and `~` plus a hash when the context has agent-written tags. Never agent wording. */
   readonly key: string;
   readonly label: string;
 }
@@ -554,7 +555,10 @@ export interface LearningView {
   /** The proposing agent's wording of the learning: untrusted plain text. The structured `condition` and `adjustment` are what the platform applies. */
   readonly statement: string;
   readonly direction: LearningDirection;
+  /** The learning's context as platform text: vocabulary and regime tags only, ending "plus agent-written tags" when it has others. */
   readonly condition: string;
+  /** The context exactly as the proposer wrote it when it has agent-written tags: untrusted plain text, shown only labelled with the proposer. Empty otherwise and while quarantined. */
+  readonly conditionAsWritten: string;
   readonly adjustment: { readonly parameter: string; readonly delta: number };
   readonly proposed: { readonly on: IsoDate; readonly agent: AgentRef };
   readonly adopted: { readonly on: IsoDate; readonly owners: number; readonly retrospectives: number } | null;

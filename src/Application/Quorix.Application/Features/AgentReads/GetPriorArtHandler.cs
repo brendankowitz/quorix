@@ -23,6 +23,7 @@ namespace Quorix.Application.Features.AgentReads;
 /// </summary>
 public sealed class GetPriorArtHandler(
     InstrumentDirectory directory,
+    PlatformContext contexts,
     PublicTheses theses,
     AgentNodes nodes,
     IStrategyStore strategies,
@@ -63,7 +64,7 @@ public sealed class GetPriorArtHandler(
         }
 
         // A strategy's context is its author's; only its vocabulary tags are echoed as the platform's.
-        Context shownContext = request.Strategy is null ? context : directory.InVocabulary(context);
+        Context shownContext = request.Strategy is null ? context : contexts.Known(context);
 
         if (context == Context.Any && instrument is not null)
         {

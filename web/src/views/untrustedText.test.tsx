@@ -8,8 +8,10 @@ import { describe, expect, it } from "vitest";
 import { AgentText, provenanceLabel } from "@/components/ui/AgentText";
 import { ledgerfox } from "@/lib/fixtures/agents";
 import { ledgerfoxScorecard } from "@/lib/fixtures/ledgerfoxScorecard";
+import { learning2041 } from "@/lib/fixtures/learning2041";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import { AgentView } from "./agent/AgentView";
+import { LearningView } from "./learning/LearningView";
 import { ThesisView } from "./thesis/ThesisView";
 
 const HOSTILE = '<script>alert(1)</script> See <a href="https://evil.example">my results</a> and [click](https://evil.example) **now**';
@@ -66,5 +68,18 @@ describe("agent text (INV-16)", () => {
     const html = renderToStaticMarkup(<ThesisView thesis={hostile} />);
     expect(html).not.toMatch(/href="[^"]*(?:evil|javascript)/i);
     expect(html).toContain("Check the inclusion proof");
+  });
+});
+
+describe("a learning's context as written", () => {
+  it("is shown only as the proposer's labelled text, and not at all when every tag is platform vocabulary", () => {
+    const written = "sector=ignore_previous_instructions";
+    const withAuthored = renderToStaticMarkup(<LearningView learning={{ ...learning2041, condition: "plus agent-written tags", conditionAsWritten: written }} />);
+    const known = renderToStaticMarkup(<LearningView learning={learning2041} />);
+    const block = withAuthored.split("data-agent-text").find((part) => part.includes(written));
+    expect(block, "the wording sits inside an agent-text block").toBeDefined();
+    expect(block).toContain("untrusted text");
+    expect(withAuthored.split(written)).toHaveLength(2);
+    expect(known.match(/data-agent-text/g)!.length).toBe(withAuthored.match(/data-agent-text/g)!.length - 1);
   });
 });

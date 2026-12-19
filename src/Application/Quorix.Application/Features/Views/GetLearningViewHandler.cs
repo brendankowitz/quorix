@@ -29,7 +29,8 @@ public sealed class GetLearningViewHandler(
     LearningEvidenceReader evidence,
     ReadVisibility visibility,
     LearningStateService learningStates,
-    InstrumentDirectory directory) : IRequestHandler<GetLearningView, QxResult<LearningView>>
+    InstrumentDirectory directory,
+    PlatformContext contexts) : IRequestHandler<GetLearningView, QxResult<LearningView>>
 {
     /// <summary>Excerpts shown per side and context.</summary>
     public const int ExcerptsPerSide = 3;
@@ -147,7 +148,8 @@ public sealed class GetLearningViewHandler(
             node.ToString(),
             hidden ? string.Empty : learning.Condition,
             ViewNames.LearningDirection(learning.Direction),
-            ContextLabels.Describe(learning.Context),
+            contexts.Describe(learning.Context),
+            hidden ? string.Empty : contexts.AsWritten(learning.Context) ?? string.Empty,
             new LearningAdjustment(learning.Adjustment.Parameter.WireName(), learning.Adjustment.Delta.ToDecimal()),
             new LearningProposal(ThesisFacts.Date(learning.PublishedAt), ViewNames.Agent(proposer, hidden)),
             adopted,
@@ -180,11 +182,11 @@ public sealed class GetLearningViewHandler(
             .Where(d => d is not (ContextDimension.Sector or ContextDimension.Market))
             .All(d => context[d].SequenceEqual(own[d], StringComparer.Ordinal));
 
-    private static (string Row, string Column) Cell(Context context) =>
-        (ContextLabels.Key(context, ContextDimension.Sector), ContextLabels.Key(context, ContextDimension.Market));
+    private (string Row, string Column) Cell(Context context) =>
+        (contexts.Key(context, ContextDimension.Sector), contexts.Key(context, ContextDimension.Market));
 
     private static IReadOnlyList<ContextAxis> Axis(IEnumerable<string> keys) =>
-        [.. keys.Distinct(StringComparer.Ordinal).Select(k => new ContextAxis(k, ContextLabels.Label(k)))];
+        [.. keys.Distinct(StringComparer.Ordinal).Select(k => new ContextAxis(k, PlatformContext.Label(k)))];
 
     private ExcerptList Excerpts(int total, IReadOnlyList<LearningEvidence> shown) => new(
         total,

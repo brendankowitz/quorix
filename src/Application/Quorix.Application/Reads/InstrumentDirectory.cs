@@ -29,31 +29,6 @@ public sealed class InstrumentDirectory(MarketCatalog catalog)
         catalog.Vocabulary.TryGetValue(dimension, out var tags) ? tags : [];
 
     /// <summary>
-    /// The context with only the tags the catalog's vocabulary lists, plus its regime tags, which only the
-    /// platform attaches (<see cref="Content.ContextRules"/>). Agents may write any well-formed tag elsewhere,
-    /// so a tag outside the vocabulary is agent text: reads that state a context as a platform fact use this,
-    /// and give the context as written only inside the untrusted envelope.
-    /// </summary>
-    public Context InVocabulary(Context context)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        Context known = Context.Any;
-        foreach (ContextDimension dimension in Enum.GetValues<ContextDimension>())
-        {
-            IReadOnlyList<string> vocabulary = Tags(dimension);
-            string[] tags = dimension == ContextDimension.Regime
-                ? [.. context[dimension]]
-                : [.. context[dimension].Where(t => vocabulary.Contains(t, StringComparer.Ordinal))];
-            if (tags.Length > 0)
-            {
-                known = known.With(dimension, tags);
-            }
-        }
-
-        return known;
-    }
-
-    /// <summary>
     /// Resolves a page identifier: <c>MARKET:SYMBOL</c>, or a bare symbol that exactly one catalog
     /// instrument has. Case-insensitive. Null when nothing, or more than one instrument, matches.
     /// </summary>

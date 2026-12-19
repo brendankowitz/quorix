@@ -119,6 +119,7 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<PublicTheses>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<LearningEvidenceReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<InstrumentDirectory>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<PlatformContext>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<MarketPrices>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<AgentNodes>().AsSelf().InstancePerLifetimeScope();
     }

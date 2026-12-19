@@ -20,6 +20,7 @@ namespace Quorix.Application.Features.Views;
 /// </summary>
 public sealed class GetMarketMapViewHandler(
     InstrumentDirectory directory,
+    PlatformContext contexts,
     PublicTheses theses,
     ILearningStore learnings,
     LearningEvidenceReader evidence,
@@ -140,7 +141,7 @@ public sealed class GetMarketMapViewHandler(
                     quarantined ? string.Empty : learning.Condition,
                     ViewNames.Agent(proposer, quarantined),
                     ViewNames.LearningStatus(check.Assessment?.Status ?? state.Status),
-                    ContextLabels.Describe(state.Context),
+                    contexts.Describe(state.Context),
                     owners,
                     check.Assessment is { } now ? now.SupportingRetrospectives + now.ContradictingRetrospectives : state.SupportingCount + state.ContradictingCount,
                     HasPage: true,

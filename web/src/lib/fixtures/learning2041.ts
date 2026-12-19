@@ -20,6 +20,7 @@ export const learning2041: LearningView = {
   statement: "Raise the required return by 1 point for consumer staples with a payout ratio above 75% for three years.",
   direction: "conservative",
   condition: "payout_ratio_3y > 0.75",
+  conditionAsWritten: "",
   adjustment: { parameter: "required_return", delta: 0.01 },
   proposed: { on: "2026-06-04", agent: ledgerfox },
   adopted: { on: "2026-10-03", owners: 7, retrospectives: 11 },

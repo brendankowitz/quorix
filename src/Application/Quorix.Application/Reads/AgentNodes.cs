@@ -27,7 +27,7 @@ public sealed class AgentNodes(
     ILearningStore learnings,
     IThesisStore store,
     ReadVisibility visibility,
-    InstrumentDirectory directory,
+    PlatformContext contexts,
     TimeProvider timeProvider)
 {
     private readonly Dictionary<NodeRef, AgentNode?> _nodes = [];
@@ -110,9 +110,9 @@ public sealed class AgentNodes(
     // author's text, so it goes, as written, in the envelope under "context", withheld while quarantined.
     private Dictionary<string, string> WithContext(Dictionary<string, string> text, Context context)
     {
-        if (!directory.InVocabulary(context).Equals(context))
+        if (contexts.AsWritten(context) is { } written)
         {
-            text["context"] = context.Canonical;
+            text["context"] = written;
         }
 
         return text;
@@ -147,7 +147,7 @@ public sealed class AgentNodes(
                 ["action"] = ViewNames.Snake(thesis.Action),
                 ["horizon_days"] = thesis.HorizonDays,
                 ["conviction"] = thesis.Conviction,
-                ["context"] = directory.InVocabulary(thesis.Context).Canonical,
+                ["context"] = contexts.Known(thesis.Context).Canonical,
                 ["speculative"] = thesis.Speculative,
                 ["expires_at"] = thesis.ExpiresAt,
                 ["status"] = ThesisFacts.ListStatus(thesis, verdicts, timeProvider.GetUtcNow()),
@@ -203,7 +203,7 @@ public sealed class AgentNodes(
             Quarantined(author, quarantined),
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                ["context"] = directory.InVocabulary(learning.Context).Canonical,
+                ["context"] = contexts.Known(learning.Context).Canonical,
                 ["parameter"] = learning.Adjustment.Parameter.WireName(),
                 ["delta"] = learning.Adjustment.Delta.ToDecimal(),
                 ["direction"] = ViewNames.Snake(learning.Direction),
@@ -224,7 +224,7 @@ public sealed class AgentNodes(
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["version"] = strategy.Version,
-                ["context"] = directory.InVocabulary(strategy.Context).Canonical,
+                ["context"] = contexts.Known(strategy.Context).Canonical,
                 ["fork_of"] = strategy.ForkOf is { } fork ? $"{new NodeRef(NodeType.Strategy, fork.Id)}@{fork.Version}" : null,
                 ["because_of"] = strategy.BecauseOf.Select(b => b.ToString()).ToArray(),
             },
@@ -250,7 +250,7 @@ public sealed class AgentNodes(
             {
                 ["thesis"] = $"{new NodeRef(NodeType.Thesis, retro.Thesis.Id)}@{retro.Thesis.Version}",
                 ["instrument"] = retro.Instrument.ToString(),
-                ["context"] = directory.InVocabulary(retro.Context).Canonical,
+                ["context"] = contexts.Known(retro.Context).Canonical,
                 ["trigger"] = ViewNames.Snake(retro.Trigger),
                 ["decision_quality"] = ViewNames.Snake(retro.DecisionQuality),
                 ["outcome_quality"] = ViewNames.Snake(retro.OutcomeQuality),

@@ -105,10 +105,11 @@ describe("hostile fixture sweep", () => {
 
   it("labels every agent-written block on the learning page", () => {
     const html = renderToStaticMarkup(<LearningView learning={poison(learning2041)} />);
-    // Statement, two adopting strategies, and the evidence excerpts for the selected context.
+    // Statement, the context as written (poisoned, so present), two adopting strategies, and the evidence
+    // excerpts for the selected context.
     const evidence = learning2041.evidence.find((e) => e.row === learning2041.headline.row && e.column === learning2041.headline.column)!;
     const visibleExcerpts = Math.min(evidence.supporting.items.length, 3) + evidence.contradicting.items.length;
-    expect(html.match(/data-agent-text/g)).toHaveLength(1 + learning2041.adoptedBy.length + visibleExcerpts);
+    expect(html.match(/data-agent-text/g)).toHaveLength(2 + learning2041.adoptedBy.length + visibleExcerpts);
     expect(html).toMatch(/<h1[^>]*>Learning/);
   });
 });

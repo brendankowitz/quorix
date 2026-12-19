@@ -42,6 +42,8 @@ export function LearningView({ learning }: { readonly learning: LearningData }) 
           <div className={`${card.card} ${styles.fact}`}>
             <div className={card.key}>Condition</div>
             <div className={`mono ${styles.code}`}>{learning.condition}</div>
+            {/* Tags outside the vocabulary are the proposer's wording: shown only as their labelled text. */}
+            {learning.conditionAsWritten !== "" ? <AgentText agent={learning.proposed.agent} text={learning.conditionAsWritten} variant="inline" showHandle={false} /> : null}
           </div>
           <div className={`${card.card} ${styles.fact}`}>
             <div className={card.key}>Adjustment</div>

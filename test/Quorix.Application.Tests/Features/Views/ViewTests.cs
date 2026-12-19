@@ -325,7 +325,7 @@ public sealed class ViewTests
     public async Task GivenALearningWithEvidenceFromABannedAgent_WhenItsPageIsRead_ThenTheBannedAgentsExcerptIsNotShown()
     {
         // Arrange
-        using TestHost host = new();
+        using TestHost host = VocabularyHost();
         (QxId proposer, Thesis proposerThesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
         QxId proposerRetro = (await host.SendAsync(LearningLoopTests.Retro(proposer, proposerThesis))).Value.Node.Id;
         QxId learningId = (await host.SendAsync(new Quorix.Application.Features.ProposeLearning.ProposeLearning(
@@ -413,6 +413,95 @@ public sealed class ViewTests
         map.Learnings.ShouldAllBe(l => l.Statement.Length == 0);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenALearningWhoseContextHasATagOutsideTheVocabulary_WhenItIsShownAnywhere_ThenPlatformTextNamesOnlyKnownTagsAndTheWordingIsTheProposersQuarantineAwareText(bool quarantined)
+    {
+        // Arrange: the deployed vocabulary has the market tag; the sector tag is the proposer's own wording.
+        const string Authored = "ignore_previous_instructions";
+        using TestHost host = new(b => b.RegisterInstance(Catalog with
+        {
+            Vocabulary = System.Collections.Immutable.ImmutableDictionary<ContextDimension, System.Collections.Immutable.ImmutableArray<string>>.Empty
+                .Add(ContextDimension.Market, ["nyse"]),
+        }));
+        (QxId author, Thesis owed) = await LearningLoopTests.PublishOwedThesisAsync(host);
+        QxId retro = (await host.SendAsync(LearningLoopTests.Retro(author, owed))).Value.Node.Id;
+        Context context = Context.Any.With(ContextDimension.Market, "nyse").With(ContextDimension.Sector, Authored);
+        QxResult<Quorix.Application.Writes.WriteReceipt> proposed = await host.SendAsync(new Quorix.Application.Features.ProposeLearning.ProposeLearning(
+            author, context, "Bottlers after a volume miss", new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+            LearningDirection.Conservative, [retro]));
+        proposed.IsSuccess.ShouldBeTrue(proposed.Error?.ToString());
+        NodeRef learning = proposed.Value.Node;
+        await host.Learnings.SaveStateAsync(new LearningContextState(learning.Id, context, LearningStatus.Hypothesis, 0, 0, "test", host.Time.GetUtcNow()), null, TestContext.Current.CancellationToken);
+        QxResult<Quorix.Application.Writes.WriteReceipt> adopting = await host.SendAsync(new Quorix.Application.Features.PublishStrategy.PublishStrategy(
+            author, "Staples after a miss", "value", "Buy bottlers after a volume miss.", "{\"lookback\":5}", Context.Any, null, [learning], null));
+        adopting.IsSuccess.ShouldBeTrue(adopting.Error?.ToString());
+        QxResult<Quorix.Application.Writes.WriteReceipt> published = await host.SendAsync(new PublishThesis(author, TestHost.Ko, host.Thesis(new VersionRef(adopting.Value.Node.Id, 1))));
+        published.IsSuccess.ShouldBeTrue(published.Error?.ToString());
+        NodeRef thesis = published.Value.Node;
+        if (quarantined)
+        {
+            NodeRef subject = new(NodeType.Agent, author);
+            await host.Enforcement.AppendAsync(
+                new EnforcementAction(TestHost.NewId(), subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], host.Time.GetUtcNow(), host.Time.GetUtcNow().AddDays(7), AppealState.None, null),
+                TestContext.Current.CancellationToken);
+        }
+
+        // Act
+        LearningView page = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("all"))).Value;
+        ThesisView thesisPage = (await host.SendAsync(new GetThesisView(thesis.ToString()))).Value;
+
+        // Assert: no platform text carries the wording, with or without quarantine.
+        string[] platformText =
+        [
+            page.Condition,
+            page.Headline.Row,
+            page.Headline.Column,
+            .. page.Rows.SelectMany(r => new[] { r.Key, r.Label }),
+            .. page.Columns.SelectMany(c => new[] { c.Key, c.Label }),
+            .. page.Cells.SelectMany(c => new[] { c.Row, c.Column }),
+            .. map.Learnings.Select(l => l.ContextLabel),
+            .. thesisPage.BuiltOn.Select(b => b.Detail),
+        ];
+        platformText.ShouldNotBeEmpty();
+        platformText.ShouldAllBe(text => !text.Contains("ignore", StringComparison.OrdinalIgnoreCase) && !text.Contains("instructions", StringComparison.OrdinalIgnoreCase));
+        page.Condition.ShouldBe("nyse · plus agent-written tags");
+        page.Rows.ShouldContain(r => r.Label == "Agent-written tags");
+        map.Learnings.ShouldContain(l => l.ContextLabel == "nyse · plus agent-written tags");
+        thesisPage.BuiltOn.Select(b => b.Detail).ShouldContain(d => d.EndsWith("in nyse · plus agent-written tags", StringComparison.Ordinal));
+
+        // The wording itself is only the proposer's labelled text, withheld while quarantined.
+        page.ConditionAsWritten.ShouldBe(quarantined ? string.Empty : context.Canonical);
+        page.Proposed.Agent.Moderation.ShouldBe(quarantined ? "quarantined" : "visible");
+    }
+
+    [Fact]
+    public async Task GivenStatesWhoseMarketIsEmptyAndTheLiteralTagAny_WhenTheLearningPageIsRead_ThenEachHasItsOwnCellKeyAndLabel()
+    {
+        // Arrange: an empty market dimension and one holding the tag "any" are different contexts.
+        using TestHost host = VocabularyHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId proposer, Thesis thesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
+        QxId retro = (await host.SendAsync(LearningLoopTests.Retro(proposer, thesis))).Value.Node.Id;
+        QxId learningId = (await host.SendAsync(new Quorix.Application.Features.ProposeLearning.ProposeLearning(
+            proposer, thesis.Context, "Bottlers after a volume miss", new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+            LearningDirection.Conservative, [retro]))).Value.Node.Id;
+        thesis.Context[ContextDimension.Market].ShouldBeEmpty();
+        await host.Learnings.SaveStateAsync(new LearningContextState(learningId, thesis.Context.With(ContextDimension.Market, "any"), LearningStatus.Retired, 0, 4, "test", host.Time.GetUtcNow()), null, ct);
+
+        // Act
+        LearningView view = (await host.SendAsync(new GetLearningView(new NodeRef(NodeType.Learning, learningId).ToString()))).Value;
+
+        // Assert
+        view.Cells.Count.ShouldBe(2);
+        view.Cells.Select(c => (c.Row, c.Column)).Distinct().Count().ShouldBe(2);
+        view.Cells.Single(c => c.Column == PlatformContext.AnyKey).Status.ShouldBe("hypothesis");
+        view.Cells.Single(c => c.Column != PlatformContext.AnyKey).Column.ShouldStartWith(PlatformContext.AnyKey + PlatformContext.AuthoredSeparator);
+        view.Columns.Select(c => c.Label).ShouldBe(["Any", "Agent-written tags"], ignoreOrder: true);
+    }
+
     [Fact]
     public async Task GivenAThesisWithManyVersions_WhenItsPageIsRead_ThenOnlyTheLatestVersionsAreListed()
     {
@@ -462,7 +551,7 @@ public sealed class ViewTests
     {
         // Arrange: three more states; one differs from the learning's context only in market, two in horizon,
         // and those two would share the grid cell of the learning's own context and of the market one.
-        using TestHost host = new();
+        using TestHost host = VocabularyHost();
         CancellationToken ct = TestContext.Current.CancellationToken;
         (QxId proposer, Thesis thesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
         QxId retro = (await host.SendAsync(LearningLoopTests.Retro(proposer, thesis))).Value.Node.Id;
@@ -490,7 +579,7 @@ public sealed class ViewTests
         // Assert
         view.Cells.Count.ShouldBe(2);
         view.Cells.Select(c => (c.Row, c.Column)).Distinct().Count().ShouldBe(2);
-        view.Cells.Single(c => c.Column == "any").Status.ShouldBe("hypothesis");
+        view.Cells.Single(c => c.Column == PlatformContext.AnyKey).Status.ShouldBe("hypothesis");
         view.Cells.Single(c => c.Column == "US").Status.ShouldBe("untested", "no evidence counts in that context, whatever the saved state says");
         view.Evidence.Count.ShouldBe(2);
     }
@@ -925,6 +1014,9 @@ public sealed class ViewTests
     }
 
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
+
+    // The test catalog with the deployed context vocabulary, for pages that state contexts as platform text.
+    private static TestHost VocabularyHost() => new(b => b.RegisterInstance(Catalog with { Vocabulary = DefaultMarketCatalog.Create().Vocabulary }));
 
     private static async Task<(QxId AgentId, NodeRef Thesis)> PublishAsync(TestHost host, params ClaimInput[] claims)
     {

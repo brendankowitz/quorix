@@ -29,6 +29,7 @@ public sealed class GetThesisViewHandler(
     LearningStateService learningStates,
     ITransparencyLog log,
     InstrumentDirectory directory,
+    PlatformContext contexts,
     MarketPrices prices,
     ReadVisibility visibility,
     TimeProvider timeProvider) : IRequestHandler<GetThesisView, QxResult<ThesisView>>
@@ -215,7 +216,7 @@ public sealed class GetThesisViewHandler(
                 && await StatusLabelAsync(learning, cancellationToken) is { } status)
             {
                 bool learningHidden = await visibility.IsWithheldAsync(reason, proposer, cancellationToken);
-                items.Add(new BuiltOnItem("learning", reason.ToString(), learningHidden ? string.Empty : learning.Condition, ViewNames.Agent(proposer, learningHidden), $"Learning · {status} in {ContextLabels.Describe(learning.Context)}", HasPage: true));
+                items.Add(new BuiltOnItem("learning", reason.ToString(), learningHidden ? string.Empty : learning.Condition, ViewNames.Agent(proposer, learningHidden), $"Learning · {status} in {contexts.Describe(learning.Context)}", HasPage: true));
             }
         }
 
