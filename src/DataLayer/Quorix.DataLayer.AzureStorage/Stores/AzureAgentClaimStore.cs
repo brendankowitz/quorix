@@ -29,8 +29,10 @@ public sealed class AzureAgentClaimStore(StorageTables tables) : IAgentClaimStor
             ? AccountEntities.ToClaimTicket(row)
             : null;
 
-    public async Task<ClaimRedemption> TryRedeemAsync(QxId agentId, QxId ownerId, DateTimeOffset redeemedAt, CancellationToken cancellationToken)
+    public async Task<ClaimRedemption> TryRedeemAsync(QxId agentId, AgentClaimRedemption redemption, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(redemption);
+        QxId ownerId = redemption.OwnerId;
         if (await GetAsync(agentId, cancellationToken) is not { } ticket)
         {
             return ClaimRedemption.NoTicket;
@@ -41,12 +43,12 @@ public sealed class AzureAgentClaimStore(StorageTables tables) : IAgentClaimStor
             return redeemer == ownerId ? ClaimRedemption.AlreadyMine : ClaimRedemption.Other;
         }
 
-        if (redeemedAt >= ticket.ExpiresAt)
+        if (redemption.RedeemedAt >= ticket.ExpiresAt)
         {
             return ClaimRedemption.Expired;
         }
 
-        if (await _tables.Agents.TryAddAsync(AccountEntities.ClaimRedemption(agentId, ownerId, redeemedAt), cancellationToken) is not null)
+        if (await _tables.Agents.TryAddAsync(AccountEntities.ClaimRedemption(agentId, redemption), cancellationToken) is not null)
         {
             return ClaimRedemption.Redeemed;
         }
@@ -57,10 +59,11 @@ public sealed class AzureAgentClaimStore(StorageTables tables) : IAgentClaimStor
         return winner == ownerId ? ClaimRedemption.AlreadyMine : ClaimRedemption.Other;
     }
 
-    public Task<QxId?> GetRedeemerAsync(QxId agentId, CancellationToken cancellationToken) => RedeemerAsync(agentId, cancellationToken);
+    public async Task<AgentClaimRedemption?> GetRedemptionAsync(QxId agentId, CancellationToken cancellationToken) =>
+        await _tables.Agents.GetAsync(StorageKeys.ObjectPartition(agentId), StorageKeys.ClaimRedemptionRow, cancellationToken) is { } row
+            ? AccountEntities.ToClaimRedemption(row)
+            : null;
 
     private async Task<QxId?> RedeemerAsync(QxId agentId, CancellationToken cancellationToken) =>
-        await _tables.Agents.GetAsync(StorageKeys.ObjectPartition(agentId), StorageKeys.ClaimRedemptionRow, cancellationToken) is { } row
-            ? Values.Id(row, "o")
-            : null;
+        (await GetRedemptionAsync(agentId, cancellationToken))?.OwnerId;
 }

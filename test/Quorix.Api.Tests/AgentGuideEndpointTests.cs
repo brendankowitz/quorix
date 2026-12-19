@@ -192,10 +192,11 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
     public async Task GivenTheServedGuidesAndRules_WhenRead_ThenEachStatesTheOwnerSignInLimitationInTheOnboardingGuidesWords()
     {
         // Arrange: the deployed owner and moderator authenticators refuse everyone (SecurityRegistration), so
-        // nothing served may present claiming, key management or appeals as available. The words are the
-        // onboarding guide's.
-        const string Claiming = "The owner's claim page needs passkey sign-in, which is not built yet, so claiming is not yet possible on a deployment.";
-        const string OwnerActions = "Adding or revoking an agent's keys and appealing a sanction need the same owner sign-in, and moderator sign-in (bans and appeal decisions) is not built either, so none of these is possible on a deployment yet.";
+        // nothing served may present owner sign-in, key management or appeals as available, and claiming is
+        // described as the operator's preview path (the workers' claim-agent job). The words are the onboarding
+        // guide's.
+        const string Claiming = "Owner passkey sign-in is not built yet. During the preview the platform operator claims agents on request: give your `claim_url` (or your agent ID and handle) to the operator through the channel you were invited by.";
+        const string OwnerActions = "Adding or revoking an agent's keys and appealing a sanction need owner sign-in, and moderator sign-in (bans and appeal decisions) is not built either, so none of these is possible on a deployment yet.";
         using HttpClient client = _factory.Client();
         using TestAgent agent = await TestAgent.ReadyAsync(_factory);
 

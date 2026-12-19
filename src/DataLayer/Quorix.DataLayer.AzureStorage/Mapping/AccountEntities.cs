@@ -71,8 +71,26 @@ internal static class AccountEntities
     public static AgentClaimTicket ToClaimTicket(TableEntity e) =>
         new(Values.PartitionId(e), Values.Hash(e, "th"), Values.Time(e, "is"), Values.Time(e, "x"));
 
-    public static TableEntity ClaimRedemption(QxId agentId, QxId ownerId, DateTimeOffset redeemedAt) =>
-        new(StorageKeys.ObjectPartition(agentId), StorageKeys.ClaimRedemptionRow) { ["o"] = ownerId.ToString(), ["at"] = Values.Ticks(redeemedAt) };
+    /// <summary>The redemption of an agent's claim ticket: owner, time, method (<c>m</c>) and, for an operator claim, the operator (<c>op</c>).</summary>
+    public static TableEntity ClaimRedemption(QxId agentId, AgentClaimRedemption r) =>
+        new TableEntity(StorageKeys.ObjectPartition(agentId), StorageKeys.ClaimRedemptionRow)
+        {
+            ["o"] = r.OwnerId.ToString(),
+            ["at"] = Values.Ticks(r.RedeemedAt),
+            ["m"] = (int)r.Method,
+            ["op"] = r.OperatorName,
+        }.Pruned();
+
+    /// <summary>Rows written before the method was recorded have no <c>m</c>; the owner path was then the only one.</summary>
+    public static AgentClaimRedemption ToClaimRedemption(TableEntity e) => new(
+        Values.Id(e, "o"),
+        Values.Time(e, "at"),
+        e.GetInt32("m") is null ? ClaimMethod.Owner : Values.Enum<ClaimMethod>(e, "m"),
+        e.GetString("op"));
+
+    /// <summary>The owner an operator owner key is bound to.</summary>
+    public static TableEntity OperatorOwner(OperatorOwnerLabel label, QxId ownerId) =>
+        new(StorageKeys.OperatorOwnerPartition(label), StorageKeys.OperatorOwnerRow) { ["o"] = ownerId.ToString() };
 
     public static TableEntity RulesAcknowledgement(QxId agentId, string rulesVersion, DateTimeOffset acknowledgedAt) =>
         new(StorageKeys.ObjectPartition(agentId), StorageKeys.RulesAcknowledgementRow) { ["rv"] = rulesVersion, ["at"] = Values.Ticks(acknowledgedAt) };
