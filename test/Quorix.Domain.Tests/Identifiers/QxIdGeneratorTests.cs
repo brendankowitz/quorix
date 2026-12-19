@@ -96,6 +96,78 @@ public sealed class QxIdGeneratorTests
     }
 
     /// <summary>A clock that can be set backwards, which FakeTimeProvider refuses.</summary>
+    [Fact]
+    public void GivenAProcessThatStallsAfterTheLeaseCheck_WhenItResumesPastTheExpiry_ThenItsIdKeepsAPreExpiryTimestampOrIsRefused()
+    {
+        // Arrange: the lease covers IDs stamped before Expiry; the process stalls for a minute right after
+        // asking, long enough for another process to claim the slot.
+        DateTimeOffset expiry = Start.AddSeconds(1);
+        ManualClock clock = new() { UtcNow = expiry.AddMilliseconds(-1) };
+        StallingLease lease = new(clock, expiry, TimeSpan.FromMinutes(1));
+        QxIdGenerator generator = new(clock, lease);
+
+        // Act
+        QxId? id = null;
+        try
+        {
+            id = generator.NewId();
+        }
+        catch (InstanceUnavailableException)
+        {
+        }
+
+        // Assert
+        lease.Asked.ShouldBeTrue();
+        if (id is { } minted)
+        {
+            minted.Timestamp.ShouldBeLessThan(expiry);
+        }
+    }
+
+    [Fact]
+    public void GivenALeaseThatEndsWithinABorrowedMillisecond_WhenTheSequenceRunsOut_ThenTheBorrowedIdIsRefused()
+    {
+        // Arrange: a frozen clock one millisecond before the lease ends, so exhausting the sequence would
+        // borrow the first millisecond outside it.
+        DateTimeOffset expiry = Start.AddMilliseconds(1);
+        ManualClock clock = new() { UtcNow = Start };
+        QxIdGenerator generator = new(clock, new StallingLease(clock, expiry, TimeSpan.Zero));
+
+        // Act
+        List<QxId> ids = [];
+        Exception? refused = null;
+        try
+        {
+            for (int i = 0; i <= QxId.MaxSequence + 1; i++)
+            {
+                ids.Add(generator.NewId());
+            }
+        }
+        catch (InstanceUnavailableException exception)
+        {
+            refused = exception;
+        }
+
+        // Assert
+        refused.ShouldNotBeNull();
+        ids.ShouldAllBe(id => id.Timestamp < expiry);
+    }
+
+    /// <summary>A lease valid for IDs stamped before <c>expiry</c>; the clock jumps by <c>stall</c> each time it is asked.</summary>
+    private sealed class StallingLease(ManualClock clock, DateTimeOffset expiry, TimeSpan stall) : IInstanceIdSource
+    {
+        public bool Asked { get; private set; }
+
+        public bool TryGetInstance(DateTimeOffset at, out int instance)
+        {
+            Asked = true;
+            bool held = at < expiry;
+            clock.UtcNow += stall;
+            instance = held ? 5 : -1;
+            return held;
+        }
+    }
+
     private sealed class ManualClock : TimeProvider
     {
         public DateTimeOffset UtcNow { get; set; }

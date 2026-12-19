@@ -4,6 +4,7 @@
 using System.Globalization;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Network;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
@@ -78,6 +79,22 @@ public sealed class InMemoryDatabase
     internal Dictionary<(QuotaSubject Subject, QxId Id, QuotaKind Kind, DateTimeOffset WindowStart), int> Quotas { get; } = [];
 
     internal Dictionary<(NodeRef Node, int? Version, ContentHash Hash), TransparencyLogEntry> LogLeaves { get; } = [];
+
+    internal Dictionary<(QxId Agent, ContentHash Token), AccessTokenRecord> AccessTokens { get; } = [];
+
+    internal Dictionary<(UseOnceKind Kind, QxId? Agent, ContentHash Value), DateTimeOffset> UseOnce { get; } = [];
+
+    internal Dictionary<(QxId Agent, ContentHash Key), (IdempotencyRecord Record, VersionToken Token)> Idempotency { get; } = [];
+
+    internal Dictionary<QxId, NetworkSanction> NetworkSanctions { get; } = [];
+
+    internal Dictionary<(string Pool, int Slot), (InstanceSlotLease Lease, VersionToken Token)> InstanceSlots { get; } = [];
+
+    // Sanctions that may be in force: not lifted and not yet pruned after expiry.
+    internal HashSet<QxId> ActiveNetworkSanctions { get; } = [];
+
+    /// <summary>Lifted sanction ID to the ID of the lift that ended it.</summary>
+    internal Dictionary<QxId, QxId> NetworkSanctionLifts { get; } = [];
 
     /// <summary>A new concurrency token. Call under <see cref="Gate"/>.</summary>
     internal VersionToken NextToken() => new((++_lastToken).ToString(CultureInfo.InvariantCulture));

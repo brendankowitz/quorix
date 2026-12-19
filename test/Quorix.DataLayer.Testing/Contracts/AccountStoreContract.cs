@@ -73,11 +73,14 @@ public abstract class AccountStoreContract(IStorageFactory factory) : StorageCon
         WriteOutcome created = await Storage.Agents.CreateAsync(agent, Ct);
         WriteOutcome replay = await Storage.Agents.CreateAsync(agent with { PublicKeys = [.. agent.PublicKeys] }, Ct);
         WriteOutcome changed = await Storage.Agents.CreateAsync(agent with { Tier = TrustTier.Active }, Ct);
+        WriteOutcome reincarnated = await Storage.Agents.CreateAsync(agent with { PublicKeys = [agent.PublicKeys[0] with { Incarnation = Guid.NewGuid() }] }, Ct);
 
         // Assert
         created.ShouldBe(WriteOutcome.Created);
         replay.ShouldBe(WriteOutcome.AlreadyExists);
         changed.ShouldBe(WriteOutcome.Conflict);
+        reincarnated.ShouldBe(WriteOutcome.Conflict);
+        (await Storage.Agents.GetAsync(agent.Id, Ct))!.Value.PublicKeys[0].Incarnation.ShouldBe(agent.PublicKeys[0].Incarnation);
         (await Storage.Agents.GetAsync(agent.Id, Ct))!.Value.ShouldBeEquivalentJson(agent);
         (await Storage.Agents.GetByHandleAsync(agent.Handle, Ct))!.Value.ShouldBeEquivalentJson(agent);
         (await Storage.Agents.GetByHandleAsync(Samples.NewHandle(), Ct)).ShouldBeNull();
@@ -177,7 +180,7 @@ public abstract class AccountStoreContract(IStorageFactory factory) : StorageCon
         (await Storage.Agents.GetAsync(agent.Id, Ct))!.Value.PublicKeys.Length.ShouldBe(10);
 
         static System.Collections.Immutable.ImmutableArray<AgentPublicKey> Keys(int count) =>
-            [.. Enumerable.Range(0, count).Select(k => new AgentPublicKey([.. Enumerable.Range(0, AgentPublicKey.Ed25519KeyLength).Select(i => (byte)(i + k))], Samples.Now))];
+            [.. Enumerable.Range(0, count).Select(k => AgentPublicKey.Add([.. Enumerable.Range(0, AgentPublicKey.Ed25519KeyLength).Select(i => (byte)(i + k))], Samples.Now))];
     }
 
     /// <summary>A provisional reservation that lasts a week from <see cref="Samples.Now"/>.</summary>

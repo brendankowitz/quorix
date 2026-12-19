@@ -12,4 +12,9 @@ namespace Quorix.Application.Features.ReplayAcceptedWrite;
 /// the projections and the log append when the home write landed, and discards the message when it did
 /// not. Idempotent: replaying one message any number of times stores one node and one set of edges (INV-12).
 /// </summary>
-public sealed record ReplayAcceptedWrite(AcceptedWrite Message) : IRequest<QxResult<ReplayOutcome>>;
+/// <param name="Message">The accepted write.</param>
+/// <param name="Requeue">
+/// True for the worker: an absent home row that may still land is deferred by enqueuing a copy. False for
+/// an API retry resuming its own write: the original message is still queued, so it only reports Deferred.
+/// </param>
+public sealed record ReplayAcceptedWrite(AcceptedWrite Message, bool Requeue = true) : IRequest<QxResult<ReplayOutcome>>;

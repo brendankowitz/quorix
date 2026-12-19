@@ -64,10 +64,19 @@ internal sealed class FakeTransparencyLog : ITransparencyLog
 
     public IReadOnlyList<TransparencyLogEntry> All { get { lock (_gate) { return [.. _entries]; } } }
 
+    /// <summary>How many of the next single-leaf appends fail before writing anything.</summary>
+    public int FailNext { get; set; }
+
     public Task<TransparencyLogEntry> AppendAsync(NodeRef node, int? version, ContentHash hash, DateTimeOffset appendedAt, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
+            if (FailNext > 0)
+            {
+                FailNext--;
+                throw new InvalidOperationException("The transparency log is unavailable.");
+            }
+
             return Task.FromResult(AppendLocked(new TransparencyLogLeaf(node, version, hash), appendedAt));
         }
     }

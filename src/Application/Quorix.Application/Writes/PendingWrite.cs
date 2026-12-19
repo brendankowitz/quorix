@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Collections.Immutable;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 
@@ -22,4 +23,8 @@ public sealed record PendingWrite(
     ContentHash Hash,
     DateTimeOffset AcceptedAt,
     Func<CancellationToken, Task<WriteOutcome>> WriteHome,
-    Func<CancellationToken, Task> Project);
+    Func<CancellationToken, Task> Project)
+{
+    /// <summary>Nodes created inside this one, such as a thesis's claims and evidence; returned in the receipt.</summary>
+    public ImmutableArray<NodeRef> Children { get; init => field = value.IsDefault ? [] : value; } = [];
+}

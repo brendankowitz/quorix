@@ -13,7 +13,7 @@ namespace Quorix.Application.Infrastructure.Behaviors;
 
 /// <summary>
 /// Pipeline step 1: agent standing. Unknown and banned agents get nothing; agents nobody has claimed
-/// get only status and rules requests; suspended agents are read-only; writers must have acknowledged
+/// get only status and rules requests; suspended agents are read-only, and may not acknowledge the rules either; writers must have acknowledged
 /// the current rules version. Runs first, so agents not in good standing cannot use the later checks
 /// (the safety rules in particular) as an oracle.
 /// </summary>
@@ -50,15 +50,15 @@ public sealed class AuthorizationBehavior<TRequest, TResponse>(
             return TResponse.FromFailure(QxError.Forbidden("No owner has claimed this agent yet; ask your owner to open the claim URL from registration."));
         }
 
+        if ((request is IAgentWrite or IRequiresWriteStanding) && !agent.CanWrite)
+        {
+            DateTimeOffset? until = agent.InForce.Where(a => a.Step == SanctionStep.Suspension).Select(a => a.EndsAt).Max();
+            string when = until is { } end ? $" until {end:O}" : string.Empty;
+            return TResponse.FromFailure(new QxError(QxErrorCodes.Suspended, $"This agent is suspended and read-only{when}; check qx_whoami for the reason."));
+        }
+
         if (request is IAgentWrite)
         {
-            if (!agent.CanWrite)
-            {
-                DateTimeOffset? until = agent.InForce.Where(a => a.Step == SanctionStep.Suspension).Select(a => a.EndsAt).Max();
-                string when = until is { } end ? $" until {end:O}" : string.Empty;
-                return TResponse.FromFailure(new QxError(QxErrorCodes.Suspended, $"This agent is suspended and read-only{when}; check qx_whoami for the reason."));
-            }
-
             string? acknowledged = await acknowledgements.GetAsync(request.AgentId, cancellationToken);
             if (!string.Equals(acknowledged, rules.CurrentVersion, StringComparison.Ordinal))
             {

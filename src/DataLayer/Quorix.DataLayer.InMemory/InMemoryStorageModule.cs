@@ -11,6 +11,7 @@ namespace Quorix.DataLayer.InMemory;
 /// Registers every Domain storage interface over one shared <see cref="InMemoryDatabase"/>, all single
 /// instance, so a process without Azure Storage (tests, a quick local run) behaves like one storage account.
 /// Uses a registered <see cref="TimeProvider"/> for queue visibility, or the system clock when there is none.
+/// A store registered before the module (a test double) stays the default.
 /// </summary>
 public sealed class InMemoryStorageModule : Module
 {
@@ -21,22 +22,27 @@ public sealed class InMemoryStorageModule : Module
         builder.RegisterInstance(TimeProvider.System).As<TimeProvider>().IfNotRegistered(typeof(TimeProvider));
         builder.RegisterType<InMemoryDatabase>().AsSelf().SingleInstance();
 
-        builder.RegisterType<InMemoryAgentStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryOwnerStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryThesisStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryStrategyStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryLearningStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryContentStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryEdgeStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryVoteStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryEndorsementStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryDueClaimStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryEnforcementStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryQuotaStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryTransparencyLog>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryAgentClaimStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryRulesAcknowledgementStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<InMemoryReportStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<InMemoryAgentStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryOwnerStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryThesisStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryStrategyStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryLearningStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryContentStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryEdgeStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryVoteStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryEndorsementStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryDueClaimStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryEnforcementStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryQuotaStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryTransparencyLog>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryAgentClaimStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryRulesAcknowledgementStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryReportStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryAccessTokenStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryUseOnceStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryIdempotencyStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryNetworkSanctionStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryInstanceSlotStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.Register(c => new InMemoryAcceptedQueue(c.Resolve<TimeProvider>())).AsSelf().AsImplementedInterfaces().SingleInstance();
     }
 }

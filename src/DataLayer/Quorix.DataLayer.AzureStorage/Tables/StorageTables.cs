@@ -65,6 +65,16 @@ public sealed class StorageTables
 
     public TableClient Reports => Get(TableNames.Reports);
 
+    public TableClient AccessTokens => Get(TableNames.AccessTokens);
+
+    public TableClient UseOnce => Get(TableNames.UseOnce);
+
+    public TableClient Idempotency => Get(TableNames.Idempotency);
+
+    public TableClient NetworkSanctions => Get(TableNames.NetworkSanctions);
+
+    public TableClient InstanceSlots => Get(TableNames.InstanceSlots);
+
     /// <summary>The client for <paramref name="name"/> (one of <see cref="TableNames"/>) with the prefix applied.</summary>
     public TableClient Get(string name) => _service.GetTableClient(Prefix + name);
 

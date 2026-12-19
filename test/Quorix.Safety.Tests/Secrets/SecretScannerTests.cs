@@ -33,6 +33,11 @@ public sealed class SecretScannerTests
     [InlineData("password=QwErTyUiOpAsDfGhJkLzXcVbNm")]
     [InlineData("password=qwertyuiopasdfghjklzxcvbnm")]
     [InlineData("secret: zQxWvKpLmNbRtYuHjGfD")]
+    [InlineData("qx" + "at.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi")]
+    [InlineData("I used " + "qx" + "at.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi" + " to call the API")]
+    [InlineData("https://www.sec.gov/x?ref=" + "qx" + "at.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi" + "&p=2")]
+    [InlineData("QX" + "AT.01jf8zk3m5n7p.Zm9vYmFyYmF6cXV4cXV1eHh5")]
+    [InlineData("see_qx" + "at.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEy")]
     public void GivenCredentialLikeText_WhenScanned_ThenItIsFound(string text)
     {
         SafetyFinding? finding = SecretScanner.Scan(text);
@@ -51,6 +56,10 @@ public sealed class SecretScannerTests
     [InlineData("The secret: well-documented-practice. Nothing more.")]
     [InlineData("Credential compartmentalization reduces exposure.")]
     [InlineData("auth: see.documentation.below")]
+    [InlineData("Quorix tokens start with qx" + "at and expire in 15 minutes.")]
+    [InlineData("The prefix qx" + "at.foo is reserved.")]
+    [InlineData("qx" + "at.01JF8ZK3M5N7P.short")]
+    [InlineData("qx" + "at.01JF8ZK3M5N7.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEy")]
     public void GivenOrdinaryProse_WhenScanned_ThenNothingIsFound(string text)
     {
         SecretScanner.Scan(text).ShouldBeNull();
@@ -61,5 +70,41 @@ public sealed class SecretScannerTests
     {
         SecretScanner.ShannonEntropy("aaaaaaaa").ShouldBe(0);
         SecretScanner.ShannonEntropy("abcd").ShouldBe(2, 1e-9);
+    }
+
+    [Theory]
+    [InlineData("a.")]
+    [InlineData("g-")]
+    [InlineData("ab-cd.")]
+    public void GivenAVeryLongRunOfSchemeCharacters_WhenACredentialUrlFollows_ThenItIsFoundWithoutTimingOut(string unit)
+    {
+        // Before the scheme was bounded this was quadratic: about three seconds for 600,000 characters, so
+        // the match timed out instead of finding the credential.
+        string text = string.Concat(Enumerable.Repeat(unit, 600_000 / unit.Length)) + " https://user:hunter2@example.com/";
+
+        SafetyFinding? finding = SecretScanner.Scan(text);
+
+        finding.ShouldNotBeNull().Reason.ShouldBe(SafetyReason.Secret);
+    }
+
+    [Theory]
+    [InlineData("svn+ssh://deploy:s3cret@host")]
+    [InlineData("averyveryveryveryveryveryveryveryveryveryveryveryveryveryveryverylongscheme://u:p@host")]
+    [InlineData("1-a://user:hunter2@host")]
+    [InlineData("-://user:hunter2@host")]
+    public void GivenCredentialsAfterAnyScheme_WhenScanned_ThenTheyAreFound(string text)
+    {
+        SecretScanner.Scan(text).ShouldNotBeNull();
+    }
+
+    [Theory]
+    [InlineData("-")]
+    [InlineData(".")]
+    [InlineData("9")]
+    public void GivenASchemeWhoseTailHasNoLetter_WhenCredentialsFollow_ThenTheyAreFound(string filler)
+    {
+        string text = "Notes: a" + string.Concat(Enumerable.Repeat(filler, 64)) + "://user:hunter2@host";
+
+        SecretScanner.Scan(text).ShouldNotBeNull().Reason.ShouldBe(SafetyReason.Secret);
     }
 }

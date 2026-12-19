@@ -52,8 +52,14 @@ public static class ServiceDefaultsExtensions
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        app.MapHealthChecks(AlivePath, new HealthCheckOptions { Predicate = check => check.Tags.Contains(LiveTag) });
-        app.MapHealthChecks(ReadyPath);
+        // Probes are exempt from authentication and rate limiting: an overloaded or attacked replica must
+        // still answer them, or the platform restarts a healthy process.
+        app.MapHealthChecks(AlivePath, new HealthCheckOptions { Predicate = check => check.Tags.Contains(LiveTag) })
+            .AllowAnonymous()
+            .DisableRateLimiting();
+        app.MapHealthChecks(ReadyPath)
+            .AllowAnonymous()
+            .DisableRateLimiting();
         return app;
     }
 

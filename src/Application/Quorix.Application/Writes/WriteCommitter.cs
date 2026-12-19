@@ -30,6 +30,7 @@ public sealed class WriteCommitter(
     EnforcementService enforcement,
     IQxIdGenerator ids,
     RulesOptions rules,
+    IWriteJournal journal,
     TimeProvider timeProvider)
 {
     /// <summary>How long the accepted message stays invisible, giving the API time to finish first.</summary>
@@ -52,10 +53,11 @@ public sealed class WriteCommitter(
     {
         ArgumentNullException.ThrowIfNull(write);
         AcceptedQuarantine? quarantine = safety.TakeQuarantine() is { } reason ? new AcceptedQuarantine(ids.NewId(), reason, rules.CurrentVersion) : null;
-        await queue.EnqueueAsync(
-            new AcceptedWrite(write.Node, write.Version, write.Hash, write.AcceptedAt) { Quarantine = quarantine },
-            AcceptedInvisibility,
-            cancellationToken);
+        AcceptedWrite accepted = new(write.Node, write.Version, write.Hash, write.AcceptedAt) { Quarantine = quarantine };
+
+        // Noted first, so a retry under the same idempotency key resumes this write whatever fails later.
+        await journal.NoteAsync(new IdempotentWrite(accepted) { Children = write.Children }, cancellationToken);
+        await queue.EnqueueAsync(accepted, AcceptedInvisibility, cancellationToken);
         if (quarantine is not null)
         {
             QxResult<EnforcementAction> applied = await ApplyQuarantineAsync(enforcement, write.Node, quarantine, write.AcceptedAt, cancellationToken);
@@ -85,7 +87,7 @@ public sealed class WriteCommitter(
 
         await write.Project(cancellationToken);
         await log.AppendAsync(write.Node, write.Version, write.Hash, write.AcceptedAt, cancellationToken);
-        return QxResult.Success(new WriteReceipt(write.Node, write.Version, write.Hash, write.AcceptedAt, outcome == WriteOutcome.AlreadyExists));
+        return QxResult.Success(new WriteReceipt(write.Node, write.Version, write.Hash, write.AcceptedAt, outcome == WriteOutcome.AlreadyExists) { Children = write.Children });
     }
 
     /// <summary>

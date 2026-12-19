@@ -63,6 +63,7 @@ public sealed class InMemoryOwnerStore(InMemoryDatabase database) : IOwnerStore
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"owner-agents:{ownerId}",
                 _db.Agents.Values.Select(a => a.Agent).Where(a => a.OwnerId == ownerId).Select(a => (a.Id.ToString(), a.Id)),
                 limit,
                 continuationToken));

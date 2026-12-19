@@ -52,6 +52,7 @@ public sealed class InMemoryLearningStore(InMemoryDatabase database) : ILearning
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"learning-states:{learningId}",
                 _db.LearningStates.Where(s => s.Key.Learning == learningId).Select(s => (s.Key.ContextHash, s.Value.State)),
                 limit,
                 continuationToken));
@@ -83,6 +84,7 @@ public sealed class InMemoryLearningStore(InMemoryDatabase database) : ILearning
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"learnings-by-context:{dimension}:{tag}:{status}",
                 _db.LearningStates.Values
                     .Select(s => s.State)
                     .Where(s => InMemoryDatabase.HasTag(s.Context, dimension, tag) && (status is null || s.Status == status))

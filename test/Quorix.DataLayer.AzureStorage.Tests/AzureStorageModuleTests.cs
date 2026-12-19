@@ -35,6 +35,21 @@ public sealed class AzureStorageModuleTests
         Should.Throw<InvalidOperationException>(() => AzureStorageClients.Create(new AzureStorageOptions()));
 
     [Fact]
+    public void GivenAMalformedConnectionStringHoldingAKey_WhenCreatingClients_ThenTheErrorQuotesNoPartOfIt()
+    {
+        // Arrange
+        const string Secret = "SuperSecretAccountKeyValue0123456789";
+
+        // Act
+        InvalidOperationException error = Should.Throw<InvalidOperationException>(
+            () => AzureStorageClients.Create(new AzureStorageOptions { ConnectionString = $"AccountKey={Secret};{Secret} not a pair" }));
+
+        // Assert
+        error.ToString().ShouldNotContain(Secret);
+        error.InnerException.ShouldBeNull();
+    }
+
+    [Fact]
     public void GivenCiWithoutTheStorageVariable_WhenResolvingTheConnectionString_ThenItFailsNamingTheVariable()
     {
         InvalidOperationException error = Should.Throw<InvalidOperationException>(

@@ -1,0 +1,129 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Globalization;
+using Azure.Data.Tables;
+using Quorix.DataLayer.AzureStorage.Mapping;
+using Quorix.DataLayer.AzureStorage.Tables;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.DataLayer.AzureStorage.Stores;
+
+/// <summary>
+/// <see cref="IAccessTokenStore"/> in <c>AccessTokens</c>: partition the agent ID, row the SHA-256 of the
+/// token (64 hex). Properties: <c>k</c> key thumbprint, <c>n</c> key incarnation (absent on rows from before incarnations, read as empty), <c>s</c> scope flags, <c>i</c> issued and <c>x</c>
+/// expiry ticks. The token itself is never stored. One more row per agent, <see cref="LedgerRow"/>, lists
+/// the expiry ticks of the agent's tokens (<c>e</c>, space-separated): an insert prunes it, checks the
+/// count, and writes it with the token row in one entity-group transaction under If-Match, so concurrent
+/// issuers serialise on it and never exceed the cap. An agent without a ledger is seeded from its rows.
+/// </summary>
+public sealed class AzureAccessTokenStore(StorageTables tables) : IAccessTokenStore
+{
+    /// <summary>The ledger's row key; token rows are 64 hex digits, so it cannot collide with one.</summary>
+    public const string LedgerRow = "ledger";
+
+    private const int MaxAttempts = 64;
+    private const int StatusConflict = 409;
+    private const int StatusPreconditionFailed = 412;
+
+    private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
+
+    public async Task<bool> TryAddAsync(AccessTokenRecord token, int maxLive, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxLive);
+        string partition = StorageKeys.ObjectPartition(token.AgentId);
+        TableEntity row = new(partition, token.TokenHash.Value)
+        {
+            ["k"] = token.KeyThumbprint,
+            ["n"] = token.KeyIncarnation,
+            ["s"] = (int)token.Scopes,
+            ["i"] = Values.Ticks(token.IssuedAt),
+            ["x"] = Values.Ticks(token.ExpiresAt),
+        };
+        for (int attempt = 1; ; attempt++)
+        {
+            TableEntity? ledger = await _tables.AccessTokens.GetAsync(partition, LedgerRow, cancellationToken);
+            List<long> live = [.. (ledger is null ? await ScanExpiriesAsync(partition, cancellationToken) : ReadLedger(ledger)).Where(x => x > Values.Ticks(now))];
+            if (live.Count >= maxLive)
+            {
+                return false;
+            }
+
+            live.Add(Values.Ticks(token.ExpiresAt));
+            TableEntity updated = new(partition, LedgerRow) { ["e"] = string.Join(' ', live.Select(x => x.ToString(CultureInfo.InvariantCulture))) };
+            List<TableTransactionAction> actions =
+            [
+                ledger is null ? new(TableTransactionActionType.Add, updated) : new(TableTransactionActionType.UpdateReplace, updated, ledger.ETag),
+                new(TableTransactionActionType.Add, row),
+            ];
+            try
+            {
+                await _tables.AccessTokens.SubmitTransactionAsync(actions, cancellationToken);
+                return true;
+            }
+            catch (TableTransactionFailedException exception) when (exception.FailedTransactionActionIndex == 1 && exception.Status == StatusConflict)
+            {
+                throw new InvalidOperationException("A fresh access token collided with a stored one; the random source is broken.", exception);
+            }
+            catch (TableTransactionFailedException exception) when (
+                exception.Status is StatusConflict or StatusPreconditionFailed && attempt < MaxAttempts)
+            {
+                // Another issuer moved the ledger first: re-read it and decide again.
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(attempt, 20)), cancellationToken);
+            }
+        }
+    }
+
+    public async Task<AccessTokenRecord?> GetAsync(QxId agentId, ContentHash tokenHash, CancellationToken cancellationToken) =>
+        await _tables.AccessTokens.GetAsync(StorageKeys.ObjectPartition(agentId), tokenHash.Value, cancellationToken) is { } row
+            ? Read(agentId, row)
+            : null;
+
+    public async Task<int> PurgeExpiredAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        int live = 0;
+        string partition = StorageKeys.ObjectPartition(agentId);
+        await foreach (TableEntity row in _tables.AccessTokens.QueryAsync<TableEntity>(
+            TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey ne {LedgerRow}"), select: ["PartitionKey", "RowKey", "x"], cancellationToken: cancellationToken))
+        {
+            if (Values.Time(row, "x") <= now)
+            {
+                await _tables.AccessTokens.DeleteIfUnchangedAsync(row, cancellationToken);
+            }
+            else
+            {
+                live++;
+            }
+        }
+
+        return live;
+    }
+
+    private static IEnumerable<long> ReadLedger(TableEntity ledger) =>
+        Values.String(ledger, "e").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(x => long.Parse(x, CultureInfo.InvariantCulture));
+
+    // An agent with no ledger yet (its tokens predate it): count the token rows themselves.
+    private async Task<List<long>> ScanExpiriesAsync(string partition, CancellationToken cancellationToken)
+    {
+        List<long> expiries = [];
+        await foreach (TableEntity row in _tables.AccessTokens.QueryAsync<TableEntity>(
+            TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey ne {LedgerRow}"), select: ["x"], cancellationToken: cancellationToken))
+        {
+            expiries.Add(Values.Long(row, "x"));
+        }
+
+        return expiries;
+    }
+
+    private static AccessTokenRecord Read(QxId agentId, TableEntity row) => new(
+        agentId,
+        ContentHash.TryParse(row.RowKey, out ContentHash hash) ? hash : throw new InvalidDataException($"Row key {row.RowKey} is not a token hash."),
+        Values.String(row, "k"),
+        row.GetGuid("n") ?? Guid.Empty,
+        (AccessScopes)Values.Int(row, "s"),
+        Values.Time(row, "i"),
+        Values.Time(row, "x"));
+}

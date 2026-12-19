@@ -1,23 +1,108 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Autofac;
 using Autofac.Extensions.DependencyInjection;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Quorix.Api;
+using Quorix.Api.Abuse;
+using Quorix.Api.Configuration;
+using Quorix.Api.Endpoints;
+using Quorix.Api.Errors;
+using Quorix.Api.Hosting;
+using Quorix.Api.Idempotency;
 using Quorix.Api.Registrations;
+using Quorix.Api.Security;
+using Quorix.Application.Writes;
 using Quorix.ServiceDefaults;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 builder.AddServiceDefaults();
 
+// No endpoint takes more than a signed write; Kestrel refuses larger bodies before they are read. Slow
+// clients cannot hold a connection: headers must arrive within 10 s and bodies at 4 KiB/s or more, so the
+// largest body takes at most about a minute.
+builder.WebHost.ConfigureKestrel(kestrel =>
+{
+    kestrel.Limits.MaxRequestBodySize = BufferedBody.MaxBytes;
+    kestrel.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(10);
+    kestrel.Limits.MinRequestBodyDataRate = new MinDataRate(bytesPerSecond: 4096, gracePeriod: TimeSpan.FromSeconds(5));
+});
+
 builder.Host.UseServiceProviderFactory(new AutofacServiceProviderFactory());
-builder.Host.ConfigureContainer<ContainerBuilder>(container => container.AddApplicationServices());
+
+// Configuration is read when the container is built, so hosts and tests that add settings late are seen.
+builder.Host.ConfigureContainer<ContainerBuilder>(container =>
+{
+    ApiOptions api = builder.Configuration.GetSection(ApiOptions.SectionName).Get<ApiOptions>() ?? new ApiOptions();
+    StorageMode storage = StorageRegistration.Choose(builder.Configuration, api, builder.Environment.IsDevelopment());
+    container
+        .AddApplicationServices(builder.Configuration, storage)
+        .AddStorage(storage, builder.Configuration);
+});
+
+builder.Services.ConfigureHttpJsonOptions(options =>
+{
+    JsonSerializerOptions json = options.SerializerOptions;
+    json.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower;
+    json.DictionaryKeyPolicy = null;
+    json.NumberHandling = JsonNumberHandling.Strict;
+    json.AllowDuplicateProperties = false;
+    json.UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow;
+    json.RespectNullableAnnotations = true;
+    json.RespectRequiredConstructorParameters = true;
+    json.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower, allowIntegerValues: false));
+});
+builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = true);
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<ApiExceptionHandler>();
+builder.Services.AddOpenApi();
+builder.Services.AddQuorixRequestTimeouts();
+builder.Services.AddQuorixSecurity(builder.Configuration);
+builder.Services.AddScoped<IdempotencyJournal>();
+builder.Services.AddScoped<IWriteJournal>(sp => sp.GetRequiredService<IdempotencyJournal>());
+builder.Services.AddSingleton<StorageStartup>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageStartup>());
+builder.Services.AddSingleton<InstanceSlotService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<InstanceSlotService>());
+builder.Services.AddHealthChecks()
+    .Add(new HealthCheckRegistration("storage", sp => sp.GetRequiredService<StorageStartup>(), HealthStatus.Unhealthy, ["ready"]))
+    .Add(new HealthCheckRegistration("id-instance", sp => sp.GetRequiredService<InstanceSlotService>(), HealthStatus.Unhealthy, ["ready"]))
+    .Add(new HealthCheckRegistration("network-sanctions", sp => sp.GetRequiredService<NetworkSanctionCache>(), HealthStatus.Unhealthy, ["ready"]));
 
 WebApplication app = builder.Build();
 
+// Order matters: the client address is settled first; health probes pass and blocked networks are
+// refused before any work; the per-network limits and the concurrency cap run before authentication,
+// so nothing reaches storage beyond them; the agent is authenticated before the per-agent limit; owners
+// and moderators are authenticated before a body is bound; signatures and idempotency run last, on
+// authorized writes only.
+app.UseForwardedHeaders();
+app.UseExceptionHandler();
+app.UseMiddleware<AbuseMiddleware>();
+app.UseRouting();
+app.UseRequestTimeouts();
+app.UseAuthentication();
+app.UseRateLimiter();
+app.UseAuthorization();
+app.Use(HumanCaller.Middleware);
+app.UseMiddleware<RequestSignatureMiddleware>();
+app.UseMiddleware<IdempotencyMiddleware>();
+
 app.MapDefaultEndpoints();
 app.MapGet("/health", () => TypedResults.Ok(new HealthResponse(HealthResponse.ServiceName, "ok")))
-    .WithName("Health");
+    .WithName("Health")
+    .AllowAnonymous()
+    .DisableRateLimiting()
+    .DisableRequestTimeout();
+app.MapOpenApi();
+app.MapOnboarding();
+app.MapOwner();
+app.MapAgentWrites();
+app.MapModeration();
 
 app.Run();
 

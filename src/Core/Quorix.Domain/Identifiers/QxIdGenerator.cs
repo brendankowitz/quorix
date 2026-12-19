@@ -28,44 +28,58 @@ public sealed class QxIdGenerator : IQxIdGenerator
     private const int RandomSequenceCeiling = (QxId.MaxSequence + 1) / 2;
 
     private readonly TimeProvider _timeProvider;
-    private readonly int _instance;
+    private readonly IInstanceIdSource _instances;
     private readonly Lock _gate = new();
     private long _lastMilliseconds = -1;
     private int _lastSequence;
 
-    /// <summary>Creates a generator for one instance.</summary>
+    /// <summary>Creates a generator for one fixed instance.</summary>
     public QxIdGenerator(TimeProvider timeProvider, QxIdGeneratorOptions options)
+        : this(timeProvider, new FixedInstance(options?.InstanceId ?? throw new ArgumentNullException(nameof(options))))
     {
-        ArgumentNullException.ThrowIfNull(timeProvider);
-        ArgumentNullException.ThrowIfNull(options);
-        _timeProvider = timeProvider;
-        _instance = options.InstanceId;
     }
 
-    /// <summary>The instance number written into every ID.</summary>
-    public int Instance => _instance;
+    /// <summary>Creates a generator that asks <paramref name="instances"/> for the instance at every ID.</summary>
+    public QxIdGenerator(TimeProvider timeProvider, IInstanceIdSource instances)
+    {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(instances);
+        _timeProvider = timeProvider;
+        _instances = instances;
+    }
 
+    /// <exception cref="InstanceUnavailableException">The process holds no instance for the ID's millisecond.</exception>
+    /// <remarks>
+    /// The timestamp is read and the ID's millisecond chosen under the lock before the instance is asked
+    /// for, and the instance must cover that millisecond. A process that stalls anywhere in here therefore
+    /// mints with a timestamp inside the lease it checked, never with a later one in a successor's range;
+    /// a refused ID leaves the sequence untouched.
+    /// </remarks>
     public QxId NewId()
     {
-        long now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         lock (_gate)
         {
-            if (now > _lastMilliseconds)
+            long now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+            (long milliseconds, int sequence) =
+                now > _lastMilliseconds ? (now, Random.Shared.Next(RandomSequenceCeiling))
+                : _lastSequence < QxId.MaxSequence ? (_lastMilliseconds, _lastSequence + 1)
+                : (_lastMilliseconds + 1, 0);
+            if (!_instances.TryGetInstance(DateTimeOffset.FromUnixTimeMilliseconds(milliseconds), out int instance))
             {
-                _lastMilliseconds = now;
-                _lastSequence = Random.Shared.Next(RandomSequenceCeiling);
-            }
-            else if (_lastSequence < QxId.MaxSequence)
-            {
-                _lastSequence++;
-            }
-            else
-            {
-                _lastMilliseconds++;
-                _lastSequence = 0;
+                throw new InstanceUnavailableException();
             }
 
-            return QxId.Create(_lastMilliseconds, _instance, _lastSequence);
+            (_lastMilliseconds, _lastSequence) = (milliseconds, sequence);
+            return QxId.Create(milliseconds, instance, sequence);
+        }
+    }
+
+    private sealed class FixedInstance(int instance) : IInstanceIdSource
+    {
+        public bool TryGetInstance(DateTimeOffset at, out int value)
+        {
+            value = instance;
+            return true;
         }
     }
 }

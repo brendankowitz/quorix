@@ -29,6 +29,7 @@ public sealed class InMemoryDueClaimStore(InMemoryDatabase database) : IDueClaim
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"due:{market}:{day.DayNumber}",
                 _db.Due.Where(d => d.Key.Market == market && d.Key.Day == day).Select(d => (d.Key.Claim.ToString(), d.Value)),
                 limit,
                 continuationToken));

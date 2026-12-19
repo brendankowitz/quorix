@@ -44,6 +44,8 @@ public sealed class AuthoredTextCoverageTests
         ["ClaimAgent.ClaimToken"] = "A one-time secret the owner presents; compared by hash, never stored or shown.",
         ["RevokeAgentKey.Thumbprint"] = "Matched against the agent's stored key thumbprints to choose a key; never stored.",
         ["AcknowledgeRules.RulesVersion"] = "Must equal the server's current rules version; any other value is refused and never stored.",
+        ["ApplyNetworkSanction.ReasonCode"] = "Moderator-only and matched against a closed pattern (no upper case or underscore), so no credential shape fits.",
+        ["LiftNetworkSanction.ReasonCode"] = "Moderator-only and matched against a closed pattern (no upper case or underscore), so no credential shape fits.",
         ["PublishStrategy.Spec"] = "Parsed as JSON and refused otherwise; SpecStrings lists every key and string value inside it.",
     };
 

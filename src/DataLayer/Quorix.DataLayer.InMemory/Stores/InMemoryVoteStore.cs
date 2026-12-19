@@ -58,6 +58,7 @@ public sealed class InMemoryVoteStore(InMemoryDatabase database) : IVoteStore
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"votes:{target}:{contextHash}",
                 _db.Votes.Where(v => v.Key.Target == target && v.Key.ContextHash == contextHash).Select(v => (v.Key.AgentId.ToString(), v.Value.Vote)),
                 limit,
                 continuationToken));

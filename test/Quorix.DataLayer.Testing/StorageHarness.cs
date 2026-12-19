@@ -40,6 +40,16 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required IReportStore Reports { get; init; }
 
+    public required IAccessTokenStore AccessTokens { get; init; }
+
+    public required IUseOnceStore UseOnce { get; init; }
+
+    public required IIdempotencyStore Idempotency { get; init; }
+
+    public required INetworkSanctionStore NetworkSanctions { get; init; }
+
+    public required IInstanceSlotStore InstanceSlots { get; init; }
+
     /// <summary>A queue used by this test only, poisoning after <see cref="QueueMaxDequeueCount"/> deliveries.</summary>
     public required IAcceptedQueue Accepted { get; init; }
 

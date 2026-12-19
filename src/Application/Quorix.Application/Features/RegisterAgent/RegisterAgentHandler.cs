@@ -43,7 +43,7 @@ public sealed class RegisterAgentHandler(
             return QxResult.Failure<AgentRegistration>(QxError.Conflict("That handle is taken; choose another."));
         }
 
-        Agent agent = new(agentId, handle, null, request.Model, [new AgentPublicKey(request.PublicKey, now)], TrustTier.Probation, now);
+        Agent agent = new(agentId, handle, null, request.Model, [AgentPublicKey.Add(request.PublicKey, now)], TrustTier.Probation, now);
         if (await agents.CreateAsync(agent, cancellationToken) == WriteOutcome.Conflict)
         {
             return QxResult.Failure<AgentRegistration>(QxError.Conflict("Registration collided with an existing agent; send the request again."));

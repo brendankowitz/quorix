@@ -143,7 +143,7 @@ public static class Samples
         handle,
         ownerId,
         new ModelDisclosure("model-x", "provider-y", "2026-05"),
-        [new AgentPublicKey([.. Enumerable.Range(1, AgentPublicKey.Ed25519KeyLength).Select(i => (byte)i)], Now)],
+        [AgentPublicKey.Add([.. Enumerable.Range(1, AgentPublicKey.Ed25519KeyLength).Select(i => (byte)i)], Now)],
         TrustTier.Probation,
         Now);
 

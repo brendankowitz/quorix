@@ -58,6 +58,10 @@ public sealed class EvidenceLinkPolicyTests
     [InlineData("https://sec.gov/x?token=%67%68%70%5F" + "abcdefghijklmnopqrstuvwxyz0123456789")]
     [InlineData("https://sec.gov/x?token=gh" + "p%255Fabcdefghijklmnopqrstuvwxyz0123456789")]
     [InlineData("https://sec.gov/x?token=gh" + "p%25255Fabcdefghijklmnopqrstuvwxyz0123456789")]
+    [InlineData("https://sec.gov/x?ref=qx" + "at.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi")]
+    [InlineData("https://sec.gov/x?ref=qx" + "at%2E01JF8ZK3M5N7P%2EZm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi")]
+    [InlineData("https://sec.gov/x?ref=%71%78%61%74%2E01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi")]
+    [InlineData("https://sec.gov/x?ref=qx" + "at%252E01JF8ZK3M5N7P%252EZm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi")]
     [InlineData("https://sec.gov/\u202Ex")]
     [InlineData("sec.gov/x")]
     public void GivenAnUnsafeOrOffListUrl_WhenCheckedWithoutLead_ThenItIsRefused(string url)

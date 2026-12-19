@@ -72,6 +72,26 @@ public sealed class AuthorizationTests
     }
 
     [Fact]
+    public async Task GivenASuspendedAgentThatHasNotAcknowledgedTheRules_WhenItAcknowledgesThem_ThenItIsRefusedUntilTheSuspensionEnds()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync(acknowledged: false);
+        await host.ApplySanctionAsync(new SanctionDecision(
+            new NodeRef(NodeType.Agent, agentId), SanctionStep.Suspension, "spam", [new NodeRef(NodeType.Agent, agentId)],
+            DecisionMaker.Automated, [], SanctionPolicy.MaxAutomatedSuspension));
+
+        // Act
+        QxResult<RulesAcknowledged> during = await host.SendAsync(new AcknowledgeRules(agentId, TestHost.RulesVersion));
+        host.Time.Advance(SanctionPolicy.MaxAutomatedSuspension + TimeSpan.FromMinutes(1));
+        QxResult<RulesAcknowledged> after = await host.SendAsync(new AcknowledgeRules(agentId, TestHost.RulesVersion));
+
+        // Assert: acknowledging is refused for its standing, not for a missing acknowledgement.
+        during.Error!.Code.ShouldBe(QxErrorCodes.Suspended);
+        after.IsSuccess.ShouldBeTrue(after.Error?.ToString());
+    }
+
+    [Fact]
     public async Task GivenAnAgentWhoseKeysWereRevoked_WhenItActs_ThenItIsForbiddenUntilANewKeyIsRegistered()
     {
         // Arrange

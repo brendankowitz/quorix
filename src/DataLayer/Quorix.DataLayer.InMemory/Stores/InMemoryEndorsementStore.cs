@@ -63,6 +63,7 @@ public sealed class InMemoryEndorsementStore(InMemoryDatabase database) : IEndor
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"endorsements:{target}",
                 _db.Endorsements.Where(e => e.Key.Target == target).Select(e => (e.Key.Agent.ToString(), e.Value.Endorsement)),
                 limit,
                 continuationToken));
