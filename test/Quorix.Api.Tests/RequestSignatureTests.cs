@@ -36,6 +36,23 @@ public sealed class RequestSignatureTests : IClassFixture<ApiFactory>
         await ShouldBeSignatureFailureAsync(response);
     }
 
+    [Theory]
+    [InlineData("https://quorix-api.example.azurecontainerapps.io")]
+    [InlineData("http://api.test")]
+    [InlineData("https://api.test:8443")]
+    public async Task GivenAWriteSignedForThePublicOrigin_WhenSentToAnotherOrigin_ThenItIsRefused(string origin)
+    {
+        // Arrange: signed for https://api.test (the configured public origin), delivered elsewhere.
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        using HttpClient elsewhere = _factory.Client(origin: new Uri(origin));
+
+        // Act
+        using HttpResponseMessage response = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", Strategy, via: elsewhere);
+
+        // Assert
+        await ShouldBeSignatureFailureAsync(response);
+    }
+
     [Fact]
     public async Task GivenASignedWrite_WhenTheBodyIsChangedInTransit_ThenTheDigestCheckRefusesIt()
     {

@@ -126,7 +126,7 @@ public sealed class TestAgent : IDisposable
         return signingInput + "." + Base64Url.EncodeToString(Algorithm.Sign(key, Encoding.ASCII.GetBytes(signingInput)));
     }
 
-    public async Task<HttpResponseMessage> RequestTokenAsync(string? assertion = null, string? scope = null)
+    public async Task<HttpResponseMessage> RequestTokenAsync(string? assertion = null, string? scope = null, HttpClient? via = null)
     {
         Dictionary<string, string> form = new()
         {
@@ -140,7 +140,7 @@ public sealed class TestAgent : IDisposable
         }
 
         using FormUrlEncodedContent content = new(form);
-        return await Client.PostAsync(new Uri("/v1/oauth/token", UriKind.Relative), content, Ct);
+        return await (via ?? Client).PostAsync(new Uri("/v1/oauth/token", UriKind.Relative), content, Ct);
     }
 
     public async Task<string> TokenAsync(string? scope = null)
@@ -163,7 +163,8 @@ public sealed class TestAgent : IDisposable
         Func<string, string>? tamperBody = null,
         string? idempotencyKey = null,
         string? nonce = null,
-        string? signedTarget = null)
+        string? signedTarget = null,
+        HttpClient? via = null)
     {
         string json = body is null ? string.Empty : JsonSerializer.Serialize(body);
         byte[] signedBytes = Encoding.UTF8.GetBytes(json);
@@ -190,7 +191,7 @@ public sealed class TestAgent : IDisposable
 
         LastNonce = usedNonce;
         LastSignature = signature;
-        return await Client.SendAsync(request, Ct);
+        return await (via ?? Client).SendAsync(request, Ct);
     }
 
     /// <summary>The nonce of the last signed request; pass it back to reproduce that exact signature.</summary>

@@ -81,6 +81,11 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
 
     private async Task<string?> VerifyAsync(HttpContext context, AuthenticatedAgent caller, BufferedBody body, PublicUrls urls, IUseOnceStore useOnce, DateTimeOffset now)
     {
+        if (!urls.IsPublicOrigin(context))
+        {
+            return $"Send signed requests to {urls.BaseUrl(context)}; signatures are bound to that origin.";
+        }
+
         if (!SignatureInput.TryParse(context.Request.Headers["Signature-Input"], out SignatureInput? input) || input is null)
         {
             return "Sign the request (RFC 9421): send one Signature-Input member covering @method, @target-uri and content-digest with created, keyid and nonce.";

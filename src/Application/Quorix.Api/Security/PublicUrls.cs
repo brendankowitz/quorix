@@ -10,7 +10,8 @@ namespace Quorix.Api.Security;
 /// <summary>
 /// The URLs credentials are bound to: the token endpoint (a client assertion's audience) and a request's
 /// <c>@target-uri</c>. Both come from <see cref="ApiOptions.PublicBaseUrl"/>, never from request headers,
-/// except in Development, where the request's own scheme and host stand in.
+/// except in Development, where the request's own scheme and host stand in. <see cref="IsPublicOrigin"/>
+/// checks that a request actually arrived there.
 /// </summary>
 public sealed class PublicUrls(IOptions<ApiOptions> options, IHostEnvironment environment)
 {
@@ -41,4 +42,27 @@ public sealed class PublicUrls(IOptions<ApiOptions> options, IHostEnvironment en
     }
 
     public string Authority(HttpContext context) => new Uri(BaseUrl(context)).Authority.ToLowerInvariant();
+
+    /// <summary>
+    /// True when the request arrived at the public origin: its scheme (after the trusted proxy's
+    /// <c>X-Forwarded-Proto</c>) and host and port match <see cref="ApiOptions.PublicBaseUrl"/>. Signatures
+    /// and assertions are bound to that origin, so a request that reached the API by another address (the
+    /// platform's own host name, or plain HTTP) is refused before any signature is checked. Always true in
+    /// Development without a configured origin, where the request's own origin stands in.
+    /// </summary>
+    public bool IsPublicOrigin(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (_base is null)
+        {
+            return true;
+        }
+
+        HostString host = context.Request.Host;
+        int port = host.Port ?? (string.Equals(context.Request.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ? 443
+            : string.Equals(context.Request.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ? 80 : -1);
+        return string.Equals(context.Request.Scheme, _base.Scheme, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(host.Host, _base.IdnHost, StringComparison.OrdinalIgnoreCase)
+            && port == _base.Port;
+    }
 }

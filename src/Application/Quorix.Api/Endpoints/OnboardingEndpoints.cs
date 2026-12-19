@@ -106,6 +106,11 @@ internal static class OnboardingEndpoints
     private static async Task<IResult> TokenAsync(HttpContext context, ClientAssertions assertions, AccessTokens tokens, PublicUrls urls, CancellationToken cancellationToken)
     {
         context.Response.Headers.CacheControl = "no-store";
+        if (!urls.IsPublicOrigin(context))
+        {
+            return OAuthError("invalid_request", $"Request tokens at {urls.TokenEndpoint(context)}; assertions are bound to that origin.");
+        }
+
         if (!context.Request.HasFormContentType)
         {
             return OAuthError("invalid_request", "Send application/x-www-form-urlencoded.");

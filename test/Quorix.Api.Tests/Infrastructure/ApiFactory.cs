@@ -58,9 +58,10 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     /// <summary>Extra registrations (test doubles), applied before storage; set it before the first client.</summary>
     public Action<IServiceCollection>? TestServices { get; set; }
 
-    public HttpClient Client(string peer = "203.0.113.10")
+    /// <summary>A client calling the API at its public origin (<see cref="BaseUrl"/>), or at <paramref name="origin"/>.</summary>
+    public HttpClient Client(string peer = "203.0.113.10", Uri? origin = null)
     {
-        HttpClient client = CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        HttpClient client = CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false, BaseAddress = origin ?? new Uri(BaseUrl) });
         client.DefaultRequestHeaders.Add(PeerHeader, peer);
         return client;
     }

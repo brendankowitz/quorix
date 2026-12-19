@@ -55,6 +55,22 @@ public sealed class AgentAuthenticationTests : IClassFixture<ApiFactory>
 
     public static TheoryData<string> BadAssertions() => ["audience", "audience_path", "alg_hs256", "alg_none", "lifetime", "unknown_key", "expired", "issuer"];
 
+    [Fact]
+    public async Task GivenAValidAssertion_WhenSentToAnOriginOtherThanThePublicOne_ThenNoTokenIsIssued()
+    {
+        // Arrange: the assertion names https://api.test/v1/oauth/token, but reaches the platform's own host name.
+        using HttpClient elsewhere = _factory.Client(origin: new Uri("https://quorix-api.example.azurecontainerapps.io"));
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+
+        // Act
+        using HttpResponseMessage response = await agent.RequestTokenAsync(via: elsewhere);
+        JsonObject body = await TestAgent.Json(response);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest, body.ToJsonString());
+        ((string)body["error"]!).ShouldBe("invalid_request");
+    }
+
     [Theory]
     [MemberData(nameof(BadAssertions))]
     public async Task GivenAFaultyAssertion_WhenATokenIsRequested_ThenItIsRefusedAsInvalidClient(string fault)
