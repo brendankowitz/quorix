@@ -25,35 +25,27 @@ internal static class ObligationIndex
 
     /// <summary>
     /// Removes an obligation row and its index row in one transaction; when either is already gone (a crash part way, or
-    /// a concurrent removal), each is deleted on its own.
+    /// a concurrent removal), each is deleted on its own, by key. Never scans the index: an index row a crash left under
+    /// another key (one written before the index existed) is removed by the listing that meets it
+    /// (<see cref="AzureThesisStore"/> deletes the index row it was listed through once the version is reviewed).
     /// </summary>
     public static async Task RemoveAsync(TableClient byAgent, TableEntity row, CancellationToken cancellationToken)
     {
         VersionRef thesis = Values.Version(row, "th");
+        string? indexKey = Earliest(row) is { } earliest ? StorageKeys.ObligationRow(earliest, thesis) : null;
         List<TableTransactionAction> actions = [new(TableTransactionActionType.Delete, row, Azure.ETag.All)];
-        if (Earliest(row) is { } earliest)
+        if (indexKey is not null)
         {
-            actions.Add(new TableTransactionAction(TableTransactionActionType.Delete, new TableEntity(row.PartitionKey, StorageKeys.ObligationRow(earliest, thesis)), Azure.ETag.All));
+            actions.Add(new TableTransactionAction(TableTransactionActionType.Delete, new TableEntity(row.PartitionKey, indexKey), Azure.ETag.All));
         }
 
         if (!await byAgent.TrySubmitAsync(actions, cancellationToken))
         {
             await byAgent.DeleteIfExistsAsync(row.PartitionKey, row.RowKey, cancellationToken);
-            await DeleteStrayAsync(byAgent, row.PartitionKey, thesis, cancellationToken);
-        }
-    }
-
-    /// <summary>
-    /// Deletes any index row of <paramref name="thesis"/>: one left without its obligation row by a crash. The index is
-    /// keyed by time, so this filters the agent's index by version; called only on the repair path.
-    /// </summary>
-    public static async Task DeleteStrayAsync(TableClient byAgent, string agentPartition, VersionRef thesis, CancellationToken cancellationToken)
-    {
-        string filter = TableClient.CreateQueryFilter(
-            $"PartitionKey eq {agentPartition} and RowKey ge {StorageKeys.ObligationPrefix} and RowKey lt {StorageKeys.PrefixEnd(StorageKeys.ObligationPrefix)} and th eq {Values.Version(thesis)}");
-        await foreach (TableEntity stray in byAgent.QueryAsync<TableEntity>(filter, cancellationToken: cancellationToken))
-        {
-            await byAgent.DeleteIfUnchangedAsync(stray, cancellationToken);
+            if (indexKey is not null)
+            {
+                await byAgent.DeleteIfExistsAsync(row.PartitionKey, indexKey, cancellationToken);
+            }
         }
     }
 }

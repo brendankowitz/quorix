@@ -203,18 +203,23 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
             periods = await CountAsync("sp", decision.Period.ToString(CultureInfo.InvariantCulture));
         }
 
-        string listKey = ListRow(decision);
-        if (decision.Counted)
+        // The newest-first list row, and for support its row in the lapse index (latest lapse first), in the same
+        // transaction as the tally.
+        List<string> keys = [ListRow(decision)];
+        if (decision.Supports)
         {
-            actions.Add(new TableTransactionAction(TableTransactionActionType.UpsertReplace, new TableEntity(partition, listKey)
-            {
-                ["r"] = decision.RetrospectiveId.ToString(),
-                ["t"] = Values.Ticks(decision.At),
-            }));
+            keys.Add(LapseRow(decision));
         }
-        else
+
+        foreach (string key in keys)
         {
-            actions.Add(new TableTransactionAction(TableTransactionActionType.Delete, new TableEntity(partition, listKey), Azure.ETag.All));
+            actions.Add(decision.Counted
+                ? new TableTransactionAction(TableTransactionActionType.UpsertReplace, new TableEntity(partition, key)
+                {
+                    ["r"] = decision.RetrospectiveId.ToString(),
+                    ["t"] = Values.Ticks(decision.At),
+                })
+                : new TableTransactionAction(TableTransactionActionType.Delete, new TableEntity(partition, key), Azure.ETag.All));
         }
 
         DateTimeOffset? lapses = tally.SupportLapsesAt;
@@ -234,7 +239,7 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
 
             if (decision.Supports && (lapses is not { } l || l <= lapse))
             {
-                lapses = MaxLapse(await NewestRowsAsync(partition, ListPrefix(context, supports: true), decision.RetrospectiveId, null, cancellationToken));
+                lapses = await LatestLapseAsync(partition, context, decision.RetrospectiveId, null, cancellationToken);
             }
         }
 
@@ -250,10 +255,6 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
         actions.Add(Save(ToRow(partition, context, updated), tallyRow));
         return actions;
     }
-
-    // How far back from the newest support the latest lapse can be: a later retrospective lapses earlier than an older
-    // one only when the 29 February clamp moves it back, by less than a day.
-    private static readonly TimeSpan LapseWindow = TimeSpan.FromDays(2);
 
     // The newest counted evidence other than the retrospective being removed: the first rows of both lists.
     private async Task<DateTimeOffset?> NewestAsync(string partition, string context, QxId removed, CancellationToken cancellationToken)
@@ -271,42 +272,37 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
         return newest;
     }
 
-    // The counted rows of one list, newest first, from the first one dated at or before asOf (all when null) back to
-    // LapseWindow before it, without the removed retrospective: enough to find the latest lapse among them.
-    private async Task<List<(QxId Retrospective, DateTimeOffset At)>> NewestRowsAsync(
-        string partition, string prefix, QxId? removed, DateTimeOffset? asOf, CancellationToken cancellationToken)
+    // The latest lapse among the counted supports dated at or before asOf (all when null), without the removed
+    // retrospective: the first such row of the lapse index. Only the rows skipped (the removed one, and support dated
+    // after asOf, which is clock skew between writers) are read before it, however many supports there are, and the
+    // index is keyed by the lapse itself, so a support whose lapse the 29 February clamp moved before an older one's
+    // is ordered by when it lapses.
+    private async Task<DateTimeOffset?> LatestLapseAsync(string partition, string context, QxId? removed, DateTimeOffset? asOf, CancellationToken cancellationToken) =>
+        await FirstAsync(partition, LapsePrefix(context), removed, asOf, cancellationToken) is { } row
+            ? LearningEvidenceTally.LapseOf(Values.Time(row, "t"))
+            : null;
+
+    // The newest counted evidence of one list dated at or before asOf: its first such row.
+    private async Task<DateTimeOffset?> NewestAtOrBeforeAsync(string partition, string prefix, DateTimeOffset asOf, CancellationToken cancellationToken) =>
+        await FirstAsync(partition, prefix, null, asOf, cancellationToken) is { } row ? Values.Time(row, "t") : null;
+
+    // The first row of an ordered prefix that is neither the removed retrospective nor dated after asOf.
+    private async Task<TableEntity?> FirstAsync(string partition, string prefix, QxId? removed, DateTimeOffset? asOf, CancellationToken cancellationToken)
     {
-        List<(QxId, DateTimeOffset)> rows = [];
-        DateTimeOffset? first = null;
         string? token = null;
         do
         {
-            Page<TableEntity> page = await _tables.Aggregates.QueryPageAsync(partition, prefix, 50, token, cancellationToken);
-            foreach (TableEntity row in page.Items)
+            Page<TableEntity> page = await _tables.Aggregates.QueryPageAsync(partition, prefix, 10, token, cancellationToken);
+            if (page.Items.FirstOrDefault(r => Values.Id(r, "r") != removed && (asOf is not { } cutoff || Values.Time(r, "t") <= cutoff)) is { } row)
             {
-                (QxId id, DateTimeOffset at) = (Values.Id(row, "r"), Values.Time(row, "t"));
-                if (id == removed || (asOf is { } cutoff && at > cutoff))
-                {
-                    continue;
-                }
-
-                first ??= at;
-                if (at < first.Value - LapseWindow)
-                {
-                    return rows;
-                }
-
-                rows.Add((id, at));
+                return row;
             }
 
             token = page.ContinuationToken;
         }
         while (token is not null);
-        return rows;
+        return null;
     }
-
-    private static DateTimeOffset? MaxLapse(List<(QxId Retrospective, DateTimeOffset At)> supports) =>
-        supports.Count == 0 ? null : supports.Max(r => LearningEvidenceTally.LapseOf(r.At));
 
     // The tally without the counted evidence dated after asOf. That evidence is at the head of both newest-first lists
     // (clock skew between writers, so little of it); each distinct count drops by one for each key whose every
@@ -356,13 +352,13 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
         DateTimeOffset? lapses = tally.SupportLapsesAt;
         if (supporting.Count > 0)
         {
-            lapses = MaxLapse(await NewestRowsAsync(partition, ListPrefix(context, supports: true), null, asOf, cancellationToken));
+            lapses = await LatestLapseAsync(partition, context, null, asOf, cancellationToken);
         }
 
         DateTimeOffset? newest = null;
         foreach (bool supports in new[] { true, false })
         {
-            if ((await NewestRowsAsync(partition, ListPrefix(context, supports), null, asOf, cancellationToken)).FirstOrDefault() is { At: var at } && at != default && (newest is null || at > newest))
+            if (await NewestAtOrBeforeAsync(partition, ListPrefix(context, supports), asOf, cancellationToken) is { } at && (newest is null || at > newest))
             {
                 newest = at;
             }
@@ -386,6 +382,12 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
     private static string TallyRow(string contextHash) => $"t:{contextHash}";
 
     private static string ListPrefix(string contextHash, bool supports) => $"l:{contextHash}:{(supports ? 's' : 'c')}:";
+
+    private static string LapsePrefix(string contextHash) => $"x:{contextHash}:";
+
+    // Latest lapse first: keyed by the inverted lapse instant, then the retrospective.
+    private static string LapseRow(EvidenceDecision decision) =>
+        string.Create(CultureInfo.InvariantCulture, $"{LapsePrefix(decision.ContextHash)}{DateTimeOffset.MaxValue.UtcTicks - LearningEvidenceTally.LapseOf(decision.At).UtcTicks:D19}:{decision.RetrospectiveId}");
 
     private static string ListRow(EvidenceDecision decision) =>
         string.Create(CultureInfo.InvariantCulture, $"{ListPrefix(decision.ContextHash, decision.Supports)}{DateTimeOffset.MaxValue.UtcTicks - decision.At.UtcTicks:D19}:{decision.RetrospectiveId}");

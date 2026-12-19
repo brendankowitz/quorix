@@ -373,6 +373,31 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAStrayIndexRowOfAReviewedVersion_WhenItIsReadByPointAndThenListed_ThenOnlyTheListingRemovesIt()
+    {
+        // Arrange: a crash between the review's two deletions left the index row without its obligation row.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        await storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(thesis.Ref, thesis.AgentId), Samples.Hash("r"), Ct);
+        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
+        string index = StorageKeys.ObligationRow(thesis.ExpiresAt.UtcTicks, thesis.Ref);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, index) { ["th"] = $"{thesis.Id}:1" }, cancellationToken: Ct);
+        DateTimeOffset after = thesis.ExpiresAt.AddDays(1);
+
+        // Act
+        RetrospectiveDue? read = await storage.Theses.GetAwaitingRetrospectiveAsync(thesis.Ref, after, Ct);
+        bool keptByPointRead = (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, index, cancellationToken: Ct)).HasValue;
+        IReadOnlyList<RetrospectiveDue> listed = await storage.Theses.AllAwaitingAsync(thesis.AgentId, after, Ct);
+
+        // Assert
+        read.ShouldBeNull();
+        keptByPointRead.ShouldBeTrue("a point read deletes by key only what it was listed through, and scans nothing");
+        listed.ShouldBeEmpty();
+        (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, index, cancellationToken: Ct)).HasValue.ShouldBeFalse("the listing removes the stray it meets");
+    }
+
+    [Fact]
     public async Task GivenAnObligationProjectedBeforeTheIndexExisted_WhenTheIndexIsRepaired_ThenItIsListedOnce()
     {
         // Arrange: rewind a projected version to the shape before the obligation index: the row, no index row.

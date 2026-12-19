@@ -666,10 +666,12 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         {
             // A crash between MarkReviewed's two deletions can leave an index row without its obligation row. An absent
             // row may also be a projection not landed yet, which writes both rows: only the immutable reviewed marker
-            // says the version owes nothing, so strays are removed only once it exists.
-            if (await IsReviewedAsync(thesis, cancellationToken))
+            // says the version owes nothing, so a stray is removed only once it exists, and only the index row this
+            // check was listed through (one key, never a scan). A point read of a reviewed version, the common case,
+            // leaves strays to the listing that meets them.
+            if (index is not null && await IsReviewedAsync(thesis, cancellationToken))
             {
-                await ObligationIndex.DeleteStrayAsync(_tables.ByAgent, agent, thesis, cancellationToken);
+                await _tables.ByAgent.DeleteIfUnchangedAsync(index, cancellationToken);
             }
 
             return null;

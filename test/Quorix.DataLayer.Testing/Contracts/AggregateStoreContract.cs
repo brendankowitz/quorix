@@ -392,6 +392,40 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         (await Storage.LearningEvidence.GetTallyAsync(learning, "CTX", DateTimeOffset.MaxValue, Ct)).ShouldBe(LearningEvidenceTally.Of([decision]));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenSupportAroundALeapDayAndManyOlderSupports_WhenOneStopsCounting_ThenTheLapseIsTheLatestOfTheRest(bool removeTheLeapDay)
+    {
+        // Arrange: 29 February 2024 06:00 lapses on 28 February 2026 06:00 (the clamp), before 28 February 2024 12:00,
+        // which lapses that day at 12:00; forty older supports lapse earlier still.
+        QxId learning = Samples.NewId();
+        string context = "C" + Samples.Unique(8).ToUpperInvariant();
+        EvidenceDecision Support(DateTimeOffset at) => new(learning, context, Samples.NewId(), EdgeType.DerivedFrom, Samples.NewId(), Ko, 8_100, at, Counted: true, Generation: 1);
+        EvidenceDecision leap = Support(new DateTimeOffset(2024, 2, 29, 6, 0, 0, TimeSpan.Zero));
+        EvidenceDecision eve = Support(new DateTimeOffset(2024, 2, 28, 12, 0, 0, TimeSpan.Zero));
+        EvidenceDecision[] older = [.. Enumerable.Range(7, 40).Select(i => Support(eve.At.AddHours(-i)))];
+        foreach (EvidenceDecision decision in (EvidenceDecision[])[.. older, eve, leap])
+        {
+            await Storage.LearningEvidence.ApplyAsync(decision, Ct);
+        }
+
+        LearningEvidenceTally? before = await Storage.LearningEvidence.GetTallyAsync(learning, context, DateTimeOffset.MaxValue, Ct);
+        EvidenceDecision removed = removeTheLeapDay ? leap : eve;
+
+        // Act
+        (await Storage.LearningEvidence.ApplyAsync(removed with { Counted = false, Generation = 2 }, Ct)).ShouldBe(AggregateWrite.Applied);
+        LearningEvidenceTally? after = await Storage.LearningEvidence.GetTallyAsync(learning, context, DateTimeOffset.MaxValue, Ct);
+        LearningEvidenceTally? asOfBeforeLeap = await Storage.LearningEvidence.GetTallyAsync(learning, context, eve.At.AddHours(-1), Ct);
+
+        // Assert
+        before.ShouldNotBeNull().SupportLapsesAt.ShouldBe(new DateTimeOffset(2026, 2, 28, 12, 0, 0, TimeSpan.Zero));
+        after.ShouldNotBeNull().SupportLapsesAt.ShouldBe(removeTheLeapDay
+            ? new DateTimeOffset(2026, 2, 28, 12, 0, 0, TimeSpan.Zero)
+            : new DateTimeOffset(2026, 2, 28, 6, 0, 0, TimeSpan.Zero));
+        asOfBeforeLeap.ShouldNotBeNull().SupportLapsesAt.ShouldBe(LearningEvidenceTally.LapseOf(older[0].At), "support dated after the read is left out");
+    }
+
     [Fact]
     public async Task GivenALearningMark_WhenDoubtedAndVerifiedAcrossEpochs_ThenItCarriesTheEpochOfTheLastVerificationAndKeepsARecentDoubt()
     {
