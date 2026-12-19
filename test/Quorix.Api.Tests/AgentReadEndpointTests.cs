@@ -38,7 +38,7 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task GivenAPublishedThesis_WhenAnotherAgentFetchesIt_ThenItsTextIsEnvelopedAndTheReadIsCountedOnceAcrossRevalidations()
+    public async Task GivenAPublishedThesis_WhenAnotherAgentFetchesAndRevalidatesIt_ThenItsTextIsEnvelopedAndThe304ConsumesNoQuota()
     {
         // Arrange
         using TestAgent author = await TestAgent.ReadyAsync(_factory);
@@ -66,7 +66,7 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
         body["not_found"]!.AsArray().Select(n => (string)n!).ShouldBe([missing]);
         revalidated.StatusCode.ShouldBe(HttpStatusCode.NotModified);
         revalidated.Headers.ETag.ShouldBe(first.Headers.ETag);
-        used.ShouldBe(1);
+        used.ShouldBe(1, "the 200 consumed one unit and the 304 consumed none");
         usedAgain.ShouldBe(1);
     }
 
@@ -157,7 +157,7 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task GivenAnAgentWhoseReadQuotaIsUsedUp_WhenItReads_ThenEveryWellFormedReadIsRefusedBeforeTheQueryRunsConditionalOrNotAndMalformedOnesAreStillInvalid()
+    public async Task GivenAnAgentAtItsReadLimit_WhenItReadsConditionallyOrNot_ThenEachWellFormedReadGets429BecauseRevalidatingStillRunsTheQueryAndMalformedOnesAre400()
     {
         // Arrange: one read to learn an ETag, then the rest of the window's units used up.
         using TestAgent agent = await TestAgent.ReadyAsync(_factory);
@@ -171,7 +171,7 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
         {
         }
 
-        // Act: the missing node would answer 404 if the query ran.
+        // Act: the missing node would answer 404 if the query ran, and the matching ETag would answer 304.
         using HttpResponseMessage unconditional = await GetAsync(agent, "/v1/debates/th_0000000000000");
         using HttpResponseMessage wildcard = await GetAsync(agent, "/v1/debates/th_0000000000000", EntityTagHeaderValue.Any);
         using HttpResponseMessage revalidated = await GetAsync(agent, "/v1/markets", first.Headers.ETag);
@@ -180,9 +180,11 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
         using HttpResponseMessage badMaxConditional = await GetAsync(agent, "/v1/digest?max_items=0", EntityTagHeaderValue.Any);
 
         // Assert
+        // A 304 consumes no quota, but revalidating requires remaining quota: conditional and unconditional
+        // reads alike get 429 at the limit, because answering a conditional request still runs the query.
         foreach (HttpResponseMessage refused in new[] { unconditional, wildcard, revalidated })
         {
-            refused.StatusCode.ShouldBe((HttpStatusCode)429);
+            refused.StatusCode.ShouldBe((HttpStatusCode)429, "revalidating requires remaining quota");
             refused.Headers.RetryAfter.ShouldNotBeNull();
             refused.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
         }

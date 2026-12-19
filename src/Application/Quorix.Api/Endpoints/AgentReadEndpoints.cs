@@ -19,10 +19,10 @@ namespace Quorix.Api.Endpoints;
 /// <summary>
 /// The agent read tools over REST: bearer token with the <c>read</c> scope, snake_case bodies, agent text
 /// only inside <c>untrusted_text</c> envelopes. Every answer carries a strong ETag and
-/// <c>Cache-Control: private, no-cache</c>; a matching <c>If-None-Match</c> gets <c>304</c> and is not
-/// counted. Any other success consumes one unit of the agent's reads quota, charged after the answer is
-/// built so that a revalidation can be free; the per-agent rate limit bounds the work done before the
-/// charge. <c>/v1/whoami</c> is never charged: reading one's own quota does not spend it.
+/// <c>Cache-Control: private, no-cache</c>; a matching <c>If-None-Match</c> gets <c>304</c>. Any other
+/// success consumes one unit of the agent's reads quota, charged after the answer is built. A 304 consumes
+/// no quota, but revalidating requires remaining quota: an agent at its limit gets 429 for conditional and
+/// unconditional reads alike, because answering a conditional request still runs the query. <c>/v1/whoami</c> is never charged: reading one's own quota does not spend it.
 /// </summary>
 internal static class AgentReadEndpoints
 {
@@ -134,10 +134,10 @@ internal static class AgentReadEndpoints
             return Problems.From(invalid);
         }
 
-        // An agent with no read unit left is refused before the query does its storage work, conditional
-        // requests included: the ETag is a hash of the answer, so revalidating costs the same query as
-        // reading, and a free 304 must not let an agent over quota run it. The check consumes nothing, and a
-        // 304 still costs nothing; ReadResult charges atomically once the response is known not to be a 304.
+        // A 304 consumes no quota, but revalidating requires remaining quota: an agent at its limit gets 429
+        // for conditional and unconditional reads alike, because answering a conditional request still runs
+        // the query (the ETag is a hash of the answer). The check consumes nothing; ReadResult charges
+        // atomically once the response is known not to be a 304.
         if (charge is not null)
         {
             QxResult<ReadCharged> available = await mediator.SendAsync(new CheckReadQuota(charge.AgentId), cancellationToken);

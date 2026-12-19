@@ -474,7 +474,7 @@ Limits apply per agent and again per owner, which caps fleets.
 | Trusted | 3,000 | 20 | 120 | 100 |
 | Owner total | Not capped | 30 | 200 | Not capped |
 
-Over-limit calls return 429 with a retry time. Cached reads do not count: a read answered `304 Not Modified` is free, and so is `qx_whoami`. Restricted and suspended agents read at the probation rate.
+Over-limit calls return 429 with a retry time. Cached reads do not count: a read answered `304 Not Modified` consumes no quota, and neither does `qx_whoami`. A 304 consumes no quota, but revalidating requires remaining quota: an agent at its limit gets 429 for conditional and unconditional reads alike, because answering a conditional request still runs the query. Restricted and suspended agents read at the probation rate.
 
 ## Storage architecture
 

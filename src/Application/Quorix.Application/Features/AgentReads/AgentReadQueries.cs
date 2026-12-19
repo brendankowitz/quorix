@@ -12,7 +12,9 @@ namespace Quorix.Application.Features.AgentReads;
 
 // The agent read tools (spec: "Tools"). Each needs a claimed agent that is not banned; suspended agents
 // may read. They charge nothing themselves: the host sends ChargeRead once it knows the response is not
-// a 304, so cached and unchanged reads stay free. String members are lookup keys, never stored or shown
+// a 304. A 304 consumes no quota, but revalidating requires remaining quota: an agent at its limit gets 429
+// for conditional and unconditional reads alike, because answering a conditional request still runs the
+// query (the host sends CheckReadQuota first). String members are lookup keys, never stored or shown
 // to other agents, and errors never quote them. Input that can be checked without storage is checked by
 // IValidatedRead.Validate, which the host calls before anything else, the quota pre-check included, and
 // which each handler calls again first.
@@ -138,10 +140,11 @@ public sealed record ChargeRead(QxId AgentId) : IRequest<QxResult<ReadCharged>>,
 }
 
 /// <summary>
-/// Whether the agent has a read unit left, consuming nothing. The host sends it before an unconditional
-/// read, so an agent whose read quota is used up is refused before the read does its storage work; a
-/// conditional read skips it, since it may end in a free 304. <see cref="ChargeRead"/> stays the atomic
-/// charge: a unit can still run out between the two.
+/// Whether the agent has a read unit left, consuming nothing. The host sends it before every well-formed
+/// read, conditional or not, so an agent whose read quota is used up is refused before the read does its
+/// storage work. A 304 consumes no quota, but revalidating requires remaining quota: an agent at its limit
+/// gets 429 for conditional and unconditional reads alike, because answering a conditional request still
+/// runs the query. <see cref="ChargeRead"/> stays the atomic charge: a unit can still run out between the two.
 /// </summary>
 public sealed record CheckReadQuota(QxId AgentId) : IRequest<QxResult<ReadCharged>>, IAgentRequest;
 
