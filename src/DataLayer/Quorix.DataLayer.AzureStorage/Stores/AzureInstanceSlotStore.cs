@@ -2,7 +2,6 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Globalization;
-using Azure;
 using Azure.Data.Tables;
 using Quorix.DataLayer.AzureStorage.Mapping;
 using Quorix.DataLayer.AzureStorage.Tables;
@@ -45,9 +44,6 @@ public sealed class AzureInstanceSlotStore(StorageTables tables) : IInstanceSlot
         ConditionalWriteResult replaced = await _tables.InstanceSlots.TryReplaceAsync(Write(lease), expected, cancellationToken);
         return replaced.Status == ConditionalWriteStatus.Updated ? new Versioned<InstanceSlotLease>(lease, replaced.Version!.Value) : null;
     }
-
-    public Task ReleaseAsync(string pool, int slot, VersionToken expected, CancellationToken cancellationToken) =>
-        _tables.InstanceSlots.DeleteIfUnchangedAsync(new TableEntity(pool, Row(slot)) { ETag = new ETag(expected.Value) }, cancellationToken);
 
     private static string Row(int slot) => slot.ToString("D2", CultureInfo.InvariantCulture);
 

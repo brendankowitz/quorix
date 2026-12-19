@@ -44,29 +44,32 @@ public abstract class InstanceSlotStoreContract(IStorageFactory factory) : Stora
 
         // Act
         Versioned<InstanceSlotLease>? staleRenewal = await Store.TryRenewAsync(old.Value with { ExpiresAt = Now.AddMinutes(10) }, old.Version, Ct);
-        await Store.ReleaseAsync(pool, 0, old.Version, Ct);
+        Versioned<InstanceSlotLease>? staleRelease = await Store.TryRenewAsync(old.Value with { ExpiresAt = Now.AddMinutes(2) }, old.Version, Ct);
         Versioned<InstanceSlotLease>? third = await Store.TryClaimAsync(new InstanceSlotLease(pool, 0, "third", Now.AddMinutes(6)), Now.AddMinutes(3), Ct);
         Versioned<InstanceSlotLease>? renewal = await Store.TryRenewAsync(current.Value with { ExpiresAt = Now.AddMinutes(9) }, current.Version, Ct);
 
         // Assert
         staleRenewal.ShouldBeNull();
+        staleRelease.ShouldBeNull();
         third.ShouldBeNull();
         renewal.ShouldNotBeNull().Value.ExpiresAt.ShouldBe(Now.AddMinutes(9));
     }
 
     [Fact]
-    public async Task GivenAReleasedSlot_WhenClaimed_ThenItIsFreeAtOnce()
+    public async Task GivenALeaseShortenedOnRelease_WhenClaimed_ThenItIsFreeOnlyAfterTheShortenedExpiry()
     {
         // Arrange
         string pool = Pool();
         Versioned<InstanceSlotLease> held = (await Store.TryClaimAsync(new InstanceSlotLease(pool, 15, "a", Now.AddMinutes(1)), Now, Ct)).ShouldNotBeNull();
+        (await Store.TryRenewAsync(held.Value with { ExpiresAt = Now.AddSeconds(20) }, held.Version, Ct)).ShouldNotBeNull();
 
         // Act
-        await Store.ReleaseAsync(pool, 15, held.Version, Ct);
-        Versioned<InstanceSlotLease>? next = await Store.TryClaimAsync(new InstanceSlotLease(pool, 15, "b", Now.AddMinutes(1)), Now, Ct);
+        Versioned<InstanceSlotLease>? early = await Store.TryClaimAsync(new InstanceSlotLease(pool, 15, "b", Now.AddMinutes(1)), Now.AddSeconds(10), Ct);
+        Versioned<InstanceSlotLease>? after = await Store.TryClaimAsync(new InstanceSlotLease(pool, 15, "b", Now.AddMinutes(2)), Now.AddSeconds(21), Ct);
 
         // Assert
-        next.ShouldNotBeNull().Value.Holder.ShouldBe("b");
+        early.ShouldBeNull();
+        after.ShouldNotBeNull().Value.Holder.ShouldBe("b");
     }
 
     [Fact]

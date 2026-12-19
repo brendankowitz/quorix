@@ -100,7 +100,7 @@ public sealed class InstanceSlotLeaserTests
     }
 
     [Fact]
-    public async Task GivenAHeldSlot_WhenReleased_ThenAnotherProcessCanClaimItAtOnce()
+    public async Task GivenAHeldSlot_WhenReleased_ThenAnotherProcessCanClaimItOnlyAfterTheSafetyMargin()
     {
         // Arrange
         FakeTimeProvider clock = new(Start);
@@ -116,9 +116,13 @@ public sealed class InstanceSlotLeaserTests
         // Act
         await processes[0].ReleaseAsync();
         await late.TickAsync(Ct);
+        bool heldAtOnce = late.IsHolding;
+        clock.Advance(InstanceSlotLeaser.SafetyMargin + TimeSpan.FromSeconds(1));
+        await late.TickAsync(Ct);
 
         // Assert
         processes[0].IsHolding.ShouldBeFalse();
+        heldAtOnce.ShouldBeFalse();
         late.IsHolding.ShouldBeTrue();
     }
 

@@ -31,20 +31,6 @@ internal sealed class FakeInstanceSlotStore : IInstanceSlotStore
         }
     }
 
-    public Task ReleaseAsync(string pool, int slot, VersionToken expected, CancellationToken cancellationToken)
-    {
-        lock (_gate)
-        {
-            ThrowIfUnreachable();
-            if (_slots.TryGetValue((pool, slot), out Versioned<InstanceSlotLease>? stored) && stored.Version == expected)
-            {
-                _slots.Remove((pool, slot));
-            }
-
-            return Task.CompletedTask;
-        }
-    }
-
     /// <summary>Overwrites a slot as another process would after taking it over.</summary>
     public void Steal(string pool, int slot, DateTimeOffset expiresAt)
     {

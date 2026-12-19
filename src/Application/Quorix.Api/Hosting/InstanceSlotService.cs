@@ -13,8 +13,20 @@ namespace Quorix.Api.Hosting;
 /// while this process holds an ID instance (always, when <c>Api:InstanceId</c> fixes one). Requests that
 /// would mint an ID while none is held get 503.
 /// </summary>
-public sealed class InstanceSlotService(ILifetimeScope scope, StorageStartup storage) : BackgroundService, IHealthCheck
+/// <remarks>
+/// The lease outlives the host's stop: requests still draining when the server stops may mint IDs, so the
+/// leaser keeps renewing until <see cref="IHostApplicationLifetime.ApplicationStopped"/>, which fires after
+/// every hosted service, the web server included, has stopped. Only then is the slot released, waiting at
+/// most <see cref="ReleaseWait"/>.
+/// </remarks>
+public sealed class InstanceSlotService(ILifetimeScope scope, StorageStartup storage, IHostApplicationLifetime lifetime) : IHostedService, IHealthCheck, IDisposable
 {
+    /// <summary>The longest shutdown waits for the release to reach storage.</summary>
+    public static readonly TimeSpan ReleaseWait = TimeSpan.FromSeconds(10);
+
+    private readonly CancellationTokenSource _stop = new();
+    private Task _loop = Task.CompletedTask;
+
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
         // A fixed Api:InstanceId registers options rather than a source; it is always held.
@@ -27,15 +39,41 @@ public sealed class InstanceSlotService(ILifetimeScope scope, StorageStartup sto
             : HealthCheckResult.Unhealthy("This process holds no ID instance; set Api:InstanceId or give it storage to lease one from."));
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    public Task StartAsync(CancellationToken cancellationToken)
     {
-        if (!scope.TryResolve(out InstanceSlotLeaser? leaser))
+        if (scope.TryResolve(out InstanceSlotLeaser? leaser))
+        {
+            _loop = RunAsync(leaser);
+            lifetime.ApplicationStopped.Register(ReleaseAfterDrain);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Does nothing: the lease is kept while the server drains and released after it has stopped.</summary>
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public void Dispose() => _stop.Dispose();
+
+    private async Task RunAsync(InstanceSlotLeaser leaser)
+    {
+        try
+        {
+            await storage.Initialized.WaitAsync(_stop.Token);
+        }
+        catch (OperationCanceledException)
         {
             return;
         }
 
-        await storage.Initialized.WaitAsync(stoppingToken);
-        await leaser.RunAsync(stoppingToken);
+        await leaser.RunAsync(_stop.Token);
+    }
+
+    // ApplicationStopped callbacks are synchronous; the bounded wait lets the release finish before exit.
+    private void ReleaseAfterDrain()
+    {
+        _stop.Cancel();
+        _loop.Wait(ReleaseWait);
     }
 }
 

@@ -14,9 +14,10 @@ public interface IInstanceSlotStore
     /// <summary>The stored lease when the slot was free or expired at <paramref name="now"/>; null when another holds it.</summary>
     Task<Versioned<InstanceSlotLease>?> TryClaimAsync(InstanceSlotLease lease, DateTimeOffset now, CancellationToken cancellationToken);
 
-    /// <summary>Extends a lease this process holds; null when the row changed (the slot was lost).</summary>
+    /// <summary>
+    /// Sets a new expiry on a lease this process holds (later to renew it; sooner to release it); null when
+    /// the row changed (the slot was lost). Release never deletes the row: it shortens the lease so the
+    /// next holder waits out the safety margin.
+    /// </summary>
     Task<Versioned<InstanceSlotLease>?> TryRenewAsync(InstanceSlotLease lease, VersionToken expected, CancellationToken cancellationToken);
-
-    /// <summary>Frees the slot if the row is unchanged since <paramref name="expected"/>.</summary>
-    Task ReleaseAsync(string pool, int slot, VersionToken expected, CancellationToken cancellationToken);
 }

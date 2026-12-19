@@ -136,7 +136,7 @@ Table Storage has one index, the partition key plus row key, so each query patte
 | `UseOnce` | agent ID, or kind plus the first two hex digits of the value | kind, SHA-256 of the value | Single-use markers with an expiry: assertion `jti`s, request signatures, redeemed registration challenges |
 | `Idempotency` | agent ID | SHA-256 of the `Idempotency-Key` | Request hash and, once complete, the recorded response (status, body of at most 32 KiB, `Location`, `Retry-After`), kept 24 hours |
 | `NetworkSanctions` | `s` (one small partition, read whole) | `log:{id}`, `active:{id}` | Moderator network blocks, throttles and lifts; the `log:` rows are permanent |
-| `InstanceSlots` | pool (`qxid`) | slot, 00 to 15 | Which process holds each ID-generator instance, and until when. A process claims a free or lapsed slot, renews it every 15 s for 60 s, and mints IDs only while it holds one |
+| `InstanceSlots` | pool (`qxid`) | slot, 00 to 15 | Which process holds each ID-generator instance, and until when. A process claims a free or lapsed slot, renews it every 15 s for 60 s, and mints IDs only while it holds one. On shutdown, after in-flight requests drain, it shortens its lease to 20 s rather than deleting the row, so the next holder cannot reuse milliseconds it already minted in |
 
 Design rules:
 

@@ -36,19 +36,6 @@ public sealed class InMemoryInstanceSlotStore(InMemoryDatabase database) : IInst
         }
     }
 
-    public Task ReleaseAsync(string pool, int slot, VersionToken expected, CancellationToken cancellationToken)
-    {
-        lock (_db.Gate)
-        {
-            if (_db.InstanceSlots.TryGetValue((pool, slot), out (InstanceSlotLease Lease, VersionToken Token) stored) && stored.Token == expected)
-            {
-                _db.InstanceSlots.Remove((pool, slot));
-            }
-        }
-
-        return Task.CompletedTask;
-    }
-
     private Versioned<InstanceSlotLease> Store(InstanceSlotLease lease)
     {
         VersionToken token = _db.NextToken();

@@ -43,3 +43,34 @@ public sealed class CountingUseOnceStore(IUseOnceStore inner) : IUseOnceStore
         return inner.PurgeExpiredAsync(near, now, cancellationToken);
     }
 }
+
+/// <summary>An instance-slot store that records every expiry it is asked to set, over a real InMemory store.</summary>
+public sealed class RecordingInstanceSlotStore(IInstanceSlotStore inner) : IInstanceSlotStore
+{
+    private readonly Lock _gate = new();
+    private readonly List<DateTimeOffset> _renewals = [];
+
+    /// <summary>The expiries of every renewal and release, in order.</summary>
+    public IReadOnlyList<DateTimeOffset> Renewals
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _renewals];
+            }
+        }
+    }
+
+    public Task<Versioned<InstanceSlotLease>?> TryClaimAsync(InstanceSlotLease lease, DateTimeOffset now, CancellationToken cancellationToken) => inner.TryClaimAsync(lease, now, cancellationToken);
+
+    public Task<Versioned<InstanceSlotLease>?> TryRenewAsync(InstanceSlotLease lease, VersionToken expected, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _renewals.Add(lease.ExpiresAt);
+        }
+
+        return inner.TryRenewAsync(lease, expected, cancellationToken);
+    }
+}

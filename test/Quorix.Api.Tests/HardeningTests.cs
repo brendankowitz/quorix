@@ -15,12 +15,14 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Quorix.Api.Hosting;
 using Quorix.Api.Idempotency;
 using Quorix.Api.Security;
 using Quorix.Api.Tests.Infrastructure;
+using Quorix.Application.Infrastructure;
 using Quorix.DataLayer.InMemory;
 using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Identifiers;
@@ -464,6 +466,44 @@ public sealed class HardeningTests
         write.StatusCode.ShouldBe(HttpStatusCode.Created, await write.Content.ReadAsStringAsync(Ct));
     }
 
+    [Fact]
+    public async Task GivenALeasedInstance_WhenTheHostStops_ThenTheSlotIsHeldThroughTheDrainAndReleasedAfter()
+    {
+        // Arrange
+        RecordingInstanceSlotStore store = new(new InMemoryInstanceSlotStore(new InMemoryDatabase()));
+        DrainProbe probe = new();
+        await using ApiFactory factory = new();
+        factory.Settings.Remove("Api:InstanceId");
+        factory.TestServices = services =>
+        {
+            services.AddSingleton<IInstanceSlotStore>(store);
+
+            // Registered first, so stopped last, after the slot service and the server: it sees the lease as
+            // the drain ends.
+            services.Insert(0, ServiceDescriptor.Singleton<IHostedService>(probe));
+        };
+        using (HttpClient client = factory.Client())
+        {
+            for (int attempt = 0; attempt < 100 && !await IsReadyAsync(client); attempt++)
+            {
+                await Task.Delay(50, Ct);
+            }
+        }
+
+        probe.Leaser = factory.Services.GetRequiredService<InstanceSlotLeaser>();
+        probe.Leaser.IsHolding.ShouldBeTrue();
+        DateTimeOffset stoppedAt = factory.Clock.GetUtcNow();
+
+        // Act
+        await factory.DisposeAsync();
+
+        // Assert
+        probe.HeldWhileStopping.ShouldBe(true);
+        probe.Leaser.IsHolding.ShouldBeFalse();
+        store.Renewals.ShouldNotBeEmpty();
+        store.Renewals[^1].ShouldBe(stoppedAt + InstanceSlotLeaser.SafetyMargin);
+    }
+
     private static string ForgedToken() =>
         AccessTokens.Prefix + QxId.Create(DateTimeOffset.UtcNow, 1, RandomNumberGenerator.GetInt32(4096)) + "." + Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
 
@@ -512,6 +552,29 @@ public sealed class HardeningTests
             builder.UseEnvironment("Production");
             builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(new Dictionary<string, string?>()));
             builder.ConfigureLogging(logging => logging.AddProvider(Logs));
+        }
+    }
+
+    private static async Task<bool> IsReadyAsync(HttpClient client)
+    {
+        using HttpResponseMessage response = await client.GetAsync(new Uri("/ready", UriKind.Relative), Ct);
+        return response.StatusCode == HttpStatusCode.OK;
+    }
+
+    /// <summary>A hosted service that notes, as it stops, whether this process still holds its ID instance.</summary>
+    private sealed class DrainProbe : IHostedService
+    {
+        public InstanceSlotLeaser? Leaser { get; set; }
+
+        public bool? HeldWhileStopping { get; private set; }
+
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken)
+        {
+            // The test host may stop its services more than once; the first stop is the drain.
+            HeldWhileStopping ??= Leaser?.IsHolding;
+            return Task.CompletedTask;
         }
     }
 }

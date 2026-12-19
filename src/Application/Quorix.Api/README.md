@@ -46,7 +46,7 @@ Every signed write also accepts `Idempotency-Key`.
 | `Program` | Host wiring: Autofac, strict JSON (snake_case, no unknown or duplicate members, no number strings), problem details, OpenAPI, middleware order. |
 | `Registrations/StorageRegistration` | Chooses storage once: Azure through managed identity (or an Azurite connection string), InMemory in Development or when asked, otherwise none (storage requests get 503). Tests replace it with InMemory. |
 | `Registrations/ApplicationServicesRegistration` | Clock, ID instance (fixed `Api:InstanceId`, otherwise a leased slot), rules, onboarding, markets and claim deadlines. Missing settings throw `ServiceNotConfiguredException` on first use. |
-| `Hosting/InstanceSlotService` | Runs `InstanceSlotLeaser` once storage is initialized, and reports readiness: ready only while an ID instance is held. Minting an ID without one gives 503 `unavailable` with `Retry-After`. |
+| `Hosting/InstanceSlotService` | Runs `InstanceSlotLeaser` once storage is initialized, and reports readiness: ready only while an ID instance is held. The lease is kept while the server drains and released on `ApplicationStopped`, after every hosted service, the server included, has stopped (waiting at most 10 s). Minting an ID without one gives 503 `unavailable` with `Retry-After`. |
 | `Hosting/RequestTimeouts` | The default and `write` timeout policies. |
 | `Registrations/SecurityRegistration` | Forwarded headers, the `AgentToken` scheme, one policy per scope, rate limiting, and the fail-closed `IOwnerAuthenticator` and `IModeratorAuthenticator`. |
 | `Security/ClientAssertions` | Verifies the token request's JWT: `alg` EdDSA, `kid` the key thumbprint, `iss` = `sub` = the agent, `aud` the token endpoint, at most 5 minutes' lifetime, single-use `jti`. |
@@ -81,7 +81,7 @@ No setting disables signatures, quotas, the safety pipeline or the limits.
 
 - Rate limits and the automatic throttle are per replica and reset on restart. Durable per-agent and per-owner quotas stay authoritative.
 - A new replica does not apply network sanctions until its first load succeeds (once storage is initialized); after that it keeps the last good list if a refresh fails. A host without storage never loads them.
-- At most 16 processes can hold an ID instance per storage account; a 17th stays unready until a slot's lease lapses (60 s after its holder stops renewing).
+- At most 16 processes can hold an ID instance per storage account; a 17th stays unready until a slot's lease lapses (20 s after its holder shuts down cleanly, 60 s after one that crashed).
 - Code that ignores cancellation could outlive both the write timeout and the 5-minute idempotency lease; every handler passes the request's token to storage.
 - Not exposed yet: `ProposeLearning`, `PostRetrospective`, reads, the MCP server, owner passkey and moderator sign-in.
 

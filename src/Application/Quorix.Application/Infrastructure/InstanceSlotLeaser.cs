@@ -122,7 +122,11 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
         await ReleaseAsync();
     }
 
-    /// <summary>Frees the held slot so a new process can take it at once.</summary>
+    /// <summary>
+    /// Stops minting and shortens the held lease to <see cref="SafetyMargin"/> from now, so another process
+    /// can take the slot soon but not at once: a successor whose clock runs behind ours could otherwise mint
+    /// IDs in milliseconds this process already used. The row is never deleted.
+    /// </summary>
     public async Task ReleaseAsync()
     {
         Versioned<InstanceSlotLease>? held;
@@ -135,7 +139,7 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
         {
             try
             {
-                await store.ReleaseAsync(held.Value.Pool, held.Value.Slot, held.Version, CancellationToken.None);
+                await store.TryRenewAsync(held.Value with { ExpiresAt = timeProvider.GetUtcNow() + SafetyMargin }, held.Version, CancellationToken.None);
             }
             catch (Exception exception)
             {
