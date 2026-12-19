@@ -64,9 +64,10 @@ public sealed class ListingReconciler(
     }
 
     /// <summary>
-    /// How long an announced side is kept when its version is never reconciled (the write was refused or abandoned):
-    /// <see cref="Features.ReplayAcceptedWrite.ReplayAcceptedWriteHandler.AbandonAfter"/>, by when an accepted write is
-    /// stored and its projection (which reconciles it) has run, or it never will be.
+    /// How long an announced side is kept while its home write has not been seen to land:
+    /// <see cref="Features.ReplayAcceptedWrite.ReplayAcceptedWriteHandler.AbandonAfter"/>, by when an accepted write
+    /// that never appeared is abandoned. It bounds only an absent home write: once the write is known to have landed
+    /// (<see cref="HoldAnnouncedAsync"/>), the side stays until its version, or a later one, is reconciled.
     /// </summary>
     public static readonly TimeSpan PendingFor = Features.ReplayAcceptedWrite.ReplayAcceptedWriteHandler.AbandonAfter;
 
@@ -77,10 +78,22 @@ public sealed class ListingReconciler(
     /// over a cut listing that cannot see the new version excludes an owner whose unlisted thesis is being revised to
     /// the opposite side of a listed one, and still excludes one revising away from an opposing side, since that side
     /// stays until the new version is reconciled. A pending side only ever excludes an owner, never counts one: consensus
-    /// counts only listed theses. Reconciling the stored version replaces it; one whose write is refused or abandoned
-    /// lapses after <see cref="PendingFor"/>.
+    /// counts only listed theses. Reconciling the stored version replaces it; one whose home write never lands (refused
+    /// or abandoned) lapses after <see cref="PendingFor"/>.
     /// </summary>
-    public async Task AnnounceAsync(Thesis thesis, CancellationToken cancellationToken)
+    public Task AnnounceAsync(Thesis thesis, CancellationToken cancellationToken) =>
+        PendAsync(thesis, timeProvider.GetUtcNow() + PendingFor, cancellationToken);
+
+    /// <summary>
+    /// Keeps the announced side of a version whose home write is known to have landed (the write returned stored or
+    /// already stored, or the replay found it) until that version, or a later one, is reconciled: however long its
+    /// projection is delayed, the side no longer lapses after <see cref="PendingFor"/>, only when the thesis expires.
+    /// Re-announces it, so a side whose announcement was lost or has lapsed is restored.
+    /// </summary>
+    public Task HoldAnnouncedAsync(Thesis thesis, CancellationToken cancellationToken) =>
+        PendAsync(thesis, DateTimeOffset.MaxValue, cancellationToken);
+
+    private async Task PendAsync(Thesis thesis, DateTimeOffset lapses, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(thesis);
         if (SideOf(thesis) == MarketSide.None)
@@ -88,7 +101,6 @@ public sealed class ListingReconciler(
             return;
         }
 
-        DateTimeOffset lapses = timeProvider.GetUtcNow() + PendingFor;
         (bool Hidden, long Generation) decision = await DecideAsync(thesis.AgentId, cancellationToken);
         await directions.ApplyAsync(
             new DirectionEntry(thesis.Instrument, thesis.Id, thesis.Version, thesis.OwnerId, SideOf(thesis), thesis.ExpiresAt < lapses ? thesis.ExpiresAt : lapses, Killed: false, decision.Hidden, decision.Generation)

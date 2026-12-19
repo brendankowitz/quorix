@@ -83,12 +83,14 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         EnforcementService enforcement = new(
             storage.Enforcement, storage.Agents, storage.Owners, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
         StandingReader standing = new(storage.Agents, storage.Enforcement, clock);
+        ListingReconciler listings = new(storage.Theses, storage.Directions, storage.TrackRecords, storage.VisibilityOutbox, standing, clock);
         ReplayAcceptedWriteHandler handler = new(
             storage.Theses,
             storage.Strategies,
             storage.Content,
             storage.Learnings,
-            new Projector(storage.Edges, storage.Due, new ListingReconciler(storage.Theses, storage.Directions, storage.TrackRecords, storage.VisibilityOutbox, standing, clock)),
+            new Projector(storage.Edges, storage.Due, listings),
+            listings,
             new LearningStateService(storage.Learnings, storage.LearningEvidence, storage.Content, standing, storage.Enforcement, storage.VisibilityOutbox, new AggregateReadiness(storage.Readiness, clock), clock, NullLogger<LearningStateService>.Instance),
             storage.Log,
             storage.Accepted,

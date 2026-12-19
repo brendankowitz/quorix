@@ -30,9 +30,16 @@ internal static class ThesisWrites
                 thesis.PublishedAt,
                 async ct =>
                 {
-                    // The side first, so the direction summary never lacks a side a stored version takes.
+                    // The side first, so the direction summary never lacks a side a stored version takes; held once the
+                    // version is stored, so a delayed projection cannot let it lapse before it is reconciled.
                     await listings.AnnounceAsync(thesis, ct);
-                    return await theses.PublishAsync(thesis, hash, ct);
+                    WriteOutcome outcome = await theses.PublishAsync(thesis, hash, ct);
+                    if (outcome != WriteOutcome.Conflict)
+                    {
+                        await listings.HoldAnnouncedAsync(thesis, ct);
+                    }
+
+                    return outcome;
                 },
                 ct => projector.ProjectThesisAsync(thesis, ct))
             {

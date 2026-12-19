@@ -12,6 +12,7 @@ using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Features;
 
@@ -37,6 +38,33 @@ public sealed class AuthoringTests
         Thesis v2 = (await host.Theses.GetAsync(first.Node.Id, 2, TestContext.Current.CancellationToken))!;
         v2.Supersedes.ShouldBe(new VersionRef(first.Node.Id, 1));
         hijack.IsSuccess.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenARevisionStoredButNotProjected_WhenItsProjectionIsDelayedPastTheAbandonWindow_ThenItsAnnouncedSideStaysUntilReconciled()
+    {
+        // Arrange: a BUY thesis, revised to SELL; the revision's home write lands but its projection fails.
+        using TestHost host = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt first = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)))).Value;
+        host.Theses.BeforeNextListingDecision = () => throw new InvalidOperationException("The projection stopped.");
+        await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(
+            new ReviseThesis(agentId, first.Node.Id, TestHost.Ko, host.Thesis(strategy) with { Action = ThesisAction.Sell })));
+        AcceptedWrite revision = host.Accepted.Enqueued.Single(m => m.Message.Node.Id == first.Node.Id && m.Message.Version == 2).Message;
+
+        // Act
+        host.Time.Advance(Quorix.Application.Features.ReplayAcceptedWrite.ReplayAcceptedWriteHandler.AbandonAfter + TimeSpan.FromMinutes(1));
+        OwnerDirections delayed = await host.Directions.GetOwnerAsync(TestHost.Ko, ownerId, ct);
+        (await host.SendAsync(new Quorix.Application.Features.ReplayAcceptedWrite.ReplayAcceptedWrite(revision))).IsSuccess.ShouldBeTrue();
+        OwnerDirections reconciled = await host.Directions.GetOwnerAsync(TestHost.Ko, ownerId, ct);
+
+        // Assert
+        (await host.Theses.GetAsync(first.Node.Id, 2, ct)).ShouldNotBeNull("the home write landed");
+        delayed.BothSidesAt(host.Time.GetUtcNow()).ShouldBeTrue("a stored version's side is held until it is reconciled, however late");
+        reconciled.BullUntil.ShouldBeNull("reconciling the SELL version replaces the BUY side");
+        reconciled.BearUntil.ShouldNotBeNull();
     }
 
     [Fact]
