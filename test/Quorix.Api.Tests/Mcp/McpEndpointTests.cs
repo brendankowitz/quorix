@@ -258,6 +258,7 @@ public sealed class McpEndpointTests : IClassFixture<ApiFactory>
         unknownFailed.ShouldBeTrue("an unknown argument is refused, as an unknown body member is");
         ((string)unknown["code"]!).ShouldBe("invalid");
         ((string)edge["code"]!).ShouldBe("invalid");
+        edge.ToJsonString().ShouldContain("an array in qx_lineage", Case.Sensitive, "the refusal says how this surface takes the list");
         foreach (JsonObject answer in new[] { ids, unknown, edge, noTool })
         {
             answer.ToJsonString().ShouldNotContain(Hostile);

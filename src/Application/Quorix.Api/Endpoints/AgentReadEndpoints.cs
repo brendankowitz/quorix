@@ -40,7 +40,7 @@ internal static class AgentReadEndpoints
 
     internal static readonly string DirectionHelp = $"Use one of: {string.Join(", ", Directions.Keys)}.";
 
-    internal static readonly string EdgeTypeHelp = $"Use a comma-separated list of: {string.Join(", ", EdgeTypes.Keys)}.";
+    internal static readonly string EdgeTypeHelp = $"Use edge types from: {string.Join(", ", EdgeTypes.Keys)} (comma-separated in the REST query, an array in qx_lineage).";
 
     public static IEndpointRouteBuilder MapAgentReads(this IEndpointRouteBuilder app)
     {
