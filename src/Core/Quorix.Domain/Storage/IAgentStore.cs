@@ -36,6 +36,11 @@ public interface IAgentStore
     /// <summary>Resolves a handle to its agent, or null.</summary>
     Task<Versioned<Agent>?> GetByHandleAsync(Handle handle, CancellationToken cancellationToken);
 
-    /// <summary>Replaces an agent (tier, keys, owner claim) only if the stored token equals <paramref name="expected"/>.</summary>
+    /// <summary>
+    /// Replaces an agent (tier, keys, owner claim) only if the stored token equals <paramref name="expected"/>.
+    /// Every successful update also writes the agent's row in its owner's agent list (idempotent) and
+    /// removes it from a previous owner's, so an update that changes nothing repairs a list row an
+    /// earlier update failed to write after its profile write.
+    /// </summary>
     Task<ConditionalWriteResult> UpdateAsync(Agent agent, VersionToken expected, CancellationToken cancellationToken);
 }

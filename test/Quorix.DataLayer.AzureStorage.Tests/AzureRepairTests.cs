@@ -178,6 +178,31 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAClaimWhoseOwnerListWriteFailedAfterTheProfile_WhenTheAgentIsUpdatedUnchanged_ThenTheListIsRepaired()
+    {
+        // Arrange: the Owners table fails, so the profile records the owner and the owner's list row is missing.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Owner owner = Samples.Owner();
+        await storage.Owners.CreateAsync(owner, Ct);
+        Agent agent = Samples.Agent(Samples.NewHandle());
+        await storage.Agents.TryReserveHandleAsync(agent.Handle, agent.Id, Samples.Now.AddDays(7), Samples.Now, Ct);
+        await storage.Agents.CreateAsync(agent, Ct);
+        Versioned<Agent> unclaimed = (await storage.Agents.GetAsync(agent.Id, Ct))!;
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Owners, FaultPolicy.ServiceUnavailable);
+        await Should.ThrowAsync<RequestFailedException>(() => new AzureAgentStore(new StorageTables(faulty, fixture.Prefix)).UpdateAsync(unclaimed.Value with { OwnerId = owner.Id }, unclaimed.Version, Ct));
+        Versioned<Agent> claimed = (await storage.Agents.GetAsync(agent.Id, Ct))!;
+        claimed.Value.OwnerId.ShouldBe(owner.Id);
+        (await storage.Owners.ListAgentsAsync(owner.Id, 10, null, Ct)).Items.ShouldBeEmpty();
+
+        // Act
+        ConditionalWriteResult result = await storage.Agents.UpdateAsync(claimed.Value, claimed.Version, Ct);
+
+        // Assert
+        result.Status.ShouldBe(ConditionalWriteStatus.Updated);
+        (await storage.Owners.ListAgentsAsync(owner.Id, 10, null, Ct)).Items.ShouldBe([agent.Id]);
+    }
+
+    [Fact]
     public async Task GivenAnOwnerRowLeftByACrashedOwnerChange_WhenTheOwnersAgentsAreListed_ThenItIsSkippedAndRemoved()
     {
         // Arrange: the agent belongs to its owner; a stale row claims it for another owner.

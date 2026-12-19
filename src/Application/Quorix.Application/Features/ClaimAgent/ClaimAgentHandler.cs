@@ -79,12 +79,13 @@ public sealed class ClaimAgentHandler(
             return Fail(QxError.NotFound("No pending claim matches that agent and token; check the claim URL."));
         }
 
-        // Already bound: repeating the claim is a no-op for its owner, even after the URL expired.
+        // Already bound: repeating the claim completes it for its owner (repairing the owner list row), even
+        // after the URL expired.
         if (agent.Value.OwnerId is { } existing)
         {
             if (existing == request.OwnerId)
             {
-                return QxResult.Success(new AgentClaimed(new NodeRef(NodeType.Agent, request.AgentId), agent.Value.Handle, await CountAgentsAsync(request.OwnerId, cancellationToken)));
+                return await BoundAsync(request, agent, cancellationToken);
             }
 
             // Frees a slot an earlier attempt of this owner may have left behind.
@@ -131,8 +132,17 @@ public sealed class ClaimAgentHandler(
         }
 
         return agent.Value.OwnerId == request.OwnerId
-            ? QxResult.Success(new AgentClaimed(new NodeRef(NodeType.Agent, request.AgentId), agent.Value.Handle, await CountAgentsAsync(request.OwnerId, cancellationToken)))
+            ? await BoundAsync(request, agent, cancellationToken)
             : throw new InvalidOperationException($"Could not record the owner of agent {request.AgentId} after {MaxUpdateAttempts} attempts; the claim ticket is redeemed, so retrying the claim completes it.");
+    }
+
+    // The agent is already this owner's. The binding update may have stopped after the profile write and
+    // before the owner's list row, so an update that changes nothing rewrites that row (the store writes it
+    // on every update). If another update wins the race instead, that update writes the row.
+    private async Task<QxResult<AgentClaimed>> BoundAsync(ClaimAgent request, Versioned<Agent> agent, CancellationToken cancellationToken)
+    {
+        await agents.UpdateAsync(agent.Value, agent.Version, cancellationToken);
+        return QxResult.Success(new AgentClaimed(new NodeRef(NodeType.Agent, request.AgentId), agent.Value.Handle, await CountAgentsAsync(request.OwnerId, cancellationToken)));
     }
 
     private static QxResult<AgentClaimed> Fail(QxError error) => QxResult.Failure<AgentClaimed>(error);

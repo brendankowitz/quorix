@@ -159,6 +159,27 @@ public sealed class OnboardingTests
     }
 
     [Fact]
+    public async Task GivenAClaimThatStoppedAfterTheProfileWrite_WhenTheOwnerRetries_ThenTheOwnersListIncludesTheAgent()
+    {
+        // Arrange: the agent's profile records the owner; the owner's list row was never written.
+        using TestHost host = new();
+        QxId ownerId = await SeedOwnerAsync(host);
+        AgentRegistration registration = (await host.SendAsync(Register("scout_one"))).Value;
+        host.Agents.FailNextOwnerListing = true;
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new ClaimAgent(ownerId, registration.Agent.Id, Token(registration), true, true)));
+        host.Agents.All.Single().OwnerId.ShouldBe(ownerId);
+        (await host.Owners.ListAgentsAsync(ownerId, 10, null, TestContext.Current.CancellationToken)).Items.ShouldBeEmpty();
+
+        // Act
+        QxResult<AgentClaimed> retry = await host.SendAsync(new ClaimAgent(ownerId, registration.Agent.Id, Token(registration), true, true));
+
+        // Assert
+        retry.IsSuccess.ShouldBeTrue(retry.Error?.ToString());
+        retry.Value.OwnerAgentCount.ShouldBe(1);
+        (await host.Owners.ListAgentsAsync(ownerId, 10, null, TestContext.Current.CancellationToken)).Items.ShouldBe([registration.Agent.Id]);
+    }
+
+    [Fact]
     public async Task GivenManyParallelClaimsByOneOwner_WhenTheyRace_ThenNoMoreThanTheFreeAgentCapSucceed()
     {
         // Arrange

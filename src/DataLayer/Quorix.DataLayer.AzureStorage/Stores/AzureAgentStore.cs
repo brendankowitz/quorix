@@ -140,14 +140,16 @@ public sealed class AzureAgentStore(StorageTables tables) : IAgentStore
         }
 
         ConditionalWriteResult result = await _tables.Agents.TryReplaceAsync(AccountEntities.Agent(agent), expected, cancellationToken);
-        if (result.Status == ConditionalWriteStatus.Updated && agent.OwnerId != stored.Value.OwnerId)
+        if (result.Status == ConditionalWriteStatus.Updated)
         {
+            // Written on every update, not only on an owner change: the profile is replaced first, so a
+            // failure here leaves the owner's list without the agent until the next update rewrites it.
             if (agent.OwnerId is { } ownerId)
             {
                 await _tables.Owners.UpsertEntityAsync(AccountEntities.OwnerAgent(ownerId, agent.Id), TableUpdateMode.Replace, cancellationToken);
             }
 
-            if (stored.Value.OwnerId is { } previousOwner)
+            if (stored.Value.OwnerId is { } previousOwner && previousOwner != agent.OwnerId)
             {
                 await _tables.Owners.DeleteIfExistsAsync(StorageKeys.ObjectPartition(previousOwner), StorageKeys.OwnerAgentRow(agent.Id), cancellationToken);
             }

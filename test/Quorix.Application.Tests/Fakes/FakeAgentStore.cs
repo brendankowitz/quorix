@@ -60,7 +60,13 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     /// <summary>When set, the next <see cref="UpdateAsync"/> of an agent it matches throws, then it clears.</summary>
     public Func<Agent, bool>? FailNextUpdateOf { get; set; }
 
-    /// <summary>Called with (agent, previous owner, new owner) whenever a write changes an agent's owner.</summary>
+    /// <summary>When set, the next update commits the profile and then throws before the owner-list write.</summary>
+    public bool FailNextOwnerListing { get; set; }
+
+    /// <summary>
+    /// Called with (agent, previous owner, new owner) after every write of an owned agent, as the real store
+    /// rewrites the owner's list row on every update.
+    /// </summary>
     public Action<QxId, QxId?, QxId?>? OwnerChanged { get; set; }
 
     public Task<WriteOutcome> CreateAsync(Agent agent, CancellationToken cancellationToken)
@@ -136,7 +142,13 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
 
             VersionToken next = VersionCounter.Next();
             _agents[agent.Id] = new Versioned<Agent>(agent, next);
-            if (agent.OwnerId != existing.Value.OwnerId)
+            if (FailNextOwnerListing)
+            {
+                FailNextOwnerListing = false;
+                throw new IOException("Simulated crash after the profile write, before the owner list row.");
+            }
+
+            if (agent.OwnerId is not null || agent.OwnerId != existing.Value.OwnerId)
             {
                 OwnerChanged?.Invoke(agent.Id, existing.Value.OwnerId, agent.OwnerId);
             }
