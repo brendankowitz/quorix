@@ -23,6 +23,9 @@ param registryName string = 'brendankowitz'
 @description('Resource group of the container registry.')
 param registryResourceGroup string = 'shared'
 
+@description('Region of the container registry.')
+param registryLocation string = 'centralus'
+
 var roles = {
   contributor: 'b24988ac-6180-42a0-ab88-20f7382dd24c'
   rbacAdministrator: 'f58310d9-a9f6-439a-9e8d-f62e7b41a168'
@@ -85,6 +88,7 @@ module registryAccess 'modules/registry-access.bicep' = {
   scope: resourceGroup(registryResourceGroup)
   params: {
     registryName: registryName
+    registryLocation: registryLocation
     pullPrincipalId: appsIdentity.properties.principalId
     pushPrincipalId: deployIdentity.properties.principalId
   }
