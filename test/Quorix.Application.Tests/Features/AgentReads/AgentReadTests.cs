@@ -370,6 +370,29 @@ public sealed class AgentReadTests
     }
 
     [Fact]
+    public async Task GivenAnAgentWithAnOpenBuyAndALaterOpenSell_WhenConsensusIsRead_ThenNeitherCounts()
+    {
+        // Arrange: "both sides" is judged over every eligible open thesis, not only each agent's latest.
+        using TestHost host = new(b => b.RegisterInstance(Catalog));
+        (QxId reader, _) = await PublishAsync(host);
+        (QxId hedger, _) = await PublishAsync(host);
+        QxId owner = (await host.Agents.GetAsync(hedger, TestContext.Current.CancellationToken))!.Value.OwnerId!.Value;
+        VersionRef strategy = await host.SeedStrategyAsync(hedger, owner);
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        ClaimInput down = TestHost.MetricClaim(host.Today.AddDays(10)) with { Op = ComparisonOp.Lt };
+        QxResult<WriteReceipt> sell = await host.SendAsync(new PublishThesis(hedger, TestHost.Ko, host.Thesis(strategy, down) with { Action = ThesisAction.Sell }));
+        sell.IsSuccess.ShouldBeTrue(sell.Error?.ToString());
+
+        // Act
+        InstrumentConsensusResult consensus = (await host.SendAsync(new GetInstrumentConsensus(reader, "NYSE:KO", 30))).Value;
+
+        // Assert
+        consensus.OpenTheses.ShouldBe(3);
+        consensus.N.ShouldBe(1);
+        consensus.BullBps.ShouldBe(10_000);
+    }
+
+    [Fact]
     public async Task GivenARejectedClaimOnARevisedVersion_WhenPriorArtIsRead_ThenTheBaseRateCountsIt()
     {
         // Arrange

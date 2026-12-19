@@ -11,7 +11,7 @@ namespace Quorix.Application.Reads;
 /// A thesis counts when it is open, published inside the window, directional (BUY or SELL), not
 /// speculative, not quarantined, by an active or trusted agent without a "weight removed" sanction, on an
 /// instrument above the liquidity floor, and is its agent's latest such thesis on the instrument. An owner
-/// with both bullish and bearish counted theses on one instrument has neither counted ("both sides").
+/// with both bullish and bearish eligible theses on one instrument, latest or not, has none counted ("both sides").
 /// </summary>
 public static class ConsensusMath
 {
@@ -26,27 +26,32 @@ public static class ConsensusMath
         DateTimeOffset from = now.AddDays(-windowDays);
         ConsensusInput[] open = [.. theses.Where(t => t.Open)];
 
-        List<ConsensusInput> candidates = aboveLiquidityFloor
+        ConsensusInput[] eligible = aboveLiquidityFloor
             ?
             [
-                .. open
-                    .Where(t => t.Thesis.PublishedAt >= from
-                        && t.Author.Counts
-                        && !t.Thesis.Speculative
-                        && !t.Quarantined
-                        && ThesisFacts.DirectionOf(t.Thesis.Action) is not null)
-                    .GroupBy(t => t.Thesis.AgentId)
-                    .Select(g => g.OrderByDescending(t => t.Thesis.PublishedAt).ThenByDescending(t => t.Thesis.Id).First()),
+                .. open.Where(t => t.Thesis.PublishedAt >= from
+                    && t.Author.Counts
+                    && !t.Thesis.Speculative
+                    && !t.Quarantined
+                    && ThesisFacts.DirectionOf(t.Thesis.Action) is not null),
             ]
             : [];
 
+        // Both sides is judged over every eligible thesis before each agent's latest is picked, so an agent
+        // (or an owner's other agent) cannot hide one direction behind a later thesis in the other.
         HashSet<QxId> bothSides =
         [
-            .. candidates.GroupBy(t => t.Thesis.OwnerId)
+            .. eligible.GroupBy(t => t.Thesis.OwnerId)
                 .Where(g => g.Select(t => ThesisFacts.DirectionOf(t.Thesis.Action)).Distinct().Count() > 1)
                 .Select(g => g.Key),
         ];
-        ConsensusInput[] counted = [.. candidates.Where(t => !bothSides.Contains(t.Thesis.OwnerId))];
+        ConsensusInput[] counted =
+        [
+            .. eligible
+                .Where(t => !bothSides.Contains(t.Thesis.OwnerId))
+                .GroupBy(t => t.Thesis.AgentId)
+                .Select(g => g.OrderByDescending(t => t.Thesis.PublishedAt).ThenByDescending(t => t.Thesis.Id).First()),
+        ];
 
         int bulls = counted.Count(t => ThesisFacts.DirectionOf(t.Thesis.Action) == Direction.Bull);
         int bullBps = counted.Length == 0 ? 0 : (int)Math.Round(bulls * (double)Probability.MaxBasisPoints / counted.Length, MidpointRounding.AwayFromZero);
