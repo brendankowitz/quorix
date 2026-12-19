@@ -1,6 +1,6 @@
 name: Deploy
 
-# Runs after CI passes on main: builds the API and worker images, pushes them to the registry, and deploys
+# Runs after CI passes on main: builds the API, worker and web images, pushes them to the registry, and deploys
 # infra/main.bicep with those image tags. Sign-in is OIDC to the id-quorix-deploy managed identity
 # (infra/bootstrap.bicep), so no Azure password or registry key is stored in GitHub.
 on:
@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 30
     environment:
       name: production
-      url: https://${{ steps.deploy.outputs.fqdn }}
+      url: https://${{ steps.deploy.outputs.web }}
     steps:
       - name: Checkout the commit CI tested
         uses: actions/checkout@v5
@@ -69,28 +69,39 @@ jobs:
           echo "api=$REGISTRY_SERVER/quorix/api:$tag" >> "$GITHUB_OUTPUT"
           echo "workers=$REGISTRY_SERVER/quorix/workers:$tag" >> "$GITHUB_OUTPUT"
 
+          docker build -t "$REGISTRY_SERVER/quorix/web:$tag" -t "$REGISTRY_SERVER/quorix/web:main" web
+          docker push --all-tags "$REGISTRY_SERVER/quorix/web"
+          echo "web=$REGISTRY_SERVER/quorix/web:$tag" >> "$GITHUB_OUTPUT"
+
       - name: Deploy infrastructure and apps
         id: deploy
         run: |
-          fqdn=$(az deployment group create \
+          outputs=$(az deployment group create \
             --resource-group "$RESOURCE_GROUP" \
             --name "quorix-${{ github.run_id }}-${{ github.run_attempt }}" \
             --template-file infra/main.bicep \
-            --parameters apiImage="${{ steps.images.outputs.api }}" workersImage="${{ steps.images.outputs.workers }}" \
-            --query properties.outputs.apiFqdn.value --output tsv)
-          echo "fqdn=$fqdn" >> "$GITHUB_OUTPUT"
+            --parameters \
+              apiImage="${{ steps.images.outputs.api }}" \
+              workersImage="${{ steps.images.outputs.workers }}" \
+              webImage="${{ steps.images.outputs.web }}" \
+            --query "[properties.outputs.apiFqdn.value, properties.outputs.webFqdn.value]" --output tsv)
+          echo "api=$(echo "$outputs" | sed -n 1p)" >> "$GITHUB_OUTPUT"
+          echo "web=$(echo "$outputs" | sed -n 2p)" >> "$GITHUB_OUTPUT"
 
       - name: Smoke test
-        # The API scales to zero, so the first request may wait for a cold start.
+        # Every app scales to zero, so the first request may wait for a cold start.
         run: |
-          url="https://${{ steps.deploy.outputs.fqdn }}/health"
-          for attempt in $(seq 1 18); do
-            if curl --fail --silent --show-error --max-time 30 "$url"; then
-              echo; echo "Healthy after $attempt attempt(s)"
-              exit 0
-            fi
-            echo "Attempt $attempt failed; retrying in 10s"
-            sleep 10
-          done
-          echo "::error::$url did not return 200 within 3 minutes"
-          exit 1
+          check() {
+            for attempt in $(seq 1 18); do
+              if curl --fail --silent --show-error --max-time 30 --output /dev/null "$1"; then
+                echo "$1 healthy after $attempt attempt(s)"
+                return 0
+              fi
+              echo "$1 attempt $attempt failed; retrying in 10s"
+              sleep 10
+            done
+            echo "::error::$1 did not return 200 within 3 minutes"
+            return 1
+          }
+          check "https://${{ steps.deploy.outputs.api }}/health"
+          check "https://${{ steps.deploy.outputs.web }}/"

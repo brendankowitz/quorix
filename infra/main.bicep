@@ -1,8 +1,9 @@
-// Quorix runtime: one storage account, one Container Apps environment, the API and the queue workers.
+// Quorix runtime: one storage account, one Container Apps environment, the API, the queue workers and the web site.
 // Deployed by .github/workflows/deploy.yml on every push to main. Needs bootstrap.bicep to have run once.
 //
 //   az deployment group create -g quorix -f infra/main.bicep \
-//     -p apiImage=<registry>/quorix/api:<tag> workersImage=<registry>/quorix/workers:<tag>
+//     -p apiImage=<registry>/quorix/api:<tag> workersImage=<registry>/quorix/workers:<tag> \
+//        webImage=<registry>/quorix/web:<tag>
 
 targetScope = 'resourceGroup'
 
@@ -18,6 +19,12 @@ param apiImage string
 @description('Full image reference for the queue workers, including the tag.')
 param workersImage string
 
+@description('Full image reference for the web site, including the tag.')
+param webImage string
+
+@description('API base URL the web site reads /v1 views from. Empty serves the built-in sample fixtures.')
+param webApiUrl string = ''
+
 @description('Login server of the registry the images come from.')
 param registryServer string = 'brendankowitz.azurecr.io'
 
@@ -31,6 +38,10 @@ param apiMaxReplicas int = 2
 @description('Most worker replicas. The minimum is zero: workers start when the accepted queue has messages.')
 @minValue(1)
 param workersMaxReplicas int = 2
+
+@description('Most web replicas. The minimum is zero: the site sleeps when idle.')
+@minValue(1)
+param webMaxReplicas int = 2
 
 // Smallest Consumption size Container Apps offers.
 var cpu = json('0.25')
@@ -263,5 +274,58 @@ resource workers 'Microsoft.App/containerApps@2025-01-01' = {
   ]
 }
 
+// Public, read-only site (web/). Needs no storage access; it reads the API over HTTPS when webApiUrl is set.
+resource web 'Microsoft.App/containerApps@2025-01-01' = {
+  name: '${name}-web'
+  location: location
+  identity: identity
+  properties: {
+    managedEnvironmentId: environment.id
+    configuration: {
+      activeRevisionsMode: 'Single'
+      registries: registries
+      ingress: {
+        external: true
+        targetPort: 3000
+        transport: 'auto'
+        allowInsecure: false
+      }
+    }
+    template: {
+      containers: [
+        {
+          name: 'web'
+          image: webImage
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: [
+            {
+              name: 'QUORIX_API_URL'
+              value: webApiUrl
+            }
+          ]
+        }
+      ]
+      scale: {
+        minReplicas: 0
+        maxReplicas: webMaxReplicas
+        rules: [
+          {
+            name: 'http'
+            http: {
+              metadata: {
+                concurrentRequests: '50'
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+
+output webFqdn string = web.properties.configuration.ingress.fqdn
 output apiFqdn string = api.properties.configuration.ingress.fqdn
 output storageAccountName string = storage.name
