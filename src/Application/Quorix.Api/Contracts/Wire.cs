@@ -114,8 +114,12 @@ public sealed class Wire
         return Domain.Contexts.Context.Any;
     }
 
+    /// <summary>
+    /// Null entries are kept as null: JSON can hold <c>[null]</c> whatever the nullable annotations say, and
+    /// the commands' validators report them as field errors.
+    /// </summary>
     public ImmutableArray<EvidenceInput> Evidence(IReadOnlyList<EvidenceDto>? value) =>
-        [.. (value ?? []).Select(e => new EvidenceInput(e.Kind, e.Ref, e.Note, e.Lead))];
+        [.. (value ?? []).Select(e => e is null ? null! : new EvidenceInput(e.Kind, e.Ref, e.Note, e.Lead))];
 
     public ThesisContent? Thesis(ThesisRequest? request)
     {
@@ -127,7 +131,14 @@ public sealed class Wire
         ImmutableArray<ClaimInput>.Builder claims = ImmutableArray.CreateBuilder<ClaimInput>();
         for (int i = 0; i < (request.Claims?.Count ?? 0); i++)
         {
-            ClaimDto claim = request.Claims![i];
+            ClaimDto? claim = request.Claims![i];
+            if (claim is null)
+            {
+                // Kept for ThesisBuilder, which reports null entries as a field error.
+                claims.Add(null!);
+                continue;
+            }
+
             MetricValue? target = null;
             if (claim.Target is not null)
             {
