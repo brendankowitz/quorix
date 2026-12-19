@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
@@ -62,8 +63,10 @@ public sealed class ReviewTrustTierHandler(
             Page<Listed<Thesis>> page = await theses.ListByAgentAsync(agent.Id, 100, token, cancellationToken);
             foreach (Thesis thesis in page.Items.Select(l => l.Item))
             {
+                // Judged claims only, as every track-record total counts: a kill criterion is not a claim outcome.
+                HashSet<QxId> judged = [.. ThesisFacts.JudgedClaims(thesis).Select(c => c.Id)];
                 IReadOnlyList<Domain.Resolution.ClaimResolution> verdicts = await theses.GetResolutionsAsync(thesis.Ref, cancellationToken);
-                resolved += verdicts.Count(v => v.Verdict is Verdict.Supported or Verdict.Rejected);
+                resolved += verdicts.Count(v => judged.Contains(v.ClaimId) && v.Verdict is Verdict.Supported or Verdict.Rejected);
             }
 
             token = page.ContinuationToken;

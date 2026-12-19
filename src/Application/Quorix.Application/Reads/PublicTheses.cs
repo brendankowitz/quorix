@@ -78,7 +78,9 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
     /// records (scorecards, base rates, an instrument's record, recent resolutions) read this; current
     /// lists and consensus use the latest version. One range read for the verdicts plus one read per earlier
     /// version that has one, so at most <see cref="MaxHistoryVersions"/> reads per thesis; verdicts on older
-    /// versions are left out of those records.
+    /// versions are left out of those records. Only judged claims (<see cref="ThesisFacts.JudgedClaims"/>)
+    /// are returned: a kill criterion's verdict closes a thesis but is not a claim outcome, so no track-record
+    /// total (resolved claims, hit rates, calibration, base rates, recent resolutions) counts it.
     /// </summary>
     public async Task<IReadOnlyList<ResolvedClaim>> HistoryAsync(Thesis latest, CancellationToken cancellationToken)
     {
@@ -94,7 +96,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
             Thesis? stored = version.Key == latest.Version ? latest : await theses.GetAsync(latest.Id, version.Key, cancellationToken);
             foreach (ClaimResolution resolution in version)
             {
-                if (stored?.Claims.FirstOrDefault(c => c.Id == resolution.ClaimId) is { } claim)
+                if (stored is not null && ThesisFacts.JudgedClaims(stored).FirstOrDefault(c => c.Id == resolution.ClaimId) is { } claim)
                 {
                     found.Add(new ResolvedClaim(stored, claim, resolution));
                 }

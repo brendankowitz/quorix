@@ -965,6 +965,38 @@ public sealed class ViewTests
         (prior.Supported, prior.Rejected, prior.Pending, prior.Inconclusive).ShouldBe((1, 0, 0, 0));
     }
 
+    [Fact]
+    public async Task GivenAThesisWithADecidedClaimAndADecidedKillCriterion_WhenTrackRecordsAreRead_ThenEveryTotalCountsOnlyTheClaim()
+    {
+        // Arrange: the claim is supported and the kill criterion rejected; only the claim is an outcome.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        DateOnly by = host.Today.AddDays(10);
+        (QxId agentId, NodeRef node) = await PublishAsync(host, TestHost.MetricClaim(by), TestHost.MetricClaim(by) with { Kind = ClaimKind.Kill, Op = ComparisonOp.Lt });
+        Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
+        host.Time.Advance(TimeSpan.FromDays(11));
+        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(thesis.Claims.Single(c => c.Kind == ClaimKind.Claim).Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
+        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+        Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        AgentView scorecard = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
+        InstrumentView instrument = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+        Quorix.Application.Features.AgentReads.PriorArtResult prior = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetPriorArt(reader, "KO", null, 10))).Value;
+        Quorix.Application.Features.ReviewTrustTier.TrustTierReview review = (await host.SendAsync(new Quorix.Application.Features.ReviewTrustTier.ReviewTrustTier(agentId))).Value;
+
+        // Assert
+        scorecard.Figures.ResolvedClaims.ShouldBe(1);
+        scorecard.Figures.SupportedBps.ShouldBe(10_000);
+        scorecard.Calibration.Sum(b => b.N).ShouldBe(1);
+        instrument.Record.ResolvedClaims.ShouldBe(1);
+        map.RecentlyResolved.ShouldHaveSingleItem();
+        prior.BaseRate.ShouldNotBeNull().Decided.ShouldBe(1);
+        review.Record.ResolvedClaims.ShouldBe(1);
+    }
+
     [Theory]
     [InlineData(PublicTheses.MaxListed - 2, false)]
     [InlineData(PublicTheses.MaxListed - 1, true)]
