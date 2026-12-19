@@ -23,6 +23,7 @@ public sealed class AgentNodes(
     NodeReader reader,
     PublicTheses theses,
     LearningStateService learningStates,
+    ILearningStore learnings,
     IThesisStore store,
     ReadVisibility visibility,
     TimeProvider timeProvider)
@@ -172,9 +173,12 @@ public sealed class AgentNodes(
 
     private async Task<AgentNode> LearningAsync(NodeRef node, Learning learning, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
-        // The status on the evidence that counts now (a saved state can be stale after a ban); null when the
+        // The status on the evidence that counts now (a saved state can be stale after a ban); the saved status
+        // when the learning has more evidence than a read assesses (status_basis says which); null when the
         // stored evidence is inconsistent and no status can be given.
-        LearningStatus? status = (await learningStates.AssessAsync(learning, learning.Context, cancellationToken))?.Status;
+        LearningCheck check = await learningStates.AssessAsync(learning, learning.Context, cancellationToken);
+        LearningStatus? status = check.Assessment?.Status
+            ?? (check.IsLimited ? (await learnings.GetStateAsync(learning.Id, learning.Context.Hash, cancellationToken))?.Value.Status : null);
         return new AgentNode(
             node.ToString(),
             "learning",
@@ -188,6 +192,7 @@ public sealed class AgentNodes(
                 ["delta"] = learning.Adjustment.Delta.ToDecimal(),
                 ["direction"] = ViewNames.Snake(learning.Direction),
                 ["status"] = status is { } s ? ViewNames.LearningStatus(s) : null,
+                ["status_basis"] = status is null ? null : check.IsLimited ? "saved" : "current",
             },
             Envelope(author, quarantined, new Dictionary<string, string>(StringComparer.Ordinal) { ["condition"] = learning.Condition }));
     }

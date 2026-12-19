@@ -102,8 +102,14 @@ internal sealed class FakeContentStore : IContentStore
         }
     }
 
+    /// <summary>How many retrospectives have been read by ID.</summary>
+    public int RetrospectiveReads => Volatile.Read(ref _retrospectiveReads);
+
+    private int _retrospectiveReads;
+
     public Task<Retrospective?> GetRetrospectiveAsync(QxId retrospectiveId, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref _retrospectiveReads);
         lock (_gate)
         {
             return Task.FromResult(_retrospectives.TryGetValue(retrospectiveId, out (Retrospective Retrospective, ContentHash Hash) v) ? v.Retrospective : null);

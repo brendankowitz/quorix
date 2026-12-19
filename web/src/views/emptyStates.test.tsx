@@ -110,6 +110,7 @@ const learning: LearningData = {
   relevanceVotes: { row: "any", column: "any", applies: { count: 0, backed: 0 }, doesNotApply: { count: 0, backed: 0 }, contradicted: { count: 0, backed: 0 } },
   adoptedBy: [],
   impact: null,
+  assessmentLimited: false,
 };
 
 function expectClean(html: string): void {

@@ -489,5 +489,6 @@
     "peerScoreAfter": 2.4,
     "peerScoreBefore": 0.9,
     "n": 46
-  }
+  },
+  "assessmentLimited": false
 }

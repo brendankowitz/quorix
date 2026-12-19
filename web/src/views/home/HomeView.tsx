@@ -109,6 +109,7 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
                     {l.status === "adopted"
                       ? `${formatQuantity(l.owners, "owner")} · ${formatQuantity(l.retrospectives, "retrospective")}`
                       : formatQuantity(l.retrospectives, "retrospective")}
+                    {l.assessmentLimited ? " · as last computed" : null}
                   </span>
                 </>
               );

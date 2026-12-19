@@ -65,6 +65,9 @@ export function LearningView({ learning }: { readonly learning: LearningData }) 
             </div>
           </div>
         </div>
+        {learning.assessmentLimited ? (
+          <p className="muted">Statuses and counts are as last computed: this learning has more evidence than a page view re-checks.</p>
+        ) : null}
       </section>
 
       <LearningContexts

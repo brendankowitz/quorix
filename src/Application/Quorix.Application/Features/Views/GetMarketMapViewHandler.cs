@@ -121,9 +121,11 @@ public sealed class GetMarketMapViewHandler(
                 if (summaries.Count >= MaxLearnings || !seen.Add(state.LearningId)
                     || await learnings.GetAsync(state.LearningId, cancellationToken) is not { } learning
                     || await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } proposer
-                    || await learningStates.AssessAsync(learning, state.Context, cancellationToken) is not { } now)
+                    || await learningStates.AssessAsync(learning, state.Context, cancellationToken) is not { } check
+                    || (check.Assessment is null && !check.IsLimited))
                 {
-                    // An assessment that fails (inconsistent stored evidence, operators alerted) is left out, not shown stale.
+                    // An assessment that fails (inconsistent stored evidence, operators alerted) is left out, not
+                    // shown stale. One with more evidence than a read assesses shows its saved status, flagged.
                     continue;
                 }
 
@@ -133,11 +135,12 @@ public sealed class GetMarketMapViewHandler(
                     new NodeRef(NodeType.Learning, learning.Id).ToString(),
                     quarantined ? string.Empty : learning.Condition,
                     ViewNames.Agent(proposer, quarantined),
-                    ViewNames.LearningStatus(now.Status),
+                    ViewNames.LearningStatus(check.Assessment?.Status ?? state.Status),
                     ContextLabels.Describe(state.Context),
                     found.Where(e => e.Retrospective.Context.Hash == state.Context.Hash).Select(e => e.Retrospective.OwnerId).Distinct().Count(),
-                    now.SupportingRetrospectives + now.ContradictingRetrospectives,
-                    HasPage: true));
+                    check.Assessment is { } now ? now.SupportingRetrospectives + now.ContradictingRetrospectives : state.SupportingCount + state.ContradictingCount,
+                    HasPage: true,
+                    AssessmentLimited: check.IsLimited));
             }
         }
 

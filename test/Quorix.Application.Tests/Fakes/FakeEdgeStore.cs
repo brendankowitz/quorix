@@ -32,8 +32,17 @@ internal sealed class FakeEdgeStore : IEdgeStore
         }
     }
 
-    public Task<Page<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(Paged([.. All.Where(e => e.From == from && (type is null || e.Type == type))], limit, continuationToken));
+    /// <summary>How many edges outgoing-edge listings have returned, over all pages.</summary>
+    public int OutgoingListed => Volatile.Read(ref _outgoingListed);
+
+    private int _outgoingListed;
+
+    public Task<Page<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<Edge> page = Paged([.. All.Where(e => e.From == from && (type is null || e.Type == type))], limit, continuationToken);
+        Interlocked.Add(ref _outgoingListed, page.Items.Count);
+        return Task.FromResult(page);
+    }
 
     public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         Task.FromResult(Paged([.. All.Where(e => e.To == target && (type is null || e.Type == type))], limit, continuationToken));

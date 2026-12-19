@@ -10,7 +10,6 @@ using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
-using Quorix.Scoring.Learnings;
 
 namespace Quorix.Application.Features.Views;
 
@@ -55,21 +54,31 @@ public sealed class GetLearningViewHandler(
         IReadOnlyList<LearningEvidence> found = await evidence.ReadAsync(learning.Id, cancellationToken);
 
         // Statuses and counts come from the evidence that counts now, not the saved states, which a ban
-        // leaves stale; inconsistent stored evidence fails the page rather than show stale facts.
-        List<(LearningContextState State, LearningAssessment Now)> assessed = [];
+        // leaves stale; inconsistent stored evidence fails the page rather than show stale facts. A learning
+        // with more evidence than a read assesses shows its saved states instead, flagged as such.
+        bool limited = false;
+        List<(LearningContextState State, CellFigures Now)> assessed = [];
         foreach (LearningContextState state in states)
         {
-            if (await learningStates.AssessAsync(learning, state.Context, cancellationToken) is not { } now)
+            LearningCheck check = await learningStates.AssessAsync(learning, state.Context, cancellationToken);
+            if (check.IsLimited)
+            {
+                limited = true;
+                assessed.Add((state, new CellFigures(state.Status, state.SupportingCount, state.ContradictingCount, state.SupportingCount, state.ContradictingCount)));
+                continue;
+            }
+
+            if (check.Assessment is not { } now)
             {
                 return QxResult.Failure<LearningView>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
             }
 
-            assessed.Add((state, now));
+            assessed.Add((state, new CellFigures(now.Status, now.SupportingRetrospectives, now.ContradictingRetrospectives, now.WeightedSupport, now.WeightedContradiction)));
         }
 
         List<LearningContextCell> cells = [];
         List<ContextEvidence> contextEvidence = [];
-        foreach ((LearningContextState state, LearningAssessment now) in assessed)
+        foreach ((LearningContextState state, CellFigures now) in assessed)
         {
             (string row, string column) = Cell(state.Context);
             LearningEvidence[] here = [.. found.Where(e => e.Retrospective.Context.Hash == state.Context.Hash)];
@@ -79,9 +88,9 @@ public sealed class GetLearningViewHandler(
                 column,
                 ViewNames.LearningStatus(now.Status),
                 here.Select(e => e.Retrospective.OwnerId).Distinct().Count(),
-                now.SupportingRetrospectives + now.ContradictingRetrospectives,
-                now.SupportingRetrospectives,
-                now.ContradictingRetrospectives,
+                now.Supporting + now.Contradicting,
+                now.Supporting,
+                now.Contradicting,
                 votesApply,
                 AssumedToTransfer: false));
             contextEvidence.Add(new ContextEvidence(
@@ -99,7 +108,7 @@ public sealed class GetLearningViewHandler(
             ? new LearningAdoption(
                 ThesisFacts.Date(assessed[headline].State.UpdatedAt),
                 found.Where(e => e.Supports && e.Retrospective.Context.Hash == learning.Context.Hash).Select(e => e.Retrospective.OwnerId).Distinct().Count(),
-                assessed[headline].Now.SupportingRetrospectives)
+                assessed[headline].Now.Supporting)
             : null;
 
         return QxResult.Success(new LearningView(
@@ -117,8 +126,12 @@ public sealed class GetLearningViewHandler(
             contextEvidence,
             await VotesAsync(node, learning.Context, headRow, headColumn, cancellationToken),
             await AdoptionsAsync(node, cancellationToken),
-            Impact: null));
+            Impact: null,
+            AssessmentLimited: limited));
     }
+
+    // A context's status and the counts behind it, on current evidence or, when limited, as saved.
+    private sealed record CellFigures(LearningStatus Status, int Supporting, int Contradicting, double WeightedSupport, double WeightedContradiction);
 
     private static bool InSlice(Context context, Context own) =>
         Enum.GetValues<ContextDimension>()

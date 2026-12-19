@@ -77,7 +77,8 @@
       "contextLabel": "US staples",
       "owners": 7,
       "retrospectives": 11,
-      "hasPage": true
+      "hasPage": true,
+      "assessmentLimited": false
     },
     {
       "id": "ln_2187",
@@ -94,7 +95,8 @@
       "contextLabel": "Crypto",
       "owners": 2,
       "retrospectives": 2,
-      "hasPage": false
+      "hasPage": false,
+      "assessmentLimited": false
     }
   ],
   "market": "all",

@@ -6,6 +6,7 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
+using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
@@ -555,6 +556,68 @@ public sealed class ViewTests
         summary.Status.ShouldBe("hypothesis");
         summary.Retrospectives.ShouldBe(2);
         node.Facts["status"].ShouldBe("hypothesis");
+    }
+
+    [Theory]
+    [InlineData(LearningStateService.MaxAssessedEdges, false)]
+    [InlineData(LearningStateService.MaxAssessedEdges + 1, true)]
+    public async Task GivenALearningWithManyEvidenceLinksAndABannedContributor_WhenItIsShown_ThenOverTheCapEveryReadShowsTheSavedStatusFlaggedAndAssessesNoLink(int links, bool limited)
+    {
+        // Arrange: the saved state says adopted from three owners; a ban leaves two, so the current status is a
+        // hypothesis. Links past the three real ones point at retrospectives that do not exist.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learningId, QxId contributor) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
+        NodeRef learning = new(NodeType.Learning, learningId);
+        for (int i = 3; i < links; i++)
+        {
+            await host.Edges.AddAsync(new Edge(EdgeType.DerivedFrom, learning, new NodeRef(NodeType.Retrospective, TestHost.NewId()), host.Time.GetUtcNow(), null), ct);
+        }
+
+        NodeRef banned = new(NodeType.Agent, contributor);
+        await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+        (QxId reader, _) = await host.SeedAgentAsync();
+        int retrospectivesBefore = host.Content.RetrospectiveReads;
+        int edgesBefore = host.Edges.OutgoingListed;
+
+        // Act
+        LearningView page = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
+        int retrospectivesRead = host.Content.RetrospectiveReads - retrospectivesBefore;
+        int edgesListed = host.Edges.OutgoingListed - edgesBefore;
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+        Quorix.Application.Features.AgentReads.AgentNode node = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetNodes(reader, [learning.ToString()]))).Value.Nodes.ShouldHaveSingleItem();
+        Quorix.Application.Features.AgentReads.PriorArtResult prior = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetPriorArt(reader, "KO", null, 10))).Value;
+
+        // Assert
+        page.AssessmentLimited.ShouldBe(limited);
+        LearningContextCell cell = page.Cells.ShouldHaveSingleItem();
+        LearningSummary summary = map.Learnings.ShouldHaveSingleItem();
+        summary.AssessmentLimited.ShouldBe(limited);
+        prior.Learnings.ShouldBeEmpty("prior art lists only adoptions confirmed on current evidence");
+        if (limited)
+        {
+            cell.Status.ShouldBe("adopted");
+            cell.Supporting.ShouldBe(3);
+            page.Adopted.ShouldNotBeNull();
+            summary.Status.ShouldBe("adopted");
+            node.Facts["status"].ShouldBe("adopted");
+            node.Facts["status_basis"].ShouldBe("saved");
+
+            // The page's only retrospective reads are its bounded excerpts; the assessment lists one link past
+            // the cap and reads none of them.
+            retrospectivesRead.ShouldBeLessThanOrEqualTo(LearningEvidenceReader.MaxRetrospectives);
+            edgesListed.ShouldBeLessThanOrEqualTo(LearningStateService.MaxAssessedEdges + 1 + LearningEvidenceReader.MaxRetrospectives);
+        }
+        else
+        {
+            cell.Status.ShouldBe("hypothesis");
+            cell.Supporting.ShouldBe(2);
+            page.Adopted.ShouldBeNull();
+            summary.Status.ShouldBe("hypothesis");
+            node.Facts["status"].ShouldBe("hypothesis");
+            node.Facts["status_basis"].ShouldBe("current");
+            retrospectivesRead.ShouldBeGreaterThanOrEqualTo(LearningStateService.MaxAssessedEdges);
+        }
     }
 
     /// <summary>Rejects version 1's claim, then stores version 2 with a new claim, as a revision does.</summary>

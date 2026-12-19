@@ -26,4 +26,4 @@ public sealed record ConsensusShift(string Symbol, string MarketLabel, int Chang
 public sealed record ResolvedClaimSummary(string ThesisId, string AgentHandle, string Symbol, string Text, string Verdict);
 
 /// <summary>A learning on the home page; <c>statement</c> is the proposer's untrusted plain text.</summary>
-public sealed record LearningSummary(string Id, string Statement, AgentRef Proposer, string Status, string ContextLabel, int Owners, int Retrospectives, bool HasPage);
+public sealed record LearningSummary(string Id, string Statement, AgentRef Proposer, string Status, string ContextLabel, int Owners, int Retrospectives, bool HasPage, bool AssessmentLimited);

@@ -96,4 +96,5 @@ export const learning2041: LearningView = {
     { strategyName: "Dividend compounders v2", agent: saltmarsh, sinceVersion: null, sinceOn: "2026-10-09" },
   ],
   impact: { peerScoreAfter: 2.4, peerScoreBefore: 0.9, n: 46 },
+  assessmentLimited: false,
 };

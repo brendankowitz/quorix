@@ -10,6 +10,9 @@ namespace Quorix.Application.Views;
 /// </summary>
 /// <remarks>
 /// <para><c>Impact</c>: Null: before-and-after peer scores are not computed yet.</para>
+/// <para><c>AssessmentLimited</c>: True when the learning has more evidence links than a page read assesses
+/// (<c>LearningStateService.MaxAssessedEdges</c>); every status, count and weight on the page, and
+/// <c>adopted</c>, is then the one last computed and saved, not recomputed on current evidence.</para>
 /// </remarks>
 public sealed record LearningView(
     string Id,
@@ -26,7 +29,8 @@ public sealed record LearningView(
     IReadOnlyList<ContextEvidence> Evidence,
     RelevanceVotes? RelevanceVotes,
     IReadOnlyList<Adoption> AdoptedBy,
-    LearningImpact? Impact);
+    LearningImpact? Impact,
+    bool AssessmentLimited);
 
 /// <summary>The parameter and its numeric change.</summary>
 public sealed record LearningAdjustment(string Parameter, decimal Delta);

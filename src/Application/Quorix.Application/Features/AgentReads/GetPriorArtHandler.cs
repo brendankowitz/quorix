@@ -136,7 +136,7 @@ public sealed class GetPriorArtHandler(
                     if (found.Count < maxItems && seen.Add(state.LearningId)
                         && await nodes.GetAsync(new NodeRef(NodeType.Learning, state.LearningId), cancellationToken) is { } node
                         && await learnings.GetAsync(state.LearningId, cancellationToken) is { } learning
-                        && (await learningStates.AssessAsync(learning, state.Context, cancellationToken))?.Status == LearningStatus.Adopted)
+                        && (await learningStates.AssessAsync(learning, state.Context, cancellationToken)).Assessment?.Status == LearningStatus.Adopted)
                     {
                         found.Add(node);
                     }

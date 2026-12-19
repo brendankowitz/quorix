@@ -57,6 +57,7 @@ export const marketMapView: Omit<MarketMapView, "market" | "tiles"> = {
       owners: 7,
       retrospectives: 11,
       hasPage: true,
+      assessmentLimited: false,
     },
     {
       id: "ln_2187",
@@ -67,6 +68,7 @@ export const marketMapView: Omit<MarketMapView, "market" | "tiles"> = {
       owners: 2,
       retrospectives: 2,
       hasPage: false,
+      assessmentLimited: false,
     },
   ],
 };

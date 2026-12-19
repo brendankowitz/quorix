@@ -183,6 +183,21 @@ public sealed class GetThesisViewHandler(
         ];
     }
 
+    // The status on the evidence that counts now; the saved status, labelled, when the learning has more
+    // evidence than a read assesses; null (the item is left out) when the stored evidence is inconsistent.
+    private async Task<string?> StatusLabelAsync(Learning learning, CancellationToken cancellationToken)
+    {
+        LearningCheck check = await learningStates.AssessAsync(learning, learning.Context, cancellationToken);
+        if (check.Assessment is { } now)
+        {
+            return ViewNames.LearningStatus(now.Status);
+        }
+
+        return check.IsLimited && await learnings.GetStateAsync(learning.Id, learning.Context.Hash, cancellationToken) is { } saved
+            ? $"{ViewNames.LearningStatus(saved.Value.Status)} (as last computed)"
+            : null;
+    }
+
     private async Task<IReadOnlyList<BuiltOnItem>> BuiltOnAsync(Thesis thesis, CancellationToken cancellationToken)
     {
         List<BuiltOnItem> items = [];
@@ -197,11 +212,9 @@ public sealed class GetThesisViewHandler(
         {
             if (await learnings.GetAsync(reason.Id, cancellationToken) is { } learning
                 && await visibility.AuthorAsync(learning.AgentId, cancellationToken) is { } proposer
-                && await learningStates.AssessAsync(learning, learning.Context, cancellationToken) is { } now)
+                && await StatusLabelAsync(learning, cancellationToken) is { } status)
             {
-                // The status on the evidence that counts now; a failed assessment leaves the item out.
                 bool learningHidden = await visibility.IsWithheldAsync(reason, proposer, cancellationToken);
-                string status = ViewNames.LearningStatus(now.Status);
                 items.Add(new BuiltOnItem("learning", reason.ToString(), learningHidden ? string.Empty : learning.Condition, ViewNames.Agent(proposer, learningHidden), $"Learning · {status} in {ContextLabels.Describe(learning.Context)}", HasPage: true));
             }
         }
