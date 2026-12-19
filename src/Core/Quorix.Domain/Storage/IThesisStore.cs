@@ -61,7 +61,10 @@ public interface IThesisStore
     /// not yet owed (an expiry still ahead) are never read. A page may hold fewer than <paramref name="limit"/>
     /// entries while a token is returned. A store that kept obligations before
     /// <see cref="ListRetrospectiveTriggersAsync"/> existed writes the missing history entries of the obligations it
-    /// reads here, insert-if-absent, so they are visible from that repair on.
+    /// reads here, insert-if-absent, so they are visible from that repair on. A version whose obligation moves earlier
+    /// while the range is read (a late kill) is listed where the read meets it, with its current obligation, since the
+    /// read may already have passed its new place: it can then appear on two pages, never on none. One page lists a
+    /// version once.
     /// Storage contract: an index of the agent's unreviewed versions ordered by earliest trigger, kept in one
     /// transaction with each obligation row, read as one range query up to <paramref name="asOf"/>.
     /// </summary>

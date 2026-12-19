@@ -112,7 +112,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         foreach (TableEntity index in page.Items)
         {
             VersionRef thesis = Values.Version(index, "th");
-            if (await CheckObligationAsync(thesis, agentId, asOf, index, cancellationToken) is { } owed)
+            if (await CheckObligationAsync(thesis, agentId, asOf, index, cancellationToken) is { } owed && !due.Any(d => d.Thesis == owed.Thesis))
             {
                 due.Add(owed);
             }
@@ -718,10 +718,11 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
 
         if (index is not null && ObligationIndex.Earliest(row) is { } earliest && index.RowKey != StorageKeys.ObligationRow(earliest, thesis))
         {
-            // A stale index row (left by a row written before the index existed): the current one sorts earlier, so the
-            // version is listed there, once.
+            // A stale index row: one left by a row written before the index existed, or one a late trigger moved to an
+            // earlier key after the page holding this one was read. The current row sorts earlier, but this scan may have
+            // passed its key before it was written, so the version is listed here with its current obligation rather
+            // than assumed listed there; a reader that met it there too sees it twice, never not at all.
             await _tables.ByAgent.DeleteIfUnchangedAsync(index, cancellationToken);
-            return null;
         }
 
         List<RetrospectiveDue> triggers = [];

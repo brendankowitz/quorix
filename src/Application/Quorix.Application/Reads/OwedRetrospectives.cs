@@ -54,6 +54,12 @@ public sealed class OwedRetrospectives(IThesisStore store, AggregateReadiness re
                     return (owed, false);
                 }
 
+                if (owed.Exists(d => d.Thesis == due.Thesis))
+                {
+                    // Listed on an earlier page too: its obligation moved earlier while the index was read.
+                    continue;
+                }
+
                 if (owed.Count == max)
                 {
                     return (owed, true);

@@ -444,6 +444,29 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAnIndexRowReadJustBeforeALateKillMovedItEarlier_WhenItIsChecked_ThenTheVersionIsListedWithItsCurrentObligation()
+    {
+        // Arrange: the listing holds the index row at the expiry; meanwhile a late kill moved the obligation earlier, in
+        // one transaction writing the earlier index row (already behind the scan, so not in it) and deleting this one.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
+        DateTimeOffset killed = Samples.Now.AddDays(1);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(
+            new TableEntity(partition, StorageKeys.ThesisVersionRow(thesis.Ref)) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks, ["k"] = killed.UtcTicks, ["ix"] = true, ["hx"] = true, ["hk"] = true },
+            TableUpdateMode.Replace,
+            Ct);
+        await fixture.Tables.ByAgent.DeleteEntityAsync(partition, StorageKeys.ObligationRow(killed.UtcTicks, thesis.Ref), cancellationToken: Ct);
+
+        // Act
+        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+
+        // Assert: listed where the scan met it, not dropped on the assumption that its new key was already read.
+        due.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, killed)]);
+    }
+
+    [Fact]
     public async Task GivenAnObligationProjectedBeforeTheTriggerHistoryExisted_WhenItIsListed_ThenItsHistoryIsWrittenOnceVisibleFromTheRepair()
     {
         // Arrange: rewind a projected version to the Task 6a shape, an obligation row without history flags
