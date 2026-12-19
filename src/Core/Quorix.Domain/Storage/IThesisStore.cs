@@ -49,7 +49,9 @@ public interface IThesisStore
     /// each with the time its projection first landed (<see cref="RetrospectiveTrigger.VisibleAt"/>, which a
     /// repair never moves). Unlike <see cref="ListAwaitingRetrospectiveAsync"/>, entries stay after the
     /// retrospective is published. An expiry is recorded when the version is projected, whether or not it has
-    /// passed. One partition range read; empty for an unknown thesis.
+    /// passed. A trigger's entry becomes readable only once <see cref="ListAwaitingRetrospectiveAsync"/> can
+    /// already list its obligation, so <see cref="RetrospectiveTrigger.VisibleAt"/> is never earlier than the
+    /// time a reader could discover it there. One partition range read; empty for an unknown thesis.
     /// </summary>
     Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken);
 
@@ -84,7 +86,10 @@ public interface IThesisStore
     /// Verdicts recorded for the versions of a thesis from <paramref name="fromVersion"/> on, in version
     /// order (claims in no set order within a version); empty for an unknown thesis. A revised thesis keeps
     /// its earlier versions' verdicts (INV-6), so track records read this rather than the latest version's.
-    /// One partition range read covering only those versions, at most eight verdicts per version.
+    /// One partition range read covering only those versions, at most eight verdicts per version. Each
+    /// verdict comes with the time it was first stored (<see cref="Listed{T}.ListedAt"/>): verdicts are
+    /// insert-only, so a replay that records the same verdict again never moves it, and ingestion-ordered
+    /// reads (the digest) order a verdict recorded late after every cursor already handed out.
     /// </summary>
-    Task<IReadOnlyList<ClaimResolution>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken);
+    Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken);
 }

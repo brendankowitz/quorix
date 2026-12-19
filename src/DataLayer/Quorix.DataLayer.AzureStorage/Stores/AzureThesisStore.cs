@@ -21,11 +21,13 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// <c>ByAgent</c> also holds one <c>tv:</c> row per version with its expiry (<c>x</c>), the earliest
 /// supported kill verdict (<c>k</c>) and the earliest exit (<c>e</c>), removed once the retrospective is
 /// published, which answers <see cref="ListAwaitingRetrospectiveAsync"/> with one partition query. Each
-/// trigger is also written, insert-only and before the <c>tv:</c> row is updated, as a
+/// trigger is also written, insert-only and after the <c>tv:</c> row shows it, as a
 /// <see cref="StorageKeys.TriggerRow"/> in the thesis partition: the durable history the digest reads, whose
-/// service <c>Timestamp</c> is when the trigger was first projected. The <c>tv:</c> row flags each trigger
-/// whose history row is written (<c>hx</c>, <c>hk</c>, <c>he</c>); rows written before the history existed
-/// lack the flags and are repaired when the obligation query reads them.
+/// service <c>Timestamp</c> is when the trigger was first projected. Writing the history second means a
+/// history row is never readable before the obligation that leads a reader to it, so its Timestamp is
+/// also when the obligation first became discoverable. Then the <c>tv:</c> row flags the trigger as
+/// recorded (<c>hx</c>, <c>hk</c>, <c>he</c>); a row without a flag (written before the history existed, or
+/// by a projection that stopped part way) is repaired when the obligation query reads it.
 /// </remarks>
 public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
 {
@@ -117,11 +119,11 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
             }
 
             // A row projected before the trigger history existed (or by a projection that stopped between the
-            // history row and the flag) gets its history now, visible from this repair on.
+            // obligation and the flag) gets its history now, visible from this repair on.
             foreach ((RetroTrigger trigger, string property, long ticks) in unrecorded)
             {
                 await RecordTriggerAsync(thesis, trigger, ticks, cancellationToken);
-                await MergeEarliestAsync(thesis, agentId, property, ticks, cancellationToken);
+                await MarkRecordedAsync(row.PartitionKey, row.RowKey, property, cancellationToken);
             }
 
             if (triggers.Count > 0)
@@ -162,8 +164,7 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
             return;
         }
 
-        await RecordTriggerAsync(thesis, RetroTrigger.Exit, Values.Ticks(at), cancellationToken);
-        await MergeEarliestAsync(thesis, Values.Id(version, "a"), "e", Values.Ticks(at), cancellationToken);
+        await ProjectTriggerAsync(thesis, Values.Id(version, "a"), RetroTrigger.Exit, "e", Values.Ticks(at), cancellationToken);
     }
 
     public async Task<bool> TryStampEntryAsync(VersionRef thesis, PriceObservation entry, CancellationToken cancellationToken) =>
@@ -209,7 +210,7 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         return [.. rows.Select(r => ThesisEntities.ToResolution(r, thesis))];
     }
 
-    public async Task<IReadOnlyList<ClaimResolution>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
         // Every version's rows share the thesis partition and sort by zero-padded version, so one range query
         // from the first wanted version to the end of "v:" reads just those versions; the version and claim
@@ -219,16 +220,18 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
             StorageKeys.VersionRow(Math.Max(1, fromVersion)),
             StorageKeys.PrefixEnd(StorageKeys.VersionRowPrefix),
             cancellationToken);
-        List<ClaimResolution> found = [];
+        // A verdict row is insert-only (TryRecordResolutionAsync), so its service Timestamp is when it was
+        // first stored.
+        List<Listed<ClaimResolution>> found = [];
         foreach (TableEntity row in rows)
         {
             if (StorageKeys.TryParseVerdictRow(row.RowKey, out int version))
             {
-                found.Add(ThesisEntities.ToResolution(row, new VersionRef(thesisId, version)));
+                found.Add(new Listed<ClaimResolution>(ThesisEntities.ToResolution(row, new VersionRef(thesisId, version)), Values.ListedAt(row)));
             }
         }
 
-        return [.. found.OrderBy(r => r.Thesis.Version)];
+        return [.. found.OrderBy(r => r.Item.Thesis.Version)];
     }
 
     private async Task<Page<Listed<Thesis>>> ListLatestAsync(TableClient table, string partitionKey, int limit, string? continuationToken, CancellationToken cancellationToken)
@@ -250,7 +253,6 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         {
             ["th"] = Values.Version(thesis.Ref),
             ["x"] = Values.Ticks(thesis.ExpiresAt),
-            [Recorded("x")] = true,
         };
 
         // Insert-if-absent: each listing row's service Timestamp is the thesis's ListedAt, which a revision
@@ -260,9 +262,10 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
             _tables.ByInstrument.TryAddAsync(instrumentRow, cancellationToken));
         if (!await IsReviewedAsync(thesis.Ref, cancellationToken))
         {
-            // History first, so a flagged row always has its history row.
-            await RecordTriggerAsync(thesis.Ref, RetroTrigger.Expiry, Values.Ticks(thesis.ExpiresAt), cancellationToken);
+            // Obligation, then history, then the flag (see the remarks).
             await _tables.ByAgent.UpsertEntityAsync(versionRow, TableUpdateMode.Merge, cancellationToken);
+            await RecordTriggerAsync(thesis.Ref, RetroTrigger.Expiry, Values.Ticks(thesis.ExpiresAt), cancellationToken);
+            await MarkRecordedAsync(agent, versionRow.RowKey, "x", cancellationToken);
         }
     }
 
@@ -282,8 +285,7 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
             return;
         }
 
-        await RecordTriggerAsync(resolution.Thesis, RetroTrigger.KillCriterionMet, Values.Ticks(resolution.ResolvedAt), cancellationToken);
-        await MergeEarliestAsync(resolution.Thesis, Values.Id(version, "a"), "k", Values.Ticks(resolution.ResolvedAt), cancellationToken);
+        await ProjectTriggerAsync(resolution.Thesis, Values.Id(version, "a"), RetroTrigger.KillCriterionMet, "k", Values.Ticks(resolution.ResolvedAt), cancellationToken);
     }
 
     /// <summary>
@@ -294,6 +296,27 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         await _tables.Theses.TryAddAsync(new TableEntity(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.TriggerRow(thesis.Version, trigger)) { ["t"] = ticks }, cancellationToken);
 
     private static string Recorded(string property) => "h" + property;
+
+    // Obligation, then history, then the flag: the history row is never readable before the obligation.
+    private async Task ProjectTriggerAsync(VersionRef thesis, QxId agentId, RetroTrigger trigger, string property, long ticks, CancellationToken cancellationToken)
+    {
+        await MergeEarliestAsync(thesis, agentId, property, ticks, cancellationToken);
+        await RecordTriggerAsync(thesis, trigger, ticks, cancellationToken);
+        await MarkRecordedAsync(StorageKeys.ObjectPartition(agentId), StorageKeys.ThesisVersionRow(thesis), property, cancellationToken);
+    }
+
+    // Flags a trigger's history row as written. A row deleted meanwhile (the retrospective was published) is
+    // left deleted: the flag is merged only into an existing row.
+    private async Task MarkRecordedAsync(string partition, string rowKey, string property, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _tables.ByAgent.UpdateEntityAsync(new TableEntity(partition, rowKey) { [Recorded(property)] = true }, Azure.ETag.All, TableUpdateMode.Merge, cancellationToken);
+        }
+        catch (Azure.RequestFailedException exception) when (exception.Status == 404)
+        {
+        }
+    }
 
     // The triggers on an obligation row whose history row is not known to be written.
     private static IEnumerable<(RetroTrigger Trigger, string Property, long Ticks)> Unrecorded(TableEntity row)
@@ -308,8 +331,8 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
     }
 
     /// <summary>
-    /// Sets a trigger time on the version's <c>ByAgent</c> row with the flag that its history row is written,
-    /// keeping the earliest time under concurrent writers.
+    /// Sets a trigger time on the version's <c>ByAgent</c> row, keeping the earliest time under concurrent
+    /// writers. It never sets the recorded flag: that follows the history row (<see cref="MarkRecordedAsync"/>).
     /// </summary>
     private async Task MergeEarliestAsync(VersionRef thesis, QxId agentId, string property, long ticks, CancellationToken cancellationToken)
     {
@@ -319,12 +342,12 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         {
             TableEntity? row = await _tables.ByAgent.GetAsync(agent, rowKey, cancellationToken);
             long? existing = row?.GetInt64(property);
-            if (existing <= ticks && row!.GetBoolean(Recorded(property)) == true)
+            if (existing <= ticks)
             {
                 return;
             }
 
-            TableEntity update = new(agent, rowKey) { ["th"] = Values.Version(thesis), [property] = Math.Min(existing ?? ticks, ticks), [Recorded(property)] = true };
+            TableEntity update = new(agent, rowKey) { ["th"] = Values.Version(thesis), [property] = ticks };
             try
             {
                 if (row is null)

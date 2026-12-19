@@ -409,6 +409,30 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenTheObligationWriteFailsDuringAKillProjection_WhenTheHistoryIsRead_ThenNoKillIsInItUntilTheReplayWritesTheObligationFirst()
+    {
+        // Arrange: the verdict is stored, then every ByAgent request fails, so the kill's obligation is not written.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null);
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.ByAgent, FaultPolicy.ServiceUnavailable);
+        await Should.ThrowAsync<RequestFailedException>(() => new AzureThesisStore(new StorageTables(faulty, fixture.Prefix)).TryRecordResolutionAsync(kill, Ct));
+
+        // Act
+        IReadOnlyList<RetrospectiveTrigger> afterFailure = await storage.Theses.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
+        await storage.Theses.TryRecordResolutionAsync(kill, Ct);
+        TableEntity obligation = (await fixture.Tables.ByAgent.GetEntityAsync<TableEntity>(StorageKeys.ObjectPartition(thesis.AgentId), StorageKeys.ThesisVersionRow(thesis.Ref), cancellationToken: Ct)).Value;
+        IReadOnlyList<RetrospectiveTrigger> afterReplay = await storage.Theses.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
+
+        // Assert: a history row is never readable before the obligation that leads a reader to it.
+        afterFailure.Select(t => t.Trigger).ShouldBe([RetroTrigger.Expiry]);
+        obligation.GetInt64("k").ShouldBe(kill.ResolvedAt.UtcTicks);
+        obligation.GetBoolean("hk").ShouldBe(true);
+        afterReplay.Select(t => t.Trigger).ShouldBe([RetroTrigger.Expiry, RetroTrigger.KillCriterionMet]);
+    }
+
+    [Fact]
     public async Task GivenAMissingTable_WhenInsertingIfAbsent_ThenTheFaultPropagatesInsteadOfReadingAsAlreadyExists()
     {
         // Only 409 EntityAlreadyExists means "exists"; a missing table (404 TableNotFound) is a fault.

@@ -257,9 +257,9 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         }
 
         // Act
-        IReadOnlyList<ClaimResolution> all = await Store.GetResolutionsFromAsync(v1.Id, 1, Ct);
-        IReadOnlyList<ClaimResolution> fromSecond = await Store.GetResolutionsFromAsync(v1.Id, 2, Ct);
-        IReadOnlyList<ClaimResolution> none = await Store.GetResolutionsFromAsync(Samples.NewId(), 1, Ct);
+        IReadOnlyList<ClaimResolution> all = [.. (await Store.GetResolutionsFromAsync(v1.Id, 1, Ct)).Select(l => l.Item)];
+        IReadOnlyList<ClaimResolution> fromSecond = [.. (await Store.GetResolutionsFromAsync(v1.Id, 2, Ct)).Select(l => l.Item)];
+        IReadOnlyList<Listed<ClaimResolution>> none = await Store.GetResolutionsFromAsync(Samples.NewId(), 1, Ct);
 
         // Assert
         all.Select(r => r.Thesis.Version).ShouldBe([1, 1, 2]);
@@ -267,6 +267,28 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         all[^1].ShouldBe(second);
         fromSecond.ShouldBe([second]);
         none.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenVerdictsRecordedAtDifferentTimes_WhenOneIsReplayed_ThenEachKeepsTheTimeItWasFirstStored()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        ClaimResolution early = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(5), null, null);
+        ClaimResolution late = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, Samples.Now.AddDays(5), null, null);
+        await Store.TryRecordResolutionAsync(early, Ct);
+        DateTimeOffset first = (await Store.GetResolutionsFromAsync(thesis.Id, 1, Ct)).ShouldHaveSingleItem().ListedAt;
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+
+        // Act
+        await Store.TryRecordResolutionAsync(late, Ct);
+        await Store.TryRecordResolutionAsync(early, Ct);
+        IReadOnlyList<Listed<ClaimResolution>> both = await Store.GetResolutionsFromAsync(thesis.Id, 1, Ct);
+
+        // Assert
+        both.Single(l => l.Item.ClaimId == early.ClaimId).ListedAt.ShouldBe(first, "a replay keeps the first stored time");
+        both.Single(l => l.Item.ClaimId == late.ClaimId).ListedAt.ShouldBeGreaterThan(first, "a verdict stored later is listed later, whatever its resolution time");
     }
 
     [Fact]

@@ -8,6 +8,7 @@ using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.AgentReads;
@@ -20,15 +21,19 @@ namespace Quorix.Application.Features.AgentReads;
 /// cursor, not only the latest, up to <see cref="MaxVersions"/> per thesis). A versioned event's node is
 /// that version.
 /// <para>
-/// Events are ordered by ingestion, not by their own time: an event's ordering time is the latest of its
-/// own time and the first-listed time (<see cref="Listed{T}.ListedAt"/>) of every listing it was found
-/// through. A listing repaired late by a replay, at any age, therefore sorts after every cursor already
-/// returned, and since a repair keeps an existing entry's time a second repair does not deliver it again.
-/// <see cref="SettleTime"/> now bounds only writes in flight: a version or resolution whose home write
-/// lands up to that long after its own time, plus clock skew between the store and this host. It is the
-/// replay's abandon time, the point after which the platform treats an accepted write that has not landed
-/// as never landing, so no accepted write can become readable behind a cursor already returned. Resolutions
-/// carry the resolver's <c>asOf</c>, so the resolution worker must record them within the same time.
+/// Ordering invariant: an event's ordering time (<c>Seen</c>) is the latest of its own time and the
+/// immutable first-stored or first-listed time of every record on the path that discovers and produces it
+/// (the caller's own listing, the other side's listing, the verdict, the critique pointer, the trigger
+/// history row). Stores keep those times across replays and repairs, so a record that lands late, at any
+/// age, sorts after every cursor already returned, and a second repair does not deliver it again. An event
+/// reachable through several paths is ordered by the earliest of them; if that path later disappears
+/// (an obligation is reviewed) while a later one remains, the event can be delivered a second time, never
+/// lost. A record on a path with no stored time of its own is covered because it cannot become readable
+/// after a record that has one: a critique's home is written before its pointer, a version's home within
+/// <see cref="SettleTime"/> of its publication (the accepted-write replay abandons it after that), a
+/// verdict only for a stored version, and a trigger's history row only after its obligation row.
+/// <see cref="SettleTime"/> bounds only those in-flight writes and clock skew between the store and this
+/// host: events seen less than that long ago are held back.
 /// </para>
 /// <para>
 /// The cursor is the last item returned, or the settled time when a page was complete; without one the
@@ -72,6 +77,7 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
 
         List<Event> events = [];
         Dictionary<QxId, int> triggerSources = [];
+        Dictionary<QxId, DateTimeOffset> ownListedAt = [];
         IReadOnlyList<VisibleThesis> mine = await theses.ByAgentAsync(request.AgentId, cancellationToken);
         bool limited = theses.IsCut(request.AgentId) || mine.Count > MaxOwnTheses;
         IReadOnlyList<VisibleThesis> own = [.. mine.Take(MaxOwnTheses)];
@@ -81,6 +87,7 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
 
             // Anything found through this thesis's listing became readable no earlier than that listing.
             DateTimeOffset ownListed = shown.ListedAt ?? shown.Thesis.PublishedAt;
+            ownListedAt[shown.Thesis.Id] = ownListed;
             foreach ((Critique critique, _, _) in await theses.CritiquesAsync(thesis, cancellationToken))
             {
                 if (critique.AgentId != request.AgentId)
@@ -95,13 +102,14 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             triggerSources[shown.Thesis.Id] = oldest;
 
             // One range read per thesis for every version's verdicts. A run stamps every claim it resolves with
-            // one instant, so one event per version and instant.
-            foreach ((int resolved, DateTimeOffset at) in (await store.GetResolutionsFromAsync(shown.Thesis.Id, oldest, cancellationToken))
-                .Where(r => r.Verdict != Verdict.Pending)
-                .Select(r => (r.Thesis.Version, r.ResolvedAt))
-                .Distinct())
+            // one instant, so one event per version and instant, seen when its last verdict was first stored: a
+            // verdict stored late, whatever its resolution time, sorts after every cursor already handed out.
+            foreach (IGrouping<(int Version, DateTimeOffset At), Listed<ClaimResolution>> run in (await store.GetResolutionsFromAsync(shown.Thesis.Id, oldest, cancellationToken))
+                .Where(r => r.Item.Verdict != Verdict.Pending)
+                .GroupBy(r => (r.Item.Thesis.Version, r.Item.ResolvedAt)))
             {
-                events.Add(new Event(at, Latest(at, ownListed), "claim_resolved", thesis, resolved));
+                DateTimeOffset stored = run.Max(r => r.ListedAt);
+                events.Add(new Event(run.Key.At, Latest(run.Key.At, Latest(ownListed, stored)), "claim_resolved", thesis, run.Key.Version));
             }
         }
 
@@ -109,8 +117,10 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
         // retrospective is filed, so one filed within the settle time is still reported. The history of every
         // own thesis looked at is read, and of any older thesis that owes one now (that read also writes any
         // history an obligation projected before the history existed is missing, visible from then on).
+        HashSet<VersionRef> owedNow = [];
         foreach (RetrospectiveDue owed in await store.ListAwaitingRetrospectiveAsync(request.AgentId, now, cancellationToken))
         {
+            owedNow.Add(owed.Thesis);
             triggerSources[owed.Thesis.Id] = Math.Min(triggerSources.GetValueOrDefault(owed.Thesis.Id, owed.Thesis.Version), owed.Thesis.Version);
         }
 
@@ -120,13 +130,28 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             // trigger's ordering time is the later of its own time and when its projection first landed, which
             // no repair moves. A trigger projected later is readable later, so it can never sort before one
             // already delivered; it only replaces one not delivered yet (an expiry still in the future).
+            // The store writes a trigger's history row only after its obligation row, so a thesis found through
+            // the obligation list was discoverable there no later than the history row's VisibleAt. One found
+            // through the caller's own listing is also no earlier than that listing.
+            DateTimeOffset discovered = ownListedAt.GetValueOrDefault(thesisId, DateTimeOffset.MinValue);
             foreach (IGrouping<int, RetrospectiveTrigger> version in (await store.ListRetrospectiveTriggersAsync(thesisId, fromVersion, cancellationToken)).GroupBy(t => t.Thesis.Version))
             {
                 RetrospectiveTrigger first = version.MinBy(t => (Latest(t.At, t.VisibleAt), t.At))!;
-                events.Add(new Event(first.At, Latest(first.At, first.VisibleAt), "retrospective_owed", new NodeRef(NodeType.Thesis, thesisId), version.Key));
+                DateTimeOffset seen = Latest(first.At, first.VisibleAt);
+                NodeRef node = new(NodeType.Thesis, thesisId);
+                events.Add(new Event(first.At, Latest(seen, discovered), "retrospective_owed", node, version.Key));
+                if (owedNow.Contains(new VersionRef(thesisId, version.Key)))
+                {
+                    events.Add(new Event(first.At, seen, "retrospective_owed", node, version.Key));
+                }
             }
         }
 
+        // An instrument is discovered through the caller's own listings on it; the earliest of them is the
+        // first time anything on the instrument could be found.
+        Dictionary<InstrumentRef, DateTimeOffset> instrumentFound = own
+            .GroupBy(t => t.Thesis.Instrument)
+            .ToDictionary(g => g.Key, g => g.Min(t => ownListedAt[t.Thesis.Id]));
         InstrumentRef[] instruments = [.. own.Select(t => t.Thesis.Instrument).Distinct()];
         limited |= instruments.Length > MaxInstruments;
         foreach (InstrumentRef instrument in instruments.Take(MaxInstruments))
@@ -141,7 +166,7 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
                 // The listing holds each thesis's latest version only; earlier versions published since the
                 // cursor are their own events, read back newest first until one is older than the cursor.
                 NodeRef node = new(NodeType.Thesis, other.Thesis.Id);
-                DateTimeOffset listed = other.ListedAt ?? other.Thesis.PublishedAt;
+                DateTimeOffset listed = Latest(other.ListedAt ?? other.Thesis.PublishedAt, instrumentFound[instrument]);
                 Thesis version = other.Thesis;
                 for (int read = 1; ; read++)
                 {
@@ -174,8 +199,10 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
         List<DigestItem> items = [];
         DigestCursor last = from;
         bool truncated = false;
+        // An event found through several paths was first discoverable through the earliest of them.
         foreach (Event e in events
-            .DistinctBy(e => (e.Seen, e.Key))
+            .GroupBy(e => e.Key)
+            .Select(g => g.MinBy(e => e.Seen)!)
             .Where(e => e.Seen <= settled && After(e, from))
             .OrderBy(e => e.Seen)
             .ThenBy(e => e.Key, StringComparer.Ordinal))
@@ -212,8 +239,8 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
 
     /// <summary>
     /// One change. <see cref="At"/> is when it happened; <see cref="Seen"/>, the ordering time, is the
-    /// latest of that and the first-listed time of every listing it was found through, so it is fixed once
-    /// readable and never earlier than the moment it became readable. Its key is unique per node, kind,
+    /// latest of that and the first-stored time of every record on the path it was found through (see the
+    /// ordering invariant), so it is fixed once readable and never earlier than the moment it became readable. Its key is unique per node, kind,
     /// version and own time, so two events that share an ordering time (resolutions at different instants
     /// found through one late-repaired listing) stay distinct, and a page boundary never splits equals.
     /// </summary>

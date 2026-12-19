@@ -89,7 +89,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
         }
 
         List<ResolvedClaim> found = [];
-        foreach (IGrouping<int, ClaimResolution> version in (await theses.GetResolutionsFromAsync(latest.Id, latest.Version - MaxHistoryVersions + 1, cancellationToken)).GroupBy(r => r.Thesis.Version))
+        foreach (IGrouping<int, ClaimResolution> version in (await theses.GetResolutionsFromAsync(latest.Id, latest.Version - MaxHistoryVersions + 1, cancellationToken)).Select(l => l.Item).GroupBy(r => r.Thesis.Version))
         {
             Thesis? stored = version.Key == latest.Version ? latest : await theses.GetAsync(latest.Id, version.Key, cancellationToken);
             foreach (ClaimResolution resolution in version)

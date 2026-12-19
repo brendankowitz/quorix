@@ -317,6 +317,104 @@ public sealed class AgentReadTests
     }
 
     [Fact]
+    public async Task GivenAVerdictStoredAfterAPollPassedItsResolutionTime_WhenTheDigestIsPolledAgain_ThenItArrivesExactlyOnce()
+    {
+        // Arrange: the verdict's resolution time is an hour after publication, but it is stored a day later,
+        // after a poll has moved the cursor past that hour.
+        using TestHost host = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId author, NodeRef node) = await PublishAsync(host);
+        Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
+        host.Time.Advance(TimeSpan.FromDays(1));
+        DigestResult before = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, thesis.PublishedAt.AddHours(1), null, null), ct);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult after = (await host.SendAsync(new GetDigest(author, before.Cursor, 20))).Value;
+        DigestResult again = (await host.SendAsync(new GetDigest(author, after.Cursor, 20))).Value;
+
+        // Assert
+        before.Items.Where(i => i.Kind == "claim_resolved").ShouldBeEmpty();
+        DigestItem resolved = after.Items.Where(i => i.Kind == "claim_resolved").ShouldHaveSingleItem();
+        resolved.Node.Id.ShouldBe(node.ToString());
+        resolved.At.ShouldBe(thesis.PublishedAt.AddHours(1), "the event keeps its own time; only its ordering is by ingestion");
+        again.Items.Where(i => i.Kind == "claim_resolved").ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenTheCallersOwnListingIsRepairedAfterAPoll_WhenTheDigestIsPolledAgain_ThenAnotherOwnersEarlierThesisOnTheInstrumentArrivesExactlyOnce()
+    {
+        // Arrange: two agents under different owners publish on KO; the caller's own listing entry is lost,
+        // so its first poll cannot find the instrument, and is repaired a day later.
+        using TestHost host = new();
+        (QxId caller, NodeRef own) = await PublishAsync(host);
+        (_, NodeRef other) = await PublishAsync(host);
+        host.Theses.LoseAgentListing(own.Id);
+        host.Time.Advance(TimeSpan.FromDays(1));
+        DigestResult before = (await host.SendAsync(new GetDigest(caller, null, 20))).Value;
+        host.Theses.RepairAgentListing(own.Id);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult after = (await host.SendAsync(new GetDigest(caller, before.Cursor, 20))).Value;
+        DigestResult again = (await host.SendAsync(new GetDigest(caller, after.Cursor, 20))).Value;
+
+        // Assert
+        before.Items.ShouldBeEmpty();
+        after.Items.Where(i => i.Kind == "thesis_on_your_instrument").ShouldHaveSingleItem().Node.Id.ShouldBe(other.ToString());
+        again.Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAFiledObligationFoundOnlyThroughAnOwnListingRepairedAfterAPoll_WhenTheDigestIsPolledAgain_ThenItArrivesExactlyOnce()
+    {
+        // Arrange: a kill made the version owe a retrospective, which was filed (so no obligation lists it any
+        // more), while the caller's own listing entry was lost; the entry is repaired after a poll.
+        using TestHost host = new();
+        (QxId author, NodeRef own) = await PublishAsync(host);
+        host.Theses.LoseAgentListing(own.Id);
+        DateTimeOffset killed = host.Time.GetUtcNow().AddHours(1);
+        host.Theses.Triggers.Add(new RetrospectiveTrigger(new VersionRef(own.Id, 1), RetroTrigger.KillCriterionMet, killed, killed));
+        host.Time.Advance(TimeSpan.FromDays(1));
+        DigestResult before = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        host.Theses.RepairAgentListing(own.Id);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult after = (await host.SendAsync(new GetDigest(author, before.Cursor, 20))).Value;
+        DigestResult again = (await host.SendAsync(new GetDigest(author, after.Cursor, 20))).Value;
+
+        // Assert
+        before.Items.ShouldBeEmpty();
+        after.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem().At.ShouldBe(killed);
+        again.Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnObligationDeliveredThroughTheObligationList_WhenTheOwnListingIsRepairedLater_ThenItIsNotDeliveredAgain()
+    {
+        // Arrange: the obligation list finds the owed version while the own listing entry is lost, so the
+        // first poll delivers it; the own listing, a second path to it, is repaired after that.
+        using TestHost host = new();
+        (QxId author, NodeRef own) = await PublishAsync(host);
+        host.Theses.LoseAgentListing(own.Id);
+        DateTimeOffset killed = host.Time.GetUtcNow().AddHours(1);
+        host.Theses.Owe(new RetrospectiveDue(new VersionRef(own.Id, 1), RetroTrigger.KillCriterionMet, killed), killed);
+        host.Time.Advance(TimeSpan.FromDays(1));
+        DigestResult first = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        host.Theses.RepairAgentListing(own.Id);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult second = (await host.SendAsync(new GetDigest(author, first.Cursor, 20))).Value;
+
+        // Assert
+        first.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem();
+        second.Items.ShouldBeEmpty("an event found through several paths is ordered by the earliest one");
+    }
+
+    [Fact]
     public async Task GivenTheDigestIsPaged_WhenReadOneItemAtATime_ThenEveryItemArrivesExactlyOnce()
     {
         // Arrange

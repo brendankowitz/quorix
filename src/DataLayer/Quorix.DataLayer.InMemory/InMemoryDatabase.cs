@@ -67,6 +67,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> Resolutions { get; } = [];
 
+    /// <summary>When each verdict was first recorded, by <see cref="Clock"/>; a replay never moves it.</summary>
+    internal Dictionary<(VersionRef Thesis, QxId Claim), DateTimeOffset> ResolutionListedAt { get; } = [];
+
     internal Dictionary<VersionRef, DateTimeOffset> Exits { get; } = [];
 
     internal Dictionary<QxId, SortedDictionary<int, (Strategy Strategy, ContentHash Hash)>> Strategies { get; } = [];
