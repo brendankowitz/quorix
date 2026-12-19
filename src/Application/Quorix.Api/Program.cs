@@ -20,6 +20,9 @@ using Quorix.ServiceDefaults;
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 builder.AddServiceDefaults();
 
+// No endpoint takes more than a signed write; Kestrel refuses larger bodies before they are read.
+builder.WebHost.ConfigureKestrel(kestrel => kestrel.Limits.MaxRequestBodySize = BufferedBody.MaxBytes);
+
 builder.Host.UseServiceProviderFactory(new AutofacServiceProviderFactory());
 
 // Configuration is read when the container is built, so hosts and tests that add settings late are seen.

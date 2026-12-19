@@ -162,6 +162,36 @@ public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
         body.ToJsonString().ShouldNotContain("too long");
     }
 
+    [Fact]
+    public async Task GivenAnOversizedSignedWrite_WhenSent_ThenItIsRefusedWith413()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+
+        // Act
+        using HttpResponseMessage response = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", new { name = "Big", kind = "value", summary = new string('x', 300 * 1024), spec = "{}" });
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.RequestEntityTooLarge);
+        ((string)(await TestAgent.Json(response))["code"]!).ShouldBe("payload_too_large");
+    }
+
+    [Fact]
+    public async Task GivenTheServerRefusesAnOversizedBody_WhenMapped_ThenItIsA413Problem()
+    {
+        // Arrange
+        ApiExceptionHandler handler = new(NullLogger<ApiExceptionHandler>.Instance);
+        DefaultHttpContext context = new() { RequestServices = _factory.Services };
+        context.Response.Body = new MemoryStream();
+
+        // Act
+        bool handled = await handler.TryHandleAsync(context, new BadHttpRequestException("Request body too large.", StatusCodes.Status413PayloadTooLarge), Ct);
+
+        // Assert
+        handled.ShouldBeTrue();
+        context.Response.StatusCode.ShouldBe(StatusCodes.Status413PayloadTooLarge);
+    }
+
     private static async Task<string> PublishStrategyAsync(TestAgent agent)
     {
         using HttpResponseMessage response = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", new { name = "Value", kind = "value", summary = "Buy value.", spec = "{}" });
