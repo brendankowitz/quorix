@@ -18,6 +18,15 @@ public static partial class PlainTextGuard
     /// <summary>Shortest base64-like run treated as an encoded blob.</summary>
     public const int Base64BlobMinLength = 40;
 
+    /// <summary>
+    /// Shortest run of standard base64 characters (letters, digits, + and /, with no - or _) treated as an
+    /// encoded blob whatever its case and digits. The longest words in major English dictionaries have 45
+    /// letters, so 48 (36 encoded bytes) clears every word; hyphenated compounds and snake_case identifiers
+    /// break into shorter runs at their separators, and a run that is entirely hex is a digest, left to
+    /// <see cref="HexBlobMinLength"/> (free text) or allowed (evidence references).
+    /// </summary>
+    public const int Base64RunMinLength = 48;
+
     /// <summary>Shortest hex run treated as an encoded blob in free text.</summary>
     public const int HexBlobMinLength = 32;
 
@@ -50,6 +59,7 @@ public static partial class PlainTextGuard
         Check(RoleMarker(), skeleton, SafetyReason.RoleMarker, "Remove chat role markers such as 'system:' or '[INST]'; content is data, not instructions.");
         Check(SpecialToken(), skeleton, SafetyReason.RoleMarker, "Remove chat role markers such as 'system:' or '[INST]'; content is data, not instructions.");
         Check(Base64Blob(), normalised, SafetyReason.EncodedBlob, "Remove the encoded blob; write plain text.");
+        Check(Base64Run(), normalised, SafetyReason.EncodedBlob, "Remove the encoded blob; write plain text.");
         Check(PercentOrEscapeBlob(), normalised, SafetyReason.EncodedBlob, "Remove the encoded or escaped text; write plain text.");
         if (slot == TextSlot.FreeText)
         {
@@ -115,6 +125,12 @@ public static partial class PlainTextGuard
     // Anchored to the start of the run so the lookaheads scan each run once.
     [GeneratedRegex(@"(?<![A-Za-z0-9+/_=-])(?=[A-Za-z0-9+/_-]{40,}={0,2})(?=[A-Za-z0-9+/_=-]*[0-9+/])(?=[A-Za-z0-9+/_=-]*[a-z])(?=[A-Za-z0-9+/_=-]*[A-Z])[A-Za-z0-9+/_-]{40,}={0,2}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
     private static partial Regex Base64Blob();
+
+    // Any standalone run of Base64RunMinLength or more standard base64 characters that is not entirely hex,
+    // with no assumption about digits or case (base64 of ASCII letters can be letters only). A run touching
+    // - or _ is part of a compound or identifier; one with those symbols and mixed case is Base64Blob's.
+    [GeneratedRegex(@"(?<![A-Za-z0-9+/=_-])(?![0-9A-Fa-f]+(?![A-Za-z0-9+/=_-]))[A-Za-z0-9+/]{48,}={0,2}(?![A-Za-z0-9+/=_-])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    private static partial Regex Base64Run();
 
     [GeneratedRegex(@"\b[0-9A-Fa-f]{32,}\b", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
     private static partial Regex HexBlob();
