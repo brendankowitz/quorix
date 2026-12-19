@@ -69,6 +69,9 @@ public sealed record PublishStrategy(
     }
 
     // Every key and string value inside the JSON spec is agent-written text and gets the same rules.
+    // Paths are built by the server from positions (spec.properties[n] is the object's nth property in
+    // document order), never from key names: a path is echoed in error messages, while a key is agent
+    // text and appears only as the inspected value.
     private List<TextField> SpecStrings()
     {
         if (string.IsNullOrEmpty(Spec))
@@ -94,9 +97,10 @@ public sealed record PublishStrategy(
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
+                int n = 0;
                 foreach (JsonProperty property in element.EnumerateObject())
                 {
-                    string child = $"{path}.{property.Name}";
+                    string child = $"{path}.properties[{n++}]";
                     fields.Add(new TextField($"{child} (key)", property.Name, TextFieldKind.Name));
                     Walk(property.Value, child, fields);
                 }
