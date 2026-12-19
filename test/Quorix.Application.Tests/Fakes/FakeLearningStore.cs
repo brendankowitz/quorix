@@ -86,9 +86,10 @@ internal sealed class FakeLearningStore : ILearningStore
         }
     }
 
+    // Most prominent first, as the stores order it: adopted first, then more supporting retrospectives.
     public Task<Page<LearningContextState>> ListByContextAsync(ContextDimension dimension, string tag, LearningStatus? status, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         Task.FromResult(new Page<LearningContextState>(
-            [.. States.Where(s => s.Context[dimension].Contains(tag) && (status is null || s.Status == status)).OrderByDescending(s => s.Status == LearningStatus.Adopted)],
+            [.. States.Where(s => s.Context[dimension].Contains(tag) && (status is null || s.Status == status)).OrderByDescending(s => s.Status == LearningStatus.Adopted).ThenByDescending(s => s.SupportingCount)],
             null));
 
     public Task<EdgeType> ReserveEvidenceStanceAsync(QxId learningId, QxId retrospectiveId, EdgeType stance, CancellationToken cancellationToken)

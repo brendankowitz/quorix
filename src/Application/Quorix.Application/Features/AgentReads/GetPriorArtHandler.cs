@@ -106,11 +106,22 @@ public sealed class GetPriorArtHandler(
                 }
             }
 
+            // Stops as soon as the list is full: no thesis's critiques are read for a list that cannot grow.
             foreach ((VisibleThesis shown, _, _) in all.Where(a => a.Open))
             {
+                if (challenges.Count >= request.MaxItems)
+                {
+                    break;
+                }
+
                 foreach ((Critique critique, _, _) in await theses.CritiquesAsync(new NodeRef(NodeType.Thesis, shown.Thesis.Id), cancellationToken))
                 {
-                    if (challenges.Count < request.MaxItems && critique is { InReplyTo: null, Stance: Stance.Challenges }
+                    if (challenges.Count >= request.MaxItems)
+                    {
+                        break;
+                    }
+
+                    if (critique is { InReplyTo: null, Stance: Stance.Challenges }
                         && await nodes.GetAsync(new NodeRef(NodeType.Critique, critique.Id), cancellationToken) is { } node)
                     {
                         challenges.Add(node);
@@ -133,11 +144,19 @@ public sealed class GetPriorArtHandler(
                 Page<LearningContextState> page = await learnings.ListByContextAsync(dimension, tag, LearningStatus.Adopted, maxItems, null, cancellationToken);
                 foreach (LearningContextState state in page.Items)
                 {
-                    if (found.Count < maxItems && seen.Add(state.LearningId)
+                    if (found.Count >= maxItems)
+                    {
+                        return found;
+                    }
+
+                    // A learning is taken once, from the first of its saved adopted contexts that is still
+                    // adopted on current evidence; a context that no longer qualifies does not hide the others.
+                    if (!seen.Contains(state.LearningId)
                         && await nodes.GetAsync(new NodeRef(NodeType.Learning, state.LearningId), cancellationToken) is { } node
                         && await learnings.GetAsync(state.LearningId, cancellationToken) is { } learning
                         && (await learningStates.AssessAsync(learning, state.Context, cancellationToken)).Assessment?.Status == LearningStatus.Adopted)
                     {
+                        seen.Add(state.LearningId);
                         found.Add(node);
                     }
                 }

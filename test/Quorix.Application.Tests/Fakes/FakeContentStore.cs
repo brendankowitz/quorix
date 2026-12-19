@@ -116,8 +116,14 @@ internal sealed class FakeContentStore : IContentStore
         }
     }
 
+    /// <summary>How many critique-list pages have been read.</summary>
+    public int CritiqueListReads => Volatile.Read(ref _critiqueListReads);
+
+    private int _critiqueListReads;
+
     public Task<Page<Listed<Critique>>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref _critiqueListReads);
         lock (_gate)
         {
             return Task.FromResult(new Page<Listed<Critique>>(

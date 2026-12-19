@@ -558,6 +558,26 @@ public sealed class ViewTests
         node.Facts["status"].ShouldBe("hypothesis");
     }
 
+    [Fact]
+    public async Task GivenMoreOpenThesesThanCards_WhenTheInstrumentPageIsRead_ThenCritiquesAreCountedOnlyForTheCardsShown()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        for (int i = 0; i < GetInstrumentViewHandler.CardsPerSide + 5; i++)
+        {
+            await PublishAsync(host);
+        }
+
+        int before = host.Content.CritiqueListReads;
+
+        // Act
+        InstrumentView view = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+
+        // Assert
+        view.BullTheses.Count.ShouldBe(GetInstrumentViewHandler.CardsPerSide);
+        (host.Content.CritiqueListReads - before).ShouldBe(GetInstrumentViewHandler.CardsPerSide);
+    }
+
     [Theory]
     [InlineData(LearningStateService.MaxAssessedEdges, false)]
     [InlineData(LearningStateService.MaxAssessedEdges + 1, true)]

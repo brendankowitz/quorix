@@ -59,6 +59,6 @@ public sealed class GetDebateHandler(AgentNodes nodes, PublicTheses theses) : IR
             shown,
             [.. top.Where(t => t.Stance == Stance.Challenges).Select(t => Entry(t.Node, 0))],
             [.. top.Where(t => t.Stance == Stance.Supports).Select(t => Entry(t.Node, 0))],
-            critiques.Count >= PublicTheses.MaxCritiques));
+            theses.IsCut(target)));
     }
 }

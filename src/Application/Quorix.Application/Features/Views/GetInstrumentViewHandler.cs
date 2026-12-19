@@ -57,7 +57,7 @@ public sealed class GetInstrumentViewHandler(
         ConsensusSnapshot consensus = ConsensusMath.Compute(inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays);
 
         List<ThesisMarker> markers = [];
-        List<(ThesisCard Card, bool Counted, DateTimeOffset At)> cards = [];
+        List<CardCandidate> candidates = [];
         foreach ((VisibleThesis shown, IReadOnlyList<ClaimResolution> verdicts) in all)
         {
             Thesis thesis = shown.Thesis;
@@ -76,20 +76,7 @@ public sealed class GetInstrumentViewHandler(
 
             if (ThesisFacts.IsOpen(thesis, verdicts, now))
             {
-                int critiques = (await theses.CritiquesAsync(new NodeRef(NodeType.Thesis, thesis.Id), cancellationToken)).Count;
-                cards.Add((new ThesisCard(
-                    id,
-                    ViewNames.Agent(shown.Author, shown.Quarantined),
-                    ViewNames.Action(thesis.Action),
-                    direction,
-                    ThesisFacts.HorizonMonths(thesis),
-                    shown.Summary,
-                    ThesisFacts.Headline(thesis).Probability.BasisPoints,
-                    thesis.Claims.Length,
-                    critiques,
-                    entry?.Close.Micros,
-                    thesis.Speculative,
-                    HasPage: true), counted, thesis.PublishedAt));
+                candidates.Add(new CardCandidate(shown, id, direction, entry, counted));
             }
         }
 
@@ -122,8 +109,8 @@ public sealed class GetInstrumentViewHandler(
                 consensus.Agents,
                 consensus.Owners),
             ConsensusHistory: [],
-            Top(cards, "bull"),
-            Top(cards, "bear"),
+            await CardsAsync(candidates, "bull", cancellationToken),
+            await CardsAsync(candidates, "bear", cancellationToken),
             Record(record)));
     }
 
@@ -136,15 +123,37 @@ public sealed class GetInstrumentViewHandler(
         return new InstrumentQuote(last.Close.Micros, change, new DataNotice(ThesisFacts.Date(last.At), "end_of_day", Sample: false));
     }
 
-    private static IReadOnlyList<ThesisCard> Top(List<(ThesisCard Card, bool Counted, DateTimeOffset At)> cards, string direction) =>
-    [
-        .. cards.Where(c => c.Card.Direction == direction)
+    // The top cards of one side; critiques are counted only for the cards shown, not every open thesis.
+    private async Task<IReadOnlyList<ThesisCard>> CardsAsync(List<CardCandidate> candidates, string direction, CancellationToken cancellationToken)
+    {
+        List<ThesisCard> cards = [];
+        foreach (CardCandidate c in candidates.Where(c => c.Direction == direction)
             .OrderByDescending(c => c.Counted)
-            .ThenByDescending(c => c.At)
-            .ThenByDescending(c => c.Card.Id, StringComparer.Ordinal)
-            .Take(CardsPerSide)
-            .Select(c => c.Card),
-    ];
+            .ThenByDescending(c => c.Shown.Thesis.PublishedAt)
+            .ThenByDescending(c => c.Id, StringComparer.Ordinal)
+            .Take(CardsPerSide))
+        {
+            Thesis thesis = c.Shown.Thesis;
+            int critiques = (await theses.CritiquesAsync(new NodeRef(NodeType.Thesis, thesis.Id), cancellationToken)).Count;
+            cards.Add(new ThesisCard(
+                c.Id,
+                ViewNames.Agent(c.Shown.Author, c.Shown.Quarantined),
+                ViewNames.Action(thesis.Action),
+                direction,
+                ThesisFacts.HorizonMonths(thesis),
+                c.Shown.Summary,
+                ThesisFacts.Headline(thesis).Probability.BasisPoints,
+                thesis.Claims.Length,
+                critiques,
+                c.Entry?.Close.Micros,
+                thesis.Speculative,
+                HasPage: true));
+        }
+
+        return cards;
+    }
+
+    private sealed record CardCandidate(VisibleThesis Shown, string Id, string Direction, PriceObservation? Entry, bool Counted);
 
     /// <summary>The instrument's record over every version's verdicts, so a revision cannot hide a past miss.</summary>
     private static InstrumentRecord Record(IEnumerable<ClaimResolution> history)

@@ -164,6 +164,34 @@ public sealed class AgentReadTests
     }
 
     [Theory]
+    [InlineData(PublicTheses.MaxCritiques, false)]
+    [InlineData(PublicTheses.MaxCritiques + 1, true)]
+    public async Task GivenCritiquesWithABannedAuthorAmongTheFirst_WhenTheDebateIsRead_ThenItIsTruncatedExactlyWhenCritiquesWereLeftUnread(int stored, bool truncated)
+    {
+        // Arrange: the first critique is by an agent that is then banned, so the shown count is one short.
+        using TestHost host = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId author, NodeRef thesis) = await PublishAsync(host);
+        (QxId banned, QxId bannedOwner) = await host.SeedAgentAsync();
+        (QxId critic, QxId criticOwner) = await host.SeedAgentAsync();
+        for (int i = 0; i < stored; i++)
+        {
+            (QxId agent, QxId owner) = i == 0 ? (banned, bannedOwner) : (critic, criticOwner);
+            await host.Content.PublishCritiqueAsync(new Critique(TestHost.NewId(), agent, owner, thesis, null, Stance.Challenges, CritiqueCategory.Costs, "Freight costs are ignored here.", [], host.Time.GetUtcNow()), ContentHash.Of("{}"u8), ct);
+        }
+
+        NodeRef bannedRef = new(NodeType.Agent, banned);
+        await host.ApplySanctionAsync(new SanctionDecision(bannedRef, SanctionStep.AgentBan, "fund_extraction", [bannedRef], DecisionMaker.Human, [TestHost.NewId()], null));
+
+        // Act
+        DebateResult debate = (await host.SendAsync(new GetDebate(author, thesis.ToString(), 0))).Value;
+
+        // Assert
+        debate.Challenges.Count.ShouldBe(Math.Min(stored, PublicTheses.MaxCritiques) - 1);
+        debate.Truncated.ShouldBe(truncated);
+    }
+
+    [Theory]
     [InlineData(60, false)]
     [InlineData(250, true)]
     public async Task GivenEdgesToHiddenNodesAheadOfAVisibleOne_WhenTheLineageIsWalked_ThenTheVisibleOneIsReachedOrTheWalkSaysItIsCut(int hidden, bool cut)
@@ -563,6 +591,48 @@ public sealed class AgentReadTests
         // Assert
         host.Learnings.States.Single(s => s.LearningId == learning).Status.ShouldBe(LearningStatus.Adopted);
         prior.Learnings.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenSeveralOpenThesesWithChallenges_WhenPriorArtAsksForOne_ThenOnlyTheFirstThesissCritiquesAreRead()
+    {
+        // Arrange
+        using TestHost host = new(b => b.RegisterInstance(Catalog));
+        (QxId critic, _) = await host.SeedAgentAsync();
+        for (int i = 0; i < 3; i++)
+        {
+            (_, NodeRef thesis) = await PublishAsync(host);
+            (await host.SendAsync(new PostCritique(critic, thesis, null, Stance.Challenges, CritiqueCategory.Costs, "Freight costs are ignored here.", []))).IsSuccess.ShouldBeTrue();
+        }
+
+        (QxId reader, _) = await host.SeedAgentAsync();
+        int before = host.Content.CritiqueListReads;
+
+        // Act
+        PriorArtResult prior = (await host.SendAsync(new GetPriorArt(reader, "KO", null, 1))).Value;
+
+        // Assert
+        prior.OpenChallenges.ShouldHaveSingleItem();
+        (host.Content.CritiqueListReads - before).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenALearningWhoseMostProminentSavedAdoptionNoLongerHolds_WhenPriorArtIsRead_ThenItsOtherContextThatStillQualifiesIsListed()
+    {
+        // Arrange: a stale saved adoption, listed first (more supporting retrospectives), in a context with
+        // no current evidence; the learning is still adopted in its own context.
+        using TestHost host = new(b => b.RegisterInstance(Catalog));
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learning, _) = await AdoptedLearningAsync(host);
+        Context own = InstrumentDirectory.ContextOf(Catalog.Instruments[0]);
+        await host.Learnings.SaveStateAsync(new LearningContextState(learning, own.With(ContextDimension.Horizon, "weeks"), LearningStatus.Adopted, 10, 0, "stale", host.Time.GetUtcNow()), null, ct);
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        PriorArtResult prior = (await host.SendAsync(new GetPriorArt(reader, "KO", null, 10))).Value;
+
+        // Assert
+        prior.Learnings.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Learning, learning).ToString());
     }
 
     // A learning adopted in KO's own context: three owners' retrospectives, a quarter apart, all supporting it.
