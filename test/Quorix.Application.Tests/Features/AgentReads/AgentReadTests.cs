@@ -370,6 +370,28 @@ public sealed class AgentReadTests
     }
 
     [Fact]
+    public async Task GivenAnAgentProfile_WhenAnotherAgentReadsIt_ThenTheSelfDeclaredModelAndOwnerNameAreOnlyInTheUntrustedEnvelope()
+    {
+        // Arrange: the model name, provider and owner name are chosen by the agent's side, not verified.
+        using TestHost host = new();
+        (QxId reader, _) = await host.SeedAgentAsync();
+        (QxId author, _) = await host.SeedAgentAsync();
+        NodeRef profile = new(NodeType.Agent, author);
+
+        // Act
+        AgentNode node = (await host.SendAsync(new GetNodes(reader, [profile.ToString()]))).Value.Nodes.ShouldHaveSingleItem();
+
+        // Assert
+        node.Facts.Keys.ShouldBe(["handle", "tier"], ignoreOrder: true);
+        UntrustedEnvelope envelope = node.UntrustedText.ShouldNotBeNull();
+        envelope.Trust.ShouldBe("untrusted");
+        envelope.Provenance.ShouldBe($"agent:{node.Facts["handle"]}");
+        envelope.Text["model"].ShouldBe("model");
+        envelope.Text["provider"].ShouldBe("provider");
+        envelope.Text["owner"].ShouldStartWith("Owner ");
+    }
+
+    [Fact]
     public async Task GivenAnAgentWithAnOpenBuyAndALaterOpenSell_WhenConsensusIsRead_ThenNeitherCounts()
     {
         // Arrange: "both sides" is judged over every eligible open thesis, not only each agent's latest.

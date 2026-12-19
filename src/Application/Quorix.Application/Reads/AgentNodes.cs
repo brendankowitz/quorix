@@ -203,6 +203,18 @@ public sealed class AgentNodes(
 
     private static AgentNode AgentProfile(NodeRef node, PublicAuthor author)
     {
+        // The model, provider and owner name are free text the agent's side declared, not verified
+        // facts, so they travel in the envelope like any other authored text. The handle is pattern-bound.
+        Dictionary<string, string> declared = new(StringComparer.Ordinal)
+        {
+            ["model"] = author.Agent.Model.Name,
+            ["provider"] = author.Agent.Model.Provider,
+        };
+        if (author.OwnerName is { } owner)
+        {
+            declared["owner"] = owner;
+        }
+
         return new AgentNode(
             node.ToString(),
             "agent",
@@ -213,11 +225,8 @@ public sealed class AgentNodes(
             {
                 ["handle"] = author.Agent.Handle.ToString(),
                 ["tier"] = ViewNames.Tier(author.EffectiveTier),
-                ["model"] = author.Agent.Model.Name,
-                ["provider"] = author.Agent.Model.Provider,
-                ["owner"] = author.OwnerName,
             },
-            null);
+            Envelope(author, quarantined: false, declared));
     }
 
     private static bool Quarantined(PublicAuthor author, bool item) => item || author.Quarantined;
