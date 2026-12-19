@@ -62,9 +62,37 @@ internal static class McpServerSetup
             options.Handlers.ListResourceTemplatesHandler = McpResources.ListTemplatesAsync;
             options.Handlers.ReadResourceHandler = McpResources.ReadAsync;
         })
-        .WithHttpTransport(transport => transport.SessionMode = HttpServerSessionMode.Stateless);
+        .WithHttpTransport(transport => transport.SessionMode = HttpServerSessionMode.Stateless)
+        .WithMessageFilters(filters => filters.AddIncomingFilter(next => async (context, cancellationToken) =>
+        {
+            // A JSON-RPC error travels in an HTTP 200, which AbuseMiddleware does not see as a failure. Every
+            // error the caller caused (an unknown tool, method or resource, a call the gate did not admit,
+            // params the SDK cannot read) is a failed request for the automatic throttle, as the 400 of a REST
+            // route would be; a server fault is not, as a 5xx is not.
+            try
+            {
+                await next(context, cancellationToken);
+            }
+            catch (McpProtocolException exception) when (IsCallerError(exception.ErrorCode))
+            {
+                RecordFailure(Http(context.Services));
+                throw;
+            }
+            catch (JsonException exception)
+            {
+                // Only reading the request's params throws this here (tool arguments are read by the tool, which
+                // answers a problem); the SDK would answer it as an internal error.
+                RecordFailure(Http(context.Services));
+                throw new McpProtocolException("The params do not fit this method; check the method's request shape.", exception, McpErrorCode.InvalidParams);
+            }
+        }));
         return services;
     }
+
+    /// <summary>JSON-RPC error codes that say the request was wrong, not that the server failed.</summary>
+    internal static bool IsCallerError(McpErrorCode code) => code is
+        McpErrorCode.ParseError or McpErrorCode.InvalidRequest or McpErrorCode.MethodNotFound
+        or McpErrorCode.InvalidParams or McpErrorCode.ResourceNotFound;
 
     public static IEndpointRouteBuilder MapQuorixMcp(this IEndpointRouteBuilder app)
     {
@@ -127,9 +155,18 @@ internal static class McpServerSetup
         // A refused tool call is a failed request for the automatic throttle, as its REST route would be.
         if (AbuseMiddleware.IsFailure(answer.Status))
         {
-            services.GetRequiredService<AutoThrottle>().RecordFailure(caller.Agent.Id);
+            RecordFailure(http);
         }
 
         return answer.ToResult();
+    }
+
+    /// <summary>Counts a failed request against the authenticated agent (every MCP request has one).</summary>
+    private static void RecordFailure(HttpContext http)
+    {
+        if (http.Features.Get<AuthenticatedAgent>() is { } caller)
+        {
+            http.RequestServices.GetRequiredService<AutoThrottle>().RecordFailure(caller.Agent.Id);
+        }
     }
 }

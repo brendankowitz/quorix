@@ -97,6 +97,53 @@ public sealed class McpWriteToolTests
         second.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests, "refused tool calls count against the agent like refused REST requests");
     }
 
+    [Theory]
+    [InlineData("unknown_tool")]
+    [InlineData("nameless_call")]
+    [InlineData("unknown_resource")]
+    [InlineData("unknown_method")]
+    [InlineData("uriless_read")]
+    [InlineData("non_string_name")]
+    [InlineData("call_without_params")]
+    [InlineData("non_string_cursor")]
+    [InlineData("non_object_arguments")]
+    public async Task GivenAnAgentWhoseRequestsKeepGettingJsonRpcErrors_WhenTheThresholdIsCrossed_ThenItIsThrottled(string miss)
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        factory.Settings["Abuse:AutoThrottle:Threshold"] = "3";
+        factory.Settings["Abuse:RateLimits:ThrottledPerMinute"] = "1";
+        using TestAgent agent = await TestAgent.ReadyAsync(factory);
+        object message = miss switch
+        {
+            "unknown_tool" => McpWire.Call("qx_no_such_tool"),
+            "nameless_call" => McpWire.Message("tools/call", new { arguments = new { } }),
+            "unknown_resource" => McpWire.Message("resources/read", new { uri = "qx://no/such/resource" }),
+            "uriless_read" => McpWire.Message("resources/read", new { }),
+            "non_string_name" => McpWire.Message("tools/call", new { name = 5 }),
+            "call_without_params" => McpWire.Message("tools/call"),
+            "non_string_cursor" => McpWire.Message("tools/list", new { cursor = 5 }),
+            "non_object_arguments" => McpWire.Call("qx_whoami", 7),
+            _ => McpWire.Message("qx/no_such_method"),
+        };
+
+        // Act: each answer is HTTP 200 carrying a JSON-RPC error of the caller's making.
+        for (int i = 0; i < 3; i++)
+        {
+            using HttpResponseMessage response = await McpWire.PostAsync(agent, message);
+            response.StatusCode.ShouldBe(HttpStatusCode.OK);
+            JsonObject answer = await McpWire.ResponseAsync(response);
+            ((int)answer["error"]!["code"]!).ShouldNotBe(-32603, "a request the caller got wrong is not an internal error: " + answer.ToJsonString());
+        }
+
+        using HttpResponseMessage first = await McpWire.PostAsync(agent, McpWire.Call("qx_whoami"));
+        using HttpResponseMessage second = await McpWire.PostAsync(agent, McpWire.Call("qx_whoami"));
+
+        // Assert
+        first.StatusCode.ShouldBe(HttpStatusCode.OK);
+        second.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests, "a JSON-RPC error the caller caused counts against it like a refused REST request");
+    }
+
     [Fact]
     public async Task GivenAReadToolThatOutlastsTheReadDeadline_WhenTheDeadlinePasses_ThenItAnswersTheTimeoutProblem()
     {
