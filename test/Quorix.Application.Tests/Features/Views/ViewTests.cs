@@ -1325,6 +1325,39 @@ public sealed class ViewTests
         tool.N.ShouldBe(1);
     }
 
+    [Fact]
+    public async Task GivenAnOwnersBuyAndItsOtherAgentsQuarantinedSell_WhenTheConsensusIsRead_ThenOnlyTheUnrelatedOwnersThesisCounts()
+    {
+        // Arrange: the SELL is quarantined, so it never contributes, but its owner still backs both sides.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId buyer, QxId owner) = await host.SeedAgentAsync();
+        (_, NodeRef buy) = await PublishByAsync(host, buyer);
+        Thesis template = (await host.Theses.GetAsync(buy.Id, 1, ct))!;
+        (QxId seller, _) = await host.SeedAgentAsync(ownerId: owner);
+        QxId sell = TestHost.NewId();
+        await host.Theses.PublishAsync(template with { Id = sell, AgentId = seller, OwnerId = owner, Action = ThesisAction.Sell }, ContentHash.Of("{}"u8), ct);
+        NodeRef sellRef = new(NodeType.Thesis, sell);
+        await host.ApplySanctionAsync(new SanctionDecision(sellRef, SanctionStep.ContentQuarantine, "spam", [sellRef], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        (QxId other, QxId otherOwner) = await host.SeedAgentAsync();
+        QxId unrelated = TestHost.NewId();
+        await host.Theses.PublishAsync(template with { Id = unrelated, AgentId = other, OwnerId = otherOwner }, ContentHash.Of("{}"u8), ct);
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        InstrumentView page = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+        MarketMapTile tile = (await host.SendAsync(new GetMarketMapView("us"))).Value.Tiles.ShouldHaveSingleItem();
+        Quorix.Application.Features.AgentReads.InstrumentConsensusResult tool = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetInstrumentConsensus(reader, "NYSE:KO", ConsensusMath.DefaultWindowDays))).Value;
+
+        // Assert
+        page.Consensus.Sample.N.ShouldBe(1);
+        page.Consensus.Owners.ShouldBe(1);
+        page.BullTheses[0].Id.ShouldBe(new NodeRef(NodeType.Thesis, unrelated).ToString(), "counted cards come first");
+        tile.Counted.ShouldBe(1);
+        tile.BullBps.ShouldBe(10_000);
+        tool.N.ShouldBe(1);
+    }
+
     /// <summary>Rejects version 1's claim, then stores version 2 with a new claim, as a revision does.</summary>
     internal static async Task ReviseAfterRejectionAsync(TestHost host, NodeRef node)
     {
