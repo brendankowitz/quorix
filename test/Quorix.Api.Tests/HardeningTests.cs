@@ -59,6 +59,46 @@ public sealed class HardeningTests
         ready.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
     }
 
+    [Theory]
+    [InlineData("nothing")]
+    [InlineData("malformed-connection-string")]
+    [InlineData("partial-service-uris")]
+    public async Task GivenAzureStorageThatCannotBeConfigured_WhenTheHostStarts_ThenHealthIsUpReadinessIsDownAndNoSecretIsLogged(string variant)
+    {
+        // Arrange
+        const string Secret = "SuperSecretAccountKeyValue0123456789";
+        Dictionary<string, string?> settings = new() { ["Api:Storage"] = "Azure" };
+        switch (variant)
+        {
+            case "malformed-connection-string":
+                settings["Storage:ConnectionString"] = $"AccountKey={Secret};this is not a key value pair";
+                break;
+            case "partial-service-uris":
+                settings["ConnectionStrings:tables"] = "https://acct.table.core.windows.net";
+                break;
+        }
+
+        using ProductionFactory factory = new(settings);
+        using HttpClient client = factory.CreateClient();
+
+        // Act
+        using HttpResponseMessage health = await client.GetAsync(new Uri("/health", UriKind.Relative), Ct);
+        using HttpResponseMessage ready = await client.GetAsync(new Uri("/ready", UriKind.Relative), Ct);
+        for (int attempt = 0; attempt < 40 && !factory.Logs.Messages.Any(IsStorageError); attempt++)
+        {
+            await Task.Delay(25, Ct);
+        }
+
+        // Assert
+        health.StatusCode.ShouldBe(HttpStatusCode.OK);
+        ready.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        factory.Logs.Messages.Any(IsStorageError).ShouldBeTrue();
+        factory.Logs.Messages.ShouldNotContain(m => m.Text.Contains(Secret, StringComparison.Ordinal));
+
+        static bool IsStorageError((string Category, LogLevel Level, string Text) m) =>
+            m.Category.EndsWith(nameof(StorageStartup), StringComparison.Ordinal) && m.Level == LogLevel.Error;
+    }
+
     [Fact]
     public async Task GivenProductionWithoutStorage_WhenTheHostRuns_ThenNoBackgroundServiceLogsAnError()
     {
@@ -709,6 +749,19 @@ public sealed class HardeningTests
         {
             builder.UseEnvironment("Production");
             builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(new Dictionary<string, string?>()));
+            builder.ConfigureLogging(logging => logging.AddProvider(Logs));
+        }
+    }
+
+    /// <summary>Production with only <paramref name="settings"/> configured.</summary>
+    private sealed class ProductionFactory(Dictionary<string, string?> settings) : WebApplicationFactory<Program>
+    {
+        public CapturingLoggerProvider Logs { get; } = new();
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseEnvironment("Production");
+            builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(settings));
             builder.ConfigureLogging(logging => logging.AddProvider(Logs));
         }
     }

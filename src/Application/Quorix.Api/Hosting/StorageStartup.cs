@@ -9,8 +9,9 @@ namespace Quorix.Api.Hosting;
 
 /// <summary>
 /// Creates the Azure tables, container and queue in the background, retrying with backoff, so the host
-/// starts (and <c>/health</c> answers) even while storage is unreachable. Readiness reports unhealthy
-/// until it has succeeded. With other storage it is ready at once.
+/// starts (and <c>/health</c> answers) even while storage is unreachable or misconfigured: building the
+/// clients happens inside the retry loop too. Readiness reports unhealthy until it has succeeded. With
+/// other storage it is ready at once.
 /// </summary>
 public sealed class StorageStartup(ILifetimeScope scope, ILogger<StorageStartup> logger) : BackgroundService, IHealthCheck
 {
@@ -24,7 +25,7 @@ public sealed class StorageStartup(ILifetimeScope scope, ILogger<StorageStartup>
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!scope.TryResolve(out AzureStorageInitializer? initializer))
+        if (!scope.IsRegistered<AzureStorageInitializer>())
         {
             _initialized.TrySetResult();
             return;
@@ -35,7 +36,9 @@ public sealed class StorageStartup(ILifetimeScope scope, ILogger<StorageStartup>
         {
             try
             {
-                await initializer.InitializeAsync(stoppingToken);
+                // Resolved on every attempt: a configuration error surfaces here, not as a host crash, and
+                // its message never quotes the connection string (AzureStorageClients.Create).
+                await scope.Resolve<AzureStorageInitializer>().InitializeAsync(stoppingToken);
                 _initialized.TrySetResult();
                 logger.LogInformation("Storage initialized.");
                 return;

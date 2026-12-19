@@ -60,8 +60,10 @@ internal static class StorageRegistration
             {
                 ConnectionString = null,
                 TableServiceUri = tableUri,
-                BlobServiceUri = new Uri(configuration.GetConnectionString("blobs") ?? throw new ServiceNotConfiguredException("ConnectionStrings:blobs is missing.")),
-                QueueServiceUri = new Uri(configuration.GetConnectionString("queues") ?? throw new ServiceNotConfiguredException("ConnectionStrings:queues is missing.")),
+                // Missing or malformed URIs stay null: creating the clients then fails inside the storage
+                // startup's retry loop, so the host still starts and only readiness reports it.
+                BlobServiceUri = HttpsUri(configuration.GetConnectionString("blobs")),
+                QueueServiceUri = HttpsUri(configuration.GetConnectionString("queues")),
                 ManagedIdentityClientId = options.ManagedIdentityClientId ?? configuration["AZURE_CLIENT_ID"],
             };
         }
@@ -69,6 +71,9 @@ internal static class StorageRegistration
         // Aspire hands each resource its own Azurite connection string; one covers all three services.
         return options with { ConnectionString = tables };
     }
+
+    private static Uri? HttpsUri(string? value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out Uri? uri) && uri.Scheme == Uri.UriSchemeHttps ? uri : null;
 
     public static ContainerBuilder AddStorage(this ContainerBuilder builder, StorageMode mode, IConfiguration configuration)
     {

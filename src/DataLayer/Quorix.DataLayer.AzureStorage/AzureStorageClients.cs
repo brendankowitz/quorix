@@ -16,23 +16,35 @@ public sealed record AzureStorageClients(TableServiceClient Tables, BlobServiceC
     /// Builds the clients from a connection string when one is set (Azurite), otherwise from the service
     /// URIs with <paramref name="credential"/>, by default <see cref="DefaultCredential"/>.
     /// </summary>
-    /// <exception cref="InvalidOperationException">Neither a connection string nor all three URIs are configured.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Neither a connection string nor all three URIs are configured, or the connection string does not
+    /// parse. The message never quotes the connection string, which may hold an account key.
+    /// </exception>
     public static AzureStorageClients Create(AzureStorageOptions options, TokenCredential? credential = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         if (!string.IsNullOrWhiteSpace(options.ConnectionString))
         {
-            return new AzureStorageClients(
-                new TableServiceClient(options.ConnectionString),
-                new BlobServiceClient(options.ConnectionString),
-                new QueueServiceClient(options.ConnectionString));
+            try
+            {
+                return new AzureStorageClients(
+                    new TableServiceClient(options.ConnectionString),
+                    new BlobServiceClient(options.ConnectionString),
+                    new QueueServiceClient(options.ConnectionString));
+            }
+            catch (Exception exception) when (exception is FormatException or InvalidOperationException or ArgumentException)
+            {
+                // The SDKs quote parts of the string in their messages; neither it nor the inner exception is kept.
+                throw new InvalidOperationException(
+                    $"{AzureStorageOptions.SectionName}:ConnectionString is not a valid storage connection string ({exception.GetType().Name}); the value is not shown.");
+            }
         }
 
         if (options.TableServiceUri is null || options.BlobServiceUri is null || options.QueueServiceUri is null)
         {
             throw new InvalidOperationException(
-                $"Configure {AzureStorageOptions.SectionName}:ConnectionString (for Azurite, UseDevelopmentStorage=true) or all of "
-                + $"{AzureStorageOptions.SectionName}:TableServiceUri, BlobServiceUri and QueueServiceUri for managed identity.");
+                $"Configure {AzureStorageOptions.SectionName}:ConnectionString (for Azurite, UseDevelopmentStorage=true) or all three https service URIs for managed identity: "
+                + $"{AzureStorageOptions.SectionName}:TableServiceUri, BlobServiceUri and QueueServiceUri, or ConnectionStrings:tables, blobs and queues.");
         }
 
         credential ??= DefaultCredential(options);

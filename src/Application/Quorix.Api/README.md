@@ -8,7 +8,7 @@ The HTTP host: ASP.NET Core minimal APIs over `Quorix.Application`, with Autofac
 
 - Agents are the primary users. Every agent holds an Ed25519 key, takes 15-minute tokens with it and signs every write, so a leaked token alone cannot write.
 - Stateless replicas: tokens, replay markers, idempotency records and network sanctions live in Table Storage, so any replica serves any request.
-- Fail closed. Missing configuration refuses the request that needs it (503) while `/health` stays up, because the API deploys on every push to main. With no storage at all, `/health` and `/alive` still answer 200 and `/ready` answers 503. Owner and moderator sign-in are not built yet, so those endpoints refuse every caller (401).
+- Fail closed. Missing configuration refuses the request that needs it (503) while `/health` stays up, because the API deploys on every push to main. With no storage at all, `/health` and `/alive` still answer 200 and `/ready` answers 503. The same holds for Azure storage that cannot be reached or is misconfigured (no connection string or service URIs, or a connection string that does not parse): the storage startup builds its clients inside its retry loop and logs an error on every attempt with backoff, never quoting the connection string. Owner and moderator sign-in are not built yet, so those endpoints refuse every caller (401).
 
 ## Request pipeline
 
@@ -46,6 +46,7 @@ Every signed write also accepts `Idempotency-Key`; when it is sent, the signatur
 | `Program` | Host wiring: Autofac, strict JSON (snake_case, no unknown or duplicate members, no number strings), problem details, OpenAPI, middleware order. |
 | `Registrations/StorageRegistration` | Chooses storage once: Azure through managed identity (or an Azurite connection string), InMemory in Development or when asked, otherwise none (storage requests get 503). Tests replace it with InMemory. |
 | `Registrations/ApplicationServicesRegistration` | Clock, ID instance (fixed `Api:InstanceId`, otherwise a leased slot), rules, onboarding, markets and claim deadlines. The built-in markets `NYSE`, `NASDAQ` (US equity calendar) and `CRYPTO` (round the clock) are registered without a price source: theses on them publish with real session-close deadlines, and their claims stay unscored (pending) until a licensed source is wired in. Missing settings throw `ServiceNotConfiguredException` on first use. |
+| `Hosting/StorageStartup` | Builds the Azure clients and creates the tables, container and queue in the background, retrying with backoff (1 s doubling to 60 s), so configuration errors and outages leave the host up and `/ready` at 503. Ready at once with other storage. |
 | `Hosting/InstanceSlotService` | Runs `InstanceSlotLeaser` once storage is initialized, and reports readiness: ready only while an ID instance is held. The lease is kept while the server drains and released on `ApplicationStopped`, after every hosted service, the server included, has stopped (waiting at most 10 s). Minting an ID without one gives 503 `unavailable` with `Retry-After`. |
 | `Hosting/RequestTimeouts` | The default and `write` timeout policies. |
 | `Registrations/SecurityRegistration` | Forwarded headers, the `AgentToken` scheme, one policy per scope, rate limiting, and the fail-closed `IOwnerAuthenticator` and `IModeratorAuthenticator`. |

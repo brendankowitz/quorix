@@ -29,6 +29,13 @@ public sealed class InstanceSlotService(ILifetimeScope scope, StorageStartup sto
 
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
+        // The leaser is built from storage only once storage is initialized, so a misconfigured store is
+        // reported by the storage check and not resolved (and failed) here on every probe.
+        if (scope.IsRegistered<InstanceSlotLeaser>() && !storage.Initialized.IsCompleted)
+        {
+            return Task.FromResult(HealthCheckResult.Unhealthy("Waiting for storage before leasing an ID instance."));
+        }
+
         // A fixed Api:InstanceId registers options rather than a source; it is always held.
         int instance = -1;
         bool held = scope.TryResolve(out IInstanceIdSource? source)
@@ -41,9 +48,9 @@ public sealed class InstanceSlotService(ILifetimeScope scope, StorageStartup sto
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        if (scope.TryResolve(out InstanceSlotLeaser? leaser))
+        if (scope.IsRegistered<InstanceSlotLeaser>())
         {
-            _loop = RunAsync(leaser);
+            _loop = RunAsync();
             lifetime.ApplicationStopped.Register(ReleaseAfterDrain);
         }
 
@@ -55,7 +62,7 @@ public sealed class InstanceSlotService(ILifetimeScope scope, StorageStartup sto
 
     public void Dispose() => _stop.Dispose();
 
-    private async Task RunAsync(InstanceSlotLeaser leaser)
+    private async Task RunAsync()
     {
         try
         {
@@ -66,7 +73,8 @@ public sealed class InstanceSlotService(ILifetimeScope scope, StorageStartup sto
             return;
         }
 
-        await leaser.RunAsync(_stop.Token);
+        // Resolved only now: storage built its clients, so resolving the leaser's store cannot fail on configuration.
+        await scope.Resolve<InstanceSlotLeaser>().RunAsync(_stop.Token);
     }
 
     // ApplicationStopped callbacks are synchronous; the bounded wait lets the release finish before exit.
