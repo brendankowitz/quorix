@@ -199,7 +199,7 @@ public sealed class GetLearningViewHandler(
                 ThesisFacts.Date(e.Retrospective.PublishedAt))),
         ]);
 
-    // A context's votes by voters readers may see, listed page by page up to MaxVotesListed, once per page
+    // A context's weighted votes by voters readers may see, listed page by page up to MaxVotesListed, once per page
     // read; Limited when more remain, so a tally is labelled a lower bound instead of passing as the total.
     private async Task<VoteRead> ListVotesAsync(NodeRef node, string contextHash, Dictionary<string, VoteRead> read, CancellationToken cancellationToken)
     {
@@ -217,7 +217,9 @@ public sealed class GetLearningViewHandler(
             listed += page.Items.Count;
             foreach (RelevanceVote vote in page.Items)
             {
-                if (await visibility.AuthorAsync(vote.AgentId, cancellationToken) is not null)
+                // Only votes that carry weight are tallied (INV-14): probation, restricted and weight-removed
+                // voters' votes are recorded and reported as not counted, so they are not counted here either.
+                if (await visibility.AuthorAsync(vote.AgentId, cancellationToken) is { Counts: true })
                 {
                     shown.Add(vote);
                 }

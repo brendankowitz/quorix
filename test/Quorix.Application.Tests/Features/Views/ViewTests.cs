@@ -866,6 +866,39 @@ public sealed class ViewTests
         tallies.Limited.ShouldBe(limited);
     }
 
+    [Fact]
+    public async Task GivenVotesFromVotersWithoutWeight_WhenTheLearningPageIsRead_ThenOnlyTheWeightedVoteIsTallied()
+    {
+        // Arrange: one active voter, plus a probation, a restricted and a weight-removed voter whose votes
+        // are recorded but carry no weight.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learningId, _) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
+        NodeRef learning = new(NodeType.Learning, learningId);
+        Context context = (await host.Learnings.GetAsync(learningId, ct))!.Context;
+        (QxId active, _) = await host.SeedAgentAsync();
+        (QxId probation, _) = await host.SeedAgentAsync(TrustTier.Probation);
+        (QxId restricted, _) = await host.SeedAgentAsync(TrustTier.Restricted);
+        (QxId weightless, _) = await host.SeedAgentAsync();
+        foreach (QxId voter in new[] { active, probation, restricted, weightless })
+        {
+            QxId owner = (await host.Agents.GetAsync(voter, ct))!.Value.OwnerId!.Value;
+            (await host.Votes.TryInsertAsync(new RelevanceVote(TestHost.NewId(), learning, context, voter, owner, RelevanceVoteKind.Applies, null, host.Time.GetUtcNow()), ct)).ShouldBeTrue();
+        }
+
+        NodeRef subject = new(NodeType.Agent, weightless);
+        await host.Enforcement.AppendAsync(
+            new EnforcementAction(TestHost.NewId(), subject, SanctionStep.WeightRemoved, "vote_ring", [subject], DecisionMaker.Human, [], host.Time.GetUtcNow(), null, AppealState.None, null),
+            ct);
+
+        // Act
+        LearningView page = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
+
+        // Assert
+        page.Cells.ShouldHaveSingleItem().VotesApply.ShouldBe(1);
+        page.RelevanceVotes.ShouldNotBeNull().Applies.Count.ShouldBe(1);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
