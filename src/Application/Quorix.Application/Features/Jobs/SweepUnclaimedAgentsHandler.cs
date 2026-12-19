@@ -46,6 +46,12 @@ public sealed class SweepUnclaimedAgentsHandler(
     /// </summary>
     public static readonly TimeSpan RedeemedHold = TimeSpan.FromDays(30);
 
+    /// <summary>
+    /// The most listing pages one run reads. The listing filters across partitions, so the store can return pages
+    /// with no reservations and a token while it scans; this bounds that scan's cost per run.
+    /// </summary>
+    public const int MaxPagesPerRun = 50;
+
     private const int PageSize = 100;
 
     public async Task<QxResult<JobRun>> HandleAsync(SweepUnclaimedAgents request, CancellationToken cancellationToken)
@@ -56,8 +62,10 @@ public sealed class SweepUnclaimedAgentsHandler(
         // A store token is bound to the cutoff it was listed with, so the position carries both.
         (DateTimeOffset cutoff, string? token) = saved?.Value is { } position ? Parse(position) : (now, null);
         int processed = 0;
+        int pages = 0;
         do
         {
+            pages++;
             Page<ProvisionalHandle> page = await agents.ListProvisionalHandlesAsync(cutoff, PageSize, token, cancellationToken);
             foreach (ProvisionalHandle reservation in page.Items)
             {
@@ -67,7 +75,7 @@ public sealed class SweepUnclaimedAgentsHandler(
 
             token = page.ContinuationToken;
         }
-        while (token is not null && processed < MaxPerRun);
+        while (token is not null && processed < MaxPerRun && pages < MaxPagesPerRun);
 
         string? next = token is null ? null : cutoff.UtcTicks.ToString(CultureInfo.InvariantCulture) + ":" + token;
         ConditionalWriteResult result = await checkpoints.SaveAsync(Job, next, saved?.Version, cancellationToken);

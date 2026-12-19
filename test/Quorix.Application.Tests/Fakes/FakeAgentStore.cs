@@ -164,6 +164,12 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     /// <summary>Runs once before the next provisional-handle listing, as another run landing first.</summary>
     public Func<Task>? BeforeNextProvisionalList { get; set; }
 
+    /// <summary>Provisional-handle listings still to answer with no rows and a token, as a scanning store may.</summary>
+    public int EmptyProvisionalPages { get; set; }
+
+    /// <summary>Provisional-handle listings answered so far.</summary>
+    public int ProvisionalListings { get; private set; }
+
     public async Task<Page<ProvisionalHandle>> ListProvisionalHandlesAsync(DateTimeOffset expiredBefore, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Func<Task>? before = BeforeNextProvisionalList;
@@ -175,6 +181,15 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
 
         lock (_gate)
         {
+            ProvisionalListings++;
+            if (EmptyProvisionalPages > 0)
+            {
+                EmptyProvisionalPages--;
+
+                // "!" sorts before every handle, so it resumes from the start.
+                return new Page<ProvisionalHandle>([], continuationToken ?? "!");
+            }
+
             // Keyed like the stores: the token is the last handle returned, so releases behind it skip nothing.
             List<ProvisionalHandle> matches = [.. _handles
                 .Where(h => h.Value.UnclaimedUntil is { } until && until < expiredBefore)

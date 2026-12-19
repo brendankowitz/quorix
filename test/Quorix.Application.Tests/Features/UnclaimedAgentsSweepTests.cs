@@ -78,6 +78,26 @@ public sealed class UnclaimedAgentsSweepTests
         (await host.Checkpoints.GetAsync(SweepUnclaimedAgentsHandler.Job, Ct))!.Value.ShouldBe("other");
     }
 
+    [Fact]
+    public async Task GivenAListingThatKeepsAnsweringEmptyPages_WhenTheSweepRuns_ThenItStopsAtThePageBoundAndTheNextRunResumes()
+    {
+        // Arrange: a scanning store answers pages with no rows and a token.
+        using TestHost host = new();
+        await RegisterAsync(host, "abandoned", host.Time.GetUtcNow().AddHours(-1));
+        host.Agents.EmptyProvisionalPages = SweepUnclaimedAgentsHandler.MaxPagesPerRun;
+
+        // Act
+        JobRun first = (await host.SendAsync(new SweepUnclaimedAgents())).Value;
+        int listings = host.Agents.ProvisionalListings;
+        JobRun second = (await host.SendAsync(new SweepUnclaimedAgents())).Value;
+
+        // Assert
+        first.ShouldBe(new JobRun(0, false));
+        listings.ShouldBe(SweepUnclaimedAgentsHandler.MaxPagesPerRun);
+        second.ShouldBe(new JobRun(1, true));
+        (await ReservedAsync(host, "abandoned")).ShouldBeNull();
+    }
+
     private static async Task<QxId> RegisterAsync(TestHost host, string name, DateTimeOffset unclaimedUntil, QxId? redeemedBy = null)
     {
         DateTimeOffset now = host.Time.GetUtcNow();
