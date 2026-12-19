@@ -116,7 +116,7 @@ internal static class AgentReadEndpoints
     }
 
     /// <summary>The lineage query for the given parameter names, or the refusal of an unknown direction or edge type.</summary>
-    internal static (GetLineage? Query, QxError? Invalid) LineageQuery(QxId agent, string id, string? direction, IEnumerable<string> edgeTypes, int depth)
+    internal static (GetLineage? Query, QxError? Invalid) LineageQuery(QxId agent, string id, string? direction, IEnumerable<string?> edgeTypes, int depth)
     {
         LineageDirection way = LineageDirection.Out;
         if (direction is not null && !Directions.TryGetValue(direction, out way))
@@ -125,9 +125,10 @@ internal static class AgentReadEndpoints
         }
 
         List<EdgeType> types = [];
-        foreach (string name in edgeTypes)
+        // A JSON array can hold null whatever the declared element type, so each entry is checked here.
+        foreach (string? name in edgeTypes)
         {
-            if (!EdgeTypes.TryGetValue(name, out EdgeType type))
+            if (name is null || !EdgeTypes.TryGetValue(name, out EdgeType type))
             {
                 return (null, QxError.Invalid("edge_types", EdgeTypeHelp));
             }

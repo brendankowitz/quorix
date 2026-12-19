@@ -181,6 +181,24 @@ public sealed class McpEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenANullListEntry_WhenALineageOrGetToolIsCalled_ThenTheFieldIsRefusedAs400NotAServerError()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+
+        // Act
+        (JsonObject lineage, bool lineageFailed) = await McpWire.ToolAsync(await McpWire.PostAsync(agent, McpWire.Call("qx_lineage", new { id = "th_0000000000000", edge_types = new string?[] { null } })));
+        (JsonObject get, bool getFailed) = await McpWire.ToolAsync(await McpWire.PostAsync(agent, McpWire.Call("qx_get", new { ids = new string?[] { null } })));
+
+        // Assert
+        lineageFailed.ShouldBeTrue();
+        ((int)lineage["status"]!).ShouldBe(400, lineage.ToJsonString());
+        lineage["errors"]!.AsArray().Select(e => (string)e!["path"]!).ShouldBe(["edge_types"]);
+        getFailed.ShouldBeTrue();
+        ((int)get["status"]!).ShouldBe(400, get.ToJsonString());
+    }
+
+    [Fact]
     public async Task GivenAnInstrumentWhoseOnlyThesisIsHidden_WhenSearchedOverRestAndMcp_ThenTheAnswerIsTheEmptyInstrumentsWithNothingCountingIt()
     {
         // Arrange: its own host, so NYSE:KO holds only the banned author's thesis and NYSE:PEP nothing.
