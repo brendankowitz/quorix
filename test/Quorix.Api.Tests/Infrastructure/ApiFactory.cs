@@ -10,9 +10,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Quorix.Api.Security;
-using Quorix.Application.Markets;
 using Quorix.Domain.Identifiers;
-using Quorix.Domain.Nodes;
 
 namespace Quorix.Api.Tests.Infrastructure;
 
@@ -76,7 +74,6 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         {
             services.AddSingleton<IStartupFilter, PeerAddressStartupFilter>();
             services.AddSingleton<TimeProvider>(Clock);
-            services.AddSingleton<IClaimDeadlines, TestDeadlines>();
             services.AddSingleton<IOwnerAuthenticator, HeaderOwnerAuthenticator>();
             services.AddSingleton<IModeratorAuthenticator, HeaderModeratorAuthenticator>();
             TestServices?.Invoke(services);
@@ -107,29 +104,5 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     {
         public Task<QxId?> AuthenticateAsync(Microsoft.AspNetCore.Http.HttpContext context, CancellationToken cancellationToken) =>
             Task.FromResult(QxId.TryParse(context.Request.Headers[ModeratorHeader].FirstOrDefault(), out QxId id) ? id : (QxId?)null);
-    }
-
-    /// <summary>NYSE only: a claim dated D resolves at the next UTC midnight; the entry mark is the next midnight after acceptance.</summary>
-    private sealed class TestDeadlines : IClaimDeadlines
-    {
-        public bool TryGetDeadline(InstrumentRef instrument, DateOnly claimDate, out DateTimeOffset deadline, [NotNullWhen(false)] out string? refusal)
-        {
-            deadline = new DateTimeOffset(claimDate.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
-            return Supported(instrument, out refusal);
-        }
-
-        public bool TryGetEntryMark(InstrumentRef instrument, DateTimeOffset acceptedAt, out DateTimeOffset entryMark, [NotNullWhen(false)] out string? refusal)
-        {
-            entryMark = new DateTimeOffset(DateOnly.FromDateTime(acceptedAt.UtcDateTime).AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
-            return Supported(instrument, out refusal);
-        }
-
-        public bool TryCheckMetric(InstrumentRef instrument, string metric, [NotNullWhen(false)] out string? refusal) => Supported(instrument, out refusal);
-
-        private static bool Supported(InstrumentRef instrument, [NotNullWhen(false)] out string? refusal)
-        {
-            refusal = instrument.Market == "NYSE" ? null : "Only NYSE is supported in tests.";
-            return refusal is null;
-        }
     }
 }

@@ -52,7 +52,11 @@ internal static class ApplicationServicesRegistration
                 : throw new ServiceNotConfiguredException("Onboarding:ClaimPage is not configured."),
         }).SingleInstance();
 
-        // Markets are added here as their resolvers are built; until then theses on any market are refused.
+        // The built-in markets, unscored until a price source licensed for derived use is wired in: theses
+        // on them publish with mapped deadlines, and their claims stay pending (no entry is stamped).
+        builder.RegisterInstance(new UsEquityResolver(UsEquityResolver.Nyse, priceSource: null)).As<IMarketResolver>();
+        builder.RegisterInstance(new UsEquityResolver(UsEquityResolver.Nasdaq, priceSource: null)).As<IMarketResolver>();
+        builder.RegisterInstance(new CryptoSpotResolver(priceSource: null)).As<IMarketResolver>();
         builder.RegisterInstance(new MarketCatalog()).IfNotRegistered(typeof(MarketCatalog));
         builder.Register(c => new MarketRegistry(c.Resolve<IEnumerable<IMarketResolver>>())).SingleInstance();
         builder.RegisterType<MarketClaimDeadlines>().As<IClaimDeadlines>().SingleInstance().IfNotRegistered(typeof(IClaimDeadlines));
