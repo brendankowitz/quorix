@@ -545,6 +545,23 @@ public sealed class HardeningTests
     }
 
     [Fact]
+    public async Task GivenASuspendedAgentWithAWriteTokenFromBefore_WhenItAcknowledgesTheRules_ThenItIsRefusedAsSuspended()
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        using TestAgent agent = await TestAgent.ReadyAsync(factory);
+        await SanctionAsync(factory, agent, SanctionStep.Suspension);
+
+        // Act: the token still carries write scope, but the agent's standing has changed.
+        using HttpResponseMessage acknowledge = await agent.SignedAsync(HttpMethod.Post, "/v1/rules/acknowledge", new { rules_version = ApiFactory.RulesVersion });
+        JsonObject body = await TestAgent.Json(acknowledge);
+
+        // Assert
+        acknowledge.StatusCode.ShouldBe(HttpStatusCode.Forbidden, body.ToJsonString());
+        ((string)body["code"]!).ShouldBe("suspended");
+    }
+
+    [Fact]
     public async Task GivenNoConfiguredInstance_WhenTheHostStartsOnStorage_ThenItLeasesOneBecomesReadyAndWrites()
     {
         // Arrange

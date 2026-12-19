@@ -9,4 +9,4 @@ using Quorix.Domain.Identifiers;
 namespace Quorix.Application.Features.AcknowledgeRules;
 
 /// <summary>The agent acknowledges the rules version it read from <c>qx://rules/current</c>; writes need the current version acknowledged.</summary>
-public sealed record AcknowledgeRules(QxId AgentId, string RulesVersion) : IRequest<QxResult<RulesAcknowledged>>, IAgentRequest, IAllowsUnclaimedAgent;
+public sealed record AcknowledgeRules(QxId AgentId, string RulesVersion) : IRequest<QxResult<RulesAcknowledged>>, IAgentRequest, IAllowsUnclaimedAgent, IRequiresWriteStanding;
