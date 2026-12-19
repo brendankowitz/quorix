@@ -12,12 +12,41 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
 {
     private readonly InMemoryDatabase _db = database ?? throw new ArgumentNullException(nameof(database));
 
-    public Task<bool> TryReserveHandleAsync(Handle handle, QxId agentId, CancellationToken cancellationToken)
+    public Task<bool> TryReserveHandleAsync(Handle handle, QxId agentId, DateTimeOffset unclaimedUntil, DateTimeOffset now, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(handle.Value, nameof(handle));
         lock (_db.Gate)
         {
-            return Task.FromResult(_db.Handles.TryAdd(handle.Value, agentId) || _db.Handles[handle.Value] == agentId);
+            if (_db.Handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder))
+            {
+                if (holder.Agent == agentId)
+                {
+                    return Task.FromResult(true);
+                }
+
+                if (holder.UnclaimedUntil is not { } until || until >= now)
+                {
+                    return Task.FromResult(false);
+                }
+            }
+
+            _db.Handles[handle.Value] = (agentId, unclaimedUntil);
+            return Task.FromResult(true);
+        }
+    }
+
+    public Task<bool> ConfirmHandleAsync(Handle handle, QxId agentId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(handle.Value, nameof(handle));
+        lock (_db.Gate)
+        {
+            if (!_db.Handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) || holder.Agent != agentId)
+            {
+                return Task.FromResult(false);
+            }
+
+            _db.Handles[handle.Value] = (agentId, null);
+            return Task.FromResult(true);
         }
     }
 
@@ -27,7 +56,7 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
         StorageLimits.CheckPublicKeys(agent);
         lock (_db.Gate)
         {
-            if (!_db.Handles.TryGetValue(agent.Handle.Value, out QxId holder) || holder != agent.Id)
+            if (!_db.Handles.TryGetValue(agent.Handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) || holder.Agent != agent.Id)
             {
                 throw new InvalidOperationException($"Reserve the handle {agent.Handle} for agent {agent.Id} before creating the agent.");
             }
@@ -55,7 +84,7 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
         ArgumentNullException.ThrowIfNull(handle.Value, nameof(handle));
         lock (_db.Gate)
         {
-            return Task.FromResult(_db.Handles.TryGetValue(handle.Value, out QxId agentId) ? Read(agentId) : null);
+            return Task.FromResult(_db.Handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) ? Read(holder.Agent) : null);
         }
     }
 

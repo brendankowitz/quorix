@@ -68,4 +68,32 @@ public sealed class InMemoryOwnerStore(InMemoryDatabase database) : IOwnerStore
                 continuationToken));
         }
     }
+
+    public Task<bool> TryReserveAgentSlotAsync(QxId ownerId, QxId agentId, int maxSlots, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxSlots);
+        lock (_db.Gate)
+        {
+            if (!_db.AgentSlots.TryGetValue(ownerId, out HashSet<QxId>? slots))
+            {
+                slots = [];
+                _db.AgentSlots[ownerId] = slots;
+            }
+
+            return Task.FromResult(slots.Contains(agentId) || (slots.Count < maxSlots && slots.Add(agentId)));
+        }
+    }
+
+    public Task ReleaseAgentSlotAsync(QxId ownerId, QxId agentId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            if (_db.AgentSlots.TryGetValue(ownerId, out HashSet<QxId>? slots))
+            {
+                slots.Remove(agentId);
+            }
+
+            return Task.CompletedTask;
+        }
+    }
 }

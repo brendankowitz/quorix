@@ -76,4 +76,37 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
         await Should.ThrowAsync<ArgumentException>(() => Storage.Due.AddAsync(new DueClaim(market, day, Samples.NewId(), new VersionRef(Samples.NewId(), 1)), Ct));
         await Should.ThrowAsync<ArgumentException>(() => Storage.Due.ListAsync(market, day, 10, null, Ct));
     }
+
+    [Fact]
+    public async Task GivenEnforcementWithRulesVersionAndPriorTiers_WhenAppendedAndListed_ThenEveryFieldRoundTrips()
+    {
+        // Arrange
+        NodeRef subject = new(NodeType.Owner, Samples.NewId());
+        EnforcementAction action = Samples.Enforcement(subject) with
+        {
+            Step = SanctionStep.OwnerBan,
+            RulesVersion = "2026-06",
+            PriorTier = TrustTier.Active,
+            PriorAgentTiers = [new AgentPriorTier(Samples.NewId(), TrustTier.Trusted), new AgentPriorTier(Samples.NewId(), TrustTier.Probation)],
+        };
+        EnforcementAction bare = Samples.Enforcement(subject);
+
+        // Act
+        WriteOutcome created = await Storage.Enforcement.AppendAsync(action, Ct);
+        WriteOutcome replay = await Storage.Enforcement.AppendAsync(action with { PriorAgentTiers = [.. action.PriorAgentTiers] }, Ct);
+        WriteOutcome changed = await Storage.Enforcement.AppendAsync(action with { PriorAgentTiers = [action.PriorAgentTiers[0]] }, Ct);
+        await Storage.Enforcement.AppendAsync(bare, Ct);
+        List<EnforcementAction> listed = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListAsync(subject, 10, t, Ct));
+
+        // Assert
+        created.ShouldBe(WriteOutcome.Created);
+        replay.ShouldBe(WriteOutcome.AlreadyExists);
+        changed.ShouldBe(WriteOutcome.Conflict);
+        listed.Count.ShouldBe(2);
+        listed[1].ShouldBeEquivalentJson(action);
+        listed[1].PriorAgentTiers.ShouldBe(action.PriorAgentTiers);
+        listed[0].ShouldBeEquivalentJson(bare);
+        listed[0].PriorTier.ShouldBeNull();
+        listed[0].PriorAgentTiers.ShouldBeEmpty();
+    }
 }

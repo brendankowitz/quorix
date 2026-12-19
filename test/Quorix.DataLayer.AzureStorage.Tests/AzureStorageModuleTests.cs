@@ -20,6 +20,7 @@ public sealed class AzureStorageModuleTests
             typeof(IAgentStore), typeof(IOwnerStore), typeof(IThesisStore), typeof(IStrategyStore), typeof(ILearningStore),
             typeof(IContentStore), typeof(IEdgeStore), typeof(IVoteStore), typeof(IEndorsementStore), typeof(IDueClaimStore),
             typeof(IEnforcementStore), typeof(IQuotaStore), typeof(ITransparencyLog), typeof(IAcceptedQueue),
+            typeof(IAgentClaimStore), typeof(IRulesAcknowledgementStore), typeof(IReportStore),
         ];
         foreach (Type type in interfaces)
         {

@@ -1,0 +1,298 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.DataLayer.Testing.Contracts;
+
+/// <summary>
+/// The claim flow's storage contracts: provisional handle reservations (<see cref="IAgentStore.TryReserveHandleAsync"/>
+/// and <see cref="IAgentStore.ConfirmHandleAsync"/>), owner agent slots (<see cref="IOwnerStore.TryReserveAgentSlotAsync"/>)
+/// and single-use claim tickets (<see cref="IAgentClaimStore"/>).
+/// </summary>
+public abstract class ClaimStoreContract(IStorageFactory factory) : StorageContract(factory)
+{
+    private static readonly DateTimeOffset Expiry = Samples.Now.AddDays(7);
+
+    [Fact]
+    public async Task GivenProvisionalReservation_WhenAnotherAgentReservesBeforeOrAtItsExpiry_ThenItIsRefused()
+    {
+        // Arrange
+        Handle handle = Samples.NewHandle();
+        QxId holder = Samples.NewId();
+        await Storage.Agents.TryReserveHandleAsync(handle, holder, Expiry, Samples.Now, Ct);
+
+        // Act
+        bool before = await Storage.Agents.TryReserveHandleAsync(handle, Samples.NewId(), Expiry.AddDays(7), Expiry.AddTicks(-1), Ct);
+        bool atExpiry = await Storage.Agents.TryReserveHandleAsync(handle, Samples.NewId(), Expiry.AddDays(7), Expiry, Ct);
+
+        // Assert
+        before.ShouldBeFalse();
+        atExpiry.ShouldBeFalse();
+        await ShouldBeHeldByAsync(handle, holder);
+    }
+
+    [Fact]
+    public async Task GivenExpiredProvisionalReservation_WhenAnotherAgentReserves_ThenItTakesTheHandleOverAndTheFormerHolderCannotConfirm()
+    {
+        // Arrange
+        Handle handle = Samples.NewHandle();
+        QxId former = Samples.NewId();
+        QxId taker = Samples.NewId();
+        await Storage.Agents.TryReserveHandleAsync(handle, former, Expiry, Samples.Now, Ct);
+
+        // Act
+        bool takenOver = await Storage.Agents.TryReserveHandleAsync(handle, taker, Expiry.AddDays(7), Expiry.AddTicks(1), Ct);
+        bool formerConfirms = await Storage.Agents.ConfirmHandleAsync(handle, former, Ct);
+        bool formerReserves = await Storage.Agents.TryReserveHandleAsync(handle, former, Expiry.AddDays(14), Expiry.AddTicks(2), Ct);
+
+        // Assert
+        takenOver.ShouldBeTrue();
+        formerConfirms.ShouldBeFalse();
+        formerReserves.ShouldBeFalse();
+        await ShouldBeHeldByAsync(handle, taker);
+    }
+
+    [Fact]
+    public async Task GivenConfirmedReservation_WhenAnotherAgentReservesLongAfterTheProvisionalExpiry_ThenItIsRefused()
+    {
+        // Arrange
+        Handle handle = Samples.NewHandle();
+        QxId holder = Samples.NewId();
+        await Storage.Agents.TryReserveHandleAsync(handle, holder, Expiry, Samples.Now, Ct);
+
+        // Act
+        bool confirmed = await Storage.Agents.ConfirmHandleAsync(handle, holder, Ct);
+        bool again = await Storage.Agents.ConfirmHandleAsync(handle, holder, Ct);
+        bool other = await Storage.Agents.TryReserveHandleAsync(handle, Samples.NewId(), Expiry.AddYears(5), Expiry.AddYears(1), Ct);
+        bool sameAgent = await Storage.Agents.TryReserveHandleAsync(handle, holder, Expiry.AddYears(5), Expiry.AddYears(1), Ct);
+
+        // Assert
+        confirmed.ShouldBeTrue();
+        again.ShouldBeTrue();
+        other.ShouldBeFalse();
+        sameAgent.ShouldBeTrue();
+        (await Storage.Agents.TryReserveHandleAsync(handle, Samples.NewId(), Expiry.AddYears(10), Expiry.AddYears(9), Ct)).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenSameAgentReservingAgain_WhenItsProvisionalReservationLaterExpires_ThenTheOriginalExpiryStillApplies()
+    {
+        // Arrange
+        Handle handle = Samples.NewHandle();
+        QxId holder = Samples.NewId();
+        await Storage.Agents.TryReserveHandleAsync(handle, holder, Expiry, Samples.Now, Ct);
+
+        // Act
+        bool again = await Storage.Agents.TryReserveHandleAsync(handle, holder, Expiry.AddDays(30), Samples.Now.AddDays(1), Ct);
+        bool takenOver = await Storage.Agents.TryReserveHandleAsync(handle, Samples.NewId(), Expiry.AddDays(60), Expiry.AddDays(1), Ct);
+
+        // Assert
+        again.ShouldBeTrue();
+        takenOver.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenExpiredButNotTakenOverReservation_WhenTheHolderConfirms_ThenItKeepsTheHandle()
+    {
+        // Arrange
+        Handle handle = Samples.NewHandle();
+        QxId holder = Samples.NewId();
+        await Storage.Agents.TryReserveHandleAsync(handle, holder, Expiry, Samples.Now, Ct);
+
+        // Act
+        bool confirmed = await Storage.Agents.ConfirmHandleAsync(handle, holder, Ct);
+        bool other = await Storage.Agents.TryReserveHandleAsync(handle, Samples.NewId(), Expiry.AddDays(60), Expiry.AddDays(30), Ct);
+
+        // Assert
+        confirmed.ShouldBeTrue();
+        other.ShouldBeFalse();
+        (await Storage.Agents.ConfirmHandleAsync(Samples.NewHandle(), holder, Ct)).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenManyAgentsRacingToTakeOverOneExpiredHandle_WhenTheyReserveAtOnce_ThenExactlyOneWins()
+    {
+        for (int round = 0; round < 3; round++)
+        {
+            // Arrange
+            Handle handle = Samples.NewHandle();
+            await Storage.Agents.TryReserveHandleAsync(handle, Samples.NewId(), Expiry, Samples.Now, Ct);
+            QxId[] agents = [.. Enumerable.Range(0, 12).Select(_ => Samples.NewId())];
+
+            // Act
+            bool[] won = await Task.WhenAll(agents.Select(a => Task.Run(
+                () => Storage.Agents.TryReserveHandleAsync(handle, a, Expiry.AddDays(7), Expiry.AddDays(1), Ct), Ct)));
+
+            // Assert
+            won.Count(w => w).ShouldBe(1);
+            await ShouldBeHeldByAsync(handle, agents[Array.IndexOf(won, true)]);
+        }
+    }
+
+    [Fact]
+    public async Task GivenOwnerWithTwoSlots_WhenThreeAgentsReserveAndOneReleases_ThenTheLimitHoldsAndTheFreedSlotIsReusable()
+    {
+        // Arrange
+        QxId owner = Samples.NewId();
+        QxId first = Samples.NewId();
+        QxId second = Samples.NewId();
+        QxId third = Samples.NewId();
+
+        // Act
+        bool a = await Storage.Owners.TryReserveAgentSlotAsync(owner, first, 2, Ct);
+        bool aAgain = await Storage.Owners.TryReserveAgentSlotAsync(owner, first, 2, Ct);
+        bool b = await Storage.Owners.TryReserveAgentSlotAsync(owner, second, 2, Ct);
+        bool c = await Storage.Owners.TryReserveAgentSlotAsync(owner, third, 2, Ct);
+        await Storage.Owners.ReleaseAgentSlotAsync(owner, first, Ct);
+        await Storage.Owners.ReleaseAgentSlotAsync(owner, first, Ct);
+        await Storage.Owners.ReleaseAgentSlotAsync(owner, Samples.NewId(), Ct);
+        bool cAfterRelease = await Storage.Owners.TryReserveAgentSlotAsync(owner, third, 2, Ct);
+        bool aAfterRefill = await Storage.Owners.TryReserveAgentSlotAsync(owner, first, 2, Ct);
+
+        // Assert
+        (a, aAgain, b, c).ShouldBe((true, true, true, false));
+        cAfterRelease.ShouldBeTrue();
+        aAfterRefill.ShouldBeFalse();
+        (await Storage.Owners.TryReserveAgentSlotAsync(owner, second, 2, Ct)).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenOwnerWithNoSlots_WhenAnAgentReserves_ThenItIsRefusedAndANegativeLimitIsRejected()
+    {
+        // Arrange
+        QxId owner = Samples.NewId();
+
+        // Act
+        bool reserved = await Storage.Owners.TryReserveAgentSlotAsync(owner, Samples.NewId(), 0, Ct);
+
+        // Assert
+        reserved.ShouldBeFalse();
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => Storage.Owners.TryReserveAgentSlotAsync(owner, Samples.NewId(), -1, Ct));
+    }
+
+    [Fact]
+    public async Task GivenManyAgentsRacingForAnOwnersSlots_WhenTheyReserveAtOnce_ThenExactlyTheLimitSucceeds()
+    {
+        // Arrange
+        const int MaxSlots = 3;
+        QxId owner = Samples.NewId();
+        QxId[] agents = [.. Enumerable.Range(0, 12).Select(_ => Samples.NewId())];
+
+        // Act
+        bool[] won = await Task.WhenAll(agents.Select(a => Task.Run(() => Storage.Owners.TryReserveAgentSlotAsync(owner, a, MaxSlots, Ct), Ct)));
+        QxId[] winners = [.. agents.Where((_, i) => won[i])];
+        bool[] replays = await Task.WhenAll(winners.Select(a => Storage.Owners.TryReserveAgentSlotAsync(owner, a, MaxSlots, Ct)));
+        bool late = await Storage.Owners.TryReserveAgentSlotAsync(owner, Samples.NewId(), MaxSlots, Ct);
+
+        // Assert
+        winners.Length.ShouldBe(MaxSlots);
+        replays.ShouldAllBe(r => r);
+        late.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenAgentsReservingAndReleasingConcurrently_WhenTheyFinish_ThenTheCounterMatchesTheSlotsHeld()
+    {
+        // Arrange
+        const int MaxSlots = 4;
+        QxId owner = Samples.NewId();
+        QxId[] agents = [.. Enumerable.Range(0, 8).Select(_ => Samples.NewId())];
+
+        // Act
+        await Task.WhenAll(agents.Select(a => Task.Run(
+            async () =>
+            {
+                await Storage.Owners.TryReserveAgentSlotAsync(owner, a, MaxSlots, Ct);
+                await Storage.Owners.ReleaseAgentSlotAsync(owner, a, Ct);
+            },
+            Ct)));
+        bool[] refill = await Task.WhenAll(agents.Select(a => Storage.Owners.TryReserveAgentSlotAsync(owner, a, MaxSlots, Ct)));
+
+        // Assert: every slot was given back, so exactly the limit can be taken again.
+        refill.Count(r => r).ShouldBe(MaxSlots);
+    }
+
+    [Fact]
+    public async Task GivenClaimTicket_WhenCreatedReplayedAndChanged_ThenItRoundTripsAndChangesAreRefused()
+    {
+        // Arrange
+        AgentClaimTicket ticket = Ticket(Samples.NewId());
+
+        // Act
+        WriteOutcome created = await Storage.AgentClaims.CreateAsync(ticket, Ct);
+        WriteOutcome replay = await Storage.AgentClaims.CreateAsync(ticket with { }, Ct);
+        WriteOutcome changed = await Storage.AgentClaims.CreateAsync(ticket with { TokenHash = Samples.Hash("other") }, Ct);
+
+        // Assert
+        created.ShouldBe(WriteOutcome.Created);
+        replay.ShouldBe(WriteOutcome.AlreadyExists);
+        changed.ShouldBe(WriteOutcome.Conflict);
+        (await Storage.AgentClaims.GetAsync(ticket.AgentId, Ct)).ShouldBe(ticket);
+        (await Storage.AgentClaims.GetAsync(Samples.NewId(), Ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenClaimTicket_WhenRedeemedByOneOwnerThenAnother_ThenTheFirstWinsAndTheTicketIsKept()
+    {
+        // Arrange
+        AgentClaimTicket ticket = Ticket(Samples.NewId());
+        await Storage.AgentClaims.CreateAsync(ticket, Ct);
+        QxId owner = Samples.NewId();
+
+        // Act
+        ClaimRedemption redeemed = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, owner, Samples.Now.AddHours(1), Ct);
+        ClaimRedemption mine = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, owner, Samples.Now.AddHours(2), Ct);
+        ClaimRedemption mineAfterExpiry = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, owner, ticket.ExpiresAt.AddDays(1), Ct);
+        ClaimRedemption other = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, Samples.NewId(), Samples.Now.AddHours(3), Ct);
+
+        // Assert
+        (redeemed, mine, mineAfterExpiry, other).ShouldBe((ClaimRedemption.Redeemed, ClaimRedemption.AlreadyMine, ClaimRedemption.AlreadyMine, ClaimRedemption.Other));
+        (await Storage.AgentClaims.GetAsync(ticket.AgentId, Ct)).ShouldBe(ticket);
+    }
+
+    [Fact]
+    public async Task GivenNoTicketOrAnExpiredOne_WhenRedeemed_ThenItIsRefusedWithTheReason()
+    {
+        // Arrange
+        AgentClaimTicket ticket = Ticket(Samples.NewId());
+        await Storage.AgentClaims.CreateAsync(ticket, Ct);
+
+        // Act
+        ClaimRedemption missing = await Storage.AgentClaims.TryRedeemAsync(Samples.NewId(), Samples.NewId(), Samples.Now, Ct);
+        ClaimRedemption atExpiry = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, Samples.NewId(), ticket.ExpiresAt, Ct);
+        ClaimRedemption justBefore = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, Samples.NewId(), ticket.ExpiresAt.AddTicks(-1), Ct);
+
+        // Assert
+        missing.ShouldBe(ClaimRedemption.NoTicket);
+        atExpiry.ShouldBe(ClaimRedemption.Expired);
+        justBefore.ShouldBe(ClaimRedemption.Redeemed);
+    }
+
+    [Fact]
+    public async Task GivenManyOwnersRacingToRedeemOneTicket_WhenTheyRedeemAtOnce_ThenExactlyOneRedeemsAndTheRestSeeOther()
+    {
+        // Arrange
+        AgentClaimTicket ticket = Ticket(Samples.NewId());
+        await Storage.AgentClaims.CreateAsync(ticket, Ct);
+        QxId[] owners = [.. Enumerable.Range(0, 12).Select(_ => Samples.NewId())];
+
+        // Act
+        ClaimRedemption[] results = await Task.WhenAll(owners.Select(o => Task.Run(() => Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, o, Samples.Now.AddMinutes(5), Ct), Ct)));
+
+        // Assert
+        results.Count(r => r == ClaimRedemption.Redeemed).ShouldBe(1);
+        results.Count(r => r == ClaimRedemption.Other).ShouldBe(owners.Length - 1);
+    }
+
+    private static AgentClaimTicket Ticket(QxId agentId) => new(agentId, Samples.Hash(Samples.Unique()), Samples.Now, Samples.Now.AddDays(7));
+
+    /// <summary>Only the holder may create the agent profile, and the handle then resolves to it.</summary>
+    private async Task ShouldBeHeldByAsync(Handle handle, QxId agentId)
+    {
+        (await Storage.Agents.CreateAsync(Samples.Agent(handle, agentId), Ct)).ShouldBe(WriteOutcome.Created);
+        (await Storage.Agents.GetByHandleAsync(handle, Ct))!.Value.Id.ShouldBe(agentId);
+    }
+}

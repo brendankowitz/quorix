@@ -39,6 +39,9 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureDueClaimStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureEnforcementStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureQuotaStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureAgentClaimStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureRulesAcknowledgementStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureReportStore>().AsImplementedInterfaces().SingleInstance();
 
         builder.Register(c => new AzureTransparencyLog(
                 c.Resolve<AzureStorageClients>().Blobs.GetBlobContainerClient(_options.TransparencyLogContainer),

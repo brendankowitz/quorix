@@ -28,6 +28,14 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
 
             writer.WriteString("h", message.Hash.Value);
             writer.WriteNumber("a", message.AcceptedAt.UtcTicks);
+            if (message.Quarantine is { } quarantine)
+            {
+                writer.WriteStartObject("q");
+                writer.WriteString("i", quarantine.ActionId.ToString());
+                writer.WriteString("r", quarantine.ReasonCode);
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
         }
 
@@ -45,11 +53,18 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
                 NodeRef.Parse(root.GetProperty("n").GetString()!),
                 root.TryGetProperty("v", out JsonElement version) ? version.GetInt32() : null,
                 ContentHash.TryParse(root.GetProperty("h").GetString(), out ContentHash hash) ? hash : throw new FormatException("The hash is malformed."),
-                new DateTimeOffset(root.GetProperty("a").GetInt64(), TimeSpan.Zero));
+                new DateTimeOffset(root.GetProperty("a").GetInt64(), TimeSpan.Zero))
+            {
+                Quarantine = root.TryGetProperty("q", out JsonElement quarantine) ? DecodeQuarantine(quarantine) : null,
+            };
         }
         catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or KeyNotFoundException or ArgumentException)
         {
             throw new InvalidDataException("The queue message is not an accepted write.", exception);
         }
     }
+
+    private static AcceptedQuarantine DecodeQuarantine(JsonElement quarantine) => new(
+        QxId.TryParse(quarantine.GetProperty("i").GetString(), out QxId actionId) ? actionId : throw new FormatException("The quarantine action ID is malformed."),
+        quarantine.GetProperty("r").GetString() is { Length: > 0 } reason ? reason : throw new FormatException("The quarantine reason code is missing."));
 }

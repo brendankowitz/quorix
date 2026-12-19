@@ -29,6 +29,9 @@ public static class TableNames
     /// <summary>(node, version, hash) to transparency-log leaf, so a replayed append returns the existing leaf.</summary>
     public const string LogLeaves = "LogLeaves";
 
+    /// <summary>Reports: an anchor per report ID (<c>head</c>) and one row per report under its target, newest first.</summary>
+    public const string Reports = "Reports";
+
     /// <summary>
     /// Every table a store of this assembly uses, in the order the initializer creates them.
     /// <see cref="Markets"/>, <see cref="Instruments"/> and <see cref="Contexts"/> are named here for
@@ -37,6 +40,6 @@ public static class TableNames
     public static IReadOnlyList<string> All { get; } =
     [
         Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
-        ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves,
+        ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
     ];
 }

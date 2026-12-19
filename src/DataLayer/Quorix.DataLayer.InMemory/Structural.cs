@@ -17,7 +17,8 @@ internal static class Structural
         && a.PublicKeys.Zip(b.PublicKeys).All(p => p.First.AddedAt == p.Second.AddedAt && p.First.Key.SequenceEqual(p.Second.Key));
 
     public static bool Same(EnforcementAction a, EnforcementAction b) =>
-        a with { Evidence = [], ReviewerIds = [] } == b with { Evidence = [], ReviewerIds = [] }
+        a with { Evidence = [], ReviewerIds = [], PriorAgentTiers = [] } == b with { Evidence = [], ReviewerIds = [], PriorAgentTiers = [] }
         && a.Evidence.SequenceEqual(b.Evidence)
-        && a.ReviewerIds.SequenceEqual(b.ReviewerIds);
+        && a.ReviewerIds.SequenceEqual(b.ReviewerIds)
+        && a.PriorAgentTiers.SequenceEqual(b.PriorAgentTiers);
 }

@@ -129,4 +129,21 @@ public abstract class QuotaStoreContract(IStorageFactory factory) : StorageContr
 
         return results;
     }
+
+    [Fact]
+    public async Task GivenVotesQuota_WhenConsumed_ThenItCountsApartFromOtherKinds()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        QxId owner = Samples.NewId();
+        await Consume(agent, owner, agentLimit: 1, ownerLimit: 1);
+
+        // Act
+        QuotaDecision vote = await Store.TryConsumeAsync(agent, owner, QuotaKind.Votes, WindowStart, WindowEnd, 1, 1, Ct);
+        QuotaDecision secondVote = await Store.TryConsumeAsync(agent, owner, QuotaKind.Votes, WindowStart, WindowEnd, 1, 1, Ct);
+
+        // Assert
+        vote.ShouldBe(new QuotaDecision(true, null, 1, 1, WindowEnd));
+        secondVote.Allowed.ShouldBeFalse();
+    }
 }

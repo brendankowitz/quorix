@@ -89,6 +89,9 @@ internal static class GraphEntities
             ["x"] = a.EndsAt is { } ends ? Values.Ticks(ends) : null,
             ["ap"] = (int)a.Appeal,
             ["ss"] = a.Supersedes?.ToString(),
+            ["rl"] = a.RulesVersion,
+            ["pt"] = a.PriorTier is { } tier ? (int)tier : null,
+            ["pa"] = a.PriorAgentTiers.IsEmpty ? null : string.Join(',', a.PriorAgentTiers.Select(p => $"{p.AgentId}:{((int)p.Tier).ToString(System.Globalization.CultureInfo.InvariantCulture)}")),
         }.Pruned();
 
     public static EnforcementAction ToEnforcement(TableEntity e) => new(
@@ -102,7 +105,31 @@ internal static class GraphEntities
         Values.Time(e, "s"),
         Values.OptionalTime(e, "x"),
         Values.Enum<AppealState>(e, "ap"),
-        Values.OptionalId(e, "ss"));
+        Values.OptionalId(e, "ss"))
+    {
+        RulesVersion = e.GetString("rl"),
+        PriorTier = e.GetInt32("pt") is { } tier ? (TrustTier)tier : null,
+        PriorAgentTiers = PriorTiers(e, "pa"),
+    };
+
+    private static System.Collections.Immutable.ImmutableArray<AgentPriorTier> PriorTiers(TableEntity e, string name)
+    {
+        if (e.GetString(name) is not { Length: > 0 } text)
+        {
+            return [];
+        }
+
+        return [.. text.Split(',').Select(part =>
+        {
+            string[] pair = part.Split(':');
+            return pair.Length == 2
+                && QxId.TryParse(pair[0], out QxId agentId)
+                && int.TryParse(pair[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int tier)
+                && Enum.IsDefined((TrustTier)tier)
+                    ? new AgentPriorTier(agentId, (TrustTier)tier)
+                    : throw Values.Malformed(e, name);
+        })];
+    }
 
     private static TableEntity Edge(Edge e, string partitionKey, string rowKey) =>
         new TableEntity(partitionKey, rowKey)

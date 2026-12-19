@@ -34,6 +34,12 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required ITransparencyLog Log { get; init; }
 
+    public required IAgentClaimStore AgentClaims { get; init; }
+
+    public required IRulesAcknowledgementStore RulesAcknowledgements { get; init; }
+
+    public required IReportStore Reports { get; init; }
+
     /// <summary>A queue used by this test only, poisoning after <see cref="QueueMaxDequeueCount"/> deliveries.</summary>
     public required IAcceptedQueue Accepted { get; init; }
 

@@ -39,6 +39,24 @@ public static class StorageKeys
     public static string QuotaRow(QuotaKind kind, DateTimeOffset windowStart) =>
         $"quota:{(int)kind}:{windowStart.UtcTicks.ToString("D19", CultureInfo.InvariantCulture)}";
 
+    /// <summary><c>Agents</c>: the agent's claim ticket.</summary>
+    public const string ClaimTicketRow = "claim";
+
+    /// <summary><c>Agents</c>: who redeemed the agent's claim ticket (insert-if-absent).</summary>
+    public const string ClaimRedemptionRow = "claim:redeemed";
+
+    /// <summary><c>Agents</c>: the platform rules version the agent last acknowledged.</summary>
+    public const string RulesAcknowledgementRow = "rules";
+
+    /// <summary><c>Owners</c>: the number of agent slots the owner holds.</summary>
+    public const string SlotCounterRow = "slots";
+
+    /// <summary><c>Owners</c>: the agent slot one agent holds.</summary>
+    public static string SlotRow(QxId agentId) => $"slot:{agentId}";
+
+    /// <summary><c>Reports</c>: a report under its target, newest first.</summary>
+    public static string ReportRow(QxId reportId) => $"{ReverseTime(reportId)}:{reportId}";
+
     /// <summary><c>Owners</c>: one row per agent of the owner.</summary>
     public static string OwnerAgentRow(QxId agentId) => $"agent:{agentId}";
 

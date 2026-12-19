@@ -68,16 +68,31 @@ internal sealed class FakeTransparencyLog : ITransparencyLog
     {
         lock (_gate)
         {
-            TransparencyLogEntry? existing = _entries.FirstOrDefault(e => e.Node == node && e.Version == version && e.Hash == hash);
-            if (existing is not null)
-            {
-                return Task.FromResult(existing);
-            }
-
-            TransparencyLogEntry entry = new(_entries.Count, node, version, hash, appendedAt);
-            _entries.Add(entry);
-            return Task.FromResult(entry);
+            return Task.FromResult(AppendLocked(new TransparencyLogLeaf(node, version, hash), appendedAt));
         }
+    }
+
+    /// <summary>As the real log: each leaf idempotent, repeats within the group appended once, entries in input order.</summary>
+    public Task<IReadOnlyList<TransparencyLogEntry>> AppendAsync(IReadOnlyList<TransparencyLogLeaf> leaves, DateTimeOffset appendedAt, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(leaves);
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<TransparencyLogEntry>>([.. leaves.Select(leaf => AppendLocked(leaf, appendedAt))]);
+        }
+    }
+
+    private TransparencyLogEntry AppendLocked(TransparencyLogLeaf leaf, DateTimeOffset appendedAt)
+    {
+        TransparencyLogEntry? existing = _entries.FirstOrDefault(e => e.Node == leaf.Node && e.Version == leaf.Version && e.Hash == leaf.Hash);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        TransparencyLogEntry entry = new(_entries.Count, leaf.Node, leaf.Version, leaf.Hash, appendedAt);
+        _entries.Add(entry);
+        return entry;
     }
 }
 

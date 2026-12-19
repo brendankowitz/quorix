@@ -32,6 +32,9 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             Enforcement = new InMemoryEnforcementStore(db),
             Quotas = new InMemoryQuotaStore(db),
             Log = new InMemoryTransparencyLog(db),
+            AgentClaims = new InMemoryAgentClaimStore(db),
+            RulesAcknowledgements = new InMemoryRulesAcknowledgementStore(db),
+            Reports = new InMemoryReportStore(db),
             Accepted = new InMemoryAcceptedQueue(clock, MaxDequeueCount),
             QueueMaxDequeueCount = MaxDequeueCount,
             AdvanceAsync = duration =>

@@ -130,4 +130,19 @@ public abstract class AcceptedQueueContract(IStorageFactory factory) : StorageCo
         await Should.ThrowAsync<ArgumentOutOfRangeException>(() => Queue.EnqueueAsync(Write(1), TimeSpan.FromDays(7).Add(TimeSpan.FromSeconds(1)), Ct));
         await Queue.EnqueueAsync(Write(1), TimeSpan.FromDays(7), Ct);
     }
+
+    [Fact]
+    public async Task GivenQuarantinedWrite_WhenEnqueuedAndReceived_ThenTheQuarantineRoundTrips()
+    {
+        // Arrange
+        AcceptedWrite write = Write(version: 1) with { Quarantine = new AcceptedQuarantine(Samples.NewId(), "injection_payload") };
+        await Queue.EnqueueAsync(write, null, Ct);
+
+        // Act
+        QueueMessage<AcceptedWrite> received = (await Queue.ReceiveAsync(1, Visibility, Ct)).Single();
+
+        // Assert
+        received.Body.ShouldBe(write);
+        received.Body.Quarantine.ShouldBe(write.Quarantine);
+    }
 }

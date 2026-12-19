@@ -26,6 +26,7 @@ public sealed class InMemoryStorageModuleTests
             typeof(IAgentStore), typeof(IOwnerStore), typeof(IThesisStore), typeof(IStrategyStore), typeof(ILearningStore),
             typeof(IContentStore), typeof(IEdgeStore), typeof(IVoteStore), typeof(IEndorsementStore), typeof(IDueClaimStore),
             typeof(IEnforcementStore), typeof(IQuotaStore), typeof(ITransparencyLog), typeof(IAcceptedQueue),
+            typeof(IAgentClaimStore), typeof(IRulesAcknowledgementStore), typeof(IReportStore),
         ];
 
         // Assert
@@ -49,7 +50,7 @@ public sealed class InMemoryStorageModuleTests
         IAgentStore agents = container.Resolve<IAgentStore>();
 
         // Act
-        await agents.TryReserveHandleAsync(agent.Handle, agent.Id, TestContext.Current.CancellationToken);
+        await agents.TryReserveHandleAsync(agent.Handle, agent.Id, Samples.Now.AddDays(7), Samples.Now, TestContext.Current.CancellationToken);
         await agents.CreateAsync(agent, TestContext.Current.CancellationToken);
         Page<QxId> owned = await container.Resolve<IOwnerStore>().ListAgentsAsync(owner.Id, 10, null, TestContext.Current.CancellationToken);
 

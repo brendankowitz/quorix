@@ -11,23 +11,81 @@ using Quorix.Domain.Storage;
 namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
-/// <see cref="IAgentStore"/> over <c>Handles</c> (insert-if-absent uniqueness) and the <c>Agents</c>
+/// <see cref="IAgentStore"/> over <c>Handles</c> (insert-if-absent uniqueness, with takeover of an expired provisional reservation) and the <c>Agents</c>
 /// <c>profile</c> row (ETag updates). The public keys live on the profile row, so a key rotation and a
 /// tier change share one ETag. An agent with an owner also has an <c>agent:{id}</c> row in the owner's
 /// <c>Owners</c> partition, written after the profile and on every replay.
 /// </summary>
 public sealed class AzureAgentStore(StorageTables tables) : IAgentStore
 {
+    private const int MaxHandleAttempts = 16;
+
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
 
-    public async Task<bool> TryReserveHandleAsync(Handle handle, QxId agentId, CancellationToken cancellationToken)
+    /// <summary>
+    /// One <c>Handles</c> row per handle naming the agent and, while unconfirmed, its provisional expiry
+    /// (<c>u</c>). A free handle is an insert; an expired provisional row is taken over with an If-Match
+    /// replace. A lost race re-reads and decides again.
+    /// </summary>
+    public async Task<bool> TryReserveHandleAsync(Handle handle, QxId agentId, DateTimeOffset unclaimedUntil, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        if (await _tables.Handles.TryAddAsync(AccountEntities.Handle(handle, agentId), cancellationToken) is not null)
+        TableEntity reservation = AccountEntities.Handle(handle, agentId, unclaimedUntil);
+        for (int attempt = 1; ; attempt++)
         {
-            return true;
-        }
+            if (await _tables.Handles.TryAddAsync(reservation, cancellationToken) is not null)
+            {
+                return true;
+            }
 
-        return await HandleHolderAsync(handle, cancellationToken) == agentId;
+            if (await ReadHandleAsync(handle, cancellationToken) is not { } row)
+            {
+                ThrowIfExhausted(attempt, handle);
+                continue; // Removed between the insert and the read: try the insert again.
+            }
+
+            if (Values.Id(row, "a") == agentId)
+            {
+                return true;
+            }
+
+            if (Values.OptionalTime(row, "u") is not { } expiry || expiry >= now)
+            {
+                return false; // Confirmed, or still within its provisional window.
+            }
+
+            ConditionalWriteResult takeover = await _tables.Handles.TryReplaceAsync(reservation, row.Token(), cancellationToken);
+            if (takeover.Status == ConditionalWriteStatus.Updated)
+            {
+                return true;
+            }
+
+            ThrowIfExhausted(attempt, handle);
+        }
+    }
+
+    /// <summary>Clears the provisional expiry with an If-Match replace; idempotent once confirmed.</summary>
+    public async Task<bool> ConfirmHandleAsync(Handle handle, QxId agentId, CancellationToken cancellationToken)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            if (await ReadHandleAsync(handle, cancellationToken) is not { } row || Values.Id(row, "a") != agentId)
+            {
+                return false;
+            }
+
+            if (Values.OptionalTime(row, "u") is null)
+            {
+                return true;
+            }
+
+            ConditionalWriteResult result = await _tables.Handles.TryReplaceAsync(AccountEntities.Handle(handle, agentId, unclaimedUntil: null), row.Token(), cancellationToken);
+            if (result.Status == ConditionalWriteStatus.Updated)
+            {
+                return true;
+            }
+
+            ThrowIfExhausted(attempt, handle);
+        }
     }
 
     public async Task<WriteOutcome> CreateAsync(Agent agent, CancellationToken cancellationToken)
@@ -94,7 +152,17 @@ public sealed class AzureAgentStore(StorageTables tables) : IAgentStore
     }
 
     private async Task<QxId?> HandleHolderAsync(Handle handle, CancellationToken cancellationToken) =>
-        await _tables.Handles.GetAsync(StorageKeys.HandlePartition(handle), StorageKeys.HandleRow(handle), cancellationToken) is { } row
-            ? Values.Id(row, "a")
-            : null;
+        await ReadHandleAsync(handle, cancellationToken) is { } row ? Values.Id(row, "a") : null;
+
+    private Task<TableEntity?> ReadHandleAsync(Handle handle, CancellationToken cancellationToken) =>
+        _tables.Handles.GetAsync(StorageKeys.HandlePartition(handle), StorageKeys.HandleRow(handle), cancellationToken);
+
+    /// <summary>Each lost race means another writer made progress; a bounded retry keeps a pathological loop from spinning forever.</summary>
+    private static void ThrowIfExhausted(int attempt, Handle handle)
+    {
+        if (attempt >= MaxHandleAttempts)
+        {
+            throw new InvalidOperationException($"The reservation of handle {handle} kept losing concurrent races; retry the request.");
+        }
+    }
 }

@@ -167,7 +167,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         await storage.Owners.CreateAsync(owner, Ct);
         await storage.Owners.CreateAsync(former, Ct);
         Agent agent = Samples.Agent(Samples.NewHandle(), ownerId: owner.Id);
-        await storage.Agents.TryReserveHandleAsync(agent.Handle, agent.Id, Ct);
+        await storage.Agents.TryReserveHandleAsync(agent.Handle, agent.Id, Samples.Now.AddDays(7), Samples.Now, Ct);
         await storage.Agents.CreateAsync(agent, Ct);
         await fixture.Tables.Owners.AddEntityAsync(new TableEntity(StorageKeys.ObjectPartition(former.Id), StorageKeys.OwnerAgentRow(agent.Id)) { ["a"] = agent.Id.ToString() }, Ct);
 

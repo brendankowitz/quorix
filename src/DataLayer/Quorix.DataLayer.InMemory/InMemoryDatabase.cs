@@ -21,7 +21,17 @@ public sealed class InMemoryDatabase
 
     internal Lock Gate { get; } = new();
 
-    internal Dictionary<string, QxId> Handles { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, (QxId Agent, DateTimeOffset? UnclaimedUntil)> Handles { get; } = new(StringComparer.Ordinal);
+
+    internal Dictionary<QxId, HashSet<QxId>> AgentSlots { get; } = [];
+
+    internal Dictionary<QxId, AgentClaimTicket> ClaimTickets { get; } = [];
+
+    internal Dictionary<QxId, QxId> ClaimRedemptions { get; } = [];
+
+    internal Dictionary<QxId, string> RulesAcknowledgements { get; } = [];
+
+    internal Dictionary<QxId, ContentReport> Reports { get; } = [];
 
     internal Dictionary<QxId, (Agent Agent, VersionToken Token)> Agents { get; } = [];
 

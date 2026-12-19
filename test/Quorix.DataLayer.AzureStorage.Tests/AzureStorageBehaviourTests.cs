@@ -64,7 +64,7 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         Learning learning = Samples.Learning(context);
         Owner owner = Samples.Owner();
         Handle handle = Samples.NewHandle();
-        Agent agent = Samples.Agent(handle, thesis.AgentId, owner.Id);
+        Agent agent = Samples.Agent(handle, thesis.AgentId, owner.Id) with { ClaimedAt = Samples.Now };
         string market = Samples.NewMarket();
 
         await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
@@ -75,13 +75,19 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Content.PublishCritiqueAsync(Samples.Critique(thesisRef), Samples.Hash("c"), Ct);
         await storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(new VersionRef(thesis.Id, 1), thesis.AgentId), Samples.Hash("r"), Ct);
         await storage.Owners.CreateAsync(owner, Ct);
-        await storage.Agents.TryReserveHandleAsync(handle, agent.Id, Ct);
+        await storage.Agents.TryReserveHandleAsync(handle, agent.Id, Samples.Now.AddDays(7), Samples.Now, Ct);
         await storage.Agents.CreateAsync(agent, Ct);
+        await storage.Agents.TryReserveHandleAsync(Samples.NewHandle(), Samples.NewId(), Samples.Now.AddDays(7), Samples.Now, Ct);
+        await storage.Owners.TryReserveAgentSlotAsync(owner.Id, agent.Id, 3, Ct);
+        await storage.AgentClaims.CreateAsync(new AgentClaimTicket(agent.Id, Samples.Hash("claim"), Samples.Now, Samples.Now.AddDays(7)), Ct);
+        await storage.AgentClaims.TryRedeemAsync(agent.Id, owner.Id, Samples.Now.AddHours(1), Ct);
+        await storage.RulesAcknowledgements.SetAsync(agent.Id, "2026-06", Samples.Now, Ct);
+        await storage.Reports.AddAsync(new ContentReport(Samples.NewId(), thesisRef, agent.Id, owner.Id, ReportReason.Spam, "Repeated.", Samples.Now), Ct);
         await storage.Edges.AddAsync(new Edge(EdgeType.Challenges, new NodeRef(NodeType.Critique, Samples.NewId()), thesisRef, Samples.Now, null), Ct);
         await storage.Votes.TryInsertAsync(Samples.Vote(thesisRef, context, agent.Id), Ct);
         await storage.Endorsements.TryAddAsync(Samples.Endorsement(thesisRef, agent.Id), Ct);
         await storage.Due.AddAsync(new DueClaim(market, new DateOnly(2026, 6, 1), thesis.Claims[0].Id, new VersionRef(thesis.Id, 1)), Ct);
-        await storage.Enforcement.AppendAsync(Samples.Enforcement(thesisRef), Ct);
+        await storage.Enforcement.AppendAsync(Samples.Enforcement(thesisRef) with { RulesVersion = "2026-06", PriorTier = TrustTier.Active, PriorAgentTiers = [new AgentPriorTier(agent.Id, TrustTier.Trusted)] }, Ct);
         await storage.Quotas.TryConsumeAsync(agent.Id, owner.Id, QuotaKind.Theses, Samples.Now, Samples.Now.AddDays(1), 5, 5, Ct);
         await storage.Log.AppendAsync(thesisRef, 1, Samples.Hash("t"), Samples.Now, Ct);
 

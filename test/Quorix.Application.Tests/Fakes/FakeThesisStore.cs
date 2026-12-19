@@ -14,8 +14,12 @@ internal sealed class FakeThesisStore : IThesisStore
     private readonly Dictionary<VersionRef, (Thesis Thesis, ContentHash Hash)> _versions = [];
     private readonly Dictionary<VersionRef, PriceObservation> _entries = [];
     private readonly Dictionary<QxId, ClaimResolution> _resolutions = [];
+    private readonly Dictionary<VersionRef, DateTimeOffset> _exits = [];
 
-    /// <summary>Retrospectives owed, set by tests (the real store derives them from expiries, kills and exits).</summary>
+    /// <summary>
+    /// Retrospectives owed, set by tests (the real store derives them from expiries, kills and exits).
+    /// Exits recorded through <see cref="RecordExitAsync"/> are owed as well, as in the real store.
+    /// </summary>
     public List<RetrospectiveDue> Owed { get; } = [];
 
     public int PublishCalls { get; private set; }
@@ -65,7 +69,11 @@ internal sealed class FakeThesisStore : IThesisStore
     {
         lock (_gate)
         {
-            return Task.FromResult<IReadOnlyList<RetrospectiveDue>>([.. Owed.Where(d => d.OwedSince <= asOf && _versions.TryGetValue(d.Thesis, out (Thesis Thesis, ContentHash Hash) v) && v.Thesis.AgentId == agentId)]);
+            IEnumerable<RetrospectiveDue> owed = Owed.Concat(_exits.Select(e => new RetrospectiveDue(e.Key, RetroTrigger.Exit, e.Value)));
+            return Task.FromResult<IReadOnlyList<RetrospectiveDue>>([.. owed
+                .Where(d => d.OwedSince <= asOf && _versions.TryGetValue(d.Thesis, out (Thesis Thesis, ContentHash Hash) v) && v.Thesis.AgentId == agentId)
+                .GroupBy(d => d.Thesis)
+                .Select(g => g.MinBy(d => d.OwedSince)!)]);
         }
     }
 
@@ -99,6 +107,20 @@ internal sealed class FakeThesisStore : IThesisStore
         {
             HashSet<QxId> claims = _versions.TryGetValue(thesis, out (Thesis Thesis, ContentHash Hash) v) ? [.. v.Thesis.Claims.Select(c => c.Id)] : [];
             return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. _resolutions.Values.Where(r => claims.Contains(r.ClaimId))]);
+        }
+    }
+
+    public Task RecordExitAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (!_versions.ContainsKey(thesis))
+            {
+                throw new ArgumentException($"No thesis version {thesis} is stored.", nameof(thesis));
+            }
+
+            _exits[thesis] = _exits.TryGetValue(thesis, out DateTimeOffset earlier) && earlier <= at ? earlier : at;
+            return Task.CompletedTask;
         }
     }
 

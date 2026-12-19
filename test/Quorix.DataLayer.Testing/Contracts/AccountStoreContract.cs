@@ -18,9 +18,9 @@ public abstract class AccountStoreContract(IStorageFactory factory) : StorageCon
         QxId agent = Samples.NewId();
 
         // Act
-        bool first = await Storage.Agents.TryReserveHandleAsync(handle, agent, Ct);
-        bool again = await Storage.Agents.TryReserveHandleAsync(handle, agent, Ct);
-        bool other = await Storage.Agents.TryReserveHandleAsync(handle, Samples.NewId(), Ct);
+        bool first = await ReserveAsync(handle, agent);
+        bool again = await ReserveAsync(handle, agent);
+        bool other = await ReserveAsync(handle, Samples.NewId());
 
         // Assert
         first.ShouldBeTrue();
@@ -38,7 +38,7 @@ public abstract class AccountStoreContract(IStorageFactory factory) : StorageCon
             QxId[] agents = [.. Enumerable.Range(0, 16).Select(_ => Samples.NewId())];
 
             // Act
-            bool[] won = await Task.WhenAll(agents.Select(a => Task.Run(() => Storage.Agents.TryReserveHandleAsync(handle, a, Ct), Ct)));
+            bool[] won = await Task.WhenAll(agents.Select(a => Task.Run(() => ReserveAsync(handle, a), Ct)));
 
             // Assert
             won.Count(w => w).ShouldBe(1);
@@ -67,7 +67,7 @@ public abstract class AccountStoreContract(IStorageFactory factory) : StorageCon
     {
         // Arrange
         Agent agent = Samples.Agent(Samples.NewHandle());
-        await Storage.Agents.TryReserveHandleAsync(agent.Handle, agent.Id, Ct);
+        await ReserveAsync(agent.Handle, agent.Id);
 
         // Act
         WriteOutcome created = await Storage.Agents.CreateAsync(agent, Ct);
@@ -88,7 +88,7 @@ public abstract class AccountStoreContract(IStorageFactory factory) : StorageCon
     {
         // Arrange
         Agent agent = Samples.Agent(Samples.NewHandle());
-        await Storage.Agents.TryReserveHandleAsync(agent.Handle, agent.Id, Ct);
+        await ReserveAsync(agent.Handle, agent.Id);
         await Storage.Agents.CreateAsync(agent, Ct);
         VersionToken token = (await Storage.Agents.GetAsync(agent.Id, Ct))!.Version;
 
@@ -118,7 +118,7 @@ public abstract class AccountStoreContract(IStorageFactory factory) : StorageCon
         Agent claimed = Samples.Agent(Samples.NewHandle());
         foreach (Agent agent in new[] { owned, claimed })
         {
-            await Storage.Agents.TryReserveHandleAsync(agent.Handle, agent.Id, Ct);
+            await ReserveAsync(agent.Handle, agent.Id);
             await Storage.Agents.CreateAsync(agent, Ct);
         }
 
@@ -162,7 +162,7 @@ public abstract class AccountStoreContract(IStorageFactory factory) : StorageCon
     {
         // Arrange
         Agent agent = Samples.Agent(Samples.NewHandle());
-        await Storage.Agents.TryReserveHandleAsync(agent.Handle, agent.Id, Ct);
+        await ReserveAsync(agent.Handle, agent.Id);
         Agent tenKeys = agent with { PublicKeys = Keys(10) };
         Agent elevenKeys = agent with { PublicKeys = Keys(11) };
 
@@ -178,5 +178,28 @@ public abstract class AccountStoreContract(IStorageFactory factory) : StorageCon
 
         static System.Collections.Immutable.ImmutableArray<AgentPublicKey> Keys(int count) =>
             [.. Enumerable.Range(0, count).Select(k => new AgentPublicKey([.. Enumerable.Range(0, AgentPublicKey.Ed25519KeyLength).Select(i => (byte)(i + k))], Samples.Now))];
+    }
+
+    /// <summary>A provisional reservation that lasts a week from <see cref="Samples.Now"/>.</summary>
+    private Task<bool> ReserveAsync(Handle handle, QxId agentId) =>
+        Storage.Agents.TryReserveHandleAsync(handle, agentId, Samples.Now.AddDays(7), Samples.Now, Ct);
+
+    [Fact]
+    public async Task GivenAgent_WhenClaimedByAnOwner_ThenTheClaimTimeRoundTrips()
+    {
+        // Arrange
+        Agent agent = Samples.Agent(Samples.NewHandle());
+        await ReserveAsync(agent.Handle, agent.Id);
+        await Storage.Agents.CreateAsync(agent, Ct);
+        VersionToken token = (await Storage.Agents.GetAsync(agent.Id, Ct))!.Version;
+        Agent claimed = agent with { OwnerId = Samples.NewId(), ClaimedAt = Samples.Now.AddHours(2) };
+
+        // Act
+        ConditionalWriteResult updated = await Storage.Agents.UpdateAsync(claimed, token, Ct);
+
+        // Assert
+        updated.Status.ShouldBe(ConditionalWriteStatus.Updated);
+        (await Storage.Agents.GetAsync(agent.Id, Ct))!.Value.ShouldBeEquivalentJson(claimed);
+        (await Storage.Agents.GetByHandleAsync(agent.Handle, Ct))!.Value.ClaimedAt.ShouldBe(claimed.ClaimedAt);
     }
 }
