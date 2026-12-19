@@ -234,6 +234,29 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
     private static AccessTokenRecord Token(QxId agent, DateTimeOffset expiresAt) =>
         new(agent, Samples.Hash(Samples.Unique()), "ABCDEFGHJKMNPQRS", AccessScopes.Read | AccessScopes.WriteContent, expiresAt.AddMinutes(-15), expiresAt);
 
+    [Fact]
+    public async Task GivenExpiredAndLiveRecords_WhenPurged_ThenOnlyTheAgentsExpiredRecordsAreDeleted()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord expired = Pending(agent, "old") with { Key = Samples.Hash(Samples.Unique()), ExpiresAt = Now.AddMinutes(-1) };
+        IdempotencyRecord live = Pending(agent, "new") with { Key = Samples.Hash(Samples.Unique()) };
+        IdempotencyRecord otherAgent = Pending(Samples.NewId(), "other") with { ExpiresAt = Now.AddMinutes(-1) };
+        await Storage.Idempotency.TryStartAsync(expired, Now.AddHours(-1), Ct);
+        await Storage.Idempotency.TryStartAsync(live, Now, Ct);
+        await Storage.Idempotency.TryStartAsync(otherAgent, Now.AddHours(-1), Ct);
+
+        // Act
+        int deleted = await Storage.Idempotency.PurgeExpiredAsync(agent, Now, Ct);
+        IdempotencyStart liveAfter = await Storage.Idempotency.TryStartAsync(live with { RequestHash = Samples.Hash("x") }, Now, Ct);
+        IdempotencyStart otherAfter = await Storage.Idempotency.TryStartAsync(otherAgent, Now.AddHours(-1), Ct);
+
+        // Assert
+        deleted.ShouldBe(1);
+        liveAfter.Started.ShouldBeFalse();
+        otherAfter.Started.ShouldBeFalse();
+    }
+
     private static IdempotencyRecord Pending(QxId agent, string request, DateTimeOffset? at = null) =>
         new(agent, Samples.Hash(agent + ":key"), Samples.Hash(request), at ?? Now, (at ?? Now).AddHours(24));
 }

@@ -19,7 +19,7 @@ public sealed record VerifiedAssertion(Agent Agent, string KeyThumbprint);
 /// (<c>ag_…</c>), <c>aud</c> = the token endpoint, an <c>exp</c> at most five minutes ahead, and a
 /// <c>jti</c> that is used once (remembered until the assertion expires). Errors are fixed sentences.
 /// </summary>
-public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, TimeProvider timeProvider)
+public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, IIdempotencyStore idempotency, TimeProvider timeProvider)
 {
     /// <summary>The longest assertion lifetime accepted.</summary>
     public static readonly TimeSpan MaxLifetime = TimeSpan.FromMinutes(5);
@@ -106,10 +106,16 @@ public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, 
         }
 
         ContentHash jtiHash = ContentHash.Of(Encoding.UTF8.GetBytes(jti));
-        if (!await useOnce.TryUseAsync(new UseOnceKey(UseOnceKind.TokenAssertion, agent.Id, jtiHash), expires + Skew, cancellationToken))
+        UseOnceKey marker = new(UseOnceKind.TokenAssertion, agent.Id, jtiHash);
+        if (!await useOnce.TryUseAsync(marker, expires + Skew, cancellationToken))
         {
             return (null, "This assertion was already used; sign a new one with a fresh jti.");
         }
+
+        // The agent's partitions also hold its request-signature markers and idempotency records. A token
+        // is taken about every 15 minutes, so purging here bounds them without a query on every write.
+        await useOnce.PurgeExpiredAsync(marker, now, cancellationToken);
+        await idempotency.PurgeExpiredAsync(agent.Id, now, cancellationToken);
 
         return (new VerifiedAssertion(agent, kid), null);
     }

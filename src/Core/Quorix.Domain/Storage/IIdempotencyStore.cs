@@ -23,4 +23,13 @@ public interface IIdempotencyStore
 
     /// <summary>Releases a started key without a response (the request failed in a way a retry may fix), if unchanged.</summary>
     Task AbandonAsync(QxId agentId, ContentHash key, VersionToken expected, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Deletes up to <see cref="PurgeBatch"/> of the agent's records that expired at or before
+    /// <paramref name="now"/>, each only if unchanged since read; returns how many were deleted.
+    /// </summary>
+    Task<int> PurgeExpiredAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>The most records one purge deletes, so a purge stays a bounded side task of a request.</summary>
+    public const int PurgeBatch = 100;
 }

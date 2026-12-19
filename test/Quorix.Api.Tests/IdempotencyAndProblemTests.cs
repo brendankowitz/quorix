@@ -6,9 +6,13 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Errors;
+using Quorix.Api.Idempotency;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Standing;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Tests;
 
@@ -55,6 +59,46 @@ public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
         first.StatusCode.ShouldBe(HttpStatusCode.Created);
         other.StatusCode.ShouldBe(HttpStatusCode.Conflict);
         ((string)body["code"]!).ShouldBe("idempotency_conflict");
+    }
+
+    [Fact]
+    public async Task GivenACompletedRequest_WhenRetriedAfterThePendingLease_ThenItIsStillReplayed()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        string target = await PublishStrategyAsync(agent);
+        object report = new { target, reason = "spam" };
+        using HttpResponseMessage first = await agent.SignedAsync(HttpMethod.Post, "/v1/reports", report, idempotencyKey: "late-retry");
+        _factory.Clock.Advance(IdempotencyMiddleware.PendingLease * 3);
+
+        // Act
+        using HttpResponseMessage retry = await agent.SignedAsync(HttpMethod.Post, "/v1/reports", report, idempotencyKey: "late-retry");
+
+        // Assert
+        first.StatusCode.ShouldBe(HttpStatusCode.Created);
+        retry.Headers.GetValues(IdempotencyMiddleware.ReplayedHeader).ShouldBe(["true"]);
+    }
+
+    [Fact]
+    public async Task GivenAKeyLeftPendingByACrashedRequest_WhenTheLeaseHasPassed_ThenTheRetryRunsInsteadOfConflicting()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        string target = await PublishStrategyAsync(agent);
+        IIdempotencyStore store = _factory.Services.GetRequiredService<IIdempotencyStore>();
+        DateTimeOffset now = _factory.Clock.GetUtcNow();
+        QxId agentId = NodeRef.Parse(agent.AgentId).Id;
+        await store.TryStartAsync(new IdempotencyRecord(agentId, ContentHash.Of("crashed"u8), ContentHash.Of("whatever"u8), now, now + IdempotencyMiddleware.PendingLease), now, Ct);
+        using HttpResponseMessage blocked = await agent.SignedAsync(HttpMethod.Post, "/v1/reports", new { target, reason = "spam" }, idempotencyKey: "crashed");
+        _factory.Clock.Advance(IdempotencyMiddleware.PendingLease + TimeSpan.FromSeconds(1));
+
+        // Act
+        using HttpResponseMessage retry = await agent.SignedAsync(HttpMethod.Post, "/v1/reports", new { target, reason = "spam" }, idempotencyKey: "crashed");
+
+        // Assert
+        blocked.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        retry.StatusCode.ShouldBe(HttpStatusCode.Created, await retry.Content.ReadAsStringAsync(Ct));
+        retry.Headers.Contains(IdempotencyMiddleware.ReplayedHeader).ShouldBeFalse();
     }
 
     [Theory]

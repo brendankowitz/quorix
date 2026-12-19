@@ -64,6 +64,24 @@ public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencySt
             new TableEntity(StorageKeys.ObjectPartition(agentId), key.Value) { ETag = new ETag(expected.Value) },
             cancellationToken);
 
+    public async Task<int> PurgeExpiredAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        string partition = StorageKeys.ObjectPartition(agentId);
+        long ticks = Values.Ticks(now);
+        int deleted = 0;
+        await foreach (TableEntity row in _tables.Idempotency.QueryAsync<TableEntity>(
+            TableClient.CreateQueryFilter($"PartitionKey eq {partition} and x le {ticks}"), maxPerPage: IIdempotencyStore.PurgeBatch, select: ["PartitionKey", "RowKey", "x"], cancellationToken: cancellationToken))
+        {
+            await _tables.Idempotency.DeleteIfUnchangedAsync(row, cancellationToken);
+            if (++deleted >= IIdempotencyStore.PurgeBatch)
+            {
+                break;
+            }
+        }
+
+        return deleted;
+    }
+
     private static TableEntity Write(IdempotencyRecord record)
     {
         TableEntity entity = new(StorageKeys.ObjectPartition(record.AgentId), record.Key.Value)

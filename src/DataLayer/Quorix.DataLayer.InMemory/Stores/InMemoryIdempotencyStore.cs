@@ -11,6 +11,23 @@ public sealed class InMemoryIdempotencyStore(InMemoryDatabase database) : IIdemp
 {
     private readonly InMemoryDatabase _db = database ?? throw new ArgumentNullException(nameof(database));
 
+    public Task<int> PurgeExpiredAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            List<(QxId, ContentHash)> expired = [.. _db.Idempotency
+                .Where(e => e.Key.Item1 == agentId && e.Value.Record.ExpiresAt <= now)
+                .Select(e => e.Key)
+                .Take(IIdempotencyStore.PurgeBatch)];
+            foreach ((QxId, ContentHash) key in expired)
+            {
+                _db.Idempotency.Remove(key);
+            }
+
+            return Task.FromResult(expired.Count);
+        }
+    }
+
     public Task<IdempotencyStart> TryStartAsync(IdempotencyRecord pending, DateTimeOffset now, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pending);

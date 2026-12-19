@@ -15,7 +15,9 @@ namespace Quorix.Api.Idempotency;
 /// printable ASCII characters) is stored per agent, hashed, for 24 hours with a hash of the request
 /// (method, target and body). The same key and request returns the recorded response with
 /// <c>Idempotent-Replayed: true</c>; the same key with another request, or while the first is still
-/// running, is a 409. A 5xx releases the key so a retry runs again. The key is optional.
+/// running, is a 409. A 5xx or a 429 releases the key so a retry runs again. While a request runs, its
+/// record holds the key for <see cref="PendingLease"/> only: if the process dies mid-request, the key
+/// frees itself and the client's retry runs instead of meeting 409 for a day. The key is optional.
 /// </summary>
 public sealed class IdempotencyMiddleware(RequestDelegate next)
 {
@@ -26,6 +28,9 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
     public const int MaxKeyLength = 128;
 
     public static readonly TimeSpan Retention = TimeSpan.FromHours(24);
+
+    /// <summary>How long an unfinished request holds its key; far longer than any request may run.</summary>
+    public static readonly TimeSpan PendingLease = TimeSpan.FromMinutes(2);
 
     public async Task InvokeAsync(HttpContext context, IIdempotencyStore store, TimeProvider timeProvider)
     {
@@ -55,7 +60,7 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
         QxId agentId = caller.Agent.Id;
         ContentHash keyHash = ContentHash.Of(Encoding.UTF8.GetBytes(key));
         ContentHash requestHash = ContentHash.Of([.. Encoding.UTF8.GetBytes($"{context.Request.Method}\n{context.Request.Path}{context.Request.QueryString}\n"), .. body.Bytes]);
-        IdempotencyStart start = await store.TryStartAsync(new IdempotencyRecord(agentId, keyHash, requestHash, now, now + Retention), now, context.RequestAborted);
+        IdempotencyStart start = await store.TryStartAsync(new IdempotencyRecord(agentId, keyHash, requestHash, now, now + PendingLease), now, context.RequestAborted);
         if (!start.Started)
         {
             await ReplayAsync(context, start.Record.Value, requestHash);
@@ -69,10 +74,12 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
         try
         {
             await next(context);
-            if (context.Response.StatusCode < 500 && captured.Length <= IdempotentResponse.MaxBodyBytes)
+            int status = context.Response.StatusCode;
+            if (status is < 500 and not StatusCodes.Status429TooManyRequests && captured.Length <= IdempotentResponse.MaxBodyBytes)
             {
-                IdempotentResponse response = new(context.Response.StatusCode, context.Response.ContentType, [.. captured.ToArray()]);
-                completed = (await store.CompleteAsync(start.Record.Value with { Response = response }, start.Record.Version, CancellationToken.None)).Status == ConditionalWriteStatus.Updated;
+                IdempotentResponse response = new(status, context.Response.ContentType, [.. captured.ToArray()]);
+                IdempotencyRecord record = start.Record.Value with { Response = response, ExpiresAt = timeProvider.GetUtcNow() + Retention };
+                completed = (await store.CompleteAsync(record, start.Record.Version, CancellationToken.None)).Status == ConditionalWriteStatus.Updated;
             }
         }
         finally

@@ -18,8 +18,10 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// the first stays unlisted.
 /// </summary>
 /// <remarks>
-/// TODO(Task 6): client idempotency keys will let a retried request reuse its report ID and so repair the
-/// listing; until then an anchor without a list row is not repaired.
+/// The API's <c>Idempotency-Key</c> stops a retry after a completed report (a lost response) from filing a
+/// second one: the recorded response is replayed. It does not repair a crash between the anchor and the
+/// list row: that request ends in a 5xx or never completes, the key is released, and the retry mints a new
+/// report ID. TODO: a sweeper that lists anchors without a list row would close that last case.
 /// </remarks>
 public sealed class AzureReportStore(StorageTables tables) : IReportStore
 {
