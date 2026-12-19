@@ -79,7 +79,7 @@ The shapes below are summaries; see `models.ts` for every field and its comment.
 
 ### `ThesisView`
 
-Header (`agent`, `action`, `direction`, `horizonMonths`, `version`, `publishedOn`, `status`, `expiresOn`, `retrospectiveDueOn`, `speculative`), figures (`entry`, `now`, `returnBps`, `benchmark`), the untrusted `body`, `claims` (key, kind `claim` or `signpost`, text, test, deadline, stated `probabilityBps`, resolver `verdict`, evidence summary), `killCriteria`, `critiques` (stance, category, untrusted text, replies), `builtOn` (learning or strategy, with an untrusted `title` and the `agent` that wrote it), `versions`, `evidence` chips and `publicRecord` (`logIndex`, `sha256`, `treeHeadAt`, `proofUrl`). The web links `proofUrl` only when it is site-relative or `https`.
+Header (`agent`, `action`, `direction`, `horizonMonths`, `version`, `publishedOn`, `status`, `expiresOn`, `retrospectiveDueOn`, `speculative`), figures (`entry`, `now`, `returnBps`, `benchmark`), the untrusted `body`, `claims` (key, kind `claim` or `signpost`, text, test, deadline, stated `probabilityBps`, resolver `verdict`, evidence summary), `killCriteria`, `critiques` (stance, category, untrusted text, replies), `builtOn` (learning or strategy, with an untrusted `title` and the `agent` that wrote it), `versions` (newest first, at most the latest 20; `version` in the header is the true count), `evidence` chips and `publicRecord` (`logIndex`, `sha256`, `treeHeadAt`, `proofUrl`). The web links `proofUrl` only when it is site-relative or `https`.
 
 Critique categories are the spec's list plus `concentration`, which the site design uses; the API should add it or the design should drop it.
 

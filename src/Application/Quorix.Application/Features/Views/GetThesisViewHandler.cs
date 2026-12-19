@@ -33,6 +33,12 @@ public sealed class GetThesisViewHandler(
     /// <summary>The site page that explains how to check a record; there is no per-leaf proof service yet.</summary>
     public const string ProofUrl = "/methodology";
 
+    /// <summary>
+    /// The most versions listed, newest first. Each costs a storage read on an anonymous page and a thesis
+    /// can be revised daily, so older versions are left out of the list (they stay in the record).
+    /// </summary>
+    public const int MaxVersions = 20;
+
     public async Task<QxResult<ThesisView>> HandleAsync(GetThesisView request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -200,7 +206,7 @@ public sealed class GetThesisViewHandler(
     private async Task<IReadOnlyList<ThesisVersion>> VersionsAsync(Thesis latest, CancellationToken cancellationToken)
     {
         List<ThesisVersion> versions = [];
-        for (int v = latest.Version; v >= 1; v--)
+        for (int v = latest.Version; v >= Math.Max(1, latest.Version - MaxVersions + 1); v--)
         {
             Thesis? version = v == latest.Version ? latest : await thesisStore.GetAsync(latest.Id, v, cancellationToken);
             if (version is not null)

@@ -315,6 +315,27 @@ public sealed class ViewTests
         map.Learnings.ShouldAllBe(l => l.Statement.Length == 0);
     }
 
+    [Fact]
+    public async Task GivenAThesisWithManyVersions_WhenItsPageIsRead_ThenOnlyTheLatestVersionsAreListed()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        (_, NodeRef node) = await PublishAsync(host);
+        Thesis first = (await host.Theses.GetAsync(node.Id, 1, TestContext.Current.CancellationToken))!;
+        int latest = GetThesisViewHandler.MaxVersions + 5;
+        for (int v = 2; v <= latest; v++)
+        {
+            await host.Theses.PublishAsync(first with { Version = v }, ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+        }
+
+        // Act
+        ThesisView view = (await host.SendAsync(new GetThesisView(node.ToString()))).Value;
+
+        // Assert
+        view.Version.ShouldBe(latest);
+        view.Versions.Select(v => v.Version).ShouldBe(Enumerable.Range(latest - GetThesisViewHandler.MaxVersions + 1, GetThesisViewHandler.MaxVersions).Reverse());
+    }
+
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
 
     private static async Task<(QxId AgentId, NodeRef Thesis)> PublishAsync(TestHost host)
