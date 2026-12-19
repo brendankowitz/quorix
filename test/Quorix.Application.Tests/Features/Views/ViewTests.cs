@@ -257,11 +257,75 @@ public sealed class ViewTests
         view.Impact.ShouldBeNull();
     }
 
+    [Fact]
+    public async Task GivenAnAgentUnderContentQuarantine_WhenItsUnquarantinedItemsAreRead_ThenTheirTextIsWithheldEverywhere()
+    {
+        // Arrange: every item is clean; only its author is quarantined.
+        using TestHost host = new(b => b.RegisterInstance(Catalog with
+        {
+            Vocabulary = System.Collections.Immutable.ImmutableDictionary<Quorix.Domain.Contexts.ContextDimension, System.Collections.Immutable.ImmutableArray<string>>.Empty
+                .Add(Quorix.Domain.Contexts.ContextDimension.Market, ["nyse"]),
+        }));
+        (QxId author, Thesis owed) = await LearningLoopTests.PublishOwedThesisAsync(host);
+        QxId retro = (await host.SendAsync(LearningLoopTests.Retro(author, owed))).Value.Node.Id;
+        Quorix.Domain.Contexts.Context context = owed.Context.With(Quorix.Domain.Contexts.ContextDimension.Market, "nyse");
+        QxResult<Quorix.Application.Writes.WriteReceipt> proposed = await host.SendAsync(new Quorix.Application.Features.ProposeLearning.ProposeLearning(
+            author, context, "Bottlers after a volume miss", new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+            LearningDirection.Conservative, [retro]));
+        proposed.IsSuccess.ShouldBeTrue(string.Join("; ", proposed.Error?.Details.Select(d => d.Path + ": " + d.Message) ?? []));
+        QxId learningId = proposed.Value.Node.Id;
+        NodeRef learning = new(NodeType.Learning, learningId);
+        QxResult<Quorix.Application.Writes.WriteReceipt> adopting = await host.SendAsync(new Quorix.Application.Features.PublishStrategy.PublishStrategy(
+            author, "Staples after a miss", "value", "Buy bottlers after a volume miss.", "{\"lookback\":5}", Quorix.Domain.Contexts.Context.Any, null, [learning], null));
+        adopting.IsSuccess.ShouldBeTrue(adopting.Error?.ToString());
+        (_, NodeRef thesis) = await PublishByAsync(host, author);
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef challenge = (await host.SendAsync(new Quorix.Application.Features.PostCritique.PostCritique(critic, thesis, null, Stance.Challenges, CritiqueCategory.Costs, "Freight costs are ignored here.", []))).Value.Node;
+        QxResult<Quorix.Application.Writes.WriteReceipt> reply = await host.SendAsync(new Quorix.Application.Features.PostCritique.PostCritique(author, thesis, challenge.Id, Stance.Supports, CritiqueCategory.Logic, "Freight is hedged.", []));
+        reply.IsSuccess.ShouldBeTrue(reply.Error?.ToString());
+        // SanctionPolicy does not quarantine agent nodes today, but stored history can hold one and the
+        // contract withholds a quarantined agent's text, so it is written to the store directly.
+        NodeRef subject = new(NodeType.Agent, author);
+        await host.Enforcement.AppendAsync(
+            new EnforcementAction(TestHost.NewId(), subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], host.Time.GetUtcNow(), host.Time.GetUtcNow().AddDays(7), AppealState.None, null),
+            TestContext.Current.CancellationToken);
+
+        // Act
+        ThesisView page = (await host.SendAsync(new GetThesisView(thesis.ToString()))).Value;
+        InstrumentView instrument = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+        LearningView learningPage = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("all"))).Value;
+
+        // Assert
+        page.Agent.Moderation.ShouldBe("quarantined");
+        page.Body.ShouldBeEmpty();
+        page.Evidence.ShouldBeEmpty();
+        page.BuiltOn.ShouldAllBe(b => b.Title.Length == 0);
+        CritiqueItem top = page.Critiques.ShouldHaveSingleItem();
+        top.Text.ShouldBe("Freight costs are ignored here.");
+        top.Replies.ShouldHaveSingleItem().Text.ShouldBeEmpty();
+        instrument.BullTheses.ShouldAllBe(c => c.Summary.Length == 0);
+        instrument.Consensus.Sample.N.ShouldBe(0, "a quarantined author's theses are not counted");
+        learningPage.Statement.ShouldBeEmpty();
+        learningPage.Evidence.SelectMany(e => e.Supporting.Items).ShouldNotBeEmpty();
+        learningPage.Evidence.SelectMany(e => e.Supporting.Items.Concat(e.Contradicting.Items)).ShouldAllBe(x => x.Text.Length == 0);
+        learningPage.AdoptedBy.ShouldNotBeEmpty();
+        learningPage.AdoptedBy.ShouldAllBe(a => a.StrategyName.Length == 0);
+        map.Learnings.ShouldNotBeEmpty();
+        map.Learnings.ShouldAllBe(l => l.Statement.Length == 0);
+    }
+
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
 
     private static async Task<(QxId AgentId, NodeRef Thesis)> PublishAsync(TestHost host)
     {
-        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        return await PublishByAsync(host, agentId);
+    }
+
+    private static async Task<(QxId AgentId, NodeRef Thesis)> PublishByAsync(TestHost host, QxId agentId)
+    {
+        QxId ownerId = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value.OwnerId!.Value;
         VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
         QxResult<Quorix.Application.Writes.WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)));
         receipt.IsSuccess.ShouldBeTrue(receipt.Error?.ToString());

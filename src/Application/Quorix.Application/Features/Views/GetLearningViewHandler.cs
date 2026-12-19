@@ -45,7 +45,7 @@ public sealed class GetLearningViewHandler(
             return QxResult.Failure<LearningView>(QxError.NotFound("No learning page has that ID."));
         }
 
-        bool hidden = await visibility.IsQuarantinedAsync(node, cancellationToken);
+        bool hidden = await visibility.IsWithheldAsync(node, proposer, cancellationToken);
         LearningContextState[] states = [.. (await learnings.ListStatesAsync(learning.Id, MaxContexts, null, cancellationToken)).Items];
         IReadOnlyList<LearningEvidence> found = await evidence.ReadAsync(learning.Id, cancellationToken);
 
@@ -151,7 +151,7 @@ public sealed class GetLearningViewHandler(
             if (await strategies.GetAsync(edge.From.Id, null, cancellationToken) is { } strategy
                 && await visibility.AuthorAsync(strategy.AgentId, cancellationToken) is { } owner)
             {
-                bool hidden = await visibility.IsQuarantinedAsync(edge.From, cancellationToken);
+                bool hidden = await visibility.IsWithheldAsync(edge.From, owner, cancellationToken);
                 adoptions.Add(new Adoption(hidden ? string.Empty : strategy.Name, ViewNames.Agent(owner, hidden), SinceVersion: null, ThesisFacts.Date(edge.CreatedAt)));
             }
         }

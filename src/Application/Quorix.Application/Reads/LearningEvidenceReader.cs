@@ -43,7 +43,7 @@ public sealed class LearningEvidenceReader(IEdgeStore edges, IContentStore conte
                     if (await content.GetRetrospectiveAsync(edge.To.Id, cancellationToken) is { } retrospective
                         && await visibility.AuthorAsync(retrospective.AgentId, cancellationToken) is { } author)
                     {
-                        bool quarantined = await visibility.IsQuarantinedAsync(new NodeRef(NodeType.Retrospective, retrospective.Id), cancellationToken);
+                        bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Retrospective, retrospective.Id), author, cancellationToken);
                         evidence.Add(new LearningEvidence(retrospective, author, supports, quarantined));
                     }
                 }

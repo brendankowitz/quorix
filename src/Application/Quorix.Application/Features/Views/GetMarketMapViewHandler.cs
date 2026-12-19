@@ -110,7 +110,7 @@ public sealed class GetMarketMapViewHandler(
                     continue;
                 }
 
-                bool quarantined = await visibility.IsQuarantinedAsync(new NodeRef(NodeType.Learning, learning.Id), cancellationToken);
+                bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Learning, learning.Id), proposer, cancellationToken);
                 IReadOnlyList<LearningEvidence> found = await evidence.ReadAsync(learning.Id, cancellationToken);
                 summaries.Add(new LearningSummary(
                     new NodeRef(NodeType.Learning, learning.Id).ToString(),

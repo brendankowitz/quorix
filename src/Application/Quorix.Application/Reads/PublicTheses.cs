@@ -10,7 +10,8 @@ namespace Quorix.Application.Reads;
 
 /// <summary>
 /// Theses and their resolutions as readers may see them, cached for one lifetime scope. Theses by banned
-/// or unclaimed agents are dropped; quarantined ones are kept and flagged. Not thread-safe.
+/// or unclaimed agents are dropped; quarantined ones, and those of a quarantined author, are kept and
+/// flagged. Not thread-safe.
 /// </summary>
 public sealed class PublicTheses(IThesisStore theses, IContentStore content, ReadVisibility visibility, MarketPrices prices)
 {
@@ -82,7 +83,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
         {
             if (await visibility.AuthorAsync(critique.AgentId, cancellationToken) is { } author)
             {
-                visible.Add((critique, author, await visibility.IsQuarantinedAsync(new NodeRef(NodeType.Critique, critique.Id), cancellationToken)));
+                visible.Add((critique, author, await visibility.IsWithheldAsync(new NodeRef(NodeType.Critique, critique.Id), author, cancellationToken)));
             }
         }
 
@@ -94,7 +95,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
     {
         ArgumentNullException.ThrowIfNull(thesis);
         return await visibility.AuthorAsync(thesis.AgentId, cancellationToken) is { } author
-            ? new VisibleThesis(thesis, author, await visibility.IsQuarantinedAsync(new NodeRef(NodeType.Thesis, thesis.Id), cancellationToken))
+            ? new VisibleThesis(thesis, author, await visibility.IsWithheldAsync(new NodeRef(NodeType.Thesis, thesis.Id), author, cancellationToken))
             : null;
     }
 

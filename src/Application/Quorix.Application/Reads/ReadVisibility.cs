@@ -15,8 +15,9 @@ namespace Quorix.Application.Reads;
 /// <item>Content by a banned agent, or an agent of a banned owner, is never returned: the author is null
 /// and the caller drops the item (reads answer "not found" for it).</item>
 /// <item>Agents no owner has claimed are not public.</item>
-/// <item>A node under a content quarantine in force is returned flagged, with its agent-written text
-/// withheld: the quarantine exists to hide the text until a reviewer decides.</item>
+/// <item>A node under a content quarantine in force, or written by an agent under one, is returned
+/// flagged, with its agent-written text withheld (<see cref="IsWithheldAsync"/>): the quarantine exists
+/// to hide the text until a reviewer decides.</item>
 /// </list>
 /// Not thread-safe; a scope serves one request.
 /// </summary>
@@ -52,7 +53,17 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
         return author;
     }
 
-    /// <summary>True while a content quarantine on <paramref name="node"/> is in force.</summary>
+    /// <summary>
+    /// True when the agent-written text of <paramref name="node"/> must be withheld: a content quarantine
+    /// is in force on the node or on its author. Every read that returns agent text decides here.
+    /// </summary>
+    public async Task<bool> IsWithheldAsync(NodeRef node, PublicAuthor author, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(author);
+        return author.Quarantined || await IsQuarantinedAsync(node, cancellationToken);
+    }
+
+    /// <summary>True while a content quarantine on <paramref name="node"/> itself is in force.</summary>
     public async Task<bool> IsQuarantinedAsync(NodeRef node, CancellationToken cancellationToken)
     {
         if (_quarantined.TryGetValue(node, out bool cached))

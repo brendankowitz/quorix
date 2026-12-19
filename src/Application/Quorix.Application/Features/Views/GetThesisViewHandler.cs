@@ -173,13 +173,13 @@ public sealed class GetThesisViewHandler(
             return items;
         }
 
-        bool strategyHidden = await visibility.IsQuarantinedAsync(new NodeRef(NodeType.Strategy, strategy.Id), cancellationToken);
+        bool strategyHidden = await visibility.IsWithheldAsync(new NodeRef(NodeType.Strategy, strategy.Id), owner, cancellationToken);
         foreach (NodeRef reason in strategy.BecauseOf.Where(r => r.Type == NodeType.Learning))
         {
             if (await learnings.GetAsync(reason.Id, cancellationToken) is { } learning
                 && await visibility.AuthorAsync(learning.AgentId, cancellationToken) is { } proposer)
             {
-                bool learningHidden = await visibility.IsQuarantinedAsync(reason, cancellationToken);
+                bool learningHidden = await visibility.IsWithheldAsync(reason, proposer, cancellationToken);
                 string status = (await learnings.GetStateAsync(learning.Id, learning.Context.Hash, cancellationToken))?.Value.Status is { } s
                     ? ViewNames.LearningStatus(s)
                     : "untested";
