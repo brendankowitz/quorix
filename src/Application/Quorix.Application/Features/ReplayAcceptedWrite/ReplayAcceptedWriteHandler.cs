@@ -56,8 +56,10 @@ public sealed partial class ReplayAcceptedWriteHandler(
             TimeSpan age = timeProvider.GetUtcNow() - message.AcceptedAt;
             if (age < AbandonAfter)
             {
-                TimeSpan remaining = AbandonAfter - age;
-                await queue.EnqueueAsync(message, remaining > AbandonAfter ? AbandonAfter : remaining, cancellationToken);
+                // Clamped so a future acceptance time (clock skew) waits at most the whole window, and a
+                // copy that reappears a moment early under skew does not spin.
+                TimeSpan delay = TimeSpan.FromTicks(Math.Clamp((AbandonAfter - age).Ticks, WriteCommitter.AcceptedInvisibility.Ticks, AbandonAfter.Ticks));
+                await queue.EnqueueAsync(message, delay, cancellationToken);
                 return QxResult.Success(ReplayOutcome.Deferred);
             }
 
