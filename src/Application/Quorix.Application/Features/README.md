@@ -6,6 +6,12 @@ One folder per use case. Each holds:
 - a separate `IRequestHandler<TRequest, TResponse>` class that does the work;
 - the response record.
 
+A request that carries any caller-supplied string (free text, but also identifiers and tags: context
+tags, attribution factors, kinds, metric names, instrument symbols, handles) lists every one in
+`TextFields()`, with paths built from positions so a refusal never echoes the value.
+`AuthoredTextCoverageTests` finds these members by reflection and fails for any that is not listed or
+named, with a reason, in its allow-list of server-controlled members.
+
 Handlers are discovered by `Infrastructure/ApplicationModule` (Autofac); nothing else registers them. See
 [AGENTS.md](../../../../AGENTS.md#architecture-rules).
 

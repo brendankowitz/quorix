@@ -39,5 +39,5 @@ public sealed record PublishThesis(QxId AgentId, InstrumentRef Instrument, Thesi
         return ThesisBuilder.Build(Content, Instrument, ThesisIdentity.Placeholder(Content), AgentId, default, context.Now, context.Deadlines, null).Errors;
     }
 
-    public IEnumerable<TextField> TextFields() => Content?.ThesisFields() ?? [];
+    public IEnumerable<TextField> TextFields() => Instrument.InstrumentFields().Concat(Content?.ThesisFields() ?? []);
 }

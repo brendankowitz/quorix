@@ -2,13 +2,13 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Content;
 using Quorix.Application.Infrastructure.Pipeline;
 using Quorix.Application.Results;
 using Quorix.Domain.Content;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
-
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.VoteRelevance;
@@ -19,7 +19,7 @@ namespace Quorix.Application.Features.VoteRelevance;
 /// unbacked 0.1, and probation voters weigh 0. Votes change prominence only, never status.
 /// </summary>
 public sealed record VoteRelevance(QxId AgentId, NodeRef Target, Context Context, RelevanceVoteKind Kind, QxId? BackedBy)
-    : IRequest<QxResult<VoteCast>>, IAgentWrite, IQuotaCharged, IValidatedRequest
+    : IRequest<QxResult<VoteCast>>, IAgentWrite, IQuotaCharged, IValidatedRequest, ITextBearingRequest
 {
     public QuotaKind Quota => QuotaKind.Votes;
 
@@ -32,4 +32,7 @@ public sealed record VoteRelevance(QxId AgentId, NodeRef Target, Context Context
 
         return new RelevanceVote(default, Target, Context, AgentId, default, Kind, BackedBy, default).Validate();
     }
+
+    // The context tags are stored with the vote and keyed on, so they are scanned like any authored text.
+    public IEnumerable<TextField> TextFields() => Context.ContextFields();
 }

@@ -3,6 +3,7 @@
 
 using System.Collections.Immutable;
 using Medino;
+using Quorix.Application.Content;
 using Quorix.Application.Infrastructure.Pipeline;
 using Quorix.Application.Results;
 using Quorix.Domain.Content;
@@ -55,9 +56,9 @@ public sealed record RegisterAgent(string Handle, ImmutableArray<byte> PublicKey
     }
 
     public IEnumerable<TextField> TextFields() =>
-        Model is null
+        Handle.NameField("handle").Concat(Model is null
             ? []
             : new[] { ("model.name", Model.Name), ("model.provider", Model.Provider), ("model.version", Model.Version) }
                 .Where(f => !string.IsNullOrEmpty(f.Item2))
-                .Select(f => new TextField(f.Item1, f.Item2, TextFieldKind.Name));
+                .Select(f => new TextField(f.Item1, f.Item2, TextFieldKind.Name)));
 }

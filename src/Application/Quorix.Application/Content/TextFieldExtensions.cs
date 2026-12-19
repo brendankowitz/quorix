@@ -1,14 +1,61 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Collections.Immutable;
 using Quorix.Application.Infrastructure.Pipeline;
+using Quorix.Domain.Contexts;
 using Quorix.Domain.Nodes;
 
 namespace Quorix.Application.Content;
 
 /// <summary>Lists the agent-written text in shared inputs for <see cref="ITextBearingRequest"/>.</summary>
+/// <remarks>
+/// Identifiers and tags an agent chooses (context tags, attribution factors, metric names, kinds,
+/// instrument symbols) are stored and shown to other agents, so they are listed as
+/// <see cref="TextFieldKind.Name"/> fields and scanned like any other text. Paths are built from
+/// positions, never from the values, so a refusal never echoes what the agent sent.
+/// </remarks>
 public static class TextFieldExtensions
 {
+    /// <summary>Every tag of an authored context, as <c>context.{dimension}[i]</c>.</summary>
+    public static IEnumerable<TextField> ContextFields(this Context? context, string path = "context")
+    {
+        if (context is null)
+        {
+            yield break;
+        }
+
+        foreach (ContextDimension dimension in Enum.GetValues<ContextDimension>())
+        {
+            ImmutableArray<string> tags = context[dimension];
+            for (int i = 0; i < tags.Length; i++)
+            {
+                if (!string.IsNullOrEmpty(tags[i]))
+                {
+                    yield return new TextField($"{path}.{Context.DimensionName(dimension)}[{i}]", tags[i], TextFieldKind.Name);
+                }
+            }
+        }
+    }
+
+    /// <summary>An instrument reference (market and symbol), skipped when absent.</summary>
+    public static IEnumerable<TextField> InstrumentFields(this InstrumentRef instrument, string path = "instrument")
+    {
+        if (instrument.Market is not null && instrument.Symbol is not null)
+        {
+            yield return new TextField(path, instrument.ToString(), TextFieldKind.Name);
+        }
+    }
+
+    /// <summary>A short authored identifier such as a kind or factor, skipped when empty.</summary>
+    public static IEnumerable<TextField> NameField(this string? value, string path)
+    {
+        if (!string.IsNullOrEmpty(value))
+        {
+            yield return new TextField(path, value, TextFieldKind.Name);
+        }
+    }
+
     public static IEnumerable<TextField> EvidenceFields(this IEnumerable<EvidenceInput> evidence, string path = "evidence")
     {
         ArgumentNullException.ThrowIfNull(evidence);
@@ -55,6 +102,16 @@ public static class TextFieldExtensions
             {
                 yield return new TextField($"claims[{i}].text", text, TextFieldKind.FreeText);
             }
+
+            foreach (TextField field in content.Claims[i]?.Metric.NameField($"claims[{i}].metric") ?? [])
+            {
+                yield return field;
+            }
+        }
+
+        foreach (TextField field in content.Context.ContextFields())
+        {
+            yield return field;
         }
 
         foreach (TextField field in content.Evidence.EvidenceFields())

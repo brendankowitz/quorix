@@ -65,6 +65,14 @@ public sealed record PostRetrospective(
             yield return new TextField("body", Body, TextFieldKind.FreeText);
         }
 
+        for (int i = 0; i < Attribution.Length; i++)
+        {
+            foreach (TextField field in Attribution[i]?.Factor.NameField($"attribution[{i}].factor") ?? [])
+            {
+                yield return field;
+            }
+        }
+
         foreach (TextField field in Evidence.EvidenceFields())
         {
             yield return field;

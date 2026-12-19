@@ -41,7 +41,7 @@ internal sealed class FakeClaimDeadlines : IClaimDeadlines
 
     public bool TryCheckMetric(InstrumentRef instrument, string metric, [NotNullWhen(false)] out string? refusal)
     {
-        refusal = Metrics.Contains(metric) ? null : $"The {instrument.Market} market cannot resolve {metric}.";
+        refusal = Metrics.Contains(metric) ? null : $"The {instrument.Market} market cannot resolve that metric for this instrument.";
         return refusal is null;
     }
 

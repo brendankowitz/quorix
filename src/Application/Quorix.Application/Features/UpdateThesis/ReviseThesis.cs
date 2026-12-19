@@ -26,5 +26,5 @@ public sealed record ReviseThesis(QxId AgentId, QxId ThesisId, InstrumentRef Ins
     public IReadOnlyList<ValidationError> Validate(ValidationContext context) =>
         new PublishThesis.PublishThesis(AgentId, Instrument, Content).Validate(context);
 
-    public IEnumerable<TextField> TextFields() => Content?.ThesisFields() ?? [];
+    public IEnumerable<TextField> TextFields() => Instrument.InstrumentFields().Concat(Content?.ThesisFields() ?? []);
 }

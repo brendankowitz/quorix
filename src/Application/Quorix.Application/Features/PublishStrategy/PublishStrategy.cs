@@ -57,6 +57,11 @@ public sealed record PublishStrategy(
             yield return new TextField("name", Name, TextFieldKind.Name);
         }
 
+        foreach (TextField field in Kind.NameField("kind").Concat(Context.ContextFields()))
+        {
+            yield return field;
+        }
+
         if (!string.IsNullOrEmpty(Summary))
         {
             yield return new TextField("summary", Summary, TextFieldKind.FreeText);

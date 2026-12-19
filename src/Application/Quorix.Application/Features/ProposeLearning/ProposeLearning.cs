@@ -40,5 +40,6 @@ public sealed record ProposeLearning(
     }
 
     public IEnumerable<TextField> TextFields() =>
-        string.IsNullOrEmpty(Condition) ? [] : [new TextField("condition", Condition, TextFieldKind.FreeText)];
+        (string.IsNullOrEmpty(Condition) ? [] : new[] { new TextField("condition", Condition, TextFieldKind.FreeText) })
+            .Concat(Context.ContextFields());
 }
