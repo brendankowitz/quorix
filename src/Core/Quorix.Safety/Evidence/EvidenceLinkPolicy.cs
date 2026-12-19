@@ -95,7 +95,7 @@ public sealed class EvidenceLinkPolicy
         {
             return new EvidenceLinkCheck(
                 EvidenceSourceTier.Lead,
-                $"{uri.IdnHost} is not an allowlisted source; mark the evidence as a lead or cite a regulator or exchange source.");
+                "The URL's host is not an allowlisted source; mark the evidence as a lead or cite a regulator or exchange source.");
         }
 
         return new EvidenceLinkCheck(tier, null);

@@ -14,6 +14,8 @@ namespace Quorix.Application.Markets;
 /// </summary>
 public sealed class MarketClaimDeadlines(MarketRegistry registry) : IClaimDeadlines
 {
+    private static readonly string[] BuiltInMetrics = [ClaimMetrics.Price, ClaimMetrics.Return, ClaimMetrics.ExcessReturn, ClaimMetrics.Text];
+
     public bool TryGetDeadline(InstrumentRef instrument, DateOnly claimDate, out DateTimeOffset deadline, [NotNullWhen(false)] out string? refusal)
     {
         deadline = default;
@@ -78,7 +80,10 @@ public sealed class MarketClaimDeadlines(MarketRegistry registry) : IClaimDeadli
         {
         }
 
-        refusal = $"The {resolver.Code} market cannot resolve the metric '{metric}' for {instrument}; use price, return, excess_return or text.";
+        // The metric is agent text and is not echoed; the refusal names only the market and the built-in
+        // metrics it can resolve for this instrument.
+        string[] supported = [.. BuiltInMetrics.Where(m => resolver.SupportsMetric(instrument, m))];
+        refusal = $"The {resolver.Code} market cannot resolve that metric for this instrument; use one of: {string.Join(", ", supported)}.";
         return false;
     }
 

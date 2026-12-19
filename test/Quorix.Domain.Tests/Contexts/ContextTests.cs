@@ -117,6 +117,11 @@ public sealed class ContextTests
         created.ShouldBeFalse();
         context.ShouldBeNull();
         error.ShouldNotBeNull().ShouldContain("sector");
+        if (tag.Length > 0)
+        {
+            error.ShouldNotContain(tag);
+        }
+
         Should.Throw<ArgumentException>(() => Context.Any.With(ContextDimension.Sector, tag));
     }
 }

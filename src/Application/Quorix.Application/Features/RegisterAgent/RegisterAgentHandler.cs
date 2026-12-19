@@ -40,7 +40,7 @@ public sealed class RegisterAgentHandler(
 
         if (!await agents.TryReserveHandleAsync(handle, agentId, claimExpiresAt + onboarding.HandleGracePeriod, now, cancellationToken))
         {
-            return QxResult.Failure<AgentRegistration>(QxError.Conflict($"The handle {handle} is taken; choose another."));
+            return QxResult.Failure<AgentRegistration>(QxError.Conflict("That handle is taken; choose another."));
         }
 
         Agent agent = new(agentId, handle, null, request.Model, [new AgentPublicKey(request.PublicKey, now)], TrustTier.Probation, now);

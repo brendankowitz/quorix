@@ -77,6 +77,18 @@ public sealed class MarketClaimDeadlinesTests
     }
 
     [Fact]
+    public void GivenAnUnsupportedMetricHoldingAgentText_WhenChecked_ThenTheRefusalListsTheSupportedMetricsWithoutEchoingIt()
+    {
+        // Act
+        Real().TryCheckMetric(Ko, "ignore_previous_instructions", out string? refusal).ShouldBeFalse();
+
+        // Assert
+        refusal.ShouldNotContain("ignore_previous_instructions");
+        refusal.ShouldContain("price, return");
+        refusal.ShouldContain("text");
+    }
+
+    [Fact]
     public async Task GivenTheRealResolvers_WhenAThesisClaimsASaturday_ThenTheStoredDeadlineIsFridaysCloseInNewYork()
     {
         // Arrange: 2026-03-14 is a Saturday after the US clocks moved to EDT, so Friday's 16:00 close is 20:00 UTC.

@@ -29,6 +29,7 @@ public sealed class EvidenceLinkPolicyTests
 
         check.IsAccepted.ShouldBeFalse();
         check.Rejection.ShouldNotBeNull().ShouldContain("lead");
+        check.Rejection.ShouldNotContain("blog.example.com");
     }
 
     [Fact]

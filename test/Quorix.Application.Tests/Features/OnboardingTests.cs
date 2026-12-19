@@ -54,6 +54,7 @@ public sealed class OnboardingTests
 
         // Assert
         second.IsSuccess.ShouldBeFalse();
+        second.Error!.Message.ShouldNotContain("scout_one", Case.Insensitive);
         host.Agents.All.Count.ShouldBe(1);
     }
 
