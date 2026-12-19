@@ -67,4 +67,41 @@ public sealed record AzureStorageOptions
 
     /// <summary>The transparency-log container's full name.</summary>
     public string TransparencyLogContainer => ResourcePrefix.ToLowerInvariant() + TransparencyLogContainerName;
+
+    /// <summary>
+    /// Applies the connection strings a host is given (<c>ConnectionStrings:tables</c>, <c>blobs</c> and
+    /// <c>queues</c>, from Aspire or the Container Apps environment), so every host reads them the same way. A
+    /// <paramref name="tables"/> value that is an https URI means the three service endpoints with managed
+    /// identity (<paramref name="managedIdentityClientId"/>, normally <c>AZURE_CLIENT_ID</c>, names the
+    /// user-assigned identity unless the options already name one); anything else is a connection string
+    /// covering all three services (Azurite). With no <paramref name="tables"/> the options are returned as they are.
+    /// </summary>
+    /// <remarks>
+    /// A missing or malformed blob or queue URI stays null: creating the clients then fails inside the host's
+    /// storage initialization, which retries and reports it, rather than at startup.
+    /// </remarks>
+    public AzureStorageOptions WithServiceConnections(string? tables, string? blobs, string? queues, string? managedIdentityClientId)
+    {
+        if (string.IsNullOrWhiteSpace(tables))
+        {
+            return this;
+        }
+
+        if (Uri.TryCreate(tables, UriKind.Absolute, out Uri? tableUri) && tableUri.Scheme == Uri.UriSchemeHttps)
+        {
+            return this with
+            {
+                ConnectionString = null,
+                TableServiceUri = tableUri,
+                BlobServiceUri = HttpsUri(blobs),
+                QueueServiceUri = HttpsUri(queues),
+                ManagedIdentityClientId = ManagedIdentityClientId ?? managedIdentityClientId,
+            };
+        }
+
+        return this with { ConnectionString = tables };
+    }
+
+    private static Uri? HttpsUri(string? value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out Uri? uri) && uri.Scheme == Uri.UriSchemeHttps ? uri : null;
 }
