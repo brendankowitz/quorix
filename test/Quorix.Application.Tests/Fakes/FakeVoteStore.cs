@@ -50,6 +50,12 @@ internal sealed class FakeVoteStore : IVoteStore
         }
     }
 
-    public Task<Page<RelevanceVote>> ListAsync(NodeRef target, string contextHash, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<RelevanceVote>([.. All.Where(v => v.Target == target && v.Context.Hash == contextHash)], null));
+    // Pages in vote ID (cast) order; the token is the offset of the next page, as opaque to callers as a real one.
+    public Task<Page<RelevanceVote>> ListAsync(NodeRef target, string contextHash, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        RelevanceVote[] matches = [.. All.Where(v => v.Target == target && v.Context.Hash == contextHash).OrderBy(v => v.Id)];
+        int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+        string? next = offset + limit < matches.Length ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+        return Task.FromResult(new Page<RelevanceVote>([.. matches.Skip(offset).Take(limit)], next));
+    }
 }

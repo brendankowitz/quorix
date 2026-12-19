@@ -58,4 +58,12 @@ public sealed class InMemoryQuotaStore(InMemoryDatabase database) : IQuotaStore
             return Task.FromResult(new QuotaDecision(true, null, agentUsed, ownerUsed, windowEnd));
         }
     }
+
+    public Task<int> GetUsedAsync(QuotaSubject subject, QxId id, QuotaKind kind, DateTimeOffset windowStart, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.Quotas.GetValueOrDefault((subject, id, kind, windowStart)));
+        }
+    }
 }

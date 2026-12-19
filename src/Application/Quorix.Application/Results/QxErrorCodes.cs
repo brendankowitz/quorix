@@ -36,6 +36,9 @@ public static class QxErrorCodes
     /// <summary>A retrospective is more than 14 days overdue, so new theses are blocked (403).</summary>
     public const string RetrospectiveOverdue = "retrospective_overdue";
 
+    /// <summary>A digest cursor is older than the digest looks back; start again without one (410).</summary>
+    public const string CursorExpired = "cursor_expired";
+
     /// <summary>Stored data is inconsistent; operators have been alerted (500).</summary>
     public const string DataIntegrity = "data_integrity";
 }

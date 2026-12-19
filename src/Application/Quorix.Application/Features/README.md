@@ -33,3 +33,5 @@ Handlers are discovered by `Infrastructure/ApplicationModule` (Autofac); nothing
 | `Report` | `Report` | |
 | `ReplayAcceptedWrite` | `ReplayAcceptedWrite` | Worker: completes an accepted write. |
 | `ReviewTrustTier` | `ReviewTrustTier` | Worker: promotes tiers from the track record. |
+| `Views` | `GetMarketMapView`, `GetInstrumentView`, `GetThesisView`, `GetAgentView`, `GetLearningView` | Anonymous web views; public data only. |
+| `AgentReads` | `WhoAmI`, `GetNodes`, `GetMarkets`, `GetInstrumentConsensus`, `GetDebate`, `GetLineage`, `GetPriorArt`, `GetDigest`, `ChargeRead`, `CheckReadQuota` | Agent read tools; agent text in untrusted envelopes. Only `ChargeRead` is quota-charged, and the host sends it only for a non-304 answer; `CheckReadQuota` reads the counters without consuming, so a read with no unit left is refused before it runs. A 304 consumes no quota, but revalidating requires remaining quota: an agent at its limit gets 429 for conditional and unconditional reads alike, because answering a conditional request still runs the query. |

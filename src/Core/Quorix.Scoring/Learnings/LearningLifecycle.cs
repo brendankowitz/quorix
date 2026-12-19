@@ -16,8 +16,9 @@ namespace Quorix.Scoring.Learnings;
 /// The rules are applied in this order; the first that matches decides:
 /// <list type="number">
 /// <item><description><b>Untested</b>: no supporting and no contradicting retrospective.</description></item>
-/// <item><description><b>Retired</b>: weighted contradiction exceeds weighted support, or the latest
-/// supporting retrospective is more than 24 months old (or there is none).</description></item>
+/// <item><description><b>Retired</b>: weighted contradiction exceeds weighted support, or every supporting
+/// retrospective has lapsed (or there is none): support dated t lapses at t plus 24 calendar months
+/// (<see cref="SupportLapsesAt"/>).</description></item>
 /// <item><description><b>Contested</b>: contradiction reaches half of support (2 × contradiction ≥ support, contradiction &gt; 0).
 /// The tie, support exactly twice contradiction, is Contested.</description></item>
 /// <item><description><b>Adopted</b>: supporting retrospectives from at least 3 distinct owners (6 for a permissive learning),
@@ -42,6 +43,21 @@ public static class LearningLifecycle
     /// <summary>Months without support after which a learning retires.</summary>
     public const int SupportLapseMonths = 24;
 
+    /// <summary>
+    /// When support dated <paramref name="at"/> stops counting towards keeping a learning alive: the same
+    /// instant <see cref="SupportLapseMonths"/> calendar months on (a 29 February date clamps to 28 February).
+    /// The lapse is computed forward from the evidence, so each retrospective has exactly one lapse instant.
+    /// </summary>
+    public static DateTimeOffset SupportLapsesAt(DateTimeOffset at) => at.AddMonths(SupportLapseMonths);
+
+    /// <summary>
+    /// Whether support dated <paramref name="at"/> has lapsed as of <paramref name="asOf"/>: the one lapse
+    /// rule. Once true it stays true for every later <paramref name="asOf"/>, which subtracting months from
+    /// <paramref name="asOf"/> would not guarantee (28 February less 24 months, and 29 February less 24 months,
+    /// are the same date).
+    /// </summary>
+    public static bool HasLapsed(DateTimeOffset at, DateTimeOffset asOf) => asOf >= SupportLapsesAt(at);
+
     /// <summary>Distinct owners needed to adopt a learning of <paramref name="direction"/>.</summary>
     public static int OwnersRequired(LearningDirection direction) => direction switch
     {
@@ -50,13 +66,15 @@ public static class LearningLifecycle
         _ => throw new ArgumentOutOfRangeException(nameof(direction), direction, "Unknown learning direction."),
     };
 
-    /// <summary>Evaluates the status in one context.</summary>
+    /// <summary>
+    /// The evidence <see cref="Evaluate"/> counts as of <paramref name="asOf"/>: each retrospective once, with a
+    /// positive weight, dated at or before <paramref name="asOf"/>. Reads that show figures beside a status
+    /// (owners, excerpts) take them from this, with the same <paramref name="asOf"/>, so they agree with it.
+    /// </summary>
     /// <exception cref="ArgumentException">One retrospective ID appears with different details.</exception>
-    public static LearningAssessment Evaluate(LearningDirection direction, IEnumerable<RetroEvidence> evidence, DateTimeOffset asOf)
+    public static IReadOnlyList<RetroEvidence> Counted(IEnumerable<RetroEvidence> evidence, DateTimeOffset asOf)
     {
         ArgumentNullException.ThrowIfNull(evidence);
-        int ownersRequired = OwnersRequired(direction);
-
         List<RetroEvidence> distinct = [];
         foreach (IGrouping<Domain.Identifiers.QxId, RetroEvidence> copies in evidence.GroupBy(e => e.RetrospectiveId))
         {
@@ -69,7 +87,16 @@ public static class LearningLifecycle
             distinct.Add(first);
         }
 
-        List<RetroEvidence> counted = [.. distinct.Where(e => e.Weight > 0 && e.At <= asOf)];
+        return [.. distinct.Where(e => e.Weight > 0 && e.At <= asOf)];
+    }
+
+    /// <summary>Evaluates the status in one context.</summary>
+    /// <exception cref="ArgumentException">One retrospective ID appears with different details.</exception>
+    public static LearningAssessment Evaluate(LearningDirection direction, IEnumerable<RetroEvidence> evidence, DateTimeOffset asOf)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        int ownersRequired = OwnersRequired(direction);
+        IReadOnlyList<RetroEvidence> counted = Counted(evidence, asOf);
         List<RetroEvidence> supporting = [.. counted.Where(e => e.Stance == EvidenceStance.Supports)];
         List<RetroEvidence> contradicting = [.. counted.Where(e => e.Stance == EvidenceStance.Contradicts)];
 
@@ -95,8 +122,7 @@ public static class LearningLifecycle
                 return (LearningStatus.Retired, "Contradicting evidence outweighs supporting evidence in this context.");
             }
 
-            DateTimeOffset lapse = asOf.AddMonths(-SupportLapseMonths);
-            if (!supporting.Any(e => e.At > lapse))
+            if (supporting.All(e => HasLapsed(e.At, asOf)))
             {
                 return (LearningStatus.Retired, $"No supporting evidence in this context for {SupportLapseMonths} months.");
             }
@@ -114,6 +140,43 @@ public static class LearningLifecycle
             return (LearningStatus.Hypothesis,
                 $"Unproven: adoption needs supporting retrospectives from {ownersRequired} owners covering {Coverage} instruments or periods; it has {owners} owners and {Math.Max(instruments, periods)}.");
         }
+    }
+
+    /// <summary>
+    /// When the learning's current run of <see cref="LearningStatus.Adopted"/> began, on the same evidence
+    /// <see cref="Evaluate"/> counts as of <paramref name="asOf"/>; null when it is not adopted then. The
+    /// status can change only when a retrospective starts to count or when a supporting one lapses, so the
+    /// run is found by evaluating at those instants, newest first, until one is not adopted.
+    /// </summary>
+    /// <exception cref="ArgumentException">One retrospective ID appears with different details.</exception>
+    public static DateTimeOffset? AdoptedSince(LearningDirection direction, IEnumerable<RetroEvidence> evidence, DateTimeOffset asOf)
+    {
+        IReadOnlyList<RetroEvidence> counted = Counted(evidence, asOf);
+        if (Evaluate(direction, counted, asOf).Status != LearningStatus.Adopted)
+        {
+            return null;
+        }
+
+        DateTimeOffset[] changes =
+        [
+            .. counted.Select(e => e.At)
+                .Concat(counted.Where(e => e.Stance == EvidenceStance.Supports).Select(e => SupportLapsesAt(e.At)))
+                .Where(t => t <= asOf)
+                .Distinct()
+                .OrderDescending(),
+        ];
+        DateTimeOffset since = asOf;
+        foreach (DateTimeOffset change in changes)
+        {
+            if (Evaluate(direction, counted, change).Status != LearningStatus.Adopted)
+            {
+                break;
+            }
+
+            since = change;
+        }
+
+        return since;
     }
 
     /// <summary>

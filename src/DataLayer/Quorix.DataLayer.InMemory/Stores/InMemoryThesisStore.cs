@@ -41,6 +41,8 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
             }
 
             versions[thesis.Version] = (thesis, hash);
+            _db.ListedAt.TryAdd(thesis.Id, _db.Clock.GetUtcNow());
+            RecordTrigger(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt);
             return Task.FromResult(WriteOutcome.Created);
         }
     }
@@ -53,7 +55,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
-    public Task<Page<Thesis>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<Listed<Thesis>>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
@@ -61,7 +63,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
-    public Task<Page<Thesis>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<Listed<Thesis>>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
@@ -113,6 +115,18 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
+    public Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult<IReadOnlyList<RetrospectiveTrigger>>([.. _db.Triggers
+                .Where(t => t.Key.Thesis.Id == thesisId && t.Key.Thesis.Version >= fromVersion)
+                .Select(t => new RetrospectiveTrigger(t.Key.Thesis, t.Key.Trigger, t.Value.At, t.Value.VisibleAt))
+                .OrderBy(t => t.Thesis.Version)
+                .ThenBy(t => t.Trigger)]);
+        }
+    }
+
     public Task RecordExitAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
@@ -128,6 +142,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
                 _db.Exits[thesis] = exitedAt;
             }
 
+            RecordTrigger(thesis, RetroTrigger.Exit, exitedAt);
             return Task.CompletedTask;
         }
     }
@@ -158,7 +173,15 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
         lock (_db.Gate)
         {
-            return Task.FromResult(_db.Resolutions.TryAdd((resolution.Thesis, resolution.ClaimId), resolution));
+            bool recorded = _db.Resolutions.TryAdd((resolution.Thesis, resolution.ClaimId), resolution);
+            _db.ResolutionListedAt.TryAdd((resolution.Thesis, resolution.ClaimId), _db.Clock.GetUtcNow());
+            ClaimResolution kept = _db.Resolutions[(resolution.Thesis, resolution.ClaimId)];
+            if (kept.Verdict == Verdict.Supported && Find(kept.Thesis.Id, kept.Thesis.Version) is { } thesis && thesis.KillCriteria.Any(k => k.Id == kept.ClaimId))
+            {
+                RecordTrigger(kept.Thesis, RetroTrigger.KillCriterionMet, kept.ResolvedAt);
+            }
+
+            return Task.FromResult(recorded);
         }
     }
 
@@ -173,7 +196,29 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
-    private static (string Key, Thesis Item) Keyed(Thesis thesis) => (OrderKeys.ReverseTime(thesis.Id), thesis);
+    public Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult<IReadOnlyList<Listed<ClaimResolution>>>([.. _db.Resolutions
+                .Where(r => r.Key.Thesis.Id == thesisId && r.Key.Thesis.Version >= fromVersion)
+                .OrderBy(r => r.Value.Thesis.Version)
+                .ThenBy(r => r.Value.ClaimId)
+                .Select(r => new Listed<ClaimResolution>(r.Value, _db.ResolutionListedAt[r.Key]))]);
+        }
+    }
+
+    // Insert-if-absent, as the Azure store's history row, and only while the version owes nothing yet:
+    // called under the gate.
+    private void RecordTrigger(VersionRef thesis, RetroTrigger trigger, DateTimeOffset at)
+    {
+        if (!_db.Retrospectives.Values.Any(r => r.Retrospective.Thesis == thesis))
+        {
+            _db.Triggers.TryAdd((thesis, trigger), (new DateTimeOffset(at.UtcTicks, TimeSpan.Zero), _db.Clock.GetUtcNow()));
+        }
+    }
+
+    private (string Key, Listed<Thesis> Item) Keyed(Thesis thesis) => (OrderKeys.ReverseTime(thesis.Id), new Listed<Thesis>(thesis, _db.ListedAt[thesis.Id]));
 
     private IEnumerable<Thesis> Latest() => _db.Theses.Values.Where(v => v.Count > 0).Select(v => v.Values.Last().Thesis);
 

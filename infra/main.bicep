@@ -22,7 +22,7 @@ param workersImage string
 @description('Full image reference for the web site, including the tag.')
 param webImage string
 
-@description('API base URL the web site reads /v1 views from. Empty serves the built-in sample fixtures.')
+@description('API base URL the web site reads /v1 views from. Empty reads this deployment\'s API at its public base URL; \'fixtures\' serves the built-in sample data instead.')
 param webApiUrl string = ''
 
 @description('Login server of the registry the images come from.')
@@ -235,6 +235,10 @@ var registries = [
 // else the Container Apps address.
 var apiBaseUrl = !empty(apiPublicBaseUrl) ? apiPublicBaseUrl : (!empty(apiDomains) ? 'https://${apiDomains[0]}' : 'https://${name}-api.${environment.properties.defaultDomain}')
 
+// The web reads the views from the same public address agents use, so it goes through the API's ingress and
+// its per-network limits like any other reader. 'fixtures' sets an empty URL, which the site reads as sample mode.
+var webApiBaseUrl = webApiUrl == 'fixtures' ? '' : (empty(webApiUrl) ? apiBaseUrl : webApiUrl)
+
 var apiEnv = concat(sharedEnv, [
   {
     name: 'Api__PublicBaseUrl'
@@ -380,7 +384,7 @@ resource workers 'Microsoft.App/containerApps@2025-01-01' = {
 }
 
 // Public, read-only site (web/). Runs as its own pull-only identity, so it has no storage access; it reads the
-// API over HTTPS when webApiUrl is set.
+// API's anonymous /v1/views endpoints over HTTPS (webApiBaseUrl).
 resource web 'Microsoft.App/containerApps@2025-01-01' = {
   name: '${name}-web'
   location: location
@@ -426,7 +430,7 @@ resource web 'Microsoft.App/containerApps@2025-01-01' = {
           env: [
             {
               name: 'QUORIX_API_URL'
-              value: webApiUrl
+              value: webApiBaseUrl
             }
           ]
         }

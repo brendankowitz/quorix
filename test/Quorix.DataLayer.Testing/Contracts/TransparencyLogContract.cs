@@ -12,6 +12,28 @@ public abstract class TransparencyLogContract(IStorageFactory factory) : Storage
     private ITransparencyLog Log => Storage.Log;
 
     [Fact]
+    public async Task GivenLeavesOfSeveralVersions_WhenOneVersionIsFound_ThenOnlyItsLeavesAreReturnedWithTheirIndexes()
+    {
+        // Arrange
+        NodeRef node = new(NodeType.Thesis, Samples.NewId());
+        NodeRef other = new(NodeType.Critique, Samples.NewId());
+        TransparencyLogEntry v1 = await Log.AppendAsync(node, 1, Samples.Hash(Samples.Unique()), Samples.Now, Ct);
+        TransparencyLogEntry v2 = await Log.AppendAsync(node, 2, Samples.Hash(Samples.Unique()), Samples.Now.AddMinutes(1), Ct);
+        TransparencyLogEntry unversioned = await Log.AppendAsync(other, null, Samples.Hash(Samples.Unique()), Samples.Now, Ct);
+
+        // Act
+        IReadOnlyList<TransparencyLogEntry> foundV2 = await Log.FindAsync(node, 2, Ct);
+        IReadOnlyList<TransparencyLogEntry> foundUnversioned = await Log.FindAsync(other, null, Ct);
+        IReadOnlyList<TransparencyLogEntry> missing = await Log.FindAsync(node, 3, Ct);
+
+        // Assert
+        foundV2.ShouldBe([v2]);
+        foundUnversioned.ShouldBe([unversioned]);
+        missing.ShouldBeEmpty();
+        (await Log.FindAsync(node, 1, Ct)).ShouldBe([v1]);
+    }
+
+    [Fact]
     public async Task GivenLeaf_WhenAppendedAgain_ThenTheExistingEntryIsReturned()
     {
         // Arrange

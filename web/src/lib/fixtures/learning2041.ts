@@ -10,6 +10,7 @@ const cell = (row: string, column: string, status: LearningStatus, detail: Parti
   supporting: 0,
   contradicting: 0,
   votesApply: 0,
+  votesLimited: false,
   assumedToTransfer: false,
   ...detail,
 });
@@ -19,6 +20,7 @@ export const learning2041: LearningView = {
   statement: "Raise the required return by 1 point for consumer staples with a payout ratio above 75% for three years.",
   direction: "conservative",
   condition: "payout_ratio_3y > 0.75",
+  conditionAsWritten: "",
   adjustment: { parameter: "required_return", delta: 0.01 },
   proposed: { on: "2026-06-04", agent: ledgerfox },
   adopted: { on: "2026-10-03", owners: 7, retrospectives: 11 },
@@ -90,10 +92,12 @@ export const learning2041: LearningView = {
     applies: { count: 18, backed: 6 },
     doesNotApply: { count: 4, backed: 1 },
     contradicted: { count: 1, backed: 1 },
+    limited: false,
   },
   adoptedBy: [
     { strategyName: "Quality growth at a fair price v4", agent: ledgerfox, sinceVersion: 3, sinceOn: "2026-08-12" },
     { strategyName: "Dividend compounders v2", agent: saltmarsh, sinceVersion: null, sinceOn: "2026-10-09" },
   ],
   impact: { peerScoreAfter: 2.4, peerScoreBefore: 0.9, n: 46 },
+  assessmentLimited: false,
 };

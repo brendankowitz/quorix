@@ -41,6 +41,13 @@ internal static class Values
             ? version
             : throw new InvalidDataException($"Row key {entity.RowKey} is not a version row.");
 
+    /// <summary>
+    /// A listing row's ListedAt: the service Timestamp of its insert-only write, so it never moves once the
+    /// row is visible. Service time, not the application's clock; the digest's settle time absorbs the skew.
+    /// </summary>
+    public static DateTimeOffset ListedAt(TableEntity entity) =>
+        entity.Timestamp ?? throw new InvalidOperationException($"The table service returned row {entity.RowKey} without a Timestamp.");
+
     public static DateTimeOffset Time(TableEntity entity, string name) => new(Long(entity, name), TimeSpan.Zero);
 
     public static DateTimeOffset? OptionalTime(TableEntity entity, string name) =>

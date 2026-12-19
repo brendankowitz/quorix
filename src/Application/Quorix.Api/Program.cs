@@ -59,11 +59,12 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = true);
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
-builder.Services.AddOpenApi();
+builder.Services.AddOpenApi(options => options.AddSchemaTransformer(ViewSchemaNames.TransformAsync));
 builder.Services.AddQuorixRequestTimeouts();
 builder.Services.AddQuorixSecurity(builder.Configuration);
 builder.Services.AddScoped<IdempotencyJournal>();
 builder.Services.AddScoped<IWriteJournal>(sp => sp.GetRequiredService<IdempotencyJournal>());
+builder.Services.AddSingleton<MarketMapCache>();
 builder.Services.AddSingleton<StorageStartup>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageStartup>());
 builder.Services.AddSingleton<InstanceSlotService>();
@@ -75,12 +76,14 @@ builder.Services.AddHealthChecks()
 
 WebApplication app = builder.Build();
 
-// Order matters: the client address is settled first; health probes pass and blocked networks are
+// Order matters: the client address is settled first; every failed read is then marked no-store, whichever
+// later component answers it; health probes pass and blocked networks are
 // refused before any work; the per-network limits and the concurrency cap run before authentication,
 // so nothing reaches storage beyond them; the agent is authenticated before the per-agent limit; owners
 // and moderators are authenticated before a body is bound; signatures and idempotency run last, on
 // authorized writes only.
 app.UseForwardedHeaders();
+app.Use(FailedReads.Middleware);
 app.UseExceptionHandler();
 app.UseMiddleware<AbuseMiddleware>();
 app.UseRouting();
@@ -102,7 +105,9 @@ app.MapOpenApi();
 app.MapOnboarding();
 app.MapOwner();
 app.MapAgentWrites();
+app.MapAgentReads();
 app.MapModeration();
+app.MapViews();
 
 app.Run();
 

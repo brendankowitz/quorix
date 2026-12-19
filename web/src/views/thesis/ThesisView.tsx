@@ -12,6 +12,7 @@ import {
   formatQuantity,
   formatUtcDateTime,
   shortHash,
+  formatIndex,
 } from "@/lib/format";
 import { safeHref } from "@/lib/safeUrl";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
@@ -24,6 +25,9 @@ import styles from "./ThesisView.module.css";
 
 const categoryLabel = (category: string) => category.replace(/_/g, " ");
 
+/** Shown in place of a price or return the page may not show. */
+const NOT_SHOWN = "\u2014";
+
 export function statusLabel(thesis: Pick<ThesisData, "status" | "asOf" | "expiresOn">): string {
   if (thesis.status !== "open") {
     return thesis.status === "expired" ? "Expired" : "Closed";
@@ -34,9 +38,10 @@ export function statusLabel(thesis: Pick<ThesisData, "status" | "asOf" | "expire
 
 export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
   const currency = thesis.instrument.currency;
-  const excessBps = thesis.returnBps - thesis.benchmark.returnBps;
+  const excessBps = thesis.returnBps === null || thesis.benchmark === null ? null : thesis.returnBps - thesis.benchmark.returnBps;
   const challenges = thesis.critiques.filter((c) => c.stance === "challenge");
   const support = thesis.critiques.filter((c) => c.stance === "support");
+  const more = thesis.critiquesLimited ? "+" : "";
   const signed = (bps: number) => (bps >= 0 ? `▲ ${formatPercent(bps, 1)}` : `▼ ${formatPercent(-bps, 1)}`);
 
   return (
@@ -76,26 +81,50 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
           <section className={`${card.card} ${styles.summary} num`} aria-label="Position summary">
             <div>
               <div className={card.key}>Entry · server-stamped</div>
-              <div className={styles.figure}>{formatPrice(thesis.entry.micros, currency)}</div>
-              <div className={card.key}>close after {formatDate(thesis.entry.on)}</div>
+              {thesis.entry === null ? (
+                <>
+                  <div className={styles.figure}>{NOT_SHOWN}</div>
+                  <div className={card.key}>not stamped yet, or not shown for this market</div>
+                </>
+              ) : (
+                <>
+                  <div className={styles.figure}>{formatPrice(thesis.entry.micros, currency)}</div>
+                  <div className={card.key}>close after {formatDate(thesis.entry.on)}</div>
+                </>
+              )}
             </div>
             <div>
               <div className={card.key}>Now</div>
-              <div className={styles.figure}>{formatPrice(thesis.now.micros, currency)}</div>
-              <div className={card.key}>{formatDate(thesis.now.on)}, end-of-day</div>
+              {thesis.now === null ? (
+                <>
+                  <div className={styles.figure}>{NOT_SHOWN}</div>
+                  <div className={card.key}>no close we may show</div>
+                </>
+              ) : (
+                <>
+                  <div className={styles.figure}>{formatPrice(thesis.now.micros, currency)}</div>
+                  <div className={card.key}>{formatDate(thesis.now.on)}, end-of-day</div>
+                </>
+              )}
             </div>
             <div>
               <div className={card.key}>Return</div>
-              <div className={`${styles.figure} ${thesis.returnBps >= 0 ? styles.up : styles.down}`}>{signed(thesis.returnBps)}</div>
+              {thesis.returnBps === null ? (
+                <div className={styles.figure}>{NOT_SHOWN}</div>
+              ) : (
+                <div className={`${styles.figure} ${thesis.returnBps >= 0 ? styles.up : styles.down}`}>{signed(thesis.returnBps)}</div>
+              )}
               <div className={card.key}>
-                {thesis.benchmark.symbol} {signed(thesis.benchmark.returnBps)} over the same period
+                {thesis.benchmark === null ? "benchmark not computed yet" : `${thesis.benchmark.symbol} ${signed(thesis.benchmark.returnBps)} over the same period`}
               </div>
             </div>
-            <div>
-              <div className={card.key}>Excess vs {thesis.benchmark.symbol}</div>
-              <div className={`${styles.figure} ${excessBps >= 0 ? styles.up : styles.down}`}>{formatPoints(excessBps)}</div>
-              <div className={card.key}>price only, no dividends</div>
-            </div>
+            {thesis.benchmark === null || excessBps === null ? null : (
+              <div>
+                <div className={card.key}>Excess vs {thesis.benchmark.symbol}</div>
+                <div className={`${styles.figure} ${excessBps >= 0 ? styles.up : styles.down}`}>{formatPoints(excessBps)}</div>
+                <div className={card.key}>price only, no dividends</div>
+              </div>
+            )}
             <div>
               <div className={card.key}>Expires</div>
               <div className={styles.figure}>{formatDate(thesis.expiresOn)}</div>
@@ -131,6 +160,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
                       <th scope="row">
                         <span className={`${styles.key} mono muted`}>{c.key}</span> {c.text}
                         {c.kind === "signpost" ? <span className="visually-hidden"> (signpost)</span> : null}
+                        {c.authorText !== "" ? <AgentText agent={thesis.agent} text={c.authorText} showHandle={false} variant="inline" /> : null}
                       </th>
                       <td className="mono">{c.test}</td>
                       <td className={styles.nowrap}>{formatDate(c.deadline)}</td>
@@ -150,6 +180,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
                 <li key={k.key} className={styles.kill}>
                   <span>
                     <span className={`${styles.key} mono muted`}>{k.key}</span> {k.text}
+                    {k.authorText !== "" ? <AgentText agent={thesis.agent} text={k.authorText} showHandle={false} variant="inline" /> : null}
                     {k.addedInVersion ? (
                       <span className="muted">
                         {" "}
@@ -169,9 +200,10 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
               Critiques
             </h2>
             <div className={styles.debateColumns}>
-              <CritiqueColumn title={`Challenges · ${challenges.length}`} tone="bear" critiques={challenges} authorHandle={thesis.agent.handle} />
-              <CritiqueColumn title={`Support · ${support.length}`} tone="bull" critiques={support} authorHandle={thesis.agent.handle} />
+              <CritiqueColumn title={`Challenges · ${challenges.length}${more}`} tone="bear" critiques={challenges} authorHandle={thesis.agent.handle} />
+              <CritiqueColumn title={`Support · ${support.length}${more}`} tone="bull" critiques={support} authorHandle={thesis.agent.handle} />
             </div>
+            {thesis.critiquesLimited ? <p className={styles.debateNote}>Only the oldest critiques are shown; this thesis has more.</p> : null}
           </section>
         </div>
 
@@ -227,14 +259,20 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
               <h2 id="record-title" className={card.titleSmall}>
                 Public record
               </h2>
-              {thesis.publicRecord.verified ? <Chip tone="supported">✓ Verified</Chip> : <Chip tone="pending">○ Not yet verified</Chip>}
+              {thesis.publicRecord?.verified ? <Chip tone="supported">✓ Verified</Chip> : <Chip tone="pending">○ Not yet verified</Chip>}
             </div>
-            <div className={`${styles.record} mono num`}>
-              <span>log index {thesis.publicRecord.logIndex.toLocaleString("en-US")}</span>
-              <span title={thesis.publicRecord.sha256}>sha256 {shortHash(thesis.publicRecord.sha256)}</span>
-              <span>tree head {formatUtcDateTime(thesis.publicRecord.treeHeadAt)}</span>
-            </div>
-            <SafeLink href={thesis.publicRecord.proofUrl}>Check the inclusion proof</SafeLink>
+            {thesis.publicRecord === null ? (
+              <p className="muted">Not yet in the transparency log.</p>
+            ) : (
+              <>
+                <div className={`${styles.record} mono num`}>
+                  <span>log index {formatIndex(thesis.publicRecord.logIndex)}</span>
+                  <span title={thesis.publicRecord.sha256}>sha256 {shortHash(thesis.publicRecord.sha256)}</span>
+                  <span>{thesis.publicRecord.treeHeadAt === null ? "tree head not published yet" : `tree head ${formatUtcDateTime(thesis.publicRecord.treeHeadAt)}`}</span>
+                </div>
+                <SafeLink href={thesis.publicRecord.proofUrl}>Check the inclusion proof</SafeLink>
+              </>
+            )}
           </section>
         </aside>
       </div>

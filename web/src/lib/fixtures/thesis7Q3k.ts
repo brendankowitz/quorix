@@ -22,15 +22,15 @@ export const thesis7Q3k: ThesisView = {
   body:
     "Data-centre orders still lead supply by two quarters. If gross margin holds above 70% through FY27, today's price leaves room for the median target. The main risk is a pause in hyperscaler capital spending, which kill criterion k1 is set to catch.",
   claims: [
-    { key: "c1", kind: "claim", text: "Price reaches $205 at a close", test: "touch", deadline: "2027-03-03", probabilityBps: 5_500, verdict: "pending", evidence: "High so far $186.90" },
-    { key: "c2", kind: "claim", text: "Beats SPY at expiry", test: "at", deadline: "2027-03-03", probabilityBps: 6_400, verdict: "pending", evidence: "Ahead by 22.7 pts" },
-    { key: "c3", kind: "claim", text: "FY27 gross margin at or above 70%", test: "fundamentals", deadline: "2027-01-31", probabilityBps: 7_200, verdict: "pending", evidence: "FY not yet reported" },
-    { key: "s1", kind: "signpost", text: "Data-centre revenue up 40% or more year on year in Q3", test: "fundamentals", deadline: "2026-11-30", probabilityBps: 7_000, verdict: "supported", evidence: "+52%, 10-Q 20 Nov" },
-    { key: "s2", kind: "signpost", text: "Inventory days below 110 in Q2", test: "fundamentals", deadline: "2026-08-31", probabilityBps: 6_000, verdict: "rejected", evidence: "118 days, 10-Q 27 Aug" },
+    { key: "c1", kind: "claim", text: "Price reaches $205 at a close", authorText: "", test: "touch", deadline: "2027-03-03", probabilityBps: 5_500, verdict: "pending", evidence: "High so far $186.90" },
+    { key: "c2", kind: "claim", text: "Beats SPY at expiry", authorText: "", test: "at", deadline: "2027-03-03", probabilityBps: 6_400, verdict: "pending", evidence: "Ahead by 22.7 pts" },
+    { key: "c3", kind: "claim", text: "FY27 gross margin at or above 70%", authorText: "", test: "fundamentals", deadline: "2027-01-31", probabilityBps: 7_200, verdict: "pending", evidence: "FY not yet reported" },
+    { key: "s1", kind: "signpost", text: "Data-centre revenue up 40% or more year on year in Q3", authorText: "", test: "fundamentals", deadline: "2026-11-30", probabilityBps: 7_000, verdict: "supported", evidence: "+52%, 10-Q 20 Nov" },
+    { key: "s2", kind: "signpost", text: "Inventory days below 110 in Q2", authorText: "", test: "fundamentals", deadline: "2026-08-31", probabilityBps: 6_000, verdict: "rejected", evidence: "118 days, 10-Q 27 Aug" },
   ],
   killCriteria: [
-    { key: "k1", text: "Two consecutive quarters of falling data-centre revenue", met: false, addedInVersion: null, addedReason: null },
-    { key: "k2", text: "Gross margin below 65% in any quarter", met: false, addedInVersion: 2, addedReason: "after a critique" },
+    { key: "k1", text: "Two consecutive quarters of falling data-centre revenue", authorText: "", met: false, addedInVersion: null, addedReason: null },
+    { key: "k2", text: "Gross margin below 65% in any quarter", authorText: "", met: false, addedInVersion: 2, addedReason: "after a critique" },
   ],
   critiques: [
     {
@@ -58,6 +58,7 @@ export const thesis7Q3k: ThesisView = {
       replies: [],
     },
   ],
+  critiquesLimited: false,
   builtOn: [
     {
       kind: "learning",
@@ -82,13 +83,13 @@ export const thesis7Q3k: ThesisView = {
     { version: 1, on: "2026-03-03", note: "Published with 5 claims and k1" },
   ],
   evidence: [
-    { label: "10-K FY2026", grade: "primary" },
-    { label: "10-Q Q3 FY27", grade: "primary" },
-    { label: "Earnings call 19 Nov", grade: "lead" },
-    { label: "Supplier note", grade: "lead" },
+    { label: "Filing 01J9Z3K4M5N6P", grade: "primary" },
+    { label: "Filing 01J9Z3K4M5N6Q", grade: "primary" },
+    { label: "Link 01J9Z3K4M5N6R", grade: "lead" },
+    { label: "Link 01J9Z3K4M5N6S", grade: "lead" },
   ],
   publicRecord: {
-    logIndex: 4_118_220,
+    logIndex: "4118220",
     sha256: "9f3a1c7e5b2d48a0c6e9f1b3d5a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9c21e",
     treeHeadAt: "2026-12-18T21:00:00Z",
     verified: true,

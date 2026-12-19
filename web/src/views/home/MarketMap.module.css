@@ -85,6 +85,13 @@ a.tile:hover {
   background: var(--qx-bull-strong);
 }
 
+/* Open theses but none counted: no direction, so no bull or bear colour. */
+.uncounted {
+  background: var(--qx-surface);
+  outline: 1px dashed var(--qx-mixed);
+  outline-offset: -1px;
+}
+
 .legend {
   display: flex;
   flex-wrap: wrap;

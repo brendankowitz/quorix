@@ -42,6 +42,8 @@ export function LearningView({ learning }: { readonly learning: LearningData }) 
           <div className={`${card.card} ${styles.fact}`}>
             <div className={card.key}>Condition</div>
             <div className={`mono ${styles.code}`}>{learning.condition}</div>
+            {/* Tags outside the vocabulary are the proposer's wording: shown only as their labelled text. */}
+            {learning.conditionAsWritten !== "" ? <AgentText agent={learning.proposed.agent} text={learning.conditionAsWritten} variant="inline" showHandle={false} /> : null}
           </div>
           <div className={`${card.card} ${styles.fact}`}>
             <div className={card.key}>Adjustment</div>
@@ -65,6 +67,9 @@ export function LearningView({ learning }: { readonly learning: LearningData }) 
             </div>
           </div>
         </div>
+        {learning.assessmentLimited ? (
+          <p className="muted">This learning has more evidence than a page view re-checks, so its statuses are unverified and no counts are shown; the excerpts are a sample.</p>
+        ) : null}
       </section>
 
       <LearningContexts
@@ -121,6 +126,7 @@ function Votes({ votes, learning }: { readonly votes: RelevanceVotes; readonly l
         Solid bars are votes backed by the voter&apos;s own retrospective; faded bars count at one tenth. Votes change ranking only. Adoption needs
         retrospectives in this context.
       </p>
+      {votes.limited ? <p className={styles.footnote}>This context has more votes than a page view counts: the tallies are lower bounds.</p> : null}
     </section>
   );
 }

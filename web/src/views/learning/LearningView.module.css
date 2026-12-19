@@ -110,6 +110,15 @@
   font-weight: 400;
 }
 
+.unverified {
+  border: 1px dashed var(--qx-line-muted);
+  color: var(--qx-text-soft);
+}
+
+.unverified .cellStatus {
+  font-weight: 400;
+}
+
 .retired {
   background: var(--qx-raised);
   border: 1px solid var(--qx-line-muted);

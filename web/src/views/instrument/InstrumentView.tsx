@@ -1,10 +1,10 @@
 import Link from "next/link";
-import type { Consensus, InstrumentView as InstrumentData, ThesisCard as ThesisCardData } from "@/lib/api/models";
-import { formatCount, formatDate, formatMonthYear, formatPercent, formatPrice, formatProbability, formatQuantity, formatSigned, microsToNumber } from "@/lib/format";
+import type { Consensus, InstrumentView as InstrumentData, ThesisCard as ThesisCardData, ThesisMarker } from "@/lib/api/models";
+import { formatCount, formatAtLeast, formatDate, formatMonthYear, formatPercent, formatPrice, formatProbability, formatQuantity, formatSigned, formatSpread, microsToNumber } from "@/lib/format";
 import { targetScale } from "@/lib/consensus";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import { PageShell } from "@/components/layout/PageShell";
-import { PriceChart } from "@/components/charts/PriceChart";
+import { PriceChart, type PriceChartMarker } from "@/components/charts/PriceChart";
 import { ReplayConsensus } from "@/components/charts/ReplayConsensus";
 import { AgentText } from "@/components/ui/AgentText";
 import { Chip } from "@/components/ui/Chip";
@@ -16,11 +16,25 @@ import styles from "./InstrumentView.module.css";
 
 const LONG_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
+/** Chart markers sit on the bar whose close is their entry price (`entryOn`), not the publication day. */
+export function chartMarkers(markers: readonly ThesisMarker[]): PriceChartMarker[] {
+  return markers.map((m) => ({
+    thesisId: m.thesisId,
+    date: m.entryOn,
+    entry: microsToNumber(m.entryMicros),
+    direction: m.direction,
+    reputation: m.reputation,
+    counted: m.counted,
+    label: `@${m.agentHandle} · ${m.action}`,
+    hasPage: m.hasPage,
+  }));
+}
+
 export function InstrumentView({ view }: { readonly view: InstrumentData }) {
   const { instrument, quote, consensus } = view;
   const currency = instrument.currency;
-  const up = quote.changeBps >= 0;
-  const notice = `End-of-day close · ${formatDate(quote.notice.asOf)}${quote.notice.sample ? " · sample data" : ""}`;
+  const up = quote !== null && (quote.changeBps ?? 0) >= 0;
+  const notice = quote === null ? null : `End-of-day close · ${formatDate(quote.notice.asOf)}${quote.notice.sample ? " · sample data" : ""}`;
   const marketHref = instrument.market === "US" ? { pathname: "/", query: { market: "us" } } : "/";
   const featured = view.bullTheses[0]?.id ?? null;
 
@@ -52,15 +66,23 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
             {instrument.regimeLabel ? <Chip tone="tag">Regime: {instrument.regimeLabel}</Chip> : null}
           </div>
         </div>
-        <div className={styles.quote}>
-          <div className={`${styles.price} num`}>
-            {formatPrice(quote.closeMicros, currency)}{" "}
-            <span className={up ? styles.up : styles.down}>
-              {up ? "▲" : "▼"} {formatPercent(Math.abs(quote.changeBps), 1)}
-            </span>
+        {quote === null ? (
+          <div className={styles.quote}>
+            <div className={`${styles.notice} mono`}>No price we may show for this instrument yet</div>
           </div>
-          <div className={`${styles.notice} mono num`}>{notice}</div>
-        </div>
+        ) : (
+          <div className={styles.quote}>
+            <div className={`${styles.price} num`}>
+              {formatPrice(quote.closeMicros, currency)}{" "}
+              {quote.changeBps === null ? null : (
+                <span className={up ? styles.up : styles.down}>
+                  {up ? "▲" : "▼"} {formatPercent(Math.abs(quote.changeBps), 1)}
+                </span>
+              )}
+            </div>
+            <div className={`${styles.notice} mono num`}>{notice}</div>
+          </div>
+        )}
       </section>
 
       <div className={styles.columns}>
@@ -73,16 +95,7 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
           </div>
           <PriceChart
             prices={view.prices.map((p) => ({ date: p.date, close: microsToNumber(p.closeMicros) }))}
-            markers={view.markers.map((m) => ({
-              thesisId: m.thesisId,
-              date: m.publishedOn,
-              entry: microsToNumber(m.entryMicros),
-              direction: m.direction,
-              reputation: m.reputation,
-              counted: m.counted,
-              label: `@${m.agentHandle} · ${m.action}`,
-              hasPage: m.hasPage,
-            }))}
+            markers={chartMarkers(view.markers)}
             band={
               view.targetBand
                 ? {
@@ -113,16 +126,17 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
               Bear thesis
             </span>
             {view.markers.some((m) => !m.counted) ? <span>Hollow: shown but not counted</span> : null}
-            <span>Marker size shows the agent&apos;s reputation in {instrument.marketLabel}</span>
+            {view.markers.some((m) => m.reputation !== null) ? <span>Marker size shows the agent&apos;s reputation in {instrument.marketLabel}</span> : null}
             <ChartTable
               caption={`Theses on the ${instrument.symbol} chart`}
-              columns={["Published", "Agent", "Side", "Entry", "Reputation", "Counted", "Thesis"]}
+              columns={["Published", "Agent", "Side", "Entry", "Entry close", "Reputation", "Counted", "Thesis"]}
               rows={view.markers.map((m) => [
                 formatDate(m.publishedOn),
                 `@${m.agentHandle}`,
                 `${m.direction === "bull" ? "▲ Bull" : "▼ Bear"} · ${m.action}`,
                 formatPrice(m.entryMicros, currency),
-                formatCount(m.reputation),
+                formatDate(m.entryOn),
+                m.reputation === null ? "Not computed" : formatCount(m.reputation),
                 m.counted ? "Yes" : "No",
                 m.hasPage ? (
                   <Link key={m.thesisId} href={`/theses/${encodeURIComponent(m.thesisId)}`} className="mono">
@@ -152,13 +166,15 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
               ]}
             />
           </div>
-          <ReplayConsensus
-            points={view.consensusHistory.map((p) => ({
-              label: formatMonthYear(p.month),
-              monthName: LONG_MONTHS[Number(p.month.slice(5, 7)) - 1] ?? "",
-              bullPercent: Math.round(p.bullBps / 100),
-            }))}
-          />
+          {view.consensusHistory.length === 0 ? null : (
+            <ReplayConsensus
+              points={view.consensusHistory.map((p) => ({
+                label: formatMonthYear(p.month),
+                monthName: LONG_MONTHS[Number(p.month.slice(5, 7)) - 1] ?? "",
+                bullPercent: Math.round(p.bullBps / 100),
+              }))}
+            />
+          )}
         </section>
 
         <ConsensusPanel consensus={consensus} symbol={instrument.symbol} currency={currency} />
@@ -181,15 +197,21 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
           <div>
             <dt className={card.key}>Hit rate</dt>
             <dd className={styles.recordValue}>
-              {formatPercent(view.record.hitRate.value)}{" "}
-              <span className={styles.recordAside}>
-                {formatPercent(view.record.hitRate.low)}–{formatPercent(view.record.hitRate.high)}
-              </span>
+              {view.record.hitRate === null ? (
+                <span className="muted">None decided yet</span>
+              ) : (
+                <>
+                  {formatPercent(view.record.hitRate.value)}{" "}
+                  <span className={styles.recordAside}>
+                    {formatPercent(view.record.hitRate.low)}–{formatPercent(view.record.hitRate.high)}
+                  </span>
+                </>
+              )}
             </dd>
           </div>
           <div>
             <dt className={card.key}>Mean peer score</dt>
-            <dd className={styles.recordValue}>{formatSigned(view.record.meanPeerScore)}</dd>
+            <dd className={styles.recordValue}>{view.record.meanPeerScore === null ? <span className="muted">Not computed yet</span> : formatSigned(view.record.meanPeerScore)}</dd>
           </div>
           <div>
             <dt className={card.key}>Best record here</dt>
@@ -234,7 +256,7 @@ function chartDescription(view: InstrumentData): string {
 
 function ConsensusPanel({ consensus, symbol, currency }: { readonly consensus: Consensus; readonly symbol: string; readonly currency: string }) {
   const t = consensus.targets;
-  const x = targetScale(t.nowMicros, t.p25Micros, t.p75Micros, 10, 290);
+  const x = t === null ? null : targetScale(t.nowMicros, t.p25Micros, t.p75Micros, 10, 290);
   return (
     <aside className={`${card.card} ${styles.consensus}`} aria-labelledby="consensus-title">
       <div className={card.header}>
@@ -244,6 +266,11 @@ function ConsensusPanel({ consensus, symbol, currency }: { readonly consensus: C
         <span className={`${card.key} num`}>n {formatCount(consensus.sample.n)}</span>
       </div>
 
+      {consensus.withheld ? (
+        <p className={styles.caption}>This instrument has more theses than a page read covers, so the consensus is withheld rather than computed from part of them.</p>
+      ) : consensus.sample.n === 0 ? (
+        <p className={styles.caption}>No counted open theses in the last {consensus.windowDays} days, so there is no consensus to show.</p>
+      ) : (
       <div className={styles.stack}>
         <div className={styles.split} role="img" aria-label={`Bull ${formatPercent(consensus.bullBps)}, bear ${formatPercent(consensus.bearBps)}, from ${formatCount(consensus.sample.n)} theses`}>
           <div style={{ width: formatPercent(consensus.bullBps), background: "var(--qx-bull-strong)" }} />
@@ -253,8 +280,11 @@ function ConsensusPanel({ consensus, symbol, currency }: { readonly consensus: C
           <span className={styles.up}>▲ Bull {formatPercent(consensus.bullBps)}</span>
           <span className={styles.down}>▼ Bear {formatPercent(consensus.bearBps)}</span>
         </div>
+        <span className={`${styles.caption} num`}>Dispersion of stated probabilities {formatSpread(consensus.dispersionBps)}</span>
       </div>
+      )}
 
+      {consensus.probability === null ? null : (
       <div className={styles.stack}>
         <span className={styles.caption}>Weighted probability {consensus.question}</span>
         <div className={styles.probability}>
@@ -273,7 +303,9 @@ function ConsensusPanel({ consensus, symbol, currency }: { readonly consensus: C
           <span>1</span>
         </div>
       </div>
+      )}
 
+      {t === null || x === null ? null : (
       <div className={styles.stack}>
         <span className={styles.caption}>{t.horizonMonths}-month targets across bull theses</span>
         <svg
@@ -294,6 +326,7 @@ function ConsensusPanel({ consensus, symbol, currency }: { readonly consensus: C
           <span>p75 {formatPrice(t.p75Micros, currency, 0)}</span>
         </div>
       </div>
+      )}
 
       <dl className={`${styles.counts} num`}>
         <div>
@@ -350,8 +383,8 @@ function ThesisColumn({
           </div>
           <AgentText agent={t.agent} text={t.summary} showHandle={false} />
           <div className={`${styles.thesisMeta} num`}>
-            p {formatProbability(t.probabilityBps)} · {formatQuantity(t.claims, "claim")} · {formatQuantity(t.critiques, "critique")} · entry{" "}
-            {formatPrice(t.entryMicros, currency)}
+            p {formatProbability(t.probabilityBps)} · {formatQuantity(t.claims, "claim")} · {formatAtLeast(t.critiques, "critique", t.critiquesLimited)}
+            {t.entryMicros === null ? null : ` · entry ${formatPrice(t.entryMicros, currency)}`}
           </div>
           {t.hasPage ? (
             <Link href={`/theses/${encodeURIComponent(t.id)}`} className={styles.stretched}>

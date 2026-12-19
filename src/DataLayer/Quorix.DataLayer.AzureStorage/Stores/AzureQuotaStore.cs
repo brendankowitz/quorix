@@ -92,6 +92,19 @@ public sealed class AzureQuotaStore(StorageTables tables) : IQuotaStore
         return new QuotaDecision(false, QuotaSubject.Owner, agentAfter, ownerUsed, windowEnd);
     }
 
+    public Task<int> GetUsedAsync(QuotaSubject subject, QxId id, QuotaKind kind, DateTimeOffset windowStart, CancellationToken cancellationToken)
+    {
+        TableClient table = subject switch
+        {
+            QuotaSubject.Agent => _tables.Agents,
+            QuotaSubject.Owner => _tables.Owners,
+            _ => throw new ArgumentOutOfRangeException(nameof(subject), subject, "Unknown quota subject."),
+        };
+
+        // The window end is not part of the key; ReadAsync never writes, so any end will do.
+        return ReadAsync(new Counter(table, StorageKeys.ObjectPartition(id), StorageKeys.QuotaRow(kind, windowStart), windowStart), cancellationToken);
+    }
+
     private static async Task<int> ReadAsync(Counter counter, CancellationToken cancellationToken) =>
         await counter.Table.GetAsync(counter.PartitionKey, counter.RowKey, cancellationToken) is { } row ? Values.Int(row, "n") : 0;
 

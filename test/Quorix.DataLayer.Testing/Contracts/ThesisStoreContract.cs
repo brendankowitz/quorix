@@ -62,7 +62,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         // Assert
         sequential.ShouldAllBe(o => o == WriteOutcome.AlreadyExists);
         parallel.ShouldAllBe(o => o == WriteOutcome.AlreadyExists);
-        List<Thesis> listed = await Equivalence.ReadAllAsync(t => Store.ListByAgentAsync(thesis.AgentId, 10, t, Ct));
+        List<Thesis> listed = [.. (await Equivalence.ReadAllAsync(t => Store.ListByAgentAsync(thesis.AgentId, 10, t, Ct))).Select(l => l.Item)];
         listed.Select(t => t.Id).ShouldBe([thesis.Id]);
     }
 
@@ -131,8 +131,30 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         replayOfV1.ShouldBe(WriteOutcome.AlreadyExists);
         (await Store.GetAsync(v1.Id, null, Ct)).ShouldBeEquivalentJson<Thesis?>(v2);
         (await Store.GetAsync(v1.Id, 1, Ct)).ShouldBeEquivalentJson<Thesis?>(v1);
-        List<Thesis> listed = await Equivalence.ReadAllAsync(t => Store.ListByAgentAsync(v1.AgentId, 10, t, Ct));
+        List<Thesis> listed = [.. (await Equivalence.ReadAllAsync(t => Store.ListByAgentAsync(v1.AgentId, 10, t, Ct))).Select(l => l.Item)];
         listed.Single().Version.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task GivenAListedThesis_WhenItIsRevisedAndReplayed_ThenItsListedTimeDoesNotMove()
+    {
+        // Arrange
+        Thesis v1 = Samples.Thesis();
+        await Store.PublishAsync(v1, Samples.Hash("v1"), Ct);
+        DateTimeOffset byAgent = (await Store.ListByAgentAsync(v1.AgentId, 10, null, Ct)).Items.ShouldHaveSingleItem().ListedAt;
+        DateTimeOffset byInstrument = (await Store.ListByInstrumentAsync(v1.Instrument, 10, null, Ct)).Items.Single(l => l.Item.Id == v1.Id).ListedAt;
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+
+        // Act
+        Thesis v2 = v1.Revise(t => t with { Claims = [Samples.Claim()] }, Samples.Now.AddDays(3));
+        await Store.PublishAsync(v2, Samples.Hash("v2"), Ct);
+        await Store.PublishAsync(v1, Samples.Hash("v1"), Ct);
+
+        // Assert
+        Listed<Thesis> agentListed = (await Store.ListByAgentAsync(v1.AgentId, 10, null, Ct)).Items.ShouldHaveSingleItem();
+        agentListed.Item.Version.ShouldBe(2);
+        agentListed.ListedAt.ShouldBe(byAgent);
+        (await Store.ListByInstrumentAsync(v1.Instrument, 10, null, Ct)).Items.Single(l => l.Item.Id == v1.Id).ListedAt.ShouldBe(byInstrument);
     }
 
     [Fact]
@@ -149,7 +171,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         await Store.PublishAsync(Samples.Thesis(), Samples.Hash("someone else"), Ct);
 
         // Act
-        List<Thesis> listed = await Equivalence.ReadAllAsync(t => Store.ListByAgentAsync(agent, 2, t, Ct));
+        List<Thesis> listed = [.. (await Equivalence.ReadAllAsync(t => Store.ListByAgentAsync(agent, 2, t, Ct))).Select(l => l.Item)];
 
         // Assert
         listed.Select(t => t.Id).ShouldBe(theses.Select(t => t.Id).Reverse());
@@ -167,7 +189,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         await Store.PublishAsync(Samples.Thesis(), Samples.Hash("c"), Ct);
 
         // Act
-        List<Thesis> listed = await Equivalence.ReadAllAsync(t => Store.ListByInstrumentAsync(instrument, 1, t, Ct));
+        List<Thesis> listed = [.. (await Equivalence.ReadAllAsync(t => Store.ListByInstrumentAsync(instrument, 1, t, Ct))).Select(l => l.Item)];
 
         // Assert
         listed.Select(t => t.Id).ShouldBe([newer.Id, older.Id]);
@@ -213,6 +235,60 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         second.ShouldBeFalse();
         IReadOnlyList<ClaimResolution> resolutions = await Store.GetResolutionsAsync(thesis.Ref, Ct);
         resolutions.OrderBy(r => r.ClaimId).ShouldBe(new[] { supported, other }.OrderBy(r => r.ClaimId));
+    }
+
+    [Fact]
+    public async Task GivenVerdictsOnSeveralVersions_WhenReadFromAVersion_ThenThoseVersionsVerdictsComeBackInVersionOrderAndNoOtherThesis()
+    {
+        // Arrange
+        Thesis v1 = Samples.Thesis();
+        Thesis v2 = v1.Revise(t => t with { Claims = [Samples.Claim()] }, Samples.Now.AddDays(3));
+        Thesis other = Samples.Thesis();
+        await Store.PublishAsync(v1, Samples.Hash("v1"), Ct);
+        await Store.PublishAsync(v2, Samples.Hash("v2"), Ct);
+        await Store.PublishAsync(other, Samples.Hash("other"), Ct);
+        ClaimResolution first = new(v1.Claims[0].Id, v1.Ref, Verdict.Rejected, Samples.Now.AddDays(5), Price.FromDecimal(61m), MetricValue.FromDecimal(58m));
+        ClaimResolution kill = new(v1.Claims[1].Id, v1.Ref, Verdict.Supported, Samples.Now.AddDays(5), null, null);
+        ClaimResolution second = new(v2.Claims[0].Id, v2.Ref, Verdict.Supported, Samples.Now.AddDays(9), null, MetricValue.FromDecimal(73m));
+        ClaimResolution unrelated = new(other.Claims[0].Id, other.Ref, Verdict.Supported, Samples.Now.AddDays(9), null, null);
+        foreach (ClaimResolution resolution in new[] { second, first, kill, unrelated })
+        {
+            await Store.TryRecordResolutionAsync(resolution, Ct);
+        }
+
+        // Act
+        IReadOnlyList<ClaimResolution> all = [.. (await Store.GetResolutionsFromAsync(v1.Id, 1, Ct)).Select(l => l.Item)];
+        IReadOnlyList<ClaimResolution> fromSecond = [.. (await Store.GetResolutionsFromAsync(v1.Id, 2, Ct)).Select(l => l.Item)];
+        IReadOnlyList<Listed<ClaimResolution>> none = await Store.GetResolutionsFromAsync(Samples.NewId(), 1, Ct);
+
+        // Assert
+        all.Select(r => r.Thesis.Version).ShouldBe([1, 1, 2]);
+        all.Where(r => r.Thesis.Version == 1).OrderBy(r => r.ClaimId).ShouldBe(new[] { first, kill }.OrderBy(r => r.ClaimId));
+        all[^1].ShouldBe(second);
+        fromSecond.ShouldBe([second]);
+        none.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenVerdictsRecordedAtDifferentTimes_WhenOneIsReplayed_ThenEachKeepsTheTimeItWasFirstStored()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        ClaimResolution early = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(5), null, null);
+        ClaimResolution late = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, Samples.Now.AddDays(5), null, null);
+        await Store.TryRecordResolutionAsync(early, Ct);
+        DateTimeOffset first = (await Store.GetResolutionsFromAsync(thesis.Id, 1, Ct)).ShouldHaveSingleItem().ListedAt;
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+
+        // Act
+        await Store.TryRecordResolutionAsync(late, Ct);
+        await Store.TryRecordResolutionAsync(early, Ct);
+        IReadOnlyList<Listed<ClaimResolution>> both = await Store.GetResolutionsFromAsync(thesis.Id, 1, Ct);
+
+        // Assert
+        both.Single(l => l.Item.ClaimId == early.ClaimId).ListedAt.ShouldBe(first, "a replay keeps the first stored time");
+        both.Single(l => l.Item.ClaimId == late.ClaimId).ListedAt.ShouldBeGreaterThan(first, "a verdict stored later is listed later, whatever its resolution time");
     }
 
     [Fact]
@@ -294,6 +370,56 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
 
         // Assert
         (await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(30), Ct)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAVersionThatIsExitedThenKilledThenReplayedAndReviewed_WhenItsTriggerHistoryIsRead_ThenEachTriggerKeepsTheTimeItsProjectionFirstLanded()
+    {
+        // Arrange: the expiry is projected at publish, the exit and the kill each later, then everything is
+        // replayed (with an earlier exit) and the retrospective is published.
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+        DateTimeOffset exitedAt = Samples.Now.AddDays(5);
+        await Store.RecordExitAsync(thesis.Ref, exitedAt, Ct);
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null);
+        await Store.TryRecordResolutionAsync(kill, Ct);
+        IReadOnlyList<RetrospectiveTrigger> projected = await Store.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        await Store.RecordExitAsync(thesis.Ref, exitedAt.AddDays(-1), Ct);
+        await Store.TryRecordResolutionAsync(kill, Ct);
+        await Storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(thesis.Ref, thesis.AgentId), Samples.Hash("retro"), Ct);
+
+        // Act
+        IReadOnlyList<RetrospectiveTrigger> history = await Store.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
+
+        // Assert: kept after review, unmoved by replays, each visible from its own projection.
+        history.ShouldBe(projected);
+        history.Select(t => (t.Trigger, t.At)).ShouldBe([(RetroTrigger.Expiry, thesis.ExpiresAt), (RetroTrigger.KillCriterionMet, kill.ResolvedAt), (RetroTrigger.Exit, exitedAt)]);
+        RetrospectiveTrigger expiry = history[0], killed = history[1], exited = history[2];
+        exited.VisibleAt.ShouldBeGreaterThan(expiry.VisibleAt);
+        killed.VisibleAt.ShouldBeGreaterThan(exited.VisibleAt, "a kill is visible from when its verdict was projected, not from the thesis's publication");
+        (await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct)).ShouldBeEmpty();
+        (await Store.ListRetrospectiveTriggersAsync(thesis.Id, 2, Ct)).ShouldBeEmpty();
+        (await Store.ListRetrospectiveTriggersAsync(Samples.NewId(), 1, Ct)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAReviewedVersion_WhenItIsExitedOrKilledAfterwards_ThenNoTriggerIsAddedToItsHistory()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        await Storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(thesis.Ref, thesis.AgentId), Samples.Hash("retro"), Ct);
+
+        // Act
+        await Store.RecordExitAsync(thesis.Ref, Samples.Now.AddDays(5), Ct);
+        await Store.TryRecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null), Ct);
+
+        // Assert
+        (await Store.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct)).Select(t => t.Trigger).ShouldBe([RetroTrigger.Expiry]);
     }
 
     [Fact]

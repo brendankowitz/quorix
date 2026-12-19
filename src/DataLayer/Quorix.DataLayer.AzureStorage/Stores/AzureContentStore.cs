@@ -26,9 +26,9 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
         WriteOutcome outcome = await Writes.InsertImmutableAsync(_tables.Content, ContentEntities.Critique(critique, hash), hash, cancellationToken);
         if (outcome != WriteOutcome.Conflict)
         {
-            await _tables.Content.UpsertEntityAsync(
+            // Insert-if-absent: the row's service Timestamp is its ListedAt, so a repair must not rewrite it.
+            await _tables.Content.TryAddAsync(
                 ContentEntities.Pointer(StorageKeys.NodePartition(critique.Target), StorageKeys.CritiqueListRow(critique.Id), critique.Id),
-                TableUpdateMode.Replace,
                 cancellationToken);
         }
 
@@ -75,11 +75,12 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
             ? ContentEntities.ToRetrospective(row)
             : null;
 
-    public async Task<Page<Critique>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<Page<Listed<Critique>>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<TableEntity> page = await _tables.Content.QueryPageAsync(StorageKeys.NodePartition(target), StorageKeys.CritiqueListPrefix, limit, continuationToken, cancellationToken);
-        Critique?[] critiques = await Task.WhenAll(page.Items.Select(r => GetCritiqueAsync(Values.Id(r, "i"), cancellationToken)));
-        return new Page<Critique>([.. critiques.OfType<Critique>()], page.ContinuationToken);
+        Listed<Critique>?[] critiques = await Task.WhenAll(page.Items.Select(async r =>
+            await GetCritiqueAsync(Values.Id(r, "i"), cancellationToken) is { } critique ? new Listed<Critique>(critique, Values.ListedAt(r)) : null));
+        return new Page<Listed<Critique>>([.. critiques.OfType<Listed<Critique>>()], page.ContinuationToken);
     }
 
     public async Task<Page<Retrospective>> ListRetrospectivesAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken)
@@ -96,7 +97,8 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
 
     /// <summary>
     /// Writes the immutable reviewed marker in the thesis partition (the truth that the version owes
-    /// nothing), then removes the version's <c>ByAgent</c> row so the obligation query stays small. A
+    /// nothing), then removes the version's <c>ByAgent</c> row so the obligation query stays small. The
+    /// trigger history rows in the thesis partition stay. A
     /// crash between the two leaves the row; <c>ListAwaitingRetrospectiveAsync</c> removes it on read.
     /// </summary>
     private async Task MarkReviewedAsync(Retrospective retrospective, CancellationToken cancellationToken)
@@ -107,7 +109,8 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
         TableEntity? version = await _tables.Theses.GetAsync(partitionKey, StorageKeys.VersionRow(thesis.Version), cancellationToken);
         if (version is not null)
         {
-            await _tables.ByAgent.DeleteIfExistsAsync(StorageKeys.ObjectPartition(Values.Id(version, "a")), StorageKeys.ThesisVersionRow(thesis), cancellationToken);
+            string agent = StorageKeys.ObjectPartition(Values.Id(version, "a"));
+            await _tables.ByAgent.DeleteIfExistsAsync(agent, StorageKeys.ThesisVersionRow(thesis), cancellationToken);
         }
     }
 }

@@ -8,6 +8,7 @@ using Quorix.Application.Enforcement;
 using Quorix.Application.Infrastructure.Behaviors;
 using Quorix.Application.Learnings;
 using Quorix.Application.Markets;
+using Quorix.Application.Reads;
 using Quorix.Application.Standing;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
@@ -114,5 +115,12 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<Projector>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<NodeReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<LearningStateService>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<ReadVisibility>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<PublicTheses>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<LearningEvidenceReader>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<InstrumentDirectory>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<PlatformContext>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<MarketPrices>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<AgentNodes>().AsSelf().InstancePerLifetimeScope();
     }
 }

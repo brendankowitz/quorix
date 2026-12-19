@@ -22,11 +22,14 @@ public interface IThesisStore
     /// <summary>Reads one version, or the latest when <paramref name="version"/> is null. Returns null when absent.</summary>
     Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken);
 
-    /// <summary>Latest versions of an agent's theses, newest first.</summary>
-    Task<Page<Thesis>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken);
+    /// <summary>
+    /// Latest versions of an agent's theses, newest first, each with when the thesis's listing entry was first
+    /// written (see <see cref="Listed{T}"/>; a revision or a replay keeps that time).
+    /// </summary>
+    Task<Page<Listed<Thesis>>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken);
 
-    /// <summary>Latest versions of theses on an instrument, newest first.</summary>
-    Task<Page<Thesis>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken);
+    /// <summary>Latest versions of theses on an instrument, newest first, each with when its listing entry was first written.</summary>
+    Task<Page<Listed<Thesis>>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
     /// The agent's thesis versions that owe a retrospective at <paramref name="asOf"/>: those whose
@@ -34,9 +37,23 @@ public interface IThesisStore
     /// recorded, or whose paper position was closed, and that have no published retrospective. Each entry
     /// carries the earliest trigger time; <see cref="RetrospectiveDue.IsOverdueAt"/> applies the 14-day
     /// grace period after which the agent may not publish theses (INV-14). Not paged: the set stays small,
-    /// because an agent with an overdue retrospective cannot publish more theses.
+    /// because an agent with an overdue retrospective cannot publish more theses. A store that kept
+    /// obligations before <see cref="ListRetrospectiveTriggersAsync"/> existed writes the missing history
+    /// entries of the obligations it reads here, insert-if-absent, so they are visible from that repair on.
     /// </summary>
     Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The durable trigger history of a thesis's versions from <paramref name="fromVersion"/> on: one entry per
+    /// version and trigger (expiry, kill criterion met, exit) projected while the version owed nothing yet,
+    /// each with the time its projection first landed (<see cref="RetrospectiveTrigger.VisibleAt"/>, which a
+    /// repair never moves). Unlike <see cref="ListAwaitingRetrospectiveAsync"/>, entries stay after the
+    /// retrospective is published. An expiry is recorded when the version is projected, whether or not it has
+    /// passed. A trigger's entry becomes readable only once <see cref="ListAwaitingRetrospectiveAsync"/> can
+    /// already list its obligation, so <see cref="RetrospectiveTrigger.VisibleAt"/> is never earlier than the
+    /// time a reader could discover it there. One partition range read; empty for an unknown thesis.
+    /// </summary>
+    Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken);
 
     /// <summary>
     /// Records the server-stamped entry reference for a thesis version. Insert-if-absent: returns true
@@ -64,4 +81,15 @@ public interface IThesisStore
 
     /// <summary>Verdicts recorded for a thesis version's claims (at most eight, so not paged).</summary>
     Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Verdicts recorded for the versions of a thesis from <paramref name="fromVersion"/> on, in version
+    /// order (claims in no set order within a version); empty for an unknown thesis. A revised thesis keeps
+    /// its earlier versions' verdicts (INV-6), so track records read this rather than the latest version's.
+    /// One partition range read covering only those versions, at most eight verdicts per version. Each
+    /// verdict comes with the time it was first stored (<see cref="Listed{T}.ListedAt"/>): verdicts are
+    /// insert-only, so a replay that records the same verdict again never moves it, and ingestion-ordered
+    /// reads (the digest) order a verdict recorded late after every cursor already handed out.
+    /// </summary>
+    Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken);
 }

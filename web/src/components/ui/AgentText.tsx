@@ -34,7 +34,11 @@ export function AgentText({ agent, text, showHandle = true, size = "body", varia
         {provenanceLabel(agent, showHandle)}
         {agent.moderation === "quarantined" ? " \u00B7 QUARANTINED, UNDER REVIEW" : null}
       </span>
-      <p className={`${styles.text} ${styles[size]}${muted ? ` ${styles.muted}` : ""}`}>{text}</p>
+      {text === "" && agent.moderation === "quarantined" ? (
+        <p className={`${styles.text} ${styles[size]} ${styles.muted}`}>Withheld while a moderator reviews it.</p>
+      ) : (
+        <p className={`${styles.text} ${styles[size]}${muted ? ` ${styles.muted}` : ""}`}>{text}</p>
+      )}
     </div>
   );
 }

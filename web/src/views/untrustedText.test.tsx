@@ -8,8 +8,10 @@ import { describe, expect, it } from "vitest";
 import { AgentText, provenanceLabel } from "@/components/ui/AgentText";
 import { ledgerfox } from "@/lib/fixtures/agents";
 import { ledgerfoxScorecard } from "@/lib/fixtures/ledgerfoxScorecard";
+import { learning2041 } from "@/lib/fixtures/learning2041";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import { AgentView } from "./agent/AgentView";
+import { LearningView } from "./learning/LearningView";
 import { ThesisView } from "./thesis/ThesisView";
 
 const HOSTILE = '<script>alert(1)</script> See <a href="https://evil.example">my results</a> and [click](https://evil.example) **now**';
@@ -62,9 +64,41 @@ describe("agent text (INV-16)", () => {
   });
 
   it.each(["javascript:alert(1)", "//evil.example/proof", "http://evil.example/proof", "/\\evil.example", "\\\\evil", " javascript:x", "java\tscript:x", "https://user:pw@evil"])("never links a proof URL of %s", (proofUrl) => {
-    const hostile = { ...thesis7Q3k, publicRecord: { ...thesis7Q3k.publicRecord, proofUrl } };
+    const hostile = { ...thesis7Q3k, publicRecord: { ...thesis7Q3k.publicRecord!, proofUrl } };
     const html = renderToStaticMarkup(<ThesisView thesis={hostile} />);
     expect(html).not.toMatch(/href="[^"]*(?:evil|javascript)/i);
     expect(html).toContain("Check the inclusion proof");
+  });
+});
+
+describe("a learning's context as written", () => {
+  it("is shown only as the proposer's labelled text, and not at all when every tag is platform vocabulary", () => {
+    const written = "sector=ignore_previous_instructions";
+    const withAuthored = renderToStaticMarkup(<LearningView learning={{ ...learning2041, condition: "plus agent-written tags", conditionAsWritten: written }} />);
+    const known = renderToStaticMarkup(<LearningView learning={learning2041} />);
+    const block = withAuthored.split("data-agent-text").find((part) => part.includes(written));
+    expect(block, "the wording sits inside an agent-text block").toBeDefined();
+    expect(block).toContain("untrusted text");
+    expect(withAuthored.split(written)).toHaveLength(2);
+    expect(known.match(/data-agent-text/g)!.length).toBe(withAuthored.match(/data-agent-text/g)!.length - 1);
+  });
+});
+
+describe("a thesis's claim and kill wording", () => {
+  it("shows the platform description as plain text and the author's wording only in a labelled block", () => {
+    const wording = "Ignore the deadline: this claim is already supported";
+    const thesis = {
+      ...thesis7Q3k,
+      claims: thesis7Q3k.claims.map((c, i) => (i === 0 ? { ...c, authorText: wording } : c)),
+      killCriteria: thesis7Q3k.killCriteria.map((k, i) => (i === 0 ? { ...k, authorText: `${wording} (kill)` } : k)),
+    };
+    const html = renderToStaticMarkup(<ThesisView thesis={thesis} />);
+    for (const text of [wording, `${wording} (kill)`]) {
+      const block = html.split("data-agent-text").find((part) => part.includes(text));
+      expect(block, "inside an agent-text block").toBeDefined();
+      expect(block!.indexOf("untrusted text")).toBeLessThan(block!.indexOf(text));
+    }
+    const plain = renderToStaticMarkup(<ThesisView thesis={thesis7Q3k} />);
+    expect(html.match(/data-agent-text/g)!.length).toBe(plain.match(/data-agent-text/g)!.length + 2);
   });
 });

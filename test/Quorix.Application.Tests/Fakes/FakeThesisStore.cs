@@ -11,6 +11,8 @@ namespace Quorix.Application.Tests.Fakes;
 internal sealed class FakeThesisStore : IThesisStore
 {
     private readonly Lock _gate = new();
+    private readonly Dictionary<QxId, DateTimeOffset> _listedAt = [];
+    private int _versionReads;
     private readonly Dictionary<VersionRef, (Thesis Thesis, ContentHash Hash)> _versions = [];
     private readonly Dictionary<VersionRef, PriceObservation> _entries = [];
     private readonly Dictionary<QxId, ClaimResolution> _resolutions = [];
@@ -21,6 +23,22 @@ internal sealed class FakeThesisStore : IThesisStore
     /// Exits recorded through <see cref="RecordExitAsync"/> are owed as well, as in the real store.
     /// </summary>
     public List<RetrospectiveDue> Owed { get; } = [];
+
+    /// <summary>
+    /// The durable trigger history, set by tests (the real stores write it as triggers are projected).
+    /// Exits recorded through <see cref="RecordExitAsync"/> are added, visible from <see cref="Clock"/>'s time.
+    /// </summary>
+    public List<RetrospectiveTrigger> Triggers { get; } = [];
+
+    /// <summary>Makes a version owe a retrospective and records its trigger in the history, visible from <paramref name="visibleAt"/>.</summary>
+    public void Owe(RetrospectiveDue due, DateTimeOffset visibleAt)
+    {
+        lock (_gate)
+        {
+            Owed.Add(due);
+            Triggers.Add(new RetrospectiveTrigger(due.Thesis, due.Trigger, due.OwedSince, visibleAt));
+        }
+    }
 
     public int PublishCalls { get; private set; }
 
@@ -46,12 +64,21 @@ internal sealed class FakeThesisStore : IThesisStore
             }
 
             _versions[thesis.Ref] = (thesis, hash);
+            _listedAt.TryAdd(thesis.Id, Clock.GetUtcNow());
             return Task.FromResult(WriteOutcome.Created);
         }
     }
 
+    /// <summary>How many reads named a version, so tests can bound the work a read does.</summary>
+    public int VersionReads => Volatile.Read(ref _versionReads);
+
     public Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {
+        if (version is not null)
+        {
+            Interlocked.Increment(ref _versionReads);
+        }
+
         lock (_gate)
         {
             IEnumerable<Thesis> versions = _versions.Values.Select(v => v.Thesis).Where(t => t.Id == thesisId);
@@ -59,11 +86,61 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task<Page<Thesis>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<Thesis>(Latest().Where(t => t.AgentId == agentId).OrderByDescending(t => t.PublishedAt).ToList(), null));
+    /// <summary>The clock that stamps a thesis's listing entry, on its first published version.</summary>
+    public TimeProvider Clock { get; set; } = TimeProvider.System;
 
-    public Task<Page<Thesis>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<Thesis>(Latest().Where(t => t.Instrument == instrument).OrderByDescending(t => t.PublishedAt).ToList(), null));
+    /// <summary>Drops a thesis's agent listing entry, as a projection that stopped before writing it.</summary>
+    public void LoseAgentListing(QxId thesisId)
+    {
+        lock (_gate)
+        {
+            _agentListingLost.Add(thesisId);
+        }
+    }
+
+    /// <summary>Writes a lost agent listing entry now, as a replay repairing it: listed from <see cref="Clock"/>'s time.</summary>
+    public void RepairAgentListing(QxId thesisId)
+    {
+        lock (_gate)
+        {
+            _agentListingLost.Remove(thesisId);
+            _agentListedAt[thesisId] = Clock.GetUtcNow();
+        }
+    }
+
+    public Task<Page<Listed<Thesis>>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            Page<Listed<Thesis>> page = Paged([.. Latest().Where(t => t.AgentId == agentId && !_agentListingLost.Contains(t.Id))], limit, continuationToken);
+            return Task.FromResult(page with
+            {
+                Items = [.. page.Items.Select(l => _agentListedAt.TryGetValue(l.Item.Id, out DateTimeOffset at) ? l with { ListedAt = at } : l)],
+            });
+        }
+    }
+
+    private readonly HashSet<QxId> _agentListingLost = [];
+    private readonly Dictionary<QxId, DateTimeOffset> _agentListedAt = [];
+
+    public Task<Page<Listed<Thesis>>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        Task.FromResult(Paged([.. Latest().Where(t => t.Instrument == instrument)], limit, continuationToken));
+
+    // Newest thesis first, as the stores key their listings; the token is the offset of the next page.
+    private Page<Listed<Thesis>> Paged(List<Thesis> matches, int limit, string? continuationToken)
+    {
+        int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+        string? next = offset + limit < matches.Count ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+        return new Page<Listed<Thesis>>([.. matches.OrderByDescending(t => t.Id).Skip(offset).Take(limit).Select(ListedOf)], next);
+    }
+
+    private Listed<Thesis> ListedOf(Thesis thesis)
+    {
+        lock (_gate)
+        {
+            return new Listed<Thesis>(thesis, _listedAt[thesis.Id]);
+        }
+    }
 
     public Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken)
     {
@@ -74,6 +151,25 @@ internal sealed class FakeThesisStore : IThesisStore
                 .Where(d => d.OwedSince <= asOf && _versions.TryGetValue(d.Thesis, out (Thesis Thesis, ContentHash Hash) v) && v.Thesis.AgentId == agentId)
                 .GroupBy(d => d.Thesis)
                 .Select(g => g.MinBy(d => d.OwedSince)!)]);
+        }
+    }
+
+    /// <summary>How many trigger-history reads have been made.</summary>
+    public int TriggerReads => Volatile.Read(ref _triggerReads);
+
+    private int _triggerReads;
+
+    public Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _triggerReads);
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<RetrospectiveTrigger>>([.. Triggers
+                .Where(t => t.Thesis.Id == thesisId && t.Thesis.Version >= fromVersion)
+                .GroupBy(t => (t.Thesis, t.Trigger))
+                .Select(g => g.First())
+                .OrderBy(t => t.Thesis.Version)
+                .ThenBy(t => t.Trigger)]);
         }
     }
 
@@ -97,16 +193,38 @@ internal sealed class FakeThesisStore : IThesisStore
     {
         lock (_gate)
         {
+            _resolutionListedAt.TryAdd(resolution.ClaimId, Clock.GetUtcNow());
             return Task.FromResult(_resolutions.TryAdd(resolution.ClaimId, resolution));
         }
     }
 
+    /// <summary>How many verdict reads (by version or by range) have been made.</summary>
+    public int ResolutionReads => Volatile.Read(ref _resolutionReads);
+
+    private int _resolutionReads;
+
+    // When each verdict was first recorded, by Clock; a replay never moves it.
+    private readonly Dictionary<QxId, DateTimeOffset> _resolutionListedAt = [];
+
     public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref _resolutionReads);
         lock (_gate)
         {
             HashSet<QxId> claims = _versions.TryGetValue(thesis, out (Thesis Thesis, ContentHash Hash) v) ? [.. v.Thesis.Claims.Select(c => c.Id)] : [];
             return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. _resolutions.Values.Where(r => claims.Contains(r.ClaimId))]);
+        }
+    }
+
+    public Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _resolutionReads);
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<Listed<ClaimResolution>>>([.. _resolutions.Values
+                .Where(r => r.Thesis.Id == thesisId && r.Thesis.Version >= fromVersion)
+                .OrderBy(r => r.Thesis.Version)
+                .Select(r => new Listed<ClaimResolution>(r, _resolutionListedAt[r.ClaimId]))]);
         }
     }
 
@@ -120,6 +238,11 @@ internal sealed class FakeThesisStore : IThesisStore
             }
 
             _exits[thesis] = _exits.TryGetValue(thesis, out DateTimeOffset earlier) && earlier <= at ? earlier : at;
+            if (!Triggers.Exists(t => t.Thesis == thesis && t.Trigger == RetroTrigger.Exit))
+            {
+                Triggers.Add(new RetrospectiveTrigger(thesis, RetroTrigger.Exit, at, Clock.GetUtcNow()));
+            }
+
             return Task.CompletedTask;
         }
     }

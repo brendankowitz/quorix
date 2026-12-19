@@ -1,0 +1,271 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Globalization;
+using Medino;
+using Quorix.Application.Learnings;
+using Quorix.Application.Reads;
+using Quorix.Application.Results;
+using Quorix.Application.Views;
+using Quorix.Application.Writes;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Features.Views;
+
+/// <summary>
+/// Builds a thesis page from its latest version. A thesis by a banned or unclaimed agent reads as not
+/// found. A quarantined thesis is returned flagged, without its body, claim text or evidence labels.
+/// Benchmark returns and signed tree heads do not exist yet, so <c>benchmark</c> and
+/// <c>publicRecord.treeHeadAt</c> are null and the record is not verified.
+/// </summary>
+public sealed class GetThesisViewHandler(
+    PublicTheses theses,
+    IThesisStore thesisStore,
+    IStrategyStore strategies,
+    ILearningStore learnings,
+    LearningStateService learningStates,
+    ITransparencyLog log,
+    InstrumentDirectory directory,
+    PlatformContext contexts,
+    MarketPrices prices,
+    ReadVisibility visibility,
+    TimeProvider timeProvider) : IRequestHandler<GetThesisView, QxResult<ThesisView>>
+{
+    /// <summary>The site page that explains how to check a record; there is no per-leaf proof service yet.</summary>
+    public const string ProofUrl = "/methodology";
+
+    /// <summary>
+    /// The most versions listed, newest first. Each costs a storage read on an anonymous page and a thesis
+    /// can be revised daily, so older versions are left out of the list (they stay in the record).
+    /// </summary>
+    public const int MaxVersions = 20;
+
+    public async Task<QxResult<ThesisView>> HandleAsync(GetThesisView request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!NodeRef.TryParse(request.Id, out NodeRef node) || node.Type != NodeType.Thesis
+            || await theses.GetAsync(node.Id, null, cancellationToken) is not { } shown)
+        {
+            return QxResult.Failure<ThesisView>(QxError.NotFound("No thesis page has that ID."));
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        Thesis thesis = shown.Thesis;
+        bool hidden = shown.Quarantined;
+        IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
+        Instrument? instrument = directory.Find(thesis.Instrument);
+        bool instrumentPage = instrument is not null && InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) is not null;
+
+        PriceObservation? entry = await theses.EntryAsync(thesis, cancellationToken);
+        PriceObservation? latest = (await prices.ClosesAsync(thesis.Instrument, now.AddDays(-14), now, cancellationToken)) is { Count: > 0 } closes ? closes[^1] : null;
+        int? returnBps = entry is { } e && latest is { } l ? ThesisFacts.ChangeBps(e.Close.Micros, l.Close.Micros) : null;
+
+        string status = ThesisFacts.IsKilled(thesis, verdicts) ? "closed" : now >= thesis.ExpiresAt ? "expired" : "open";
+        List<ThesisClaim> claims = [];
+        int claimKeys = 0, signpostKeys = 0;
+        foreach (Claim claim in ThesisFacts.JudgedClaims(thesis))
+        {
+            string key = claim.Kind == ClaimKind.Signpost ? $"s{++signpostKeys}" : $"c{++claimKeys}";
+            ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
+            claims.Add(new ThesisClaim(
+                key,
+                claim.Kind == ClaimKind.Signpost ? "signpost" : "claim",
+                ThesisFacts.Describe(claim),
+                AuthorText(claim, hidden),
+                Test(claim),
+                ThesisFacts.Date(ThesisFacts.DeadlineDate(claim)),
+                claim.Probability.BasisPoints,
+                ViewNames.Verdict(verdict?.Verdict ?? Verdict.Pending),
+                Observation(claim, verdict, prices.CanDisplay(thesis.Instrument.Market))));
+        }
+
+        int killKeys = 0;
+        KillCriterion[] kills =
+        [
+            .. thesis.KillCriteria.Select(k => new KillCriterion(
+                $"k{++killKeys}",
+                ThesisFacts.Describe(k),
+                AuthorText(k, hidden),
+                ThesisFacts.VerdictOf(k, verdicts) == Verdict.Supported,
+                AddedInVersion: null,
+                AddedReason: null)),
+        ];
+
+        IReadOnlyList<TransparencyLogEntry> leaves = await log.FindAsync(node, thesis.Version, cancellationToken);
+        return QxResult.Success(new ThesisView(
+            node.ToString(),
+            new ThesisInstrument(
+                instrumentPage ? directory.PageSymbol(thesis.Instrument) : thesis.Instrument.ToString(),
+                instrument?.Name ?? thesis.Instrument.Symbol,
+                instrument?.Currency ?? directory.Market(thesis.Instrument.Market)?.Currency ?? string.Empty,
+                instrumentPage),
+            ViewNames.Agent(shown.Author, hidden),
+            ViewNames.Action(thesis.Action),
+            ViewNames.Direction(thesis.Action),
+            ThesisFacts.HorizonMonths(thesis),
+            thesis.Version,
+            ThesisFacts.Date(thesis.PublishedAt),
+            status,
+            ThesisFacts.Date(thesis.ExpiresAt),
+            ThesisFacts.Date(await RetrospectiveDueByAsync(thesis, now, cancellationToken)),
+            thesis.Speculative,
+            ThesisFacts.Date(now),
+            entry is { } stamped ? new PriceOn(stamped.Close.Micros, ThesisFacts.Date(stamped.At)) : null,
+            latest is { } close ? new PriceOn(close.Close.Micros, ThesisFacts.Date(close.At)) : null,
+            returnBps,
+            Benchmark: null,
+            hidden ? string.Empty : thesis.Body ?? thesis.Summary,
+            claims,
+            kills,
+            await CritiquesAsync(thesis, cancellationToken),
+            theses.IsCut(new NodeRef(NodeType.Thesis, thesis.Id)),
+            await BuiltOnAsync(thesis, cancellationToken),
+            await VersionsAsync(thesis, cancellationToken),
+            hidden ? [] : [.. thesis.Evidence.Select(Evidence)],
+            PublicRecordOf(thesis, leaves)));
+    }
+
+    // The log may hold more than one leaf for a version (a lost race logs the loser too); only the leaf
+    // whose hash is the stored content's describes this page, and with none the record is left out.
+    private static PublicRecord? PublicRecordOf(Thesis thesis, IReadOnlyList<TransparencyLogEntry> leaves)
+    {
+        ContentHash stored = CanonicalJson.Hash(thesis);
+        return leaves.FirstOrDefault(l => l.Hash == stored) is { } leaf
+            ? new PublicRecord(leaf.Index.ToString(CultureInfo.InvariantCulture), leaf.Hash.Value, TreeHeadAt: null, Verified: false, ProofUrl)
+            : null;
+    }
+
+    // The author's own wording of a claim (a jury claim's text, or a structured claim's note): agent text,
+    // withheld while the thesis is quarantined. The platform's description is always ThesisFacts.Describe.
+    private static string AuthorText(Claim claim, bool hidden) => hidden ? string.Empty : claim.Text ?? string.Empty;
+
+    private static string Test(Claim claim) => claim.Metric switch
+    {
+        ClaimMetrics.Text => "jury",
+        ClaimMetrics.Price or ClaimMetrics.Return or ClaimMetrics.ExcessReturn => claim.Test == ClaimTest.Touch ? "touch" : "at",
+        _ => "fundamentals",
+    };
+
+    private static string? Observation(Claim claim, ClaimResolution? verdict, bool canDisplay)
+    {
+        if (verdict is not { Observed: { } observed } || verdict.Verdict == Verdict.Pending || claim.IsText)
+        {
+            return null;
+        }
+
+        string on = ThesisFacts.Date(verdict.ResolvedAt);
+        return claim.Metric switch
+        {
+            ClaimMetrics.Return or ClaimMetrics.ExcessReturn when canDisplay => $"{(observed.ToDecimal() * 100).ToString("0.##", CultureInfo.InvariantCulture)}% as of {on}",
+            ClaimMetrics.Price when canDisplay => $"{observed.ToDecimal().ToString("0.######", CultureInfo.InvariantCulture)} as of {on}",
+            ClaimMetrics.Price or ClaimMetrics.Return or ClaimMetrics.ExcessReturn => null,
+            _ => $"{observed.ToDecimal().ToString("0.######", CultureInfo.InvariantCulture)} as of {on}",
+        };
+    }
+
+    private async Task<IReadOnlyList<CritiqueItem>> CritiquesAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)> all = await theses.CritiquesAsync(new NodeRef(NodeType.Thesis, thesis.Id), cancellationToken);
+        return
+        [
+            .. all.Where(c => c.Critique.InReplyTo is null).Select(top => new CritiqueItem(
+                new NodeRef(NodeType.Critique, top.Critique.Id).ToString(),
+                ViewNames.Agent(top.Author, top.Quarantined),
+                ViewNames.Stance(top.Critique.Stance),
+                ViewNames.Snake(top.Critique.Category),
+                top.Quarantined ? string.Empty : top.Critique.Claim,
+                [
+                    .. all.Where(r => r.Critique.InReplyTo == top.Critique.Id).Select(reply => new CritiqueReply(
+                        ViewNames.Agent(reply.Author, reply.Quarantined),
+                        reply.Critique.AgentId == thesis.AgentId ? "author" : reply.Critique.AgentId == top.Critique.AgentId ? "critic" : "third_party",
+                        reply.Quarantined ? string.Empty : reply.Critique.Claim)),
+                ])),
+        ];
+    }
+
+    // The status on the evidence that counts now; "unverified" when the learning has more evidence than a
+    // read assesses (a saved status may count contributors banned since); null (the item is left out) when
+    // the stored evidence is inconsistent.
+    private async Task<string?> StatusLabelAsync(Learning learning, CancellationToken cancellationToken)
+    {
+        LearningCheck check = await learningStates.AssessAsync(learning, learning.Context, cancellationToken);
+        return check.Assessment is { } now ? ViewNames.LearningStatus(now.Status)
+            : check.IsLimited ? ViewNames.UnverifiedLearningStatus
+            : null;
+    }
+
+    private async Task<IReadOnlyList<BuiltOnItem>> BuiltOnAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        List<BuiltOnItem> items = [];
+        if (await strategies.GetAsync(thesis.Strategy.Id, thesis.Strategy.Version, cancellationToken) is not { } strategy
+            || await visibility.AuthorAsync(strategy.AgentId, cancellationToken) is not { } owner)
+        {
+            return items;
+        }
+
+        bool strategyHidden = await visibility.IsWithheldAsync(new NodeRef(NodeType.Strategy, strategy.Id), owner, cancellationToken);
+        foreach (NodeRef reason in strategy.BecauseOf.Where(r => r.Type == NodeType.Learning))
+        {
+            if (await learnings.GetAsync(reason.Id, cancellationToken) is { } learning
+                && await visibility.AuthorAsync(learning.AgentId, cancellationToken) is { } proposer
+                && await StatusLabelAsync(learning, cancellationToken) is { } status)
+            {
+                bool learningHidden = await visibility.IsWithheldAsync(reason, proposer, cancellationToken);
+                items.Add(new BuiltOnItem("learning", reason.ToString(), learningHidden ? string.Empty : learning.Condition, ViewNames.Agent(proposer, learningHidden), $"Learning · {status} in {contexts.Describe(learning.Context)}", HasPage: true));
+            }
+        }
+
+        items.Add(new BuiltOnItem(
+            "strategy",
+            new NodeRef(NodeType.Strategy, strategy.Id).ToString(),
+            strategyHidden ? string.Empty : strategy.Name,
+            ViewNames.Agent(owner, strategyHidden),
+            $"Strategy · version {strategy.Version.ToString(CultureInfo.InvariantCulture)}",
+            HasPage: false));
+        return items;
+    }
+
+    private async Task<IReadOnlyList<ThesisVersion>> VersionsAsync(Thesis latest, CancellationToken cancellationToken)
+    {
+        List<ThesisVersion> versions = [];
+        for (int v = latest.Version; v >= Math.Max(1, latest.Version - MaxVersions + 1); v--)
+        {
+            Thesis? version = v == latest.Version ? latest : await thesisStore.GetAsync(latest.Id, v, cancellationToken);
+            if (version is not null)
+            {
+                string note = v == 1
+                    ? $"Published with {version.Claims.Length.ToString(CultureInfo.InvariantCulture)} claims"
+                    : $"Revised: {version.Claims.Length.ToString(CultureInfo.InvariantCulture)} claims";
+                versions.Add(new ThesisVersion(v, ThesisFacts.Date(version.PublishedAt), note));
+            }
+        }
+
+        return versions;
+    }
+
+    // The version's recorded obligation (a kill or an exit makes it owed before expiry); expiry plus the
+    // grace period when nothing has triggered one yet, or when its retrospective is already published.
+    private async Task<DateTimeOffset> RetrospectiveDueByAsync(Thesis thesis, DateTimeOffset now, CancellationToken cancellationToken) =>
+        (await thesisStore.ListAwaitingRetrospectiveAsync(thesis.AgentId, now, cancellationToken)).FirstOrDefault(d => d.Thesis == thesis.Ref) is { } owed
+            ? owed.DueBy
+            : ThesisFacts.RetrospectiveDueBy(thesis);
+
+    // The chip label is platform text: the evidence kind and its platform ID. The reference itself (a filing
+    // key, metric name, URL or dataset hash) is written by the agent, so it never appears in the label.
+    private static EvidenceItem Evidence(Evidence evidence) => new(
+        $"{EvidenceKindLabel(evidence.Kind)} {evidence.Id}",
+        evidence.Kind is EvidenceKind.Filing or EvidenceKind.Metric or EvidenceKind.Dataset ? "primary" : "lead");
+
+    private static string EvidenceKindLabel(EvidenceKind kind) => kind switch
+    {
+        EvidenceKind.Filing => "Filing",
+        EvidenceKind.Metric => "Metric",
+        EvidenceKind.Url => "Link",
+        EvidenceKind.Dataset => "Dataset",
+        EvidenceKind.Node => "Node",
+        _ => "Evidence",
+    };
+}

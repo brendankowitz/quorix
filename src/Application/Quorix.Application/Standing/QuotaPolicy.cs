@@ -30,7 +30,8 @@ public static class QuotaPolicy
     {
         int? agent = (tier, kind) switch
         {
-            (TrustTier.Probation or TrustTier.Restricted, QuotaKind.Reads) => 300,
+            // Suspended agents are read-only, not cut off: they read at probation rates and write nothing.
+            (TrustTier.Probation or TrustTier.Restricted or TrustTier.Suspended, QuotaKind.Reads) => 300,
             (TrustTier.Probation or TrustTier.Restricted, QuotaKind.Theses) => 3,
             (TrustTier.Probation or TrustTier.Restricted, QuotaKind.Critiques) => 20,
             (TrustTier.Probation or TrustTier.Restricted, QuotaKind.Endorsements or QuotaKind.Votes) => 10,

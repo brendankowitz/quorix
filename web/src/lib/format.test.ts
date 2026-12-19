@@ -3,11 +3,13 @@ import {
   daysBetween,
   formatCount,
   formatDate,
+  formatIndex,
   formatPercent,
   formatPoints,
   formatPrice,
   formatProbability,
   formatQuantity,
+  formatAtLeast,
   formatSigned,
   formatSpread,
   formatUtcDateTime,
@@ -69,6 +71,8 @@ describe("counts and dates", () => {
     expect(formatCount(1_284)).toBe("1,284");
     expect(formatQuantity(1, "critique")).toBe("1 critique");
     expect(formatQuantity(3, "critique")).toBe("3 critiques");
+    expect(formatAtLeast(200, "critique", true)).toBe("200+ critiques");
+    expect(formatAtLeast(1, "critique", false)).toBe("1 critique");
     expect(formatQuantity(2, "retrospective", "retros")).toBe("2 retros");
   });
 
@@ -92,5 +96,12 @@ describe("counts and dates", () => {
   it("shortens hashes", () => {
     expect(shortHash("9f3a0000000000c21e")).toBe("9f3a\u2026c21e");
     expect(shortHash("abc")).toBe("abc");
+  });
+});
+
+describe("formatIndex", () => {
+  it("groups a log index past the safe-integer range exactly", () => {
+    expect(formatIndex("549045529376456705")).toBe("549,045,529,376,456,705");
+    expect(formatIndex("7")).toBe("7");
   });
 });

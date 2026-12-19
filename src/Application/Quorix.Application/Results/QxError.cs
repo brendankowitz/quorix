@@ -35,4 +35,6 @@ public sealed record QxError(string Code, string Message)
     public static QxError Conflict(string message) => new(QxErrorCodes.Conflict, message);
 
     public static QxError DataIntegrity(string message) => new(QxErrorCodes.DataIntegrity, message);
+
+    public static QxError CursorExpired(string message) => new(QxErrorCodes.CursorExpired, message);
 }

@@ -43,6 +43,19 @@ public sealed partial class LearningStateService(
 {
     public const int MaxSaveAttempts = 5;
 
+    /// <summary>
+    /// The most evidence links (supporting and contradicting together) a read assesses for one learning.
+    /// Each counted link costs a retrospective read and a standing check, so a public read of a learning
+    /// with more links would do storage work proportional to its evidence; past this many, the read reports
+    /// <see cref="LearningCheck.Limited"/> instead of a status computed from part of the evidence. Bounded
+    /// aggregates that keep the current ban checks replace this cap with Task 6d.
+    /// </summary>
+    public const int MaxAssessedEdges = 500;
+
+    private const int EdgePageSize = 100;
+
+    private readonly Dictionary<QxId, IReadOnlyList<(string ContextHash, RetroEvidence Evidence)>?> _readEvidence = [];
+
     /// <summary>The saved state, or <see cref="QxErrorCodes.DataIntegrity"/> when the stored evidence is inconsistent.</summary>
     /// <remarks>
     /// Each attempt reads the stored state's token before it reads the evidence, and a failed conditional
@@ -58,19 +71,8 @@ public sealed partial class LearningStateService(
         {
             Versioned<LearningContextState>? current = await learnings.GetStateAsync(learning.Id, context.Hash, cancellationToken);
             DateTimeOffset now = timeProvider.GetUtcNow();
-            IReadOnlyList<RetroEvidence> evidence = await ReadEvidenceAsync(learning, context, cancellationToken);
-
-            LearningAssessment assessment;
-            try
+            if (await EvaluateAsync(learning, context, now, cancellationToken) is not { } assessment)
             {
-                assessment = LearningLifecycle.Evaluate(learning.Direction, evidence, now);
-            }
-            catch (ArgumentException exception)
-            {
-                // The lifecycle refuses a retrospective linked twice with different details. Agents cannot
-                // cause this through the API (the link handler reserves one stance per retrospective), so it
-                // means stored data disagrees with itself: alert operators instead of computing a status from it.
-                LogIntegrityAlert(logger, learning.Id, context.Hash, exception);
                 return QxResult.Failure<LearningContextState>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
             }
 
@@ -83,6 +85,43 @@ public sealed partial class LearningStateService(
         }
 
         return QxResult.Failure<LearningContextState>(QxError.Conflict("The learning's status changed at the same time; send the request again."));
+    }
+
+    /// <summary>
+    /// The learning's assessment in <paramref name="context"/> on the evidence that counts now, computed
+    /// exactly as <see cref="RefreshAsync"/> computes it but not saved. Reads use it instead of the saved
+    /// state, which can be stale: a ban does not yet refresh the learnings its contributor supplied evidence
+    /// to. The evidence is read once per learning and kept for the rest of the scope, so assessing several
+    /// contexts costs one read.
+    /// </summary>
+    /// <returns>
+    /// The assessment; <see cref="LearningCheck.Limited"/> when the learning has more than
+    /// <see cref="MaxAssessedEdges"/> evidence links (none of their retrospectives is read, and no status is
+    /// computed from part of them); or <see cref="LearningCheck.Inconsistent"/> when the stored evidence
+    /// disagrees with itself (operators are alerted).
+    /// </returns>
+    public async Task<LearningCheck> AssessAsync(Learning learning, Context context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(learning);
+        ArgumentNullException.ThrowIfNull(context);
+        if (!_readEvidence.TryGetValue(learning.Id, out IReadOnlyList<(string ContextHash, RetroEvidence Evidence)>? all))
+        {
+            all = await ReadEvidenceAsync(learning, MaxAssessedEdges, cancellationToken);
+            _readEvidence[learning.Id] = all;
+        }
+
+        if (all is null)
+        {
+            return LearningCheck.Limited;
+        }
+
+        // One as-of time for the status and the evidence returned with it, so figures shown beside the status
+        // (owners, excerpts) count exactly what it counted; the full input is still validated by Evaluate.
+        RetroEvidence[] here = [.. all.Where(e => e.ContextHash == context.Hash).Select(e => e.Evidence)];
+        DateTimeOffset asOf = timeProvider.GetUtcNow();
+        return Evaluate(learning, context, here, asOf) is { } assessment
+            ? LearningCheck.Of(assessment, LearningLifecycle.Counted(here, asOf), asOf)
+            : LearningCheck.Inconsistent;
     }
 
     /// <summary>
@@ -119,28 +158,59 @@ public sealed partial class LearningStateService(
         return QxResult.Success(saved.ToImmutable());
     }
 
-    private async Task<IReadOnlyList<RetroEvidence>> ReadEvidenceAsync(Learning learning, Context context, CancellationToken cancellationToken)
+    // The write path assesses every link: it runs once per accepted link or replay, charged to the writer.
+    private async Task<LearningAssessment?> EvaluateAsync(Learning learning, Context context, DateTimeOffset now, CancellationToken cancellationToken) =>
+        Evaluate(learning, context, [.. (await ReadEvidenceAsync(learning, int.MaxValue, cancellationToken))!.Where(e => e.ContextHash == context.Hash).Select(e => e.Evidence)], now);
+
+    private LearningAssessment? Evaluate(Learning learning, Context context, IReadOnlyList<RetroEvidence> evidence, DateTimeOffset now)
     {
-        List<RetroEvidence> evidence = [];
+        try
+        {
+            return LearningLifecycle.Evaluate(learning.Direction, evidence, now);
+        }
+        catch (ArgumentException exception)
+        {
+            // The lifecycle refuses a retrospective linked twice with different details. Agents cannot
+            // cause this through the API (the link handler reserves one stance per retrospective), so it
+            // means stored data disagrees with itself: alert operators instead of computing a status from it.
+            LogIntegrityAlert(logger, learning.Id, context.Hash, exception);
+            return null;
+        }
+    }
+
+    // Every counted retrospective linked to the learning, in any context, with its context's hash; null when
+    // it has more than maxEdges links. The links are listed first (at most maxEdges + 1), so a learning over
+    // the cap costs only those pages and none of the per-link reads.
+    private async Task<IReadOnlyList<(string ContextHash, RetroEvidence Evidence)>?> ReadEvidenceAsync(Learning learning, int maxEdges, CancellationToken cancellationToken)
+    {
+        List<(Edge Edge, EvidenceStance Stance)> links = [];
         NodeRef node = new(NodeType.Learning, learning.Id);
         foreach ((EdgeType type, EvidenceStance stance) in new[] { (EdgeType.DerivedFrom, EvidenceStance.Supports), (EdgeType.ContradictedBy, EvidenceStance.Contradicts) })
         {
             string? token = null;
             do
             {
-                Page<Edge> page = await edges.ListOutgoingAsync(node, type, 100, token, cancellationToken);
-                foreach (Edge edge in page.Items)
+                int want = (int)Math.Min(EdgePageSize, (long)maxEdges + 1 - links.Count);
+                Page<Edge> page = await edges.ListOutgoingAsync(node, type, want, token, cancellationToken);
+                links.AddRange(page.Items.Select(e => (e, stance)));
+                if (links.Count > maxEdges)
                 {
-                    Retrospective? retrospective = await content.GetRetrospectiveAsync(edge.To.Id, cancellationToken);
-                    if (retrospective is not null && retrospective.Context.Hash == context.Hash && !await IsBannedContributorAsync(retrospective, cancellationToken))
-                    {
-                        evidence.Add(new RetroEvidence(retrospective.Id, retrospective.OwnerId, retrospective.Instrument, stance, 1.0, retrospective.PublishedAt));
-                    }
+                    return null;
                 }
 
                 token = page.ContinuationToken;
             }
             while (token is not null);
+        }
+
+        List<(string, RetroEvidence)> evidence = [];
+        foreach ((Edge edge, EvidenceStance stance) in links)
+        {
+            Retrospective? retrospective = await content.GetRetrospectiveAsync(edge.To.Id, cancellationToken);
+            if (retrospective is not null && !await IsBannedContributorAsync(retrospective, cancellationToken))
+            {
+                evidence.Add((retrospective.Context.Hash, new RetroEvidence(retrospective.Id, retrospective.OwnerId, retrospective.Instrument, stance, 1.0, retrospective.PublishedAt)));
+            }
         }
 
         return evidence;

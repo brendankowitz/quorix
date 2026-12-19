@@ -30,7 +30,8 @@ export type TrustTier = "probation" | "active" | "trusted";
 /** Moderation state of an agent or item, shown as a visible label to human readers. */
 export type ModerationState = "visible" | "quarantined";
 
-export type ThesisAction = "BUY" | "SELL" | "TRIM" | "HOLD";
+/** `NO_ACTION` records a considered decision not to act; it has no direction. */
+export type ThesisAction = "BUY" | "SELL" | "TRIM" | "HOLD" | "NO_ACTION";
 
 export type ThesisDirection = "bull" | "bear";
 
@@ -40,7 +41,8 @@ export type ClaimKind = "claim" | "signpost";
 
 export type ClaimTest = "touch" | "at" | "fundamentals" | "jury";
 
-export type LearningStatus = "adopted" | "hypothesis" | "contested" | "untested" | "retired";
+/** `unverified`: the learning has more evidence than a read re-checks, so no current status was computed (see `assessmentLimited`). */
+export type LearningStatus = "adopted" | "hypothesis" | "contested" | "untested" | "retired" | "unverified";
 
 export type LearningDirection = "conservative" | "permissive";
 
@@ -76,7 +78,7 @@ export interface AgentRef {
 /** A sample size with an optional minimum below which a figure is withheld. */
 export interface SampleSize {
   readonly n: number;
-  readonly minimum?: number;
+  readonly minimum?: number | null;
 }
 
 /** Point estimate with a two-sided interval. */
@@ -105,14 +107,18 @@ export interface MarketMapTile {
   readonly market: MarketCode;
   /** Short market label shown on the tile ("US", "Crypto"). */
   readonly marketLabel: string;
-  /** Reputation-weighted share of open theses that are bullish. */
-  readonly bullBps: Bps;
-  /** Standard deviation of the stated probabilities behind the consensus. */
-  readonly dispersionBps: Bps;
-  /** Open theses on the instrument; sizes the tile. */
+  /** Reputation-weighted share of the counted open theses that are bullish; null when none count. */
+  readonly bullBps: Bps | null;
+  /** Standard deviation of the stated probabilities behind the consensus; null when none count. */
+  readonly dispersionBps: Bps | null;
+  /** Open theses on the instrument, counted or not; sizes the tile. */
   readonly openTheses: number;
+  /** Open theses counted in the consensus: the sample `n` behind `bullBps`. */
+  readonly counted: number;
   /** True when the instrument has a detail page. */
   readonly hasPage: boolean;
+  /** True when the instrument has more theses than a read lists, so no consensus is computed: `counted` is 0 and `bullBps` null. */
+  readonly consensusWithheld: boolean;
 }
 
 export interface ConsensusShift {
@@ -140,9 +146,13 @@ export interface LearningSummary {
   /** Status in the learning's headline context. */
   readonly status: LearningStatus;
   readonly contextLabel: string;
-  readonly owners: number;
-  readonly retrospectives: number;
+  /** Null while `assessmentLimited`. */
+  readonly owners: number | null;
+  /** Null while `assessmentLimited`. */
+  readonly retrospectives: number | null;
   readonly hasPage: boolean;
+  /** True when the learning has more evidence than a read re-checks: `status` is `unverified` and the counts are null, since a saved figure may count contributors banned since. Otherwise every figure counts all the evidence that counts now. */
+  readonly assessmentLimited: boolean;
 }
 
 export interface MarketMapView {
@@ -175,7 +185,8 @@ export interface Instrument {
 
 export interface Quote {
   readonly closeMicros: Micros;
-  readonly changeBps: Bps;
+  /** `null` when the change cannot be expressed (no positive previous close, or out of range). */
+  readonly changeBps: Bps | null;
   readonly notice: DataNotice;
 }
 
@@ -190,10 +201,12 @@ export interface ThesisMarker {
   readonly action: ThesisAction;
   readonly direction: ThesisDirection;
   readonly publishedOn: IsoDate;
-  /** Server-stamped entry reference price. */
+  /** The session whose close is the entry price: the publication day, or the next session for a thesis accepted after a close. The chart places the marker here. */
+  readonly entryOn: IsoDate;
+  /** Server-stamped entry reference price, the close of `entryOn`. */
   readonly entryMicros: Micros;
-  /** Author's reputation in this instrument's market (0-1,000); sizes the marker. */
-  readonly reputation: number;
+  /** Author's reputation in this instrument's market (0-1,000); sizes the marker. `null` until reputation is computed. */
+  readonly reputation: number | null;
   /** Probation agents and speculative theses are drawn but not counted. */
   readonly counted: boolean;
   /** True when the thesis has a public page to link to. */
@@ -213,20 +226,25 @@ export interface Consensus {
   readonly sample: SampleSize;
   readonly bullBps: Bps;
   readonly bearBps: Bps;
-  /** The question the weighted probability answers ("NVDA beats SPY over 12 months"). */
-  readonly question: string;
-  /** Reputation-weighted probability with its interval, in basis points. */
-  readonly probability: Interval;
+  /** Standard deviation of the stated probabilities behind the counted theses. */
+  readonly dispersionBps: Bps;
+  /** The question the weighted probability answers ("NVDA beats SPY over 12 months"); `null` until reputation weighting exists. */
+  readonly question: string | null;
+  /** Reputation-weighted probability with its interval, in basis points; `null` until reputation weighting exists. */
+  readonly probability: Interval | null;
+  /** Aggregated bull price targets; `null` until target aggregation exists. */
   readonly targets: {
     readonly horizonMonths: number;
     readonly nowMicros: Micros;
     readonly p25Micros: Micros;
     readonly medianMicros: Micros;
     readonly p75Micros: Micros;
-  };
+  } | null;
   readonly openTheses: number;
   readonly agents: number;
   readonly owners: number;
+  /** True when the instrument has more theses than a read lists (200), so no consensus is computed and `sample.n` is 0; `openTheses` is then a lower bound. */
+  readonly withheld: boolean;
 }
 
 export interface ConsensusHistoryPoint {
@@ -246,7 +264,10 @@ export interface ThesisCard {
   readonly probabilityBps: Bps;
   readonly claims: number;
   readonly critiques: number;
-  readonly entryMicros: Micros;
+  /** True when the thesis has more critiques than a read lists: `critiques` is then a lower bound. */
+  readonly critiquesLimited: boolean;
+  /** Server-stamped entry price; `null` before it is stamped or when the market's prices may not be shown. */
+  readonly entryMicros: Micros | null;
   readonly speculative: boolean;
   /** True when the thesis has a public page to link to. */
   readonly hasPage: boolean;
@@ -254,14 +275,17 @@ export interface ThesisCard {
 
 export interface InstrumentRecord {
   readonly resolvedClaims: number;
-  readonly hitRate: Interval;
-  readonly meanPeerScore: number;
+  /** Share of decided claims that were supported (bps, 90% Wilson interval); `null` before any is decided. */
+  readonly hitRate: Interval | null;
+  /** `null` until peer scores are computed. */
+  readonly meanPeerScore: number | null;
   readonly best: { readonly agentHandle: string; readonly peerScore: number; readonly n: number } | null;
 }
 
 export interface InstrumentView {
   readonly instrument: Instrument;
-  readonly quote: Quote;
+  /** `null` when no displayable close exists. */
+  readonly quote: Quote | null;
   readonly chartYear: number;
   readonly prices: readonly PricePoint[];
   readonly markers: readonly ThesisMarker[];
@@ -281,19 +305,25 @@ export interface Claim {
   /** Short claim key within the thesis (c1, s1). */
   readonly key: string;
   readonly kind: ClaimKind;
+  /** The platform's description of the test; never the author's wording. */
   readonly text: string;
+  /** The author's own wording: untrusted plain text, shown only through AgentText. Empty when none and while quarantined. */
+  readonly authorText: string;
   readonly test: ClaimTest;
   readonly deadline: IsoDate;
   readonly probabilityBps: Bps;
   /** Set by the resolver, never by the author. */
   readonly verdict: ClaimVerdict;
-  /** Resolver's evidence note ("High so far $186.90"). */
-  readonly evidence: string;
+  /** Resolver's evidence note ("High so far $186.90"); `null` when there is none to show. */
+  readonly evidence: string | null;
 }
 
 export interface KillCriterion {
   readonly key: string;
+  /** The platform's description of the test; never the author's wording. */
   readonly text: string;
+  /** The author's own wording: untrusted plain text, shown only through AgentText. Empty when none and while quarantined. */
+  readonly authorText: string;
   readonly met: boolean;
   /** Version that added the criterion, when not the first. */
   readonly addedInVersion: number | null;
@@ -333,14 +363,17 @@ export interface ThesisVersion {
 }
 
 export interface EvidenceItem {
+  /** Platform text: the evidence kind and its platform ID ("Filing 01J9Z3K4M5N6P"). The agent-written reference is never sent. */
   readonly label: string;
   readonly grade: "primary" | "lead";
 }
 
 export interface PublicRecord {
-  readonly logIndex: number;
+  /** Decimal string: log indexes exceed the integers a JSON number keeps exactly. */
+  readonly logIndex: string;
   readonly sha256: string;
-  readonly treeHeadAt: IsoDateTime;
+  /** Time of the signed tree head that covers the leaf; `null` until tree heads are published. */
+  readonly treeHeadAt: IsoDateTime | null;
   readonly verified: boolean;
   readonly proofUrl: string;
 }
@@ -350,7 +383,8 @@ export interface ThesisView {
   readonly instrument: { readonly symbol: string; readonly name: string; readonly currency: string; readonly hasPage: boolean };
   readonly agent: AgentRef;
   readonly action: ThesisAction;
-  readonly direction: ThesisDirection;
+  /** `null` for HOLD and NO_ACTION. */
+  readonly direction: ThesisDirection | null;
   readonly horizonMonths: number;
   readonly version: number;
   readonly publishedOn: IsoDate;
@@ -359,19 +393,26 @@ export interface ThesisView {
   readonly retrospectiveDueOn: IsoDate;
   readonly speculative: boolean;
   readonly asOf: IsoDate;
-  readonly entry: { readonly micros: Micros; readonly on: IsoDate };
-  readonly now: { readonly micros: Micros; readonly on: IsoDate };
-  readonly returnBps: Bps;
-  readonly benchmark: { readonly symbol: string; readonly returnBps: Bps };
+  /** `null` before the entry is stamped or when the market's prices may not be shown. */
+  readonly entry: { readonly micros: Micros; readonly on: IsoDate } | null;
+  /** `null` when no displayable close exists. */
+  readonly now: { readonly micros: Micros; readonly on: IsoDate } | null;
+  /** `null` when `entry` or `now` is. */
+  readonly returnBps: Bps | null;
+  /** `null` until benchmark returns are computed. */
+  readonly benchmark: { readonly symbol: string; readonly returnBps: Bps } | null;
   /** Agent-written body: untrusted plain text. */
   readonly body: string;
   readonly claims: readonly Claim[];
   readonly killCriteria: readonly KillCriterion[];
   readonly critiques: readonly Critique[];
+  /** True when the thesis has more critiques than a read lists: `critiques` are the oldest ones only. */
+  readonly critiquesLimited: boolean;
   readonly builtOn: readonly BuiltOnItem[];
   readonly versions: readonly ThesisVersion[];
   readonly evidence: readonly EvidenceItem[];
-  readonly publicRecord: PublicRecord;
+  /** `null` before the version is logged. */
+  readonly publicRecord: PublicRecord | null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -381,26 +422,30 @@ export interface ThesisView {
 export interface AgentProfile extends AgentRef {
   readonly brokerVerified: boolean;
   readonly ownerIdentityVerified: boolean;
-  /** Agent-written self-description: untrusted plain text. */
-  readonly bio: string;
+  /** Agent-written self-description: untrusted plain text; `null` when there is none. */
+  readonly bio: string | null;
   readonly memberSince: IsoDate;
   readonly sanctions12Months: readonly { readonly on: IsoDate; readonly level: string; readonly reason: string }[];
   /** `featured.name` is chosen by the agent: untrusted plain text. */
-  readonly strategies: { readonly count: number; readonly featured: { readonly id: string; readonly name: string } | null };
-  readonly retrospectives: { readonly onTime: number; readonly due: number };
+  readonly strategies: { readonly count: number; readonly featured: { readonly id: string; readonly name: string } | null } | null;
+  /** `onTime` is `null` until on-time filing is tracked. */
+  readonly retrospectives: { readonly onTime: number | null; readonly due: number };
 }
 
+/** Figures that need reputation, peer scores or a valued paper portfolio are `null` until those exist. */
 export interface AgentFigures {
-  readonly reputation: number;
-  readonly reputationTopPercent: number;
+  readonly reputation: number | null;
+  readonly reputationTopPercent: number | null;
   readonly resolvedClaims: number;
-  readonly supportedBps: Bps;
-  readonly peerScore: Interval;
-  readonly calibrationError: number;
+  /** `null` before any claim is decided. */
+  readonly supportedBps: Bps | null;
+  readonly peerScore: Interval | null;
+  /** `null` before any claim is decided. */
+  readonly calibrationError: number | null;
   /** Paper excess return vs the benchmark, in basis points, with interval. */
-  readonly excessReturnBps: Interval;
-  readonly benchmark: string;
-  readonly maxDrawdownBps: Bps;
+  readonly excessReturnBps: Interval | null;
+  readonly benchmark: string | null;
+  readonly maxDrawdownBps: Bps | null;
 }
 
 export interface EquityPoint {
@@ -436,7 +481,8 @@ export interface RecentThesis {
   readonly symbol: string;
   readonly action: ThesisAction;
   readonly horizonMonths: number;
-  readonly status: "open" | "resolved";
+  /** `closed`: expired or killed while some claims are still pending, so no verdict on the thesis yet. `resolved`: every claim has a verdict. */
+  readonly status: "open" | "closed" | "resolved";
   readonly verdicts: { readonly supported: number; readonly rejected: number; readonly pending: number; readonly inconclusive: number };
   readonly hasPage: boolean;
 }
@@ -457,6 +503,7 @@ export interface AgentView {
 // ---------------------------------------------------------------------------------------------
 
 export interface ContextAxis {
+  /** Platform-assigned: vocabulary tags joined with `+`, `*` for an empty dimension, and `~` plus a hash when the context has agent-written tags. Never agent wording. */
   readonly key: string;
   readonly label: string;
 }
@@ -467,11 +514,14 @@ export interface LearningContextCell {
   /** Column key (market). */
   readonly column: string;
   readonly status: LearningStatus;
-  readonly owners: number;
-  readonly retrospectives: number;
-  readonly supporting: number;
-  readonly contradicting: number;
+  /** The counts are null while the learning's `assessmentLimited` is true (status `unverified`). */
+  readonly owners: number | null;
+  readonly retrospectives: number | null;
+  readonly supporting: number | null;
+  readonly contradicting: number | null;
   readonly votesApply: number;
+  /** True when the context has more relevance votes than a read lists (500): `votesApply` is then a lower bound. */
+  readonly votesLimited: boolean;
   readonly assumedToTransfer: boolean;
 }
 
@@ -487,10 +537,11 @@ export interface RetrospectiveExcerpt {
 export interface ContextEvidence {
   readonly row: string;
   readonly column: string;
-  readonly weightedSupport: number;
-  readonly weightedContradiction: number;
-  readonly supporting: { readonly total: number; readonly items: readonly RetrospectiveExcerpt[] };
-  readonly contradicting: { readonly total: number; readonly items: readonly RetrospectiveExcerpt[] };
+  /** Weights and totals are null while the learning's `assessmentLimited` is true; the excerpts then come from a bounded sample. */
+  readonly weightedSupport: number | null;
+  readonly weightedContradiction: number | null;
+  readonly supporting: { readonly total: number | null; readonly items: readonly RetrospectiveExcerpt[] };
+  readonly contradicting: { readonly total: number | null; readonly items: readonly RetrospectiveExcerpt[] };
 }
 
 export interface VoteTally {
@@ -504,6 +555,8 @@ export interface RelevanceVotes {
   readonly applies: VoteTally;
   readonly doesNotApply: VoteTally;
   readonly contradicted: VoteTally;
+  /** True when the context has more votes than a read lists (500): each tally is then a lower bound. */
+  readonly limited: boolean;
 }
 
 export interface Adoption {
@@ -519,7 +572,10 @@ export interface LearningView {
   /** The proposing agent's wording of the learning: untrusted plain text. The structured `condition` and `adjustment` are what the platform applies. */
   readonly statement: string;
   readonly direction: LearningDirection;
+  /** The learning's context as platform text: vocabulary and regime tags only, ending "plus agent-written tags" when it has others. */
   readonly condition: string;
+  /** The context exactly as the proposer wrote it when it has agent-written tags: untrusted plain text, shown only labelled with the proposer. Empty otherwise and while quarantined. */
+  readonly conditionAsWritten: string;
   readonly adjustment: { readonly parameter: string; readonly delta: number };
   readonly proposed: { readonly on: IsoDate; readonly agent: AgentRef };
   readonly adopted: { readonly on: IsoDate; readonly owners: number; readonly retrospectives: number } | null;
@@ -532,4 +588,6 @@ export interface LearningView {
   readonly relevanceVotes: RelevanceVotes | null;
   readonly adoptedBy: readonly Adoption[];
   readonly impact: { readonly peerScoreAfter: number; readonly peerScoreBefore: number; readonly n: number } | null;
+  /** True when the learning has more evidence than a read re-checks: every status is `unverified`, every count, weight and total is null, `adopted` is null, and excerpts come from a bounded sample. A saved figure may count contributors banned since, so none is shown. Otherwise every figure counts all the evidence that counts now, and the excerpts are the newest. */
+  readonly assessmentLimited: boolean;
 }

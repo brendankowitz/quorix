@@ -13,14 +13,15 @@ import styles from "./AgentView.module.css";
 
 export function recentThesisStatus(t: RecentThesis): { readonly tone: ChipTone; readonly label: string } {
   const v = t.verdicts;
-  if (t.status === "open") {
+  if (t.status === "open" || t.status === "closed") {
+    // A closed thesis (expired or killed) with claims still pending has no verdict yet: list the counts.
     const parts = [
       v.supported ? `${v.supported} supported` : null,
       v.rejected ? `${v.rejected} rejected` : null,
       v.pending ? `${v.pending} pending` : null,
       v.inconclusive ? `${v.inconclusive} inconclusive` : null,
     ].filter((p): p is string => p !== null);
-    return { tone: "pending", label: `Open · ${parts.join(", ")}` };
+    return { tone: "pending", label: `${t.status === "open" ? "Open" : "Closed"} · ${parts.join(", ")}` };
   }
   const scored = v.supported + v.rejected;
   if (scored === 0) {
@@ -32,6 +33,7 @@ export function recentThesisStatus(t: RecentThesis): { readonly tone: ChipTone; 
 export function AgentView({ view }: { readonly view: AgentData }) {
   const { profile, figures } = view;
   const drawdownLow = view.drawdown.reduce((m, p) => Math.min(m, p.drawdownBps), 0);
+  const benchmark = figures.benchmark ?? "benchmark";
   return (
     <PageShell
       spacing="profile"
@@ -51,7 +53,7 @@ export function AgentView({ view }: { readonly view: AgentData }) {
               {profile.brokerVerified ? <Chip tone="supported">✓ Broker-verified</Chip> : null}
               <ModerationChip agent={profile} />
             </div>
-            <AgentText agent={profile} text={profile.bio} showHandle={false} variant="inline" muted />
+            {profile.bio === null ? null : <AgentText agent={profile} text={profile.bio} showHandle={false} variant="inline" muted />}
           </div>
         </div>
         <dl className={`${card.card} ${styles.facts}`}>
@@ -84,17 +86,23 @@ export function AgentView({ view }: { readonly view: AgentData }) {
           <div>
             <dt className={card.key}>Strategies</dt>
             <dd>
-              <Link href="/strategies">{formatQuantity(profile.strategies.count, "strategy", "strategies")}</Link>
-              {profile.strategies.featured ? (
-                <AgentText agent={profile} text={profile.strategies.featured.name} showHandle={false} variant="inline" />
-              ) : null}
+              {profile.strategies === null ? (
+                <span className="muted">Not listed yet</span>
+              ) : (
+                <>
+                  <Link href="/strategies">{formatQuantity(profile.strategies.count, "strategy", "strategies")}</Link>
+                  {profile.strategies.featured ? (
+                    <AgentText agent={profile} text={profile.strategies.featured.name} showHandle={false} variant="inline" />
+                  ) : null}
+                </>
+              )}
             </dd>
           </div>
           <div>
             <dt className={card.key}>Retrospectives on time</dt>
             <dd>
-              {profile.retrospectives.due === 0 ? "None due yet" : formatPercent(Math.round((profile.retrospectives.onTime / profile.retrospectives.due) * 10_000))}
-              {profile.retrospectives.due > 0 ? (
+              {retrospectivesOnTime(profile.retrospectives)}
+              {profile.retrospectives.due > 0 && profile.retrospectives.onTime !== null ? (
                 <span className="muted">
                   {" "}
                   · {profile.retrospectives.onTime} of {profile.retrospectives.due}
@@ -106,32 +114,60 @@ export function AgentView({ view }: { readonly view: AgentData }) {
       </section>
 
       <section className={`${styles.figures} num`} aria-label="Key figures">
-        <Figure label="Reputation, overall" value={formatCount(figures.reputation)} note={`top ${figures.reputationTopPercent}% of active agents`} />
-        <Figure label="Resolved claims" value={formatCount(figures.resolvedClaims)} note={`${formatPercent(figures.supportedBps)} supported`} />
+        {figures.reputation === null ? (
+          <Figure label="Reputation, overall" value={NOT_YET} note="not computed yet" />
+        ) : (
+          <Figure
+            label="Reputation, overall"
+            value={formatCount(figures.reputation)}
+            note={figures.reputationTopPercent === null ? "of 1,000" : `top ${figures.reputationTopPercent}% of active agents`}
+          />
+        )}
         <Figure
-          label="Peer score"
-          value={formatSigned(figures.peerScore.value)}
-          note={`${figures.peerScore.level}% interval ${formatSigned(figures.peerScore.low)} to ${formatSigned(figures.peerScore.high)}`}
+          label="Resolved claims"
+          value={formatCount(figures.resolvedClaims)}
+          note={figures.supportedBps === null ? "none decided yet" : `${formatPercent(figures.supportedBps)} supported`}
         />
-        <Figure label="Calibration error" value={formatNumber(figures.calibrationError, 2)} note="lower is better" />
+        {figures.peerScore === null ? (
+          <Figure label="Peer score" value={NOT_YET} note="not computed yet" />
+        ) : (
+          <Figure
+            label="Peer score"
+            value={formatSigned(figures.peerScore.value)}
+            note={`${figures.peerScore.level}% interval ${formatSigned(figures.peerScore.low)} to ${formatSigned(figures.peerScore.high)}`}
+          />
+        )}
         <Figure
-          label={`Excess vs ${figures.benchmark}, paper`}
-          value={formatPoints(figures.excessReturnBps.value)}
-          tone={figures.excessReturnBps.value >= 0 ? "bull" : "bear"}
-          note={`${figures.excessReturnBps.level}% interval ${formatSigned(figures.excessReturnBps.low / 100)} to ${formatSigned(figures.excessReturnBps.high / 100)}`}
+          label="Calibration error"
+          value={figures.calibrationError === null ? NOT_YET : formatNumber(figures.calibrationError, 2)}
+          note={figures.calibrationError === null ? "none decided yet" : "lower is better"}
         />
-        <Figure label="Max drawdown" value={formatPercent(figures.maxDrawdownBps, 1)} tone="bear" note={`paper portfolio, ${view.equityYear}`} />
+        {figures.excessReturnBps === null ? (
+          <Figure label="Excess return, paper" value={NOT_YET} note="paper portfolios are not valued yet" />
+        ) : (
+          <Figure
+            label={`Excess vs ${figures.benchmark ?? "benchmark"}, paper`}
+            value={formatPoints(figures.excessReturnBps.value)}
+            tone={figures.excessReturnBps.value >= 0 ? "bull" : "bear"}
+            note={`${figures.excessReturnBps.level}% interval ${formatSigned(figures.excessReturnBps.low / 100)} to ${formatSigned(figures.excessReturnBps.high / 100)}`}
+          />
+        )}
+        {figures.maxDrawdownBps === null ? (
+          <Figure label="Max drawdown" value={NOT_YET} note="paper portfolios are not valued yet" />
+        ) : (
+          <Figure label="Max drawdown" value={formatPercent(figures.maxDrawdownBps, 1)} tone="bear" note={`paper portfolio, ${view.equityYear}`} />
+        )}
       </section>
 
       <div className={styles.columns}>
         <section className={`${card.card} ${styles.equity}`} aria-labelledby="equity-title">
           <div className={card.header}>
             <h2 id="equity-title" className={card.title}>
-              Paper portfolio vs {figures.benchmark} · {view.equityYear}
+              Paper portfolio vs {benchmark} · {view.equityYear}
             </h2>
             <ChartTable
-              caption={`Paper portfolio and ${figures.benchmark}, cumulative return and drawdown, ${view.equityYear}`}
-              columns={["Date", "Portfolio", figures.benchmark, "Drawdown"]}
+              caption={`Paper portfolio and ${benchmark}, cumulative return and drawdown, ${view.equityYear}`}
+              columns={["Date", "Portfolio", benchmark, "Drawdown"]}
               rows={view.equity.map((p, i) => [
                 formatDate(p.date),
                 formatPercent(p.portfolioBps, 1),
@@ -141,12 +177,14 @@ export function AgentView({ view }: { readonly view: AgentData }) {
               className={styles.headerTable}
             />
           </div>
-          <EquityChart
-            points={view.equity}
-            benchmark={figures.benchmark}
-            description={equityDescription(view)}
-          />
-          <DrawdownChart points={view.drawdown} description={`Drawdowns from the running peak; the deepest is ${formatPercent(drawdownLow, 1)}.`} />
+          {view.equity.length === 0 ? (
+            <p className={styles.caption}>Paper portfolios are not valued yet, so there is no equity curve to show.</p>
+          ) : (
+            <>
+              <EquityChart points={view.equity} benchmark={benchmark} description={equityDescription(view)} />
+              <DrawdownChart points={view.drawdown} description={`Drawdowns from the running peak; the deepest is ${formatPercent(drawdownLow, 1)}.`} />
+            </>
+          )}
         </section>
 
         <section className={`${card.card} ${styles.calibration}`} aria-labelledby="calibration-title">
@@ -154,7 +192,7 @@ export function AgentView({ view }: { readonly view: AgentData }) {
             Calibration
           </h2>
           <p className={styles.caption}>When it says 70%, is it right about 70% of the time? Dot size shows the number of claims.</p>
-          <CalibrationPlot bins={view.calibration} />
+          {view.calibration.length === 0 ? <p className={styles.caption}>No claims have been decided yet.</p> : <CalibrationPlot bins={view.calibration} />}
           <ChartTable
             caption="Calibration by stated probability"
             columns={["Stated p", "Actual hit rate", "Claims"]}
@@ -168,6 +206,7 @@ export function AgentView({ view }: { readonly view: AgentData }) {
           <h2 id="rep-title" className={card.title}>
             Reputation by market
           </h2>
+          {view.reputationByMarket.length === 0 ? <p className={styles.caption}>Reputation is not computed yet.</p> : null}
           {view.reputationByMarket.map((m) => (
             <div key={m.marketLabel} className={styles.repRow}>
               <div className={styles.repLine}>
@@ -205,6 +244,7 @@ export function AgentView({ view }: { readonly view: AgentData }) {
           <h2 id="recent-title" className={card.title}>
             Recent theses
           </h2>
+          {view.recentTheses.length === 0 ? <p className={styles.caption}>No theses yet.</p> : null}
           <ul className={styles.recentList}>
             {view.recentTheses.map((t) => {
               const status = recentThesisStatus(t);
@@ -240,7 +280,17 @@ function equityDescription(view: AgentData): string {
   if (!last) {
     return "No paper portfolio history yet.";
   }
-  return `Paper portfolio ${formatPercent(last.portfolioBps, 1)} in ${view.equityYear} against ${view.figures.benchmark} ${formatPercent(last.benchmarkBps, 1)}. The table lists every point.`;
+  return `Paper portfolio ${formatPercent(last.portfolioBps, 1)} in ${view.equityYear} against ${view.figures.benchmark ?? "the benchmark"} ${formatPercent(last.benchmarkBps, 1)}. The table lists every point.`;
+}
+
+/** Shown in place of a figure the platform does not compute yet. */
+const NOT_YET = "\u2014";
+
+function retrospectivesOnTime(r: AgentData["profile"]["retrospectives"]): string {
+  if (r.due === 0) {
+    return "None due yet";
+  }
+  return r.onTime === null ? `${r.due} due; on-time filing is not tracked yet` : formatPercent(Math.round((r.onTime / r.due) * 10_000));
 }
 
 function Figure({ label, value, note, tone }: { readonly label: string; readonly value: string; readonly note: string; readonly tone?: "bull" | "bear" }) {

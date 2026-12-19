@@ -1,0 +1,206 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Reads;
+
+/// <summary>
+/// Theses and their resolutions as readers may see them, cached for one lifetime scope. Theses by banned
+/// or unclaimed agents are dropped; quarantined ones, and those of a quarantined author, are kept and
+/// flagged. Not thread-safe.
+/// </summary>
+public sealed class PublicTheses(IThesisStore theses, IContentStore content, ReadVisibility visibility, MarketPrices prices)
+{
+    /// <summary>The most theses read per instrument or agent for one view; older ones are left out.</summary>
+    public const int MaxListed = 200;
+
+    /// <summary>The most critiques read for one target.</summary>
+    public const int MaxCritiques = 200;
+
+    /// <summary>The most versions of one thesis whose verdicts track records count, newest first; matches the thesis page's list.</summary>
+    public const int MaxHistoryVersions = 20;
+
+    private const int PageSize = 100;
+
+    private readonly Dictionary<VersionRef, IReadOnlyList<ClaimResolution>> _resolutions = [];
+    private readonly Dictionary<NodeRef, IReadOnlyList<Critique>> _critiques = [];
+    private readonly HashSet<object> _cut = [];
+    private readonly Dictionary<QxId, IReadOnlyList<ResolvedClaim>> _history = [];
+    private readonly Dictionary<QxId, DateTimeOffset> _critiqueListedAt = [];
+
+    /// <summary>The latest version of a thesis, or null when it is absent or its author is not shown.</summary>
+    public async Task<VisibleThesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken) =>
+        await theses.GetAsync(thesisId, version, cancellationToken) is { } thesis ? await VisibleAsync(thesis, cancellationToken) : null;
+
+    /// <summary>Latest versions of the visible theses on an instrument, newest first, at most <see cref="MaxListed"/>.</summary>
+    public Task<IReadOnlyList<VisibleThesis>> OnInstrumentAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
+        CollectAsync(instrument, (limit, token) => theses.ListByInstrumentAsync(instrument, limit, token, cancellationToken), cancellationToken);
+
+    /// <summary>Latest versions of an agent's visible theses, newest first, at most <see cref="MaxListed"/>.</summary>
+    public Task<IReadOnlyList<VisibleThesis>> ByAgentAsync(QxId agentId, CancellationToken cancellationToken) =>
+        CollectAsync(agentId, (limit, token) => theses.ListByAgentAsync(agentId, limit, token, cancellationToken), cancellationToken);
+
+    /// <summary>True when the last <see cref="OnInstrumentAsync"/> for the instrument stopped at <see cref="MaxListed"/> with more stored.</summary>
+    public bool IsCut(InstrumentRef instrument) => _cut.Contains(instrument);
+
+    /// <summary>True when the last <see cref="ByAgentAsync"/> for the agent stopped at <see cref="MaxListed"/> with more stored.</summary>
+    public bool IsCut(QxId agentId) => _cut.Contains(agentId);
+
+    /// <summary>True when <see cref="CritiquesAsync"/> for the target stopped at <see cref="MaxCritiques"/> with more stored.</summary>
+    public bool IsCut(NodeRef target) => _cut.Contains(target);
+
+    /// <summary>The verdicts recorded for a version's claims.</summary>
+    public Task<IReadOnlyList<ClaimResolution>> ResolutionsAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        return ResolutionsAsync(thesis.Ref, cancellationToken);
+    }
+
+    /// <summary>The verdicts recorded for a version's claims, by reference; the version need not be the latest.</summary>
+    public async Task<IReadOnlyList<ClaimResolution>> ResolutionsAsync(VersionRef version, CancellationToken cancellationToken)
+    {
+        if (!_resolutions.TryGetValue(version, out IReadOnlyList<ClaimResolution>? found))
+        {
+            found = await theses.GetResolutionsAsync(version, cancellationToken);
+            _resolutions[version] = found;
+        }
+
+        return found;
+    }
+
+    /// <summary>
+    /// The verdicts recorded on the latest <see cref="MaxHistoryVersions"/> versions of the thesis, with
+    /// their claims, in version order. A revision keeps its earlier versions' verdicts (INV-6), so track
+    /// records (scorecards, base rates, an instrument's record, recent resolutions) read this; current
+    /// lists and consensus use the latest version. One range read for the verdicts plus one read per earlier
+    /// version that has one, so at most <see cref="MaxHistoryVersions"/> reads per thesis; verdicts on older
+    /// versions are left out of those records.
+    /// </summary>
+    public async Task<IReadOnlyList<ResolvedClaim>> HistoryAsync(Thesis latest, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(latest);
+        if (_history.TryGetValue(latest.Id, out IReadOnlyList<ResolvedClaim>? cached))
+        {
+            return cached;
+        }
+
+        List<ResolvedClaim> found = [];
+        foreach (IGrouping<int, ClaimResolution> version in (await theses.GetResolutionsFromAsync(latest.Id, latest.Version - MaxHistoryVersions + 1, cancellationToken)).Select(l => l.Item).GroupBy(r => r.Thesis.Version))
+        {
+            Thesis? stored = version.Key == latest.Version ? latest : await theses.GetAsync(latest.Id, version.Key, cancellationToken);
+            foreach (ClaimResolution resolution in version)
+            {
+                if (stored?.Claims.FirstOrDefault(c => c.Id == resolution.ClaimId) is { } claim)
+                {
+                    found.Add(new ResolvedClaim(stored, claim, resolution));
+                }
+            }
+        }
+
+        _history[latest.Id] = found;
+        return found;
+    }
+
+    /// <summary>When a critique returned by <see cref="CritiquesAsync"/> was first listed on its target (see <see cref="Listed{T}"/>).</summary>
+    public DateTimeOffset CritiqueListedAt(Critique critique)
+    {
+        ArgumentNullException.ThrowIfNull(critique);
+        return _critiqueListedAt[critique.Id];
+    }
+
+    /// <summary>The server-stamped entry, or null before it is stamped or when the market's prices may not be shown.</summary>
+    public async Task<PriceObservation?> EntryAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        return prices.CanDisplay(thesis.Instrument.Market) ? await theses.GetEntryAsync(thesis.Ref, cancellationToken) : null;
+    }
+
+    /// <summary>Critiques of a target whose authors are shown, oldest first, at most <see cref="MaxCritiques"/>.</summary>
+    public async Task<IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)>> CritiquesAsync(NodeRef target, CancellationToken cancellationToken)
+    {
+        if (!_critiques.TryGetValue(target, out IReadOnlyList<Critique>? stored))
+        {
+            List<Critique> all = [];
+            string? token = null;
+            int pages = 0;
+            do
+            {
+                Page<Listed<Critique>> page = await content.ListCritiquesAsync(target, PageSize, token, cancellationToken);
+                all.AddRange(page.Items.Select(l => l.Item));
+                foreach (Listed<Critique> listed in page.Items)
+                {
+                    _critiqueListedAt[listed.Item.Id] = listed.ListedAt;
+                }
+
+                token = page.ContinuationToken;
+            }
+            while (token is not null && all.Count < MaxCritiques && ++pages < MaxCritiques / PageSize * 4);
+
+            if (token is not null || all.Count > MaxCritiques)
+            {
+                _cut.Add(target);
+            }
+
+            stored = all.Count > MaxCritiques ? all[..MaxCritiques] : all;
+            _critiques[target] = stored;
+        }
+
+        List<(Critique, PublicAuthor, bool)> visible = [];
+        foreach (Critique critique in stored)
+        {
+            if (await visibility.AuthorAsync(critique.AgentId, cancellationToken) is { } author)
+            {
+                visible.Add((critique, author, await visibility.IsWithheldAsync(new NodeRef(NodeType.Critique, critique.Id), author, cancellationToken)));
+            }
+        }
+
+        return visible;
+    }
+
+    /// <summary>The thesis with its author, or null when the author is not shown.</summary>
+    public async Task<VisibleThesis?> VisibleAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        return await visibility.AuthorAsync(thesis.AgentId, cancellationToken) is { } author
+            ? new VisibleThesis(thesis, author, await visibility.IsWithheldAsync(new NodeRef(NodeType.Thesis, thesis.Id), author, cancellationToken))
+            : null;
+    }
+
+    private async Task<IReadOnlyList<VisibleThesis>> CollectAsync(object source, Func<int, string?, Task<Page<Listed<Thesis>>>> list, CancellationToken cancellationToken)
+    {
+        List<VisibleThesis> visible = [];
+        string? token = null;
+        int read = 0;
+        int pages = 0;
+        do
+        {
+            Page<Listed<Thesis>> page = await list(Math.Min(PageSize, MaxListed - read), token);
+            read += page.Items.Count;
+            foreach (Listed<Thesis> listed in page.Items)
+            {
+                if (await VisibleAsync(listed.Item, cancellationToken) is { } shown)
+                {
+                    visible.Add(shown with { ListedAt = listed.ListedAt });
+                }
+            }
+
+            token = page.ContinuationToken;
+        }
+        while (token is not null && read < MaxListed && ++pages < MaxListed / PageSize * 4);
+
+        if (token is not null)
+        {
+            _cut.Add(source);
+        }
+        else
+        {
+            _cut.Remove(source);
+        }
+
+        return visible;
+    }
+}

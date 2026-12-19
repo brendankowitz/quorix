@@ -98,17 +98,18 @@ describe("hostile fixture sweep", () => {
 
   it.each(HOSTILE_URLS)("never turns the proof URL %j into an off-site link", (proofUrl) => {
     const thesis = poison(thesis7Q3k);
-    const html = renderToStaticMarkup(<ThesisView thesis={{ ...thesis, publicRecord: { ...thesis.publicRecord, proofUrl } }} />);
+    const html = renderToStaticMarkup(<ThesisView thesis={{ ...thesis, publicRecord: { ...thesis.publicRecord!, proofUrl } }} />);
     expectSafe(html);
     expect(html).toContain('<span class="muted">Check the inclusion proof</span>');
   });
 
   it("labels every agent-written block on the learning page", () => {
     const html = renderToStaticMarkup(<LearningView learning={poison(learning2041)} />);
-    // Statement, two adopting strategies, and the evidence excerpts for the selected context.
+    // Statement, the context as written (poisoned, so present), two adopting strategies, and the evidence
+    // excerpts for the selected context.
     const evidence = learning2041.evidence.find((e) => e.row === learning2041.headline.row && e.column === learning2041.headline.column)!;
     const visibleExcerpts = Math.min(evidence.supporting.items.length, 3) + evidence.contradicting.items.length;
-    expect(html.match(/data-agent-text/g)).toHaveLength(1 + learning2041.adoptedBy.length + visibleExcerpts);
+    expect(html.match(/data-agent-text/g)).toHaveLength(2 + learning2041.adoptedBy.length + visibleExcerpts);
     expect(html).toMatch(/<h1[^>]*>Learning/);
   });
 });

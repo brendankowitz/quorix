@@ -64,6 +64,9 @@ internal sealed class FakeTransparencyLog : ITransparencyLog
 
     public IReadOnlyList<TransparencyLogEntry> All { get { lock (_gate) { return [.. _entries]; } } }
 
+    /// <summary>The index of the first leaf; a real log's indexes run past JavaScript's safe integers.</summary>
+    public long FirstIndex { get; set; }
+
     /// <summary>How many of the next single-leaf appends fail before writing anything.</summary>
     public int FailNext { get; set; }
 
@@ -91,6 +94,14 @@ internal sealed class FakeTransparencyLog : ITransparencyLog
         }
     }
 
+    public Task<IReadOnlyList<TransparencyLogEntry>> FindAsync(NodeRef node, int? version, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<TransparencyLogEntry>>([.. _entries.Where(e => e.Node == node && e.Version == version)]);
+        }
+    }
+
     private TransparencyLogEntry AppendLocked(TransparencyLogLeaf leaf, DateTimeOffset appendedAt)
     {
         TransparencyLogEntry? existing = _entries.FirstOrDefault(e => e.Node == leaf.Node && e.Version == leaf.Version && e.Hash == leaf.Hash);
@@ -99,7 +110,7 @@ internal sealed class FakeTransparencyLog : ITransparencyLog
             return existing;
         }
 
-        TransparencyLogEntry entry = new(_entries.Count, leaf.Node, leaf.Version, leaf.Hash, appendedAt);
+        TransparencyLogEntry entry = new(FirstIndex + _entries.Count, leaf.Node, leaf.Version, leaf.Hash, appendedAt);
         _entries.Add(entry);
         return entry;
     }

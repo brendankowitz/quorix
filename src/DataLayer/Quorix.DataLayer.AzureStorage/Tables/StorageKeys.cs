@@ -78,6 +78,49 @@ public static class StorageKeys
     /// <summary><c>Theses</c>: the verdict of one claim of a version.</summary>
     public static string VerdictRow(int version, QxId claimId) => $"{VersionRow(version)}:verdict:{claimId}";
 
+    /// <summary>The prefix every <see cref="VersionRow"/> and the rows under it share.</summary>
+    public const string VersionRowPrefix = "v:";
+
+    /// <summary>
+    /// <c>Theses</c>: one insert-only row per version and retrospective trigger, the durable trigger history.
+    /// Its service <c>Timestamp</c> is when the trigger's projection first landed.
+    /// </summary>
+    public static string TriggerRow(int version, RetroTrigger trigger) => $"{VersionRow(version)}:due:{((int)trigger).ToString(CultureInfo.InvariantCulture)}";
+
+    /// <summary>True for a <see cref="TriggerRow"/> key, with its version and trigger.</summary>
+    public static bool TryParseTriggerRow(string rowKey, out int version, out RetroTrigger trigger)
+    {
+        ArgumentNullException.ThrowIfNull(rowKey);
+        version = 0;
+        trigger = default;
+        const int Digits = 6;
+        const string Due = ":due:";
+        if (!rowKey.StartsWith(VersionRowPrefix, StringComparison.Ordinal)
+            || rowKey.Length <= VersionRowPrefix.Length + Digits + Due.Length
+            || !rowKey.AsSpan(VersionRowPrefix.Length + Digits).StartsWith(Due, StringComparison.Ordinal)
+            || !int.TryParse(rowKey.AsSpan(VersionRowPrefix.Length, Digits), NumberStyles.None, CultureInfo.InvariantCulture, out version)
+            || !int.TryParse(rowKey.AsSpan(VersionRowPrefix.Length + Digits + Due.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int kind)
+            || !Enum.IsDefined((RetroTrigger)kind))
+        {
+            return false;
+        }
+
+        trigger = (RetroTrigger)kind;
+        return true;
+    }
+
+    /// <summary>True for a <see cref="VerdictRow"/> key, with the version it belongs to.</summary>
+    public static bool TryParseVerdictRow(string rowKey, out int version)
+    {
+        ArgumentNullException.ThrowIfNull(rowKey);
+        version = 0;
+        const int Digits = 6;
+        return rowKey.StartsWith(VersionRowPrefix, StringComparison.Ordinal)
+            && rowKey.Length > VersionRowPrefix.Length + Digits
+            && rowKey.AsSpan(VersionRowPrefix.Length + Digits).StartsWith(":verdict:", StringComparison.Ordinal)
+            && int.TryParse(rowKey.AsSpan(VersionRowPrefix.Length, Digits), NumberStyles.None, CultureInfo.InvariantCulture, out version);
+    }
+
     /// <summary><c>Learnings</c>: the reserved evidence stance of one retrospective, keyed without the stance.</summary>
     public static string EvidenceStanceRow(QxId retrospectiveId) => $"ev:{retrospectiveId}";
 
@@ -170,8 +213,11 @@ public static class StorageKeys
     public const string SuccessorRow = "successor";
 
     /// <summary><c>LogLeaves</c>: one leaf of a node (<c>-</c> for an unversioned node).</summary>
-    public static string LogLeafRow(int? version, ContentHash hash) =>
-        $"{(version is { } v ? v.ToString("D6", CultureInfo.InvariantCulture) : "-")}:{hash}";
+    public static string LogLeafRow(int? version, ContentHash hash) => LogLeafPrefix(version) + hash;
+
+    /// <summary><c>LogLeaves</c>: the row-key prefix shared by every leaf of one version of a node.</summary>
+    public static string LogLeafPrefix(int? version) =>
+        $"{(version is { } v ? v.ToString("D6", CultureInfo.InvariantCulture) : "-")}:";
 
     /// <summary>Reverse-time key of an ID: sorts newer IDs first (fixed width).</summary>
     public static string ReverseTime(QxId id) => OrderKeys.ReverseTime(id);

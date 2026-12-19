@@ -21,4 +21,11 @@ public interface ITransparencyLog
     /// writer, increase in append order; they are not contiguous.
     /// </summary>
     Task<IReadOnlyList<TransparencyLogEntry>> AppendAsync(IReadOnlyList<TransparencyLogLeaf> leaves, DateTimeOffset appendedAt, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The leaves recorded for one version of a node (<paramref name="version"/> null for an unversioned node),
+    /// lowest index first; empty when none is. Normally one leaf; more only if different hashes were appended
+    /// for the same version (the log keeps every one, and readers compare the hash with the stored object).
+    /// </summary>
+    Task<IReadOnlyList<TransparencyLogEntry>> FindAsync(NodeRef node, int? version, CancellationToken cancellationToken);
 }

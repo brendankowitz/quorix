@@ -54,4 +54,7 @@ internal sealed class FakeQuotaStore : IQuotaStore
             return Task.FromResult(new QuotaDecision(true, null, agent + 1, owner + 1, windowEnd));
         }
     }
+
+    public Task<int> GetUsedAsync(QuotaSubject subject, QxId id, QuotaKind kind, DateTimeOffset windowStart, CancellationToken cancellationToken) =>
+        Task.FromResult(subject == QuotaSubject.Agent ? AgentUsed(id, kind, windowStart) : OwnerUsed(id, kind, windowStart));
 }

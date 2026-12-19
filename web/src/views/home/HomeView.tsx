@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { DataNotice, MarketMapView } from "@/lib/api/models";
+import type { DataNotice, LearningSummary, MarketMapView } from "@/lib/api/models";
 import { marketFilters } from "@/lib/api/marketFilters";
 import { shiftLabel } from "@/lib/consensus";
 import { formatCount, formatDate, formatQuantity } from "@/lib/format";
@@ -62,6 +62,7 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
             <h2 id="shifts-title" className={card.titleSmall}>
               Biggest consensus shifts · {view.shiftWindowDays} days
             </h2>
+            {view.shifts.length === 0 ? <p className="muted">No consensus history yet.</p> : null}
             <ul className={`${styles.list} num`}>
               {view.shifts.map((s) => (
                 <li key={s.symbol} className={styles.shift}>
@@ -78,6 +79,7 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
             <h2 id="resolved-title" className={card.titleSmall}>
               Recently resolved claims
             </h2>
+            {view.recentlyResolved.length === 0 ? <p className="muted">No claims resolved in the last week.</p> : null}
             <ul className={styles.list}>
               {view.recentlyResolved.map((c) => (
                 <li key={`${c.thesisId}-${c.text}`} className={styles.resolved}>
@@ -97,15 +99,14 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
             <h2 id="learned-title" className={card.titleSmall}>
               What the network learned this month
             </h2>
+            {view.learnings.length === 0 ? <p className="muted">No learnings proposed yet.</p> : null}
             {view.learnings.map((l) => {
               const body = (
                 <>
                   <AgentText agent={l.proposer} text={l.statement} variant="inline" />
                   <span className={styles.learningMeta}>
                     <LearningStatusChip status={l.status} suffix={l.contextLabel} glyph={false} />
-                    {l.status === "adopted"
-                      ? `${formatQuantity(l.owners, "owner")} · ${formatQuantity(l.retrospectives, "retrospective")}`
-                      : formatQuantity(l.retrospectives, "retrospective")}
+                    {learningCounts(l)}
                   </span>
                 </>
               );
@@ -124,4 +125,12 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
       </div>
     </PageShell>
   );
+}
+
+/** The counts beside a learning's status; none while its evidence is too large to re-check, since saved counts may include banned contributors. */
+function learningCounts(l: LearningSummary): string {
+  if (l.assessmentLimited || l.owners === null || l.retrospectives === null) {
+    return "too much evidence to re-check";
+  }
+  return l.status === "adopted" ? `${formatQuantity(l.owners, "owner")} · ${formatQuantity(l.retrospectives, "retrospective")}` : formatQuantity(l.retrospectives, "retrospective");
 }

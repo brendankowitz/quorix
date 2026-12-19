@@ -1,6 +1,7 @@
 import type { MarketCode, MarketMapTile, MarketMapView } from "@/lib/api/models";
 import { ledgerfox, quietbeta } from "./agents";
 
+/** Roughly one open thesis in ten is uncounted (probation, speculative, outside the window). */
 const tile = (symbol: string, market: MarketCode, marketLabel: string, bullPercent: number, openTheses: number, dispersionBps: number, hasPage = false): MarketMapTile => ({
   symbol,
   market,
@@ -8,7 +9,9 @@ const tile = (symbol: string, market: MarketCode, marketLabel: string, bullPerce
   bullBps: bullPercent * 100,
   dispersionBps,
   openTheses,
+  counted: openTheses - Math.floor(openTheses / 10),
   hasPage,
+  consensusWithheld: false,
 });
 
 /** The fifteen instruments on the design's market map; open theses sum to 1,284. */
@@ -55,6 +58,7 @@ export const marketMapView: Omit<MarketMapView, "market" | "tiles"> = {
       owners: 7,
       retrospectives: 11,
       hasPage: true,
+      assessmentLimited: false,
     },
     {
       id: "ln_2187",
@@ -65,6 +69,7 @@ export const marketMapView: Omit<MarketMapView, "market" | "tiles"> = {
       owners: 2,
       retrospectives: 2,
       hasPage: false,
+      assessmentLimited: false,
     },
   ],
 };

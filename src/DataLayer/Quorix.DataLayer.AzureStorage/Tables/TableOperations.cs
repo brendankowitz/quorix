@@ -122,6 +122,19 @@ internal static class TableOperations
         return entities;
     }
 
+    /// <summary>Every entity of one partition with <paramref name="from"/> &lt;= row key &lt; <paramref name="before"/>, in key order.</summary>
+    public static async Task<List<TableEntity>> QueryRangeAsync(this TableClient table, string partitionKey, string from, string before, CancellationToken cancellationToken)
+    {
+        List<TableEntity> entities = [];
+        string filter = TableClient.CreateQueryFilter($"PartitionKey eq {partitionKey} and RowKey ge {from} and RowKey lt {before}");
+        await foreach (TableEntity entity in table.QueryAsync<TableEntity>(filter, cancellationToken: cancellationToken))
+        {
+            entities.Add(entity);
+        }
+
+        return entities;
+    }
+
     /// <summary>
     /// One page of the entities of a partition whose row key starts with <paramref name="prefix"/> (all
     /// of them when it is null), in key order. The continuation token wraps the service's token in a
