@@ -14,7 +14,9 @@ namespace Quorix.Application.Features.Views;
 
 /// <summary>
 /// Builds a learning page. The grid's rows are sector tags and its columns market tags, one cell per
-/// context in which the learning has been evaluated (so no cell is assumed to transfer). Evidence excludes
+/// context in which the learning has been evaluated (so no cell is assumed to transfer). The grid is the
+/// learning's own slice: only contexts equal to the learning's on every dimension other than sector and
+/// market, so each cell is exactly one context and no two contexts share a cell. Evidence excludes
 /// retrospectives by banned agents, as the learning's status does. Impact needs peer scores and is null.
 /// </summary>
 public sealed class GetLearningViewHandler(
@@ -46,7 +48,7 @@ public sealed class GetLearningViewHandler(
         }
 
         bool hidden = await visibility.IsWithheldAsync(node, proposer, cancellationToken);
-        LearningContextState[] states = [.. (await learnings.ListStatesAsync(learning.Id, MaxContexts, null, cancellationToken)).Items];
+        LearningContextState[] states = [.. (await learnings.ListStatesAsync(learning.Id, MaxContexts, null, cancellationToken)).Items.Where(s => InSlice(s.Context, learning.Context))];
         IReadOnlyList<LearningEvidence> found = await evidence.ReadAsync(learning.Id, cancellationToken);
 
         List<LearningContextCell> cells = [];
@@ -101,6 +103,11 @@ public sealed class GetLearningViewHandler(
             await AdoptionsAsync(node, cancellationToken),
             Impact: null));
     }
+
+    private static bool InSlice(Context context, Context own) =>
+        Enum.GetValues<ContextDimension>()
+            .Where(d => d is not (ContextDimension.Sector or ContextDimension.Market))
+            .All(d => context[d].SequenceEqual(own[d], StringComparer.Ordinal));
 
     private static (string Row, string Column) Cell(Context context) =>
         (ContextLabels.Key(context, ContextDimension.Sector), ContextLabels.Key(context, ContextDimension.Market));

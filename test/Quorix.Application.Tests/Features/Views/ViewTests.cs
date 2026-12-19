@@ -360,6 +360,44 @@ public sealed class ViewTests
     }
 
     /// <summary>Rejects version 1's claim, then stores version 2 with a new claim, as a revision does.</summary>
+    [Fact]
+    public async Task GivenStatesInContextsThatDifferOutsideSectorAndMarket_WhenTheLearningPageIsRead_ThenTheGridShowsOnlyTheLearningsOwnSlice()
+    {
+        // Arrange: three more states; one differs from the learning's context only in market, two in horizon,
+        // and those two would share the grid cell of the learning's own context and of the market one.
+        using TestHost host = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId proposer, Thesis thesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
+        QxId retro = (await host.SendAsync(LearningLoopTests.Retro(proposer, thesis))).Value.Node.Id;
+        QxId learningId = (await host.SendAsync(new Quorix.Application.Features.ProposeLearning.ProposeLearning(
+            proposer,
+            thesis.Context,
+            "Bottlers after a volume miss",
+            new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+            LearningDirection.Conservative,
+            [retro]))).Value.Node.Id;
+        Domain.Contexts.Context us = thesis.Context.With(Domain.Contexts.ContextDimension.Market, "US");
+        foreach (Domain.Contexts.Context context in new[]
+        {
+            us,
+            thesis.Context.With(Domain.Contexts.ContextDimension.Horizon, "weeks"),
+            us.With(Domain.Contexts.ContextDimension.Horizon, "weeks"),
+        })
+        {
+            await host.Learnings.SaveStateAsync(new LearningContextState(learningId, context, LearningStatus.Retired, 0, 4, "test", host.Time.GetUtcNow()), null, ct);
+        }
+
+        // Act
+        LearningView view = (await host.SendAsync(new GetLearningView(new NodeRef(NodeType.Learning, learningId).ToString()))).Value;
+
+        // Assert
+        view.Cells.Count.ShouldBe(2);
+        view.Cells.Select(c => (c.Row, c.Column)).Distinct().Count().ShouldBe(2);
+        view.Cells.Single(c => c.Column == "any").Status.ShouldBe("hypothesis");
+        view.Cells.Single(c => c.Column == "US").Status.ShouldBe("retired");
+        view.Evidence.Count.ShouldBe(2);
+    }
+
     internal static async Task ReviseAfterRejectionAsync(TestHost host, NodeRef node)
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
