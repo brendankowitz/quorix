@@ -21,13 +21,17 @@ public interface IJobCheckpointStore
     /// </summary>
     Task<ConditionalWriteResult> SaveAsync(string job, string? position, VersionToken? expected, CancellationToken cancellationToken);
 
-    /// <summary>Records (or overwrites) an obligation of <paramref name="job"/>.</summary>
-    Task RecordObligationAsync(string job, JobObligation obligation, CancellationToken cancellationToken);
+    /// <summary>Records (or overwrites) an obligation of <paramref name="job"/>; returns the row's new version.</summary>
+    Task<VersionToken> RecordObligationAsync(string job, JobObligation obligation, CancellationToken cancellationToken);
 
-    /// <summary>One page of the job's obligations in key order.</summary>
+    /// <summary>One page of the job's obligations in key order, each with its version.</summary>
     /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
-    Task<Page<JobObligation>> ListObligationsAsync(string job, int limit, string? continuationToken, CancellationToken cancellationToken);
+    Task<Page<Versioned<JobObligation>>> ListObligationsAsync(string job, int limit, string? continuationToken, CancellationToken cancellationToken);
 
-    /// <summary>Removes the obligation; removing one that is gone is not an error.</summary>
-    Task SettleObligationAsync(string job, string key, CancellationToken cancellationToken);
+    /// <summary>
+    /// Removes the obligation if it is still at <paramref name="expected"/>. Returns false when it was recorded
+    /// again since or is gone, so of two runs that read the same obligation only one settles it, and an obligation
+    /// another run recorded again is never removed by a run that read the earlier one.
+    /// </summary>
+    Task<bool> SettleObligationAsync(string job, string key, VersionToken expected, CancellationToken cancellationToken);
 }

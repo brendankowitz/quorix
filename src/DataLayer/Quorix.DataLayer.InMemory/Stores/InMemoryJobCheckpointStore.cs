@@ -38,38 +38,39 @@ public sealed class InMemoryJobCheckpointStore(InMemoryDatabase database) : IJob
         }
     }
 
-    public Task RecordObligationAsync(string job, JobObligation obligation, CancellationToken cancellationToken)
+    public Task<VersionToken> RecordObligationAsync(string job, JobObligation obligation, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(job);
         ArgumentNullException.ThrowIfNull(obligation);
         lock (_db.Gate)
         {
-            _db.JobObligations[(job, obligation.Key)] = obligation.Value;
+            VersionToken version = _db.NextToken();
+            _db.JobObligations[(job, obligation.Key)] = new Versioned<string>(obligation.Value, version);
+            return Task.FromResult(version);
         }
-
-        return Task.CompletedTask;
     }
 
-    public Task<Page<JobObligation>> ListObligationsAsync(string job, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<Versioned<JobObligation>>> ListObligationsAsync(string job, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(job);
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
                 $"job-obligations:{job}",
-                _db.JobObligations.Where(o => o.Key.Job == job).Select(o => (o.Key.Key, new JobObligation(o.Key.Key, o.Value))),
+                _db.JobObligations.Where(o => o.Key.Job == job).Select(o => (o.Key.Key, new Versioned<JobObligation>(new JobObligation(o.Key.Key, o.Value.Value), o.Value.Version))),
                 limit,
                 continuationToken));
         }
     }
 
-    public Task SettleObligationAsync(string job, string key, CancellationToken cancellationToken)
+    public Task<bool> SettleObligationAsync(string job, string key, VersionToken expected, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
-            _db.JobObligations.Remove((job, key));
+            bool settled = _db.JobObligations.TryGetValue((job, key), out Versioned<string>? stored)
+                && stored.Version == expected
+                && _db.JobObligations.Remove((job, key));
+            return Task.FromResult(settled);
         }
-
-        return Task.CompletedTask;
     }
 }

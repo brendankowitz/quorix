@@ -60,7 +60,7 @@ public sealed class InMemoryDatabase
     internal Dictionary<string, (string? Position, VersionToken Token)> JobCheckpoints { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Scheduled jobs' obligations by job and key (<see cref="IJobCheckpointStore.RecordObligationAsync"/>).</summary>
-    internal Dictionary<(string Job, string Key), string> JobObligations { get; } = [];
+    internal Dictionary<(string Job, string Key), Versioned<string>> JobObligations { get; } = [];
 
     internal Dictionary<QxId, HashSet<QxId>> AgentSlots { get; } = [];
 

@@ -250,31 +250,51 @@ public abstract class JobStoreContract(IStorageFactory factory) : StorageContrac
     }
 
     [Fact]
-    public async Task GivenObligationsRecorded_WhenOneIsOverwrittenAndAnotherSettled_ThenThePagedListHoldsTheRestInKeyOrder()
+    public async Task GivenObligationsRecorded_WhenOneIsOverwrittenAndAnotherSettled_ThenThePagedListHoldsTheRestInKeyOrderWithTheirVersions()
     {
         // Arrange
         string job = "job-" + Samples.Unique();
-        await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("b", "one"), Ct);
-        await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("a", "two"), Ct);
-        await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("c", "three"), Ct);
-        await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("b", "four"), Ct);
+        VersionToken b1 = await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("b", "one"), Ct);
+        VersionToken a = await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("a", "two"), Ct);
+        VersionToken c = await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("c", "three"), Ct);
+        VersionToken b2 = await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("b", "four"), Ct);
 
         // Act
-        await Storage.JobCheckpoints.SettleObligationAsync(job, "c", Ct);
-        await Storage.JobCheckpoints.SettleObligationAsync(job, "c", Ct);
-        Page<JobObligation> first = await Storage.JobCheckpoints.ListObligationsAsync(job, 1, null, Ct);
-        Page<JobObligation> second = await Storage.JobCheckpoints.ListObligationsAsync(job, 1, first.ContinuationToken, Ct);
-        Page<JobObligation> other = await Storage.JobCheckpoints.ListObligationsAsync("job-" + Samples.Unique(), 10, null, Ct);
+        bool settled = await Storage.JobCheckpoints.SettleObligationAsync(job, "c", c, Ct);
+        bool again = await Storage.JobCheckpoints.SettleObligationAsync(job, "c", c, Ct);
+        Page<Versioned<JobObligation>> first = await Storage.JobCheckpoints.ListObligationsAsync(job, 1, null, Ct);
+        Page<Versioned<JobObligation>> second = await Storage.JobCheckpoints.ListObligationsAsync(job, 1, first.ContinuationToken, Ct);
+        Page<Versioned<JobObligation>> other = await Storage.JobCheckpoints.ListObligationsAsync("job-" + Samples.Unique(), 10, null, Ct);
 
         // Assert
-        first.Items.ShouldBe([new JobObligation("a", "two")]);
-        second.Items.ShouldBe([new JobObligation("b", "four")]);
+        (settled, again).ShouldBe((true, false));
+        b2.ShouldNotBe(b1);
+        first.Items.ShouldBe([new Versioned<JobObligation>(new JobObligation("a", "two"), a)]);
+        second.Items.ShouldBe([new Versioned<JobObligation>(new JobObligation("b", "four"), b2)]);
         if (second.ContinuationToken is not null)
         {
             (await Storage.JobCheckpoints.ListObligationsAsync(job, 1, second.ContinuationToken, Ct)).Items.ShouldBeEmpty();
         }
 
         other.Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenObligationRecordedAgainByAnotherRun_WhenTheFirstRunSettlesWithTheVersionItRecorded_ThenItStaysForTheOtherRun()
+    {
+        // Arrange
+        string job = "job-" + Samples.Unique();
+        VersionToken mine = await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("k", "v"), Ct);
+        VersionToken theirs = await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("k", "v"), Ct);
+
+        // Act
+        bool stale = await Storage.JobCheckpoints.SettleObligationAsync(job, "k", mine, Ct);
+        int left = (await Storage.JobCheckpoints.ListObligationsAsync(job, 10, null, Ct)).Items.Count;
+        bool current = await Storage.JobCheckpoints.SettleObligationAsync(job, "k", theirs, Ct);
+
+        // Assert
+        (stale, left, current).ShouldBe((false, 1, true));
+        (await Storage.JobCheckpoints.ListObligationsAsync(job, 10, null, Ct)).Items.ShouldBeEmpty();
     }
 
     // Orders marks by subject, then cause, then generation, so two lists can be compared.

@@ -215,7 +215,21 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
         }
     }
 
-    public Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken)
+    /// <summary>Runs once before the next handle release, as another run landing between a read and the release.</summary>
+    public Func<Task>? BeforeNextHandleRelease { get; set; }
+
+    public async Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken)
+    {
+        if (BeforeNextHandleRelease is { } before)
+        {
+            BeforeNextHandleRelease = null;
+            await before();
+        }
+
+        return await ReleaseHandle(reservation);
+    }
+
+    private Task<bool> ReleaseHandle(ProvisionalHandle reservation)
     {
         lock (_gate)
         {

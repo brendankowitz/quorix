@@ -329,6 +329,38 @@ public sealed class VisibilityWalkTests
     }
 
     [Fact]
+    public async Task GivenAnObligationWhoseHistoryIsOverItsBoundAheadOfALostBan_WhenTheSweepRuns_ThenThePoisonedOneIsBackedOffAndTheLostBanIsRestartedInTheSameRun()
+    {
+        // Arrange: the poisoned subject's ID is older, so its obligation is read first.
+        using TestHost host = new();
+        NodeRef poisoned = new(NodeType.Agent, TestHost.NewId());
+        DateTimeOffset now = host.Time.GetUtcNow();
+        for (int i = 0; i <= Quorix.Application.Standing.EnforcementHistory.MaxActions; i++)
+        {
+            await host.Enforcement.AppendAsync(new EnforcementAction(TestHost.NewId(), poisoned, SanctionStep.Notice, "spam", [poisoned], DecisionMaker.Automated, [], now, null, AppealState.None, null), Ct);
+        }
+
+        VisibilityCause poisonCause = new(poisoned, host.Enforcement.All[0].Id);
+        await host.VisibilityOutbox.MarkAsync(poisoned, poisonCause, false, now, Ct);
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        await PublishManyAsync(host, agent, owner, 1);
+        EnforcementAction ban = await host.ApplySanctionAsync(Ban(new NodeRef(NodeType.Agent, agent)));
+        await DropQueuedAsync(host);
+        host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
+
+        // Act
+        QxResult<JobRun> run = await host.SendAsync(new SweepVisibilityOutbox());
+        List<VisibilityWork> queued = await TakeQueuedAsync(host);
+        PendingVisibility backedOff = (await host.VisibilityOutbox.GetAsync(poisoned, poisonCause, Ct))!;
+
+        // Assert
+        run.Value.ShouldBe(new JobRun(1, true));
+        queued.ShouldHaveSingleItem().Mark.Cause!.ActionId.ShouldBe(ban.Id);
+        backedOff.Attempts.ShouldBe(1);
+        backedOff.NextAttemptAt.ShouldBe(host.Time.GetUtcNow() + SweepVisibilityOutboxHandler.Backoff(0));
+    }
+
+    [Fact]
     public async Task GivenAnOverturnRestoringTheTier_WhenANewBanLandsBetweenItsHistoryReadAndItsTierWrite_ThenTheAgentEndsBanned()
     {
         // Arrange: a ban, walked; the new ban's own tier write finds the agent still banned and writes nothing.

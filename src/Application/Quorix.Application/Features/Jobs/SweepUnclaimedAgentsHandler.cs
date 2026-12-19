@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Medino;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -26,18 +27,24 @@ namespace Quorix.Application.Features.Jobs;
 /// Safe under overlapping runs and concurrent claims: a reservation is released only if it is the row read
 /// (<see cref="IAgentStore.ReleaseHandleAsync"/>), and the slot only after that release succeeded, so one run
 /// releases each slot. Before the handle is released, an obligation naming the owner is recorded in the job's
-/// obligations and settled only after the slot release, because a released handle is no longer listed: a run that
-/// stops in between leaves the obligation, and the next run starts by finishing it (releasing the slot unless the
-/// handle is still held by the agent or the agent has been bound since). A claim that confirms the handle first changes the row and the release fails; a claim
+/// obligations, because a released handle is no longer listed. An obligation is settled, conditionally on the
+/// version its run recorded or read, only once its slot is released or the agent is bound (the slot is then the
+/// agent's): never by a run that lost the handle release, and never while the handle is still held and the agent
+/// unbound, since another run may be about to release it. A run that stops part way leaves the obligation, and
+/// each run starts by finishing the ones left (releasing the slot once the handle is no longer the agent's and the
+/// agent is still unbound). A claim that confirms the handle first changes the row and the release fails; a claim
 /// that reserves its slot first then fails to confirm the released handle and gives the slot back itself.
 /// The position is saved under the token read, so of two overlapping runs the second does not move it back.
+/// A reservation or obligation that fails on its own data (<see cref="JobFailures"/>) is logged and left for a
+/// later run, and the run goes on; a failure that stops the run still saves the position at the start of its page.
 /// </remarks>
-public sealed class SweepUnclaimedAgentsHandler(
+public sealed partial class SweepUnclaimedAgentsHandler(
     IAgentStore agents,
     IAgentClaimStore claims,
     IOwnerStore owners,
     IJobCheckpointStore checkpoints,
-    TimeProvider timeProvider) : IRequestHandler<SweepUnclaimedAgents, QxResult<JobRun>>
+    TimeProvider timeProvider,
+    ILogger<SweepUnclaimedAgentsHandler> logger) : IRequestHandler<SweepUnclaimedAgents, QxResult<JobRun>>
 {
     /// <summary>The checkpoint's job name.</summary>
     public const string Job = "unclaimed-agents";
@@ -68,22 +75,30 @@ public sealed class SweepUnclaimedAgentsHandler(
         (DateTimeOffset cutoff, string? token) = saved?.Value is { } position ? Parse(position) : (now, null);
         int processed = await FinishObligationsAsync(cancellationToken);
         int pages = 0;
-        do
+        try
         {
-            pages++;
-            Page<ProvisionalHandle> page = await agents.ListProvisionalHandlesAsync(cutoff, PageSize, token, cancellationToken);
-            foreach (ProvisionalHandle reservation in page.Items)
+            do
             {
-                await SweepAsync(reservation, now, cancellationToken);
-                processed++;
+                pages++;
+                Page<ProvisionalHandle> page = await agents.ListProvisionalHandlesAsync(cutoff, PageSize, token, cancellationToken);
+                foreach (ProvisionalHandle reservation in page.Items)
+                {
+                    await TryAsync(reservation.AgentId.ToString(), () => SweepAsync(reservation, now, cancellationToken), cancellationToken);
+                    processed++;
+                }
+
+                token = page.ContinuationToken;
             }
-
-            token = page.ContinuationToken;
+            while (token is not null && processed < MaxPerRun && pages < MaxPagesPerRun);
         }
-        while (token is not null && processed < MaxPerRun && pages < MaxPagesPerRun);
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Keep what the run got through: the page it stopped on is read again next time.
+            await JobFailures.TrySaveProgressAsync(checkpoints, Job, Position(cutoff, token), saved?.Version, cancellationToken);
+            throw;
+        }
 
-        string? next = token is null ? null : cutoff.UtcTicks.ToString(CultureInfo.InvariantCulture) + ":" + token;
-        ConditionalWriteResult result = await checkpoints.SaveAsync(Job, next, saved?.Version, cancellationToken);
+        ConditionalWriteResult result = await checkpoints.SaveAsync(Job, Position(cutoff, token), saved?.Version, cancellationToken);
         return QxResult.Success(new JobRun(processed, token is null && result.Status == ConditionalWriteStatus.Updated));
     }
 
@@ -102,13 +117,16 @@ public sealed class SweepUnclaimedAgentsHandler(
         }
 
         JobObligation obligation = new(reservation.AgentId.ToString(), $"{redeemer}|{reservation.Handle}");
-        await checkpoints.RecordObligationAsync(Job, obligation, cancellationToken);
-        if (await agents.ReleaseHandleAsync(reservation, cancellationToken))
+        VersionToken recorded = await checkpoints.RecordObligationAsync(Job, obligation, cancellationToken);
+        if (!await agents.ReleaseHandleAsync(reservation, cancellationToken))
         {
-            await owners.ReleaseAgentSlotAsync(redeemer, reservation.AgentId, cancellationToken);
+            // Lost to a claim or to another run, which may still owe the slot: the obligation stays for that run
+            // or for the next one to finish.
+            return;
         }
 
-        await checkpoints.SettleObligationAsync(Job, obligation.Key, cancellationToken);
+        await owners.ReleaseAgentSlotAsync(redeemer, reservation.AgentId, cancellationToken);
+        await checkpoints.SettleObligationAsync(Job, obligation.Key, recorded, cancellationToken);
     }
 
     // Slot releases a stopped run left owed, at most MaxPerRun of them; returns how many were looked at.
@@ -118,10 +136,10 @@ public sealed class SweepUnclaimedAgentsHandler(
         string? token = null;
         do
         {
-            Page<JobObligation> page = await checkpoints.ListObligationsAsync(Job, PageSize, token, cancellationToken);
-            foreach (JobObligation obligation in page.Items)
+            Page<Versioned<JobObligation>> page = await checkpoints.ListObligationsAsync(Job, PageSize, token, cancellationToken);
+            foreach (Versioned<JobObligation> obligation in page.Items)
             {
-                await FinishAsync(obligation, cancellationToken);
+                await TryAsync(obligation.Value.Key, () => FinishAsync(obligation, cancellationToken), cancellationToken);
                 done++;
             }
 
@@ -132,24 +150,45 @@ public sealed class SweepUnclaimedAgentsHandler(
         return done;
     }
 
-    private async Task FinishAsync(JobObligation obligation, CancellationToken cancellationToken)
+    private async Task FinishAsync(Versioned<JobObligation> versioned, CancellationToken cancellationToken)
     {
+        JobObligation obligation = versioned.Value;
         string[] parts = obligation.Value.Split('|');
         if (parts.Length != 2 || !QxId.TryParse(obligation.Key, out QxId agentId) || !QxId.TryParse(parts[0], out QxId owner) || !Handle.TryParse(parts[1], out Handle handle))
         {
             throw new InvalidOperationException($"Obligation {obligation.Key} of job {Job} is malformed; delete its row once its slot is checked by hand.");
         }
 
-        // Still held by the agent: the run stopped before the release, so the reservation is listed again and
-        // swept from the start. Bound since: the claim won, and the slot is the agent's.
-        bool held = (await agents.GetByHandleAsync(handle, cancellationToken))?.Value.Id == agentId;
-        if (!held && (await agents.GetAsync(agentId, cancellationToken))?.Value.OwnerId is null)
+        // Bound: the claim won, and the slot is the agent's. Still held and unbound: a run may be about to release
+        // the handle, or stopped before it (the reservation is then listed again); either way the slot stays owed.
+        if ((await agents.GetAsync(agentId, cancellationToken))?.Value.OwnerId is null)
         {
+            if ((await agents.GetByHandleAsync(handle, cancellationToken))?.Value.Id == agentId)
+            {
+                return;
+            }
+
             await owners.ReleaseAgentSlotAsync(owner, agentId, cancellationToken);
         }
 
-        await checkpoints.SettleObligationAsync(Job, obligation.Key, cancellationToken);
+        await checkpoints.SettleObligationAsync(Job, obligation.Key, versioned.Version, cancellationToken);
     }
+
+    // Runs one reservation or obligation; one that fails on its own data is logged and left for a later run.
+    private async Task TryAsync(string item, Func<Task> run, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await run();
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            LogItemFailed(logger, item, exception);
+        }
+    }
+
+    private static string? Position(DateTimeOffset cutoff, string? token) =>
+        token is null ? null : cutoff.UtcTicks.ToString(CultureInfo.InvariantCulture) + ":" + token;
 
     private static (DateTimeOffset Cutoff, string Token) Parse(string position)
     {
@@ -159,4 +198,7 @@ public sealed class SweepUnclaimedAgentsHandler(
                 ? (new DateTimeOffset(ticks, TimeSpan.Zero), position[(colon + 1)..])
                 : throw new InvalidOperationException($"The saved position of job {Job} is malformed; delete its checkpoint row to start again.");
     }
+
+    [LoggerMessage(EventId = 3021, Level = LogLevel.Error, Message = "Unclaimed agents: agent {AgentId} failed on its own data; left for a later run, the sweep goes on.")]
+    private static partial void LogItemFailed(ILogger logger, string agentId, Exception exception);
 }

@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Results;
 using Quorix.Domain.Storage;
@@ -19,13 +20,17 @@ namespace Quorix.Application.Features.Jobs;
 /// obligations that keep failing cannot keep the rest from being reached; each one queued waits longer before the
 /// next attempt (<see cref="Backoff"/>). The position is saved under the version read, so of two overlapping runs
 /// the second does not move it back. Duplicate walks are harmless: each settles only the generation it carries.
+/// An obligation whose restart fails on its own data (<see cref="JobFailures"/>, for example an enforcement
+/// history over its bound) is logged and backed off like any other attempt, and the run goes on. A failure that
+/// stops the run (cancellation aside) still saves the position at the start of the page it was on.
 /// </remarks>
-public sealed class SweepVisibilityOutboxHandler(
+public sealed partial class SweepVisibilityOutboxHandler(
     IVisibilityOutbox outbox,
     IVisibilityQueue queue,
     IJobCheckpointStore checkpoints,
     EnforcementService enforcement,
-    TimeProvider timeProvider) : IRequestHandler<SweepVisibilityOutbox, QxResult<JobRun>>
+    TimeProvider timeProvider,
+    ILogger<SweepVisibilityOutboxHandler> logger) : IRequestHandler<SweepVisibilityOutbox, QxResult<JobRun>>
 {
     /// <summary>The checkpoint's job name.</summary>
     public const string Job = "visibility-outbox";
@@ -55,23 +60,32 @@ public sealed class SweepVisibilityOutboxHandler(
         string? token = saved?.Value;
         int processed = 0;
         bool wrapped = false;
-        for (int pages = 0; pages < MaxPagesPerRun && processed + PageSize <= MaxPerRun; pages++)
+        try
         {
-            Page<PendingVisibility> page = await outbox.ListAsync(PageSize, token, cancellationToken);
-            foreach (PendingVisibility pending in page.Items)
+            for (int pages = 0; pages < MaxPagesPerRun && processed + PageSize <= MaxPerRun; pages++)
             {
-                if (pending.Since + Grace <= now && pending.NextAttemptAt <= now && await RestartAsync(pending, now, cancellationToken))
+                Page<PendingVisibility> page = await outbox.ListAsync(PageSize, token, cancellationToken);
+                foreach (PendingVisibility pending in page.Items)
                 {
-                    processed++;
+                    if (pending.Since + Grace <= now && pending.NextAttemptAt <= now && await TryRestartAsync(pending, now, cancellationToken))
+                    {
+                        processed++;
+                    }
+                }
+
+                token = page.ContinuationToken;
+                if (token is null)
+                {
+                    wrapped = true;
+                    break;
                 }
             }
-
-            token = page.ContinuationToken;
-            if (token is null)
-            {
-                wrapped = true;
-                break;
-            }
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Keep what the run got through: the page it stopped on is read again next time.
+            await JobFailures.TrySaveProgressAsync(checkpoints, Job, token, saved?.Version, cancellationToken);
+            throw;
         }
 
         ConditionalWriteResult result = await checkpoints.SaveAsync(Job, token, saved?.Version, cancellationToken);
@@ -81,6 +95,21 @@ public sealed class SweepVisibilityOutboxHandler(
     /// <summary>The wait before the next attempt after <paramref name="attempts"/> earlier ones: doubling from <see cref="Grace"/>.</summary>
     public static TimeSpan Backoff(int attempts) =>
         TimeSpan.FromTicks(Math.Min(MaxBackoff.Ticks, Grace.Ticks << Math.Min(attempts, 10)));
+
+    // As RestartAsync; an obligation that fails on its own data is logged and backed off, and the run goes on.
+    private async Task<bool> TryRestartAsync(PendingVisibility pending, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await RestartAsync(pending, now, cancellationToken);
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            LogObligationFailed(logger, pending.Mark.Subject.ToString(), pending.Mark.Cause?.ActionId.ToString() ?? "-", pending.Attempts, exception);
+            await outbox.DeferAsync(pending, now + Backoff(pending.Attempts), cancellationToken);
+            return false;
+        }
+    }
 
     // True when a walk was queued or the obligation dropped.
     private async Task<bool> RestartAsync(PendingVisibility pending, DateTimeOffset now, CancellationToken cancellationToken)
@@ -100,4 +129,7 @@ public sealed class SweepVisibilityOutboxHandler(
         await outbox.DeferAsync(pending, now + Backoff(pending.Attempts), cancellationToken);
         return true;
     }
+
+    [LoggerMessage(EventId = 3020, Level = LogLevel.Error, Message = "Visibility outbox: the obligation of {Subject} for action {Action} failed on its own data (attempt {Attempts}); backed off, the sweep goes on.")]
+    private static partial void LogObligationFailed(ILogger logger, string subject, string action, int attempts, Exception exception);
 }

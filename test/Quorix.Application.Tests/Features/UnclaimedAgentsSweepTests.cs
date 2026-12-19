@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Quorix.Application.Features.Jobs;
+using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -99,6 +100,31 @@ public sealed class UnclaimedAgentsSweepTests
     }
 
     [Fact]
+    public async Task GivenAStorageFaultOnALaterPage_WhenTheSweepRuns_ThenTheFaultPropagatesAfterThePositionReachedIsSaved()
+    {
+        // Arrange: the first page holds no rows and a token; the second listing fails.
+        using TestHost host = new();
+        await RegisterAsync(host, "abandoned", host.Time.GetUtcNow().AddHours(-1));
+        host.Agents.EmptyProvisionalPages = 1;
+        host.Agents.BeforeNextProvisionalList = () =>
+        {
+            host.Agents.BeforeNextProvisionalList = () => throw new IOException("Storage is unavailable.");
+            return Task.CompletedTask;
+        };
+
+        // Act
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new SweepUnclaimedAgents()));
+        string? saved = (await host.Checkpoints.GetAsync(SweepUnclaimedAgentsHandler.Job, Ct))?.Value;
+        JobRun next = (await host.SendAsync(new SweepUnclaimedAgents())).Value;
+
+        // Assert
+        saved.ShouldNotBeNull();
+        saved.ShouldEndWith(":!", Case.Sensitive, "the position is the start of the page the run stopped on");
+        next.ShouldBe(new JobRun(1, true));
+        (await ReservedAsync(host, "abandoned")).ShouldBeNull();
+    }
+
+    [Fact]
     public async Task GivenARunThatStopsAfterReleasingAHandleAndBeforeItsSlot_WhenTheNextRunStarts_ThenItFinishesTheSlotReleaseFromTheObligation()
     {
         // Arrange
@@ -110,7 +136,7 @@ public sealed class UnclaimedAgentsSweepTests
         // Act
         await Should.ThrowAsync<IOException>(() => host.SendAsync(new SweepUnclaimedAgents()));
         int slotsAfterStop = host.Owners.SlotRows(owner);
-        Page<JobObligation> owed = await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct);
+        Page<Versioned<JobObligation>> owed = await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct);
         JobRun next = (await host.SendAsync(new SweepUnclaimedAgents())).Value;
 
         // Assert
@@ -123,7 +149,97 @@ public sealed class UnclaimedAgentsSweepTests
     }
 
     [Fact]
-    public async Task GivenAnObligationRecordedBeforeAHandleReleaseThatNeverRan_WhenTheNextRunFinishesIt_ThenTheSlotIsKept()
+    public async Task GivenAnotherRunFinishingObligationsWhileTheHandleIsStillHeld_WhenTheFirstRunThenReleasesTheHandleAndStops_ThenTheObligationIsStillThereAndTheSlotIsReleasedNextRun()
+    {
+        // Arrange: run A recorded its obligation and has not released the handle yet.
+        using TestHost host = new();
+        QxId owner = TestHost.NewId();
+        DateTimeOffset expired = host.Time.GetUtcNow() - SweepUnclaimedAgentsHandler.RedeemedHold - TimeSpan.FromHours(1);
+        QxId agent = await RegisterAsync(host, "held", expired, redeemedBy: owner);
+        ProvisionalHandle reservation = (await host.Agents.ListProvisionalHandlesAsync(DateTimeOffset.MaxValue, 100, null, Ct)).Items.Single(h => h.AgentId == agent);
+        await host.Checkpoints.RecordObligationAsync(SweepUnclaimedAgentsHandler.Job, new JobObligation(agent.ToString(), $"{owner}|held"), Ct);
+        host.Agents.BeforeNextProvisionalList = () => throw new IOException("Run B stops before it reaches the reservation.");
+
+        // Act: run B finishes obligations (the handle is still A's to release), then stops; A releases and stops.
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new SweepUnclaimedAgents()));
+        int owedAfterB = (await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct)).Items.Count;
+        (await host.Agents.ReleaseHandleAsync(reservation, Ct)).ShouldBeTrue();
+        JobRun next = (await host.SendAsync(new SweepUnclaimedAgents())).Value;
+
+        // Assert
+        owedAfterB.ShouldBe(1, "a held, unbound agent's obligation is not settled by another run");
+        next.Finished.ShouldBeTrue();
+        host.Owners.SlotRows(owner).ShouldBe(0);
+        (await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct)).Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenARunThatLosesTheHandleReleaseToAnotherRunWhichStopsBeforeTheSlot_WhenItFinishes_ThenTheObligationStaysAndTheNextRunReleasesTheSlot()
+    {
+        // Arrange: run B records its obligation; before its release, run A releases the handle and stops before the slot.
+        using TestHost host = new();
+        QxId owner = TestHost.NewId();
+        await RegisterAsync(host, "raced", host.Time.GetUtcNow() - SweepUnclaimedAgentsHandler.RedeemedHold - TimeSpan.FromHours(1), redeemedBy: owner);
+        host.Agents.BeforeNextHandleRelease = async () =>
+        {
+            host.Owners.FailNextSlotRelease = true;
+            await Should.ThrowAsync<IOException>(() => host.SendAsync(new SweepUnclaimedAgents()));
+        };
+
+        // Act
+        await host.SendAsync(new SweepUnclaimedAgents());
+        int owedAfterB = (await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct)).Items.Count;
+        int slotsAfterB = host.Owners.SlotRows(owner);
+        await host.SendAsync(new SweepUnclaimedAgents());
+
+        // Assert
+        (owedAfterB, slotsAfterB).ShouldBe((1, 1), "the run that lost the release leaves the obligation");
+        host.Owners.SlotRows(owner).ShouldBe(0);
+        (await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct)).Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnObligationWhoseAgentWasBound_WhenTheNextRunFinishesIt_ThenItIsSettledAndTheSlotKept()
+    {
+        // Arrange: the claim won; the slot is the agent's.
+        using TestHost host = new();
+        QxId owner = TestHost.NewId();
+        QxId agent = await RegisterAsync(host, "bound", host.Time.GetUtcNow().AddHours(1), redeemedBy: owner);
+        Versioned<Agent> stored = (await host.Agents.GetAsync(agent, Ct))!;
+        await host.Agents.UpdateAsync(stored.Value with { OwnerId = owner }, stored.Version, Ct);
+        await host.Checkpoints.RecordObligationAsync(SweepUnclaimedAgentsHandler.Job, new JobObligation(agent.ToString(), $"{owner}|bound"), Ct);
+
+        // Act
+        await host.SendAsync(new SweepUnclaimedAgents());
+
+        // Assert
+        host.Owners.SlotRows(owner).ShouldBe(1);
+        (await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct)).Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAMalformedObligationAheadOfALostSlotRelease_WhenTheSweepRuns_ThenTheMalformedOneIsLeftAndTheOtherIsFinished()
+    {
+        // Arrange: "0..." sorts before any agent ID.
+        using TestHost host = new();
+        QxId owner = TestHost.NewId();
+        QxId agent = await RegisterAsync(host, "lost", host.Time.GetUtcNow().AddHours(1), redeemedBy: owner);
+        ProvisionalHandle reservation = (await host.Agents.ListProvisionalHandlesAsync(DateTimeOffset.MaxValue, 100, null, Ct)).Items.Single(h => h.AgentId == agent);
+        await host.Checkpoints.RecordObligationAsync(SweepUnclaimedAgentsHandler.Job, new JobObligation("0-not-an-agent", "garbage"), Ct);
+        await host.Checkpoints.RecordObligationAsync(SweepUnclaimedAgentsHandler.Job, new JobObligation(agent.ToString(), $"{owner}|lost"), Ct);
+        await host.Agents.ReleaseHandleAsync(reservation, Ct);
+
+        // Act
+        QxResult<JobRun> run = await host.SendAsync(new SweepUnclaimedAgents());
+
+        // Assert
+        run.IsSuccess.ShouldBeTrue();
+        host.Owners.SlotRows(owner).ShouldBe(0);
+        (await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct)).Items.Select(o => o.Value.Key).ShouldBe(["0-not-an-agent"]);
+    }
+
+    [Fact]
+    public async Task GivenAnObligationRecordedBeforeAHandleReleaseThatNeverRan_WhenLaterRunsFinishIt_ThenItStaysPendingWhileTheHandleIsHeldAndIsSettledByTheRelease()
     {
         // Arrange: the run stopped after recording the obligation, so the agent still holds its handle.
         using TestHost host = new();
@@ -133,9 +249,15 @@ public sealed class UnclaimedAgentsSweepTests
 
         // Act
         await host.SendAsync(new SweepUnclaimedAgents());
+        int slotsWhileHeld = host.Owners.SlotRows(owner);
+        int owedWhileHeld = (await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct)).Items.Count;
+        host.Time.Advance(TimeSpan.FromHours(2) + SweepUnclaimedAgentsHandler.RedeemedHold);
+        await host.SendAsync(new SweepUnclaimedAgents());
 
         // Assert
-        host.Owners.SlotRows(owner).ShouldBe(1);
+        (slotsWhileHeld, owedWhileHeld).ShouldBe((1, 1));
+        (await ReservedAsync(host, "held")).ShouldBeNull();
+        host.Owners.SlotRows(owner).ShouldBe(0);
         (await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct)).Items.ShouldBeEmpty();
     }
 
