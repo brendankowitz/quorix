@@ -34,8 +34,9 @@ public sealed class InMemoryAgentClaimStore(InMemoryDatabase database) : IAgentC
         }
     }
 
-    public Task<ClaimRedemption> TryRedeemAsync(QxId agentId, QxId ownerId, DateTimeOffset redeemedAt, CancellationToken cancellationToken)
+    public Task<ClaimRedemption> TryRedeemAsync(QxId agentId, AgentClaimRedemption redemption, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(redemption);
         lock (_db.Gate)
         {
             if (!_db.ClaimTickets.TryGetValue(agentId, out AgentClaimTicket? ticket))
@@ -43,27 +44,26 @@ public sealed class InMemoryAgentClaimStore(InMemoryDatabase database) : IAgentC
                 return Task.FromResult(ClaimRedemption.NoTicket);
             }
 
-            if (_db.ClaimRedemptions.TryGetValue(agentId, out QxId redeemer))
+            if (_db.ClaimRedemptions.TryGetValue(agentId, out AgentClaimRedemption? stored))
             {
-                return Task.FromResult(redeemer == ownerId ? ClaimRedemption.AlreadyMine : ClaimRedemption.Other);
+                return Task.FromResult(stored.OwnerId == redemption.OwnerId ? ClaimRedemption.AlreadyMine : ClaimRedemption.Other);
             }
 
-            if (redeemedAt >= ticket.ExpiresAt)
+            if (redemption.RedeemedAt >= ticket.ExpiresAt)
             {
                 return Task.FromResult(ClaimRedemption.Expired);
             }
 
-            _db.ClaimRedemptions[agentId] = ownerId;
+            _db.ClaimRedemptions[agentId] = redemption;
             return Task.FromResult(ClaimRedemption.Redeemed);
         }
     }
 
-    public Task<QxId?> GetRedeemerAsync(QxId agentId, CancellationToken cancellationToken)
+    public Task<AgentClaimRedemption?> GetRedemptionAsync(QxId agentId, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
-            return Task.FromResult<QxId?>(_db.ClaimRedemptions.TryGetValue(agentId, out QxId owner) ? owner : null);
+            return Task.FromResult(_db.ClaimRedemptions.GetValueOrDefault(agentId));
         }
     }
-
 }

@@ -116,7 +116,7 @@ public sealed partial class SweepUnclaimedAgentsHandler(
 
     private async Task SweepAsync(ProvisionalHandle reservation, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        if (await claims.GetRedeemerAsync(reservation.AgentId, cancellationToken) is not { } redeemer)
+        if ((await claims.GetRedemptionAsync(reservation.AgentId, cancellationToken))?.OwnerId is not { } redeemer)
         {
             await agents.ReleaseHandleAsync(reservation, cancellationToken);
             return;

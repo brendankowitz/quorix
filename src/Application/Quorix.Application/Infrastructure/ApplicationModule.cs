@@ -123,5 +123,6 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<PlatformContext>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<MarketPrices>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<AgentNodes>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<Features.ClaimAgent.AgentClaimer>().AsSelf().InstancePerLifetimeScope();
     }
 }

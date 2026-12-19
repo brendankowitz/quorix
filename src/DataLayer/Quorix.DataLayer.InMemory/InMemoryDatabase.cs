@@ -66,7 +66,10 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, AgentClaimTicket> ClaimTickets { get; } = [];
 
-    internal Dictionary<QxId, QxId> ClaimRedemptions { get; } = [];
+    internal Dictionary<QxId, AgentClaimRedemption> ClaimRedemptions { get; } = [];
+
+    /// <summary>Operator owner keys (<see cref="IOwnerStore.BindOperatorOwnerAsync"/>) and the owner each is bound to.</summary>
+    internal Dictionary<string, QxId> OperatorOwners { get; } = new(StringComparer.Ordinal);
 
     internal Dictionary<QxId, string> RulesAcknowledgements { get; } = [];
 

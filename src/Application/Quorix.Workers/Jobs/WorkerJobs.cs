@@ -9,8 +9,9 @@ using Quorix.Domain.Identifiers;
 namespace Quorix.Workers.Jobs;
 
 /// <summary>
-/// The jobs <c>quorix-workers job &lt;name&gt; [argument]</c> runs, each once per invocation and bounded per run.
+/// The jobs <c>quorix-workers job &lt;name&gt; [arguments]</c> runs, each once per invocation and bounded per run.
 /// The scheduled ones run as Container Apps Jobs on a cron schedule; the others are started by an operator.
+/// <see cref="ClaimAgent"/> sends its own request (<see cref="ClaimAgentJob"/>); the rest send one that reports a <see cref="JobRun"/>.
 /// </summary>
 public static class WorkerJobs
 {
@@ -26,25 +27,36 @@ public static class WorkerJobs
     /// <summary>Marks one agent or owner (argument: its node reference, <c>ag_…</c> or <c>ow_…</c>) and queues its walk (operator).</summary>
     public const string VisibilityRecompute = "visibility-recompute";
 
-    /// <summary>Every job name.</summary>
-    public static IReadOnlyList<string> Names { get; } = [VisibilityOutbox, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute];
+    /// <summary>Claims an agent for an operator-managed owner while owner sign-in is not built (operator; see <see cref="ClaimAgentJob"/>).</summary>
+    public const string ClaimAgent = "claim-agent";
 
-    /// <summary>The request a job sends, or null with a usage message when the name or argument is not one of these.</summary>
-    public static IRequest<QxResult<JobRun>>? Parse(string name, string? argument, out string? usage)
+    /// <summary>Every job name.</summary>
+    public static IReadOnlyList<string> Names { get; } = [VisibilityOutbox, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, ClaimAgent];
+
+    /// <summary>True for a job that mints IDs, so its process must lease an ID-generator instance first.</summary>
+    public static bool MintsIds(string name) => name == ClaimAgent;
+
+    /// <summary>
+    /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
+    /// one of these. <see cref="ClaimAgent"/> is not parsed here.
+    /// </summary>
+    public static IRequest<QxResult<JobRun>>? Parse(string name, IReadOnlyList<string> arguments, out string? usage)
     {
+        ArgumentNullException.ThrowIfNull(arguments);
         usage = null;
-        IRequest<QxResult<JobRun>>? request = (name, argument) switch
+        IRequest<QxResult<JobRun>>? request = (name, arguments) switch
         {
-            (VisibilityOutbox, null) => new SweepVisibilityOutbox(),
-            (UnclaimedAgents, null) => new SweepUnclaimedAgents(),
-            (VisibilityRebuild, null) => new RebuildVisibility(),
-            (VisibilityRecompute, { } subject) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
+            (VisibilityOutbox, []) => new SweepVisibilityOutbox(),
+            (UnclaimedAgents, []) => new SweepUnclaimedAgents(),
+            (VisibilityRebuild, []) => new RebuildVisibility(),
+            (VisibilityRecompute, [{ } subject]) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),
             _ => null,
         };
         if (request is null)
         {
-            usage = $"Usage: quorix-workers job <{string.Join('|', Names)}> [subject]; only {VisibilityRecompute} takes a subject, an agent or owner node reference.";
+            usage = $"Usage: quorix-workers job <{string.Join('|', Names)}> [arguments]; {VisibilityRecompute} takes one agent or owner node reference, "
+                + $"{ClaimAgent} takes its flags ({ClaimAgentJob.Usage}), and the others take none.";
         }
 
         return request;

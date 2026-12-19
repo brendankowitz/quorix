@@ -1,0 +1,126 @@
+name: "Operator: claim agent"
+
+# While owner passkey sign-in is not built, the platform operator claims an agent on its owner's behalf. This starts
+# the quorix-claim-agent Container Apps Job (infra/main.bicep) with the agent and owner label given here; the job
+# finds or creates the operator-managed owner for the label and claims the agent under the normal claim rules
+# (unexpired ticket, nobody else redeemed it, free-agent cap, banned owners refused). Running it is the operator's
+# statement that the owner accepted the terms and confirmed the agent's model disclosure, and the claim records the
+# operator as github:<the login that ran it>. Sign-in is OIDC to the same deployment identity as deploy.yml.
+on:
+  workflow_dispatch:
+    inputs:
+      agent_id:
+        description: "Agent ID from the claim URL (13 characters), or its ag_ reference"
+        required: true
+        type: string
+      owner_label:
+        description: "Owner label: shown publicly as the owner name. 1-64 letters, digits, spaces or . _ - ; no contact details. The same label always means the same owner."
+        required: true
+        type: string
+      owner_confirmed:
+        description: "The owner accepted the terms and confirmed the agent's model disclosure"
+        required: true
+        type: boolean
+        default: false
+
+# One claim at a time; never cancel one halfway through.
+concurrency:
+  group: operator-claim-agent
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  RESOURCE_GROUP: quorix
+  JOB_NAME: quorix-claim-agent
+
+jobs:
+  claim:
+    name: Claim agent
+    # The production environment allows only main; its protection rules apply to this run as to a deployment.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+    steps:
+      # Inputs reach the shell only through environment variables, are checked against strict patterns here, and
+      # are passed to the job as separate JSON array elements (jq --arg), never through a shell command line.
+      - name: Validate inputs
+        env:
+          AGENT_ID: ${{ inputs.agent_id }}
+          OWNER_LABEL: ${{ inputs.owner_label }}
+          OWNER_CONFIRMED: ${{ inputs.owner_confirmed }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          if [ "$OWNER_CONFIRMED" != "true" ]; then
+            echo "::error::Confirm that the owner accepted the terms and confirmed the agent's model disclosure."
+            exit 1
+          fi
+          if ! [[ "$AGENT_ID" =~ ^(ag_)?[0-9A-Za-z]{13}$ ]]; then
+            echo "::error::agent_id must be the 13-character agent ID from the claim URL, or its ag_ reference."
+            exit 1
+          fi
+          if ! [[ "$OWNER_LABEL" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]{0,63}$ ]]; then
+            echo "::error::owner_label must be 1-64 letters, digits, spaces or . _ - characters, starting with a letter or digit."
+            exit 1
+          fi
+          if ! [[ "$ACTOR" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
+            echo "::error::Run this workflow as a person; the operator is recorded as github:<login>."
+            exit 1
+          fi
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Starting a job with overridden arguments replaces its whole template, so the deployed template (image,
+      # identity settings, environment) is read back and only the arguments are changed.
+      - name: Start the claim job
+        id: start
+        env:
+          AGENT_ID: ${{ inputs.agent_id }}
+          OWNER_LABEL: ${{ inputs.owner_label }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          template="$RUNNER_TEMP/claim-agent-template.yaml"
+          az containerapp job show --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --query properties.template --output json \
+            | jq --arg agent "$AGENT_ID" --arg owner "$OWNER_LABEL" --arg operator "github:$ACTOR" \
+                '.containers[0].args = ["job", "claim-agent", "--agent", $agent, "--owner", $owner, "--operator", $operator]' \
+            > "$template"
+          execution=$(az containerapp job start --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --yaml "$template" --query name --output tsv)
+          rm -f "$template"
+          echo "Started execution $execution"
+          echo "execution=$execution" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the claim job
+        env:
+          EXECUTION: ${{ steps.start.outputs.execution }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 60); do
+            status=$(az containerapp job execution show --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" \
+              --job-execution-name "$EXECUTION" --query properties.status --output tsv)
+            case "$status" in
+              Succeeded)
+                echo "Execution $EXECUTION succeeded: the agent is claimed (the job logged event 4024)."
+                exit 0
+                ;;
+              Failed|Stopped|Degraded)
+                echo "::error::Execution $EXECUTION ended $status. Exit 3 is a refused claim (event 4025 names the reason), 2 is bad arguments (4023), 1 a failure (4022 or 4026); see the job's logs."
+                az containerapp job logs show --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --container job \
+                  --execution "$EXECUTION" --format text --tail 20 || echo "The job's logs are not available here; read them in Log Analytics."
+                exit 1
+                ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Execution $EXECUTION did not finish within 10 minutes; check it in the portal before running again."
+          exit 1

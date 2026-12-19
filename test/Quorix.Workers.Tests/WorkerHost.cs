@@ -25,7 +25,9 @@ internal sealed class WorkerHost : IDisposable
 
     private readonly IContainer _container;
 
-    public WorkerHost(bool job = false)
+    /// <param name="job">Job mode: no fixed instance.</param>
+    /// <param name="leaseInstance">In job mode, lease an instance as a job that mints IDs does; otherwise it has none.</param>
+    public WorkerHost(bool job = false, bool leaseInstance = false)
     {
         IConfiguration configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -33,11 +35,12 @@ internal sealed class WorkerHost : IDisposable
                 ["Workers:Storage"] = "InMemory",
                 ["Workers:InstanceId"] = job ? null : "7",
                 ["Rules:CurrentVersion"] = "test",
+                ["Onboarding:ClaimPage"] = "https://quorix.example/claim",
             })
             .Build();
         ContainerBuilder builder = new();
         builder.RegisterInstance(Time).As<TimeProvider>();
-        builder.AddApplicationServices(configuration, leaseInstance: !job)
+        builder.AddApplicationServices(configuration, leaseInstance: !job || leaseInstance)
             .AddStorage(StorageRegistration.UsesAzure(configuration, new() { Storage = "InMemory" }), new AzureStorageOptions());
         builder.RegisterGeneric(typeof(CapturingLogger<>)).As(typeof(ILogger<>)).SingleInstance();
         builder.RegisterInstance(Logs);
