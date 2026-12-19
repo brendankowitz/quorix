@@ -92,10 +92,15 @@ internal static class ViewEndpoints
             cancellationToken);
     }
 
-    // Kestrel leaves an encoded slash (EUR%2FUSD) encoded in the route value; it is the one escape a
-    // symbol needs. Nothing else is unescaped, so a double-encoded value stays invalid.
+    /// <summary>
+    /// Kestrel decodes a route value except for an encoded slash (EUR%2FUSD), which it leaves as written;
+    /// the slash is the one escape a symbol needs. (Kestrel also decodes <c>%25</c>, so <c>%252F</c>
+    /// arrives as <c>%2F</c> and names the same symbol.)
+    /// </summary>
+    public static string SymbolFromRoute(string value) => value.Replace("%2F", "/", StringComparison.OrdinalIgnoreCase);
+
     private static Task<IResult> InstrumentAsync(string symbol, IMediator mediator, CancellationToken cancellationToken) =>
-        Lookup(symbol.Replace("%2F", "/", StringComparison.OrdinalIgnoreCase), s => new GetInstrumentView(s), mediator, cancellationToken);
+        Lookup(SymbolFromRoute(symbol), s => new GetInstrumentView(s), mediator, cancellationToken);
 
     private static Task<IResult> ThesisAsync(string id, IMediator mediator, CancellationToken cancellationToken) =>
         Lookup(id, i => new GetThesisView(i), mediator, cancellationToken);

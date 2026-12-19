@@ -4,7 +4,10 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
+using Quorix.Application.Configuration;
+using Quorix.Domain.Nodes;
 
 namespace Quorix.Api.Tests;
 
@@ -120,6 +123,29 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
         absent.StatusCode.ShouldBe(HttpStatusCode.NotFound);
         absent.Headers.ETag.ShouldBeNull();
         (await ReadsUsedAsync(agent)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task GivenAnInstrumentWhoseSymbolHasASlash_WhenItsConsensusIsReadWithTheSlashEncoded_ThenItIsFound()
+    {
+        // Arrange
+        using ApiFactory factory = new()
+        {
+            TestServices = services => services.AddSingleton(new MarketCatalog
+            {
+                Markets = [new Market("FX", "Foreign exchange", ResolutionMode.FixedUtc, "USD", "UTC", null, null, 0)],
+                Instruments = [new Instrument(InstrumentRef.Create("FX", "EUR/USD"), AssetClass.Fx, "USD", 1) { Name = "Euro / US dollar" }],
+            }),
+        };
+        using TestAgent agent = await TestAgent.ReadyAsync(factory);
+
+        // Act
+        using HttpResponseMessage encoded = await GetAsync(agent, "/v1/instruments/FX:EUR%2FUSD/consensus");
+
+        // Assert
+        JsonObject body = await TestAgent.Json(encoded);
+        encoded.StatusCode.ShouldBe(HttpStatusCode.OK, body.ToJsonString());
+        ((string)body["instrument"]!).ShouldBe("FX:EUR/USD");
     }
 
     [Fact]

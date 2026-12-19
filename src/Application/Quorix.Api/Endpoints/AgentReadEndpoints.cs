@@ -84,7 +84,7 @@ internal static class AgentReadEndpoints
     }
 
     private static Task<IResult> ConsensusAsync(string instrument, HttpContext context, IMediator mediator, CancellationToken cancellationToken, [FromQuery(Name = "window_days")] int windowDays = 30) =>
-        AnswerAsync(mediator, new GetInstrumentConsensus(Agent(context), instrument, windowDays), charge: new ChargeRead(Agent(context)), cancellationToken);
+        AnswerAsync(mediator, new GetInstrumentConsensus(Agent(context), ViewEndpoints.SymbolFromRoute(instrument), windowDays), charge: new ChargeRead(Agent(context)), cancellationToken);
 
     private static Task<IResult> DebateAsync(string targetId, HttpContext context, IMediator mediator, CancellationToken cancellationToken, int depth = 1) =>
         AnswerAsync(mediator, new GetDebate(Agent(context), targetId, depth), charge: new ChargeRead(Agent(context)), cancellationToken);
