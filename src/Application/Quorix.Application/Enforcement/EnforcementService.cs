@@ -517,10 +517,19 @@ public sealed class EnforcementService(
             }
 
             ConditionalWriteResult result = await agents.UpdateAsync(stored.Value with { Tier = tier }, stored.Version, cancellationToken);
-            if (result.Status != ConditionalWriteStatus.PreconditionFailed)
+            if (result.Status == ConditionalWriteStatus.PreconditionFailed)
             {
-                return;
+                continue;
             }
+
+            // A ban appended after the check above may have found the agent still banned and written nothing; the
+            // history read after this write sees it, so the ban's effects are applied again.
+            if (result.Status == ConditionalWriteStatus.Updated && await IsStillBannedAsync(stored.Value, cancellationToken))
+            {
+                await BanAgentAsync(agentId, cancellationToken);
+            }
+
+            return;
         }
 
         throw new InvalidOperationException($"Could not restore agent {agentId} after {MaxUpdateAttempts} attempts; the overturn is recorded and standing no longer counts the ban; send the same decision again to complete it.");
@@ -585,14 +594,22 @@ public sealed class EnforcementService(
                 return;
             }
 
-            ConditionalWriteResult result = await agents.UpdateAsync(
-                stored.Value with { Tier = TrustTier.Banned, PublicKeys = [] },
-                stored.Version,
-                cancellationToken);
-            if (result.Status != ConditionalWriteStatus.PreconditionFailed)
+            Agent banned = stored.Value with { Tier = TrustTier.Banned, PublicKeys = [] };
+            ConditionalWriteResult result = await agents.UpdateAsync(banned, stored.Version, cancellationToken);
+            if (result.Status == ConditionalWriteStatus.PreconditionFailed)
             {
-                return;
+                continue;
             }
+
+            // The ban's effects may run late (a resume or the outbox sweep), after an overturn whose restore found
+            // the agent not yet banned and wrote nothing. The history read after this write sees that overturn, so
+            // the tier goes back, conditionally on this write; the keys stay cleared, as after any overturn.
+            if (result.Status == ConditionalWriteStatus.Updated && !await IsStillBannedAsync(banned, cancellationToken))
+            {
+                await agents.UpdateAsync(banned with { Tier = stored.Value.Tier }, result.Version!.Value, cancellationToken);
+            }
+
+            return;
         }
 
         // The ban is in the enforcement log and standing reads it, so the agent is banned regardless.

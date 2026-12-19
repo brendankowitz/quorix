@@ -298,6 +298,60 @@ public sealed class VisibilityWalkTests
     }
 
     [Fact]
+    public async Task GivenABansEffectsFinishedLateByTheSweep_WhenItsOverturnLandsBetweenTheSweepsHistoryReadAndItsTierWrite_ThenTheAgentEndsUnbanned()
+    {
+        // Arrange: the ban is recorded but its tier change was lost, so the agent is not yet stored as banned.
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        List<QxId> theses = await PublishManyAsync(host, agent, owner, 1);
+        TrustTier before = (await host.Agents.GetAsync(agent, Ct))!.Value.Tier;
+        host.Agents.FailNextUpdateOf = a => a.Id == agent;
+        await Should.ThrowAsync<Exception>(() => host.ApplySanctionAsync(Ban(new NodeRef(NodeType.Agent, agent))));
+        EnforcementAction ban = (await host.Enforcement.ListAsync(new NodeRef(NodeType.Agent, agent), 10, null, Ct)).Items.Single();
+        await DropQueuedAsync(host);
+
+        // The sweep reads the ban in force; the overturn lands before its tier write, and its restore finds nothing banned.
+        host.Agents.BeforeNextUpdateOf = (a => a.Id == agent && a.Tier == TrustTier.Banned, () => host.OverturnAsync(ban));
+
+        // Act
+        host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
+        await host.SendAsync(new SweepVisibilityOutbox());
+        await host.DrainVisibilityAsync();
+        host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
+        await host.SendAsync(new SweepVisibilityOutbox());
+        await host.DrainVisibilityAsync();
+
+        // Assert
+        host.Agents.BeforeNextUpdateOf.ShouldBeNull("the overturn ran inside the sweep's ban write");
+        (await host.Agents.GetAsync(agent, Ct))!.Value.Tier.ShouldBe(before);
+        (await ListedOnInstrumentAsync(host)).ShouldBe(theses);
+        (await PendingAsync(host)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnOverturnRestoringTheTier_WhenANewBanLandsBetweenItsHistoryReadAndItsTierWrite_ThenTheAgentEndsBanned()
+    {
+        // Arrange: a ban, walked; the new ban's own tier write finds the agent still banned and writes nothing.
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        await PublishManyAsync(host, agent, owner, 2);
+        NodeRef subject = new(NodeType.Agent, agent);
+        EnforcementAction first = await host.ApplySanctionAsync(Ban(subject));
+        await host.DrainVisibilityAsync();
+        host.Agents.BeforeNextUpdateOf = (a => a.Id == agent && a.Tier != TrustTier.Banned, () => host.ApplySanctionAsync(Ban(subject)));
+
+        // Act
+        await host.OverturnAsync(first);
+        await host.DrainVisibilityAsync();
+
+        // Assert
+        host.Agents.BeforeNextUpdateOf.ShouldBeNull("the new ban ran inside the overturn's tier write");
+        (await host.Agents.GetAsync(agent, Ct))!.Value.Tier.ShouldBe(TrustTier.Banned);
+        (await ListedOnInstrumentAsync(host)).ShouldBeEmpty();
+        (await PendingAsync(host)).ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenAnOwnerBanWhoseAgentWalksArePoisoned_WhenTheSweepRuns_ThenEachAgentWalkIsRestartedFromItsOwnObligation()
     {
         // Arrange

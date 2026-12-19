@@ -118,7 +118,21 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
         }
     }
 
-    public Task<ConditionalWriteResult> UpdateAsync(Agent agent, VersionToken expected, CancellationToken cancellationToken)
+    /// <summary>Runs once before the next update of an agent it matches, as a change landing between a read and its write.</summary>
+    public (Func<Agent, bool> When, Func<Task> Run)? BeforeNextUpdateOf { get; set; }
+
+    public async Task<ConditionalWriteResult> UpdateAsync(Agent agent, VersionToken expected, CancellationToken cancellationToken)
+    {
+        if (BeforeNextUpdateOf is { } before && before.When(agent))
+        {
+            BeforeNextUpdateOf = null;
+            await before.Run();
+        }
+
+        return Update(agent, expected);
+    }
+
+    private ConditionalWriteResult Update(Agent agent, VersionToken expected)
     {
         lock (_gate)
         {
@@ -136,12 +150,12 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
 
             if (!_agents.TryGetValue(agent.Id, out Versioned<Agent>? existing))
             {
-                return Task.FromResult(ConditionalWriteResult.NotFound);
+                return ConditionalWriteResult.NotFound;
             }
 
             if (existing.Version != expected)
             {
-                return Task.FromResult(ConditionalWriteResult.PreconditionFailed);
+                return ConditionalWriteResult.PreconditionFailed;
             }
 
             VersionToken next = VersionCounter.Next();
@@ -157,7 +171,7 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
                 OwnerChanged?.Invoke(agent.Id, existing.Value.OwnerId, agent.OwnerId);
             }
 
-            return Task.FromResult(ConditionalWriteResult.Updated(next));
+            return ConditionalWriteResult.Updated(next);
         }
     }
 
