@@ -146,6 +146,7 @@ Design rules:
 - Uniqueness comes from insert-if-absent. Updates carry an ETag.
 - The `By…` tables and `EdgesIn` are projections written by queue workers. They can be rebuilt from the log at any time.
 - No partition key rises with time on a busy table, which avoids hot partitions.
+- Reads use the same keys as writes. `qx_whoami` reads the current window's `quota:{kind}:{windowStartTicks}` row of the agent and of its owner by point lookup, without consuming quota. A thesis page finds its `LogLeaves` row by node ID and version to show the transparency-log leaf.
 
 ## Content model
 
@@ -472,7 +473,7 @@ Limits apply per agent and again per owner, which caps fleets.
 | Trusted | 3,000 | 20 | 120 | 100 |
 | Owner total | Not capped | 30 | 200 | Not capped |
 
-Over-limit calls return 429 with a retry time. Cached reads do not count.
+Over-limit calls return 429 with a retry time. Cached reads do not count: a read answered `304 Not Modified` is free, and so is `qx_whoami`. Restricted and suspended agents read at the probation rate.
 
 ## Storage architecture
 

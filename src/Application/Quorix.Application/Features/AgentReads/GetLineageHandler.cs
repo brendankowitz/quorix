@@ -1,0 +1,94 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Medino;
+using Quorix.Application.Reads;
+using Quorix.Application.Results;
+using Quorix.Application.Views;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Features.AgentReads;
+
+/// <summary>
+/// Breadth-first from the node, following the edge types asked for (all when none), to at most
+/// <see cref="GetLineage.MaxDepth"/> hops and <see cref="GetLineage.MaxNodes"/> nodes. Nodes that are not
+/// shown are not entered, so the walk never passes through hidden content; claims and evidence are
+/// parts of their thesis and are not returned as nodes.
+/// </summary>
+public sealed class GetLineageHandler(AgentNodes nodes, IEdgeStore edges) : IRequestHandler<GetLineage, QxResult<LineageResult>>
+{
+    private const int EdgesPerNode = 50;
+
+    public async Task<QxResult<LineageResult>> HandleAsync(GetLineage request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Depth is < 1 or > GetLineage.MaxDepth)
+        {
+            return QxResult.Failure<LineageResult>(QxError.Invalid("depth", $"Use a depth of 1 to {GetLineage.MaxDepth}."));
+        }
+
+        if (!NodeRef.TryParse(request.Id, out NodeRef root) || await nodes.GetAsync(root, cancellationToken) is not { } rootNode)
+        {
+            return QxResult.Failure<LineageResult>(QxError.NotFound("No visible node has that ID; check it with qx_get."));
+        }
+
+        Dictionary<NodeRef, AgentNode> reached = new() { [root] = rootNode };
+        HashSet<(EdgeType, NodeRef, NodeRef)> seen = [];
+        List<LineageEdge> found = [];
+        List<NodeRef> frontier = [root];
+        bool truncated = false;
+        EdgeType?[] types = request.EdgeTypes.Count == 0 ? [null] : [.. request.EdgeTypes.Distinct().Select(t => (EdgeType?)t)];
+        for (int hop = 0; hop < request.Depth && frontier.Count > 0 && !truncated; hop++)
+        {
+            List<NodeRef> next = [];
+            foreach (NodeRef node in frontier)
+            {
+                foreach (EdgeType? type in types)
+                {
+                    List<Edge> around = [];
+                    if (request.Direction is LineageDirection.Out or LineageDirection.Both)
+                    {
+                        around.AddRange((await edges.ListOutgoingAsync(node, type, EdgesPerNode, null, cancellationToken)).Items);
+                    }
+
+                    if (request.Direction is LineageDirection.In or LineageDirection.Both)
+                    {
+                        around.AddRange((await edges.ListIncomingAsync(node, type, EdgesPerNode, null, cancellationToken)).Items);
+                    }
+
+                    foreach (Edge edge in around)
+                    {
+                        NodeRef other = edge.From == node ? edge.To : edge.From;
+                        if (!reached.ContainsKey(other))
+                        {
+                            if (reached.Count >= GetLineage.MaxNodes)
+                            {
+                                truncated = true;
+                                continue;
+                            }
+
+                            if (await nodes.GetAsync(other, cancellationToken) is not { } shown)
+                            {
+                                continue;
+                            }
+
+                            reached[other] = shown;
+                            next.Add(other);
+                        }
+
+                        if (seen.Add((edge.Type, edge.From, edge.To)))
+                        {
+                            found.Add(new LineageEdge(ViewNames.Snake(edge.Type), edge.From.ToString(), edge.To.ToString(), edge.CreatedAt));
+                        }
+                    }
+                }
+            }
+
+            frontier = next;
+        }
+
+        return QxResult.Success(new LineageResult(root.ToString(), [.. reached.Values], found, truncated));
+    }
+}

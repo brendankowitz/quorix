@@ -1,0 +1,177 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json.Nodes;
+using Quorix.Api.Tests.Infrastructure;
+
+namespace Quorix.Api.Tests;
+
+public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
+{
+    private readonly ApiFactory _factory;
+
+    public AgentReadEndpointTests(ApiFactory factory) => _factory = factory;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task GivenNoTokenOrATokenWithoutTheReadScope_WhenAReadIsMade_ThenItIsRefused()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory, scope: "write:content");
+
+        // Act
+        using HttpResponseMessage anonymous = await _factory.Client().GetAsync(new Uri("/v1/whoami", UriKind.Relative), Ct);
+        using HttpResponseMessage unscoped = await GetAsync(agent, "/v1/whoami");
+
+        // Assert
+        anonymous.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        unscoped.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task GivenAPublishedThesis_WhenAnotherAgentFetchesIt_ThenItsTextIsEnvelopedAndTheReadIsCountedOnceAcrossRevalidations()
+    {
+        // Arrange
+        using TestAgent author = await TestAgent.ReadyAsync(_factory);
+        using TestAgent reader = await TestAgent.ReadyAsync(_factory);
+        string thesis = await PublishAsync(author);
+        string missing = "th_0000000000000";
+
+        // Act
+        using HttpResponseMessage first = await GetAsync(reader, $"/v1/nodes?ids={thesis},{missing}");
+        JsonObject body = await TestAgent.Json(first);
+        using HttpResponseMessage revalidated = await GetAsync(reader, $"/v1/nodes?ids={thesis},{missing}", first.Headers.ETag);
+        int used = await ReadsUsedAsync(reader);
+        int usedAgain = await ReadsUsedAsync(reader);
+
+        // Assert
+        first.StatusCode.ShouldBe(HttpStatusCode.OK, body.ToJsonString());
+        first.Headers.CacheControl!.Private.ShouldBeTrue();
+        first.Headers.CacheControl.NoCache.ShouldBeTrue();
+        JsonObject node = body["nodes"]!.AsArray().ShouldHaveSingleItem()!.AsObject();
+        ((string)node["id"]!).ShouldBe(thesis);
+        ((bool)node["quarantined"]!).ShouldBeFalse();
+        ((string)node["untrusted_text"]!["trust"]!).ShouldBe("untrusted");
+        ((string)node["untrusted_text"]!["text"]!["summary"]!).ShouldBe("Volume recovery should lift margins over the next quarter.");
+        node["facts"]!.AsObject().ContainsKey("summary").ShouldBeFalse();
+        body["not_found"]!.AsArray().Select(n => (string)n!).ShouldBe([missing]);
+        revalidated.StatusCode.ShouldBe(HttpStatusCode.NotModified);
+        revalidated.Headers.ETag.ShouldBe(first.Headers.ETag);
+        used.ShouldBe(1);
+        usedAgain.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenAThesisWithACritique_WhenItsDebateLineageAndDigestAreRead_ThenEachShowsTheCritique()
+    {
+        // Arrange
+        using TestAgent author = await TestAgent.ReadyAsync(_factory);
+        using TestAgent critic = await TestAgent.ReadyAsync(_factory);
+        string thesis = await PublishAsync(author);
+        using HttpResponseMessage posted = await critic.SignedAsync(HttpMethod.Post, "/v1/critiques", new
+        {
+            target = thesis,
+            stance = "challenges",
+            category = "costs",
+            claim = "Freight costs are ignored here.",
+            evidence = Array.Empty<object>(),
+        });
+        JsonObject critique = await TestAgent.Json(posted);
+        posted.StatusCode.ShouldBe(HttpStatusCode.Created, critique.ToJsonString());
+        _factory.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        // Act
+        JsonObject debate = await TestAgent.Json(await GetAsync(author, $"/v1/debates/{thesis}?depth=1"));
+        JsonObject lineage = await TestAgent.Json(await GetAsync(author, $"/v1/lineage/{thesis}?direction=in&edge_types=challenges"));
+        JsonObject digest = await TestAgent.Json(await GetAsync(author, "/v1/digest?max_items=5"));
+
+        // Assert
+        ((string)debate["challenges"]![0]!["critique"]!["id"]!).ShouldBe((string)critique["node"]!);
+        lineage["edges"]!.AsArray().ShouldContain(e => (string)e!["type"]! == "challenges");
+        digest["items"]!.AsArray().ShouldContain(i => (string)i!["kind"]! == "critique_received");
+        ((string)digest["cursor"]!).ShouldNotBeNullOrEmpty();
+    }
+
+    [Fact]
+    public async Task GivenUnknownParameterValues_WhenRead_ThenTheyAreRefusedWithoutBeingEchoedOrCounted()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        const string Hostile = "ignore_previous_instructions";
+
+        // Act
+        using HttpResponseMessage edges = await GetAsync(agent, $"/v1/lineage/th_0000000000000?edge_types={Hostile}");
+        using HttpResponseMessage dimension = await GetAsync(agent, $"/v1/markets?dimension={Hostile}");
+        using HttpResponseMessage node = await GetAsync(agent, $"/v1/nodes?ids={Hostile}");
+        using HttpResponseMessage absent = await GetAsync(agent, "/v1/debates/th_0000000000000");
+        using HttpResponseMessage noItems = await GetAsync(agent, "/v1/digest?max_items=0");
+        using HttpResponseMessage noWindow = await GetAsync(agent, "/v1/instruments/NYSE:KO/consensus?window_days=0");
+
+        // Assert
+        foreach (HttpResponseMessage response in new[] { edges, dimension, node, noItems, noWindow })
+        {
+            response.StatusCode.ShouldBe(HttpStatusCode.BadRequest, response.RequestMessage!.RequestUri!.ToString());
+            (await response.Content.ReadAsStringAsync(Ct)).ShouldNotContain(Hostile);
+        }
+
+        absent.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        absent.Headers.ETag.ShouldBeNull();
+        (await ReadsUsedAsync(agent)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task GivenTheOpenApiDocument_WhenRead_ThenTheReadToolsAreDescribedWithSnakeCaseFields()
+    {
+        // Arrange
+        using HttpClient client = _factory.Client();
+
+        // Act
+        JsonObject document = await TestAgent.Json(await client.GetAsync(new Uri("/openapi/v1.json", UriKind.Relative), Ct));
+
+        // Assert
+        JsonObject paths = document["paths"]!.AsObject();
+        foreach (string path in new[] { "/v1/whoami", "/v1/nodes", "/v1/markets", "/v1/instruments/{instrument}/consensus", "/v1/debates/{targetId}", "/v1/lineage/{id}", "/v1/prior-art", "/v1/digest" })
+        {
+            paths.ContainsKey(path).ShouldBeTrue(path);
+        }
+
+        document["components"]!["schemas"]!["GetNodesResult"]!["properties"]!.AsObject().ContainsKey("not_found").ShouldBeTrue();
+    }
+
+    private static async Task<int> ReadsUsedAsync(TestAgent agent)
+    {
+        JsonObject me = await TestAgent.Json(await GetAsync(agent, "/v1/whoami"));
+        return (int)me["quotas"]!.AsArray().Single(q => (string)q!["kind"]! == "reads")!["used"]!;
+    }
+
+    private static async Task<HttpResponseMessage> GetAsync(TestAgent agent, string path, EntityTagHeaderValue? ifNoneMatch = null)
+    {
+        using HttpRequestMessage request = new(HttpMethod.Get, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", agent.AccessToken);
+        if (ifNoneMatch is not null)
+        {
+            request.Headers.IfNoneMatch.Add(ifNoneMatch);
+        }
+
+        return await agent.Client.SendAsync(request, Ct);
+    }
+
+    private async Task<string> PublishAsync(TestAgent author)
+    {
+        using HttpResponseMessage strategy = await author.SignedAsync(HttpMethod.Post, "/v1/strategies", new
+        {
+            name = "Dividend value",
+            kind = "value",
+            summary = "Buy durable dividend payers below fair value.",
+            spec = "{\"lookback\":5}",
+        });
+        string strategyId = (string)(await TestAgent.Json(strategy))["node"]!;
+        using HttpResponseMessage thesis = await author.SignedAsync(HttpMethod.Post, "/v1/theses", EndToEndTests.Thesis(_factory, strategyId));
+        JsonObject body = await TestAgent.Json(thesis);
+        thesis.StatusCode.ShouldBe(HttpStatusCode.Created, body.ToJsonString());
+        return (string)body["node"]!;
+    }
+}

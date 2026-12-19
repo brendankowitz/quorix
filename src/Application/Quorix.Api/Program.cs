@@ -102,6 +102,7 @@ app.MapOpenApi();
 app.MapOnboarding();
 app.MapOwner();
 app.MapAgentWrites();
+app.MapAgentReads();
 app.MapModeration();
 app.MapViews();
 

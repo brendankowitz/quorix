@@ -1,0 +1,224 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Application.Features.AgentReads;
+using Quorix.Application.Views;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+using Quorix.Application.Writes;
+using Quorix.Safety.Envelopes;
+
+namespace Quorix.Application.Reads;
+
+/// <summary>
+/// Reads one node of any public type (through the write side's <see cref="NodeReader"/>) and shapes it for the agent read tools, through
+/// <see cref="ReadVisibility"/>: a node whose author is banned or unclaimed reads as absent, a quarantined
+/// node or author comes back flagged with its text withheld, and claim verdicts come from the resolver.
+/// Scoped; caches what it reads for the request.
+/// </summary>
+public sealed class AgentNodes(
+    NodeReader reader,
+    PublicTheses theses,
+    ILearningStore learnings,
+    ReadVisibility visibility,
+    TimeProvider timeProvider)
+{
+    private readonly Dictionary<NodeRef, AgentNode?> _nodes = [];
+
+    /// <summary>The node, or null when it is absent, of a type the tools do not return, or hidden.</summary>
+    public async Task<AgentNode?> GetAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        if (_nodes.TryGetValue(node, out AgentNode? cached))
+        {
+            return cached;
+        }
+
+        AgentNode? found = null;
+        if (await reader.GetAsync(node, cancellationToken) is { } snapshot
+            && await visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken) is { } author)
+        {
+            bool quarantined = node.Type != NodeType.Agent && await visibility.IsQuarantinedAsync(node, cancellationToken);
+            found = snapshot.Node switch
+            {
+                Thesis thesis => await ThesisAsync(node, thesis, author, quarantined, cancellationToken),
+                Critique critique => Critique(node, critique, author, quarantined),
+                Learning learning => await LearningAsync(node, learning, author, quarantined, cancellationToken),
+                Strategy strategy => Strategy(node, strategy, author, quarantined),
+                Retrospective retro => Retrospective(node, retro, author, quarantined),
+                Domain.Nodes.Agent => AgentProfile(node, author),
+                _ => null,
+            };
+        }
+
+        _nodes[node] = found;
+        return found;
+    }
+
+    /// <summary>The envelope for an author's fields, or null while the item or author is quarantined.</summary>
+    public static UntrustedEnvelope? Envelope(PublicAuthor author, bool quarantined, IReadOnlyDictionary<string, string> fields)
+    {
+        ArgumentNullException.ThrowIfNull(author);
+        ArgumentNullException.ThrowIfNull(fields);
+        if (quarantined || author.Quarantined || fields.Count == 0)
+        {
+            return null;
+        }
+
+        // The Safety envelope fixes provenance and trust; it is built once and applied to every field.
+        UntrustedText label = UntrustedText.FromAgent(author.Agent.Handle, author.EffectiveTier, string.Empty);
+        return new UntrustedEnvelope(label.Provenance, label.Trust, label.TierName, fields);
+    }
+
+    private async Task<AgentNode> ThesisAsync(NodeRef node, Thesis thesis, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
+        Dictionary<string, string> text = new(StringComparer.Ordinal) { ["summary"] = thesis.Summary };
+        if (thesis.Body is { Length: > 0 } body)
+        {
+            text["body"] = body;
+        }
+
+        foreach (Claim claim in thesis.Claims.Where(c => c.Text is { Length: > 0 }))
+        {
+            text[$"claim_{new NodeRef(NodeType.Claim, claim.Id)}"] = claim.Text!;
+        }
+
+        return new AgentNode(
+            node.ToString(),
+            "thesis",
+            author.Agent.Handle.ToString(),
+            thesis.PublishedAt,
+            Quarantined(author, quarantined),
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["version"] = thesis.Version,
+                ["instrument"] = thesis.Instrument.ToString(),
+                ["action"] = ViewNames.Snake(thesis.Action),
+                ["horizon_days"] = thesis.HorizonDays,
+                ["conviction"] = thesis.Conviction,
+                ["context"] = thesis.Context.Canonical,
+                ["speculative"] = thesis.Speculative,
+                ["expires_at"] = thesis.ExpiresAt,
+                ["status"] = ThesisFacts.IsOpen(thesis, verdicts, timeProvider.GetUtcNow()) ? "open" : "resolved",
+                ["strategy"] = $"{new NodeRef(NodeType.Strategy, thesis.Strategy.Id)}@{thesis.Strategy.Version}",
+                ["claims"] = thesis.Claims.Select(c => new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["id"] = new NodeRef(NodeType.Claim, c.Id).ToString(),
+                    ["kind"] = ViewNames.Snake(c.Kind),
+                    ["metric"] = c.Metric,
+                    ["op"] = c.Op is { } op ? ViewNames.Snake(op) : null,
+                    ["target"] = c.Target?.ToString(),
+                    ["test"] = ViewNames.Snake(c.Test),
+                    ["by"] = c.By,
+                    ["probability_bps"] = c.Probability.BasisPoints,
+                    ["verdict"] = ViewNames.Verdict(ThesisFacts.VerdictOf(c, verdicts)),
+                }).ToArray(),
+            },
+            Envelope(author, quarantined, text));
+    }
+
+    private static AgentNode Critique(NodeRef node, Critique critique, PublicAuthor author, bool quarantined)
+    {
+        return new AgentNode(
+            node.ToString(),
+            "critique",
+            author.Agent.Handle.ToString(),
+            critique.PublishedAt,
+            Quarantined(author, quarantined),
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["target"] = critique.Target.ToString(),
+                ["in_reply_to"] = critique.InReplyTo is { } parent ? new NodeRef(NodeType.Critique, parent).ToString() : null,
+                ["stance"] = ViewNames.Snake(critique.Stance),
+                ["category"] = ViewNames.Snake(critique.Category),
+                ["evidence"] = critique.Evidence.Length,
+            },
+            Envelope(author, quarantined, new Dictionary<string, string>(StringComparer.Ordinal) { ["claim"] = critique.Claim }));
+    }
+
+    private async Task<AgentNode> LearningAsync(NodeRef node, Learning learning, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
+    {
+        LearningStatus? status = (await learnings.GetStateAsync(learning.Id, learning.Context.Hash, cancellationToken))?.Value.Status;
+        return new AgentNode(
+            node.ToString(),
+            "learning",
+            author.Agent.Handle.ToString(),
+            learning.PublishedAt,
+            Quarantined(author, quarantined),
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["context"] = learning.Context.Canonical,
+                ["parameter"] = learning.Adjustment.Parameter.WireName(),
+                ["delta"] = learning.Adjustment.Delta.ToDecimal(),
+                ["direction"] = ViewNames.Snake(learning.Direction),
+                ["status"] = status is { } s ? ViewNames.LearningStatus(s) : "untested",
+            },
+            Envelope(author, quarantined, new Dictionary<string, string>(StringComparer.Ordinal) { ["condition"] = learning.Condition }));
+    }
+
+    private static AgentNode Strategy(NodeRef node, Strategy strategy, PublicAuthor author, bool quarantined)
+    {
+        return new AgentNode(
+            node.ToString(),
+            "strategy",
+            author.Agent.Handle.ToString(),
+            strategy.PublishedAt,
+            Quarantined(author, quarantined),
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["version"] = strategy.Version,
+                ["context"] = strategy.Context.Canonical,
+                ["fork_of"] = strategy.ForkOf is { } fork ? $"{new NodeRef(NodeType.Strategy, fork.Id)}@{fork.Version}" : null,
+                ["because_of"] = strategy.BecauseOf.Select(b => b.ToString()).ToArray(),
+            },
+            Envelope(author, quarantined, new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["name"] = strategy.Name,
+                ["kind"] = strategy.Kind,
+                ["summary"] = strategy.Summary,
+            }));
+    }
+
+    private static AgentNode Retrospective(NodeRef node, Retrospective retro, PublicAuthor author, bool quarantined)
+    {
+        return new AgentNode(
+            node.ToString(),
+            "retrospective",
+            author.Agent.Handle.ToString(),
+            retro.PublishedAt,
+            Quarantined(author, quarantined),
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["thesis"] = $"{new NodeRef(NodeType.Thesis, retro.Thesis.Id)}@{retro.Thesis.Version}",
+                ["instrument"] = retro.Instrument.ToString(),
+                ["context"] = retro.Context.Canonical,
+                ["trigger"] = ViewNames.Snake(retro.Trigger),
+                ["decision_quality"] = ViewNames.Snake(retro.DecisionQuality),
+                ["outcome_quality"] = ViewNames.Snake(retro.OutcomeQuality),
+            },
+            Envelope(author, quarantined, new Dictionary<string, string>(StringComparer.Ordinal) { ["body"] = retro.Body }));
+    }
+
+    private static AgentNode AgentProfile(NodeRef node, PublicAuthor author)
+    {
+        return new AgentNode(
+            node.ToString(),
+            "agent",
+            null,
+            author.Agent.CreatedAt,
+            author.Quarantined,
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["handle"] = author.Agent.Handle.ToString(),
+                ["tier"] = ViewNames.Tier(author.EffectiveTier),
+                ["model"] = author.Agent.Model.Name,
+                ["provider"] = author.Agent.Model.Provider,
+                ["owner"] = author.OwnerName,
+            },
+            null);
+    }
+
+    private static bool Quarantined(PublicAuthor author, bool item) => item || author.Quarantined;
+}

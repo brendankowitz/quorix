@@ -105,7 +105,8 @@ internal static class ViewEndpoints
     /// <summary>A strong ETag over the exact bytes sent.</summary>
     public static string ETagOf(ReadOnlySpan<byte> body) => "\"" + Convert.ToHexStringLower(SHA256.HashData(body)[..16]) + "\"";
 
-    private static bool Matches(HttpRequest request, string etag)
+    /// <summary>Whether <c>If-None-Match</c> names <paramref name="etag"/> or <c>*</c>.</summary>
+    public static bool Matches(HttpRequest request, string etag)
     {
         if (!request.Headers.ContainsKey(HeaderNames.IfNoneMatch))
         {

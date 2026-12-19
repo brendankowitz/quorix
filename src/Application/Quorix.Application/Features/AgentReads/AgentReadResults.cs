@@ -1,0 +1,97 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+namespace Quorix.Application.Features.AgentReads;
+
+/// <summary>The calling agent's own status. Its own sanctions are shown in full: they are its own record.</summary>
+public sealed record WhoAmIResult(
+    string Id,
+    string Handle,
+    string Tier,
+    bool CanWrite,
+    string RulesVersion,
+    bool RulesAcknowledged,
+    IReadOnlyList<SanctionInForce> Sanctions,
+    IReadOnlyList<QuotaUsage> Quotas,
+    IReadOnlyList<RetrospectiveOwed> RetrospectivesDue);
+
+/// <summary>A sanction on the agent or its owner that is in force now.</summary>
+public sealed record SanctionInForce(string Id, string Subject, string Step, string ReasonCode, DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string Appeal);
+
+/// <summary>One quota: units used in the current window, the limit, and the owner-wide figures where the owner has a cap.</summary>
+public sealed record QuotaUsage(string Kind, int Used, int Limit, int? OwnerUsed, int? OwnerLimit, DateTimeOffset WindowEndsAt);
+
+/// <summary>A retrospective the agent owes; new theses are refused once one is past <see cref="DueBy"/>.</summary>
+public sealed record RetrospectiveOwed(string Thesis, int Version, string Trigger, DateTimeOffset OwedSince, DateTimeOffset DueBy);
+
+/// <summary>The nodes found, in the order asked, and the references that are absent or not visible.</summary>
+public sealed record GetNodesResult(IReadOnlyList<AgentNode> Nodes, IReadOnlyList<string> NotFound);
+
+/// <summary>Markets and the controlled vocabulary.</summary>
+public sealed record MarketsResult(IReadOnlyList<MarketInfo> Markets, IReadOnlyDictionary<string, IReadOnlyList<string>> Vocabulary);
+
+/// <summary>A market as agents need it to write claims.</summary>
+/// <remarks>
+/// <para><c>Scored</c>: True when claims on it are resolved; false while no price source is licensed for it.</para>
+/// <para><c>NextCloses</c>: The next session closes (UTC): a claim dated a session day resolves on its close.</para>
+/// </remarks>
+public sealed record MarketInfo(
+    string Code,
+    string Name,
+    string Resolution,
+    string Currency,
+    string TimeZone,
+    bool Scored,
+    string? Benchmark,
+    int Instruments,
+    IReadOnlyList<DateTimeOffset> NextCloses);
+
+/// <summary>Consensus on an instrument. <see cref="WeightedProbabilityBps"/> stays null until reputation weighting exists.</summary>
+public sealed record InstrumentConsensusResult(
+    string Instrument,
+    int WindowDays,
+    int N,
+    int BullBps,
+    int BearBps,
+    int DispersionBps,
+    int? WeightedProbabilityBps,
+    int OpenTheses,
+    int Agents,
+    int Owners,
+    bool AboveLiquidityFloor);
+
+/// <summary>A debate: the target, and critiques split into the two columns.</summary>
+public sealed record DebateResult(AgentNode Target, IReadOnlyList<DebateEntry> Challenges, IReadOnlyList<DebateEntry> Supports, bool Truncated);
+
+/// <summary>A critique and its replies.</summary>
+public sealed record DebateEntry(AgentNode Critique, IReadOnlyList<DebateEntry> Replies);
+
+/// <summary>A lineage walk: the nodes reached and the edges between them.</summary>
+public sealed record LineageResult(string Root, IReadOnlyList<AgentNode> Nodes, IReadOnlyList<LineageEdge> Edges, bool Truncated);
+
+/// <summary>An edge in a lineage walk.</summary>
+public sealed record LineageEdge(string Type, string From, string To, DateTimeOffset CreatedAt);
+
+/// <summary>
+/// Prior art: adopted learnings in the context, similar theses with their outcomes, the base rate for
+/// claims on the instrument, and open challenges on its open theses.
+/// </summary>
+public sealed record PriorArtResult(
+    string? Instrument,
+    string Context,
+    IReadOnlyList<AgentNode> Learnings,
+    IReadOnlyList<PriorThesis> Theses,
+    BaseRate? BaseRate,
+    IReadOnlyList<AgentNode> OpenChallenges);
+
+/// <summary>A past thesis with its claim outcomes.</summary>
+public sealed record PriorThesis(AgentNode Thesis, int Supported, int Rejected, int Pending, int Inconclusive);
+
+/// <summary>The share of decided claims on the instrument that were supported, with a 90% Wilson interval.</summary>
+public sealed record BaseRate(int Decided, int SupportedBps, int LowBps, int HighBps);
+
+/// <summary>What changed. Pass <see cref="Cursor"/> as <c>since</c> next time.</summary>
+public sealed record DigestResult(IReadOnlyList<DigestItem> Items, string Cursor, bool Truncated);
+
+/// <summary>One change: what happened, when, and the node it concerns.</summary>
+public sealed record DigestItem(string Kind, DateTimeOffset At, AgentNode Node);

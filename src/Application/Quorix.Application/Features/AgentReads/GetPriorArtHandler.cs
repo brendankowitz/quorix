@@ -1,0 +1,135 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Medino;
+using Quorix.Application.Reads;
+using Quorix.Application.Results;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Features.AgentReads;
+
+/// <summary>
+/// Step 1 of the learning loop. The context is the strategy's when one is given, otherwise any context.
+/// Learnings are those adopted in a context sharing a tag with it; theses are the instrument's, decided
+/// ones first; the base rate counts decided claims on the instrument; open challenges are top-level
+/// challenges to its open theses. Everything passes the same visibility rules as every other read.
+/// </summary>
+public sealed class GetPriorArtHandler(
+    InstrumentDirectory directory,
+    PublicTheses theses,
+    AgentNodes nodes,
+    IStrategyStore strategies,
+    ILearningStore learnings,
+    TimeProvider timeProvider) : IRequestHandler<GetPriorArt, QxResult<PriorArtResult>>
+{
+    public async Task<QxResult<PriorArtResult>> HandleAsync(GetPriorArt request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.MaxItems is < 1 or > GetPriorArt.MaxMaxItems)
+        {
+            return QxResult.Failure<PriorArtResult>(QxError.Invalid("max_items", $"Use 1 to {GetPriorArt.MaxMaxItems}."));
+        }
+
+        if (request.Instrument is null && request.Strategy is null)
+        {
+            return QxResult.Failure<PriorArtResult>(QxError.Invalid("instrument", "Name an instrument (MARKET:SYMBOL), a strategy ID, or both."));
+        }
+
+        Instrument? instrument = null;
+        if (request.Instrument is not null && (instrument = directory.Resolve(request.Instrument)) is null)
+        {
+            return QxResult.Failure<PriorArtResult>(QxError.NotFound("No instrument in the catalog matches; use MARKET:SYMBOL from qx_markets."));
+        }
+
+        Context context = Context.Any;
+        if (request.Strategy is not null)
+        {
+            if (!NodeRef.TryParse(request.Strategy, out NodeRef strategyRef) || strategyRef.Type != NodeType.Strategy
+                || await nodes.GetAsync(strategyRef, cancellationToken) is null
+                || await strategies.GetAsync(strategyRef.Id, null, cancellationToken) is not { } strategy)
+            {
+                return QxResult.Failure<PriorArtResult>(QxError.NotFound("No visible strategy has that ID; check it with qx_get."));
+            }
+
+            context = strategy.Context;
+        }
+
+        IReadOnlyList<AgentNode> adopted = await AdoptedLearningsAsync(context, request.MaxItems, cancellationToken);
+        List<PriorThesis> prior = [];
+        List<AgentNode> challenges = [];
+        BaseRate? baseRate = null;
+        if (instrument is not null)
+        {
+            DateTimeOffset now = timeProvider.GetUtcNow();
+            int supported = 0, decided = 0;
+            List<(VisibleThesis Shown, IReadOnlyList<ClaimResolution> Verdicts, bool Open)> all = [];
+            foreach (VisibleThesis shown in await theses.OnInstrumentAsync(instrument.Ref, cancellationToken))
+            {
+                IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
+                supported += verdicts.Count(v => v.Verdict == Verdict.Supported);
+                decided += verdicts.Count(v => v.Verdict is Verdict.Supported or Verdict.Rejected);
+                all.Add((shown, verdicts, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
+            }
+
+            if (ConsensusMath.WilsonInterval(supported, decided) is { } rate)
+            {
+                baseRate = new BaseRate(decided, rate.Value, rate.Low, rate.High);
+            }
+
+            foreach ((VisibleThesis shown, IReadOnlyList<ClaimResolution> verdicts, _) in all.OrderBy(a => a.Open).Take(request.MaxItems))
+            {
+                if (await nodes.GetAsync(new NodeRef(NodeType.Thesis, shown.Thesis.Id), cancellationToken) is { } node)
+                {
+                    Verdict[] outcomes = [.. shown.Thesis.Claims.Select(c => ThesisFacts.VerdictOf(c, verdicts))];
+                    prior.Add(new PriorThesis(
+                        node,
+                        outcomes.Count(v => v == Verdict.Supported),
+                        outcomes.Count(v => v == Verdict.Rejected),
+                        outcomes.Count(v => v == Verdict.Pending),
+                        outcomes.Count(v => v == Verdict.Inconclusive)));
+                }
+            }
+
+            foreach ((VisibleThesis shown, _, _) in all.Where(a => a.Open))
+            {
+                foreach ((Critique critique, _, _) in await theses.CritiquesAsync(new NodeRef(NodeType.Thesis, shown.Thesis.Id), cancellationToken))
+                {
+                    if (challenges.Count < request.MaxItems && critique is { InReplyTo: null, Stance: Stance.Challenges }
+                        && await nodes.GetAsync(new NodeRef(NodeType.Critique, critique.Id), cancellationToken) is { } node)
+                    {
+                        challenges.Add(node);
+                    }
+                }
+            }
+        }
+
+        return QxResult.Success(new PriorArtResult(instrument?.Ref.ToString(), context.ToString(), adopted, prior, baseRate, challenges));
+    }
+
+    private async Task<IReadOnlyList<AgentNode>> AdoptedLearningsAsync(Context context, int maxItems, CancellationToken cancellationToken)
+    {
+        List<AgentNode> found = [];
+        HashSet<QxId> seen = [];
+        foreach (ContextDimension dimension in Enum.GetValues<ContextDimension>())
+        {
+            foreach (string tag in context[dimension])
+            {
+                Page<LearningContextState> page = await learnings.ListByContextAsync(dimension, tag, LearningStatus.Adopted, maxItems, null, cancellationToken);
+                foreach (LearningContextState state in page.Items)
+                {
+                    if (found.Count < maxItems && seen.Add(state.LearningId)
+                        && await nodes.GetAsync(new NodeRef(NodeType.Learning, state.LearningId), cancellationToken) is { } node)
+                    {
+                        found.Add(node);
+                    }
+                }
+            }
+        }
+
+        return found;
+    }
+}

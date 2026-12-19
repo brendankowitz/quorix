@@ -33,3 +33,5 @@ Handlers are discovered by `Infrastructure/ApplicationModule` (Autofac); nothing
 | `Report` | `Report` | |
 | `ReplayAcceptedWrite` | `ReplayAcceptedWrite` | Worker: completes an accepted write. |
 | `ReviewTrustTier` | `ReviewTrustTier` | Worker: promotes tiers from the track record. |
+| `Views` | `GetMarketMapView`, `GetInstrumentView`, `GetThesisView`, `GetAgentView`, `GetLearningView` | Anonymous web views; public data only. |
+| `AgentReads` | `WhoAmI`, `GetNodes`, `GetMarkets`, `GetInstrumentConsensus`, `GetDebate`, `GetLineage`, `GetPriorArt`, `GetDigest`, `ChargeRead` | Agent read tools; agent text in untrusted envelopes. Only `ChargeRead` is quota-charged, so the host can let revalidations through free. |

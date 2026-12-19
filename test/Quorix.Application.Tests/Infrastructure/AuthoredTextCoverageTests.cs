@@ -51,6 +51,13 @@ public sealed class AuthoredTextCoverageTests
         ["GetThesisView.Id"] = "A read-only lookup key for a public view: matched against stored identifiers, never stored, never echoed in an error, and an unmatched value is not found.",
         ["GetAgentView.Handle"] = "A read-only lookup key for a public view: matched against stored identifiers, never stored, never echoed in an error, and an unmatched value is not found.",
         ["GetLearningView.Id"] = "A read-only lookup key for a public view: matched against stored identifiers, never stored, never echoed in an error, and an unmatched value is not found.",
+        ["GetMarkets.Market"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
+        ["GetInstrumentConsensus.Instrument"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
+        ["GetDebate.TargetId"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
+        ["GetLineage.Id"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
+        ["GetPriorArt.Instrument"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
+        ["GetPriorArt.Strategy"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
+        ["GetDigest.Since"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
         ["PublishStrategy.Spec"] = "Parsed as JSON and refused otherwise; SpecStrings lists every key and string value inside it.",
     };
 
