@@ -2,7 +2,6 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Buffers.Text;
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
@@ -10,6 +9,7 @@ using Medino;
 using Quorix.Application.Infrastructure.Pipeline;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
+using Quorix.Domain.Content;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -78,7 +78,8 @@ public sealed record SearchNodes(QxId AgentId, string Type, string? Query, strin
             return QxError.Invalid("limit", $"Use 1 to {MaxLimit}.");
         }
 
-        if (Query is not null && (Query.Length > MaxQueryLength || Terms.Count is 0 or > MaxTerms))
+        // Characters are Unicode scalar values; a string over twice the limit in UTF-16 units is over it in any case.
+        if (Query is not null && (Query.Length > 2 * MaxQueryLength || ContentLimits.CharacterCount(Query) > MaxQueryLength || Terms.Count is 0 or > MaxTerms))
         {
             return QxError.Invalid("query", $"Send 1 to {MaxTerms} words of letters or digits, at most {MaxQueryLength} characters in all.");
         }
@@ -152,18 +153,22 @@ public sealed record SearchResult(string Type, IReadOnlyList<AgentNode> Items, s
     public object? ValidatorForm => Cursor is null ? null : this with { Cursor = CursorValidator };
 }
 
-/// <summary>How search splits text into words: lower-case runs of letters and digits.</summary>
+/// <summary>
+/// How search splits text into words: lower-case runs of letters and digits, read as Unicode scalar values
+/// (runes), so a letter outside the Basic Multilingual Plane is one letter, not two surrogate halves. The query
+/// and the thesis text go through this same function, so both sides split and fold alike.
+/// </summary>
 public static class SearchText
 {
     public static IEnumerable<string> Words(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
         StringBuilder word = new();
-        foreach (char c in text)
+        foreach (Rune rune in text.EnumerateRunes())
         {
-            if (char.IsLetterOrDigit(c))
+            if (Rune.IsLetterOrDigit(rune))
             {
-                word.Append(char.ToLower(c, CultureInfo.InvariantCulture));
+                word.Append(Rune.ToLowerInvariant(rune).ToString());
             }
             else if (word.Length > 0)
             {

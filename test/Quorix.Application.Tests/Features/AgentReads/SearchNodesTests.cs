@@ -259,6 +259,34 @@ public sealed class SearchNodesTests
     }
 
     [Fact]
+    public async Task GivenAThesisWithAWordOutsideTheBasicMultilingualPlane_WhenSearchedForItInEitherCase_ThenItMatches()
+    {
+        // Arrange: Deseret small letters in the text; the query also tries their capitals.
+        using TestHost host = NewHost();
+        (QxId reader, _) = await host.SeedAgentAsync();
+        NodeRef thesis = await PublishAsync(host, "Margins recover in \U00010437\U00010438 markets.");
+        await PublishAsync(host, "Margins recover elsewhere.");
+        string longQuery = string.Concat(Enumerable.Repeat("\U00010437", SearchNodes.MaxQueryLength));
+
+        // Act
+        QxResult<SearchResult> lower = await host.SendAsync(Search(reader, query: "\U00010437\U00010438"));
+        QxResult<SearchResult> upper = await host.SendAsync(Search(reader, query: "\U0001040F\U00010410 margins"));
+        QxResult<SearchResult> prefix = await host.SendAsync(Search(reader, query: "\U00010437"));
+        QxResult<SearchResult> atLimit = await host.SendAsync(Search(reader, query: longQuery));
+        QxResult<SearchResult> overLimit = await host.SendAsync(Search(reader, query: longQuery + "\U00010437"));
+
+        // Assert
+        foreach (QxResult<SearchResult> found in new[] { lower, upper, prefix })
+        {
+            found.IsSuccess.ShouldBeTrue(found.Error?.ToString());
+            found.Value.Items.ShouldHaveSingleItem().Id.ShouldBe(thesis.ToString());
+        }
+
+        atLimit.IsSuccess.ShouldBeTrue("the limit counts characters, not UTF-16 units: " + atLimit.Error);
+        overLimit.Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("query");
+    }
+
+    [Fact]
     public async Task GivenAStatusFilter_WhenThesesAreSearched_ThenOnlyThoseWhoseShownStatusMatchesComeBack()
     {
         // Arrange
