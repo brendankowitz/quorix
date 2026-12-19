@@ -42,11 +42,19 @@ public sealed record DirectionEntry(
     public bool Provisional { get; init; }
 
     /// <summary>
+    /// On a <see cref="Provisional"/> entry, when its side lapses if its version is never stored; its
+    /// <see cref="ExpiresAt"/> is the version's own expiry, the longest the side is kept. Ignored on any other entry.
+    /// </summary>
+    public DateTimeOffset LapsesAt { get; init; }
+
+    /// <summary>
     /// The sides announced for versions later than <see cref="Version"/> and not reconciled yet, one per announced
     /// version, owner and side (competing requests can announce different sides for one version, and every one is
     /// kept): each only adds a side to the owner's summary, so it can exclude an owner from a consensus but never count
     /// one. Dropped when that version, or a later one, is reconciled from storage; ignored once its
-    /// <see cref="DirectionPending.Until"/> has passed.
+    /// <see cref="DirectionPending.Until"/> has passed, or once its <see cref="DirectionPending.LapsesAt"/> has passed
+    /// and its version is not stored (the write was refused or abandoned). A pending side whose version is stored never
+    /// lapses before the thesis expires.
     /// </summary>
     public DirectionPendingSides Pending { get; init; } = DirectionPendingSides.None;
 
@@ -61,8 +69,12 @@ public sealed record DirectionEntry(
 /// <param name="Version">The announced version.</param>
 /// <param name="OwnerId">The owner of its author.</param>
 /// <param name="Side">Its direction.</param>
-/// <param name="Until">When the side lapses if the version is never reconciled: the write was refused or abandoned.</param>
-public sealed record DirectionPending(int Version, QxId OwnerId, MarketSide Side, DateTimeOffset Until);
+/// <param name="Until">When the announced version expires: the side is never kept past it.</param>
+/// <param name="LapsesAt">
+/// When the side lapses if the version is not stored by then (the write was refused or abandoned); while the version is
+/// stored it is kept until <paramref name="Until"/>, however late its reconcile.
+/// </param>
+public sealed record DirectionPending(int Version, QxId OwnerId, MarketSide Side, DateTimeOffset Until, DateTimeOffset LapsesAt);
 
 /// <summary>
 /// The pending sides of a thesis (<see cref="DirectionEntry.Pending"/>), compared by value, kept in one canonical
@@ -85,7 +97,7 @@ public sealed class DirectionPendingSides : IEquatable<DirectionPendingSides>, I
 
     /// <summary>
     /// The sides of <paramref name="items"/>, one per version, owner and side: a side announced again keeps the later
-    /// of its lapse times, so a retry renews it.
+    /// of its expiries and the later of its lapse times, so a retry renews it.
     /// </summary>
     public static DirectionPendingSides Of(IEnumerable<DirectionPending> items)
     {
@@ -94,7 +106,7 @@ public sealed class DirectionPendingSides : IEquatable<DirectionPendingSides>, I
         [
             .. items
                 .GroupBy(p => (p.Version, p.OwnerId, p.Side))
-                .Select(g => g.MaxBy(p => p.Until)!)
+                .Select(g => g.First() with { Until = g.Max(p => p.Until), LapsesAt = g.Max(p => p.LapsesAt) })
                 .OrderBy(p => p.Version)
                 .ThenBy(p => p.OwnerId.ToString(), StringComparer.Ordinal)
                 .ThenBy(p => p.Side),

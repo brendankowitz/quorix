@@ -251,7 +251,7 @@ internal static class TableOperations
             && storedKeys.All(k => Equals(stored[k], candidate[k]));
     }
 
-    private static string PrefixFilter(string partitionKey, string prefix) =>
+    internal static string PrefixFilter(string partitionKey, string prefix) =>
         TableClient.CreateQueryFilter($"PartitionKey eq {partitionKey} and RowKey ge {prefix} and RowKey lt {StorageKeys.PrefixEnd(prefix)}");
 
     private static VersionToken Token(Response response) =>

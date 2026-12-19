@@ -22,6 +22,11 @@ internal static class ThesisWrites
         CancellationToken cancellationToken)
     {
         ContentHash hash = CanonicalJson.Hash(thesis);
+
+        // The side first, so the direction summary never lacks a side a stored version takes. Before the commit, so the
+        // home-write deadline is checked after it, right before the write; a side announced for a write that is then
+        // never made lapses (ListingReconciler.PendingFor), since its home version stays absent.
+        await listings.AnnounceAsync(thesis, cancellationToken);
         return await committer.CommitAsync(
             new PendingWrite(
                 new NodeRef(NodeType.Thesis, thesis.Id),
@@ -30,9 +35,7 @@ internal static class ThesisWrites
                 thesis.PublishedAt,
                 async ct =>
                 {
-                    // The side first, so the direction summary never lacks a side a stored version takes; held once the
-                    // version is stored, so a delayed projection cannot let it lapse before it is reconciled.
-                    await listings.AnnounceAsync(thesis, ct);
+                    // Held once the version is stored, so the summary need not check the home version to keep it.
                     WriteOutcome outcome = await theses.PublishAsync(thesis, hash, ct);
                     if (outcome != WriteOutcome.Conflict)
                     {

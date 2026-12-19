@@ -28,8 +28,11 @@ public interface IDirectionStore
     Task<AggregateWrite> ApplyAsync(DirectionEntry entry, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The owner's open sides on the instrument, over the committed sides of its contributing theses and their pending
-    /// sides (until each lapses); <see cref="OwnerDirections.None"/> when it has none.
+    /// The owner's open sides on the instrument as of <paramref name="asOf"/>, over the committed sides of its
+    /// contributing theses and their pending sides; <see cref="OwnerDirections.None"/> when it has none. A pending side
+    /// counts until its thesis expires, except that one past its <see cref="DirectionPending.LapsesAt"/> counts only
+    /// while its version is stored in the thesis's home partition: a pending side never lapses while its home version
+    /// exists, only once the write is known not to have landed.
     /// </summary>
-    Task<OwnerDirections> GetOwnerAsync(InstrumentRef instrument, QxId ownerId, CancellationToken cancellationToken);
+    Task<OwnerDirections> GetOwnerAsync(InstrumentRef instrument, QxId ownerId, DateTimeOffset asOf, CancellationToken cancellationToken);
 }

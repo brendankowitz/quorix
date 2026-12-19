@@ -47,7 +47,22 @@ internal sealed class FakeThesisStore : IThesisStore
 
     public IReadOnlyCollection<Thesis> AllVersions { get { lock (_gate) { return [.. _versions.Values.Select(v => v.Thesis)]; } } }
 
-    public Task<WriteOutcome> PublishAsync(Thesis thesis, ContentHash hash, CancellationToken cancellationToken)
+    /// <summary>Runs once before the next publish, as a reader racing a home write sees storage just before it lands.</summary>
+    public Func<Task>? BeforeNextPublish { get; set; }
+
+    public async Task<WriteOutcome> PublishAsync(Thesis thesis, ContentHash hash, CancellationToken cancellationToken)
+    {
+        Func<Task>? before = BeforeNextPublish;
+        BeforeNextPublish = null;
+        if (before is not null)
+        {
+            await before();
+        }
+
+        return Publish(thesis, hash);
+    }
+
+    private WriteOutcome Publish(Thesis thesis, ContentHash hash)
     {
         lock (_gate)
         {
@@ -55,17 +70,17 @@ internal sealed class FakeThesisStore : IThesisStore
             if (ConflictNextPublish)
             {
                 ConflictNextPublish = false;
-                return Task.FromResult(WriteOutcome.Conflict);
+                return WriteOutcome.Conflict;
             }
 
             if (_versions.TryGetValue(thesis.Ref, out (Thesis Thesis, ContentHash Hash) existing))
             {
-                return Task.FromResult(existing.Hash == hash ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict);
+                return existing.Hash == hash ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict;
             }
 
             _versions[thesis.Ref] = (thesis, hash);
             _listedAt.TryAdd(thesis.Id, Clock.GetUtcNow());
-            return Task.FromResult(WriteOutcome.Created);
+            return WriteOutcome.Created;
         }
     }
 

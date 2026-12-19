@@ -56,9 +56,9 @@ public sealed class AuthoringTests
 
         // Act
         host.Time.Advance(Quorix.Application.Features.ReplayAcceptedWrite.ReplayAcceptedWriteHandler.AbandonAfter + TimeSpan.FromMinutes(1));
-        OwnerDirections delayed = await host.Directions.GetOwnerAsync(TestHost.Ko, ownerId, ct);
+        OwnerDirections delayed = await host.Directions.GetOwnerAsync(TestHost.Ko, ownerId, host.Time.GetUtcNow(), ct);
         (await host.SendAsync(new Quorix.Application.Features.ReplayAcceptedWrite.ReplayAcceptedWrite(revision))).IsSuccess.ShouldBeTrue();
-        OwnerDirections reconciled = await host.Directions.GetOwnerAsync(TestHost.Ko, ownerId, ct);
+        OwnerDirections reconciled = await host.Directions.GetOwnerAsync(TestHost.Ko, ownerId, host.Time.GetUtcNow(), ct);
 
         // Assert
         (await host.Theses.GetAsync(first.Node.Id, 2, ct)).ShouldNotBeNull("the home write landed");

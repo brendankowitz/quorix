@@ -186,20 +186,20 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         await Storage.Directions.ApplyAsync(shortBull, Ct);
         (await Storage.Directions.ApplyAsync(bear, Ct)).ShouldBe(AggregateWrite.Applied);
         (await Storage.Directions.ApplyAsync(bear, Ct)).ShouldBe(AggregateWrite.Unchanged);
-        OwnerDirections both = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        OwnerDirections both = await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct);
         await Storage.Directions.ApplyAsync(longBull with { Killed = true }, Ct);
         (await Storage.Directions.ApplyAsync(longBull, Ct)).ShouldBe(AggregateWrite.Unchanged);
-        OwnerDirections afterKill = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        OwnerDirections afterKill = await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct);
         await Storage.Directions.ApplyAsync(bear with { Version = 2, Side = MarketSide.None }, Ct);
         await Storage.Directions.ApplyAsync(bear, Ct);
-        OwnerDirections afterRevision = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        OwnerDirections afterRevision = await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct);
 
         // Assert
         both.ShouldBe(new OwnerDirections(longBull.ExpiresAt, bear.ExpiresAt));
         both.BothSidesAt(Samples.Now).ShouldBeTrue();
         afterKill.ShouldBe(new OwnerDirections(shortBull.ExpiresAt, bear.ExpiresAt));
         afterRevision.ShouldBe(new OwnerDirections(shortBull.ExpiresAt, null));
-        (await Storage.Directions.GetOwnerAsync(instrument, Samples.NewId(), Ct)).ShouldBe(OwnerDirections.None);
+        (await Storage.Directions.GetOwnerAsync(instrument, Samples.NewId(), Samples.Now, Ct)).ShouldBe(OwnerDirections.None);
     }
 
     [Fact]
@@ -210,20 +210,20 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         QxId owner = Samples.NewId();
         DirectionEntry v4 = Entry(instrument, owner, MarketSide.Bull, Samples.Now.AddDays(90)) with { Version = 4 };
         await Storage.Directions.ApplyAsync(v4, Ct);
-        DirectionEntry announced = v4 with { Version = 5, Side = MarketSide.Bear, ExpiresAt = Samples.Now.AddMinutes(30), Provisional = true };
+        DirectionEntry announced = v4 with { Version = 5, Side = MarketSide.Bear, ExpiresAt = Samples.Now.AddDays(80), Provisional = true, LapsesAt = Samples.Now.AddMinutes(30) };
 
         // Act
         await Storage.Directions.ApplyAsync(announced, Ct);
-        OwnerDirections whilePending = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        OwnerDirections whilePending = await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct);
         await Storage.Directions.ApplyAsync(v4 with { Version = 5 }, Ct);
-        OwnerDirections reconciled = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        OwnerDirections reconciled = await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct);
         AggregateWrite lateAnnouncement = await Storage.Directions.ApplyAsync(announced, Ct);
 
         // Assert: the announcement adds a side beside the committed one, and the stored version replaces it.
         whilePending.ShouldBe(new OwnerDirections(v4.ExpiresAt, announced.ExpiresAt));
         reconciled.ShouldBe(new OwnerDirections(v4.ExpiresAt, null));
         lateAnnouncement.ShouldBe(AggregateWrite.Unchanged, "an announcement of a version already reconciled changes nothing");
-        (await Storage.Directions.GetOwnerAsync(instrument, owner, Ct)).ShouldBe(reconciled);
+        (await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct)).ShouldBe(reconciled);
     }
 
     [Fact]
@@ -235,19 +235,19 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         QxId owner = Samples.NewId();
         DirectionEntry hold = Entry(instrument, owner, MarketSide.None, Samples.Now.AddDays(90));
         await Storage.Directions.ApplyAsync(hold, Ct);
-        DirectionEntry buy = hold with { Version = 2, Side = MarketSide.Bull, ExpiresAt = Samples.Now.AddMinutes(30), Provisional = true };
-        DirectionEntry sell = buy with { Side = MarketSide.Bear };
-        DirectionEntry retried = buy with { ExpiresAt = Samples.Now.AddMinutes(45) };
+        DirectionEntry buy = hold with { Version = 2, Side = MarketSide.Bull, ExpiresAt = Samples.Now.AddDays(70), Provisional = true, LapsesAt = Samples.Now.AddMinutes(30) };
+        DirectionEntry sell = buy with { Side = MarketSide.Bear, ExpiresAt = Samples.Now.AddDays(50) };
+        DirectionEntry retried = buy with { ExpiresAt = Samples.Now.AddDays(75), LapsesAt = Samples.Now.AddMinutes(45) };
 
         // Act
         await Storage.Directions.ApplyAsync(buy, Ct);
         await Storage.Directions.ApplyAsync(sell, Ct);
-        OwnerDirections both = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        OwnerDirections both = await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct);
         AggregateWrite renewed = await Storage.Directions.ApplyAsync(retried, Ct);
         await Storage.Directions.ApplyAsync(hold, Ct);
-        OwnerDirections afterOlderReconcile = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        OwnerDirections afterOlderReconcile = await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct);
         await Storage.Directions.ApplyAsync(hold with { Version = 2, Side = MarketSide.Bear, ExpiresAt = Samples.Now.AddDays(60) }, Ct);
-        OwnerDirections stored = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        OwnerDirections stored = await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct);
 
         // Assert: neither announcement replaces the other; only the stored version's reconcile clears them.
         both.ShouldBe(new OwnerDirections(buy.ExpiresAt, sell.ExpiresAt));
@@ -259,29 +259,53 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
     [Fact]
     public async Task GivenAnAnnouncementForANewThesis_WhenItIsAbandonedOrReconciled_ThenItOnlyEverAddsASideUntilItLapsesOrIsReplaced()
     {
-        // Arrange
+        // Arrange: two new theses announced; neither home version is ever stored.
         InstrumentRef instrument = InstrumentRef.Create("NYSE", "Q" + Samples.Unique(4).ToUpperInvariant());
         QxId owner = Samples.NewId();
         DateTimeOffset lapse = Samples.Now.AddMinutes(30);
-        DirectionEntry abandoned = Entry(instrument, owner, MarketSide.Bear, lapse) with { Provisional = true };
-        DirectionEntry published = Entry(instrument, owner, MarketSide.Bull, lapse) with { Provisional = true };
+        DirectionEntry abandoned = Entry(instrument, owner, MarketSide.Bear, Samples.Now.AddDays(40)) with { Provisional = true, LapsesAt = lapse };
+        DirectionEntry published = Entry(instrument, owner, MarketSide.Bull, Samples.Now.AddDays(20)) with { Provisional = true, LapsesAt = lapse };
         DirectionEntry stale = published with { Version = 0, Provisional = false, Side = MarketSide.Bear };
 
         // Act
         await Storage.Directions.ApplyAsync(abandoned, Ct);
         await Storage.Directions.ApplyAsync(published, Ct);
-        OwnerDirections announced = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        OwnerDirections announced = await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct);
+        OwnerDirections lapsed = await Storage.Directions.GetOwnerAsync(instrument, owner, lapse, Ct);
         await Storage.Directions.ApplyAsync(stale, Ct);
-        OwnerDirections afterOlder = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        OwnerDirections afterOlder = await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct);
         await Storage.Directions.ApplyAsync(published with { Provisional = false, ExpiresAt = Samples.Now.AddDays(60) }, Ct);
-        OwnerDirections committed = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        OwnerDirections committed = await Storage.Directions.GetOwnerAsync(instrument, owner, lapse, Ct);
 
-        // Assert: an announcement lasts no longer than its lapse time, an older reconcile keeps it, the version's
-        // reconcile replaces it.
-        announced.ShouldBe(new OwnerDirections(lapse, lapse));
-        announced.BothSidesAt(lapse).ShouldBeFalse("an abandoned announcement stops counting once it lapses");
+        // Assert: an announcement counts until its thesis expires while it has not lapsed, not at all once it has
+        // lapsed with its home version absent; an older reconcile keeps it, the version's reconcile replaces it.
+        announced.ShouldBe(new OwnerDirections(published.ExpiresAt, abandoned.ExpiresAt));
+        lapsed.ShouldBe(OwnerDirections.None, "an announcement whose home version never landed stops counting once it lapses");
         afterOlder.ShouldBe(announced);
-        committed.ShouldBe(new OwnerDirections(Samples.Now.AddDays(60), lapse));
+        committed.ShouldBe(new OwnerDirections(Samples.Now.AddDays(60), null));
+    }
+
+    [Fact]
+    public async Task GivenALapsedAnnouncement_WhenItsHomeVersionIsStored_ThenItCountsUntilTheThesisExpires()
+    {
+        // Arrange: version 1 committed bullish; version 2 announced bearish and stored at home, but its projection (and
+        // the hold that follows a stored write) never ran. A second thesis's announcement was abandoned behind it.
+        Thesis stored = Samples.Thesis();
+        Thesis v2 = stored with { Version = 2 };
+        await Storage.Theses.PublishAsync(v2, Samples.Hash(v2.Id + ":2"), Ct);
+        QxId owner = Samples.NewId();
+        DateTimeOffset lapse = Samples.Now.AddMinutes(30);
+        DirectionEntry v1 = new(stored.Instrument, stored.Id, 1, owner, MarketSide.Bull, Samples.Now.AddDays(90), false, false, 2);
+        await Storage.Directions.ApplyAsync(v1, Ct);
+        await Storage.Directions.ApplyAsync(v1 with { Version = 2, Side = MarketSide.Bear, ExpiresAt = Samples.Now.AddDays(70), Provisional = true, LapsesAt = lapse }, Ct);
+        DirectionEntry other = Entry(stored.Instrument, owner, MarketSide.Bear, Samples.Now.AddDays(80)) with { Provisional = true, LapsesAt = lapse };
+        await Storage.Directions.ApplyAsync(other, Ct);
+
+        // Act
+        OwnerDirections afterLapse = await Storage.Directions.GetOwnerAsync(stored.Instrument, owner, lapse.AddDays(1), Ct);
+
+        // Assert: the abandoned announcement (latest expiry, home absent) is passed over; the stored one still counts.
+        afterLapse.ShouldBe(new OwnerDirections(v1.ExpiresAt, Samples.Now.AddDays(70)));
     }
 
     [Fact]
@@ -297,7 +321,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         AggregateWrite banned = await Storage.Directions.ApplyAsync(bull with { Hidden = true, Generation = 6 }, Ct);
         AggregateWrite older = await Storage.Directions.ApplyAsync(bull with { Generation = 5 }, Ct);
         AggregateWrite conflicting = await Storage.Directions.ApplyAsync(bull with { Generation = 6 }, Ct);
-        OwnerDirections whileBanned = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        OwnerDirections whileBanned = await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct);
         AggregateWrite overturned = await Storage.Directions.ApplyAsync(bull with { Generation = 8 }, Ct);
 
         // Assert
@@ -306,7 +330,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         conflicting.ShouldBe(AggregateWrite.Stale);
         whileBanned.ShouldBe(OwnerDirections.None);
         overturned.ShouldBe(AggregateWrite.Applied);
-        (await Storage.Directions.GetOwnerAsync(instrument, owner, Ct)).BullUntil.ShouldBe(bull.ExpiresAt);
+        (await Storage.Directions.GetOwnerAsync(instrument, owner, Samples.Now, Ct)).BullUntil.ShouldBe(bull.ExpiresAt);
     }
 
     [Fact]

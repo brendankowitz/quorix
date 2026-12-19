@@ -102,16 +102,16 @@ public sealed class AggregateTests
         await PublishByAsync(host, buyer, ThesisAction.Buy);
         await PublishByAsync(host, seller, ThesisAction.Sell);
         DateTimeOffset now = host.Time.GetUtcNow();
-        (await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct)).BothSidesAt(now).ShouldBeTrue();
+        (await host.Directions.GetOwnerAsync(TestHost.Ko, owner, host.Time.GetUtcNow(), Ct)).BothSidesAt(now).ShouldBeTrue();
         NodeRef subject = new(NodeType.Agent, buyer);
 
         // Act
         EnforcementAction ban = await host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.AgentBan, "fund_extraction", [subject], DecisionMaker.Human, [TestHost.NewId()], null));
         await host.DrainVisibilityAsync();
-        OwnerDirections whileBanned = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct);
+        OwnerDirections whileBanned = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, host.Time.GetUtcNow(), Ct);
         await host.OverturnAsync(ban);
         await host.DrainVisibilityAsync();
-        OwnerDirections afterOverturn = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct);
+        OwnerDirections afterOverturn = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, host.Time.GetUtcNow(), Ct);
 
         // Assert
         whileBanned.BullUntil.ShouldBeNull();
@@ -134,7 +134,7 @@ public sealed class AggregateTests
         await host.RecordResolutionAsync(new ClaimResolution(buy.KillCriteria.Single().Id, buy.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
 
         // Assert
-        OwnerDirections directions = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct);
+        OwnerDirections directions = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, host.Time.GetUtcNow(), Ct);
         directions.BullUntil.ShouldBeNull();
         directions.BearUntil.ShouldNotBeNull();
     }
@@ -174,6 +174,50 @@ public sealed class AggregateTests
         // Assert: only the filler owner counts.
         page.Consensus.Sample.N.ShouldBe(1);
         page.Consensus.BearBps.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task GivenACompleteListingAndAHoldBeingRevisedToSell_WhenTheConsensusIsReadBeforeTheRevisionsHomeWrite_ThenTheOwnersBuyIsNotCounted()
+    {
+        // Arrange: a listing that is not cut: an owner's HOLD and BUY, and another owner's BUY.
+        using TestHost host = CatalogHost();
+        (QxId holder, QxId owner) = await host.SeedAgentAsync();
+        Thesis hold = await PublishByAsync(host, holder, ThesisAction.Hold);
+        (QxId buyer, _) = await host.SeedAgentAsync(ownerId: owner);
+        await PublishByAsync(host, buyer, ThesisAction.Buy);
+        (QxId other, _) = await host.SeedAgentAsync();
+        await PublishByAsync(host, other, ThesisAction.Buy);
+        VersionRef strategy = hold.Strategy;
+        int? counted = null;
+        host.Theses.BeforeNextPublish = async () => counted = (await host.SendAsync(new GetInstrumentView("KO"))).Value.Consensus.Sample.N;
+
+        // Act: the HOLD's revision to SELL is announced; the consensus is read just before its home write.
+        QxResult<WriteReceipt> revised = await host.SendAsync(new Quorix.Application.Features.UpdateThesis.ReviseThesis(holder, hold.Id, TestHost.Ko, host.Thesis(strategy) with { Action = ThesisAction.Sell }));
+
+        // Assert: the announced SELL excludes the owner even though the listing is complete.
+        revised.IsSuccess.ShouldBeTrue(revised.Error?.ToString());
+        counted.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenAnOwnerTheListingShowsOnBothSides_WhenTheConsensusIsRead_ThenItsSummaryIsNotLookedUp()
+    {
+        // Arrange: one owner's BUY and SELL, both listed, and another owner's BUY.
+        using TestHost host = CatalogHost();
+        (QxId buyer, QxId owner) = await host.SeedAgentAsync();
+        await PublishByAsync(host, buyer, ThesisAction.Buy);
+        (QxId seller, _) = await host.SeedAgentAsync(ownerId: owner);
+        await PublishByAsync(host, seller, ThesisAction.Sell);
+        (QxId other, _) = await host.SeedAgentAsync();
+        await PublishByAsync(host, other, ThesisAction.Buy);
+        int before = host.Directions.OwnerReads;
+
+        // Act
+        InstrumentView page = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+
+        // Assert: only the other owner, the one candidate the listing cannot decide, is looked up.
+        page.Consensus.Sample.N.ShouldBe(1);
+        (host.Directions.OwnerReads - before).ShouldBe(1);
     }
 
     [Fact]
@@ -348,7 +392,7 @@ public sealed class AggregateTests
         }
 
         parts.Add($"instrument: {Describe(await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct))}");
-        parts.Add($"owner: {await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct)}");
+        parts.Add($"owner: {await host.Directions.GetOwnerAsync(TestHost.Ko, owner, host.Time.GetUtcNow(), Ct)}");
         foreach (Context context in new[] { learning.Context, other })
         {
             parts.Add($"tally {context.Hash}: {await host.LearningEvidence.GetTallyAsync(learning.Id, context.Hash, DateTimeOffset.MaxValue, Ct)}");

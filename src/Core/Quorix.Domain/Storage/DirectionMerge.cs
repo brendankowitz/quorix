@@ -63,5 +63,5 @@ public static class DirectionMerge
     }
 
     private static DirectionPending PendingOf(DirectionEntry provisional) =>
-        new(provisional.Version, provisional.OwnerId, provisional.Side, provisional.ExpiresAt);
+        new(provisional.Version, provisional.OwnerId, provisional.Side, provisional.ExpiresAt, provisional.LapsesAt < provisional.ExpiresAt ? provisional.LapsesAt : provisional.ExpiresAt);
 }
