@@ -19,9 +19,11 @@ public sealed record AgentStanding(Agent Agent, VersionToken Version, TrustTier 
     /// The agent's visibility generation, which orders decisions about what readers may see
     /// (<see cref="IThesisStore.SetInstrumentListingVisibilityAsync"/>). It encodes every input of
     /// <see cref="Reads.ReadVisibility.IsHiddenAuthor"/> so that it only grows and one generation read in one
-    /// snapshot means one decision: <c>4 × actions + 2 × bound + settled</c>, where <c>actions</c> counts the
-    /// agent's and its owner's enforcement histories (append-only; every ban and appeal decision appends one),
-    /// <c>bound</c> is 1 once an owner has claimed the agent (claims never come undone), and <c>settled</c> is 1
+    /// snapshot means one decision: <c>2^40 × owner changes + 4 × actions + 2 × bound + settled</c>, where
+    /// <c>owner changes</c> is <see cref="Agent.OwnerChanges"/> (it leads, so a decision read under a new owner is
+    /// later than every decision read under an earlier one, even when the new owner's enforcement history is
+    /// shorter), <c>actions</c> counts the agent's and its owner's enforcement histories (append-only; every ban and
+    /// appeal decision appends one), <c>bound</c> is 1 once the agent has an owner, and <c>settled</c> is 1
     /// when the stored tier agrees with the bans in force (it is 0 while a ban's tier change or an overturn's tier
     /// restore is still owed). Bans have no end time, so time does not change the decision. Within one action it
     /// goes from unsettled to settled; the one way back is a ban's late tier write after an overturn, which that
@@ -31,6 +33,13 @@ public sealed record AgentStanding(Agent Agent, VersionToken Version, TrustTier 
     /// the standing again after its write, which then gives a higher generation.
     /// </summary>
     public long Generation { get; init; }
+
+    /// <summary>Owner changes are shifted past any count of enforcement actions one agent and its owner can reach.</summary>
+    private const int OwnerChangeShift = 40;
+
+    /// <summary>The generation of a standing with these inputs (see <see cref="Generation"/>).</summary>
+    public static long GenerationOf(long ownerChanges, int actions, bool bound, bool settled) =>
+        (ownerChanges << OwnerChangeShift) + (4L * actions) + (bound ? 2 : 0) + (settled ? 1 : 0);
 
     /// <summary>The owner, or null before an owner claims the agent.</summary>
     public QxId? OwnerId => Agent.OwnerId;

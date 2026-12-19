@@ -224,6 +224,27 @@ public sealed class VisibilityWalkTests
     }
 
     [Fact]
+    public async Task GivenAListingThatHoldsALaterOpposingDecision_WhenTheRebuildReconcilesTheThesis_ThenTheRefusalIsNotCountedAsReconciled()
+    {
+        // Arrange: the listing already holds a hide at a later generation than the author's standing gives, so the
+        // stores refuse the rebuild's restore as stale in every round.
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        QxId id = (await PublishManyAsync(host, agent, owner, 1)).Single();
+        Thesis thesis = (await host.Theses.GetAsync(id, null, Ct))!;
+        host.Database.CloseAggregates();
+        await host.Theses.SetInstrumentListingVisibilityAsync(thesis, true, long.MaxValue - 1, Ct);
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildThesisAggregates())).Value;
+
+        // Assert
+        run.Finished.ShouldBeTrue();
+        (await host.Readiness.GetReadyAsync(Ct)).ShouldBeEmpty("a refused decision leaves the thesis unproved");
+        (await host.VisibilityOutbox.GetAsync(new NodeRef(NodeType.Agent, agent), null, Ct)).ShouldNotBeNull();
+    }
+
+    [Fact]
     public async Task GivenAStandingThatChangesInEveryRoundOfAReplaysReconciliation_WhenTheRoundsRunOut_ThenTheAuthorIsLeftMarkedAndTheSweepSettlesIt()
     {
         // Arrange: before each of the replay's decisions another enforcement action lands: ban, overturn, ban.
@@ -557,6 +578,26 @@ public sealed class VisibilityWalkTests
 
         // Assert
         refreshed.Value.SupportingCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task GivenATallyThatHoldsALaterOpposingDecision_WhenTheEvidenceIsRecordedAgain_ThenTheRefusalIsNotCountedAsSettled()
+    {
+        // Arrange: the tally already holds "not counted" at a later generation than the contributor's standing gives.
+        using TestHost host = new();
+        (QxId learningId, QxId contributor, _) = await LinkedLearningAsync(host);
+        Retrospective retrospective = host.Content.Retrospectives.Single(r => r.AgentId == contributor);
+        await host.LearningEvidence.ApplyAsync(
+            new EvidenceDecision(learningId, retrospective.Context.Hash, retrospective.Id, EdgeType.DerivedFrom, retrospective.OwnerId, retrospective.Instrument, RetroEvidence.PeriodOf(retrospective.PublishedAt), retrospective.PublishedAt, Counted: false, long.MaxValue - 1),
+            Ct);
+        await using Autofac.ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        Quorix.Application.Learnings.LearningStateService service = Autofac.ResolutionExtensions.Resolve<Quorix.Application.Learnings.LearningStateService>(scope);
+
+        // Act
+        await service.RecordEvidenceAsync((await host.Learnings.GetAsync(learningId, Ct))!, retrospective, EdgeType.DerivedFrom, Ct);
+
+        // Assert: the contributor is left to a walk rather than reported settled.
+        (await host.VisibilityOutbox.GetAsync(new NodeRef(NodeType.Agent, contributor), null, Ct)).ShouldNotBeNull();
     }
 
     [Fact]

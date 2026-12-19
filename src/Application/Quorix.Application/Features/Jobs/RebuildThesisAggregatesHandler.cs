@@ -228,8 +228,8 @@ public sealed partial class RebuildThesisAggregatesHandler(
 
         if (!await listings.ReconcileAsync(latest, cancellationToken))
         {
-            // The author's standing kept changing, so the projections may not follow it yet (a walk was marked to settle
-            // them): the pass cannot vouch for this thesis, so it proves nothing and the next one tries again.
+            // The author's standing kept changing, or a store kept refusing its decision as stale, so the projections may
+            // not follow it yet (a walk was marked to settle them): the pass cannot vouch for this thesis, so it proves nothing and the next one tries again.
             LogReconcileUnsettled(logger, thesisId, pass.Id);
             await readiness.RecordPassFailureAsync(Job, pass, cancellationToken);
         }

@@ -24,6 +24,7 @@ internal static class AccountEntities
             ["tr"] = (int)a.Tier,
             ["c"] = Values.Ticks(a.CreatedAt),
             ["cl"] = a.ClaimedAt is { } claimed ? Values.Ticks(claimed) : null,
+            ["oc"] = a.OwnerChanges == 0 ? null : a.OwnerChanges,
         }.Pruned();
 
     public static Agent ToAgent(TableEntity e) => new(
@@ -36,6 +37,7 @@ internal static class AccountEntities
         Values.Time(e, "c"))
     {
         ClaimedAt = Values.OptionalTime(e, "cl"),
+        OwnerChanges = e.GetInt64("oc") ?? 0,
     };
 
     public static TableEntity Owner(Owner o) =>

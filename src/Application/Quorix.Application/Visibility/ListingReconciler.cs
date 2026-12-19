@@ -20,8 +20,9 @@ namespace Quorix.Application.Visibility;
 /// <remarks>
 /// Each round reads the standing afresh, applies hide or restore under the standing's generation (each store refuses
 /// a decision older than one already applied), then reads the standing again. If the generation or the decision
-/// changed meanwhile it goes round again, at most <see cref="MaxRounds"/> times; still changing, it marks the
-/// author in the outbox, so a later walk settles it, and stops. The direction entry also carries the version's side,
+/// changed meanwhile, or a store refused the decision as stale (so the projection may still show another decision),
+/// it goes round again, at most <see cref="MaxRounds"/> times; still unsettled, it marks the author in the outbox, so
+/// a later walk settles it, and stops. The direction entry also carries the version's side,
 /// expiry and kill, read from the stored verdicts of <c>thesis</c>; an entry from an older version never replaces a
 /// newer one's.
 /// </remarks>
@@ -36,7 +37,7 @@ public sealed class ListingReconciler(
     /// <summary>Rounds before the author is left to a later walk.</summary>
     public const int MaxRounds = 3;
 
-    /// <summary>Reconciles the thesis's projections; false when the standing kept changing and a walk was marked instead.</summary>
+    /// <summary>Reconciles the thesis's projections; false when the standing kept changing, or a store kept refusing the decision as stale, and a walk was marked instead.</summary>
     public async Task<bool> ReconcileAsync(Thesis thesis, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(thesis);
@@ -45,13 +46,14 @@ public sealed class ListingReconciler(
         (bool Hidden, long Generation) decision = await DecideAsync(thesis.AgentId, cancellationToken);
         for (int round = 0; round < MaxRounds; round++)
         {
-            await theses.SetInstrumentListingVisibilityAsync(thesis, decision.Hidden, decision.Generation, cancellationToken);
-            await trackRecords.SetInstrumentInclusionAsync(thesis.Instrument, thesis.AgentId, decision.Hidden, decision.Generation, cancellationToken);
-            await directions.ApplyAsync(
+            ListingVisibilityResult listing = await theses.SetInstrumentListingVisibilityAsync(thesis, decision.Hidden, decision.Generation, cancellationToken);
+            AggregateWrite inclusion = await trackRecords.SetInstrumentInclusionAsync(thesis.Instrument, thesis.AgentId, decision.Hidden, decision.Generation, cancellationToken);
+            AggregateWrite direction = await directions.ApplyAsync(
                 new DirectionEntry(thesis.Instrument, thesis.Id, thesis.Version, thesis.OwnerId, SideOf(thesis), thesis.ExpiresAt, killed, decision.Hidden, decision.Generation),
                 cancellationToken);
+            bool refused = listing == ListingVisibilityResult.Stale || inclusion == AggregateWrite.Stale || direction == AggregateWrite.Stale;
             (bool Hidden, long Generation) now = await DecideAsync(thesis.AgentId, cancellationToken);
-            if (now == decision)
+            if (now == decision && !refused)
             {
                 return true;
             }

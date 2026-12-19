@@ -116,7 +116,8 @@ public sealed partial class LearningStateService(
             }
 
             (bool Counted, long Generation) now = await DecideAsync(retrospective, cancellationToken);
-            settled = now == decision;
+            // A stale refusal means the tally may hold another decision: not settled until a round is applied.
+            settled = now == decision && written != AggregateWrite.Stale;
             decision = now;
         }
 
