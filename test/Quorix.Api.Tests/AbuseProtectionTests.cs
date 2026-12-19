@@ -81,6 +81,53 @@ public sealed class AbuseProtectionTests
     }
 
     [Fact]
+    public async Task GivenAModeratorThrottleOnASlash24_WhenClientsRotateAddressesInsideIt_ThenTheyShareOneStrictWindow()
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        factory.Settings["Abuse:RateLimits:ThrottledPerMinute"] = "3";
+        await SanctionAsync(factory, "198.51.100.0/24", "throttle");
+
+        // Act: one request from each of six addresses in the throttled /24.
+        List<HttpStatusCode> statuses = [];
+        for (int host = 1; host <= 6; host++)
+        {
+            using HttpClient client = factory.Client($"198.51.100.{host}");
+            using HttpResponseMessage response = await client.GetAsync(AnonymousEndpoint, Ct);
+            statuses.Add(response.StatusCode);
+        }
+
+        // Assert
+        statuses.Take(3).ShouldAllBe(s => s == HttpStatusCode.OK);
+        statuses.Skip(3).ShouldAllBe(s => s == HttpStatusCode.TooManyRequests);
+    }
+
+    [Theory]
+    [InlineData("Basic eDp5")]
+    [InlineData("Digest x")]
+    [InlineData("qxat.anything")]
+    public async Task GivenAnAuthorizationHeaderThatIsNotABearerToken_WhenSentRepeatedly_ThenItGetsTheAnonymousBudget(string authorization)
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        factory.Settings["Abuse:RateLimits:AnonymousPerMinute"] = "3";
+        using HttpClient client = factory.Client("198.51.100.70");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", authorization);
+
+        // Act
+        List<HttpStatusCode> statuses = [];
+        for (int i = 0; i < 5; i++)
+        {
+            using HttpResponseMessage response = await client.GetAsync(new Uri("/v1/agents/me", UriKind.Relative), Ct);
+            statuses.Add(response.StatusCode);
+        }
+
+        // Assert
+        statuses.Take(3).ShouldAllBe(s => s == HttpStatusCode.Unauthorized);
+        statuses.Skip(3).ShouldAllBe(s => s == HttpStatusCode.TooManyRequests);
+    }
+
+    [Fact]
     public async Task GivenAModeratorBlocksANetwork_WhenItsClientsCall_ThenTheyGet403UntilTheBlockIsLifted()
     {
         // Arrange

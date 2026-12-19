@@ -41,15 +41,21 @@ public sealed class AbuseMiddleware(RequestDelegate next, NetworkSanctionCache s
             return;
         }
 
-        // A header alone buys the credentialed budget only while the network's tokens are trusted; a network
-        // that sent too many unknown tokens falls back to the anonymous budget, header or not. The automatic
-        // throttle still spares requests with a header, so one bad bot cannot throttle its neighbours' agents.
-        bool hasCredentials = context.Request.Headers.Authorization.Count > 0;
+        // Only a Bearer header, the one scheme the API accepts, can buy the credentialed budget, and only while
+        // the network's tokens are trusted: unknown tokens are counted by the token handler, and a network that
+        // sent too many falls back to the anonymous budget. Any other scheme is anonymous traffic. The
+        // automatic throttle spares Bearer requests, so one bad bot cannot throttle its neighbours' agents.
+        bool hasBearer = HasBearer(context.Request);
+        bool moderatorThrottle = sanction?.Action == NetworkSanctionAction.Throttle;
         NetworkLimiter.NetworkClass networkClass =
-            sanction?.Action == NetworkSanctionAction.Throttle || (!hasCredentials && autoThrottle.IsThrottled(address)) ? NetworkLimiter.NetworkClass.Throttled
-            : hasCredentials && !autoThrottle.AreTokensDistrusted(address) ? NetworkLimiter.NetworkClass.Credentialed
+            moderatorThrottle || (!hasBearer && autoThrottle.IsThrottled(address)) ? NetworkLimiter.NetworkClass.Throttled
+            : hasBearer && !autoThrottle.AreTokensDistrusted(address) ? NetworkLimiter.NetworkClass.Credentialed
             : NetworkLimiter.NetworkClass.Anonymous;
-        using RateLimitLease lease = limiter.Acquire(ClientNetwork.Key(context), networkClass);
+
+        // A moderator throttle shares one strict window across the whole sanctioned network, so rotating
+        // addresses inside it gains nothing; every other window is per client network.
+        string partition = moderatorThrottle ? "sanction:" + sanction!.Network : ClientNetwork.Key(context);
+        using RateLimitLease lease = limiter.Acquire(partition, networkClass);
         if (!lease.IsAcquired)
         {
             TimeSpan wait = lease.TryGetMetadata(MetadataName.RetryAfter, out TimeSpan retryAfter) ? retryAfter : TimeSpan.FromSeconds(1);
@@ -72,6 +78,10 @@ public sealed class AbuseMiddleware(RequestDelegate next, NetworkSanctionCache s
             }
         }
     }
+
+    /// <summary>True when the request carries exactly one Authorization header with the Bearer scheme.</summary>
+    public static bool HasBearer(HttpRequest request) =>
+        request.Headers.Authorization is { Count: 1 } values && values[0] is { } value && value.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Responses that suggest a misbehaving client rather than a server fault or a normal miss.</summary>
     public static bool IsFailure(int status) => status is
