@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Domain.Contexts;
@@ -13,8 +14,10 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.AgentReads;
 
 /// <summary>
-/// Step 1 of the learning loop. The context is the strategy's when one is given, otherwise any context.
-/// Learnings are those adopted in a context sharing a tag with it; theses are the instrument's, decided
+/// Step 1 of the learning loop. The context is the strategy's when one is given and has tags, otherwise
+/// the instrument's own (<see cref="InstrumentDirectory.ContextOf"/>), otherwise any context. Learnings are
+/// those adopted in a context sharing a tag with it and still adopted on the evidence that counts now (the
+/// saved status can be stale after a ban); theses are the instrument's, decided
 /// ones first; the base rate counts decided claims on the instrument; open challenges are top-level
 /// challenges to its open theses. Everything passes the same visibility rules as every other read.
 /// </summary>
@@ -24,6 +27,7 @@ public sealed class GetPriorArtHandler(
     AgentNodes nodes,
     IStrategyStore strategies,
     ILearningStore learnings,
+    LearningStateService learningStates,
     TimeProvider timeProvider) : IRequestHandler<GetPriorArt, QxResult<PriorArtResult>>
 {
     public async Task<QxResult<PriorArtResult>> HandleAsync(GetPriorArt request, CancellationToken cancellationToken)
@@ -56,6 +60,11 @@ public sealed class GetPriorArtHandler(
             }
 
             context = strategy.Context;
+        }
+
+        if (context == Context.Any && instrument is not null)
+        {
+            context = InstrumentDirectory.ContextOf(instrument);
         }
 
         IReadOnlyList<AgentNode> adopted = await AdoptedLearningsAsync(context, request.MaxItems, cancellationToken);
@@ -125,7 +134,9 @@ public sealed class GetPriorArtHandler(
                 foreach (LearningContextState state in page.Items)
                 {
                     if (found.Count < maxItems && seen.Add(state.LearningId)
-                        && await nodes.GetAsync(new NodeRef(NodeType.Learning, state.LearningId), cancellationToken) is { } node)
+                        && await nodes.GetAsync(new NodeRef(NodeType.Learning, state.LearningId), cancellationToken) is { } node
+                        && await learnings.GetAsync(state.LearningId, cancellationToken) is { } learning
+                        && await learningStates.AssessAsync(learning, state.Context, cancellationToken) == LearningStatus.Adopted)
                     {
                         found.Add(node);
                     }

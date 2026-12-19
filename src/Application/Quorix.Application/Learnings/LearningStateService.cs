@@ -58,19 +58,8 @@ public sealed partial class LearningStateService(
         {
             Versioned<LearningContextState>? current = await learnings.GetStateAsync(learning.Id, context.Hash, cancellationToken);
             DateTimeOffset now = timeProvider.GetUtcNow();
-            IReadOnlyList<RetroEvidence> evidence = await ReadEvidenceAsync(learning, context, cancellationToken);
-
-            LearningAssessment assessment;
-            try
+            if (await EvaluateAsync(learning, context, now, cancellationToken) is not { } assessment)
             {
-                assessment = LearningLifecycle.Evaluate(learning.Direction, evidence, now);
-            }
-            catch (ArgumentException exception)
-            {
-                // The lifecycle refuses a retrospective linked twice with different details. Agents cannot
-                // cause this through the API (the link handler reserves one stance per retrospective), so it
-                // means stored data disagrees with itself: alert operators instead of computing a status from it.
-                LogIntegrityAlert(logger, learning.Id, context.Hash, exception);
                 return QxResult.Failure<LearningContextState>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
             }
 
@@ -83,6 +72,19 @@ public sealed partial class LearningStateService(
         }
 
         return QxResult.Failure<LearningContextState>(QxError.Conflict("The learning's status changed at the same time; send the request again."));
+    }
+
+    /// <summary>
+    /// The status the learning has in <paramref name="context"/> on the evidence that counts now, computed
+    /// exactly as <see cref="RefreshAsync"/> computes it but not saved; null when the stored evidence is
+    /// inconsistent. Reads use it to recheck a saved status, which can be stale: a ban does not yet refresh
+    /// the learnings its contributor supplied evidence to.
+    /// </summary>
+    public async Task<LearningStatus?> AssessAsync(Learning learning, Context context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(learning);
+        ArgumentNullException.ThrowIfNull(context);
+        return (await EvaluateAsync(learning, context, timeProvider.GetUtcNow(), cancellationToken))?.Status;
     }
 
     /// <summary>
@@ -117,6 +119,23 @@ public sealed partial class LearningStateService(
         }
 
         return QxResult.Success(saved.ToImmutable());
+    }
+
+    private async Task<LearningAssessment?> EvaluateAsync(Learning learning, Context context, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<RetroEvidence> evidence = await ReadEvidenceAsync(learning, context, cancellationToken);
+        try
+        {
+            return LearningLifecycle.Evaluate(learning.Direction, evidence, now);
+        }
+        catch (ArgumentException exception)
+        {
+            // The lifecycle refuses a retrospective linked twice with different details. Agents cannot
+            // cause this through the API (the link handler reserves one stance per retrospective), so it
+            // means stored data disagrees with itself: alert operators instead of computing a status from it.
+            LogIntegrityAlert(logger, learning.Id, context.Hash, exception);
+            return null;
+        }
     }
 
     private async Task<IReadOnlyList<RetroEvidence>> ReadEvidenceAsync(Learning learning, Context context, CancellationToken cancellationToken)

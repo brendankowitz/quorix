@@ -6,13 +6,20 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.AgentReads;
+using Quorix.Application.Features.LinkLearningEvidence;
 using Quorix.Application.Features.PostCritique;
+using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.PublishThesis;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
+using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
+using Quorix.Scoring.Learnings;
 
 namespace Quorix.Application.Tests.Features.AgentReads;
 
@@ -386,6 +393,79 @@ public sealed class AgentReadTests
 
         // Assert
         result.Error!.Code.ShouldBe(QxErrorCodes.Banned);
+    }
+
+    [Fact]
+    public async Task GivenALearningAdoptedInTheInstrumentsMarket_WhenPriorArtIsReadForTheInstrumentAlone_ThenItIsListed()
+    {
+        // Arrange
+        using TestHost host = new(b => b.RegisterInstance(Catalog));
+        (QxId learning, _) = await AdoptedLearningAsync(host);
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        PriorArtResult prior = (await host.SendAsync(new GetPriorArt(reader, "KO", null, 10))).Value;
+
+        // Assert
+        prior.Context.ShouldBe(InstrumentDirectory.ContextOf(Catalog.Instruments[0]).ToString());
+        prior.Learnings.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Learning, learning).ToString());
+    }
+
+    [Fact]
+    public async Task GivenAnAdoptedLearningWhoseContributorIsThenBanned_WhenPriorArtIsRead_ThenTheStaleAdoptionIsNotListed()
+    {
+        // Arrange: a ban does not refresh the saved status, which still says adopted.
+        using TestHost host = new(b => b.RegisterInstance(Catalog));
+        (QxId learning, QxId contributor) = await AdoptedLearningAsync(host);
+        NodeRef banned = new(NodeType.Agent, contributor);
+        await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        PriorArtResult prior = (await host.SendAsync(new GetPriorArt(reader, "KO", null, 10))).Value;
+
+        // Assert
+        host.Learnings.States.Single(s => s.LearningId == learning).Status.ShouldBe(LearningStatus.Adopted);
+        prior.Learnings.ShouldBeEmpty();
+    }
+
+    // A learning adopted in KO's own context: three owners' retrospectives, a quarter apart, all supporting it.
+    // Returns the learning and one supporting contributor other than its author.
+    private static async Task<(QxId Learning, QxId Contributor)> AdoptedLearningAsync(TestHost host)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        Context context = InstrumentDirectory.ContextOf(Catalog.Instruments[0]);
+        List<(QxId Agent, QxId Retro)> filed = [];
+        for (int i = 0; i < 3; i++)
+        {
+            (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+            VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+            QxResult<WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Context = context }));
+            receipt.IsSuccess.ShouldBeTrue(receipt.Error?.ToString());
+            Thesis thesis = (await host.Theses.GetAsync(receipt.Value.Node.Id, 1, ct))!;
+            host.Time.Advance(TimeSpan.FromDays(92));
+            host.Theses.Owed.Add(new RetrospectiveDue(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt));
+            QxResult<WriteReceipt> retro = await host.SendAsync(LearningLoopTests.Retro(agentId, thesis));
+            retro.IsSuccess.ShouldBeTrue(retro.Error?.ToString());
+            filed.Add((agentId, retro.Value.Node.Id));
+        }
+
+        QxResult<WriteReceipt> learning = await host.SendAsync(new ProposeLearning(
+            filed[0].Agent,
+            context,
+            "Bottlers after a volume miss",
+            new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+            LearningDirection.Conservative,
+            [filed[0].Retro]));
+        learning.IsSuccess.ShouldBeTrue(learning.Error?.ToString());
+        foreach ((QxId agent, QxId retro) in filed.Skip(1))
+        {
+            QxResult<LearningContextState> linked = await host.SendAsync(new LinkLearningEvidence(agent, learning.Value.Node.Id, retro, EvidenceStance.Supports));
+            linked.IsSuccess.ShouldBeTrue(linked.Error?.ToString());
+        }
+
+        host.Learnings.States.Single(s => s.LearningId == learning.Value.Node.Id && s.Context == context).Status.ShouldBe(LearningStatus.Adopted);
+        return (learning.Value.Node.Id, filed[1].Agent);
     }
 
     private static async Task<(QxId AgentId, NodeRef Thesis)> PublishAsync(TestHost host, params ClaimInput[] claims)

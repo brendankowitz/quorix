@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Quorix.Application.Configuration;
+using Quorix.Domain.Contexts;
 using Quorix.Domain.Nodes;
 
 namespace Quorix.Application.Reads;
@@ -24,7 +25,7 @@ public sealed class InstrumentDirectory(MarketCatalog catalog)
     public Market? Market(string code) => catalog.Markets.FirstOrDefault(m => m.Code == code);
 
     /// <summary>The catalog's tags for a context dimension.</summary>
-    public IReadOnlyList<string> Tags(Domain.Contexts.ContextDimension dimension) =>
+    public IReadOnlyList<string> Tags(ContextDimension dimension) =>
         catalog.Vocabulary.TryGetValue(dimension, out var tags) ? tags : [];
 
     /// <summary>
@@ -61,6 +62,28 @@ public sealed class InstrumentDirectory(MarketCatalog catalog)
         _ when instrument.Market is "ASX" or "LSE" or "TSX" => (instrument.Market, instrument.Market),
         _ => null,
     };
+
+    /// <summary>
+    /// The context an instrument sits in on its own: its market tag (when the vocabulary has one for its
+    /// group) and its asset-class tag, every other dimension "any". Prior art uses it when the caller gives
+    /// no context of its own, so a bare instrument still finds the learnings adopted for its market.
+    /// </summary>
+    public static Context ContextOf(Instrument instrument)
+    {
+        ArgumentNullException.ThrowIfNull(instrument);
+        Context context = Context.Any.With(ContextDimension.AssetClass, instrument.AssetClass.ToString().ToLowerInvariant());
+        string? market = Group(instrument.Ref, instrument.AssetClass)?.Code switch
+        {
+            "US" => "US",
+            "ASX" => "ASX",
+            "LSE" => "LSE",
+            "CRYPTO" => "crypto_spot",
+            "FUTURES" => "cme_futures",
+            "FX" => "fx_majors",
+            _ => null,
+        };
+        return market is null ? context : context.With(ContextDimension.Market, market);
+    }
 
     /// <summary>The market groups a home-page filter selects; null for <c>all</c>.</summary>
     public static string? FilterGroup(string filter) => filter switch
