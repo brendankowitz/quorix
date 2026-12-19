@@ -25,7 +25,7 @@ public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, 
     public static readonly TimeSpan MaxLifetime = TimeSpan.FromMinutes(5);
 
     /// <summary>Clock difference tolerated between agent and server.</summary>
-    public static readonly TimeSpan Skew = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan Skew = ClockSkew.AgentToServer;
 
     public const int MaxAssertionLength = 4096;
 

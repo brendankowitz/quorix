@@ -57,7 +57,7 @@ public sealed class AgentTokenHandler(
         IAgentStore agents = Context.RequestServices.GetRequiredService<IAgentStore>();
         Agent? agent = (await agents.GetAsync(record.AgentId, Context.RequestAborted))?.Value;
         if (agent is null || agent.Tier == TrustTier.Banned
-            || !agent.PublicKeys.Any(k => k.Thumbprint == record.KeyThumbprint && k.AddedAt <= record.IssuedAt))
+            || !agent.PublicKeys.Any(k => k.Thumbprint == record.KeyThumbprint && k.AddedAt <= record.IssuedAt + ClockSkew.BetweenReplicas))
         {
             return AuthenticateResult.Fail("The token's agent or key is no longer valid.");
         }

@@ -28,7 +28,8 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
 
     public static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(5);
 
-    public static readonly TimeSpan FutureSkew = TimeSpan.FromSeconds(30);
+    /// <summary>How far ahead of the server <c>created</c> may be.</summary>
+    public static readonly TimeSpan FutureSkew = ClockSkew.AgentToServer;
 
     /// <summary>One in this many verified signatures on a replica triggers a purge of the agent's expired markers.</summary>
     public const int PurgeEvery = 8;
