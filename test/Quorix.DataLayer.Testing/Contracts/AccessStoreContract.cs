@@ -28,9 +28,13 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
         Func<Task> again = () => Storage.AccessTokens.TryAddAsync(token with { KeyIncarnation = Guid.NewGuid() }, MaxLive, Now, Ct);
         AccessTokenRecord? read = await Storage.AccessTokens.GetAsync(token.AgentId, token.TokenHash, Ct);
         AccessTokenRecord? foreign = await Storage.AccessTokens.GetAsync(Samples.NewId(), token.TokenHash, Ct);
+        AccessTokenRecord legacy = Token(token.AgentId, Now.AddMinutes(15)) with { Audience = null };
+        await Storage.AccessTokens.TryAddAsync(legacy, MaxLive, Now, Ct);
+        AccessTokenRecord? legacyRead = await Storage.AccessTokens.GetAsync(legacy.AgentId, legacy.TokenHash, Ct);
 
         // Assert: a second token under the same hash means the random source is broken.
         added.ShouldBeTrue();
+        legacyRead.ShouldBe(legacy, "a record from before audiences reads back without one");
         await again.ShouldThrowAsync<InvalidOperationException>();
         read.ShouldBe(token);
         foreign.ShouldBeNull();
@@ -272,7 +276,7 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
     }
 
     private static AccessTokenRecord Token(QxId agent, DateTimeOffset expiresAt) =>
-        new(agent, Samples.Hash(Samples.Unique()), "ABCDEFGHJKMNPQRS", Guid.NewGuid(), AccessScopes.Read | AccessScopes.WriteContent, expiresAt.AddMinutes(-15), expiresAt);
+        new(agent, Samples.Hash(Samples.Unique()), "ABCDEFGHJKMNPQRS", Guid.NewGuid(), AccessScopes.Read | AccessScopes.WriteContent, expiresAt.AddMinutes(-15), expiresAt, "https://quorix.example");
 
     [Fact]
     public async Task GivenExpiredAndLiveRecords_WhenPurged_ThenOnlyTheAgentsExpiredRecordsAreDeleted()

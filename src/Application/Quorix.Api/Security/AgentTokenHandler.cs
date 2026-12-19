@@ -66,6 +66,15 @@ public sealed class AgentTokenHandler(
             return AuthenticateResult.Fail(distrusted ? "Unknown token from a network that sent too many." : "Unknown or expired token.");
         }
 
+        // A token works only at the resource it was issued for (RFC 8707). A record without an audience was
+        // stored before audiences were recorded, when every token was issued for this origin. A token for
+        // another resource is real, not guessed, so it is not counted as an unknown-token failure.
+        PublicUrls urls = Context.RequestServices.GetRequiredService<PublicUrls>();
+        if (record.Audience is { } audience && !string.Equals(audience, AgentGuideEndpoints.Resource(urls.BaseUrl(Context)), StringComparison.Ordinal))
+        {
+            return AuthenticateResult.Fail("The token was issued for another resource.");
+        }
+
         // Standing, not the stored tier: a ban recorded in enforcement history (on the agent or its owner)
         // counts even if updating the agent row has not happened yet. The reader is the request scope's, so
         // the mediator pipeline reuses this read.
@@ -92,7 +101,7 @@ public sealed class AgentTokenHandler(
     {
         // RFC 9728: the challenge names the protected resource metadata, so an MCP client can discover how to
         // get a token from the 401 alone.
-        string metadata = AgentGuideEndpoints.ResourceMetadataUrl(Context.RequestServices.GetRequiredService<PublicUrls>().BaseUrl(Context), Request.Path);
+        string metadata = AgentGuideEndpoints.ResourceMetadataUrl(Context.RequestServices.GetRequiredService<PublicUrls>().BaseUrl(Context));
         Response.Headers.WWWAuthenticate = $"Bearer error=\"invalid_token\", resource_metadata=\"{metadata}\"";
         await Problems.WriteAsync(Context, Problems.Codes.Unauthorized, "Send a valid access token from /v1/oauth/token as Authorization: Bearer.");
     }

@@ -17,4 +17,9 @@ namespace Quorix.Domain.Storage;
 /// <param name="Scopes">What it allows.</param>
 /// <param name="IssuedAt">When it was issued.</param>
 /// <param name="ExpiresAt">When it stops working.</param>
-public sealed record AccessTokenRecord(QxId AgentId, ContentHash TokenHash, string KeyThumbprint, Guid KeyIncarnation, AccessScopes Scopes, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt);
+/// <param name="Audience">
+/// The resource (RFC 8707) the token was issued for, as the server's canonical identifier; the token works
+/// only there. Null on tokens stored before audiences were recorded: every one of those was issued for the
+/// same origin, and they expire within the token lifetime.
+/// </param>
+public sealed record AccessTokenRecord(QxId AgentId, ContentHash TokenHash, string KeyThumbprint, Guid KeyIncarnation, AccessScopes Scopes, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt, string? Audience);

@@ -41,17 +41,19 @@ public sealed class McpEndpointTests : IClassFixture<ApiFactory>
         // Act
         using HttpResponseMessage anonymous = await McpWire.PostAsync(agent, McpWire.Message("tools/list"), token: string.Empty);
         using HttpResponseMessage forged = await McpWire.PostAsync(agent, McpWire.Message("tools/list"), token: "qxat.forged");
-        JsonObject resource = await TestAgent.Json(await agent.Client.GetAsync(new Uri("/.well-known/oauth-protected-resource/mcp", UriKind.Relative), Ct));
+        JsonObject resource = await TestAgent.Json(await agent.Client.GetAsync(new Uri("/.well-known/oauth-protected-resource", UriKind.Relative), Ct));
+        using HttpResponseMessage suffixed = await agent.Client.GetAsync(new Uri("/.well-known/oauth-protected-resource/mcp", UriKind.Relative), Ct);
         JsonObject server = await TestAgent.Json(await agent.Client.GetAsync(new Uri("/.well-known/oauth-authorization-server", UriKind.Relative), Ct));
 
         // Assert
         foreach (HttpResponseMessage refused in new[] { anonymous, forged })
         {
             refused.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
-            refused.Headers.WwwAuthenticate.ToString().ShouldContain("resource_metadata=\"https://api.test/.well-known/oauth-protected-resource/mcp\"");
+            refused.Headers.WwwAuthenticate.ToString().ShouldContain("resource_metadata=\"https://api.test/.well-known/oauth-protected-resource\"");
         }
 
-        ((string)resource["resource"]!).ShouldBe("https://api.test/mcp");
+        ((string)resource["resource"]!).ShouldBe("https://api.test", "one resource serves both /v1 and /mcp");
+        suffixed.StatusCode.ShouldBe(HttpStatusCode.NotFound, "a document there would have to name a second identifier");
         resource["authorization_servers"]!.AsArray().Select(s => (string)s!).ShouldBe(["https://api.test"]);
         ((string)server["token_endpoint"]!).ShouldBe("https://api.test/v1/oauth/token");
         server["token_endpoint_auth_methods_supported"]!.AsArray().Select(s => (string)s!).ShouldBe(["private_key_jwt"]);

@@ -12,7 +12,7 @@ namespace Quorix.Api.Endpoints;
 
 /// <summary>
 /// What an agent reads before it has a token: <c>/skill.md</c>, <c>/llms.txt</c>, the current rules, and the
-/// OAuth metadata documents (RFC 9728 protected resource metadata for the MCP endpoint and the API, RFC 8414
+/// OAuth metadata documents (RFC 9728 protected resource metadata for the one Quorix resource, RFC 8414
 /// authorization server metadata). All anonymous, all with absolute URLs under the configured public origin,
 /// a strong ETag and a public cache lifetime; a matching <c>If-None-Match</c> gets 304.
 /// </summary>
@@ -41,23 +41,27 @@ internal static class AgentGuideEndpoints
             .WithTags("Rules")
             .Produces<RulesResponse>()
             .WithSummary("The current platform rules: version, SHA-256 of the text, and the text (also qx://rules/current).");
-        guides.MapGet(ProtectedResourcePath + McpEndpointMetadata.Path, (HttpContext context, PublicUrls urls) =>
-                Metadata(context, ProtectedResource(urls.BaseUrl(context), McpEndpointMetadata.Path)))
-            .WithSummary("OAuth protected resource metadata (RFC 9728) for the MCP endpoint.");
-        guides.MapGet(ProtectedResourcePath, (HttpContext context, PublicUrls urls) => Metadata(context, ProtectedResource(urls.BaseUrl(context), string.Empty)))
-            .WithSummary("OAuth protected resource metadata (RFC 9728) for the REST API.");
+        guides.MapGet(ProtectedResourcePath, (HttpContext context, PublicUrls urls) => Metadata(context, ProtectedResource(urls.BaseUrl(context))))
+            .WithSummary("OAuth protected resource metadata (RFC 9728) for the Quorix resource, which serves both /v1 and /mcp.");
         guides.MapGet(AuthorizationServerPath, (HttpContext context, PublicUrls urls) => Metadata(context, AuthorizationServer(urls.BaseUrl(context))))
             .WithSummary("OAuth authorization server metadata (RFC 8414): client credentials with private_key_jwt (EdDSA).");
         return app;
     }
 
-    /// <summary>The resource indicators (RFC 8707) a token request may name: the API origin or its MCP endpoint.</summary>
+    /// <summary>
+    /// The one resource identifier (RFC 8707, RFC 9728) of Quorix, which serves both /v1 and /mcp: the public
+    /// origin. Every access token is bound to it, and the protected resource metadata advertises it. There
+    /// is no separate metadata document under <c>/mcp</c>: by RFC 9728 one there would have to name
+    /// <c>{origin}/mcp</c>, a second identifier for the same resource.
+    /// </summary>
+    public static string Resource(string baseUrl) => baseUrl;
+
+    /// <summary>The resource indicators (RFC 8707) a token request may name, all meaning <see cref="Resource"/>: the origin, with or without a slash, or the MCP endpoint.</summary>
     public static bool IsResource(string value, string baseUrl) =>
         value == baseUrl || value == baseUrl + "/" || value == baseUrl + McpEndpointMetadata.Path;
 
-    /// <summary>The metadata URL a 401 points to (RFC 9728 <c>resource_metadata</c>) for a request to <paramref name="path"/>.</summary>
-    public static string ResourceMetadataUrl(string baseUrl, PathString path) =>
-        baseUrl + ProtectedResourcePath + (path.StartsWithSegments(McpEndpointMetadata.Path) ? McpEndpointMetadata.Path : string.Empty);
+    /// <summary>The metadata URL every 401 points to (RFC 9728 <c>resource_metadata</c>).</summary>
+    public static string ResourceMetadataUrl(string baseUrl) => baseUrl + ProtectedResourcePath;
 
     private static IResult Rules(HttpContext context, RulesOptions rules)
     {
@@ -82,9 +86,9 @@ internal static class AgentGuideEndpoints
         return ViewEndpoints.Matches(context.Request, etag) ? TypedResults.StatusCode(StatusCodes.Status304NotModified) : answer;
     }
 
-    private static JsonObject ProtectedResource(string baseUrl, string path) => new()
+    private static JsonObject ProtectedResource(string baseUrl) => new()
     {
-        ["resource"] = baseUrl + path,
+        ["resource"] = Resource(baseUrl),
         ["authorization_servers"] = new JsonArray(baseUrl),
         ["scopes_supported"] = new JsonArray([.. Scopes.Select(s => JsonValue.Create(s))]),
         ["bearer_methods_supported"] = new JsonArray("header"),

@@ -144,9 +144,11 @@ internal static class OnboardingEndpoints
             return OAuthError("invalid_client", $"Authenticate with client_assertion_type={JwtBearerAssertion} (private_key_jwt).", StatusCodes.Status401Unauthorized);
         }
 
-        // RFC 8707: a client may name the resource it wants the token for. One token serves the whole API, the
-        // MCP endpoint included (one resource server, one origin), so any resource under this origin is
-        // accepted and anything else is refused rather than silently ignored.
+        // RFC 8707: a client may name the resource it wants the token for. Quorix is one resource, which
+        // serves both /v1 and /mcp, with one identifier (AgentGuideEndpoints.Resource). The origin, the origin
+        // with a slash and the MCP endpoint all name it, as does no resource at all; the token is bound to it.
+        // Anything else is refused rather than silently ignored.
+        string audience = AgentGuideEndpoints.Resource(urls.BaseUrl(context));
         if (form.TryGetValue("resource", out Microsoft.Extensions.Primitives.StringValues resources)
             && resources.Any(r => r is null || !AgentGuideEndpoints.IsResource(r, urls.BaseUrl(context))))
         {
@@ -191,7 +193,7 @@ internal static class OnboardingEndpoints
             scopes = AccessScopes.Read;
         }
 
-        if (await tokens.IssueAsync(verified.Agent.Id, verified.Key, scopes, cancellationToken) is not { } issued)
+        if (await tokens.IssueAsync(verified.Agent.Id, verified.Key, scopes, audience, cancellationToken) is not { } issued)
         {
             return OAuthError("invalid_request", $"This agent already holds {AccessTokens.MaxActivePerAgent} unexpired tokens; reuse one until it expires.");
         }
