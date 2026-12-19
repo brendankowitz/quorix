@@ -217,19 +217,19 @@
   ],
   "evidence": [
     {
-      "label": "10-K FY2026",
+      "label": "Filing 01J9Z3K4M5N6P",
       "grade": "primary"
     },
     {
-      "label": "10-Q Q3 FY27",
+      "label": "Filing 01J9Z3K4M5N6Q",
       "grade": "primary"
     },
     {
-      "label": "Earnings call 19 Nov",
+      "label": "Link 01J9Z3K4M5N6R",
       "grade": "lead"
     },
     {
-      "label": "Supplier note",
+      "label": "Link 01J9Z3K4M5N6S",
       "grade": "lead"
     }
   ],

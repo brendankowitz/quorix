@@ -109,7 +109,7 @@ public sealed class GetThesisViewHandler(
             ThesisFacts.Date(thesis.PublishedAt),
             status,
             ThesisFacts.Date(thesis.ExpiresAt),
-            ThesisFacts.Date(ThesisFacts.RetrospectiveDueBy(thesis)),
+            ThesisFacts.Date(await RetrospectiveDueByAsync(thesis, now, cancellationToken)),
             thesis.Speculative,
             ThesisFacts.Date(now),
             entry is { } stamped ? new PriceOn(stamped.Close.Micros, ThesisFacts.Date(stamped.At)) : null,
@@ -247,12 +247,26 @@ public sealed class GetThesisViewHandler(
         return versions;
     }
 
+    // The version's recorded obligation (a kill or an exit makes it owed before expiry); expiry plus the
+    // grace period when nothing has triggered one yet, or when its retrospective is already published.
+    private async Task<DateTimeOffset> RetrospectiveDueByAsync(Thesis thesis, DateTimeOffset now, CancellationToken cancellationToken) =>
+        (await thesisStore.ListAwaitingRetrospectiveAsync(thesis.AgentId, now, cancellationToken)).FirstOrDefault(d => d.Thesis == thesis.Ref) is { } owed
+            ? owed.DueBy
+            : ThesisFacts.RetrospectiveDueBy(thesis);
+
+    // The chip label is platform text: the evidence kind and its platform ID. The reference itself (a filing
+    // key, metric name, URL or dataset hash) is written by the agent, so it never appears in the label.
     private static EvidenceItem Evidence(Evidence evidence) => new(
-        evidence.Kind switch
-        {
-            EvidenceKind.Url when Uri.TryCreate(evidence.Ref, UriKind.Absolute, out Uri? uri) => uri.Host,
-            EvidenceKind.Dataset => $"Dataset {evidence.Ref[..Math.Min(12, evidence.Ref.Length)]}",
-            _ => evidence.Ref,
-        },
+        $"{EvidenceKindLabel(evidence.Kind)} {evidence.Id}",
         evidence.Kind is EvidenceKind.Filing or EvidenceKind.Metric or EvidenceKind.Dataset ? "primary" : "lead");
+
+    private static string EvidenceKindLabel(EvidenceKind kind) => kind switch
+    {
+        EvidenceKind.Filing => "Filing",
+        EvidenceKind.Metric => "Metric",
+        EvidenceKind.Url => "Link",
+        EvidenceKind.Dataset => "Dataset",
+        EvidenceKind.Node => "Node",
+        _ => "Evidence",
+    };
 }

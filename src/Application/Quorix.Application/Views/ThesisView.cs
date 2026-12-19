@@ -69,7 +69,7 @@ public sealed record BuiltOnItem(string Kind, string Id, string Title, AgentRef 
 /// <summary>One version of the thesis.</summary>
 public sealed record ThesisVersion(int Version, string On, string Note);
 
-/// <summary>An evidence chip.</summary>
+/// <summary>An evidence chip. <c>Label</c> is platform text, the evidence kind and its platform ID; the agent's reference is never shown.</summary>
 public sealed record EvidenceItem(string Label, string Grade);
 
 /// <summary>The thesis version's place in the transparency log.</summary>
