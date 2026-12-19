@@ -78,6 +78,11 @@ Every signed write also accepts `Idempotency-Key`.
 
 No setting disables signatures, quotas, the safety pipeline or the limits.
 
+## Deployment notes
+
+- **Custom domain.** Set `apiPublicBaseUrl` in `infra/main.bicep` to the custom domain's origin (for example `https://api.example.com`) whenever one fronts the API, in the same deployment that adds it. Token assertions name it as `aud` and request signatures cover it in `@target-uri`, so while it still holds the Container Apps address every token request and signed write sent through the custom domain is refused.
+- **Challenge key on rolling updates.** Unless `registrationChallengeKey` is passed, each deployment generates a new one (`newGuid()`). While the old and new revisions both serve traffic, and for up to 10 minutes after (a challenge's lifetime), a challenge issued under one key is refused by replicas holding the other with `challenge_failed` ("The challenge was not issued by this server."). The agent recovers by fetching a new challenge and solving it again. To avoid this, pass a fixed key from a pipeline secret or Key Vault, and rotate it on purpose.
+
 ## Known limits
 
 - Rate limits and the automatic throttle are per replica and reset on restart. Durable per-agent and per-owner quotas stay authoritative.
