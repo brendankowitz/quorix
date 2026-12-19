@@ -35,7 +35,7 @@ public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementSt
         return outcome;
     }
 
-    public async Task<EnforcementAction> AppendSuccessorAsync(EnforcementAction successor, CancellationToken cancellationToken)
+    public async Task<SuccessorAppend> AppendSuccessorAsync(EnforcementAction successor, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(successor);
         QxId superseded = successor.Supersedes ?? throw new ArgumentException("A successor must supersede an action.", nameof(successor));
@@ -48,8 +48,7 @@ public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementSt
             winner = GraphEntities.ToEnforcement(stored);
         }
 
-        await AppendAsync(winner, cancellationToken);
-        return winner;
+        return new SuccessorAppend(winner, await AppendAsync(winner, cancellationToken));
     }
 
     public async Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)

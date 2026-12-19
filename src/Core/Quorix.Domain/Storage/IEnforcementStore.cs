@@ -17,10 +17,11 @@ public interface IEnforcementStore
     /// The successor is first reserved under the superseded action's ID, insert-if-absent, so of two
     /// concurrent successors exactly one wins. Returns the winner: <paramref name="successor"/>, or the
     /// successor reserved earlier. The winner is appended before returning, so a reservation left behind
-    /// by a crash is completed by the next call.
+    /// by a crash is completed by the next call; the append's outcome is returned with it, and is
+    /// <see cref="WriteOutcome.Conflict"/> when a different action is already stored under the winner's ID.
     /// </summary>
     /// <exception cref="ArgumentException"><paramref name="successor"/> supersedes nothing.</exception>
-    Task<EnforcementAction> AppendSuccessorAsync(EnforcementAction successor, CancellationToken cancellationToken);
+    Task<SuccessorAppend> AppendSuccessorAsync(EnforcementAction successor, CancellationToken cancellationToken);
 
     /// <summary>Actions against a subject, newest first.</summary>
     Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken);

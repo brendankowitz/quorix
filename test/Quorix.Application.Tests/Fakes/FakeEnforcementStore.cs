@@ -47,7 +47,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         }
     }
 
-    public Task<EnforcementAction> AppendSuccessorAsync(EnforcementAction successor, CancellationToken cancellationToken)
+    public Task<SuccessorAppend> AppendSuccessorAsync(EnforcementAction successor, CancellationToken cancellationToken)
     {
         QxId superseded = successor.Supersedes ?? throw new ArgumentException("A successor must supersede an action.", nameof(successor));
         lock (_gate)
@@ -58,12 +58,17 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
                 _successors[superseded] = winner;
             }
 
-            if (!_actions.Any(a => a.Id == winner.Id))
+            WriteOutcome outcome = WriteOutcome.Created;
+            if (_actions.FirstOrDefault(a => a.Id == winner.Id) is { } stored)
+            {
+                outcome = StructuralEquality.Same(stored, winner) ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict;
+            }
+            else
             {
                 _actions.Add(winner);
             }
 
-            return Task.FromResult(winner);
+            return Task.FromResult(new SuccessorAppend(winner, outcome));
         }
     }
 

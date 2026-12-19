@@ -327,6 +327,34 @@ public sealed class SanctionPolicyTests
     }
 
     [Fact]
+    public async Task GivenAReservedDecisionWhoseIdHoldsAnotherAction_WhenTheAppealIsDecided_ThenItIsADataIntegrityFailure()
+    {
+        // Arrange: the reserved successor collides with the ban's own ID, so it can never be appended.
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync(TrustTier.Active);
+        NodeRef agent = new(NodeType.Agent, agentId);
+        EnforcementAction ban = await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.AgentBan, "fund_extraction", [agent], DecisionMaker.Human, [TestHost.NewId()], null));
+        QxId appealId = await RequestAppealAsync(host, agent, ban.Id);
+        QxId reviewer = TestHost.NewId();
+        EnforcementAction requested = host.Enforcement.All.Single(a => a.Id == appealId);
+        host.Enforcement.ReserveOnly(requested with
+        {
+            Id = ban.Id,
+            Supersedes = appealId,
+            Appeal = AppealState.Overturned,
+            DecidedBy = DecisionMaker.Human,
+            ReviewerIds = [.. requested.ReviewerIds, reviewer],
+        });
+
+        // Act
+        QxResult<EnforcementAction> decided = await DecideAsync(host, agent, appealId, reviewer, overturn: true);
+
+        // Assert
+        decided.Error!.Code.ShouldBe(QxErrorCodes.DataIntegrity);
+        host.Agents.All.Single().Tier.ShouldBe(TrustTier.Banned);
+    }
+
+    [Fact]
     public async Task GivenTwoReviewersDecidingOppositelyAtOnce_WhenBothRun_ThenExactlyOneDecisionIsRecorded()
     {
         for (int round = 0; round < 25; round++)

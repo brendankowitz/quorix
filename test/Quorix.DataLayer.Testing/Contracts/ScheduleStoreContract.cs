@@ -84,8 +84,9 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
             })];
 
             // Act
-            EnforcementAction[] winners = await Task.WhenAll(rivals.Select(r => Task.Run(() => Storage.Enforcement.AppendSuccessorAsync(r, Ct), Ct)));
-            EnforcementAction retry = await Storage.Enforcement.AppendSuccessorAsync(rivals[0] with { Id = Samples.NewId() }, Ct);
+            SuccessorAppend[] appends = await Task.WhenAll(rivals.Select(r => Task.Run(() => Storage.Enforcement.AppendSuccessorAsync(r, Ct), Ct)));
+            EnforcementAction[] winners = [.. appends.Select(a => a.Winner)];
+            EnforcementAction retry = (await Storage.Enforcement.AppendSuccessorAsync(rivals[0] with { Id = Samples.NewId() }, Ct)).Winner;
             List<EnforcementAction> listed = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListAsync(subject, 10, t, Ct));
 
             // Assert
@@ -93,9 +94,34 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
             EnforcementAction winner = rivals.Single(r => r.Id == winners[0].Id);
             winners.ShouldAllBe(w => w.Appeal == winner.Appeal && w.ReviewerIds.SequenceEqual(winner.ReviewerIds));
             retry.Id.ShouldBe(winner.Id);
+            appends.ShouldAllBe(a => a.Outcome != WriteOutcome.Conflict);
             listed.Where(a => a.Supersedes == appealed.Id).Select(a => a.Id).ShouldBe([winner.Id]);
             listed.Single(a => a.Id == winner.Id).ShouldBeEquivalentJson(winner);
         }
+    }
+
+    [Fact]
+    public async Task GivenADifferentActionStoredUnderTheSuccessorsId_WhenAppendedAsASuccessor_ThenTheCollisionIsReported()
+    {
+        // Arrange: an unrelated action already holds the ID the successor will use.
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        EnforcementAction appealed = Samples.Enforcement(subject) with { Appeal = AppealState.Requested };
+        await Storage.Enforcement.AppendAsync(appealed, Ct);
+        EnforcementAction squatter = Samples.Enforcement(subject) with { ReasonCode = "spam" };
+        await Storage.Enforcement.AppendAsync(squatter, Ct);
+        EnforcementAction successor = appealed with { Id = squatter.Id, Supersedes = appealed.Id, Appeal = AppealState.Upheld, DecidedBy = DecisionMaker.Human, ReviewerIds = [Samples.NewId()] };
+
+        // Act
+        SuccessorAppend first = await Storage.Enforcement.AppendSuccessorAsync(successor, Ct);
+        SuccessorAppend again = await Storage.Enforcement.AppendSuccessorAsync(successor with { Id = Samples.NewId() }, Ct);
+
+        // Assert
+        first.Outcome.ShouldBe(WriteOutcome.Conflict);
+        again.Winner.Id.ShouldBe(squatter.Id);
+        again.Outcome.ShouldBe(WriteOutcome.Conflict);
+        List<EnforcementAction> listed = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListAsync(subject, 10, t, Ct));
+        listed.Single(a => a.Id == squatter.Id).ReasonCode.ShouldBe("spam");
+        listed.ShouldNotContain(a => a.Supersedes == appealed.Id);
     }
 
     [Fact]

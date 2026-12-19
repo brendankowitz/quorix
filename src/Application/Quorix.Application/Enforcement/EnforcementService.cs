@@ -273,7 +273,13 @@ public sealed class EnforcementService(
 
         // A concurrent request for the same appeal wins the same way; anything else that superseded the
         // sanction first (a decision, a withdrawal) means it changed under us.
-        EnforcementAction recorded = await SupersedeAsync(current, current with { Appeal = AppealState.Requested }, cancellationToken);
+        QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { Appeal = AppealState.Requested }, cancellationToken);
+        if (!superseded.IsSuccess)
+        {
+            return superseded;
+        }
+
+        EnforcementAction recorded = superseded.Value;
         return recorded.Appeal == AppealState.Requested
             ? QxResult.Success(recorded)
             : QxResult.Failure<EnforcementAction>(QxError.Conflict("This sanction changed while the appeal was being filed; read it again."));
@@ -327,7 +333,13 @@ public sealed class EnforcementService(
         };
         // One successor per action: of two reviewers deciding at once, the first reserved wins. The other
         // is refused, unless it is the same reviewer sending the same decision again (a retry).
-        EnforcementAction recorded = await SupersedeAsync(current, outcome, cancellationToken);
+        QxResult<EnforcementAction> superseded = await SupersedeAsync(current, outcome, cancellationToken);
+        if (!superseded.IsSuccess)
+        {
+            return superseded;
+        }
+
+        EnforcementAction recorded = superseded.Value;
         if (!IsDecision(recorded, reviewerId, overturn))
         {
             return QxResult.Failure<EnforcementAction>(QxError.Conflict("This appeal has already been decided."));
@@ -361,7 +373,8 @@ public sealed class EnforcementService(
                 return;
             }
 
-            EnforcementAction recorded = await SupersedeAsync(current, current with { EndsAt = now, DecidedBy = DecisionMaker.Automated }, cancellationToken);
+            QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { EndsAt = now, DecidedBy = DecisionMaker.Automated }, cancellationToken);
+            EnforcementAction recorded = superseded.IsSuccess ? superseded.Value : throw new InvalidOperationException(superseded.Error!.Message);
             if (!recorded.IsInForceAt(now))
             {
                 return;
@@ -428,8 +441,18 @@ public sealed class EnforcementService(
     }
 
     // Returns the link that won: ours, or one another caller reserved first. Callers check which.
-    private Task<EnforcementAction> SupersedeAsync(EnforcementAction current, EnforcementAction next, CancellationToken cancellationToken) =>
-        enforcement.AppendSuccessorAsync(next with { Id = ids.NewId(), Supersedes = current.Id, RulesVersion = rules.CurrentVersion }, cancellationToken);
+    // Returns the link that won: ours, or one another caller reserved first. Callers check which. A
+    // different action already stored under the winner's ID means the log disagrees with itself.
+    private async Task<QxResult<EnforcementAction>> SupersedeAsync(EnforcementAction current, EnforcementAction next, CancellationToken cancellationToken)
+    {
+        SuccessorAppend appended = await enforcement.AppendSuccessorAsync(
+            next with { Id = ids.NewId(), Supersedes = current.Id, RulesVersion = rules.CurrentVersion },
+            cancellationToken);
+        return appended.Outcome == WriteOutcome.Conflict
+            ? QxResult.Failure<EnforcementAction>(QxError.DataIntegrity(
+                $"The successor of enforcement action {current.Id} is reserved as {appended.Winner.Id}, but a different action is stored under that ID; operators must investigate."))
+            : QxResult.Success(appended.Winner);
+    }
 
     // Follows the supersedes chain from actionId to its latest link, so appeals act on the current state.
     private async Task<EnforcementAction?> FindCurrentAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)

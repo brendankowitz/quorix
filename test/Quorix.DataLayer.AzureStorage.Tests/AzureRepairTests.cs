@@ -261,7 +261,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         await fixture.Tables.Enforcement.DeleteEntityAsync(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(upheld.Id), ETag.All, Ct);
 
         // Act
-        EnforcementAction winner = await storage.Enforcement.AppendSuccessorAsync(upheld with { Id = Samples.NewId(), Appeal = AppealState.Overturned }, Ct);
+        EnforcementAction winner = (await storage.Enforcement.AppendSuccessorAsync(upheld with { Id = Samples.NewId(), Appeal = AppealState.Overturned }, Ct)).Winner;
 
         // Assert
         winner.ShouldBeEquivalentJson(upheld);
