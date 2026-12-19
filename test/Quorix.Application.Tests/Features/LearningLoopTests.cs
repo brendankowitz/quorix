@@ -8,6 +8,7 @@ using Quorix.Application.Features.LinkLearningEvidence;
 using Quorix.Application.Features.PostRetrospective;
 using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.PublishThesis;
+using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Learnings;
 using Quorix.Application.Results;
 using Quorix.Application.Tests.Fakes;
@@ -144,6 +145,29 @@ public sealed class LearningLoopTests
         retry.IsSuccess.ShouldBeTrue(retry.Error?.ToString());
         retry.Value.Node.Id.ShouldBe(reserved.Id);
         host.Content.Retrospectives.ShouldHaveSingleItem().PublishedAt.ShouldBe(reserved.PublishedAt);
+    }
+
+    [Fact]
+    public async Task GivenAProposalThatStoppedBeforeItsContextStates_WhenItsAcceptedMessageIsReplayed_ThenTheStatesAreSaved()
+    {
+        // Arrange: a crash after the home write and the edges, before the first state save.
+        using TestHost host = new();
+        (QxId agentId, Thesis thesis) = await PublishOwedThesisAsync(host);
+        QxId retro = (await host.SendAsync(Retro(agentId, thesis))).Value.Node.Id;
+        host.Learnings.BeforeNextSaveState = () => throw new IOException("Injected crash before the state save.");
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(Learning(agentId, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, retro)));
+        host.Learnings.States.ShouldBeEmpty();
+        AcceptedWrite message = host.Accepted.Enqueued[^1].Message;
+
+        // Act
+        QxResult<ReplayOutcome> replay = await host.SendAsync(new ReplayAcceptedWrite(message));
+
+        // Assert
+        replay.Value.ShouldBe(ReplayOutcome.Completed);
+        LearningContextState state = host.Learnings.States.ShouldHaveSingleItem();
+        state.LearningId.ShouldBe(message.Node.Id);
+        state.Context.Hash.ShouldBe(thesis.Context.Hash);
+        state.SupportingCount.ShouldBe(1);
     }
 
     [Fact]

@@ -1,12 +1,12 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Collections.Immutable;
 using Medino;
 using Quorix.Application.Learnings;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Writes;
-using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -32,7 +32,6 @@ public sealed class ProposeLearningHandler(
         ArgumentNullException.ThrowIfNull(request);
         (_, QxId ownerId) = await standing.GetClaimedAsync(request.AgentId, cancellationToken);
 
-        List<Retrospective> sources = [];
         foreach (QxId id in request.DerivedFrom.Distinct())
         {
             Retrospective? retrospective = await content.GetRetrospectiveAsync(id, cancellationToken);
@@ -47,38 +46,43 @@ public sealed class ProposeLearningHandler(
             {
                 return Fail(QxError.Invalid("derived_from", $"Derive a learning only from your own retrospectives; rt_{id} belongs to another agent, whose owner can link it as evidence."));
             }
-
-            sources.Add(retrospective);
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
         Learning learning = request.Draft(ids.NewId(), ownerId, now);
         ContentHash hash = CanonicalJson.Hash(learning);
-        QxResult<WriteReceipt> result = await committer.CommitAsync(
-            new PendingWrite(
-                new NodeRef(NodeType.Learning, learning.Id),
-                null,
-                hash,
-                now,
-                ct => learnings.PublishAsync(learning, hash, ct),
-                ct => projector.ProjectLearningAsync(learning, ct)),
-            cancellationToken);
-        if (!result.IsSuccess)
-        {
-            return result;
-        }
 
-        IEnumerable<Context> contexts = sources.Select(r => r.Context).Prepend(learning.Context).DistinctBy(c => c.Hash);
-        foreach (Context context in contexts)
+        // The context states are projection work: a crash before they are saved leaves the accepted
+        // message, and its replay saves them (ReplayAcceptedWriteHandler runs the same refresh). A failed
+        // refresh fails the projection, so the write is left to the replay, and is reported here.
+        QxError? refreshError = null;
+        async Task ProjectAsync(CancellationToken ct)
         {
-            QxResult<LearningContextState> state = await states.RefreshAsync(learning, context, cancellationToken);
-            if (!state.IsSuccess)
+            await projector.ProjectLearningAsync(learning, ct);
+            QxResult<ImmutableArray<LearningContextState>> saved = await states.RefreshProposedAsync(learning, ct);
+            if (!saved.IsSuccess)
             {
-                return Fail(state.Error!);
+                refreshError = saved.Error;
+                throw new InvalidOperationException($"The context states of learning {learning.Id} were not saved: {saved.Error!.Message}");
             }
         }
 
-        return result;
+        try
+        {
+            return await committer.CommitAsync(
+                new PendingWrite(
+                    new NodeRef(NodeType.Learning, learning.Id),
+                    null,
+                    hash,
+                    now,
+                    ct => learnings.PublishAsync(learning, hash, ct),
+                    ProjectAsync),
+                cancellationToken);
+        }
+        catch (InvalidOperationException) when (refreshError is not null)
+        {
+            return Fail(refreshError);
+        }
     }
 
     private static QxResult<WriteReceipt> Fail(QxError error) => QxResult.Failure<WriteReceipt>(error);

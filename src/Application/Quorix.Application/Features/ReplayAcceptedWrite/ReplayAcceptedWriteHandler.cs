@@ -1,9 +1,11 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Collections.Immutable;
 using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Enforcement;
+using Quorix.Application.Learnings;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
@@ -32,6 +34,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
     IContentStore content,
     ILearningStore learnings,
     Projector projector,
+    LearningStateService learningStates,
     ITransparencyLog log,
     IAcceptedQueue queue,
     EnforcementService enforcement,
@@ -127,10 +130,21 @@ public sealed partial class ReplayAcceptedWriteHandler(
                 ? new StoredNode(CanonicalJson.Hash(r), ct => content.PublishRetrospectiveAsync(r, hash, ct), ct => projector.ProjectRetrospectiveAsync(r, ct))
                 : null,
             NodeType.Learning => await learnings.GetAsync(id, cancellationToken) is { } l
-                ? new StoredNode(CanonicalJson.Hash(l), ct => learnings.PublishAsync(l, hash, ct), ct => projector.ProjectLearningAsync(l, ct))
+                ? new StoredNode(CanonicalJson.Hash(l), ct => learnings.PublishAsync(l, hash, ct), ct => ProjectLearningAsync(l, ct))
                 : null,
             _ => throw new InvalidOperationException($"Accepted writes of type {message.Node.Type} are not replayable."),
         };
+    }
+
+    // The same projection the commit runs: DerivedFrom edges, then the learning's initial context states.
+    private async Task ProjectLearningAsync(Learning learning, CancellationToken cancellationToken)
+    {
+        await projector.ProjectLearningAsync(learning, cancellationToken);
+        QxResult<ImmutableArray<LearningContextState>> saved = await learningStates.RefreshProposedAsync(learning, cancellationToken);
+        if (!saved.IsSuccess)
+        {
+            throw new InvalidOperationException($"The context states of learning {learning.Id} were not saved: {saved.Error!.Message}");
+        }
     }
 
     private async Task WithdrawQuarantineAsync(AcceptedWrite message, CancellationToken cancellationToken)

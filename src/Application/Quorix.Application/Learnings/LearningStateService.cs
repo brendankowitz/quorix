@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Collections.Immutable;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Results;
 using Quorix.Domain.Contexts;
@@ -69,6 +70,40 @@ public sealed partial class LearningStateService(
         }
 
         return QxResult.Failure<LearningContextState>(QxError.Conflict("The learning's status changed at the same time; send the request again."));
+    }
+
+    /// <summary>
+    /// The states a proposed learning starts with: one in its own context and one in the context of each
+    /// retrospective it derives from. Part of the learning's projection, run by the commit and again by the
+    /// accepted-write replay after a crash; idempotent, since each refresh recomputes from stored evidence.
+    /// Run it after the learning's DerivedFrom edges are written, or they are not counted.
+    /// </summary>
+    /// <returns>The saved states, or the first refresh's failure.</returns>
+    public async Task<QxResult<ImmutableArray<LearningContextState>>> RefreshProposedAsync(Learning learning, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(learning);
+        List<Context> contexts = [learning.Context];
+        foreach (QxId id in learning.DerivedFrom.Distinct())
+        {
+            if (await content.GetRetrospectiveAsync(id, cancellationToken) is { } retrospective)
+            {
+                contexts.Add(retrospective.Context);
+            }
+        }
+
+        ImmutableArray<LearningContextState>.Builder saved = ImmutableArray.CreateBuilder<LearningContextState>();
+        foreach (Context context in contexts.DistinctBy(c => c.Hash))
+        {
+            QxResult<LearningContextState> state = await RefreshAsync(learning, context, cancellationToken);
+            if (!state.IsSuccess)
+            {
+                return QxResult.Failure<ImmutableArray<LearningContextState>>(state.Error!);
+            }
+
+            saved.Add(state.Value);
+        }
+
+        return QxResult.Success(saved.ToImmutable());
     }
 
     private async Task<IReadOnlyList<RetroEvidence>> ReadEvidenceAsync(Learning learning, Context context, CancellationToken cancellationToken)
