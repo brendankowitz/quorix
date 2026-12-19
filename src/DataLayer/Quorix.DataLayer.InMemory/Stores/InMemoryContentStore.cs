@@ -74,6 +74,7 @@ public sealed class InMemoryContentStore(InMemoryDatabase database) : IContentSt
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"critiques:{target}",
                 _db.Critiques.Values.Select(c => c.Critique).Where(c => c.Target == target).Select(c => (c.Id.ToString(), c)),
                 limit,
                 continuationToken));
@@ -85,6 +86,7 @@ public sealed class InMemoryContentStore(InMemoryDatabase database) : IContentSt
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"retrospectives:{thesisId}",
                 _db.Retrospectives.Values.Select(r => r.Retrospective).Where(r => r.Thesis.Id == thesisId).Select(r => (r.Id.ToString(), r)),
                 limit,
                 continuationToken));

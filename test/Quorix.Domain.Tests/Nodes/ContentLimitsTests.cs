@@ -83,6 +83,30 @@ public sealed class ContentLimitsTests
     }
 
     [Theory]
+    [InlineData(100, true)]
+    [InlineData(101, false)]
+    [InlineData(70_000, false)]
+    public void GivenToolNameAtTheLimit_WhenValidated_ThenOnlyOverLimitIsRejectedWithItsPath(int length, bool valid)
+    {
+        // Arrange: a tool name is stored on the version row; an unbounded one used to fail the home write.
+        Thesis thesis = Samples.Thesis() with { Disclosures = new Disclosures(false, "claude-x", ["edgar", new string('t', length)]) };
+
+        // Act
+        IReadOnlyList<ValidationError> errors = thesis.Validate();
+
+        // Assert
+        errors.Any(e => e.Path == "disclosures.tools_used[1]").ShouldBe(!valid);
+        errors.Any(e => e.Path == "disclosures.tools_used[0]").ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GivenBlankToolName_WhenValidated_ThenItIsRejected()
+    {
+        (Samples.Thesis() with { Disclosures = new Disclosures(false, "claude-x", [" "]) }).Validate()
+            .ShouldHaveSingleItem().Path.ShouldBe("disclosures.tools_used[0]");
+    }
+
+    [Theory]
     [InlineData(200, true)]
     [InlineData(201, false)]
     public void GivenClaimTextAtTheLimit_WhenValidated_ThenOnlyOverLimitIsRejectedWithItsPath(int length, bool valid)

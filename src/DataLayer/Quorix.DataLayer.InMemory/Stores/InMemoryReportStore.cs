@@ -31,6 +31,7 @@ public sealed class InMemoryReportStore(InMemoryDatabase database) : IReportStor
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"reports:{target}",
                 _db.Reports.Values.Where(r => r.Target == target).Select(r => (OrderKeys.ReverseTime(r.Id) + ":" + r.Id, r)),
                 limit,
                 continuationToken));

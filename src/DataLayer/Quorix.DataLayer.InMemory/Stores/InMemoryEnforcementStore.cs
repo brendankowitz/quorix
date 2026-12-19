@@ -58,6 +58,7 @@ public sealed class InMemoryEnforcementStore(InMemoryDatabase database) : IEnfor
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"enforcement:{subject}",
                 _db.Enforcement.Values.Where(a => a.Subject == subject).Select(a => (OrderKeys.ReverseTime(a.Id), a)),
                 limit,
                 continuationToken));

@@ -57,7 +57,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
     {
         lock (_db.Gate)
         {
-            return Task.FromResult(Paging.Read(Latest().Where(t => t.AgentId == agentId).Select(Keyed), limit, continuationToken));
+            return Task.FromResult(Paging.Read($"theses-by-agent:{agentId}", Latest().Where(t => t.AgentId == agentId).Select(Keyed), limit, continuationToken));
         }
     }
 
@@ -65,7 +65,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
     {
         lock (_db.Gate)
         {
-            return Task.FromResult(Paging.Read(Latest().Where(t => t.Instrument == instrument).Select(Keyed), limit, continuationToken));
+            return Task.FromResult(Paging.Read($"theses-by-instrument:{instrument}", Latest().Where(t => t.Instrument == instrument).Select(Keyed), limit, continuationToken));
         }
     }
 

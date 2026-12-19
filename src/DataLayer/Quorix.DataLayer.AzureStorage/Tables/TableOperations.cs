@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Buffers.Text;
+using System.Security.Cryptography;
 using System.Text;
 using Azure;
 using Azure.Data.Tables;
@@ -22,7 +23,8 @@ internal static class TableOperations
     private const int PreconditionFailed = 412;
     private const string EntityAlreadyExists = "EntityAlreadyExists";
     private const string ResourceNotFound = "ResourceNotFound";
-    private const string ContinuationPrefix = "q1.";
+    private const string ContinuationPrefix = "q2.";
+    private const int ScopeTagLength = 12;
 
     /// <summary>Point read; null when absent.</summary>
     public static async Task<TableEntity?> GetAsync(this TableClient table, string partitionKey, string rowKey, CancellationToken cancellationToken)
@@ -123,8 +125,16 @@ internal static class TableOperations
     /// <summary>
     /// One page of the entities of a partition whose row key starts with <paramref name="prefix"/> (all
     /// of them when it is null), in key order. The continuation token wraps the service's token in a
-    /// versioned envelope (<c>q1.</c> + Base64Url); a token not in that form raises <see cref="ArgumentException"/>.
+    /// versioned envelope (<c>q2.</c> + Base64Url) bound to the query: it carries a tag of the table,
+    /// partition and prefix (the service's own token encodes its keys, so it cannot be compared directly). A token
+    /// from another query, store or partition, or not in that form, raises <see cref="ArgumentException"/>
+    /// instead of silently starting the scan somewhere else.
     /// </summary>
+    /// <remarks>
+    /// The tag is a hash, not a MAC: a caller who knows the query can still mint a token that starts this
+    /// same query at a row of its choosing. That only skips rows the caller could read anyway; callers that
+    /// hand tokens to agents must still re-apply the caller's view on every page.
+    /// </remarks>
     public static async Task<Domain.Storage.Page<TableEntity>> QueryPageAsync(
         this TableClient table,
         string partitionKey,
@@ -134,37 +144,44 @@ internal static class TableOperations
         CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
-        string? serviceToken = continuationToken is null ? null : UnwrapContinuation(continuationToken);
+        byte[] scope = ScopeTag(table.Name, partitionKey, prefix);
+        string? serviceToken = continuationToken is null ? null : UnwrapContinuation(continuationToken, scope);
         string filter = prefix is null
             ? TableClient.CreateQueryFilter($"PartitionKey eq {partitionKey}")
             : PrefixFilter(partitionKey, prefix);
         AsyncPageable<TableEntity> query = table.QueryAsync<TableEntity>(filter, maxPerPage: limit, cancellationToken: cancellationToken);
         await foreach (Azure.Page<TableEntity> page in query.AsPages(serviceToken, limit))
         {
-            return new Domain.Storage.Page<TableEntity>(page.Values, page.ContinuationToken is null ? null : WrapContinuation(page.ContinuationToken));
+            return new Domain.Storage.Page<TableEntity>(page.Values, page.ContinuationToken is null ? null : WrapContinuation(page.ContinuationToken, scope));
         }
 
         return new Domain.Storage.Page<TableEntity>([], null);
     }
 
-    private static string WrapContinuation(string serviceToken) =>
-        ContinuationPrefix + Base64Url.EncodeToString(Encoding.UTF8.GetBytes(serviceToken));
+    private static byte[] ScopeTag(string table, string partitionKey, string? prefix) =>
+        SHA256.HashData(Encoding.UTF8.GetBytes($"{table}\n{partitionKey}\n{prefix}"))[..ScopeTagLength];
 
-    /// <summary>The service token: next partition key and next row key, separated by one space.</summary>
-    private static string UnwrapContinuation(string continuationToken)
+    private static string WrapContinuation(string serviceToken, byte[] scope) =>
+        ContinuationPrefix + Base64Url.EncodeToString([.. scope, .. Encoding.UTF8.GetBytes(serviceToken)]);
+
+    /// <summary>The service token (its encoded next partition key and next row key, separated by one space).</summary>
+    private static string UnwrapContinuation(string continuationToken, byte[] scope)
     {
         if (continuationToken.StartsWith(ContinuationPrefix, StringComparison.Ordinal)
             && Base64Url.IsValid(continuationToken.AsSpan(ContinuationPrefix.Length)))
         {
-            string decoded = Encoding.UTF8.GetString(Base64Url.DecodeFromChars(continuationToken.AsSpan(ContinuationPrefix.Length)));
-            string[] parts = decoded.Split(' ');
-            if (parts.Length == 2)
+            byte[] decoded = Base64Url.DecodeFromChars(continuationToken.AsSpan(ContinuationPrefix.Length));
+            if (decoded.Length > ScopeTagLength && decoded.AsSpan(0, ScopeTagLength).SequenceEqual(scope))
             {
-                return decoded;
+                string serviceToken = Encoding.UTF8.GetString(decoded.AsSpan(ScopeTagLength));
+                if (serviceToken.Split(' ').Length == 2)
+                {
+                    return serviceToken;
+                }
             }
         }
 
-        throw new ArgumentException("The continuation token is not one this store returned.", nameof(continuationToken));
+        throw new ArgumentException("The continuation token is not one this query returned; pass back the token from the previous page of the same list unchanged.", nameof(continuationToken));
     }
 
     /// <summary>The entity's concurrency token.</summary>

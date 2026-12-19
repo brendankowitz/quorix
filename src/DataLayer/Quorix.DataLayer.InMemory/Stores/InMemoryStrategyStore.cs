@@ -88,6 +88,7 @@ public sealed class InMemoryStrategyStore(InMemoryDatabase database) : IStrategy
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"strategies-by-context:{dimension}:{tag}",
                 _db.Scorecards.Values
                     .Select(s => s.Scorecard)
                     .Where(s => InMemoryDatabase.HasTag(s.Context, dimension, tag))

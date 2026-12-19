@@ -136,6 +136,13 @@ public sealed record Thesis(
         if (Disclosures is not null)
         {
             v.Count(Disclosures.ToolsUsed, "disclosures.tools_used", ContentLimits.MaxListItems);
+
+            // Each tool name is stored on the version row, so an unbounded one would fail the home write
+            // (Table Storage caps a string property at 64 KiB) instead of being refused here.
+            for (int i = 0; i < Disclosures.ToolsUsed.Length; i++)
+            {
+                v.Text(Disclosures.ToolsUsed[i], $"disclosures.tools_used[{i}]", ContentLimits.NameMaxLength);
+            }
         }
 
         for (int i = 0; i < Claims.Length; i++)

@@ -28,6 +28,7 @@ public sealed class InMemoryEdgeStore(InMemoryDatabase database) : IEdgeStore
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"edges-out:{from}:{type}",
                 _db.Edges.Values.Where(e => e.From == from && (type is null || e.Type == type)).Select(e => ($"{OrderKeys.Edge(e.Type)}:{e.To}", e)),
                 limit,
                 continuationToken));
@@ -39,6 +40,7 @@ public sealed class InMemoryEdgeStore(InMemoryDatabase database) : IEdgeStore
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
+                $"edges-in:{target}:{type}",
                 _db.Edges.Values.Where(e => e.To == target && (type is null || e.Type == type)).Select(e => ($"{OrderKeys.Edge(e.Type)}:{e.From}", e)),
                 limit,
                 continuationToken));
