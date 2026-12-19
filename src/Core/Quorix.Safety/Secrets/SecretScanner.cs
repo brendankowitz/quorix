@@ -173,9 +173,9 @@ public static partial class SecretScanner
 
     // user:password@ after a scheme. The scheme is bounded and unanchored: an unbounded scheme run tried from
     // every word boundary was quadratic on text such as "a.a.a.a..." (each start scanned to the end looking
-    // for "://"). A longer scheme still matches through its last 64 characters, and the userinfo runs stop
+    // for "://"). A longer scheme still matches through its last 32 characters, and the userinfo runs stop
     // at the next "/", which every later "://" contains, so the whole pattern is linear.
-    [GeneratedRegex(@"[a-z][a-z0-9+.-]{0,63}://[^\s/:@]+:[^\s/@]+@", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
+    [GeneratedRegex(@"[a-z][a-z0-9+.-]{0,31}://[^\s/:@]+:[^\s/@]+@", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex UrlCredentials();
 
     [GeneratedRegex(

@@ -122,6 +122,23 @@ public sealed class SafetyBehaviorTests
     }
 
     [Fact]
+    public async Task GivenACheckThatTimesOutOnceUnderLoad_WhenAWriteIsInspected_ThenTheRetryAcceptsIt()
+    {
+        // Arrange
+        TimingOutClassifier classifier = new(timeouts: 1);
+        using TestHost host = new(b => b.RegisterInstance(classifier).As<IContentClassifier>());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+
+        // Act
+        QxResult<WriteReceipt> result = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        classifier.Calls.ShouldBeGreaterThan(1);
+    }
+
+    [Fact]
     public async Task GivenAReportNoteDescribingTheAbuse_WhenFiled_ThenTheClassifierDoesNotBlockIt()
     {
         // Arrange
@@ -138,8 +155,14 @@ public sealed class SafetyBehaviorTests
         result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
     }
 
-    private sealed class TimingOutClassifier : IContentClassifier
+    /// <summary>Times out on the first <c>timeouts</c> calls, then classifies with the real heuristic.</summary>
+    private sealed class TimingOutClassifier(int timeouts = int.MaxValue) : IContentClassifier
     {
-        public ContentClassification Classify(string text) => throw new RegexMatchTimeoutException(text, "x", TimeSpan.FromMilliseconds(250));
+        private readonly HeuristicContentClassifier _real = new();
+
+        public int Calls { get; private set; }
+
+        public ContentClassification Classify(string text) =>
+            ++Calls <= timeouts ? throw new RegexMatchTimeoutException(text, "x", TimeSpan.FromMilliseconds(250)) : _real.Classify(text);
     }
 }

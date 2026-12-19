@@ -50,7 +50,30 @@ public sealed class SafetyBehavior<TRequest, TResponse>(
         List<ValidationError> problems = [];
         ContentRisk? uncertainRisk = null;
         CanaryItem? canary = null;
-        try
+
+        // A match timeout is wall-clock time, so a busy or freshly started replica can hit it on honest
+        // text. The check runs once more before refusing: a stall rarely repeats, while input that is truly
+        // too costly times out again.
+        for (int attempt = 1; ; attempt++)
+        {
+            problems.Clear();
+            uncertainRisk = null;
+            canary = null;
+            try
+            {
+                Inspect();
+                break;
+            }
+            catch (RegexMatchTimeoutException) when (attempt < MaxAttempts)
+            {
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return TResponse.FromFailure(QxError.Unsafe([new ValidationError("text", "The text is too complex to check; shorten it and write plain prose.")]));
+            }
+        }
+
+        void Inspect()
         {
             foreach (TextField field in request.TextFields())
             {
@@ -97,10 +120,6 @@ public sealed class SafetyBehavior<TRequest, TResponse>(
                 }
             }
         }
-        catch (RegexMatchTimeoutException)
-        {
-            return TResponse.FromFailure(QxError.Unsafe([new ValidationError("text", "The text is too complex to check; shorten it and write plain prose.")]));
-        }
 
         if (canary is not null)
         {
@@ -120,6 +139,9 @@ public sealed class SafetyBehavior<TRequest, TResponse>(
 
         return await next();
     }
+
+    /// <summary>Checks before a match timeout refuses the request.</summary>
+    public const int MaxAttempts = 2;
 
     // A canary hit is a health signal about the owner's agent, not a penalty: a notice (step 1) to the
     // owner, with the agent as evidence until canary items are seeded as nodes. One notice per agent,
