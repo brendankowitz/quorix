@@ -35,8 +35,10 @@ public sealed class InMemoryDirectionStore(InMemoryDatabase database) : IDirecti
                     .Where(e => e.Instrument == instrument && e.OwnerId == ownerId && e.Contributes)
                     .Select(e => (e.Side, e.ExpiresAt)),
                 .. _db.Directions.Values
-                    .Where(e => e.Instrument == instrument && e.PendingContributes && e.Pending!.OwnerId == ownerId)
-                    .Select(e => (e.Pending!.Side, e.Pending.Until)),
+                    .Where(e => e.Instrument == instrument)
+                    .SelectMany(e => e.ContributingPending)
+                    .Where(p => p.OwnerId == ownerId)
+                    .Select(p => (p.Side, p.Until)),
             ];
             return Task.FromResult(new OwnerDirections(Latest(sides, MarketSide.Bull), Latest(sides, MarketSide.Bear)));
         }

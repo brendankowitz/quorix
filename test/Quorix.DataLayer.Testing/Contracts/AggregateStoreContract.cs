@@ -227,6 +227,36 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
     }
 
     [Fact]
+    public async Task GivenCompetingRevisionsAnnouncingDifferentSidesForOneVersion_WhenOneIsStored_ThenBothSidesCountUntilTheStoredVersionReconciles()
+    {
+        // Arrange: an unlisted HOLD at version 1; two requests revise it to version 2, one BUY and one SELL, and each
+        // announces its side before its home write. The BUY is announced again by a retry, later.
+        InstrumentRef instrument = InstrumentRef.Create("NYSE", "C" + Samples.Unique(4).ToUpperInvariant());
+        QxId owner = Samples.NewId();
+        DirectionEntry hold = Entry(instrument, owner, MarketSide.None, Samples.Now.AddDays(90));
+        await Storage.Directions.ApplyAsync(hold, Ct);
+        DirectionEntry buy = hold with { Version = 2, Side = MarketSide.Bull, ExpiresAt = Samples.Now.AddMinutes(30), Provisional = true };
+        DirectionEntry sell = buy with { Side = MarketSide.Bear };
+        DirectionEntry retried = buy with { ExpiresAt = Samples.Now.AddMinutes(45) };
+
+        // Act
+        await Storage.Directions.ApplyAsync(buy, Ct);
+        await Storage.Directions.ApplyAsync(sell, Ct);
+        OwnerDirections both = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        AggregateWrite renewed = await Storage.Directions.ApplyAsync(retried, Ct);
+        await Storage.Directions.ApplyAsync(hold, Ct);
+        OwnerDirections afterOlderReconcile = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        await Storage.Directions.ApplyAsync(hold with { Version = 2, Side = MarketSide.Bear, ExpiresAt = Samples.Now.AddDays(60) }, Ct);
+        OwnerDirections stored = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+
+        // Assert: neither announcement replaces the other; only the stored version's reconcile clears them.
+        both.ShouldBe(new OwnerDirections(buy.ExpiresAt, sell.ExpiresAt));
+        renewed.ShouldBe(AggregateWrite.Applied, "a retried announcement renews its lapse");
+        afterOlderReconcile.ShouldBe(new OwnerDirections(retried.ExpiresAt, sell.ExpiresAt));
+        stored.ShouldBe(new OwnerDirections(null, Samples.Now.AddDays(60)));
+    }
+
+    [Fact]
     public async Task GivenAnAnnouncementForANewThesis_WhenItIsAbandonedOrReconciled_ThenItOnlyEverAddsASideUntilItLapsesOrIsReplaced()
     {
         // Arrange

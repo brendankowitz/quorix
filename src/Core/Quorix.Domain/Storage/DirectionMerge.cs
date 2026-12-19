@@ -7,8 +7,9 @@ namespace Quorix.Domain.Storage;
 /// The merge rule every <see cref="IDirectionStore"/> applies, so the adapters agree. An entry reconciled from a stored
 /// version is authoritative: its version part (owner, side, expiry, kill) replaces an older version's, a kill of the
 /// same version is kept once recorded, and a pending side of that version or an earlier one is dropped. A provisional
-/// entry (<see cref="DirectionEntry.Provisional"/>) never touches the version part: it only records a pending side for
-/// a later version than the one stored, keeping the latest such version's. The hidden decision comes from the later
+/// entry (<see cref="DirectionEntry.Provisional"/>) never touches the version part: it only adds a pending side for a
+/// later version than the one stored, beside every other side announced and not reconciled yet (a repeat renews its
+/// lapse). The hidden decision comes from the later
 /// generation either way.
 /// </summary>
 public static class DirectionMerge
@@ -26,8 +27,8 @@ public static class DirectionMerge
         if (stored is null)
         {
             return (incoming.Provisional
-                ? incoming with { Version = 0, Side = MarketSide.None, Killed = false, Provisional = false, Pending = PendingOf(incoming) }
-                : incoming with { Pending = null }, AggregateWrite.Applied);
+                ? incoming with { Version = 0, Side = MarketSide.None, Killed = false, Provisional = false, Pending = DirectionPendingSides.None.With(PendingOf(incoming)) }
+                : incoming with { Pending = DirectionPendingSides.None }, AggregateWrite.Applied);
         }
 
         if (stored.ThesisId != incoming.ThesisId || stored.Instrument != incoming.Instrument)
@@ -38,8 +39,10 @@ public static class DirectionMerge
         DirectionEntry merged;
         if (incoming.Provisional)
         {
-            merged = incoming.Version > stored.Version && (stored.Pending is not { } pending || incoming.Version > pending.Version)
-                ? stored with { Pending = PendingOf(incoming) }
+            // Every announced side of a version not reconciled yet is kept, competing announcements of one version
+            // included; announcing one again renews its lapse.
+            merged = incoming.Version > stored.Version
+                ? stored with { Pending = stored.Pending.With(PendingOf(incoming)) }
                 : stored;
         }
         else
@@ -47,10 +50,7 @@ public static class DirectionMerge
             merged = incoming.Version > stored.Version
                 ? stored with { Version = incoming.Version, OwnerId = incoming.OwnerId, Side = incoming.Side, ExpiresAt = incoming.ExpiresAt, Killed = incoming.Killed }
                 : incoming.Version == stored.Version ? stored with { Killed = stored.Killed || incoming.Killed } : stored;
-            if (merged.Pending is { } pending && pending.Version <= merged.Version)
-            {
-                merged = merged with { Pending = null };
-            }
+            merged = merged with { Pending = merged.Pending.After(merged.Version) };
         }
 
         bool staleDecision = incoming.Generation < stored.Generation || (incoming.Generation == stored.Generation && incoming.Hidden != stored.Hidden);

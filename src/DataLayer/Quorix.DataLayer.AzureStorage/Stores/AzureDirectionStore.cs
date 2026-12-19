@@ -13,9 +13,9 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
 /// <see cref="IDirectionStore"/> over the <c>Aggregates</c> table, one partition per instrument (<c>dir:{instrument}</c>):
-/// a <c>t:{thesis}</c> entry per thesis (with its pending side, if any, in <c>pv</c>, <c>po</c>, <c>ps</c> and <c>pu</c>), and
-/// an index row <c>o:{owner}:{side}:{inverted expiry}:{thesis}</c> for its committed side while it contributes
-/// (directional, shown, not killed) and one for its pending side (expiring when the pending side lapses), so an owner's
+/// a <c>t:{thesis}</c> entry per thesis (with its pending sides, if any, in <c>pd</c>: <c>version,owner,side,lapse ticks</c>
+/// separated by <c>;</c>), and an index row <c>o:{owner}:{side}:{inverted expiry}:{thesis}</c> for its committed side while
+/// it contributes (directional, shown, not killed) and one for each pending side (expiring when it lapses), so an owner's
 /// latest-expiring thesis on a side is the first row of one prefix. The entry and its index rows change in one
 /// transaction, conditional on the entry read.
 /// </summary>
@@ -95,7 +95,7 @@ public sealed class AzureDirectionStore(StorageTables tables) : IDirectionStore
             rows[IndexKey(entry.OwnerId, entry.Side, entry.ExpiresAt, entry)] = entry.ExpiresAt;
         }
 
-        if (entry.PendingContributes && entry.Pending is { } pending)
+        foreach (DirectionPending pending in entry.ContributingPending)
         {
             rows[IndexKey(pending.OwnerId, pending.Side, pending.Until, entry)] = pending.Until;
         }
@@ -120,12 +120,9 @@ public sealed class AzureDirectionStore(StorageTables tables) : IDirectionStore
             ["h"] = entry.Hidden,
             ["g"] = entry.Generation,
         };
-        if (entry.Pending is { } pending)
+        if (entry.Pending.Count > 0)
         {
-            row["pv"] = pending.Version;
-            row["po"] = pending.OwnerId.ToString();
-            row["ps"] = (int)pending.Side;
-            row["pu"] = Values.Ticks(pending.Until);
+            row["pd"] = string.Join(';', entry.Pending.Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.Version},{p.OwnerId},{(int)p.Side},{p.Until.UtcTicks}")));
         }
 
         return row;
@@ -142,8 +139,21 @@ public sealed class AzureDirectionStore(StorageTables tables) : IDirectionStore
         row.GetBoolean("h") == true,
         row.GetInt64("g") ?? 0)
     {
-        Pending = row.GetInt32("pv") is { } version
-            ? new DirectionPending(version, Values.Id(row, "po"), (MarketSide)(row.GetInt32("ps") ?? 0), Values.Time(row, "pu"))
-            : null,
+        Pending = row.GetString("pd") is { Length: > 0 } pending
+            ? DirectionPendingSides.Of(pending.Split(';').Select(ToPending))
+            : DirectionPendingSides.None,
     };
+
+    // One pending side as the pd column writes it: version, owner, side and lapse ticks.
+    private static DirectionPending ToPending(string value)
+    {
+        string[] parts = value.Split(',');
+        return parts.Length == 4
+            && int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int version)
+            && QxId.TryParse(parts[1], out QxId owner)
+            && int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out int side)
+            && long.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out long ticks)
+            ? new DirectionPending(version, owner, (MarketSide)side, new DateTimeOffset(ticks, TimeSpan.Zero))
+            : throw new InvalidDataException($"A pending direction side is malformed: {value}");
+    }
 }
