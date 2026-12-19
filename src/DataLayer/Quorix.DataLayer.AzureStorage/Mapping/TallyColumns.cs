@@ -49,6 +49,22 @@ internal static class TallyColumns
                 entity.GetInt64(Bin(n, 'p')) ?? 0))]);
     }
 
+    /// <summary>
+    /// The tally on <paramref name="entity"/> (empty when it is null), or null when its columns do not form a valid tally
+    /// (a damaged row): for a recount, which replaces such a row rather than failing on it.
+    /// </summary>
+    public static ResolutionTally? TryRead(TableEntity? entity)
+    {
+        try
+        {
+            return Read(entity);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
     public static void Write(TableEntity entity, ClaimContribution contribution)
     {
         entity["v"] = (int)contribution.Verdict;

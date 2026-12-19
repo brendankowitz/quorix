@@ -150,8 +150,10 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
                 return AggregateWrite.Unchanged;
             }
 
+            // A total that is not a valid tally is a mismatch, replaced like any other; a malformed contribution row (the
+            // source) still fails the recount.
             ResolutionTally counted = await SumAsync(partition, ContributionPrefix, cancellationToken);
-            bool corrected = !counted.Equals(TallyColumns.Read(total));
+            bool corrected = !counted.Equals(TallyColumns.TryRead(total));
             TableEntity updated = new(partition, Total) { [PassColumn] = pass };
             TallyColumns.Write(updated, counted);
             if (await _tables.Aggregates.TrySubmitAsync([Save(updated, total)], cancellationToken))
@@ -196,7 +198,7 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
                 // read fails the write.
                 TableEntity? agent = await _tables.Aggregates.GetAsync(partition, AgentRow(agentId), cancellationToken);
                 ResolutionTally counted = await SumAsync(partition, $"m:{agentId}:", cancellationToken);
-                if (counted.Equals(TallyColumns.Read(agent)))
+                if (counted.Equals(TallyColumns.TryRead(agent)))
                 {
                     break;
                 }
@@ -230,7 +232,7 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
                 }
             }
 
-            changed |= !shown.Equals(TallyColumns.Read(total));
+            changed |= !shown.Equals(TallyColumns.TryRead(total));
             TableEntity updated = new(partition, Total) { [PassColumn] = pass };
             TallyColumns.Write(updated, shown);
             if (await _tables.Aggregates.TrySubmitAsync([Save(updated, total)], cancellationToken))

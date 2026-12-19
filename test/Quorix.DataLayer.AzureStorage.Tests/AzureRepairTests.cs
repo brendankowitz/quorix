@@ -681,6 +681,44 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenTalliesWhoseColumnsAreNotAValidTally_WhenRecounted_ThenTheyAreReplacedFromTheRowsButAMalformedSourceRowStillFails()
+    {
+        // Arrange: supported weight with no matching bins, on the agent's total, the agent's row on the instrument and
+        // the instrument's total; and, on another agent, a contribution row with no verdict.
+        AzureTrackRecordStore store = new(fixture.Tables);
+        InstrumentRef instrument = InstrumentRef.Create("NYSE", "V" + Samples.Unique(4).ToUpperInvariant());
+        QxId agent = Samples.NewId();
+        VersionRef thesis = new(Samples.NewId(), 1);
+        ClaimContribution hit = ClaimContribution.Full(Verdict.Supported, new Probability(7_000));
+        await store.ApplyToAgentAsync(agent, thesis, Samples.NewId(), hit, Ct);
+        await store.ApplyToInstrumentAsync(instrument, agent, thesis, Samples.NewId(), hit, false, 1, Ct);
+        ResolutionTally agentTally = await store.GetAgentAsync(agent, Ct);
+        ResolutionTally instrumentTally = await store.GetInstrumentAsync(instrument, Ct);
+        string instrumentPartition = $"tr:i:{StorageKeys.InstrumentPartition(instrument)}";
+        await Overwrite($"tr:a:{agent}", "total", ("s", 50_000L));
+        await Overwrite(instrumentPartition, $"ag:{agent}", ("h", false), ("g", 1L), ("s", 50_000L));
+        await Overwrite(instrumentPartition, "total", ("s", 50_000L));
+        await Should.ThrowAsync<ArgumentException>(() => store.GetAgentAsync(agent, Ct));
+        QxId broken = Samples.NewId();
+        QxId brokenClaim = Samples.NewId();
+        await store.ApplyToAgentAsync(broken, thesis, brokenClaim, hit, Ct);
+        TableEntity source = (await fixture.Tables.Aggregates.GetEntityAsync<TableEntity>($"tr:a:{broken}", $"m:{thesis.Id}:{thesis.Version:D6}:{brokenClaim}", cancellationToken: Ct)).Value;
+        source.Remove("v");
+        await fixture.Tables.Aggregates.UpsertEntityAsync(source, TableUpdateMode.Replace, Ct);
+
+        // Act
+        AggregateWrite agentRecount = await store.RecountAgentAsync(agent, "pass-1", Ct);
+        AggregateWrite instrumentRecount = await store.RecountInstrumentAsync(instrument, "pass-1", Ct);
+
+        // Assert
+        agentRecount.ShouldBe(AggregateWrite.Applied);
+        instrumentRecount.ShouldBe(AggregateWrite.Applied);
+        (await store.GetAgentAsync(agent, Ct)).ShouldBe(agentTally);
+        (await store.GetInstrumentAsync(instrument, Ct)).ShouldBe(instrumentTally);
+        await Should.ThrowAsync<InvalidDataException>(() => store.RecountAgentAsync(broken, "pass-1", Ct));
+    }
+
+    [Fact]
     public async Task GivenAnInstrumentTotalBelowAnAgentRowThatAlsoNeedsCorrecting_WhenRecounted_ThenBothAreRebuiltFromTheRows()
     {
         // Arrange: an agent row that counts a contribution row since lost, and an instrument total lost entirely, so the
