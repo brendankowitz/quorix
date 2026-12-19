@@ -44,6 +44,9 @@ public sealed record AzureStorageOptions
     /// <summary>Name of the accepted-writes queue (before the prefix).</summary>
     public string AcceptedQueueName { get; init; } = "accepted";
 
+    /// <summary>Name of the visibility-recompute queue (before the prefix).</summary>
+    public string VisibilityQueueName { get; init; } = "visibility";
+
     /// <summary>Name of the transparency-log container (before the prefix).</summary>
     public string TransparencyLogContainerName { get; init; } = "transparency-log";
 
@@ -55,6 +58,12 @@ public sealed record AzureStorageOptions
 
     /// <summary>The accepted poison queue's full name.</summary>
     public string AcceptedPoisonQueue => AcceptedQueue + "-poison";
+
+    /// <summary>The visibility queue's full name.</summary>
+    public string VisibilityQueue => ResourcePrefix.ToLowerInvariant() + VisibilityQueueName;
+
+    /// <summary>The visibility poison queue's full name.</summary>
+    public string VisibilityPoisonQueue => VisibilityQueue + "-poison";
 
     /// <summary>The transparency-log container's full name.</summary>
     public string TransparencyLogContainer => ResourcePrefix.ToLowerInvariant() + TransparencyLogContainerName;

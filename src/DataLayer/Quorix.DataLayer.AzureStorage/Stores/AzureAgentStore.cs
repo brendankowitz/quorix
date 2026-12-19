@@ -158,6 +158,39 @@ public sealed class AzureAgentStore(StorageTables tables) : IAgentStore
         return result;
     }
 
+    public async Task<Page<ProvisionalHandle>> ListProvisionalHandlesAsync(DateTimeOffset expiredBefore, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        long ticks = Values.Ticks(expiredBefore);
+        Page<TableEntity> page = await _tables.Handles.QueryFilteredPageAsync(
+            TableClient.CreateQueryFilter($"u lt {ticks}"),
+            $"provisional-handles\n{ticks}",
+            limit,
+            continuationToken,
+            cancellationToken);
+        return new Page<ProvisionalHandle>(
+            [.. page.Items.Select(r => new ProvisionalHandle(Handle.Parse(r.RowKey), Values.Id(r, "a"), Values.OptionalTime(r, "u")!.Value, r.Token()))],
+            page.ContinuationToken);
+    }
+
+    public async Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(reservation);
+        try
+        {
+            // The SDK answers a delete of an absent entity with its 404 response instead of throwing.
+            Azure.Response response = await _tables.Handles.DeleteEntityAsync(
+                StorageKeys.HandlePartition(reservation.Handle),
+                StorageKeys.HandleRow(reservation.Handle),
+                new Azure.ETag(reservation.Version.Value),
+                cancellationToken);
+            return response.Status != 404;
+        }
+        catch (Azure.RequestFailedException exception) when (exception.Status is 404 or 412)
+        {
+            return false;
+        }
+    }
+
     private async Task<QxId?> HandleHolderAsync(Handle handle, CancellationToken cancellationToken) =>
         await ReadHandleAsync(handle, cancellationToken) is { } row ? Values.Id(row, "a") : null;
 

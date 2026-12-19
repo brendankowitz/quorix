@@ -57,6 +57,8 @@ public sealed class AzureAgentClaimStore(StorageTables tables) : IAgentClaimStor
         return winner == ownerId ? ClaimRedemption.AlreadyMine : ClaimRedemption.Other;
     }
 
+    public Task<QxId?> GetRedeemerAsync(QxId agentId, CancellationToken cancellationToken) => RedeemerAsync(agentId, cancellationToken);
+
     private async Task<QxId?> RedeemerAsync(QxId agentId, CancellationToken cancellationToken) =>
         await _tables.Agents.GetAsync(StorageKeys.ObjectPartition(agentId), StorageKeys.ClaimRedemptionRow, cancellationToken) is { } row
             ? Values.Id(row, "o")

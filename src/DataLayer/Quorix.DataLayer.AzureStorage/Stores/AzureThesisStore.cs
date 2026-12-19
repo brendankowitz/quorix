@@ -246,7 +246,7 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
     {
         string agent = StorageKeys.ObjectPartition(thesis.AgentId);
         TableEntity agentRow = new(agent, StorageKeys.ThesisListRow(thesis.Id)) { ["i"] = thesis.Id.ToString() };
-        TableEntity instrumentRow = new(StorageKeys.InstrumentPartition(thesis.Instrument), StorageKeys.ThesisListRow(thesis.Id)) { ["i"] = thesis.Id.ToString() };
+        TableEntity instrumentRow = InstrumentListing(thesis);
 
         // Merge, so a replay never clears the kill or exit time already on the row.
         TableEntity versionRow = new(agent, StorageKeys.ThesisVersionRow(thesis.Ref))
@@ -259,13 +259,128 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         // or a replay must not move (the digest orders by it).
         await Task.WhenAll(
             _tables.ByAgent.TryAddAsync(agentRow, cancellationToken),
-            _tables.ByInstrument.TryAddAsync(instrumentRow, cancellationToken));
+            ListOnInstrumentAsync(thesis, instrumentRow, cancellationToken));
         if (!await IsReviewedAsync(thesis.Ref, cancellationToken))
         {
             // Obligation, then history, then the flag (see the remarks).
             await _tables.ByAgent.UpsertEntityAsync(versionRow, TableUpdateMode.Merge, cancellationToken);
             await RecordTriggerAsync(thesis.Ref, RetroTrigger.Expiry, Values.Ticks(thesis.ExpiresAt), cancellationToken);
             await MarkRecordedAsync(agent, versionRow.RowKey, "x", cancellationToken);
+        }
+    }
+
+    public async Task HideFromInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        string partition = StorageKeys.InstrumentPartition(thesis.Instrument);
+        string listingKey = StorageKeys.ThesisListRow(thesis.Id);
+        string hiddenKey = StorageKeys.HiddenListingRow(thesis.Id);
+        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            TableEntity? listing = await _tables.ByInstrument.GetAsync(partition, listingKey, cancellationToken);
+            TableEntity? hidden = await _tables.ByInstrument.GetAsync(partition, hiddenKey, cancellationToken);
+            if (listing is null)
+            {
+                if (hidden is not null)
+                {
+                    return;
+                }
+
+                // Not listed yet: the marker alone keeps a later projection from listing it. A projection that
+                // listed it between the reads and this insert is found by the read below and swapped out.
+                if (await _tables.ByInstrument.TryAddAsync(HiddenMarker(partition, hiddenKey, thesis.Id), cancellationToken) is not null
+                    && await _tables.ByInstrument.GetAsync(partition, listingKey, cancellationToken) is null)
+                {
+                    return;
+                }
+
+                continue;
+            }
+
+            // Swap the entry for the marker in one transaction, conditional on both rows as read, so a concurrent
+            // restore or hide makes it fail and this loop decides again from what is stored.
+            List<TableTransactionAction> swap =
+            [
+                new(TableTransactionActionType.Delete, listing, listing.ETag),
+                hidden is null
+                    ? new(TableTransactionActionType.Add, HiddenMarker(partition, hiddenKey, thesis.Id))
+                    : new(TableTransactionActionType.UpdateMerge, HiddenMarker(partition, hiddenKey, thesis.Id), hidden.ETag),
+            ];
+            if (await TrySubmitAsync(_tables.ByInstrument, swap, cancellationToken))
+            {
+                return;
+            }
+        }
+
+        throw new InvalidOperationException($"Thesis {thesis.Id} could not be hidden from its instrument listing after {MaxAttempts} attempts; the listing kept changing.");
+    }
+
+    public async Task RestoreToInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        string partition = StorageKeys.InstrumentPartition(thesis.Instrument);
+        string listingKey = StorageKeys.ThesisListRow(thesis.Id);
+        string hiddenKey = StorageKeys.HiddenListingRow(thesis.Id);
+        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            if (await _tables.ByInstrument.GetAsync(partition, hiddenKey, cancellationToken) is not { } hidden)
+            {
+                return;
+            }
+
+            // A projection racing a hide can leave both rows; then only the marker goes. Otherwise the entry is
+            // written new, so its Timestamp (ListedAt) is the restore time.
+            List<TableTransactionAction> swap = [new(TableTransactionActionType.Delete, hidden, hidden.ETag)];
+            if (await _tables.ByInstrument.GetAsync(partition, listingKey, cancellationToken) is null)
+            {
+                swap.Add(new(TableTransactionActionType.Add, InstrumentListing(thesis)));
+            }
+
+            if (await TrySubmitAsync(_tables.ByInstrument, swap, cancellationToken))
+            {
+                return;
+            }
+        }
+
+        throw new InvalidOperationException($"Thesis {thesis.Id} could not be restored to its instrument listing after {MaxAttempts} attempts; the listing kept changing.");
+    }
+
+    /// <summary>
+    /// Writes the instrument listing entry unless the thesis is hidden. The marker is checked again after the
+    /// insert: a hide that ran between the first check and the insert saw no entry, so this projection swaps
+    /// its own entry out (the hide and this check cannot both miss each other's write).
+    /// </summary>
+    private async Task ListOnInstrumentAsync(Thesis thesis, TableEntity instrumentRow, CancellationToken cancellationToken)
+    {
+        string hiddenKey = StorageKeys.HiddenListingRow(thesis.Id);
+        if (await _tables.ByInstrument.GetAsync(instrumentRow.PartitionKey, hiddenKey, cancellationToken) is not null)
+        {
+            return;
+        }
+
+        await _tables.ByInstrument.TryAddAsync(instrumentRow, cancellationToken);
+        if (await _tables.ByInstrument.GetAsync(instrumentRow.PartitionKey, hiddenKey, cancellationToken) is not null)
+        {
+            await HideFromInstrumentListingAsync(thesis, cancellationToken);
+        }
+    }
+
+    private static TableEntity InstrumentListing(Thesis thesis) =>
+        new(StorageKeys.InstrumentPartition(thesis.Instrument), StorageKeys.ThesisListRow(thesis.Id)) { ["i"] = thesis.Id.ToString() };
+
+    private static TableEntity HiddenMarker(string partition, string rowKey, QxId thesisId) => new(partition, rowKey) { ["i"] = thesisId.ToString() };
+
+    // False when a row changed or appeared since it was read (the caller reads again); other faults propagate.
+    private static async Task<bool> TrySubmitAsync(TableClient table, List<TableTransactionAction> actions, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await table.SubmitTransactionAsync(actions, cancellationToken);
+            return true;
+        }
+        catch (TableTransactionFailedException exception) when (exception.Status is 404 or 409 or 412)
+        {
+            return false;
         }
     }
 

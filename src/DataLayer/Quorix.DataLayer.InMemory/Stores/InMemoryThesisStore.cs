@@ -67,8 +67,40 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
     {
         lock (_db.Gate)
         {
-            return Task.FromResult(Paging.Read($"theses-by-instrument:{instrument}", Latest().Where(t => t.Instrument == instrument).Select(Keyed), limit, continuationToken));
+            return Task.FromResult(Paging.Read(
+                $"theses-by-instrument:{instrument}",
+                Latest()
+                    .Where(t => t.Instrument == instrument && !_db.HiddenFromInstrument.Contains(t.Id))
+                    .Select(t => (OrderKeys.ReverseTime(t.Id), new Listed<Thesis>(t, _db.InstrumentListedAt.GetValueOrDefault(t.Id, _db.ListedAt[t.Id])))),
+                limit,
+                continuationToken));
         }
+    }
+
+    public Task HideFromInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        lock (_db.Gate)
+        {
+            _db.HiddenFromInstrument.Add(thesis.Id);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task RestoreToInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        lock (_db.Gate)
+        {
+            // A new entry, as the Azure store writes one: listed from now.
+            if (_db.HiddenFromInstrument.Remove(thesis.Id))
+            {
+                _db.InstrumentListedAt[thesis.Id] = _db.Clock.GetUtcNow();
+            }
+        }
+
+        return Task.CompletedTask;
     }
 
     public Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken)

@@ -140,6 +140,8 @@ public sealed class AzuriteFixture : IAsyncLifetime, IStorageFactory
             Idempotency = new AzureIdempotencyStore(Tables),
             NetworkSanctions = new AzureNetworkSanctionStore(Tables),
             InstanceSlots = new AzureInstanceSlotStore(Tables),
+            VisibilityOutbox = new AzureVisibilityOutbox(Tables),
+            JobCheckpoints = new AzureJobCheckpointStore(Tables),
             Accepted = accepted,
             QueueMaxDequeueCount = MaxDequeueCount,
             AdvanceAsync = duration => Task.Delay(duration + VisibilitySlack),

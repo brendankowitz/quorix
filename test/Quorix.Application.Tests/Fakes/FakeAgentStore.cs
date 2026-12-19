@@ -15,7 +15,7 @@ namespace Quorix.Application.Tests.Fakes;
 internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, (QxId Agent, DateTimeOffset? UnclaimedUntil)> _handles = [];
+    private readonly Dictionary<string, HandleRow> _handles = [];
     private readonly Dictionary<QxId, Versioned<Agent>> _agents = [];
 
     public IReadOnlyCollection<Agent> All { get { lock (_gate) { return [.. _agents.Values.Select(v => v.Value)]; } } }
@@ -24,7 +24,7 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     {
         lock (_gate)
         {
-            if (_handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder)
+            if (_handles.TryGetValue(handle.Value, out HandleRow holder)
                 && holder.Agent != agentId
                 && !(holder.UnclaimedUntil is { } until && until < now && !claims.IsRedeemed(holder.Agent)))
             {
@@ -33,7 +33,7 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
 
             if (holder.Agent != agentId)
             {
-                _handles[handle.Value] = (agentId, unclaimedUntil);
+                _handles[handle.Value] = new HandleRow(agentId, unclaimedUntil, VersionCounter.Next());
             }
 
             return Task.FromResult(true);
@@ -44,12 +44,16 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     {
         lock (_gate)
         {
-            if (!_handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) || holder.Agent != agentId)
+            if (!_handles.TryGetValue(handle.Value, out HandleRow holder) || holder.Agent != agentId)
             {
                 return Task.FromResult(false);
             }
 
-            _handles[handle.Value] = (agentId, null);
+            if (holder.UnclaimedUntil is not null)
+            {
+                _handles[handle.Value] = new HandleRow(agentId, null, VersionCounter.Next());
+            }
+
             return Task.FromResult(true);
         }
     }
@@ -74,7 +78,7 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
         WriteOutcome outcome;
         lock (_gate)
         {
-            if (!_handles.TryGetValue(agent.Handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) || holder.Agent != agent.Id)
+            if (!_handles.TryGetValue(agent.Handle.Value, out HandleRow holder) || holder.Agent != agent.Id)
             {
                 throw new InvalidOperationException($"Reserve the handle {agent.Handle} for agent {agent.Id} before creating the agent.");
             }
@@ -110,7 +114,7 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     {
         lock (_gate)
         {
-            return Task.FromResult(_handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) ? _agents.GetValueOrDefault(holder.Agent) : null);
+            return Task.FromResult(_handles.TryGetValue(handle.Value, out HandleRow holder) ? _agents.GetValueOrDefault(holder.Agent) : null);
         }
     }
 
@@ -156,4 +160,34 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
             return Task.FromResult(ConditionalWriteResult.Updated(next));
         }
     }
+
+    public Task<Page<ProvisionalHandle>> ListProvisionalHandlesAsync(DateTimeOffset expiredBefore, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            List<ProvisionalHandle> matches = [.. _handles
+                .Where(h => h.Value.UnclaimedUntil is { } until && until < expiredBefore)
+                .OrderBy(h => h.Key, StringComparer.Ordinal)
+                .Select(h => new ProvisionalHandle(Handle.Parse(h.Key), h.Value.Agent, h.Value.UnclaimedUntil!.Value, h.Value.Token))];
+            int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+            string? next = offset + limit < matches.Count ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+            return Task.FromResult(new Page<ProvisionalHandle>([.. matches.Skip(offset).Take(limit)], next));
+        }
+    }
+
+    public Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (!_handles.TryGetValue(reservation.Handle.Value, out HandleRow holder) || holder.Token != reservation.Version)
+            {
+                return Task.FromResult(false);
+            }
+
+            _handles.Remove(reservation.Handle.Value);
+            return Task.FromResult(true);
+        }
+    }
+
+    private readonly record struct HandleRow(QxId Agent, DateTimeOffset? UnclaimedUntil, VersionToken Token);
 }

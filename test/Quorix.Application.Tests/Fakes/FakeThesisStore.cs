@@ -142,11 +142,46 @@ internal sealed class FakeThesisStore : IThesisStore
             return Task.FromException<Page<Listed<Thesis>>>(fault);
         }
 
-        Page<Listed<Thesis>> page = Paged([.. Latest().Where(t => t.Instrument == instrument)], limit, continuationToken);
+        Page<Listed<Thesis>> page = Paged([.. Latest().Where(t => t.Instrument == instrument && !IsHidden(t.Id))], limit, continuationToken);
         Action? after = AfterNextListing;
         AfterNextListing = null;
         after?.Invoke();
         return Task.FromResult(page);
+    }
+
+    private readonly HashSet<QxId> _hiddenFromInstrument = [];
+
+    /// <summary>The theses hidden from their instrument listing.</summary>
+    public IReadOnlyCollection<QxId> HiddenFromInstrument { get { lock (_gate) { return [.. _hiddenFromInstrument]; } } }
+
+    private bool IsHidden(QxId thesisId)
+    {
+        lock (_gate)
+        {
+            return _hiddenFromInstrument.Contains(thesisId);
+        }
+    }
+
+    public Task HideFromInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _hiddenFromInstrument.Add(thesis.Id);
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task RestoreToInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (_hiddenFromInstrument.Remove(thesis.Id))
+            {
+                _listedAt[thesis.Id] = Clock.GetUtcNow();
+            }
+
+            return Task.CompletedTask;
+        }
     }
 
     // Newest thesis first, as the stores key their listings; the token is the offset of the next page.

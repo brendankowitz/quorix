@@ -29,7 +29,26 @@ public interface IThesisStore
     Task<Page<Listed<Thesis>>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>Latest versions of theses on an instrument, newest first, each with when its listing entry was first written.</summary>
+    /// <remarks>A thesis hidden by <see cref="HideFromInstrumentListingAsync"/> is not listed.</remarks>
     Task<Page<Listed<Thesis>>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Takes the thesis out of its instrument's listing (<see cref="ListByInstrumentAsync"/>), as when its author
+    /// is banned; the thesis itself and its agent listing are untouched. Idempotent. The thesis stays out until
+    /// <see cref="RestoreToInstrumentListingAsync"/>, also when it is published or replayed later: hiding a thesis
+    /// whose listing entry is not written yet keeps the entry from appearing. Storage contract: a hidden marker in
+    /// the listing's partition, outside the listing's key range; hiding swaps the entry for the marker in one
+    /// conditional transaction, and a projection that writes the entry checks for the marker afterwards and swaps
+    /// it out itself, so of a concurrent hide and projection at least one sees the other.
+    /// </summary>
+    Task HideFromInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Puts a hidden thesis back in its instrument's listing. The entry is new, so its
+    /// <see cref="Listed{T}.ListedAt"/> is the restore time: ingestion-ordered readers (the digest) see it again
+    /// after every cursor they already hold. Idempotent; a thesis that is not hidden is left as it is.
+    /// </summary>
+    Task RestoreToInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken);
 
     /// <summary>
     /// The agent's thesis versions that owe a retrospective at <paramref name="asOf"/>: those whose

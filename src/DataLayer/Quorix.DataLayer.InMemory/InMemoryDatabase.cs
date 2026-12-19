@@ -45,7 +45,19 @@ public sealed class InMemoryDatabase
     /// </summary>
     internal Dictionary<(VersionRef Thesis, RetroTrigger Trigger), (DateTimeOffset At, DateTimeOffset VisibleAt)> Triggers { get; } = [];
 
-    internal Dictionary<string, (QxId Agent, DateTimeOffset? UnclaimedUntil)> Handles { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, (QxId Agent, DateTimeOffset? UnclaimedUntil, VersionToken Token)> Handles { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Theses taken out of their instrument listing (<see cref="IThesisStore.HideFromInstrumentListingAsync"/>).</summary>
+    internal HashSet<QxId> HiddenFromInstrument { get; } = [];
+
+    /// <summary>When a restored thesis's instrument listing entry was written again; its agent listing keeps <see cref="ListedAt"/>.</summary>
+    internal Dictionary<QxId, DateTimeOffset> InstrumentListedAt { get; } = [];
+
+    /// <summary>Pending visibility recomputes by subject (<see cref="IVisibilityOutbox"/>).</summary>
+    internal Dictionary<NodeRef, (DateTimeOffset Since, VersionToken Token)> VisibilityOutbox { get; } = [];
+
+    /// <summary>Scheduled jobs' saved positions (<see cref="IJobCheckpointStore"/>).</summary>
+    internal Dictionary<string, (string? Position, VersionToken Token)> JobCheckpoints { get; } = new(StringComparer.Ordinal);
 
     internal Dictionary<QxId, HashSet<QxId>> AgentSlots { get; } = [];
 

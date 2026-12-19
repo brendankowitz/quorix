@@ -40,6 +40,8 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             Idempotency = new InMemoryIdempotencyStore(db),
             NetworkSanctions = new InMemoryNetworkSanctionStore(db),
             InstanceSlots = new InMemoryInstanceSlotStore(db),
+            VisibilityOutbox = new InMemoryVisibilityOutbox(db),
+            JobCheckpoints = new InMemoryJobCheckpointStore(db),
             Accepted = new InMemoryAcceptedQueue(clock, MaxDequeueCount),
             QueueMaxDequeueCount = MaxDequeueCount,
             AdvanceAsync = duration =>

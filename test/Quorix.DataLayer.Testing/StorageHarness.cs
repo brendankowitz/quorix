@@ -50,6 +50,10 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required IInstanceSlotStore InstanceSlots { get; init; }
 
+    public required IVisibilityOutbox VisibilityOutbox { get; init; }
+
+    public required IJobCheckpointStore JobCheckpoints { get; init; }
+
     /// <summary>A queue used by this test only, poisoning after <see cref="QueueMaxDequeueCount"/> deliveries.</summary>
     public required IAcceptedQueue Accepted { get; init; }
 

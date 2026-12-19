@@ -136,6 +136,18 @@ public static class StorageKeys
     /// <summary>Prefix of the <see cref="ThesisListRow"/> rows.</summary>
     public const string ThesisListPrefix = "th:";
 
+    /// <summary>
+    /// <c>ByInstrument</c>: the marker of a thesis hidden from the instrument listing (its author is banned). Outside
+    /// <see cref="ThesisListPrefix"/>, so the listing never reads it.
+    /// </summary>
+    public static string HiddenListingRow(QxId thesisId) => $"hid:{thesisId}";
+
+    /// <summary><c>Jobs</c>: the one partition of pending visibility recomputes, read whole by the sweeper.</summary>
+    public const string VisibilityOutboxPartition = "visibility";
+
+    /// <summary><c>Jobs</c>: the one partition of scheduled jobs' saved positions.</summary>
+    public const string CheckpointPartition = "checkpoint";
+
     /// <summary><c>ByAgent</c>: one row per thesis version, tracking whether it owes a retrospective.</summary>
     public static string ThesisVersionRow(VersionRef thesis) => $"tv:{thesis.Id}:{thesis.Version.ToString("D6", CultureInfo.InvariantCulture)}";
 

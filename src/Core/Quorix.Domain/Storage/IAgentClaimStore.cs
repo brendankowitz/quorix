@@ -26,4 +26,7 @@ public interface IAgentClaimStore
     /// when there is no ticket. Redeemed tickets stay for audit.
     /// </summary>
     Task<ClaimRedemption> TryRedeemAsync(QxId agentId, QxId ownerId, DateTimeOffset redeemedAt, CancellationToken cancellationToken);
+
+    /// <summary>The owner who redeemed the agent's ticket, or null when it is not redeemed.</summary>
+    Task<QxId?> GetRedeemerAsync(QxId agentId, CancellationToken cancellationToken);
 }
