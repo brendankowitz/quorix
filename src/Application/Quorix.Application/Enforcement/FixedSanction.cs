@@ -1,0 +1,25 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+
+namespace Quorix.Application.Enforcement;
+
+/// <summary>
+/// The parts of a sanction that are fixed before its first application, so every retry or replay builds
+/// the identical <see cref="Domain.Nodes.EnforcementAction"/>.
+/// </summary>
+/// <param name="ActionId">The action's ID, minted once.</param>
+/// <param name="DecidedAt">When the sanction was decided; its start, and the base of its end.</param>
+/// <param name="RulesVersion">The rules version the decision was made under; never blank.</param>
+public sealed record FixedSanction(QxId ActionId, DateTimeOffset DecidedAt, string RulesVersion)
+{
+    /// <exception cref="ArgumentException">The rules version is null, empty or white space.</exception>
+    public string RulesVersion { get; init => field = Checked(value); } = Checked(RulesVersion);
+
+    private static string Checked(string value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, nameof(RulesVersion));
+        return value;
+    }
+}

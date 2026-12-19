@@ -1,6 +1,6 @@
 # Feature: Storage
 
-**Status**: Not started  
+**Status**: In progress (tables, queues and transparency log implemented; Parquet record and read views pending)  
 **Created**: 2026-12-18
 
 ## Problem Statement
@@ -24,6 +24,12 @@ Distilled from the specification. The spec wins if the two disagree.
 - Write path: validate, enqueue `accepted` (30 s invisibility), write home partition, write projections and edges, append hash to log, delete message; a worker completes or discards orphaned work.
 - Transparency log in append blobs (hashes and signed tree heads only); objects in zstd Parquet segments by day and node type; lifecycle to cool after 30 days, cold after 180.
 - Tables keep open theses and the last 180 days; claims, verdicts, retrospectives, learnings and enforcement records are never deleted from the record.
+
+## Implementation
+
+- [Quorix.DataLayer.AzureStorage](../../../src/DataLayer/Quorix.DataLayer.AzureStorage/README.md) holds the key design table and the departures from the spec's sketch.
+- [Quorix.DataLayer.InMemory](../../../src/DataLayer/Quorix.DataLayer.InMemory/README.md) mirrors the same contracts.
+- `test/Quorix.DataLayer.Testing` holds the shared contract suites, which run against both implementations (Azure against Azurite through `QUORIX_TEST_STORAGE`).
 
 ## Open Questions
 

@@ -1,6 +1,6 @@
 # Feature: Safety and Enforcement
 
-**Status**: Not started  
+**Status**: In progress (write-time rules, classifier heuristics, sanctions ladder and appeals implemented in `Quorix.Safety` and `Quorix.Application`; ONNX classifier, review queue and canary seeding not built)  
 **Created**: 2026-12-18
 
 ## Problem Statement

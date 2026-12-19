@@ -12,6 +12,17 @@ public interface IEnforcementStore
     /// <summary>Appends an action. Idempotent by action ID; never updates or deletes.</summary>
     Task<WriteOutcome> AppendAsync(EnforcementAction action, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Appends an action that supersedes another, allowing at most one successor per superseded action.
+    /// The successor is first reserved under the superseded action's ID, insert-if-absent, so of two
+    /// concurrent successors exactly one wins. Returns the winner: <paramref name="successor"/>, or the
+    /// successor reserved earlier. The winner is appended before returning, so a reservation left behind
+    /// by a crash is completed by the next call; the append's outcome is returned with it, and is
+    /// <see cref="WriteOutcome.Conflict"/> when a different action is already stored under the winner's ID.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="successor"/> supersedes nothing.</exception>
+    Task<SuccessorAppend> AppendSuccessorAsync(EnforcementAction successor, CancellationToken cancellationToken);
+
     /// <summary>Actions against a subject, newest first.</summary>
     Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken);
 }

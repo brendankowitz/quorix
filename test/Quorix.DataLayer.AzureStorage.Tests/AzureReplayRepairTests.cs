@@ -1,0 +1,97 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Azure;
+using Azure.Data.Tables;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using Quorix.Application.Configuration;
+using Quorix.Application.Enforcement;
+using Quorix.Application.Features.ReplayAcceptedWrite;
+using Quorix.Application.Learnings;
+using Quorix.Application.Results;
+using Quorix.Application.Standing;
+using Quorix.Application.Writes;
+using Quorix.DataLayer.AzureStorage.Stores;
+using Quorix.DataLayer.AzureStorage.Tables;
+using Quorix.DataLayer.Testing;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.DataLayer.AzureStorage.Tests;
+
+/// <summary>
+/// The accepted-queue replay over the Azure stores repairs the rows a crash after the home write left
+/// out: listings and the retrospective's reviewed marker are written after the home row, not with it.
+/// </summary>
+public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task GivenAThesisWhoseListingWriteFailedAfterItsHomeWrite_WhenItsMessageIsReplayed_ThenTheListingIsRepaired()
+    {
+        // Arrange: ByAgent fails after the home batch committed.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        ContentHash hash = CanonicalJson.Hash(thesis);
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.ByAgent, FaultPolicy.ServiceUnavailable);
+        await Should.ThrowAsync<RequestFailedException>(() => new AzureThesisStore(new StorageTables(faulty, fixture.Prefix)).PublishAsync(thesis, hash, Ct));
+        (await storage.Theses.GetAsync(thesis.Id, thesis.Version, Ct)).ShouldNotBeNull();
+        (await storage.Theses.ListByAgentAsync(thesis.AgentId, 10, null, Ct)).Items.ShouldBeEmpty();
+
+        // Act
+        QxResult<ReplayOutcome> result = await ReplayAsync(storage, new AcceptedWrite(new NodeRef(NodeType.Thesis, thesis.Id), thesis.Version, hash, Samples.Now));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        result.Value.ShouldBe(ReplayOutcome.Completed);
+        (await storage.Theses.ListByAgentAsync(thesis.AgentId, 10, null, Ct)).Items.Select(t => t.Id).ShouldBe([thesis.Id]);
+    }
+
+    [Fact]
+    public async Task GivenARetrospectiveWhoseReviewedMarkerFailedAfterItsHomeWrite_WhenItsMessageIsReplayed_ThenTheThesisNoLongerOwesOne()
+    {
+        // Arrange: the thesis owes a retrospective; the retrospective's home row lands, its marker in Theses does not.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, CanonicalJson.Hash(thesis), Ct);
+        Retrospective retrospective = Samples.Retrospective(thesis.Ref, thesis.AgentId);
+        ContentHash hash = CanonicalJson.Hash(retrospective);
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Theses, FaultPolicy.ServiceUnavailable);
+        await Should.ThrowAsync<RequestFailedException>(() => new AzureContentStore(new StorageTables(faulty, fixture.Prefix)).PublishRetrospectiveAsync(retrospective, hash, Ct));
+        (await storage.Content.GetRetrospectiveAsync(retrospective.Id, Ct)).ShouldNotBeNull();
+        DateTimeOffset afterExpiry = thesis.ExpiresAt.AddDays(1);
+        (await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, afterExpiry, Ct)).ShouldNotBeEmpty();
+
+        // Act
+        QxResult<ReplayOutcome> result = await ReplayAsync(storage, new AcceptedWrite(new NodeRef(NodeType.Retrospective, retrospective.Id), null, hash, Samples.Now));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        result.Value.ShouldBe(ReplayOutcome.Completed);
+        (await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, afterExpiry, Ct)).ShouldBeEmpty();
+    }
+
+    private static Task<QxResult<ReplayOutcome>> ReplayAsync(StorageHarness storage, AcceptedWrite message)
+    {
+        FakeTimeProvider clock = new(Samples.Now);
+        RulesOptions rules = new() { CurrentVersion = "2026-01" };
+        EnforcementService enforcement = new(
+            storage.Enforcement, storage.Agents, storage.Owners, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, clock);
+        ReplayAcceptedWriteHandler handler = new(
+            storage.Theses,
+            storage.Strategies,
+            storage.Content,
+            storage.Learnings,
+            new Projector(storage.Edges, storage.Due),
+            new LearningStateService(storage.Learnings, storage.Edges, storage.Content, new StandingReader(storage.Agents, storage.Enforcement, clock), storage.Enforcement, clock, NullLogger<LearningStateService>.Instance),
+            storage.Log,
+            storage.Accepted,
+            enforcement,
+            clock,
+            NullLogger<ReplayAcceptedWriteHandler>.Instance);
+        return handler.HandleAsync(new ReplayAcceptedWrite(message), Ct);
+    }
+}

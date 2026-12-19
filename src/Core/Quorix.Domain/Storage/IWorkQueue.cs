@@ -10,6 +10,7 @@ namespace Quorix.Domain.Storage;
 public interface IWorkQueue<T>
 {
     /// <summary>Enqueues a message, optionally invisible until <paramref name="delay"/> has passed.</summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="delay"/> is negative or longer than seven days.</exception>
     Task EnqueueAsync(T message, TimeSpan? delay, CancellationToken cancellationToken);
 
     /// <summary>Receives up to <paramref name="maxMessages"/> messages, hiding each for <paramref name="visibilityTimeout"/>. Returns an empty list when none are visible.</summary>

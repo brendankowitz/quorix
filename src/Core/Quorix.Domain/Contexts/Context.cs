@@ -171,11 +171,14 @@ public sealed class Context : IEquatable<Context>
     {
         normalised = [];
         SortedSet<string> sorted = new(StringComparer.Ordinal);
+        int position = 0;
         foreach (string tag in tags)
         {
+            position++;
             if (!IsValidTag(tag))
             {
-                return $"Context tag '{Truncate(tag)}' in {DimensionName(dimension)} is not valid; use 1-{MaxTagLength} letters, digits or underscores.";
+                // The tag is agent text and is not echoed; its position identifies it.
+                return $"Context tag {position} in {DimensionName(dimension)} is not valid; use 1-{MaxTagLength} letters, digits or underscores.";
             }
 
             sorted.Add(tag);
@@ -194,9 +197,6 @@ public sealed class Context : IEquatable<Context>
         !string.IsNullOrEmpty(tag)
         && tag.Length <= MaxTagLength
         && tag.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
-
-    private static string Truncate(string? tag) =>
-        tag is null ? string.Empty : tag.Length <= MaxTagLength ? tag : tag[..MaxTagLength];
 
     private static string BuildCanonical(ImmutableArray<ImmutableArray<string>> tags)
     {

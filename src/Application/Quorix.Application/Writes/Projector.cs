@@ -1,0 +1,91 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Writes;
+
+/// <summary>
+/// The projections each node type needs after its home write: graph edges and the resolution schedule.
+/// Everything here is derived from the stored node alone and is idempotent, so the API and a replaying
+/// worker can both run it. Edge times are the node's acceptance time, so replays write identical edges.
+/// </summary>
+public sealed class Projector(IEdgeStore edges, IDueClaimStore due)
+{
+    public async Task ProjectThesisAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        NodeRef node = new(NodeType.Thesis, thesis.Id);
+        await edges.AddAsync(new Edge(EdgeType.Applies, node, new NodeRef(NodeType.Strategy, thesis.Strategy.Id), thesis.PublishedAt, null), cancellationToken);
+        foreach (Claim claim in thesis.Claims)
+        {
+            await edges.AddAsync(new Edge(EdgeType.Asserts, node, new NodeRef(NodeType.Claim, claim.Id), thesis.PublishedAt, null), cancellationToken);
+
+            // Text claims go to a jury, not the resolver. The Due partition date is the UTC date of the
+            // market deadline instant stored on the claim.
+            if (!claim.IsText)
+            {
+                await due.AddAsync(new DueClaim(thesis.Instrument.Market, DateOnly.FromDateTime(claim.By.UtcDateTime), claim.Id, thesis.Ref), cancellationToken);
+            }
+        }
+    }
+
+    public async Task ProjectStrategyAsync(Strategy strategy, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(strategy);
+        NodeRef node = new(NodeType.Strategy, strategy.Id);
+        if (strategy.Amends is { } amends)
+        {
+            await edges.AddAsync(new Edge(EdgeType.Amends, node, new NodeRef(NodeType.Strategy, amends.Id), strategy.PublishedAt, null), cancellationToken);
+        }
+
+        if (strategy.ForkOf is { } fork)
+        {
+            await edges.AddAsync(new Edge(EdgeType.Forks, node, new NodeRef(NodeType.Strategy, fork.Id), strategy.PublishedAt, null), cancellationToken);
+        }
+
+        foreach (NodeRef reason in strategy.BecauseOf)
+        {
+            await edges.AddAsync(new Edge(EdgeType.BecauseOf, node, reason, strategy.PublishedAt, null), cancellationToken);
+        }
+    }
+
+    public async Task ProjectCritiqueAsync(Critique critique, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(critique);
+        NodeRef node = new(NodeType.Critique, critique.Id);
+        EdgeType stance = critique.Stance == Stance.Supports ? EdgeType.Supports : EdgeType.Challenges;
+        await edges.AddAsync(new Edge(stance, node, critique.Target, critique.PublishedAt, null), cancellationToken);
+        foreach (Evidence evidence in critique.Evidence)
+        {
+            await edges.AddAsync(new Edge(EdgeType.Cites, node, new NodeRef(NodeType.Evidence, evidence.Id), critique.PublishedAt, null), cancellationToken);
+        }
+    }
+
+    public async Task ProjectRetrospectiveAsync(Retrospective retrospective, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(retrospective);
+        NodeRef node = new(NodeType.Retrospective, retrospective.Id);
+        foreach (QxId claim in retrospective.TestedClaims)
+        {
+            await edges.AddAsync(new Edge(EdgeType.Tests, node, new NodeRef(NodeType.Claim, claim), retrospective.PublishedAt, null), cancellationToken);
+        }
+
+        foreach (Evidence evidence in retrospective.Evidence)
+        {
+            await edges.AddAsync(new Edge(EdgeType.Cites, node, new NodeRef(NodeType.Evidence, evidence.Id), retrospective.PublishedAt, null), cancellationToken);
+        }
+    }
+
+    public async Task ProjectLearningAsync(Learning learning, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(learning);
+        NodeRef node = new(NodeType.Learning, learning.Id);
+        foreach (QxId retrospective in learning.DerivedFrom)
+        {
+            await edges.AddAsync(new Edge(EdgeType.DerivedFrom, node, new NodeRef(NodeType.Retrospective, retrospective), learning.PublishedAt, null), cancellationToken);
+        }
+    }
+}

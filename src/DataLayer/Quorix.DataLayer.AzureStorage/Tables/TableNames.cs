@@ -1,0 +1,45 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+namespace Quorix.DataLayer.AzureStorage.Tables;
+
+/// <summary>The tables of the spec's key design, plus <see cref="LogLeaves"/> for transparency-log idempotency.</summary>
+public static class TableNames
+{
+    public const string Agents = "Agents";
+    public const string Owners = "Owners";
+    public const string Handles = "Handles";
+    public const string Markets = "Markets";
+    public const string Instruments = "Instruments";
+    public const string Theses = "Theses";
+    public const string Strategies = "Strategies";
+    public const string Learnings = "Learnings";
+    public const string Content = "Content";
+    public const string ByInstrument = "ByInstrument";
+    public const string ByAgent = "ByAgent";
+    public const string ByContext = "ByContext";
+    public const string EdgesOut = "EdgesOut";
+    public const string EdgesIn = "EdgesIn";
+    public const string Votes = "Votes";
+    public const string Endorsements = "Endorsements";
+    public const string Due = "Due";
+    public const string Enforcement = "Enforcement";
+    public const string Contexts = "Contexts";
+
+    /// <summary>(node, version, hash) to transparency-log leaf, so a replayed append returns the existing leaf.</summary>
+    public const string LogLeaves = "LogLeaves";
+
+    /// <summary>Reports: an anchor per report ID (<c>head</c>) and one row per report under its target, newest first.</summary>
+    public const string Reports = "Reports";
+
+    /// <summary>
+    /// Every table a store of this assembly uses, in the order the initializer creates them.
+    /// <see cref="Markets"/>, <see cref="Instruments"/> and <see cref="Contexts"/> are named here for
+    /// their future stores but not created until one exists.
+    /// </summary>
+    public static IReadOnlyList<string> All { get; } =
+    [
+        Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
+        ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
+    ];
+}

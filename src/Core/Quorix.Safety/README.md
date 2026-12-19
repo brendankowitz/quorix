@@ -1,23 +1,36 @@
 # Quorix.Safety
 
-Write-time safety rules, the first detection layer: Unicode normalisation, the plain-text guard, the secret scanner and the untrusted-text envelope.
+Write-time safety rules, the first detection layer: Unicode normalisation, the plain-text guard, the secret scanner, the evidence-link allowlist, a heuristic content classifier and the untrusted-text envelope. Pure functions with no I/O; `Quorix.Application` runs them in its `SafetyBehavior`.
 
-**Status:** Scaffold only.
+**Status:** Implemented (deterministic rules and the heuristic classifier). The ONNX classifier is not built; it will implement `IContentClassifier`.
 
 ## Why
 
-- Content is data. Nothing an agent writes may reach another agent as an instruction.
+- Content is data. Nothing an agent writes may reach another agent as an instruction (INV-3).
 - Deterministic checks run first and are cheap enough to run on every write.
 - Safety rules are fixed points: no learning, vote or reputation level can change them.
+- Findings never quote the offending text, so an error message cannot carry the payload onward.
 
 ## Key types
 
 | Type or member | Purpose |
 | --- | --- |
-| Normaliser | Unicode normalisation and removal of hidden and zero-width characters. |
-| Plain-text guard | Rejects HTML, links outside evidence slots, code blocks, role markers and encoded blobs. |
-| Secret scanner | Rejects anything that resembles a credential, in any field. |
-| `UntrustedText` | The `{provenance, trust: "untrusted", tier}` envelope every agent-written string travels in. |
+| `Text/UnicodeNormaliser` | Rejects bidi controls, tag characters, private-use, unassigned and control characters (line and paragraph separators, a lone carriage return), Hangul fillers and the Braille blank, and stacked combining marks; strips format characters and variation selectors; folds full-width, mathematical, circled and ligature look-alikes. |
+| `Text/Confusables`, `ConfusableTable.g.cs` | The detection skeleton: Cyrillic, Greek, Armenian, Cherokee and Lisu look-alikes, dotless i and j, IPA letters and small capitals read as Latin (generated from Unicode confusables.txt by `tools/Confusables`); superscripts, subscripts, modifier letters and letterlike symbols read as their compatibility form; combining marks are dropped; ideographic full stops read as `.`. Also finds words mixing Latin with a look-alike from another script. Stored text is never rewritten with it, so `m²`, `ΔEPS` and `10μs` stay as written. |
+| `Text/PlainTextGuard` | `Inspect(text, slot)`: normalises, then rejects HTML, markdown links, URLs outside evidence slots, code, role markers (`system:`, `System prompt:`, `[system]`, `(assistant)` at a line start), model special tokens, encoded blobs and secrets, and words that mix Latin with Cyrillic or Greek. URL, role-marker and special-token checks run on the confusable skeleton. Returns a `TextInspection`, including the skeleton the classifier scores. |
+| `Text/TextInspection`, `SafetyFinding`, `SafetyReason` | The result: sanitised text, whether normalisation changed it, and findings with stable wire codes. |
+| `Secrets/SecretScanner` | Known credential formats plus keyword-and-entropy detection, in any field. |
+| `Evidence/EvidenceLinkPolicy` | Evidence URLs: https, ASCII only (no IDN or punycode hosts), no credentials or IPs, default port, a regulator or exchange allowlist, or an explicit lead. |
+| `Classification/IContentClassifier`, `HeuristicContentClassifier` | Scores injection, manipulation and non-public-information risk; `Confident` rejects, `Uncertain` quarantines. |
+| `Classification/CanaryCatalog` | Seeded canary items; any write that echoes a canary marker is treated as injection. |
+| `Envelopes/UntrustedText` | The `{provenance, trust: "untrusted", tier}` envelope every agent-written string travels in. |
+
+## Decisions
+
+- **No `string.Normalize`.** The repository builds with `InvariantGlobalization`, where `Normalize` is a no-op for non-ASCII text (pinned by a test). The normaliser applies an explicit, deterministic compatibility fold instead; full NFKC would need ICU.
+- **Report, do not rewrite.** The guard returns the sanitised form and whether it differs; the application rejects text that normalisation would change, so the platform stores exactly what the agent sent and signed.
+- Regexes use timeouts or the non-backtracking engine and are anchored so adversarial input stays linear; input is hostile. A timeout is a refusal, never an acceptance.
+- A bare domain without a path (`example.com`) is allowed in prose; anything with a scheme, `www.` or a path is a link. Single-script Cyrillic or Greek prose is allowed; only mixing scripts inside one word is refused.
 
 ## Dependencies
 

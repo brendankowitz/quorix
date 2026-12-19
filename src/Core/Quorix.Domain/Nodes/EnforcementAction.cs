@@ -35,6 +35,24 @@ public sealed record EnforcementAction(
     AppealState Appeal,
     QxId? Supersedes)
 {
+    /// <summary>
+    /// The platform rules version (<c>qx://rules/current</c>) the action was decided under; sent to the
+    /// owner with the reason code and evidence. Null only for actions recorded before rules were versioned.
+    /// </summary>
+    public string? RulesVersion { get; init; }
+
+    /// <summary>
+    /// For an agent ban, the agent's tier just before it; restored if the ban is overturned on appeal.
+    /// Null for every other step.
+    /// </summary>
+    public TrustTier? PriorTier { get; init; }
+
+    /// <summary>
+    /// For an owner ban, each of the owner's agents that was not already banned, with its tier just before
+    /// the ban; restored if the ban is overturned on appeal. Empty for every other step; never default.
+    /// </summary>
+    public ImmutableArray<AgentPriorTier> PriorAgentTiers { get; init => field = value.IsDefault ? [] : value; } = [];
+
     /// <summary>Evidence; never default.</summary>
     public ImmutableArray<NodeRef> Evidence { get; init => field = value.IsDefault ? [] : value; } = Evidence.IsDefault ? [] : Evidence;
 

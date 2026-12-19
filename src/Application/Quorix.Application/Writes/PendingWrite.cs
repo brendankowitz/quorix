@@ -1,0 +1,25 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Writes;
+
+/// <summary>
+/// One accepted write, ready to commit: the node's identity and content hash (fixed before any
+/// storage call), the home-partition write and the projection work.
+/// </summary>
+/// <param name="Node">The node.</param>
+/// <param name="Version">Its version, for versioned nodes.</param>
+/// <param name="Hash">Its canonical-JSON hash.</param>
+/// <param name="AcceptedAt">Acceptance time.</param>
+/// <param name="WriteHome">The atomic home-partition write; idempotent on (ID, hash).</param>
+/// <param name="Project">Edges, schedules and other projections; idempotent.</param>
+public sealed record PendingWrite(
+    NodeRef Node,
+    int? Version,
+    ContentHash Hash,
+    DateTimeOffset AcceptedAt,
+    Func<CancellationToken, Task<WriteOutcome>> WriteHome,
+    Func<CancellationToken, Task> Project);

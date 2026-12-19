@@ -1,0 +1,34 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Azure.Data.Tables;
+using Quorix.DataLayer.AzureStorage.Mapping;
+using Quorix.DataLayer.AzureStorage.Tables;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
+
+namespace Quorix.DataLayer.AzureStorage.Stores;
+
+/// <summary>
+/// <see cref="IDueClaimStore"/> over the <c>Due</c> table: partition = market code and date
+/// (<c>NYSE:20260320</c>), row = claim ID, so the resolver reads one market's day as one partition.
+/// </summary>
+public sealed class AzureDueClaimStore(StorageTables tables) : IDueClaimStore
+{
+    private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
+
+    public async Task AddAsync(DueClaim due, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(due);
+        await _tables.Due.UpsertEntityAsync(GraphEntities.Due(due), TableUpdateMode.Replace, cancellationToken);
+    }
+
+    public async Task<Page<DueClaim>> ListAsync(string market, DateOnly day, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<TableEntity> page = await _tables.Due.QueryPageAsync(StorageKeys.DuePartition(market, day), null, limit, continuationToken, cancellationToken);
+        return new Page<DueClaim>([.. page.Items.Select(GraphEntities.ToDue)], page.ContinuationToken);
+    }
+
+    public Task RemoveAsync(string market, DateOnly day, QxId claimId, CancellationToken cancellationToken) =>
+        _tables.Due.DeleteIfExistsAsync(StorageKeys.DuePartition(market, day), claimId.ToString(), cancellationToken);
+}

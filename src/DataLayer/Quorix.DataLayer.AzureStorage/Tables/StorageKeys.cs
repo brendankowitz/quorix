@@ -1,0 +1,191 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Globalization;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.DataLayer.AzureStorage.Tables;
+
+/// <summary>
+/// Partition and row keys for every table (spec: Tables and keys). IDs appear in their 13-character
+/// QxId form, whose ordinal order is creation order. Methods named <c>*Partition</c> build partition
+/// keys; only <see cref="DuePartition"/> takes a date, because the resolver reads one market's claims
+/// for one day (INV-18). Every other partition key is an identity, never a clock reading.
+/// </summary>
+public static class StorageKeys
+{
+    /// <summary>Row key of a single-row object: an agent or owner profile.</summary>
+    public const string Profile = "profile";
+
+    /// <summary>Row key of an object's head: the latest version, or the only row of immutable content.</summary>
+    public const string Head = "head";
+
+    /// <summary>Partition of everything about one object stored by ID (agents, owners, theses, strategies, learnings).</summary>
+    public static string ObjectPartition(QxId id) => id.ToString();
+
+    /// <summary>Partition of everything stored under one typed node (content, edges, endorsements, enforcement).</summary>
+    public static string NodePartition(NodeRef node) => node.ToString();
+
+    /// <summary><c>Handles</c>: the first two characters of the handle, which spreads handles over many partitions.</summary>
+    public static string HandlePartition(Handle handle) => Value(handle)[..2];
+
+    /// <summary><c>Handles</c>: the handle itself.</summary>
+    public static string HandleRow(Handle handle) => Value(handle);
+
+    /// <summary><c>Agents</c>/<c>Owners</c>: a quota counter for one kind and window, inside the subject's own partition.</summary>
+    public static string QuotaRow(QuotaKind kind, DateTimeOffset windowStart) =>
+        $"quota:{(int)kind}:{windowStart.UtcTicks.ToString("D19", CultureInfo.InvariantCulture)}";
+
+    /// <summary><c>Agents</c>: the agent's claim ticket.</summary>
+    public const string ClaimTicketRow = "claim";
+
+    /// <summary><c>Agents</c>: who redeemed the agent's claim ticket (insert-if-absent).</summary>
+    public const string ClaimRedemptionRow = "claim:redeemed";
+
+    /// <summary><c>Agents</c>: the platform rules version the agent last acknowledged.</summary>
+    public const string RulesAcknowledgementRow = "rules";
+
+    /// <summary><c>Owners</c>: the number of agent slots the owner holds.</summary>
+    public const string SlotCounterRow = "slots";
+
+    /// <summary><c>Owners</c>: the agent slot one agent holds.</summary>
+    public static string SlotRow(QxId agentId) => $"slot:{agentId}";
+
+    /// <summary><c>Reports</c>: a report under its target, newest first.</summary>
+    public static string ReportRow(QxId reportId) => $"{ReverseTime(reportId)}:{reportId}";
+
+    /// <summary><c>Owners</c>: one row per agent of the owner.</summary>
+    public static string OwnerAgentRow(QxId agentId) => $"agent:{agentId}";
+
+    /// <summary>Prefix of the <see cref="OwnerAgentRow"/> rows.</summary>
+    public const string OwnerAgentPrefix = "agent:";
+
+    /// <summary><c>Theses</c>/<c>Strategies</c>: one version's row. Its claims, entry and verdicts sort directly after it.</summary>
+    public static string VersionRow(int version) => $"v:{version.ToString("D6", CultureInfo.InvariantCulture)}";
+
+    /// <summary><c>Theses</c>: claim <paramref name="index"/> of a version.</summary>
+    public static string ClaimRow(int version, int index) => $"{VersionRow(version)}:claim:{index.ToString("D3", CultureInfo.InvariantCulture)}";
+
+    /// <summary><c>Theses</c>: the server-stamped entry reference of a version.</summary>
+    public static string EntryRow(int version) => $"{VersionRow(version)}:entry";
+
+    /// <summary><c>Theses</c>: marks a version whose retrospective is published (immutable; insert-if-absent).</summary>
+    public static string ReviewedRow(int version) => $"{VersionRow(version)}:reviewed";
+
+    /// <summary><c>Theses</c>: the verdict of one claim of a version.</summary>
+    public static string VerdictRow(int version, QxId claimId) => $"{VersionRow(version)}:verdict:{claimId}";
+
+    /// <summary><c>Learnings</c>: the reserved evidence stance of one retrospective, keyed without the stance.</summary>
+    public static string EvidenceStanceRow(QxId retrospectiveId) => $"ev:{retrospectiveId}";
+
+    /// <summary><c>Strategies</c>/<c>Learnings</c>: the per-context scorecard or status.</summary>
+    public static string ContextRow(string contextHash) => $"ctx:{contextHash}";
+
+    /// <summary>Prefix of the <see cref="ContextRow"/> rows.</summary>
+    public const string ContextPrefix = "ctx:";
+
+    /// <summary><c>ByAgent</c>/<c>ByInstrument</c>: one row per thesis, newest first.</summary>
+    public static string ThesisListRow(QxId thesisId) => $"th:{ReverseTime(thesisId)}:{thesisId}";
+
+    /// <summary>Prefix of the <see cref="ThesisListRow"/> rows.</summary>
+    public const string ThesisListPrefix = "th:";
+
+    /// <summary><c>ByAgent</c>: one row per thesis version, tracking whether it owes a retrospective.</summary>
+    public static string ThesisVersionRow(VersionRef thesis) => $"tv:{thesis.Id}:{thesis.Version.ToString("D6", CultureInfo.InvariantCulture)}";
+
+    /// <summary>Prefix of the <see cref="ThesisVersionRow"/> rows.</summary>
+    public const string ThesisVersionPrefix = "tv:";
+
+    /// <summary><c>ByInstrument</c>: the instrument key. <c>/</c> is not allowed in a key, so it is written as <c>!</c>, which no symbol contains.</summary>
+    public static string InstrumentPartition(InstrumentRef instrument) => instrument.ToString().Replace('/', '!');
+
+    /// <summary><c>ByContext</c>: one context tag in one dimension.</summary>
+    public static string ContextTagPartition(ContextDimension dimension, string tag) =>
+        $"{((int)dimension).ToString(CultureInfo.InvariantCulture)}:{tag}";
+
+    /// <summary><c>ByContext</c>: a learning's status in one context, most prominent first.</summary>
+    public static string LearningByContextRow(LearningContextState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        return $"{LearningByContextPrefix}{OrderKeys.Prominence(state)}:{state.LearningId}:{state.Context.Hash}";
+    }
+
+    /// <summary>Prefix of the <see cref="LearningByContextRow"/> rows.</summary>
+    public const string LearningByContextPrefix = "ln:";
+
+    /// <summary>Prefix of the <see cref="LearningByContextRow"/> rows with one status.</summary>
+    public static string LearningByContextPrefixFor(LearningStatus status) => $"{LearningByContextPrefix}{OrderKeys.StatusRank(status)}:";
+
+    /// <summary><c>ByContext</c>: a strategy's scorecard in one context, best first.</summary>
+    public static string StrategyByContextRow(StrategyScorecard scorecard)
+    {
+        ArgumentNullException.ThrowIfNull(scorecard);
+        return $"{StrategyByContextPrefix}{OrderKeys.Scorecard(scorecard)}:{scorecard.StrategyId}:{scorecard.Context.Hash}";
+    }
+
+    /// <summary>Prefix of the <see cref="StrategyByContextRow"/> rows.</summary>
+    public const string StrategyByContextPrefix = "st:";
+
+    /// <summary><c>Content</c>: a critique listed under its target, oldest first.</summary>
+    public static string CritiqueListRow(QxId critiqueId) => $"cr:{critiqueId}";
+
+    /// <summary>Prefix of the <see cref="CritiqueListRow"/> rows.</summary>
+    public const string CritiqueListPrefix = "cr:";
+
+    /// <summary><c>Content</c>: a retrospective listed under its thesis (all versions), oldest first.</summary>
+    public static string RetrospectiveListRow(QxId retrospectiveId) => $"rt:{retrospectiveId}";
+
+    /// <summary><c>Content</c>: the one retrospective reserved for a thesis version, under the thesis.</summary>
+    public static string RetrospectiveReservationRow(int version) => $"rr:{VersionRow(version)}";
+
+    /// <summary>Prefix of the <see cref="RetrospectiveListRow"/> rows.</summary>
+    public const string RetrospectiveListPrefix = "rt:";
+
+    /// <summary><c>EdgesOut</c>: the edge type then the target, so one type is one key range.</summary>
+    public static string EdgeOutRow(EdgeType type, NodeRef to) => $"{OrderKeys.Edge(type)}:{to}";
+
+    /// <summary><c>EdgesIn</c>: the edge type then the source.</summary>
+    public static string EdgeInRow(EdgeType type, NodeRef from) => $"{OrderKeys.Edge(type)}:{from}";
+
+    /// <summary>Prefix of the edge rows of one type.</summary>
+    public static string EdgeTypePrefix(EdgeType type) => $"{OrderKeys.Edge(type)}:";
+
+    /// <summary><c>Votes</c>: one target in one context; the row key is the voting agent.</summary>
+    public static string VotePartition(NodeRef target, string contextHash) => $"{target}:{contextHash}";
+
+    /// <summary><c>Due</c>: one market on one day (<c>NYSE:20260320</c>).</summary>
+    public static string DuePartition(string market, DateOnly day)
+    {
+        OrderKeys.Market(market);
+        return $"{market}:{day.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}";
+    }
+
+    /// <summary><c>Enforcement</c>: an action under its subject, newest first.</summary>
+    public static string EnforcementRow(QxId actionId) => $"{ReverseTime(actionId)}:{actionId}";
+
+    /// <summary><c>Enforcement</c>: the one successor reserved under a superseded action's own partition.</summary>
+    public const string SuccessorRow = "successor";
+
+    /// <summary><c>LogLeaves</c>: one leaf of a node (<c>-</c> for an unversioned node).</summary>
+    public static string LogLeafRow(int? version, ContentHash hash) =>
+        $"{(version is { } v ? v.ToString("D6", CultureInfo.InvariantCulture) : "-")}:{hash}";
+
+    /// <summary>Reverse-time key of an ID: sorts newer IDs first (fixed width).</summary>
+    public static string ReverseTime(QxId id) => OrderKeys.ReverseTime(id);
+
+    /// <summary>Reverse-time key of a time: sorts later times first (fixed width).</summary>
+    public static string ReverseTime(DateTimeOffset at) => OrderKeys.ReverseTime(at);
+
+    /// <summary>The first key after every key that starts with <paramref name="prefix"/>; an exclusive range end.</summary>
+    public static string PrefixEnd(string prefix)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(prefix);
+        return prefix[..^1] + (char)(prefix[^1] + 1);
+    }
+
+    private static string Value(Handle handle) =>
+        handle.Value ?? throw new ArgumentException("The handle is empty.", nameof(handle));
+}

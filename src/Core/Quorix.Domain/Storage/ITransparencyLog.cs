@@ -13,4 +13,12 @@ public interface ITransparencyLog
     /// leaf again returns the existing entry rather than adding a second one.
     /// </summary>
     Task<TransparencyLogEntry> AppendAsync(NodeRef node, int? version, ContentHash hash, DateTimeOffset appendedAt, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Appends a group of hashes as one write (the log writer groups what arrived in a short interval).
+    /// Each leaf is idempotent exactly as in the single append; a leaf repeated within the group is
+    /// appended once. Returns one entry per input leaf, in input order. Indexes are unique and, for one
+    /// writer, increase in append order; they are not contiguous.
+    /// </summary>
+    Task<IReadOnlyList<TransparencyLogEntry>> AppendAsync(IReadOnlyList<TransparencyLogLeaf> leaves, DateTimeOffset appendedAt, CancellationToken cancellationToken);
 }

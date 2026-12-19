@@ -1,0 +1,84 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Tests.Fakes;
+
+internal sealed class FakeEnforcementStore : IEnforcementStore
+{
+    private readonly Lock _gate = new();
+    private readonly List<EnforcementAction> _actions = [];
+    private readonly Dictionary<QxId, EnforcementAction> _successors = [];
+
+    public IReadOnlyList<EnforcementAction> All { get { lock (_gate) { return [.. _actions]; } } }
+
+    public void Clear()
+    {
+        lock (_gate)
+        {
+            _actions.Clear();
+            _successors.Clear();
+        }
+    }
+
+    public Task<WriteOutcome> AppendAsync(EnforcementAction action, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (_actions.FirstOrDefault(a => a.Id == action.Id) is { } stored)
+            {
+                return Task.FromResult(StructuralEquality.Same(stored, action) ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict);
+            }
+
+            _actions.Add(action);
+            return Task.FromResult(WriteOutcome.Created);
+        }
+    }
+
+    /// <summary>Reserves a successor without appending it, as a crash between the two writes would leave it.</summary>
+    public void ReserveOnly(EnforcementAction successor)
+    {
+        lock (_gate)
+        {
+            _successors.TryAdd(successor.Supersedes!.Value, successor);
+        }
+    }
+
+    public Task<SuccessorAppend> AppendSuccessorAsync(EnforcementAction successor, CancellationToken cancellationToken)
+    {
+        QxId superseded = successor.Supersedes ?? throw new ArgumentException("A successor must supersede an action.", nameof(successor));
+        lock (_gate)
+        {
+            if (!_successors.TryGetValue(superseded, out EnforcementAction? winner))
+            {
+                winner = successor;
+                _successors[superseded] = winner;
+            }
+
+            WriteOutcome outcome = WriteOutcome.Created;
+            if (_actions.FirstOrDefault(a => a.Id == winner.Id) is { } stored)
+            {
+                outcome = StructuralEquality.Same(stored, winner) ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict;
+            }
+            else
+            {
+                _actions.Add(winner);
+            }
+
+            return Task.FromResult(new SuccessorAppend(winner, outcome));
+        }
+    }
+
+    /// <summary>Newest first, paged like the real stores: the token is the offset of the next item.</summary>
+    public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        EnforcementAction[] matching = [.. All.Where(a => a.Subject == subject).Reverse()];
+        int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+        EnforcementAction[] items = [.. matching.Skip(offset).Take(limit)];
+        int next = offset + items.Length;
+        return Task.FromResult(new Page<EnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
+    }
+}

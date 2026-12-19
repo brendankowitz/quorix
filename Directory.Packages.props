@@ -16,6 +16,15 @@
     <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
   </ItemGroup>
 
+  <!--
+    Logging abstractions for Quorix.Application's source-generated log messages. Aspire 17 already
+    requires 11.x transitively, and transitive pinning would otherwise report a downgrade; the
+    package ships a net10.0 build.
+  -->
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
+  </ItemGroup>
+
   <!-- dotnet/extensions family. The 11.x line still targets net10.0 and depends on 10.0.x runtime packages. -->
   <ItemGroup>
     <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="11.1.0" />
@@ -75,6 +84,8 @@
   <!-- Testing. xunit.v3 runs on Microsoft.Testing.Platform (see global.json "test.runner"). -->
   <ItemGroup>
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
+    <!-- Attributes and fixtures without the runner, for shared test libraries (test/Quorix.DataLayer.Testing). -->
+    <PackageVersion Include="xunit.v3.extensibility.core" Version="4.0.4" />
     <PackageVersion Include="Shouldly" Version="4.3.0" />
     <PackageVersion Include="NSubstitute" Version="6.2.0" />
     <PackageVersion Include="CsCheck" Version="5.0.2" />

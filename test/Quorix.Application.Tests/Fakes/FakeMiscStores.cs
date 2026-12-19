@@ -1,0 +1,145 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Tests.Fakes;
+
+internal sealed class FakeDueClaimStore : IDueClaimStore
+{
+    private readonly Lock _gate = new();
+    private readonly HashSet<DueClaim> _due = [];
+
+    public IReadOnlyCollection<DueClaim> All { get { lock (_gate) { return [.. _due]; } } }
+
+    public Task AddAsync(DueClaim due, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _due.Add(due);
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<Page<DueClaim>> ListAsync(string market, DateOnly day, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        Task.FromResult(new Page<DueClaim>([.. All.Where(d => d.Market == market && d.Date == day)], null));
+
+    public Task RemoveAsync(string market, DateOnly day, QxId claimId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _due.RemoveWhere(d => d.Market == market && d.Date == day && d.ClaimId == claimId);
+            return Task.CompletedTask;
+        }
+    }
+}
+
+internal sealed class FakeAcceptedQueue : IAcceptedQueue
+{
+    private readonly Lock _gate = new();
+    private readonly List<(AcceptedWrite Message, TimeSpan? Delay)> _messages = [];
+
+    public IReadOnlyList<(AcceptedWrite Message, TimeSpan? Delay)> Enqueued { get { lock (_gate) { return [.. _messages]; } } }
+
+    public Task EnqueueAsync(AcceptedWrite message, TimeSpan? delay, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _messages.Add((message, delay));
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<IReadOnlyList<QueueMessage<AcceptedWrite>>> ReceiveAsync(int maxMessages, TimeSpan visibilityTimeout, CancellationToken cancellationToken) =>
+        throw new NotSupportedException();
+
+    public Task CompleteAsync(QueueMessage<AcceptedWrite> message, CancellationToken cancellationToken) => throw new NotSupportedException();
+}
+
+internal sealed class FakeTransparencyLog : ITransparencyLog
+{
+    private readonly Lock _gate = new();
+    private readonly List<TransparencyLogEntry> _entries = [];
+
+    public IReadOnlyList<TransparencyLogEntry> All { get { lock (_gate) { return [.. _entries]; } } }
+
+    public Task<TransparencyLogEntry> AppendAsync(NodeRef node, int? version, ContentHash hash, DateTimeOffset appendedAt, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(AppendLocked(new TransparencyLogLeaf(node, version, hash), appendedAt));
+        }
+    }
+
+    /// <summary>As the real log: each leaf idempotent, repeats within the group appended once, entries in input order.</summary>
+    public Task<IReadOnlyList<TransparencyLogEntry>> AppendAsync(IReadOnlyList<TransparencyLogLeaf> leaves, DateTimeOffset appendedAt, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(leaves);
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<TransparencyLogEntry>>([.. leaves.Select(leaf => AppendLocked(leaf, appendedAt))]);
+        }
+    }
+
+    private TransparencyLogEntry AppendLocked(TransparencyLogLeaf leaf, DateTimeOffset appendedAt)
+    {
+        TransparencyLogEntry? existing = _entries.FirstOrDefault(e => e.Node == leaf.Node && e.Version == leaf.Version && e.Hash == leaf.Hash);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        TransparencyLogEntry entry = new(_entries.Count, leaf.Node, leaf.Version, leaf.Hash, appendedAt);
+        _entries.Add(entry);
+        return entry;
+    }
+}
+
+internal sealed class FakeRulesAcknowledgementStore : IRulesAcknowledgementStore
+{
+    private readonly Lock _gate = new();
+    private readonly Dictionary<QxId, string> _versions = [];
+
+    public Task<string?> GetAsync(QxId agentId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_versions.GetValueOrDefault(agentId));
+        }
+    }
+
+    public Task SetAsync(QxId agentId, string rulesVersion, DateTimeOffset acknowledgedAt, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _versions[agentId] = rulesVersion;
+            return Task.CompletedTask;
+        }
+    }
+}
+
+internal sealed class FakeReportStore : IReportStore
+{
+    private readonly Lock _gate = new();
+    private readonly List<ContentReport> _reports = [];
+
+    public IReadOnlyList<ContentReport> All { get { lock (_gate) { return [.. _reports]; } } }
+
+    public Task<WriteOutcome> AddAsync(ContentReport report, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (_reports.FirstOrDefault(r => r.Id == report.Id) is { } stored)
+            {
+                return Task.FromResult(stored == report ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict);
+            }
+
+            _reports.Add(report);
+            return Task.FromResult(WriteOutcome.Created);
+        }
+    }
+
+    public Task<Page<ContentReport>> ListAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        Task.FromResult(new Page<ContentReport>([.. All.Where(r => r.Target == target).Reverse()], null));
+}

@@ -24,6 +24,16 @@ dotnet build Quorix.slnx -c Release
 dotnet test --solution Quorix.slnx
 ```
 
+The Azure Storage tests need Azurite: `azurite --silent --inMemoryPersistence --skipApiVersionCheck --loose &`. Without it they fail; they never skip.
+
+Before you push, check that `.gitignore` hides no source file. CI can only catch tracked files that match an ignore rule. A new file that a rule hides, for example under a folder named `Log/`, never reaches CI and breaks only a clean checkout:
+
+```bash
+git ls-files --others --ignored --exclude-standard -- 'src/**/*.cs' 'test/**/*.cs' | grep -v '/\(bin\|obj\)/'
+```
+
+The command must print nothing. If it lists a file, rename the folder or file; do not force-add it.
+
 Warnings are errors. Tests use xunit.v3 on Microsoft.Testing.Platform, with Shouldly assertions, NSubstitute doubles and CsCheck property tests. A rule stated "for any" in the spec gets a property test.
 
 ## Architecture Changes

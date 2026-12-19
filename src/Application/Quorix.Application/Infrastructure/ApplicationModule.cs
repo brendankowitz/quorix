@@ -3,15 +3,60 @@
 
 using Autofac;
 using Medino;
+using Quorix.Application.Configuration;
+using Quorix.Application.Enforcement;
+using Quorix.Application.Infrastructure.Behaviors;
+using Quorix.Application.Learnings;
+using Quorix.Application.Markets;
+using Quorix.Application.Standing;
+using Quorix.Application.Writes;
+using Quorix.Domain.Identifiers;
+using Quorix.Safety.Classification;
+using Quorix.Safety.Evidence;
 
 namespace Quorix.Application.Infrastructure;
 
 /// <summary>
 /// Registers the application layer in Autofac: Medino's <see cref="IMediator"/>, every handler in this
-/// assembly, and the pipeline behaviors. Hosts (API, workers) add it from their <c>Registrations/</c>.
+/// assembly, the pipeline behaviors and the application services. Hosts (API, workers) add it from
+/// their <c>Registrations/</c> and supply the configuration and the storage implementations.
 /// </summary>
+/// <remarks>
+/// <para>
+/// The host must register: <see cref="TimeProvider"/>, <see cref="QxIdGeneratorOptions"/> (with an
+/// <c>InstanceId</c> unique among running processes), <see cref="RulesOptions"/>,
+/// <see cref="OnboardingOptions"/>, <see cref="MarketCatalog"/>, <see cref="IClaimDeadlines"/> and the <c>Quorix.Domain.Storage</c>
+/// interfaces. Nothing has a default: a missing service fails the first resolution that needs it, and in
+/// particular there is no default ID instance, because two processes sharing one could mint the same ID.
+/// <see cref="EvidenceLinkPolicyOptions"/> is optional (the default allowlist applies).
+/// </para>
+/// <para>
+/// Pipeline order, outermost first (Medino runs the first registered behavior outermost):
+/// <list type="number">
+/// <item><see cref="AuthorizationBehavior{TRequest,TResponse}"/>: standing, sanctions, rules acknowledgement.</item>
+/// <item><see cref="ValidationBehavior{TRequest,TResponse}"/>: limits and time rules, before any text is scanned.</item>
+/// <item><see cref="SafetyBehavior{TRequest,TResponse}"/>: plain-text rules, secrets, classifier, quarantine.</item>
+/// <item><see cref="RetrospectiveGateBehavior{TRequest,TResponse}"/>: overdue retrospectives block theses.</item>
+/// <item><see cref="QuotaBehavior{TRequest,TResponse}"/>: last, so requests refused by an earlier behavior
+/// cost nothing. A request the handler itself then refuses (unknown target, version conflict) has already
+/// used its unit: the quota store cannot give one back, and charging also limits probing.</item>
+/// </list>
+/// Each behavior is constrained to <c>IRequest&lt;TResponse&gt;</c> plus its marker interface, so it
+/// applies only to the requests that opt in and runs once per request.
+/// </para>
+/// </remarks>
 public sealed class ApplicationModule : Module
 {
+    /// <summary>The behaviors in pipeline order, outermost first.</summary>
+    public static IReadOnlyList<Type> PipelineOrder { get; } =
+    [
+        typeof(AuthorizationBehavior<,>),
+        typeof(ValidationBehavior<,>),
+        typeof(SafetyBehavior<,>),
+        typeof(RetrospectiveGateBehavior<,>),
+        typeof(QuotaBehavior<,>),
+    ];
+
     protected override void Load(ContainerBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -26,18 +71,43 @@ public sealed class ApplicationModule : Module
         builder.RegisterAssemblyTypes(ThisAssembly)
             .AsClosedTypesOf(typeof(IRequestHandler<,>))
             .InstancePerLifetimeScope();
+
         builder.RegisterAssemblyTypes(ThisAssembly)
             .AsClosedTypesOf(typeof(ICommandHandler<>))
             .InstancePerLifetimeScope();
+
         builder.RegisterAssemblyTypes(ThisAssembly)
             .AsClosedTypesOf(typeof(INotificationHandler<>))
             .InstancePerLifetimeScope();
 
         // Pipeline behaviors: the first one registered is the outermost (it runs first and finishes last),
-        // pinned by MediatorDispatchTests. Register open generics with a request constraint:
-        //   builder.RegisterGeneric(typeof(SomeBehavior<,>)).As(typeof(IPipelineBehavior<,>)).InstancePerLifetimeScope();
+        // pinned by MediatorDispatchTests. Each behavior is declared with a request constraint, e.g.
         //   class SomeBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse> where TRequest : IRequest<TResponse>
         // Medino also asks for IPipelineBehavior<object, TResponse>; without the constraint Autofac closes the
         // behavior over object too, and it runs twice per request.
+        foreach (Type behavior in PipelineOrder)
+        {
+            builder.RegisterGeneric(behavior).As(typeof(IPipelineBehavior<,>)).InstancePerLifetimeScope();
+        }
+
+        // No default instance: two processes sharing one could mint the same ID.
+        builder.Register(c => new QxIdGenerator(
+                c.Resolve<TimeProvider>(),
+                c.ResolveOptional<QxIdGeneratorOptions>()
+                    ?? throw new InvalidOperationException("Register QxIdGeneratorOptions with an InstanceId unique among running processes; there is no default.")))
+            .As<IQxIdGenerator>()
+            .SingleInstance();
+        builder.RegisterType<HeuristicContentClassifier>().As<IContentClassifier>().SingleInstance();
+        builder.Register(c => new EvidenceLinkPolicy(c.ResolveOptional<EvidenceLinkPolicyOptions>() ?? new EvidenceLinkPolicyOptions()))
+            .AsSelf()
+            .SingleInstance();
+
+        builder.RegisterType<StandingReader>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<EnforcementService>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<WriteSafetyContext>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<WriteCommitter>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<Projector>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<NodeReader>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<LearningStateService>().AsSelf().InstancePerLifetimeScope();
     }
 }

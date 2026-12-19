@@ -1,0 +1,392 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Azure;
+using Azure.Data.Tables;
+using Azure.Storage.Blobs;
+using Azure.Storage.Queues;
+using Azure.Storage.Queues.Models;
+using Microsoft.Extensions.Time.Testing;
+using Quorix.DataLayer.AzureStorage.Queues;
+using Quorix.DataLayer.AzureStorage.Stores;
+using Quorix.DataLayer.AzureStorage.Tables;
+using Quorix.DataLayer.AzureStorage.TransparencyLog;
+using Quorix.DataLayer.Testing;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.DataLayer.AzureStorage.Tests;
+
+/// <summary>Crash, fault and repair behaviour of the Azure stores, injected through the SDK pipeline.</summary>
+public sealed class AzureRepairTests(AzuriteFixture fixture)
+{
+    private static readonly DateTimeOffset WindowStart = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task GivenTheOwnerQuotaStepFails_WhenConsuming_ThenTheAgentUnitIsGivenBackAndTheErrorSurfaces()
+    {
+        // Arrange: Owners requests fail with a 503 after the agent counter has moved.
+        (TableServiceClient faulty, FaultPolicy policy) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Owners, FaultPolicy.ServiceUnavailable);
+        AzureQuotaStore store = new(new StorageTables(faulty, fixture.Prefix));
+        QxId agent = Samples.NewId();
+
+        // Act
+        RequestFailedException error = await Should.ThrowAsync<RequestFailedException>(
+            () => store.TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 5, 5, Ct));
+
+        // Assert
+        error.Status.ShouldBe(503);
+        policy.Injected.ShouldBePositive();
+        (await AgentCountAsync(agent)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task GivenTheTokenIsCancelledAfterTheAgentStep_WhenConsuming_ThenTheAgentUnitIsGivenBack()
+    {
+        // Arrange: the first request to Owners cancels the caller's token.
+        using CancellationTokenSource cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Owners, cancel.Cancel);
+        AzureQuotaStore store = new(new StorageTables(faulty, fixture.Prefix));
+        QxId agent = Samples.NewId();
+
+        // Act
+        await Should.ThrowAsync<OperationCanceledException>(
+            () => store.TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 5, 5, cancel.Token));
+
+        // Assert
+        (await AgentCountAsync(agent)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task GivenAnEdgeWhoseOutgoingWriteFailed_WhenItIsAddedAgainWithAnotherTime_ThenBothEndsHoldTheStoredCopy()
+    {
+        // Arrange: the first attempt fails on EdgesOut; the retry carries a later time, as a handler using "now" would.
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.EdgesOut, FaultPolicy.ServiceUnavailable);
+        NodeRef learning = new(NodeType.Learning, Samples.NewId());
+        NodeRef retrospective = new(NodeType.Retrospective, Samples.NewId());
+        Edge first = new(EdgeType.ContradictedBy, learning, retrospective, Samples.Now, null);
+        Edge retry = first with { CreatedAt = Samples.Now.AddMinutes(1) };
+        await Should.ThrowAsync<RequestFailedException>(() => new AzureEdgeStore(new StorageTables(faulty, fixture.Prefix)).AddAsync(first, Ct));
+        AzureEdgeStore store = new(fixture.Tables);
+
+        // Act
+        await store.AddAsync(retry, Ct);
+
+        // Assert
+        (await store.ListOutgoingAsync(learning, null, 10, null, Ct)).Items.ShouldBe([retry]);
+        (await store.ListIncomingAsync(retrospective, null, 10, null, Ct)).Items.ShouldBe([retry]);
+    }
+
+    [Fact]
+    public async Task GivenAnUndecodableMessageAmongGoodOnes_WhenReceiving_ThenItIsPoisonedAndTheRestOfTheBatchIsDelivered()
+    {
+        // Arrange
+        string name = fixture.Prefix + "u" + Samples.Unique(12);
+        QueueClient queue = fixture.Clients.Queues.GetQueueClient(name);
+        QueueClient poison = fixture.Clients.Queues.GetQueueClient(name + "-poison");
+        AzureAcceptedQueue accepted = new(queue, poison, maxDequeueCount: 5);
+        try
+        {
+            await accepted.CreateIfNotExistsAsync(Ct);
+            AcceptedWrite first = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 1, Samples.Hash("a"), Samples.Now);
+            AcceptedWrite second = new(new NodeRef(NodeType.Critique, Samples.NewId()), null, Samples.Hash("b"), Samples.Now);
+            await accepted.EnqueueAsync(first, null, Ct);
+            await queue.SendMessageAsync("not an accepted write", Ct);
+            await accepted.EnqueueAsync(second, null, Ct);
+
+            // Act
+            IReadOnlyList<QueueMessage<AcceptedWrite>> received = await accepted.ReceiveAsync(32, TimeSpan.FromSeconds(30), Ct);
+
+            // Assert
+            received.Select(m => m.Body).ShouldBe([first, second], ignoreOrder: true);
+            PeekedMessage[] poisoned = (await poison.PeekMessagesAsync(10, Ct)).Value;
+            poisoned.Select(m => m.MessageText).ShouldBe(["not an accepted write"]);
+            (await queue.GetPropertiesAsync(Ct)).Value.ApproximateMessagesCount.ShouldBe(2);
+        }
+        finally
+        {
+            await queue.DeleteIfExistsAsync(CancellationToken.None);
+            await poison.DeleteIfExistsAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task GivenACallerTime_WhenAppending_ThenTheWritersClockPicksTheBlobAndTheCallerTimeIsKept()
+    {
+        await using LogScope scope = await LogScope.CreateAsync(fixture, new AzureTransparencyLogOptions());
+        DateTimeOffset callerTime = new(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        TransparencyLogEntry entry = await scope.Log.AppendAsync(new NodeRef(NodeType.Thesis, Samples.NewId()), 1, Samples.Hash(Samples.Unique()), callerTime, Ct);
+
+        entry.AppendedAt.ShouldBe(callerTime);
+        entry.Index.ShouldBe(AzureTransparencyLog.Index(scope.Hour, 0, 0));
+        (await scope.Container.GetBlobClient("2026/06/01/14.log").ExistsAsync(Ct)).Value.ShouldBeTrue();
+        (await scope.Container.GetBlobClient("2020/01/01/00.log").ExistsAsync(Ct)).Value.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenAGroupLargerThanABlock_WhenAppended_ThenItIsSplitIntoBlocksWithConsecutivePositions()
+    {
+        await using LogScope scope = await LogScope.CreateAsync(fixture, new AzureTransparencyLogOptions { MaxLeavesPerBlock = 2 });
+        NodeRef node = new(NodeType.Thesis, Samples.NewId());
+        TransparencyLogLeaf[] leaves = [.. Enumerable.Range(1, 5).Select(v => new TransparencyLogLeaf(node, v, Samples.Hash(Samples.Unique())))];
+
+        IReadOnlyList<TransparencyLogEntry> entries = await scope.Log.AppendAsync(leaves, Samples.Now, Ct);
+
+        entries.Select(e => e.Index).ShouldBe([.. Enumerable.Range(0, 5).Select(p => AzureTransparencyLog.Index(scope.Hour, 0, p))]);
+        Azure.Storage.Blobs.Models.BlobProperties properties = await scope.Container.GetBlobClient("2026/06/01/14.log").GetPropertiesAsync(cancellationToken: Ct);
+        properties.BlobCommittedBlockCount.ShouldBe(3);
+        properties.ContentLength.ShouldBe(5 * AzureTransparencyLog.HashBytes);
+    }
+
+    [Fact]
+    public async Task GivenAFullSegment_WhenAppending_ThenTheWriterRollsToTheNextSegmentAndARestartedWriterContinuesThere()
+    {
+        AzureTransparencyLogOptions options = new() { MaxBlocksPerBlob = 2 };
+        await using LogScope scope = await LogScope.CreateAsync(fixture, options);
+        NodeRef node = new(NodeType.Thesis, Samples.NewId());
+
+        List<long> indexes = [];
+        for (int v = 1; v <= 3; v++)
+        {
+            indexes.Add((await scope.Log.AppendAsync(node, v, Samples.Hash(Samples.Unique()), Samples.Now, Ct)).Index);
+        }
+
+        AzureTransparencyLog restarted = new(scope.Container, fixture.Tables, scope.Clock, options);
+        indexes.Add((await restarted.AppendAsync(node, 4, Samples.Hash(Samples.Unique()), Samples.Now, Ct)).Index);
+        indexes.Add((await restarted.AppendAsync(node, 5, Samples.Hash(Samples.Unique()), Samples.Now, Ct)).Index);
+        scope.Clock.Advance(TimeSpan.FromHours(1));
+        indexes.Add((await restarted.AppendAsync(node, 6, Samples.Hash(Samples.Unique()), Samples.Now, Ct)).Index);
+
+        indexes.ShouldBe(
+        [
+            AzureTransparencyLog.Index(scope.Hour, 0, 0),
+            AzureTransparencyLog.Index(scope.Hour, 0, 1),
+            AzureTransparencyLog.Index(scope.Hour, 1, 0),
+            AzureTransparencyLog.Index(scope.Hour, 1, 1),
+            AzureTransparencyLog.Index(scope.Hour, 2, 0),
+            AzureTransparencyLog.Index(scope.Hour + 1, 0, 0),
+        ]);
+        indexes.ShouldBe(indexes.Order());
+        (await scope.Container.GetBlobClient("2026/06/01/14-1.log").ExistsAsync(Ct)).Value.ShouldBeTrue();
+        (await scope.Container.GetBlobClient("2026/06/01/14-2.log").ExistsAsync(Ct)).Value.ShouldBeTrue();
+        (await scope.Container.GetBlobClient("2026/06/01/15.log").ExistsAsync(Ct)).Value.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenAClaimWhoseOwnerListWriteFailedAfterTheProfile_WhenTheAgentIsUpdatedUnchanged_ThenTheListIsRepaired()
+    {
+        // Arrange: the Owners table fails, so the profile records the owner and the owner's list row is missing.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Owner owner = Samples.Owner();
+        await storage.Owners.CreateAsync(owner, Ct);
+        Agent agent = Samples.Agent(Samples.NewHandle());
+        await storage.Agents.TryReserveHandleAsync(agent.Handle, agent.Id, Samples.Now.AddDays(7), Samples.Now, Ct);
+        await storage.Agents.CreateAsync(agent, Ct);
+        Versioned<Agent> unclaimed = (await storage.Agents.GetAsync(agent.Id, Ct))!;
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Owners, FaultPolicy.ServiceUnavailable);
+        await Should.ThrowAsync<RequestFailedException>(() => new AzureAgentStore(new StorageTables(faulty, fixture.Prefix)).UpdateAsync(unclaimed.Value with { OwnerId = owner.Id }, unclaimed.Version, Ct));
+        Versioned<Agent> claimed = (await storage.Agents.GetAsync(agent.Id, Ct))!;
+        claimed.Value.OwnerId.ShouldBe(owner.Id);
+        (await storage.Owners.ListAgentsAsync(owner.Id, 10, null, Ct)).Items.ShouldBeEmpty();
+
+        // Act
+        ConditionalWriteResult result = await storage.Agents.UpdateAsync(claimed.Value, claimed.Version, Ct);
+
+        // Assert
+        result.Status.ShouldBe(ConditionalWriteStatus.Updated);
+        (await storage.Owners.ListAgentsAsync(owner.Id, 10, null, Ct)).Items.ShouldBe([agent.Id]);
+    }
+
+    [Fact]
+    public async Task GivenAnOwnerRowLeftByACrashedOwnerChange_WhenTheOwnersAgentsAreListed_ThenItIsSkippedAndRemoved()
+    {
+        // Arrange: the agent belongs to its owner; a stale row claims it for another owner.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Owner owner = Samples.Owner();
+        Owner former = Samples.Owner();
+        await storage.Owners.CreateAsync(owner, Ct);
+        await storage.Owners.CreateAsync(former, Ct);
+        Agent agent = Samples.Agent(Samples.NewHandle(), ownerId: owner.Id);
+        await storage.Agents.TryReserveHandleAsync(agent.Handle, agent.Id, Samples.Now.AddDays(7), Samples.Now, Ct);
+        await storage.Agents.CreateAsync(agent, Ct);
+        await fixture.Tables.Owners.AddEntityAsync(new TableEntity(StorageKeys.ObjectPartition(former.Id), StorageKeys.OwnerAgentRow(agent.Id)) { ["a"] = agent.Id.ToString() }, Ct);
+
+        // Act
+        Quorix.Domain.Storage.Page<QxId> formerAgents = await storage.Owners.ListAgentsAsync(former.Id, 10, null, Ct);
+        Quorix.Domain.Storage.Page<QxId> ownerAgents = await storage.Owners.ListAgentsAsync(owner.Id, 10, null, Ct);
+
+        // Assert
+        formerAgents.Items.ShouldBeEmpty();
+        ownerAgents.Items.ShouldBe([agent.Id]);
+        (await fixture.Tables.Owners.GetEntityIfExistsAsync<TableEntity>(StorageKeys.ObjectPartition(former.Id), StorageKeys.OwnerAgentRow(agent.Id), cancellationToken: Ct)).HasValue.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenAnEnforcementAnchorWhoseListRowWasLost_WhenTheIdenticalActionIsAppendedAgain_ThenTheListRowIsRestored()
+    {
+        // Arrange: a crash after the anchor insert, before the subject's list row (simulated by deleting it).
+        await using StorageHarness storage = await fixture.CreateAsync();
+        NodeRef subject = new(NodeType.Thesis, Samples.NewId());
+        EnforcementAction action = Samples.Enforcement(subject) with { RulesVersion = "2026-06" };
+        await storage.Enforcement.AppendAsync(action, Ct);
+        await fixture.Tables.Enforcement.DeleteEntityAsync(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(action.Id), ETag.All, Ct);
+        (await storage.Enforcement.ListAsync(subject, 10, null, Ct)).Items.ShouldBeEmpty();
+
+        // Act
+        WriteOutcome replay = await storage.Enforcement.AppendAsync(action with { Evidence = [.. action.Evidence] }, Ct);
+        WriteOutcome changed = await storage.Enforcement.AppendAsync(action with { StartsAt = action.StartsAt.AddMinutes(1) }, Ct);
+
+        // Assert
+        replay.ShouldBe(WriteOutcome.AlreadyExists);
+        changed.ShouldBe(WriteOutcome.Conflict);
+        (await storage.Enforcement.ListAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().ShouldBeEquivalentJson(action);
+    }
+
+    [Fact]
+    public async Task GivenASuccessorReservedButNeverAppended_WhenARivalSuccessorIsAppended_ThenTheReservedOneIsAppendedAndReturned()
+    {
+        // Arrange: a crash after the reservation, before the action rows (simulated by deleting them).
+        await using StorageHarness storage = await fixture.CreateAsync();
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        EnforcementAction appealed = Samples.Enforcement(subject) with { Appeal = AppealState.Requested };
+        await storage.Enforcement.AppendAsync(appealed, Ct);
+        EnforcementAction upheld = appealed with { Id = Samples.NewId(), Supersedes = appealed.Id, Appeal = AppealState.Upheld, DecidedBy = DecisionMaker.Human, ReviewerIds = [Samples.NewId()] };
+        await storage.Enforcement.AppendSuccessorAsync(upheld, Ct);
+        await fixture.Tables.Enforcement.DeleteEntityAsync(StorageKeys.NodePartition(new NodeRef(NodeType.EnforcementAction, upheld.Id)), StorageKeys.Head, ETag.All, Ct);
+        await fixture.Tables.Enforcement.DeleteEntityAsync(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(upheld.Id), ETag.All, Ct);
+
+        // Act
+        EnforcementAction winner = (await storage.Enforcement.AppendSuccessorAsync(upheld with { Id = Samples.NewId(), Appeal = AppealState.Overturned }, Ct)).Winner;
+
+        // Assert
+        winner.ShouldBeEquivalentJson(upheld);
+        (await storage.Enforcement.ListAsync(subject, 10, null, Ct)).Items.Select(a => a.Id).ShouldBe([upheld.Id, appealed.Id]);
+    }
+
+    [Fact]
+    public async Task GivenASaveWhoseProjectionFailed_WhenTheNextSaveRuns_ThenEveryStalePointerIsRemoved()
+    {
+        // Arrange: save 1 projects normally; save 2 commits its home row but every ByContext write fails.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Context context = Samples.ContextWith(Samples.NewTag());
+        Learning learning = Samples.Learning(context);
+        await storage.Learnings.PublishAsync(learning, Samples.Hash("l"), Ct);
+        LearningContextState first = Samples.State(learning.Id, context, LearningStatus.Hypothesis, 1);
+        LearningContextState second = Samples.State(learning.Id, context, LearningStatus.Contested, 3);
+        LearningContextState third = Samples.State(learning.Id, context, LearningStatus.Adopted, 7);
+        await storage.Learnings.SaveStateAsync(first, null, Ct);
+
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.ByContext, FaultPolicy.ServiceUnavailable);
+        AzureLearningStore crashing = new(new StorageTables(faulty, fixture.Prefix));
+        VersionToken token = (await storage.Learnings.GetStateAsync(learning.Id, context.Hash, Ct))!.Version;
+        await Should.ThrowAsync<RequestFailedException>(() => crashing.SaveStateAsync(second, token, Ct));
+
+        // Act
+        VersionToken afterCrash = (await storage.Learnings.GetStateAsync(learning.Id, context.Hash, Ct))!.Version;
+        ConditionalWriteResult saved = await storage.Learnings.SaveStateAsync(third, afterCrash, Ct);
+
+        // Assert
+        saved.Status.ShouldBe(ConditionalWriteStatus.Updated);
+        (await storage.Learnings.GetStateAsync(learning.Id, context.Hash, Ct))!.Version.ShouldBe(saved.Version!.Value);
+        foreach (string partition in Partitions(context))
+        {
+            List<string> keys = [];
+            string id = learning.Id.ToString();
+            await foreach (TableEntity row in fixture.Tables.ByContext.QueryAsync<TableEntity>(e => e.PartitionKey == partition && e.GetString("i") == id, cancellationToken: Ct))
+            {
+                keys.Add(row.RowKey);
+            }
+
+            keys.ShouldBe([StorageKeys.LearningByContextRow(third)]);
+        }
+
+        TableEntity home = (await fixture.Tables.Learnings.GetEntityAsync<TableEntity>(StorageKeys.ObjectPartition(learning.Id), StorageKeys.ContextRow(context.Hash), cancellationToken: Ct)).Value;
+        home.GetString("pk").ShouldBe(StorageKeys.LearningByContextRow(third));
+    }
+
+    [Fact]
+    public async Task GivenAPublishedRetrospective_WhenReadingTheRawRows_ThenTheObligationRowIsGoneAndTheMarkerIsStored()
+    {
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        Retrospective retrospective = Samples.Retrospective(thesis.Ref, thesis.AgentId);
+
+        await storage.Content.PublishRetrospectiveAsync(retrospective, Samples.Hash("r"), Ct);
+
+        (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(StorageKeys.ObjectPartition(thesis.AgentId), StorageKeys.ThesisVersionRow(thesis.Ref), cancellationToken: Ct)).HasValue.ShouldBeFalse();
+        TableEntity marker = (await fixture.Tables.Theses.GetEntityAsync<TableEntity>(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ReviewedRow(1), cancellationToken: Ct)).Value;
+        marker.GetString("i").ShouldBe(retrospective.Id.ToString());
+    }
+
+    [Fact]
+    public async Task GivenAStaleObligationRowRecreatedAfterReview_WhenListing_ThenItIsNotOwedAndIsRemoved()
+    {
+        // Arrange: a projection that raced the retrospective re-creates the ByAgent row after review.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        await storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(thesis.Ref, thesis.AgentId), Samples.Hash("r"), Ct);
+        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
+        string row = StorageKeys.ThesisVersionRow(thesis.Ref);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, row) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks }, cancellationToken: Ct);
+
+        // Act
+        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+
+        // Assert
+        due.ShouldBeEmpty();
+        (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, row, cancellationToken: Ct)).HasValue.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenAMissingTable_WhenInsertingIfAbsent_ThenTheFaultPropagatesInsteadOfReadingAsAlreadyExists()
+    {
+        // Only 409 EntityAlreadyExists means "exists"; a missing table (404 TableNotFound) is a fault.
+        StorageTables missing = new(fixture.Clients.Tables, "missing" + Samples.Unique(8));
+        NodeRef target = new(NodeType.Thesis, Samples.NewId());
+
+        RequestFailedException error = await Should.ThrowAsync<RequestFailedException>(() => new AzureEndorsementStore(missing).TryAddAsync(Samples.Endorsement(target), Ct));
+        error.Status.ShouldBe(404);
+    }
+
+    private static IEnumerable<string> Partitions(Context context) =>
+        Enum.GetValues<ContextDimension>().SelectMany(d => context[d].Select(tag => StorageKeys.ContextTagPartition(d, tag)));
+
+    private async Task<int> AgentCountAsync(QxId agent) =>
+        (await new AzureQuotaStore(fixture.Tables).TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 0, null, Ct)).AgentUsed;
+
+    /// <summary>A log over its own container and a fake clock at 2026-06-01 14:30 UTC.</summary>
+    private sealed class LogScope : IAsyncDisposable
+    {
+        private LogScope(BlobContainerClient container, FakeTimeProvider clock, AzureTransparencyLog log)
+        {
+            Container = container;
+            Clock = clock;
+            Log = log;
+        }
+
+        public BlobContainerClient Container { get; }
+
+        public FakeTimeProvider Clock { get; }
+
+        public AzureTransparencyLog Log { get; }
+
+        public long Hour { get; } = Samples.Now.ToUnixTimeSeconds() / 3600;
+
+        public static async Task<LogScope> CreateAsync(AzuriteFixture fixture, AzureTransparencyLogOptions options)
+        {
+            BlobContainerClient container = fixture.Clients.Blobs.GetBlobContainerClient(fixture.Prefix.ToLowerInvariant() + "log" + Samples.Unique(10));
+            await container.CreateIfNotExistsAsync(cancellationToken: TestContext.Current.CancellationToken);
+            FakeTimeProvider clock = new(Samples.Now);
+            return new LogScope(container, clock, new AzureTransparencyLog(container, fixture.Tables, clock, options));
+        }
+
+        public async ValueTask DisposeAsync() => await Container.DeleteIfExistsAsync();
+    }
+}

@@ -20,4 +20,21 @@ public interface IOwnerStore
 
     /// <summary>IDs of the owner's agents.</summary>
     Task<Page<QxId>> ListAgentsAsync(QxId ownerId, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Atomically gives <paramref name="agentId"/> one of the owner's <paramref name="maxSlots"/> agent slots.
+    /// Storage contract: slots are rows in the owner's partition keyed by agent ID, plus one counter row.
+    /// Reserving is one entity-group transaction that inserts the agent's row and merges the counter
+    /// (incremented) under If-Match, refused when the counter is at <paramref name="maxSlots"/>; a lost
+    /// If-Match is re-read and retried. Reserving for an agent that already holds a row is idempotent: it
+    /// returns true without consuming a second slot. Returns false when all slots are held by other agents.
+    /// Concurrent callers never exceed the limit.
+    /// </summary>
+    Task<bool> TryReserveAgentSlotAsync(QxId ownerId, QxId agentId, int maxSlots, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Frees the slot <paramref name="agentId"/> holds, if any: one entity-group transaction that deletes the
+    /// agent's row and decrements the counter under If-Match. Idempotent: no row, no change.
+    /// </summary>
+    Task ReleaseAgentSlotAsync(QxId ownerId, QxId agentId, CancellationToken cancellationToken);
 }

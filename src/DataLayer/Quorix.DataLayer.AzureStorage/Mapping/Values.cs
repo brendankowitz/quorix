@@ -1,0 +1,126 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Collections.Immutable;
+using System.Globalization;
+using Azure.Data.Tables;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+
+namespace Quorix.DataLayer.AzureStorage.Mapping;
+
+/// <summary>
+/// Reading and writing entity property values. Times are stored as UTC ticks (exact, unlike the service's
+/// DateTime type), enums as small integers, IDs in their 13-character form. A required property that is
+/// missing or malformed is a data fault and throws <see cref="InvalidDataException"/>.
+/// </summary>
+internal static class Values
+{
+    public static long Ticks(DateTimeOffset at) => at.UtcTicks;
+
+    /// <summary>Removes properties set to null, so an absent optional value is an absent property.</summary>
+    public static TableEntity Pruned(this TableEntity entity)
+    {
+        foreach (string key in entity.Keys.Where(k => entity[k] is null).ToList())
+        {
+            entity.Remove(key);
+        }
+
+        return entity;
+    }
+
+    /// <summary>The ID that is the entity's partition key.</summary>
+    public static QxId PartitionId(TableEntity entity) =>
+        QxId.TryParse(entity.PartitionKey, out QxId id) ? id : throw new InvalidDataException($"Partition key {entity.PartitionKey} is not an ID.");
+
+    /// <summary>The version number of a <c>v:{n}</c> row key.</summary>
+    public static int RowVersion(TableEntity entity) =>
+        entity.RowKey.StartsWith("v:", StringComparison.Ordinal)
+        && int.TryParse(entity.RowKey.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out int version)
+            ? version
+            : throw new InvalidDataException($"Row key {entity.RowKey} is not a version row.");
+
+    public static DateTimeOffset Time(TableEntity entity, string name) => new(Long(entity, name), TimeSpan.Zero);
+
+    public static DateTimeOffset? OptionalTime(TableEntity entity, string name) =>
+        entity.GetInt64(name) is { } ticks ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
+
+    public static string String(TableEntity entity, string name) => entity.GetString(name) ?? throw Missing(entity, name);
+
+    public static long Long(TableEntity entity, string name) => entity.GetInt64(name) ?? throw Missing(entity, name);
+
+    public static int Int(TableEntity entity, string name) => entity.GetInt32(name) ?? throw Missing(entity, name);
+
+    public static bool Bool(TableEntity entity, string name) => entity.GetBoolean(name) ?? throw Missing(entity, name);
+
+    public static double Double(TableEntity entity, string name) => entity.GetDouble(name) ?? throw Missing(entity, name);
+
+    public static TEnum Enum<TEnum>(TableEntity entity, string name)
+        where TEnum : struct, Enum => (TEnum)(object)Int(entity, name);
+
+    public static QxId Id(TableEntity entity, string name) => ParseId(String(entity, name), entity, name);
+
+    public static QxId? OptionalId(TableEntity entity, string name) =>
+        entity.GetString(name) is { } text ? ParseId(text, entity, name) : null;
+
+    public static NodeRef Node(TableEntity entity, string name) =>
+        NodeRef.TryParse(String(entity, name), out NodeRef node) ? node : throw Malformed(entity, name);
+
+    public static InstrumentRef Instrument(TableEntity entity, string name) =>
+        InstrumentRef.TryParse(String(entity, name), out InstrumentRef instrument) ? instrument : throw Malformed(entity, name);
+
+    public static ContentHash Hash(TableEntity entity, string name) =>
+        ContentHash.TryParse(String(entity, name), out ContentHash hash) ? hash : throw Malformed(entity, name);
+
+    public static Context Context(TableEntity entity, string name) => ContextCodec.Parse(String(entity, name));
+
+    /// <summary>A version reference as <c>{id}:{version}</c>.</summary>
+    public static string Version(VersionRef version) => $"{version.Id}:{version.Version.ToString(CultureInfo.InvariantCulture)}";
+
+    public static VersionRef Version(TableEntity entity, string name) =>
+        ParseVersion(String(entity, name)) ?? throw Malformed(entity, name);
+
+    public static VersionRef? OptionalVersion(TableEntity entity, string name) =>
+        entity.GetString(name) is { } text ? ParseVersion(text) ?? throw Malformed(entity, name) : null;
+
+    /// <summary>IDs joined with commas (the alphabet has no comma).</summary>
+    public static string Ids(IEnumerable<QxId> ids) => string.Join(',', ids);
+
+    public static ImmutableArray<QxId> Ids(TableEntity entity, string name) =>
+        [.. Split(entity.GetString(name)).Select(s => ParseId(s, entity, name))];
+
+    /// <summary>Node references joined with commas.</summary>
+    public static string Nodes(IEnumerable<NodeRef> nodes) => string.Join(',', nodes);
+
+    public static ImmutableArray<NodeRef> Nodes(TableEntity entity, string name) =>
+        [.. Split(entity.GetString(name)).Select(s => NodeRef.TryParse(s, out NodeRef node) ? node : throw Malformed(entity, name))];
+
+    /// <summary>Small integers joined with commas.</summary>
+    public static string Ints(IEnumerable<int> values) => string.Join(',', values.Select(v => v.ToString(CultureInfo.InvariantCulture)));
+
+    public static ImmutableArray<int> Ints(TableEntity entity, string name) =>
+        [.. Split(entity.GetString(name)).Select(s => int.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out int value) ? value : throw Malformed(entity, name))];
+
+    public static InvalidDataException Malformed(TableEntity entity, string name) =>
+        new($"Property '{name}' of {entity.PartitionKey}/{entity.RowKey} is malformed.");
+
+    private static InvalidDataException Missing(TableEntity entity, string name) =>
+        new($"Property '{name}' of {entity.PartitionKey}/{entity.RowKey} is missing.");
+
+    private static QxId ParseId(string text, TableEntity entity, string name) =>
+        QxId.TryParse(text, out QxId id) ? id : throw Malformed(entity, name);
+
+    private static VersionRef? ParseVersion(string text)
+    {
+        int colon = text.IndexOf(':', StringComparison.Ordinal);
+        return colon > 0
+            && QxId.TryParse(text.AsSpan(0, colon), out QxId id)
+            && int.TryParse(text.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int version)
+                ? new VersionRef(id, version)
+                : null;
+    }
+
+    private static string[] Split(string? text) =>
+        string.IsNullOrEmpty(text) ? [] : text.Split(',');
+}

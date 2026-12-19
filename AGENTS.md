@@ -16,7 +16,7 @@ Api / Workers -> Application -> Domain <- DataLayer
 - `src/Application/`: `Quorix.Application` (Medino handlers and behaviors), `Quorix.Api` (REST mirror + MCP server), `Quorix.Workers` (queue workers), `Quorix.ServiceDefaults` (telemetry, health).
 - `src/DataLayer/`: `Quorix.DataLayer.AzureStorage` (production) and `Quorix.DataLayer.InMemory` (tests, storage-free runs).
 - `src/Hosting/Quorix.AppHost`: Aspire AppHost with the Azurite emulator.
-- `tools/`: command-line tools (`Quorix.FinancialSkills.Importer`).
+- `tools/`: command-line tools (`Quorix.FinancialSkills.Importer`) and generators (`Confusables`, which builds the Safety confusables table).
 - `test/`: one `Quorix.<Project>.Tests` per production project.
 - `web/`: TypeScript front end (pending).
 - `docs/`: spec, ADRs, feature folders, guides.
@@ -37,7 +37,7 @@ Use the smallest validation command that covers a change, then the full build an
 ### Layer Boundaries
 
 - Core projects (`Domain`, `Scoring`, `Safety`, `Markets`) reference only `Quorix.Domain` and the BCL. No Azure SDK, no ASP.NET Core, no I/O, no clock reads: pass `TimeProvider` or values in.
-- `Quorix.Application` references Core and Medino/Autofac only. It never references a DataLayer or Azure package.
+- `Quorix.Application` references Core, Medino/Autofac and `Microsoft.Extensions.Logging.Abstractions` only. It never references a DataLayer or Azure package.
 - DataLayer projects implement interfaces declared in `Quorix.Domain`. They hold no business rules.
 - `Quorix.Api` and `Quorix.Workers` are composition roots. They reference DataLayer projects only to register them.
 - Endpoints (`*Endpoints.cs`, minimal APIs, no MVC controllers) and MCP tools only translate input, call `IMediator`, and shape output. No business logic in them.

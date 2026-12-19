@@ -30,6 +30,17 @@ public interface ILearningStore
     Task<ConditionalWriteResult> SaveStateAsync(LearningContextState state, VersionToken? expected, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Fixes the stance with which a retrospective counts as evidence for a learning:
+    /// <see cref="EdgeType.DerivedFrom"/> (supports) or <see cref="EdgeType.ContradictedBy"/>. The reservation
+    /// is insert-if-absent and keyed on the (learning, retrospective) pair without the stance, so of
+    /// concurrent links with opposite stances exactly one is reserved. Reserving the stored stance again is
+    /// a no-op.
+    /// </summary>
+    /// <returns>The stance stored: <paramref name="stance"/> unless an earlier reservation holds the other one.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="stance"/> is neither evidence edge type.</exception>
+    Task<EdgeType> ReserveEvidenceStanceAsync(QxId learningId, QxId retrospectiveId, EdgeType stance, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Per-context states of learnings whose context includes <paramref name="tag"/> in
     /// <paramref name="dimension"/>, optionally only those with <paramref name="status"/>, most prominent
     /// first (the ByContext projection). Used by prior art.

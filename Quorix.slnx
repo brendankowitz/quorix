@@ -37,6 +37,7 @@
     <Project Path="test/Quorix.Application.Tests/Quorix.Application.Tests.csproj" />
     <Project Path="test/Quorix.DataLayer.AzureStorage.Tests/Quorix.DataLayer.AzureStorage.Tests.csproj" />
     <Project Path="test/Quorix.DataLayer.InMemory.Tests/Quorix.DataLayer.InMemory.Tests.csproj" />
+    <Project Path="test/Quorix.DataLayer.Testing/Quorix.DataLayer.Testing.csproj" />
     <Project Path="test/Quorix.Domain.Tests/Quorix.Domain.Tests.csproj" />
     <Project Path="test/Quorix.Markets.Tests/Quorix.Markets.Tests.csproj" />
     <Project Path="test/Quorix.Safety.Tests/Quorix.Safety.Tests.csproj" />

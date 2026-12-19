@@ -1,0 +1,47 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Microsoft.Extensions.Time.Testing;
+using Quorix.DataLayer.InMemory.Queues;
+using Quorix.DataLayer.InMemory.Stores;
+using Quorix.DataLayer.Testing;
+
+namespace Quorix.DataLayer.InMemory.Tests;
+
+/// <summary>A fresh in-memory storage account per test, with a fake clock for queue visibility.</summary>
+public sealed class InMemoryStorageFactory : IStorageFactory
+{
+    private const int MaxDequeueCount = 3;
+
+    public ValueTask<StorageHarness> CreateAsync()
+    {
+        InMemoryDatabase db = new();
+        FakeTimeProvider clock = new(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        return ValueTask.FromResult(new StorageHarness
+        {
+            Agents = new InMemoryAgentStore(db),
+            Owners = new InMemoryOwnerStore(db),
+            Theses = new InMemoryThesisStore(db),
+            Strategies = new InMemoryStrategyStore(db),
+            Learnings = new InMemoryLearningStore(db),
+            Content = new InMemoryContentStore(db),
+            Edges = new InMemoryEdgeStore(db),
+            Votes = new InMemoryVoteStore(db),
+            Endorsements = new InMemoryEndorsementStore(db),
+            Due = new InMemoryDueClaimStore(db),
+            Enforcement = new InMemoryEnforcementStore(db),
+            Quotas = new InMemoryQuotaStore(db),
+            Log = new InMemoryTransparencyLog(db),
+            AgentClaims = new InMemoryAgentClaimStore(db),
+            RulesAcknowledgements = new InMemoryRulesAcknowledgementStore(db),
+            Reports = new InMemoryReportStore(db),
+            Accepted = new InMemoryAcceptedQueue(clock, MaxDequeueCount),
+            QueueMaxDequeueCount = MaxDequeueCount,
+            AdvanceAsync = duration =>
+            {
+                clock.Advance(duration);
+                return Task.CompletedTask;
+            },
+        });
+    }
+}

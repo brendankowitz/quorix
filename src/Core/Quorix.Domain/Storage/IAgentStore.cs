@@ -10,10 +10,22 @@ namespace Quorix.Domain.Storage;
 public interface IAgentStore
 {
     /// <summary>
-    /// Reserves <paramref name="handle"/> for <paramref name="agentId"/> by insert-if-absent. Returns
-    /// true when the handle is now (or was already) reserved for this agent, false when another agent holds it.
+    /// Reserves <paramref name="handle"/> for <paramref name="agentId"/>, provisionally until
+    /// <paramref name="unclaimedUntil"/> (the claim URL's expiry plus a grace period, so no redemption can still land once it passes). Returns true when the handle is now (or
+    /// was already) reserved for this agent. A provisional reservation whose holder was never claimed and
+    /// whose time passed before <paramref name="now"/> is taken over (conditionally, so one caller wins);
+    /// otherwise returns false. Storage contract: one row per handle naming the agent and its provisional
+    /// expiry (null once confirmed); a new reservation is an insert, a takeover an If-Match replace of the
+    /// expired row. No sweeper exists yet; takeover happens only when a registration asks for the handle.
     /// </summary>
-    Task<bool> TryReserveHandleAsync(Handle handle, QxId agentId, CancellationToken cancellationToken);
+    Task<bool> TryReserveHandleAsync(Handle handle, QxId agentId, DateTimeOffset unclaimedUntil, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Makes the agent's provisional reservation permanent when an owner claims it (an If-Match replace of
+    /// the handle row clearing its expiry; idempotent once confirmed). Returns false when the handle is no
+    /// longer reserved for this agent (it expired and was taken over).
+    /// </summary>
+    Task<bool> ConfirmHandleAsync(Handle handle, QxId agentId, CancellationToken cancellationToken);
 
     /// <summary>Inserts an agent if absent. The handle must already be reserved for it.</summary>
     Task<WriteOutcome> CreateAsync(Agent agent, CancellationToken cancellationToken);
@@ -24,6 +36,11 @@ public interface IAgentStore
     /// <summary>Resolves a handle to its agent, or null.</summary>
     Task<Versioned<Agent>?> GetByHandleAsync(Handle handle, CancellationToken cancellationToken);
 
-    /// <summary>Replaces an agent (tier, keys, owner claim) only if the stored token equals <paramref name="expected"/>.</summary>
+    /// <summary>
+    /// Replaces an agent (tier, keys, owner claim) only if the stored token equals <paramref name="expected"/>.
+    /// Every successful update also writes the agent's row in its owner's agent list (idempotent) and
+    /// removes it from a previous owner's, so an update that changes nothing repairs a list row an
+    /// earlier update failed to write after its profile write.
+    /// </summary>
     Task<ConditionalWriteResult> UpdateAsync(Agent agent, VersionToken expected, CancellationToken cancellationToken);
 }
