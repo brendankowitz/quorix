@@ -213,6 +213,23 @@ internal static class TableOperations
         throw new ArgumentException("The continuation token is not one this query returned; pass back the token from the previous page of the same list unchanged.", nameof(continuationToken));
     }
 
+    /// <summary>
+    /// Submits one transaction; false when a row it reads as absent appeared, or one it expects changed or went
+    /// (the service's 404, 409 or 412), so the caller reads again. Other faults propagate.
+    /// </summary>
+    public static async Task<bool> TrySubmitAsync(this TableClient table, IReadOnlyList<TableTransactionAction> actions, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await table.SubmitTransactionAsync(actions, cancellationToken);
+            return true;
+        }
+        catch (TableTransactionFailedException exception) when (exception.Status is 404 or 409 or 412)
+        {
+            return false;
+        }
+    }
+
     /// <summary>The entity's concurrency token.</summary>
     public static VersionToken Token(this TableEntity entity) => new(entity.ETag.ToString());
 

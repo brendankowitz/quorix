@@ -53,16 +53,49 @@ public interface IThesisStore
     Task<ListingVisibilityResult> SetInstrumentListingVisibilityAsync(Thesis thesis, bool hidden, long generation, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The agent's thesis versions that owe a retrospective at <paramref name="asOf"/>: those whose
-    /// expiry is at or before <paramref name="asOf"/>, whose kill-criterion claim has a supported verdict
-    /// recorded, or whose paper position was closed, and that have no published retrospective. Each entry
-    /// carries the earliest trigger time; <see cref="RetrospectiveDue.IsOverdueAt"/> applies the 14-day
-    /// grace period after which the agent may not publish theses (INV-14). Not paged: the set stays small,
-    /// because an agent with an overdue retrospective cannot publish more theses. A store that kept
-    /// obligations before <see cref="ListRetrospectiveTriggersAsync"/> existed writes the missing history
-    /// entries of the obligations it reads here, insert-if-absent, so they are visible from that repair on.
+    /// One page of the agent's thesis versions that owe a retrospective at <paramref name="asOf"/>, earliest owed
+    /// first: those whose expiry is at or before <paramref name="asOf"/>, whose kill-criterion claim has a supported
+    /// verdict recorded, or whose paper position was closed, and that have no published retrospective. Each entry
+    /// carries the earliest trigger time; <see cref="RetrospectiveDue.IsOverdueAt"/> applies the 14-day grace period
+    /// after which the agent may not publish theses (INV-14), so the first entry alone decides that gate. Versions
+    /// not yet owed (an expiry still ahead) are never read. A page may hold fewer than <paramref name="limit"/>
+    /// entries while a token is returned. A store that kept obligations before
+    /// <see cref="ListRetrospectiveTriggersAsync"/> existed writes the missing history entries of the obligations it
+    /// reads here, insert-if-absent, so they are visible from that repair on.
+    /// Storage contract: an index of the agent's unreviewed versions ordered by earliest trigger, kept in one
+    /// transaction with each obligation row, read as one range query up to <paramref name="asOf"/>.
     /// </summary>
-    Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken);
+    /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
+    Task<Page<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The version's obligation at <paramref name="asOf"/> as <see cref="ListAwaitingRetrospectiveAsync"/> would list
+    /// it, or null when it owes nothing then (not triggered yet, or reviewed). One point read.
+    /// </summary>
+    Task<RetrospectiveDue?> GetAwaitingRetrospectiveAsync(VersionRef thesis, DateTimeOffset asOf, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The agent's versions whose retrospective was published, recorded at or after <paramref name="since"/>, oldest
+    /// first. Recorded before the version is marked reviewed, so at every moment a version that owed a retrospective
+    /// is found here or by <see cref="ListAwaitingRetrospectiveAsync"/>: the digest reads both, so an obligation filed
+    /// soon after it arose is still delivered. Never pruned.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
+    Task<Page<RetrospectiveReview>> ListReviewedSinceAsync(QxId agentId, DateTimeOffset since, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// One page of every stored thesis, in no set order, for the rebuild jobs. A page may be empty while a token is
+    /// returned. Storage contract: a filtered scan of the head rows, so a page costs one service call.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
+    Task<Page<QxId>> ListThesisIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Brings the obligation index of one version (see <see cref="ListAwaitingRetrospectiveAsync"/>) in line with its
+    /// obligation, for versions projected before the index existed. Idempotent; a version that owes nothing is
+    /// left alone.
+    /// </summary>
+    Task RepairRetrospectiveIndexAsync(VersionRef thesis, CancellationToken cancellationToken);
 
     /// <summary>
     /// The durable trigger history of a thesis's versions from <paramref name="fromVersion"/> on: one entry per

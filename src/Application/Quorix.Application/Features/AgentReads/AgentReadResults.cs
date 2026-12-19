@@ -13,7 +13,8 @@ public sealed record WhoAmIResult(
     bool RulesAcknowledged,
     IReadOnlyList<SanctionInForce> Sanctions,
     IReadOnlyList<QuotaUsage> Quotas,
-    IReadOnlyList<RetrospectiveOwed> RetrospectivesDue);
+    IReadOnlyList<RetrospectiveOwed> RetrospectivesDue,
+    bool RetrospectivesDueTruncated);
 
 /// <summary>A sanction on the agent or its owner that is in force now.</summary>
 public sealed record SanctionInForce(string Id, string Subject, string Step, string ReasonCode, DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string Appeal);

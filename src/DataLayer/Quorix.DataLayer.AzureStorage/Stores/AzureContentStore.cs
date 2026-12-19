@@ -96,21 +96,34 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
     }
 
     /// <summary>
-    /// Writes the immutable reviewed marker in the thesis partition (the truth that the version owes
-    /// nothing), then removes the version's <c>ByAgent</c> row so the obligation query stays small. The
-    /// trigger history rows in the thesis partition stay. A
-    /// crash between the two leaves the row; <c>ListAwaitingRetrospectiveAsync</c> removes it on read.
+    /// Records the review in the agent's review index (the digest reads it, so an obligation filed soon after it arose
+    /// is still delivered), then writes the immutable reviewed marker in the thesis partition (the truth that the
+    /// version owes nothing), then removes the version's <c>ByAgent</c> obligation row and its index row so the
+    /// obligation query stays small. The trigger history rows in the thesis partition stay. A crash part way leaves
+    /// rows that the obligation query removes when it reads them; the review index row is written first, so a version
+    /// is always found by one of the two reads.
     /// </summary>
     private async Task MarkReviewedAsync(Retrospective retrospective, CancellationToken cancellationToken)
     {
         VersionRef thesis = retrospective.Thesis;
         string partitionKey = StorageKeys.ObjectPartition(thesis.Id);
-        await _tables.Theses.TryAddAsync(new TableEntity(partitionKey, StorageKeys.ReviewedRow(thesis.Version)) { ["i"] = retrospective.Id.ToString() }, cancellationToken);
         TableEntity? version = await _tables.Theses.GetAsync(partitionKey, StorageKeys.VersionRow(thesis.Version), cancellationToken);
-        if (version is not null)
+        string? agent = version is null ? null : StorageKeys.ObjectPartition(Values.Id(version, "a"));
+        if (agent is not null)
         {
-            string agent = StorageKeys.ObjectPartition(Values.Id(version, "a"));
-            await _tables.ByAgent.DeleteIfExistsAsync(agent, StorageKeys.ThesisVersionRow(thesis), cancellationToken);
+            await _tables.ByAgent.TryAddAsync(
+                new TableEntity(agent, StorageKeys.ReviewIndexRow(Values.Ticks(retrospective.PublishedAt), thesis))
+                {
+                    ["th"] = Values.Version(thesis),
+                    ["t"] = Values.Ticks(retrospective.PublishedAt),
+                },
+                cancellationToken);
+        }
+
+        await _tables.Theses.TryAddAsync(new TableEntity(partitionKey, StorageKeys.ReviewedRow(thesis.Version)) { ["i"] = retrospective.Id.ToString() }, cancellationToken);
+        if (agent is not null && await _tables.ByAgent.GetAsync(agent, StorageKeys.ThesisVersionRow(thesis), cancellationToken) is { } row)
+        {
+            await ObligationIndex.RemoveAsync(_tables.ByAgent, row, cancellationToken);
         }
     }
 }

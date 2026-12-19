@@ -223,17 +223,55 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken)
+    public Task<Page<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
-            IEnumerable<RetrospectiveDue> owed = Owed.Concat(_exits.Select(e => new RetrospectiveDue(e.Key, RetroTrigger.Exit, e.Value)));
-            return Task.FromResult<IReadOnlyList<RetrospectiveDue>>([.. owed
+            IEnumerable<RetrospectiveDue> owed = Owed.Concat(_exits.Select(e => new RetrospectiveDue(e.Key, RetroTrigger.Exit, e.Value)))
                 .Where(d => d.OwedSince <= asOf && _versions.TryGetValue(d.Thesis, out (Thesis Thesis, ContentHash Hash) v) && v.Thesis.AgentId == agentId)
                 .GroupBy(d => d.Thesis)
-                .Select(g => g.MinBy(d => d.OwedSince)!)]);
+                .Select(g => g.MinBy(d => d.OwedSince)!);
+            return Task.FromResult(FakePaging.Read(owed.Select(d => (Key(d.OwedSince, d.Thesis), d)), limit, continuationToken));
         }
     }
+
+    public async Task<RetrospectiveDue?> GetAwaitingRetrospectiveAsync(VersionRef thesis, DateTimeOffset asOf, CancellationToken cancellationToken)
+    {
+        Thesis? stored = await GetAsync(thesis.Id, thesis.Version, cancellationToken);
+        if (stored is null)
+        {
+            return null;
+        }
+
+        Page<RetrospectiveDue> all = await ListAwaitingRetrospectiveAsync(stored.AgentId, asOf, int.MaxValue, null, cancellationToken);
+        return all.Items.FirstOrDefault(d => d.Thesis == thesis);
+    }
+
+    /// <summary>Reviews the tests record; <see cref="ListReviewedSinceAsync"/> lists them.</summary>
+    public List<RetrospectiveReview> Reviews { get; } = [];
+
+    public Task<Page<RetrospectiveReview>> ListReviewedSinceAsync(QxId agentId, DateTimeOffset since, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            IEnumerable<RetrospectiveReview> reviewed = Reviews
+                .Where(r => r.ReviewedAt >= since && _versions.TryGetValue(r.Thesis, out (Thesis Thesis, ContentHash Hash) v) && v.Thesis.AgentId == agentId);
+            return Task.FromResult(FakePaging.Read(reviewed.Select(r => (Key(r.ReviewedAt, r.Thesis), r)), limit, continuationToken));
+        }
+    }
+
+    public Task<Page<QxId>> ListThesisIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(FakePaging.Read(_versions.Keys.Select(v => v.Id).Distinct().Select(id => (id.ToString(), id)), limit, continuationToken));
+        }
+    }
+
+    public Task RepairRetrospectiveIndexAsync(VersionRef thesis, CancellationToken cancellationToken) => Task.CompletedTask;
+
+    private static string Key(DateTimeOffset at, VersionRef thesis) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{at.UtcTicks:D19}:{thesis.Id}:{thesis.Version:D6}");
 
     /// <summary>How many trigger-history reads have been made.</summary>
     public int TriggerReads => Volatile.Read(ref _triggerReads);

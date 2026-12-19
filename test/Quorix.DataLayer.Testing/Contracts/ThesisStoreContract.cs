@@ -305,6 +305,116 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenSeveralOwedVersions_WhenListedOneAtATime_ThenTheyComeEarliestOwedFirstAndOnlyOnce()
+    {
+        // Arrange: three theses of one agent, owed from their expiry, an exit and a kill, in no publication order.
+        QxId agent = Samples.NewId();
+        Thesis late = Samples.Thesis(agent) with { ExpiresAt = Samples.Now.AddDays(30) };
+        Thesis exited = Samples.Thesis(agent) with { ExpiresAt = Samples.Now.AddDays(60) };
+        Thesis killed = Samples.Thesis(agent) with { ExpiresAt = Samples.Now.AddDays(60) };
+        Thesis notYet = Samples.Thesis(agent) with { ExpiresAt = Samples.Now.AddDays(90) };
+        foreach (Thesis thesis in new[] { late, exited, killed, notYet })
+        {
+            await Store.PublishAsync(thesis, Samples.Hash(thesis.Id.ToString()), Ct);
+        }
+
+        await Store.RecordExitAsync(exited.Ref, Samples.Now.AddDays(5), Ct);
+        await Store.TryRecordResolutionAsync(new ClaimResolution(killed.KillCriteria.Single().Id, killed.Ref, Verdict.Supported, Samples.Now.AddDays(10), null, null), Ct);
+        DateTimeOffset asOf = Samples.Now.AddDays(45);
+
+        // Act
+        List<RetrospectiveDue> listed = [];
+        string? token = null;
+        int pages = 0;
+        do
+        {
+            Page<RetrospectiveDue> page = await Store.ListAwaitingRetrospectiveAsync(agent, asOf, 1, token, Ct);
+            listed.AddRange(page.Items);
+            token = page.ContinuationToken;
+            pages++;
+        }
+        while (token is not null && pages < 10);
+
+        // Assert
+        listed.ShouldBe(
+        [
+            new RetrospectiveDue(exited.Ref, RetroTrigger.Exit, Samples.Now.AddDays(5)),
+            new RetrospectiveDue(killed.Ref, RetroTrigger.KillCriterionMet, Samples.Now.AddDays(10)),
+            new RetrospectiveDue(late.Ref, RetroTrigger.Expiry, late.ExpiresAt),
+        ]);
+        (await Store.GetAwaitingRetrospectiveAsync(killed.Ref, asOf, Ct)).ShouldBe(new RetrospectiveDue(killed.Ref, RetroTrigger.KillCriterionMet, Samples.Now.AddDays(10)));
+        (await Store.GetAwaitingRetrospectiveAsync(notYet.Ref, asOf, Ct)).ShouldBeNull();
+        (await Store.GetAwaitingRetrospectiveAsync(new VersionRef(Samples.NewId(), 1), asOf, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenATokenFromAnotherAgentsList_WhenListingAwaitedRetrospectives_ThenItIsRefused()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        foreach (int day in new[] { 1, 2 })
+        {
+            Thesis thesis = Samples.Thesis(agent) with { ExpiresAt = Samples.Now.AddDays(day) };
+            await Store.PublishAsync(thesis, Samples.Hash(thesis.Id.ToString()), Ct);
+        }
+
+        Page<RetrospectiveDue> first = await Store.ListAwaitingRetrospectiveAsync(agent, Samples.Now.AddDays(3), 1, null, Ct);
+
+        // Act
+        Func<Task> other = () => Store.ListAwaitingRetrospectiveAsync(Samples.NewId(), Samples.Now.AddDays(3), 1, first.ContinuationToken, Ct);
+
+        // Assert
+        first.ContinuationToken.ShouldNotBeNull();
+        await other.ShouldThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task GivenARetrospectiveFiled_WhenReading_ThenTheVersionOwesNothingAndIsListedAsReviewedFromItsPublication()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis() with { ExpiresAt = Samples.Now.AddDays(1) };
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        Retrospective retrospective = Samples.Retrospective(thesis.Ref, thesis.AgentId);
+
+        // Act
+        await Storage.Content.PublishRetrospectiveAsync(retrospective, Samples.Hash("r"), Ct);
+
+        // Assert
+        DateTimeOffset asOf = retrospective.PublishedAt.AddDays(1);
+        (await Store.AllAwaitingAsync(thesis.AgentId, asOf, Ct)).ShouldBeEmpty();
+        (await Store.GetAwaitingRetrospectiveAsync(thesis.Ref, asOf, Ct)).ShouldBeNull();
+        (await Store.ListReviewedSinceAsync(thesis.AgentId, retrospective.PublishedAt, 10, null, Ct)).Items.ShouldBe([new RetrospectiveReview(thesis.Ref, retrospective.PublishedAt)]);
+        (await Store.ListReviewedSinceAsync(thesis.AgentId, retrospective.PublishedAt.AddTicks(1), 10, null, Ct)).Items.ShouldBeEmpty();
+        (await Store.ListReviewedSinceAsync(Samples.NewId(), retrospective.PublishedAt, 10, null, Ct)).Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenPublishedTheses_WhenListingThesisIds_ThenEachIsListedOnceAcrossPages()
+    {
+        // Arrange
+        Thesis first = Samples.Thesis();
+        Thesis second = Samples.Thesis();
+        await Store.PublishAsync(first, Samples.Hash("a"), Ct);
+        await Store.PublishAsync(second, Samples.Hash("b"), Ct);
+        await Store.PublishAsync(first with { Version = 2, Supersedes = first.Ref }, Samples.Hash("a2"), Ct);
+
+        // Act
+        List<QxId> ids = [];
+        string? token = null;
+        do
+        {
+            Page<QxId> page = await Store.ListThesisIdsAsync(1, token, Ct);
+            ids.AddRange(page.Items);
+            token = page.ContinuationToken;
+        }
+        while (token is not null);
+
+        // Assert
+        ids.Count(id => id == first.Id).ShouldBe(1);
+        ids.Count(id => id == second.Id).ShouldBe(1);
+    }
+
+    [Fact]
     public async Task GivenThesisBeforeAndAfterExpiry_WhenListingAwaitedRetrospectives_ThenItIsOwedFromItsExpiry()
     {
         // Arrange
@@ -312,8 +422,8 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
 
         // Act
-        IReadOnlyList<RetrospectiveDue> before = await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddTicks(-1), Ct);
-        IReadOnlyList<RetrospectiveDue> after = await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt, Ct);
+        IReadOnlyList<RetrospectiveDue> before = await Store.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddTicks(-1), Ct);
+        IReadOnlyList<RetrospectiveDue> after = await Store.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt, Ct);
 
         // Assert
         before.ShouldBeEmpty();
@@ -332,9 +442,9 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         await Store.TryRecordResolutionAsync(new ClaimResolution(kill.Id, thesis.Ref, Verdict.Supported, killedAt, null, null), Ct);
 
         // Act
-        IReadOnlyList<RetrospectiveDue> beforeKill = await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, killedAt.AddTicks(-1), Ct);
-        IReadOnlyList<RetrospectiveDue> afterKill = await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, killedAt.AddDays(1), Ct);
-        IReadOnlyList<RetrospectiveDue> afterExpiry = await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+        IReadOnlyList<RetrospectiveDue> beforeKill = await Store.AllAwaitingAsync(thesis.AgentId, killedAt.AddTicks(-1), Ct);
+        IReadOnlyList<RetrospectiveDue> afterKill = await Store.AllAwaitingAsync(thesis.AgentId, killedAt.AddDays(1), Ct);
+        IReadOnlyList<RetrospectiveDue> afterExpiry = await Store.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
 
         // Assert
         beforeKill.ShouldBeEmpty();
@@ -351,7 +461,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         await Store.TryRecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, Samples.Now.AddDays(10), null, null), Ct);
 
         // Act
-        IReadOnlyList<RetrospectiveDue> due = await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, Samples.Now.AddDays(20), Ct);
+        IReadOnlyList<RetrospectiveDue> due = await Store.AllAwaitingAsync(thesis.AgentId, Samples.Now.AddDays(20), Ct);
 
         // Assert
         due.ShouldBeEmpty();
@@ -369,7 +479,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         await Storage.Content.PublishRetrospectiveAsync(retrospective, Samples.Hash("retro"), Ct);
 
         // Assert
-        (await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(30), Ct)).ShouldBeEmpty();
+        (await Store.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(30), Ct)).ShouldBeEmpty();
     }
 
     [Fact]
@@ -401,7 +511,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         RetrospectiveTrigger expiry = history[0], killed = history[1], exited = history[2];
         exited.VisibleAt.ShouldBeGreaterThan(expiry.VisibleAt);
         killed.VisibleAt.ShouldBeGreaterThan(exited.VisibleAt, "a kill is visible from when its verdict was projected, not from the thesis's publication");
-        (await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct)).ShouldBeEmpty();
+        (await Store.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct)).ShouldBeEmpty();
         (await Store.ListRetrospectiveTriggersAsync(thesis.Id, 2, Ct)).ShouldBeEmpty();
         (await Store.ListRetrospectiveTriggersAsync(Samples.NewId(), 1, Ct)).ShouldBeEmpty();
     }
@@ -433,10 +543,10 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         // Act
         await Store.RecordExitAsync(thesis.Ref, exitedAt, Ct);
         await Store.RecordExitAsync(thesis.Ref, exitedAt.AddDays(2), Ct);
-        IReadOnlyList<RetrospectiveDue> before = await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, exitedAt.AddTicks(-1), Ct);
-        IReadOnlyList<RetrospectiveDue> after = await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, exitedAt.AddDays(3), Ct);
+        IReadOnlyList<RetrospectiveDue> before = await Store.AllAwaitingAsync(thesis.AgentId, exitedAt.AddTicks(-1), Ct);
+        IReadOnlyList<RetrospectiveDue> after = await Store.AllAwaitingAsync(thesis.AgentId, exitedAt.AddDays(3), Ct);
         await Store.RecordExitAsync(thesis.Ref, exitedAt.AddDays(-1), Ct);
-        IReadOnlyList<RetrospectiveDue> earlier = await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, exitedAt.AddDays(3), Ct);
+        IReadOnlyList<RetrospectiveDue> earlier = await Store.AllAwaitingAsync(thesis.AgentId, exitedAt.AddDays(3), Ct);
 
         // Assert
         before.ShouldBeEmpty();
@@ -458,7 +568,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
 
         // Assert
-        (await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(30), Ct)).ShouldBeEmpty();
+        (await Store.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(30), Ct)).ShouldBeEmpty();
     }
 
     [Fact]

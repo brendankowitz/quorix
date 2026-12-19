@@ -335,14 +335,61 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         await storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(thesis.Ref, thesis.AgentId), Samples.Hash("r"), Ct);
         string partition = StorageKeys.ObjectPartition(thesis.AgentId);
         string row = StorageKeys.ThesisVersionRow(thesis.Ref);
-        await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, row) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks }, cancellationToken: Ct);
+        string index = StorageKeys.ObligationRow(thesis.ExpiresAt.UtcTicks, thesis.Ref);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, row) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks, ["ix"] = true }, cancellationToken: Ct);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, index) { ["th"] = $"{thesis.Id}:1" }, cancellationToken: Ct);
 
         // Act
-        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
 
         // Assert
         due.ShouldBeEmpty();
         (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, row, cancellationToken: Ct)).HasValue.ShouldBeFalse();
+        (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, index, cancellationToken: Ct)).HasValue.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenAnObligationProjectedBeforeTheIndexExisted_WhenTheIndexIsRepaired_ThenItIsListedOnce()
+    {
+        // Arrange: rewind a projected version to the shape before the obligation index: the row, no index row.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(
+            new TableEntity(partition, StorageKeys.ThesisVersionRow(thesis.Ref)) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks, ["hx"] = true }, TableUpdateMode.Replace, Ct);
+        await fixture.Tables.ByAgent.DeleteEntityAsync(partition, StorageKeys.ObligationRow(thesis.ExpiresAt.UtcTicks, thesis.Ref), cancellationToken: Ct);
+        DateTimeOffset after = thesis.ExpiresAt.AddDays(1);
+        IReadOnlyList<RetrospectiveDue> unindexed = await storage.Theses.AllAwaitingAsync(thesis.AgentId, after, Ct);
+
+        // Act
+        await storage.Theses.RepairRetrospectiveIndexAsync(thesis.Ref, Ct);
+        await storage.Theses.RepairRetrospectiveIndexAsync(thesis.Ref, Ct);
+
+        // Assert
+        unindexed.ShouldBeEmpty();
+        (await storage.Theses.AllAwaitingAsync(thesis.AgentId, after, Ct)).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt)]);
+    }
+
+    [Fact]
+    public async Task GivenAStaleIndexRowLeftByAnUnindexedRow_WhenAnEarlierTriggerIsProjected_ThenTheVersionIsListedOnceAtTheEarlierTime()
+    {
+        // Arrange: an obligation row without the index flag, and an index row at its expiry.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(
+            new TableEntity(partition, StorageKeys.ThesisVersionRow(thesis.Ref)) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks, ["hx"] = true }, TableUpdateMode.Replace, Ct);
+        DateTimeOffset exit = Samples.Now.AddDays(2);
+
+        // Act
+        await storage.Theses.RecordExitAsync(thesis.Ref, exit, Ct);
+        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+
+        // Assert
+        due.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Exit, exit)]);
+        (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, StorageKeys.ObligationRow(thesis.ExpiresAt.UtcTicks, thesis.Ref), cancellationToken: Ct)).HasValue.ShouldBeFalse();
     }
 
     [Fact]
@@ -362,10 +409,10 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
 
         // Act
-        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
         IReadOnlyList<RetrospectiveTrigger> repaired = await storage.Theses.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
         await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
-        await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+        await storage.Theses.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
         IReadOnlyList<RetrospectiveTrigger> again = await storage.Theses.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
 
         // Assert
@@ -405,7 +452,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         killed.At.ShouldBe(kill.ResolvedAt);
         killed.VisibleAt.ShouldBeGreaterThan(lost);
         killed.VisibleAt.ShouldBeGreaterThan(history.Single(t => t.Trigger == RetroTrigger.Expiry).VisibleAt);
-        (await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, kill.ResolvedAt.AddDays(1), Ct)).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, kill.ResolvedAt)]);
+        (await storage.Theses.AllAwaitingAsync(thesis.AgentId, kill.ResolvedAt.AddDays(1), Ct)).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, kill.ResolvedAt)]);
     }
 
     [Fact]

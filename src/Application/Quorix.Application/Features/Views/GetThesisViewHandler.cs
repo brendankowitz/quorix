@@ -249,7 +249,7 @@ public sealed class GetThesisViewHandler(
     // The version's recorded obligation (a kill or an exit makes it owed before expiry); expiry plus the
     // grace period when nothing has triggered one yet, or when its retrospective is already published.
     private async Task<DateTimeOffset> RetrospectiveDueByAsync(Thesis thesis, DateTimeOffset now, CancellationToken cancellationToken) =>
-        (await thesisStore.ListAwaitingRetrospectiveAsync(thesis.AgentId, now, cancellationToken)).FirstOrDefault(d => d.Thesis == thesis.Ref) is { } owed
+        await thesisStore.GetAwaitingRetrospectiveAsync(thesis.Ref, now, cancellationToken) is { } owed
             ? owed.DueBy
             : ThesisFacts.RetrospectiveDueBy(thesis);
 

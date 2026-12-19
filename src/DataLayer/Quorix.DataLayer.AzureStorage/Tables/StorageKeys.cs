@@ -161,6 +161,26 @@ public static class StorageKeys
     /// <summary>Prefix of the <see cref="ThesisVersionRow"/> rows.</summary>
     public const string ThesisVersionPrefix = "tv:";
 
+    /// <summary>
+    /// <c>ByAgent</c>: the obligation index, one row per unreviewed version with a trigger time, keyed by its earliest
+    /// trigger so the versions owed at a time are one range of keys. Kept in one transaction with its <see cref="ThesisVersionRow"/>.
+    /// </summary>
+    public static string ObligationRow(long owedTicks, VersionRef thesis) =>
+        string.Create(CultureInfo.InvariantCulture, $"{ObligationPrefix}{owedTicks:D19}:{thesis.Id}:{thesis.Version:D6}");
+
+    /// <summary>Prefix of the <see cref="ObligationRow"/> rows.</summary>
+    public const string ObligationPrefix = "td:";
+
+    /// <summary>
+    /// <c>ByAgent</c>: one row per reviewed version, keyed by the retrospective's publication time, written before the
+    /// version is marked reviewed (the digest reads it). Never pruned.
+    /// </summary>
+    public static string ReviewIndexRow(long reviewedTicks, VersionRef thesis) =>
+        string.Create(CultureInfo.InvariantCulture, $"{ReviewIndexPrefix}{reviewedTicks:D19}:{thesis.Id}:{thesis.Version:D6}");
+
+    /// <summary>Prefix of the <see cref="ReviewIndexRow"/> rows.</summary>
+    public const string ReviewIndexPrefix = "tr:";
+
     /// <summary><c>ByInstrument</c>: the instrument key. <c>/</c> is not allowed in a key, so it is written as <c>!</c>, which no symbol contains.</summary>
     public static string InstrumentPartition(InstrumentRef instrument) => instrument.ToString().Replace('/', '!');
 

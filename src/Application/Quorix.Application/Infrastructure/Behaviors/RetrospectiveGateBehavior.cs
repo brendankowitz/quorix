@@ -3,6 +3,7 @@
 
 using Medino;
 using Quorix.Application.Infrastructure.Pipeline;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Domain.Storage;
 
@@ -22,9 +23,9 @@ public sealed class RetrospectiveGateBehavior<TRequest, TResponse>(IThesisStore 
         ArgumentNullException.ThrowIfNull(next);
 
         DateTimeOffset now = timeProvider.GetUtcNow();
-        IReadOnlyList<RetrospectiveDue> owed = await theses.ListAwaitingRetrospectiveAsync(request.AgentId, now, cancellationToken);
-        RetrospectiveDue[] overdue = [.. owed.Where(d => d.IsOverdueAt(now)).OrderBy(d => d.OwedSince)];
-        if (overdue.Length > 0)
+        // Earliest owed first, so the overdue ones lead and the read stops at the first that is not overdue.
+        (IReadOnlyList<RetrospectiveDue> overdue, _) = await OwedRetrospectives.ReadAsync(theses, request.AgentId, now, 3, d => !d.IsOverdueAt(now), cancellationToken);
+        if (overdue.Count > 0)
         {
             string list = string.Join(", ", overdue.Take(3).Select(d => $"th_{d.Thesis.Id} v{d.Thesis.Version}"));
             return TResponse.FromFailure(new QxError(

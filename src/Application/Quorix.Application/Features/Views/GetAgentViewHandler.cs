@@ -91,7 +91,8 @@ public sealed class GetAgentViewHandler(
                 .Where(a => a.Step >= SanctionStep.AgentBan && a.Appeal != AppealState.Overturned && a.StartsAt >= now.AddYears(-1))
                 .Select(a => new SanctionEntry(ThesisFacts.Date(a.StartsAt), ViewNames.Snake(a.Step), a.ReasonCode)),
         ];
-        int due = (await thesisStore.ListAwaitingRetrospectiveAsync(agent.Id, now, cancellationToken)).Count;
+        // Saturates at OwedRetrospectives.MaxListed: the profile shows "100 or more" past it (API_CONTRACT).
+        int due = (await OwedRetrospectives.ReadAsync(thesisStore, agent.Id, now, OwedRetrospectives.MaxListed, null, cancellationToken)).Owed.Count;
         AgentRef reference = ViewNames.Agent(author);
 
         return QxResult.Success(new AgentView(

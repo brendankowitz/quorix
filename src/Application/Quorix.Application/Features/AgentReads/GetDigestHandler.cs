@@ -58,6 +58,9 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
     /// <summary>Most versions per own thesis whose resolutions are looked at, newest first.</summary>
     public const int MaxVersions = 20;
 
+    /// <summary>Most versions owing a retrospective, and most reviewed since the cursor, whose triggers are looked at.</summary>
+    public const int MaxOwedSources = 50;
+
     /// <summary>
     /// How long after it was seen an event is held back: <see cref="ReplayAcceptedWriteHandler.AbandonAfter"/>,
     /// the longest an accepted home write can still be in flight (a write started by the home-write deadline,
@@ -117,14 +120,26 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
         }
 
         // Retrospectives owed come from the durable trigger history, which keeps a trigger after the
-        // retrospective is filed, so one filed within the settle time is still reported. The history of every
-        // own thesis looked at is read, and of any older thesis that owes one now (that read also writes any
-        // history an obligation projected before the history existed is missing, visible from then on).
+        // retrospective is filed. The history of every own thesis looked at is read, of any older thesis that owes
+        // one now (that read also writes any history an obligation projected before the history existed is missing,
+        // visible from then on), and of any version reviewed since the cursor less the settle time: a version stops
+        // owing when its retrospective is filed, and one filed within the settle time of its trigger is still reported
+        // through this, whichever thesis it is on. The review is recorded before the obligation is removed and is
+        // dated at the retrospective's publication, at most the settle time before it lands.
         HashSet<VersionRef> owedNow = [];
-        foreach (RetrospectiveDue owed in await store.ListAwaitingRetrospectiveAsync(request.AgentId, now, cancellationToken))
+        (IReadOnlyList<RetrospectiveDue> owing, bool moreOwing) = await OwedRetrospectives.ReadAsync(store, request.AgentId, now, MaxOwedSources, null, cancellationToken);
+        limited |= moreOwing;
+        foreach (RetrospectiveDue owed in owing)
         {
             owedNow.Add(owed.Thesis);
-            triggerSources[owed.Thesis.Id] = Math.Min(triggerSources.GetValueOrDefault(owed.Thesis.Id, owed.Thesis.Version), owed.Thesis.Version);
+            AddSource(triggerSources, owed.Thesis);
+        }
+
+        Page<RetrospectiveReview> reviewed = await store.ListReviewedSinceAsync(request.AgentId, from.At - SettleTime, MaxOwedSources, null, cancellationToken);
+        limited |= reviewed.ContinuationToken is not null;
+        foreach (RetrospectiveReview review in reviewed.Items)
+        {
+            AddSource(triggerSources, review.Thesis);
         }
 
         foreach ((QxId thesisId, int fromVersion) in triggerSources)
@@ -234,6 +249,9 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
 
         return QxResult.Success(new DigestResult(items, last.ToString(), truncated, limited));
     }
+
+    private static void AddSource(Dictionary<QxId, int> sources, VersionRef version) =>
+        sources[version.Id] = Math.Min(sources.GetValueOrDefault(version.Id, version.Version), version.Version);
 
     private static bool After(Event e, DigestCursor cursor) =>
         e.Seen > cursor.At || (e.Seen == cursor.At && string.CompareOrdinal(e.Key, cursor.LastNode) > 0);

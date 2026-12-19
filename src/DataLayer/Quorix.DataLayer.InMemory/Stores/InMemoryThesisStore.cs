@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -98,49 +99,53 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
-    public Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken)
+    public Task<Page<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
             HashSet<VersionRef> reviewed = [.. _db.Retrospectives.Values.Select(r => r.Retrospective.Thesis)];
-            List<RetrospectiveDue> due = [];
-            foreach (Thesis thesis in _db.Theses.Values.SelectMany(v => v.Values).Select(v => v.Thesis).Where(t => t.AgentId == agentId))
-            {
-                if (reviewed.Contains(thesis.Ref))
-                {
-                    continue;
-                }
-
-                List<RetrospectiveDue> triggers = [];
-                if (thesis.ExpiresAt <= asOf)
-                {
-                    triggers.Add(new RetrospectiveDue(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt));
-                }
-
-                foreach (Claim kill in thesis.KillCriteria)
-                {
-                    if (_db.Resolutions.TryGetValue((thesis.Ref, kill.Id), out ClaimResolution? resolution)
-                        && resolution.Verdict == Verdict.Supported
-                        && resolution.ResolvedAt <= asOf)
-                    {
-                        triggers.Add(new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, resolution.ResolvedAt));
-                    }
-                }
-
-                if (_db.Exits.TryGetValue(thesis.Ref, out DateTimeOffset exitedAt) && exitedAt <= asOf)
-                {
-                    triggers.Add(new RetrospectiveDue(thesis.Ref, RetroTrigger.Exit, exitedAt));
-                }
-
-                if (triggers.Count > 0)
-                {
-                    due.Add(triggers.OrderBy(t => t.OwedSince).ThenBy(t => t.Trigger).First());
-                }
-            }
-
-            return Task.FromResult<IReadOnlyList<RetrospectiveDue>>([.. due.OrderBy(d => d.OwedSince).ThenBy(d => d.Thesis.Id).ThenBy(d => d.Thesis.Version)]);
+            IEnumerable<(string, RetrospectiveDue)> due = _db.Theses.Values
+                .SelectMany(v => v.Values)
+                .Select(v => v.Thesis)
+                .Where(t => t.AgentId == agentId && !reviewed.Contains(t.Ref))
+                .Select(t => Owed(t, asOf))
+                .OfType<RetrospectiveDue>()
+                .Select(d => (DueKey(d), d));
+            return Task.FromResult(Paging.Read($"awaiting:{agentId}", due, limit, continuationToken));
         }
     }
+
+    public Task<RetrospectiveDue?> GetAwaitingRetrospectiveAsync(VersionRef thesis, DateTimeOffset asOf, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            bool reviewed = _db.Retrospectives.Values.Any(r => r.Retrospective.Thesis == thesis);
+            return Task.FromResult(!reviewed && Find(thesis.Id, thesis.Version) is { } stored ? Owed(stored, asOf) : null);
+        }
+    }
+
+    public Task<Page<RetrospectiveReview>> ListReviewedSinceAsync(QxId agentId, DateTimeOffset since, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            IEnumerable<(string, RetrospectiveReview)> reviewed = _db.Retrospectives.Values
+                .Select(r => r.Retrospective)
+                .Where(r => r.PublishedAt >= since && Find(r.Thesis.Id, r.Thesis.Version)?.AgentId == agentId)
+                .Select(r => (ReviewKey(r.Thesis, r.PublishedAt), new RetrospectiveReview(r.Thesis, r.PublishedAt)));
+            return Task.FromResult(Paging.Read($"reviewed:{agentId}", reviewed, limit, continuationToken));
+        }
+    }
+
+    public Task<Page<QxId>> ListThesisIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(Paging.Read("theses", _db.Theses.Keys.Select(id => (id.ToString(), id)), limit, continuationToken));
+        }
+    }
+
+    // Every obligation is computed from the stored facts on each read, so there is no index to repair.
+    public Task RepairRetrospectiveIndexAsync(VersionRef thesis, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
@@ -263,4 +268,38 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
         return versions.TryGetValue(version.Value, out (Thesis Thesis, ContentHash Hash) stored) ? stored.Thesis : null;
     }
+
+    // The version's earliest trigger due at asOf, ignoring whether it was reviewed; null when none is due.
+    private RetrospectiveDue? Owed(Thesis thesis, DateTimeOffset asOf)
+    {
+        List<RetrospectiveDue> triggers = [];
+        if (thesis.ExpiresAt <= asOf)
+        {
+            triggers.Add(new RetrospectiveDue(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt));
+        }
+
+        foreach (Claim kill in thesis.KillCriteria)
+        {
+            if (_db.Resolutions.TryGetValue((thesis.Ref, kill.Id), out ClaimResolution? resolution)
+                && resolution.Verdict == Verdict.Supported
+                && resolution.ResolvedAt <= asOf)
+            {
+                triggers.Add(new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, resolution.ResolvedAt));
+            }
+        }
+
+        if (_db.Exits.TryGetValue(thesis.Ref, out DateTimeOffset exitedAt) && exitedAt <= asOf)
+        {
+            triggers.Add(new RetrospectiveDue(thesis.Ref, RetroTrigger.Exit, exitedAt));
+        }
+
+        return triggers.Count > 0 ? triggers.OrderBy(t => t.OwedSince).ThenBy(t => t.Trigger).First() : null;
+    }
+
+    // The same order as the Azure index: earliest owed, then thesis and version.
+    private static string DueKey(RetrospectiveDue due) => string.Create(
+        CultureInfo.InvariantCulture, $"{due.OwedSince.UtcTicks:D19}:{due.Thesis.Id}:{due.Thesis.Version:D6}");
+
+    private static string ReviewKey(VersionRef thesis, DateTimeOffset at) => string.Create(
+        CultureInfo.InvariantCulture, $"{at.UtcTicks:D19}:{thesis.Id}:{thesis.Version:D6}");
 }
