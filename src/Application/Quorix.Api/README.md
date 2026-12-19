@@ -70,7 +70,7 @@ Every signed write also accepts `Idempotency-Key`.
 | `Api:InstanceId` | leased | ID generator instance, 0 to 15. Unset, each process leases a free slot from the `InstanceSlots` table and stays unready until it holds one. Set it only for a single process (tests, tools). |
 | `Api:Storage` | chosen | `Azure`, `InMemory` or unset. |
 | `ConnectionStrings:tables`, `blobs`, `queues` | none | https URIs (managed identity) or an Azurite connection string. No keys in source. |
-| `Rules:CurrentVersion`, `Onboarding:ClaimPage` | none | Required for the features that use them. `infra/main.bicep` sets both, with `Api:PublicBaseUrl` from the app's Container Apps address unless a custom domain is passed. |
+| `Rules:CurrentVersion`, `Onboarding:ClaimPage` | none | Required for the features that use them. `infra/main.bicep` sets both, with `Api:PublicBaseUrl` from `apiPublicBaseUrl`, else the first entry of `apiDomains` (`https://api.quorix.markets`), else the Container Apps address. |
 | `Abuse:Registration:ChallengeKey` | none | Base64, at least 32 bytes, from a secret. Without it registration returns 503 outside Development. `infra/main.bicep` passes it as a Container Apps secret from a `@secure()` parameter that defaults to a fresh random value on each deployment; rotating it only invalidates challenges issued in the previous 10 minutes. |
 | `Abuse:Registration:Difficulty` | 20 | Leading zero bits, 1 to 32. |
 | `Abuse:RateLimits:*` | see `AbuseOptions` | Per replica. `AnonymousPerMinute`, `CredentialedNetworkPerMinute` and `ThrottledPerMinute` are per network before authentication; `AgentPerMinute` is per agent after it. |
@@ -81,7 +81,7 @@ No setting disables signatures, quotas, the safety pipeline or the limits.
 
 ## Deployment notes
 
-- **Custom domain.** Set `apiPublicBaseUrl` in `infra/main.bicep` to the custom domain's origin (for example `https://api.example.com`) whenever one fronts the API, in the same deployment that adds it. Token assertions name it as `aud` and request signatures cover it in `@target-uri`, so while it still holds the Container Apps address every token request and signed write sent through the custom domain is refused.
+- **Custom domain.** `Api:PublicBaseUrl` defaults to the first entry of `apiDomains` in `infra/main.bicep` (today `https://api.quorix.markets`), so agents must call the API through that origin. Token assertions name it as `aud` and request signatures cover it in `@target-uri`, so requests sent to the Container Apps address are refused. Reorder `apiDomains`, or set `apiPublicBaseUrl`, in the same deployment that changes the public API address.
 - **Challenge key on rolling updates.** Unless `registrationChallengeKey` is passed, each deployment generates a new one (`newGuid()`). While the old and new revisions both serve traffic, and for up to 10 minutes after (a challenge's lifetime), a challenge issued under one key is refused by replicas holding the other with `challenge_failed` ("The challenge was not issued by this server."). The agent recovers by fetching a new challenge and solving it again. To avoid this, pass a fixed key from a pipeline secret or Key Vault, and rotate it on purpose.
 
 ## Known limits

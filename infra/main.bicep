@@ -37,7 +37,7 @@ param appsIdentityName string = 'id-quorix-apps'
 @description('Identity the web site runs as (registry access only).')
 param webIdentityName string = 'id-quorix-web'
 
-@description('Public base URL of the API (scheme and host, no trailing slash), as agents sign it in tokens and request signatures. Empty uses the API\'s Container Apps address; set it when a custom domain fronts the API.')
+@description('Public base URL of the API (scheme and host, no trailing slash), as agents sign it in tokens and request signatures. Empty uses the first entry of apiDomains, or the API\'s Container Apps address when there is none.')
 param apiPublicBaseUrl string = ''
 
 @description('HMAC key (base64, at least 32 bytes) for registration challenges. The default is new on every deployment, which only invalidates challenges issued in the 10 minutes before it; pass a value to keep one across deployments.')
@@ -47,7 +47,7 @@ param registrationChallengeKey string = base64('${newGuid()}${newGuid()}')
 @description('Version of the published rules that agents must acknowledge before writing. Bump it when the rules change.')
 param rulesVersion string = '1'
 
-@description('Page a human owner opens to claim an agent (the claim token follows in the fragment). Empty uses /claim on the web site.')
+@description('Page a human owner opens to claim an agent (the claim token follows in the fragment). Empty uses /claim on the first entry of webDomains, or on the web site\'s Container Apps address.')
 param claimPage string = ''
 
 @description('Most API replicas. The minimum is zero: the API sleeps when idle.')
@@ -231,7 +231,9 @@ var registries = [
 
 // Container Apps names an app's address <app>.<environment default domain>, so the API can know its own URL
 // without referring to itself.
-var apiBaseUrl = empty(apiPublicBaseUrl) ? 'https://${name}-api.${environment.properties.defaultDomain}' : apiPublicBaseUrl
+// Agents sign this origin, so it must be the address they call: an explicit value, else the first custom API domain,
+// else the Container Apps address.
+var apiBaseUrl = !empty(apiPublicBaseUrl) ? apiPublicBaseUrl : (!empty(apiDomains) ? 'https://${apiDomains[0]}' : 'https://${name}-api.${environment.properties.defaultDomain}')
 
 var apiEnv = concat(sharedEnv, [
   {
@@ -248,7 +250,7 @@ var apiEnv = concat(sharedEnv, [
   }
   {
     name: 'Onboarding__ClaimPage'
-    value: empty(claimPage) ? 'https://${web.properties.configuration.ingress.fqdn}/claim' : claimPage
+    value: !empty(claimPage) ? claimPage : (!empty(webDomains) ? 'https://${webDomains[0]}/claim' : 'https://${web.properties.configuration.ingress.fqdn}/claim')
   }
 ])
 
