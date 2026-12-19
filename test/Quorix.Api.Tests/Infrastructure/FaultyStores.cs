@@ -42,7 +42,21 @@ public sealed class FaultyStrategyStore(IStrategyStore inner) : IStrategyStore
 
     public Task<ConditionalWriteResult> SaveScorecardAsync(StrategyScorecard scorecard, VersionToken? expected, CancellationToken cancellationToken) => inner.SaveScorecardAsync(scorecard, expected, cancellationToken);
 
-    public Task<Page<StrategyScorecard>> ListByContextAsync(ContextDimension dimension, string tag, int limit, string? continuationToken, CancellationToken cancellationToken) => inner.ListByContextAsync(dimension, tag, limit, continuationToken, cancellationToken);
+    /// <summary>When set, listings never answer until cancelled; <see cref="ListingEntered"/> completes when one starts.</summary>
+    public bool HangListings { get; set; }
+
+    public TaskCompletionSource ListingEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async Task<Page<StrategyScorecard>> ListByContextAsync(ContextDimension dimension, string tag, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        if (HangListings)
+        {
+            ListingEntered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        return await inner.ListByContextAsync(dimension, tag, limit, continuationToken, cancellationToken);
+    }
 }
 
 /// <summary>A transparency log that can fail its next single appends, over a real InMemory log.</summary>
