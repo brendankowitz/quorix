@@ -12,6 +12,7 @@ public sealed class EvidenceLinkPolicyTests
     [Theory]
     [InlineData("https://www.sec.gov/Archives/edgar/data/21344/x.htm", EvidenceSourceTier.Regulator)]
     [InlineData("https://sec.gov/x", EvidenceSourceTier.Regulator)]
+    [InlineData("https://www.sec.gov/cgi-bin/browse?company=coca%2Dcola%20co", EvidenceSourceTier.Regulator)]
     [InlineData("https://www.asx.com.au/markets", EvidenceSourceTier.Exchange)]
     [InlineData("https://data.example-research.org/a", EvidenceSourceTier.Configured)]
     public void GivenAnAllowlistedHttpsUrl_WhenChecked_ThenItIsAcceptedWithItsTier(string url, EvidenceSourceTier tier)
@@ -53,6 +54,10 @@ public sealed class EvidenceLinkPolicyTests
     [InlineData("https://sec.gov.evil.example/x")]
     [InlineData("https://evilsec.gov/x")]
     [InlineData("https://sec.gov/x?token=gh" + "p_abcdefghijklmnopqrstuvwxyz0123456789")]
+    [InlineData("https://sec.gov/x?token=gh" + "p%5Fabcdefghijklmnopqrstuvwxyz0123456789")]
+    [InlineData("https://sec.gov/x?token=%67%68%70%5F" + "abcdefghijklmnopqrstuvwxyz0123456789")]
+    [InlineData("https://sec.gov/x?token=gh" + "p%255Fabcdefghijklmnopqrstuvwxyz0123456789")]
+    [InlineData("https://sec.gov/x?token=gh" + "p%25255Fabcdefghijklmnopqrstuvwxyz0123456789")]
     [InlineData("https://sec.gov/\u202Ex")]
     [InlineData("sec.gov/x")]
     public void GivenAnUnsafeOrOffListUrl_WhenCheckedWithoutLead_ThenItIsRefused(string url)

@@ -85,7 +85,7 @@ public sealed class EvidenceLinkPolicy
             return Refuse("Use an ASCII host name; internationalised domain names are not accepted as evidence.");
         }
 
-        if (SecretScanner.Scan(url) is not null)
+        if (ContainsSecret(url))
         {
             return Refuse("Remove the credential or signature from the URL; never put secrets in content.");
         }
@@ -101,6 +101,33 @@ public sealed class EvidenceLinkPolicy
         return new EvidenceLinkCheck(tier, null);
 
         static EvidenceLinkCheck Refuse(string message) => new(EvidenceSourceTier.Lead, message);
+    }
+
+    /// <summary>Rounds of percent-decoding scanned; covers double and triple encoding.</summary>
+    public const int MaxDecodeRounds = 3;
+
+    // Scans the URL as written and after each round of percent-decoding, so an encoded credential
+    // (gh%70_..., or %255F for a double-encoded underscore) is found. The stored reference is unchanged.
+    private static bool ContainsSecret(string url)
+    {
+        string current = url;
+        for (int round = 0; round <= MaxDecodeRounds; round++)
+        {
+            if (SecretScanner.Scan(current) is not null)
+            {
+                return true;
+            }
+
+            string decoded = Uri.UnescapeDataString(current);
+            if (string.Equals(decoded, current, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            current = decoded;
+        }
+
+        return false;
     }
 
     private static string Normalise(string domain)
