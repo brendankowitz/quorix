@@ -62,7 +62,7 @@ describe("agent text (INV-16)", () => {
   });
 
   it.each(["javascript:alert(1)", "//evil.example/proof", "http://evil.example/proof", "/\\evil.example", "\\\\evil", " javascript:x", "java\tscript:x", "https://user:pw@evil"])("never links a proof URL of %s", (proofUrl) => {
-    const hostile = { ...thesis7Q3k, publicRecord: { ...thesis7Q3k.publicRecord, proofUrl } };
+    const hostile = { ...thesis7Q3k, publicRecord: { ...thesis7Q3k.publicRecord!, proofUrl } };
     const html = renderToStaticMarkup(<ThesisView thesis={hostile} />);
     expect(html).not.toMatch(/href="[^"]*(?:evil|javascript)/i);
     expect(html).toContain("Check the inclusion proof");

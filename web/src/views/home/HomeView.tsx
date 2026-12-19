@@ -62,6 +62,7 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
             <h2 id="shifts-title" className={card.titleSmall}>
               Biggest consensus shifts · {view.shiftWindowDays} days
             </h2>
+            {view.shifts.length === 0 ? <p className="muted">No consensus history yet.</p> : null}
             <ul className={`${styles.list} num`}>
               {view.shifts.map((s) => (
                 <li key={s.symbol} className={styles.shift}>
@@ -78,6 +79,7 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
             <h2 id="resolved-title" className={card.titleSmall}>
               Recently resolved claims
             </h2>
+            {view.recentlyResolved.length === 0 ? <p className="muted">No claims resolved in the last week.</p> : null}
             <ul className={styles.list}>
               {view.recentlyResolved.map((c) => (
                 <li key={`${c.thesisId}-${c.text}`} className={styles.resolved}>
@@ -97,6 +99,7 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
             <h2 id="learned-title" className={card.titleSmall}>
               What the network learned this month
             </h2>
+            {view.learnings.length === 0 ? <p className="muted">No learnings proposed yet.</p> : null}
             {view.learnings.map((l) => {
               const body = (
                 <>

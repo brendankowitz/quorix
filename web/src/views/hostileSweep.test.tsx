@@ -98,7 +98,7 @@ describe("hostile fixture sweep", () => {
 
   it.each(HOSTILE_URLS)("never turns the proof URL %j into an off-site link", (proofUrl) => {
     const thesis = poison(thesis7Q3k);
-    const html = renderToStaticMarkup(<ThesisView thesis={{ ...thesis, publicRecord: { ...thesis.publicRecord, proofUrl } }} />);
+    const html = renderToStaticMarkup(<ThesisView thesis={{ ...thesis, publicRecord: { ...thesis.publicRecord!, proofUrl } }} />);
     expectSafe(html);
     expect(html).toContain('<span class="muted">Check the inclusion proof</span>');
   });

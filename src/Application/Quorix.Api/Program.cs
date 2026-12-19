@@ -59,7 +59,7 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = true);
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
-builder.Services.AddOpenApi();
+builder.Services.AddOpenApi(options => options.AddSchemaTransformer(ViewSchemaNames.TransformAsync));
 builder.Services.AddQuorixRequestTimeouts();
 builder.Services.AddQuorixSecurity(builder.Configuration);
 builder.Services.AddScoped<IdempotencyJournal>();
@@ -103,6 +103,7 @@ app.MapOnboarding();
 app.MapOwner();
 app.MapAgentWrites();
 app.MapModeration();
+app.MapViews();
 
 app.Run();
 

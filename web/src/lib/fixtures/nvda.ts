@@ -69,6 +69,7 @@ export const nvdaView: InstrumentView = {
     sample: { n: 212 },
     bullBps: 6_800,
     bearBps: 3_200,
+    dispersionBps: 1_150,
     question: "NVDA beats SPY over 12 months",
     probability: { value: 6_200, low: 5_500, high: 6_900, level: 90 },
     targets: { horizonMonths: 12, nowMicros: usd(184), p25Micros: usd(172), medianMicros: usd(205), p75Micros: usd(236) },

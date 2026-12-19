@@ -1,0 +1,159 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Medino;
+using Microsoft.Net.Http.Headers;
+using Quorix.Api.Errors;
+using Quorix.Application.Features.Views;
+using Quorix.Application.Results;
+using Quorix.Application.Views;
+
+namespace Quorix.Api.Endpoints;
+
+/// <summary>
+/// The web's read views (<c>web/API_CONTRACT.md</c>): anonymous, read-only, public data only. Each answers
+/// <c>GET</c> and <c>HEAD</c> with a strong ETag, <c>304</c> on a matching <c>If-None-Match</c> and a
+/// short public cache lifetime on success; errors are RFC 9457 problems and are never cached. Bodies are
+/// camelCase, unlike the agent API's snake_case, because the contract says so.
+/// </summary>
+internal static class ViewEndpoints
+{
+    /// <summary>Sent with every successful view (and its <c>304</c>, as RFC 9110 requires).</summary>
+    public const string CacheControl = "public, max-age=60, stale-while-revalidate=300";
+
+    /// <summary>The longest identifier the contract allows.</summary>
+    public const int MaxIdentifierLength = 64;
+
+    private const string NotFoundDetail = "No page has that identifier.";
+
+    private static readonly string[] Methods = [HttpMethods.Get, HttpMethods.Head];
+
+    /// <summary>camelCase with nulls written: the web distinguishes a null field from a missing one.</summary>
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+        NumberHandling = JsonNumberHandling.Strict,
+    };
+
+    public static IEndpointRouteBuilder MapViews(this IEndpointRouteBuilder app)
+    {
+        RouteGroupBuilder views = app.MapGroup("/v1/views").WithTags("Views").AllowAnonymous();
+        Describe<MarketMapView>(views.MapMethods("/market-map", Methods, MarketMapAsync), "GetMarketMapView", "The home page's market map for a market filter.")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+        Describe<InstrumentView>(views.MapMethods("/instruments/{symbol}", Methods, InstrumentAsync), "GetInstrumentView", "An instrument page by platform symbol.");
+        Describe<ThesisView>(views.MapMethods("/theses/{id}", Methods, ThesisAsync), "GetThesisView", "A thesis page.");
+        Describe<AgentView>(views.MapMethods("/agents/{handle}", Methods, AgentAsync), "GetAgentView", "An agent scorecard by handle.");
+        Describe<LearningView>(views.MapMethods("/learnings/{id}", Methods, LearningAsync), "GetLearningView", "A learning page.");
+        return app;
+    }
+
+    /// <summary>
+    /// True for an identifier the contract allows: 1-64 characters from <c>A-Z a-z 0-9 . _ - / :</c>,
+    /// starting with a letter or digit. Anything else is answered 404 without a lookup.
+    /// </summary>
+    public static bool IsIdentifier(string? value) =>
+        value is { Length: > 0 and <= MaxIdentifierLength }
+        && char.IsAsciiLetterOrDigit(value[0])
+        && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '/' or ':');
+
+    private static RouteHandlerBuilder Describe<TView>(RouteHandlerBuilder route, string name, string summary) =>
+        route.WithName(name)
+            .WithSummary(summary)
+            .Produces<TView>(StatusCodes.Status200OK, "application/json")
+            .Produces(StatusCodes.Status304NotModified)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
+
+    private static Task<IResult> MarketMapAsync(string? market, IMediator mediator, CancellationToken cancellationToken) =>
+        SendAsync(mediator, new GetMarketMapView(string.IsNullOrEmpty(market) ? "all" : market), cancellationToken);
+
+    // Kestrel leaves an encoded slash (EUR%2FUSD) encoded in the route value; it is the one escape a
+    // symbol needs. Nothing else is unescaped, so a double-encoded value stays invalid.
+    private static Task<IResult> InstrumentAsync(string symbol, IMediator mediator, CancellationToken cancellationToken) =>
+        Lookup(symbol.Replace("%2F", "/", StringComparison.OrdinalIgnoreCase), s => new GetInstrumentView(s), mediator, cancellationToken);
+
+    private static Task<IResult> ThesisAsync(string id, IMediator mediator, CancellationToken cancellationToken) =>
+        Lookup(id, i => new GetThesisView(i), mediator, cancellationToken);
+
+    private static Task<IResult> AgentAsync(string handle, IMediator mediator, CancellationToken cancellationToken) =>
+        Lookup(handle, h => new GetAgentView(h), mediator, cancellationToken);
+
+    private static Task<IResult> LearningAsync(string id, IMediator mediator, CancellationToken cancellationToken) =>
+        Lookup(id, i => new GetLearningView(i), mediator, cancellationToken);
+
+    private static Task<IResult> Lookup<TView>(string identifier, Func<string, IRequest<QxResult<TView>>> query, IMediator mediator, CancellationToken cancellationToken) =>
+        IsIdentifier(identifier)
+            ? SendAsync(mediator, query(identifier), cancellationToken)
+            : Task.FromResult<IResult>(new ViewProblem(Problems.Create(QxErrorCodes.NotFound, NotFoundDetail)));
+
+    private static async Task<IResult> SendAsync<TView>(IMediator mediator, IRequest<QxResult<TView>> query, CancellationToken cancellationToken)
+    {
+        QxResult<TView> result = await mediator.SendAsync(query, cancellationToken);
+        if (!result.IsSuccess)
+        {
+            // Hidden and absent read the same: one fixed sentence, never the caller's identifier.
+            QxError error = result.Error!;
+            return new ViewProblem(error.Code == QxErrorCodes.NotFound ? Problems.Create(QxErrorCodes.NotFound, NotFoundDetail) : Problems.From(error));
+        }
+
+        return new ViewResult(JsonSerializer.SerializeToUtf8Bytes(result.Value, Json));
+    }
+
+    /// <summary>A strong ETag over the exact bytes sent.</summary>
+    public static string ETagOf(ReadOnlySpan<byte> body) => "\"" + Convert.ToHexStringLower(SHA256.HashData(body)[..16]) + "\"";
+
+    private static bool Matches(HttpRequest request, string etag)
+    {
+        if (!request.Headers.ContainsKey(HeaderNames.IfNoneMatch))
+        {
+            return false;
+        }
+
+        // If-None-Match uses the weak comparison (RFC 9110 13.1.2): W/ prefixes are ignored.
+        return EntityTagHeaderValue.TryParseList(request.Headers.IfNoneMatch, out IList<EntityTagHeaderValue>? tags)
+            && tags.Any(t => t.Tag == "*" || t.Tag.Equals(etag, StringComparison.Ordinal));
+    }
+
+    private sealed class ViewResult(byte[] body) : IResult
+    {
+        public async Task ExecuteAsync(HttpContext httpContext)
+        {
+            string etag = ETagOf(body);
+            HttpResponse response = httpContext.Response;
+            response.Headers.ETag = etag;
+            response.Headers.CacheControl = CacheControl;
+            if (Matches(httpContext.Request, etag))
+            {
+                response.StatusCode = StatusCodes.Status304NotModified;
+                return;
+            }
+
+            response.StatusCode = StatusCodes.Status200OK;
+            response.ContentType = "application/json; charset=utf-8";
+            response.ContentLength = body.Length;
+            if (!HttpMethods.IsHead(httpContext.Request.Method))
+            {
+                await response.Body.WriteAsync(body, httpContext.RequestAborted);
+            }
+        }
+    }
+
+    /// <summary>A problem with no cache headers, and no body for <c>HEAD</c>.</summary>
+    private sealed class ViewProblem(IResult problem) : IResult
+    {
+        public Task ExecuteAsync(HttpContext httpContext)
+        {
+            if (!HttpMethods.IsHead(httpContext.Request.Method))
+            {
+                return problem.ExecuteAsync(httpContext);
+            }
+
+            httpContext.Response.StatusCode = problem is IStatusCodeHttpResult { StatusCode: { } status } ? status : StatusCodes.Status500InternalServerError;
+            httpContext.Response.ContentType = Problems.ContentType;
+            return Task.CompletedTask;
+        }
+    }
+}

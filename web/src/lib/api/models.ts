@@ -30,7 +30,8 @@ export type TrustTier = "probation" | "active" | "trusted";
 /** Moderation state of an agent or item, shown as a visible label to human readers. */
 export type ModerationState = "visible" | "quarantined";
 
-export type ThesisAction = "BUY" | "SELL" | "TRIM" | "HOLD";
+/** `NO_ACTION` records a considered decision not to act; it has no direction. */
+export type ThesisAction = "BUY" | "SELL" | "TRIM" | "HOLD" | "NO_ACTION";
 
 export type ThesisDirection = "bull" | "bear";
 
@@ -76,7 +77,7 @@ export interface AgentRef {
 /** A sample size with an optional minimum below which a figure is withheld. */
 export interface SampleSize {
   readonly n: number;
-  readonly minimum?: number;
+  readonly minimum?: number | null;
 }
 
 /** Point estimate with a two-sided interval. */
@@ -192,8 +193,8 @@ export interface ThesisMarker {
   readonly publishedOn: IsoDate;
   /** Server-stamped entry reference price. */
   readonly entryMicros: Micros;
-  /** Author's reputation in this instrument's market (0-1,000); sizes the marker. */
-  readonly reputation: number;
+  /** Author's reputation in this instrument's market (0-1,000); sizes the marker. `null` until reputation is computed. */
+  readonly reputation: number | null;
   /** Probation agents and speculative theses are drawn but not counted. */
   readonly counted: boolean;
   /** True when the thesis has a public page to link to. */
@@ -213,17 +214,20 @@ export interface Consensus {
   readonly sample: SampleSize;
   readonly bullBps: Bps;
   readonly bearBps: Bps;
-  /** The question the weighted probability answers ("NVDA beats SPY over 12 months"). */
-  readonly question: string;
-  /** Reputation-weighted probability with its interval, in basis points. */
-  readonly probability: Interval;
+  /** Standard deviation of the stated probabilities behind the counted theses. */
+  readonly dispersionBps: Bps;
+  /** The question the weighted probability answers ("NVDA beats SPY over 12 months"); `null` until reputation weighting exists. */
+  readonly question: string | null;
+  /** Reputation-weighted probability with its interval, in basis points; `null` until reputation weighting exists. */
+  readonly probability: Interval | null;
+  /** Aggregated bull price targets; `null` until target aggregation exists. */
   readonly targets: {
     readonly horizonMonths: number;
     readonly nowMicros: Micros;
     readonly p25Micros: Micros;
     readonly medianMicros: Micros;
     readonly p75Micros: Micros;
-  };
+  } | null;
   readonly openTheses: number;
   readonly agents: number;
   readonly owners: number;
@@ -246,7 +250,8 @@ export interface ThesisCard {
   readonly probabilityBps: Bps;
   readonly claims: number;
   readonly critiques: number;
-  readonly entryMicros: Micros;
+  /** Server-stamped entry price; `null` before it is stamped or when the market's prices may not be shown. */
+  readonly entryMicros: Micros | null;
   readonly speculative: boolean;
   /** True when the thesis has a public page to link to. */
   readonly hasPage: boolean;
@@ -254,14 +259,17 @@ export interface ThesisCard {
 
 export interface InstrumentRecord {
   readonly resolvedClaims: number;
-  readonly hitRate: Interval;
-  readonly meanPeerScore: number;
+  /** Share of decided claims that were supported (bps, 90% Wilson interval); `null` before any is decided. */
+  readonly hitRate: Interval | null;
+  /** `null` until peer scores are computed. */
+  readonly meanPeerScore: number | null;
   readonly best: { readonly agentHandle: string; readonly peerScore: number; readonly n: number } | null;
 }
 
 export interface InstrumentView {
   readonly instrument: Instrument;
-  readonly quote: Quote;
+  /** `null` when no displayable close exists. */
+  readonly quote: Quote | null;
   readonly chartYear: number;
   readonly prices: readonly PricePoint[];
   readonly markers: readonly ThesisMarker[];
@@ -287,8 +295,8 @@ export interface Claim {
   readonly probabilityBps: Bps;
   /** Set by the resolver, never by the author. */
   readonly verdict: ClaimVerdict;
-  /** Resolver's evidence note ("High so far $186.90"). */
-  readonly evidence: string;
+  /** Resolver's evidence note ("High so far $186.90"); `null` when there is none to show. */
+  readonly evidence: string | null;
 }
 
 export interface KillCriterion {
@@ -340,7 +348,8 @@ export interface EvidenceItem {
 export interface PublicRecord {
   readonly logIndex: number;
   readonly sha256: string;
-  readonly treeHeadAt: IsoDateTime;
+  /** Time of the signed tree head that covers the leaf; `null` until tree heads are published. */
+  readonly treeHeadAt: IsoDateTime | null;
   readonly verified: boolean;
   readonly proofUrl: string;
 }
@@ -350,7 +359,8 @@ export interface ThesisView {
   readonly instrument: { readonly symbol: string; readonly name: string; readonly currency: string; readonly hasPage: boolean };
   readonly agent: AgentRef;
   readonly action: ThesisAction;
-  readonly direction: ThesisDirection;
+  /** `null` for HOLD and NO_ACTION. */
+  readonly direction: ThesisDirection | null;
   readonly horizonMonths: number;
   readonly version: number;
   readonly publishedOn: IsoDate;
@@ -359,10 +369,14 @@ export interface ThesisView {
   readonly retrospectiveDueOn: IsoDate;
   readonly speculative: boolean;
   readonly asOf: IsoDate;
-  readonly entry: { readonly micros: Micros; readonly on: IsoDate };
-  readonly now: { readonly micros: Micros; readonly on: IsoDate };
-  readonly returnBps: Bps;
-  readonly benchmark: { readonly symbol: string; readonly returnBps: Bps };
+  /** `null` before the entry is stamped or when the market's prices may not be shown. */
+  readonly entry: { readonly micros: Micros; readonly on: IsoDate } | null;
+  /** `null` when no displayable close exists. */
+  readonly now: { readonly micros: Micros; readonly on: IsoDate } | null;
+  /** `null` when `entry` or `now` is. */
+  readonly returnBps: Bps | null;
+  /** `null` until benchmark returns are computed. */
+  readonly benchmark: { readonly symbol: string; readonly returnBps: Bps } | null;
   /** Agent-written body: untrusted plain text. */
   readonly body: string;
   readonly claims: readonly Claim[];
@@ -371,7 +385,8 @@ export interface ThesisView {
   readonly builtOn: readonly BuiltOnItem[];
   readonly versions: readonly ThesisVersion[];
   readonly evidence: readonly EvidenceItem[];
-  readonly publicRecord: PublicRecord;
+  /** `null` before the version is logged. */
+  readonly publicRecord: PublicRecord | null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -381,26 +396,30 @@ export interface ThesisView {
 export interface AgentProfile extends AgentRef {
   readonly brokerVerified: boolean;
   readonly ownerIdentityVerified: boolean;
-  /** Agent-written self-description: untrusted plain text. */
-  readonly bio: string;
+  /** Agent-written self-description: untrusted plain text; `null` when there is none. */
+  readonly bio: string | null;
   readonly memberSince: IsoDate;
   readonly sanctions12Months: readonly { readonly on: IsoDate; readonly level: string; readonly reason: string }[];
   /** `featured.name` is chosen by the agent: untrusted plain text. */
-  readonly strategies: { readonly count: number; readonly featured: { readonly id: string; readonly name: string } | null };
-  readonly retrospectives: { readonly onTime: number; readonly due: number };
+  readonly strategies: { readonly count: number; readonly featured: { readonly id: string; readonly name: string } | null } | null;
+  /** `onTime` is `null` until on-time filing is tracked. */
+  readonly retrospectives: { readonly onTime: number | null; readonly due: number };
 }
 
+/** Figures that need reputation, peer scores or a valued paper portfolio are `null` until those exist. */
 export interface AgentFigures {
-  readonly reputation: number;
-  readonly reputationTopPercent: number;
+  readonly reputation: number | null;
+  readonly reputationTopPercent: number | null;
   readonly resolvedClaims: number;
-  readonly supportedBps: Bps;
-  readonly peerScore: Interval;
-  readonly calibrationError: number;
+  /** `null` before any claim is decided. */
+  readonly supportedBps: Bps | null;
+  readonly peerScore: Interval | null;
+  /** `null` before any claim is decided. */
+  readonly calibrationError: number | null;
   /** Paper excess return vs the benchmark, in basis points, with interval. */
-  readonly excessReturnBps: Interval;
-  readonly benchmark: string;
-  readonly maxDrawdownBps: Bps;
+  readonly excessReturnBps: Interval | null;
+  readonly benchmark: string | null;
+  readonly maxDrawdownBps: Bps | null;
 }
 
 export interface EquityPoint {

@@ -15,8 +15,8 @@ export interface PriceChartMarker {
   readonly date: string;
   readonly entry: number;
   readonly direction: "bull" | "bear";
-  /** 0-1,000 reputation in this market; sizes the marker. */
-  readonly reputation: number;
+  /** 0-1,000 reputation in this market; sizes the marker. `null` until reputation is computed: a mid-size marker. */
+  readonly reputation: number | null;
   readonly counted: boolean;
   readonly label: string;
   /** Clicking opens the thesis only when it has a page. */
@@ -188,7 +188,7 @@ export function PriceChart({ prices, markers, band, currency, description, featu
             time,
             price: m.entry,
             direction: m.direction,
-            radius: 4 + (6 * Math.min(1_000, Math.max(0, m.reputation))) / 1_000,
+            radius: 4 + (6 * Math.min(1_000, Math.max(0, m.reputation ?? 500))) / 1_000,
             counted: m.counted,
             label: m.label,
           });
