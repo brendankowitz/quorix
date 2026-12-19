@@ -81,7 +81,7 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
         });
         JsonObject critique = await TestAgent.Json(posted);
         posted.StatusCode.ShouldBe(HttpStatusCode.Created, critique.ToJsonString());
-        _factory.Clock.Advance(TimeSpan.FromMinutes(1));
+        _factory.Clock.Advance(Quorix.Application.Features.AgentReads.GetDigestHandler.SettleTime);
 
         // Act
         JsonObject debate = await TestAgent.Json(await GetAsync(author, $"/v1/debates/{thesis}?depth=1"));

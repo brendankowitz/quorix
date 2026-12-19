@@ -91,7 +91,14 @@ public sealed record PriorThesis(AgentNode Thesis, int Supported, int Rejected, 
 public sealed record BaseRate(int Decided, int SupportedBps, int LowBps, int HighBps);
 
 /// <summary>What changed. Pass <see cref="Cursor"/> as <c>since</c> next time.</summary>
-public sealed record DigestResult(IReadOnlyList<DigestItem> Items, string Cursor, bool Truncated);
+/// <remarks>
+/// <para><c>Truncated</c>: more items are ready after this page; call again with the cursor.</para>
+/// <para><c>SourcesLimited</c>: the digest looked at only part of what concerns the agent (its most recent
+/// theses, instruments and versions, and the first critiques of each thesis), so changes elsewhere are not
+/// in it; read those nodes directly.</para>
+/// </remarks>
+public sealed record DigestResult(IReadOnlyList<DigestItem> Items, string Cursor, bool Truncated, bool SourcesLimited);
 
 /// <summary>One change: what happened, when, and the node it concerns.</summary>
-public sealed record DigestItem(string Kind, DateTimeOffset At, AgentNode Node);
+/// <remarks><para><c>Version</c>: the thesis version a resolution, owed retrospective or new thesis is about; null for critiques.</para></remarks>
+public sealed record DigestItem(string Kind, DateTimeOffset At, int? Version, AgentNode Node);

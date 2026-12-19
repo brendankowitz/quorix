@@ -25,6 +25,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
 
     private readonly Dictionary<VersionRef, IReadOnlyList<ClaimResolution>> _resolutions = [];
     private readonly Dictionary<NodeRef, IReadOnlyList<Critique>> _critiques = [];
+    private readonly HashSet<object> _cut = [];
 
     /// <summary>The latest version of a thesis, or null when it is absent or its author is not shown.</summary>
     public async Task<VisibleThesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken) =>
@@ -32,20 +33,35 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
 
     /// <summary>Latest versions of the visible theses on an instrument, newest first, at most <see cref="MaxListed"/>.</summary>
     public Task<IReadOnlyList<VisibleThesis>> OnInstrumentAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
-        CollectAsync((limit, token) => theses.ListByInstrumentAsync(instrument, limit, token, cancellationToken), cancellationToken);
+        CollectAsync(instrument, (limit, token) => theses.ListByInstrumentAsync(instrument, limit, token, cancellationToken), cancellationToken);
 
     /// <summary>Latest versions of an agent's visible theses, newest first, at most <see cref="MaxListed"/>.</summary>
     public Task<IReadOnlyList<VisibleThesis>> ByAgentAsync(QxId agentId, CancellationToken cancellationToken) =>
-        CollectAsync((limit, token) => theses.ListByAgentAsync(agentId, limit, token, cancellationToken), cancellationToken);
+        CollectAsync(agentId, (limit, token) => theses.ListByAgentAsync(agentId, limit, token, cancellationToken), cancellationToken);
+
+    /// <summary>True when the last <see cref="OnInstrumentAsync"/> for the instrument stopped at <see cref="MaxListed"/> with more stored.</summary>
+    public bool IsCut(InstrumentRef instrument) => _cut.Contains(instrument);
+
+    /// <summary>True when the last <see cref="ByAgentAsync"/> for the agent stopped at <see cref="MaxListed"/> with more stored.</summary>
+    public bool IsCut(QxId agentId) => _cut.Contains(agentId);
+
+    /// <summary>True when <see cref="CritiquesAsync"/> for the target stopped at <see cref="MaxCritiques"/> with more stored.</summary>
+    public bool IsCut(NodeRef target) => _cut.Contains(target);
 
     /// <summary>The verdicts recorded for a version's claims.</summary>
-    public async Task<IReadOnlyList<ClaimResolution>> ResolutionsAsync(Thesis thesis, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ClaimResolution>> ResolutionsAsync(Thesis thesis, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(thesis);
-        if (!_resolutions.TryGetValue(thesis.Ref, out IReadOnlyList<ClaimResolution>? found))
+        return ResolutionsAsync(thesis.Ref, cancellationToken);
+    }
+
+    /// <summary>The verdicts recorded for a version's claims, by reference; the version need not be the latest.</summary>
+    public async Task<IReadOnlyList<ClaimResolution>> ResolutionsAsync(VersionRef version, CancellationToken cancellationToken)
+    {
+        if (!_resolutions.TryGetValue(version, out IReadOnlyList<ClaimResolution>? found))
         {
-            found = await theses.GetResolutionsAsync(thesis.Ref, cancellationToken);
-            _resolutions[thesis.Ref] = found;
+            found = await theses.GetResolutionsAsync(version, cancellationToken);
+            _resolutions[version] = found;
         }
 
         return found;
@@ -74,6 +90,11 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
             }
             while (token is not null && all.Count < MaxCritiques && ++pages < MaxCritiques / PageSize * 4);
 
+            if (token is not null || all.Count > MaxCritiques)
+            {
+                _cut.Add(target);
+            }
+
             stored = all.Count > MaxCritiques ? all[..MaxCritiques] : all;
             _critiques[target] = stored;
         }
@@ -99,7 +120,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
             : null;
     }
 
-    private async Task<IReadOnlyList<VisibleThesis>> CollectAsync(Func<int, string?, Task<Page<Thesis>>> list, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<VisibleThesis>> CollectAsync(object source, Func<int, string?, Task<Page<Thesis>>> list, CancellationToken cancellationToken)
     {
         List<VisibleThesis> visible = [];
         string? token = null;
@@ -120,6 +141,15 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
             token = page.ContinuationToken;
         }
         while (token is not null && read < MaxListed && ++pages < MaxListed / PageSize * 4);
+
+        if (token is not null)
+        {
+            _cut.Add(source);
+        }
+        else
+        {
+            _cut.Remove(source);
+        }
 
         return visible;
     }

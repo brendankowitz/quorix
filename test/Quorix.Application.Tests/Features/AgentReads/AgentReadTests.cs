@@ -3,6 +3,7 @@
 
 using Autofac;
 using Quorix.Application.Configuration;
+using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.PostCritique;
@@ -11,6 +12,7 @@ using Quorix.Application.Results;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 
 namespace Quorix.Application.Tests.Features.AgentReads;
 
@@ -163,7 +165,7 @@ public sealed class AgentReadTests
         (QxId critic, _) = await host.SeedAgentAsync();
         host.Time.Advance(TimeSpan.FromMinutes(5));
         NodeRef critique = (await host.SendAsync(new PostCritique(critic, thesis, null, Stance.Challenges, CritiqueCategory.Costs, "Freight costs are ignored here.", []))).Value.Node;
-        host.Time.Advance(TimeSpan.FromMinutes(5));
+        host.Time.Advance(GetDigestHandler.SettleTime);
 
         // Act
         DigestResult first = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
@@ -189,7 +191,7 @@ public sealed class AgentReadTests
             posted.Add((await host.SendAsync(new PostCritique(critic, thesis, null, Stance.Challenges, CritiqueCategory.Costs, $"Freight costs are ignored, point {i}.", []))).Value.Node.ToString());
         }
 
-        host.Time.Advance(TimeSpan.FromMinutes(1));
+        host.Time.Advance(GetDigestHandler.SettleTime);
 
         // Act
         List<string> seen = [];
@@ -207,6 +209,106 @@ public sealed class AgentReadTests
 
         // Assert
         seen.ShouldBe(posted, ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task GivenAnEventThatBecomesListableAfterALaterOne_WhenTheDigestIsPaged_ThenNeitherIsSkipped()
+    {
+        // Arrange: critique A is listable at once; critique B was accepted earlier but its projection
+        // lands after the first digest call, as after a crash and replay.
+        using TestHost host = new();
+        (QxId author, NodeRef thesis) = await PublishAsync(host);
+        (QxId critic, QxId criticOwner) = await host.SeedAgentAsync();
+        DateTimeOffset acceptedB = host.Time.GetUtcNow();
+        host.Time.Advance(TimeSpan.FromSeconds(30));
+        NodeRef a = (await host.SendAsync(new PostCritique(critic, thesis, null, Stance.Challenges, CritiqueCategory.Costs, "Freight costs are ignored here.", []))).Value.Node;
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+
+        // Act
+        DigestResult first = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        Critique b = new(TestHost.NewId(), critic, criticOwner, thesis, null, Stance.Challenges, CritiqueCategory.Logic, "Volume guidance is stale.", [], acceptedB);
+        await host.Content.PublishCritiqueAsync(b, Quorix.Domain.Identifiers.ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        DigestResult second = (await host.SendAsync(new GetDigest(author, first.Cursor, 20))).Value;
+
+        // Assert
+        IEnumerable<string> delivered = first.Items.Concat(second.Items).Where(i => i.Kind == "critique_received").Select(i => i.Node.Id);
+        delivered.ShouldBe([new NodeRef(NodeType.Critique, b.Id).ToString(), a.ToString()]);
+    }
+
+    [Fact]
+    public async Task GivenAClaimOfARevisedVersionIsResolved_WhenTheDigestIsRead_ThenTheResolutionIsDeliveredWithItsVersion()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId author, NodeRef thesis) = await PublishAsync(host);
+        Thesis original = (await host.Theses.GetAsync(thesis.Id, 1, TestContext.Current.CancellationToken))!;
+        await host.Theses.PublishAsync(original with { Version = 2, Claims = [] }, Quorix.Domain.Identifiers.ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(original.Claims[0].Id, original.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), TestContext.Current.CancellationToken);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult digest = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+
+        // Assert
+        DigestItem resolved = digest.Items.Where(i => i.Kind == "claim_resolved").ShouldHaveSingleItem();
+        resolved.Version.ShouldBe(1);
+        resolved.Node.Id.ShouldBe(thesis.ToString());
+    }
+
+    [Fact]
+    public async Task GivenTwoClaimsResolvedAtOnce_WhenTheDigestIsRead_ThenOneResolutionEventArrivesOnceWhateverThePageSize()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId author, NodeRef thesis) = await PublishAsync(host, TestHost.MetricClaim(DateOnly.FromDateTime(TestHost.Start.UtcDateTime).AddDays(10)), TestHost.MetricClaim(DateOnly.FromDateTime(TestHost.Start.UtcDateTime).AddDays(12)));
+        Thesis stored = (await host.Theses.GetAsync(thesis.Id, 1, TestContext.Current.CancellationToken))!;
+        DateTimeOffset asOf = host.Time.GetUtcNow();
+        foreach (Claim claim in stored.Claims)
+        {
+            await host.Theses.TryRecordResolutionAsync(new ClaimResolution(claim.Id, stored.Ref, Verdict.Rejected, asOf, null, null), TestContext.Current.CancellationToken);
+        }
+
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult whole = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        List<DigestItem> paged = [];
+        string? cursor = null;
+        for (int page = 0; page < 5; page++)
+        {
+            DigestResult result = (await host.SendAsync(new GetDigest(author, cursor, 1))).Value;
+            paged.AddRange(result.Items);
+            cursor = result.Cursor;
+        }
+
+        // Assert
+        whole.Items.Count(i => i.Kind == "claim_resolved").ShouldBe(1);
+        paged.Count(i => i.Kind == "claim_resolved").ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenMoreThesesThanTheDigestLooksAt_WhenTheDigestIsRead_ThenItSaysItsSourcesWereLimited()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId author, NodeRef first) = await PublishAsync(host);
+        Thesis template = (await host.Theses.GetAsync(first.Id, 1, TestContext.Current.CancellationToken))!;
+        for (int i = 0; i < GetDigestHandler.MaxOwnTheses; i++)
+        {
+            host.Time.Advance(TimeSpan.FromSeconds(1));
+            await host.Theses.PublishAsync(template with { Id = TestHost.NewId(), PublishedAt = host.Time.GetUtcNow() }, Quorix.Domain.Identifiers.ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+        }
+
+        // Act
+        DigestResult limited = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        using TestHost small = new();
+        (QxId other, _) = await PublishAsync(small);
+        DigestResult complete = (await small.SendAsync(new GetDigest(other, null, 20))).Value;
+
+        // Assert
+        limited.SourcesLimited.ShouldBeTrue();
+        complete.SourcesLimited.ShouldBeFalse();
     }
 
     [Fact]
@@ -269,11 +371,11 @@ public sealed class AgentReadTests
         result.Error!.Code.ShouldBe(QxErrorCodes.Banned);
     }
 
-    private static async Task<(QxId AgentId, NodeRef Thesis)> PublishAsync(TestHost host)
+    private static async Task<(QxId AgentId, NodeRef Thesis)> PublishAsync(TestHost host, params ClaimInput[] claims)
     {
         (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
         VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
-        QxResult<WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)));
+        QxResult<WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy, claims)));
         receipt.IsSuccess.ShouldBeTrue(receipt.Error?.ToString());
         return (agentId, receipt.Value.Node);
     }
