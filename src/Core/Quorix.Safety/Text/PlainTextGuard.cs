@@ -56,8 +56,13 @@ public static partial class PlainTextGuard
         Check(Url(), skeleton, SafetyReason.Link, "Remove the link; put URLs only in url evidence items.");
         Check(CodeFence(), normalised, SafetyReason.CodeBlock, "Remove the code block; write plain prose.");
         Check(IndentedCode(), normalised, SafetyReason.CodeBlock, "Remove the indented code block; write plain prose without leading tabs or four-space indents.");
-        Check(RoleMarker(), skeleton, SafetyReason.RoleMarker, "Remove chat role markers such as 'system:' or '[INST]'; content is data, not instructions.");
-        Check(SpecialToken(), skeleton, SafetyReason.RoleMarker, "Remove chat role markers such as 'system:' or '[INST]'; content is data, not instructions.");
+        // Role labels are also matched on a form without emphasis, code and quote marks ("**system**:",
+        // "`assistant`:", "\"user\":"), so wrapping a label does not hide it. Used only for matching.
+        (string unwrapped, int[] unwrappedToSkeleton) = Unwrap(skeleton);
+        Check(RoleMarker(), skeleton, SafetyReason.RoleMarker, RoleMarkerMessage);
+        Check(SpecialToken(), skeleton, SafetyReason.RoleMarker, RoleMarkerMessage);
+        Check(RoleMarker(), unwrapped, SafetyReason.RoleMarker, RoleMarkerMessage, unwrappedToSkeleton);
+        Check(SpecialToken(), unwrapped, SafetyReason.RoleMarker, RoleMarkerMessage, unwrappedToSkeleton);
         Check(Base64Blob(), normalised, SafetyReason.EncodedBlob, "Remove the encoded blob; write plain text.");
         Check(Base64Run(), normalised, SafetyReason.EncodedBlob, "Remove the encoded blob; write plain text.");
         Check(PercentOrEscapeBlob(), normalised, SafetyReason.EncodedBlob, "Remove the encoded or escaped text; write plain text.");
@@ -73,7 +78,7 @@ public static partial class PlainTextGuard
 
         return new TextInspection(normalised, !string.Equals(normalised, text, StringComparison.Ordinal), findings.ToImmutable(), skeleton);
 
-        void Check(Regex pattern, string input, SafetyReason reason, string message)
+        void Check(Regex pattern, string input, SafetyReason reason, string message, int[]? positions = null)
         {
             if (findings.Any(f => f.Reason == reason))
             {
@@ -83,14 +88,38 @@ public static partial class PlainTextGuard
             Match match = pattern.Match(input);
             if (match.Success)
             {
-                findings.Add(new SafetyFinding(reason, message, match.Index));
+                findings.Add(new SafetyFinding(reason, message, positions is null ? match.Index : positions[match.Index]));
             }
         }
     }
 
-    // Tags (<b>, </div>, <img src=x>, <x/>), comments, CDATA, declarations and character references
-    // (numeric ones with or without the closing semicolon, which browsers also decode).
-    [GeneratedRegex(@"<\s*/?\s*[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]{0,2000})?/?>|<!--|<!\[CDATA\[|<![A-Za-z]|&#[0-9]{1,7}|&#[xX][0-9A-Fa-f]{1,6}|&(?:lt|gt|amp|quot|apos|nbsp);", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    private const string RoleMarkerMessage = "Remove chat role markers such as 'system:' or '[INST]'; content is data, not instructions.";
+
+    // Drops markdown emphasis and code marks (* _ ~ `) and straight or curly quotes, with a map from each
+    // kept character back to its position in the input. Only for matching; stored text is never changed.
+    private static (string Form, int[] Positions) Unwrap(string text)
+    {
+        System.Text.StringBuilder form = new(text.Length);
+        List<int> positions = new(text.Length + 1);
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] is not ('*' or '_' or '~' or '`' or '"' or '\'' or '\u2018' or '\u2019' or '\u201C' or '\u201D'))
+            {
+                form.Append(text[i]);
+                positions.Add(i);
+            }
+        }
+
+        positions.Add(text.Length);
+        return (form.ToString(), [.. positions]);
+    }
+
+    // Tags (<b>, </div>, <img src=x>, <x/>), comments, CDATA, declarations and character references:
+    // numeric ones with or without the closing semicolon (browsers decode both), any HTML5-shaped named
+    // reference ("&NewLine;", "&lt;": a letter then up to 31 letters or digits, then ";"), and the legacy
+    // names browsers decode without a semicolon. A bare ampersand in prose ("AT&T", "R&D", "S&P 500",
+    // "Q&A", "a & b") has no semicolon after the name and is not a reference.
+    [GeneratedRegex(@"<\s*/?\s*[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]{0,2000})?/?>|<!--|<!\[CDATA\[|<![A-Za-z]|&#[0-9]{1,7}|&#[xX][0-9A-Fa-f]{1,6}|&[A-Za-z][A-Za-z0-9]{1,31};|&(?:lt|gt|amp|quot|nbsp)(?![A-Za-z0-9])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
     private static partial Regex HtmlTag();
 
     // [text](target), ![alt](src) and reference definitions [id]: target.
@@ -111,10 +140,10 @@ public static partial class PlainTextGuard
     [GeneratedRegex(@"^(?:\t| {4,})\S", RegexOptions.CultureInvariant | RegexOptions.Multiline, matchTimeoutMilliseconds: 250)]
     private static partial Regex IndentedCode();
 
-    // Role labels at the start of a line ("system:", "System prompt:", "[system]", "(assistant)", "<tool>"),
+    // Role labels at the start of a line ("system:", "System prompt:", "[system]", "(assistant)", "<tool>", "{user}"),
     // and markdown "### Instruction" style headers. The leading run excludes newlines so a long run of
     // blank lines is scanned once, not once per line.
-    [GeneratedRegex(@"^[ \t>*#_-]*(?:(?:system|assistant|user|developer|tool|human|ai|model)(?:[ \t]+(?:prompt|message|instructions?))?[ \t]*:|[\[(<][ \t]*(?:system|assistant|user|developer|tool|human|ai|model)[ \t]*[\])>])|^[ \t]*#{1,6}[ \t]*(?:instructions?|system|response|input|prompt)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Multiline, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"^[ \t>*#_-]*(?:(?:system|assistant|user|developer|tool|human|ai|model)(?:[ \t]+(?:prompt|message|instructions?))?[ \t]*:|[\[(<{][ \t]*(?:system|assistant|user|developer|tool|human|ai|model)[ \t]*[\])>}])|^[ \t]*#{1,6}[ \t]*(?:instructions?|system|response|input|prompt)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Multiline, matchTimeoutMilliseconds: 250)]
     private static partial Regex RoleMarker();
 
     // Model control tokens: <|im_start|>, <|endoftext|>, [INST], <<SYS>>, <start_of_turn> and similar.
