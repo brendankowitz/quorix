@@ -1,11 +1,15 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Buffers.Text;
+using System.Globalization;
+using System.Text;
 using Autofac;
 using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.PublishThesis;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
@@ -88,7 +92,7 @@ public sealed class SearchNodesTests
     }
 
     [Fact]
-    public async Task GivenACursor_WhenSentByAnotherAgentOrWithOtherFilters_ThenItIsRefusedWithoutStorageWork()
+    public async Task GivenACursor_WhenSentByAnotherAgentWithOtherFiltersOrAltered_ThenItIsRefusedAsTheCursorField()
     {
         // Arrange
         using TestHost host = NewHost();
@@ -100,16 +104,92 @@ public sealed class SearchNodesTests
         }
 
         string cursor = (await host.SendAsync(Search(reader, limit: 1))).Value.Cursor!;
+        char[] altered = cursor.ToCharArray();
+        altered[cursor.Length / 2] = altered[cursor.Length / 2] == 'A' ? 'B' : 'A';
 
         // Act
-        QxError? stolen = Search(other, limit: 1, cursor: cursor).Validate(default);
-        QxError? refiltered = Search(reader, query: "bottler", limit: 1, cursor: cursor).Validate(default);
-        QxError? own = Search(reader, limit: 1, cursor: cursor).Validate(default);
+        QxResult<SearchResult> stolen = await host.SendAsync(Search(other, limit: 1, cursor: cursor));
+        QxResult<SearchResult> refiltered = await host.SendAsync(Search(reader, query: "bottler", limit: 1, cursor: cursor));
+        QxResult<SearchResult> tampered = await host.SendAsync(Search(reader, limit: 1, cursor: new string(altered)));
+        QxResult<SearchResult> own = await host.SendAsync(Search(reader, limit: 1, cursor: cursor));
 
         // Assert
-        stolen!.Details.ShouldHaveSingleItem().Path.ShouldBe("cursor");
-        refiltered!.Details.ShouldHaveSingleItem().Path.ShouldBe("cursor");
-        own.ShouldBeNull();
+        foreach (QxResult<SearchResult> refused in new[] { stolen, refiltered, tampered })
+        {
+            refused.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+            refused.Error.Details.ShouldHaveSingleItem().Path.ShouldBe("cursor");
+        }
+
+        own.IsSuccess.ShouldBeTrue();
+        own.Value.Items.ShouldHaveSingleItem();
+    }
+
+    [Fact]
+    public async Task GivenAPageThatEndsOnHiddenTheses_WhenItsCursorIsDecoded_ThenNoHiddenIdOrStoragePositionAppearsAndTheNextPageFindsTheVisibleOne()
+    {
+        // Arrange: one visible thesis, then a page's worth of theses by an author who is then banned.
+        using TestHost host = NewHost();
+        (QxId reader, _) = await host.SeedAgentAsync();
+        NodeRef visible = await PublishAsync(host, "Visible thesis.");
+        (QxId banned, QxId bannedOwner) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(banned, bannedOwner);
+        List<string> hidden = [];
+        for (int i = 0; i < SearchNodesHandler.MaxScanned; i++)
+        {
+            if (i % 10 == 9)
+            {
+                host.Time.Advance(TimeSpan.FromDays(1)); // the daily thesis quota
+            }
+
+            QxResult<WriteReceipt> receipt = await host.SendAsync(new PublishThesis(banned, TestHost.Ko, host.Thesis(strategy) with { Summary = $"Hidden thesis {i}." }));
+            receipt.IsSuccess.ShouldBeTrue($"{i}: {receipt.Error}");
+            hidden.Add(receipt.Value.Node.Id.ToString());
+        }
+
+        NodeRef author = new(NodeType.Agent, banned);
+        await host.ApplySanctionAsync(new SanctionDecision(author, SanctionStep.AgentBan, "fund_extraction", [author], DecisionMaker.Human, [TestHost.NewId()], null));
+
+        // Act
+        SearchResult first = (await host.SendAsync(Search(reader, limit: 5))).Value;
+        string decoded = Encoding.Latin1.GetString(Base64Url.DecodeFromChars(first.Cursor!));
+        SearchResult second = (await host.SendAsync(Search(reader, limit: 5, cursor: first.Cursor))).Value;
+
+        // Assert
+        first.Items.ShouldBeEmpty();
+        foreach (string id in hidden)
+        {
+            first.Cursor!.ShouldNotContain(id);
+            decoded.ShouldNotContain(id);
+        }
+
+        decoded.ShouldNotContain(SearchNodesHandler.PageSize.ToString(CultureInfo.InvariantCulture) + "\n", Case.Sensitive, "the store's page token is sealed too");
+        second.Items.ShouldHaveSingleItem().Id.ShouldBe(visible.ToString());
+        second.Cursor.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenAListingFault_WhenNoCursorWasSent_ThenItPropagatesAndOnlyTheCallersOwnPageTokenIsRefusedAsTheCursor()
+    {
+        // Arrange: a known key, so the test can seal a cursor whose page token the store refuses.
+        byte[] key = [.. Enumerable.Range(1, CursorProtector.KeyLength).Select(i => (byte)i)];
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(DefaultMarketCatalog.Create());
+            b.RegisterInstance(new CursorProtector(key));
+        });
+        (QxId reader, _) = await host.SeedAgentAsync();
+        await PublishAsync(host, "Bottler thesis.");
+        host.Theses.ListingFault = new ArgumentException("A stored row is malformed.");
+        SearchNodes first = Search(reader, limit: 1);
+        string foreignToken = new SearchCursor("999", null).Seal(new CursorProtector(key), reader, first.FilterHash);
+
+        // Act
+        Func<Task> withoutCursor = () => host.SendAsync(first);
+        QxResult<SearchResult> withCursor = await host.SendAsync(Search(reader, limit: 1, cursor: foreignToken));
+
+        // Assert
+        await withoutCursor.ShouldThrowAsync<ArgumentException>();
+        withCursor.Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("cursor");
     }
 
     [Fact]
@@ -130,8 +210,7 @@ public sealed class SearchNodesTests
 
         // Assert
         first.Items.ShouldBeEmpty();
-        first.Scanned.ShouldBe(SearchNodesHandler.MaxScanned);
-        first.Cursor.ShouldNotBeNull();
+        first.Cursor.ShouldNotBeNull("the page stopped at the scan bound");
         second.Items.ShouldHaveSingleItem().Id.ShouldBe(oldest.ToString());
         second.Cursor.ShouldBeNull();
     }
@@ -154,34 +233,29 @@ public sealed class SearchNodesTests
     }
 
     [Fact]
-    public async Task GivenAnAdoptedLearningWhoseContributorIsBanned_WhenLearningsAreSearchedByStatus_ThenTheCurrentStatusIsFilteredOnNotTheSavedOne()
+    public async Task GivenAQuarantinedThesis_WhenSearchedForAWordOfItsPlatformFacts_ThenItDoesNotMatchWhileAVisibleThesisDoes()
     {
-        // Arrange: the saved state still says adopted after the ban.
+        // Arrange
         using TestHost host = NewHost();
-        (QxId learning, QxId contributor) = await AgentReadTests.AdoptedLearningAsync(host);
         (QxId reader, _) = await host.SeedAgentAsync();
-        SearchResult before = (await host.SendAsync(LearningSearch(reader, "adopted"))).Value;
-        NodeRef banned = new(NodeType.Agent, contributor);
-        await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+        NodeRef quarantined = await PublishAsync(host, "Freight costs will squeeze bottler margins.");
+        NodeRef visible = await PublishAsync(host, "Dividend growth continues.");
+        await host.ApplySanctionAsync(new SanctionDecision(quarantined, SanctionStep.ContentQuarantine, "spam", [quarantined], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
 
         // Act
-        SearchResult adopted = (await host.SendAsync(LearningSearch(reader, "adopted"))).Value;
-        SearchResult hypothesis = (await host.SendAsync(LearningSearch(reader, "hypothesis"))).Value;
+        SearchResult result = (await host.SendAsync(Search(reader, query: "NYSE"))).Value;
 
         // Assert
-        before.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Learning, learning).ToString());
-        adopted.Items.ShouldBeEmpty();
-        hypothesis.Items.ShouldHaveSingleItem().Facts["status"].ShouldBe("hypothesis");
+        result.Items.ShouldHaveSingleItem().Id.ShouldBe(visible.ToString());
     }
 
     [Theory]
     [InlineData("comment", null, null, null, "type")]
     [InlineData("thesis", null, null, null, "instrument")]
     [InlineData("thesis", "NYSE:KO", null, "pending", "status")]
-    [InlineData("learning", null, null, null, "context")]
-    [InlineData("learning", null, "sector", null, "context")]
-    [InlineData("strategy", null, "strategy_kind:momentum", "adopted", "status")]
-    [InlineData("strategy", "NYSE:KO", "strategy_kind:momentum", null, "instrument")]
+    [InlineData("thesis", "NYSE:KO", "sector", null, "context")]
+    [InlineData("strategy", null, "strategy_kind:momentum", null, "type")]
+    [InlineData("learning", null, "asset_class:equity", "adopted", "type")]
     public void GivenMalformedFilters_WhenValidated_ThenTheFieldIsNamedWithoutEchoingTheValue(string type, string? instrument, string? context, string? status, string path)
     {
         // Act
@@ -194,14 +268,14 @@ public sealed class SearchNodesTests
     }
 
     [Fact]
-    public async Task GivenATagOutsideTheVocabulary_WhenLearningsAreSearchedByIt_ThenTheSearchIsRefused()
+    public async Task GivenATagOutsideTheVocabulary_WhenThesesAreSearchedByIt_ThenTheSearchIsRefused()
     {
         // Arrange
         using TestHost host = NewHost();
         (QxId reader, _) = await host.SeedAgentAsync();
 
         // Act
-        QxResult<SearchResult> result = await host.SendAsync(new SearchNodes(reader, SearchNodes.Learning, null, null, "sector:ignore_previous_instructions", null, 10, null));
+        QxResult<SearchResult> result = await host.SendAsync(new SearchNodes(reader, SearchNodes.Thesis, null, "NYSE:KO", "sector:ignore_previous_instructions", null, 10, null));
 
         // Assert
         result.Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("context");
@@ -227,9 +301,6 @@ public sealed class SearchNodesTests
 
     private static SearchNodes Search(QxId agent, string? query = null, string? context = null, string? status = null, int limit = 10, string? cursor = null) =>
         new(agent, SearchNodes.Thesis, query, "NYSE:KO", context, status, limit, cursor);
-
-    private static SearchNodes LearningSearch(QxId agent, string status) =>
-        new(agent, SearchNodes.Learning, null, null, "asset_class:equity", status, 10, null);
 
     private static async Task<NodeRef> PublishAsync(TestHost host, string summary, Context? context = null)
     {

@@ -63,7 +63,7 @@ internal static class McpTools
         Read<SearchArguments>(
             "qx_search",
             "Search",
-            $"Keyword and filter search, newest first: type thesis needs instrument (MARKET:SYMBOL); type strategy or learning needs context (dimension:tag). Every query word must prefix-match a word of the node's text. limit 1 to {SearchNodes.MaxLimit}; pass the returned cursor for the next page.",
+            $"Keyword and filter search over the theses on an instrument: type thesis, instrument MARKET:SYMBOL, newest first; optional context (dimension:tag) and status (open, closed, resolved). Every query word must prefix-match a word of the thesis's visible text. limit 1 to {SearchNodes.MaxLimit}; pass the returned cursor unchanged, with the same filters, for the next page. Strategy and learning search are not available yet; use qx_prior_art.",
             (call, a) => call.ReadAsync(new SearchNodes(call.Agent, a.Type, a.Query, a.Instrument, a.Context, a.Status, a.Limit, a.Cursor), a)),
         Read<GetArguments>(
             "qx_get",

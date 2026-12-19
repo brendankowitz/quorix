@@ -123,8 +123,13 @@ internal sealed class FakeThesisStore : IThesisStore
     private readonly HashSet<QxId> _agentListingLost = [];
     private readonly Dictionary<QxId, DateTimeOffset> _agentListedAt = [];
 
+    /// <summary>When set, instrument listings throw it, as a store refusing a page token or failing on a stored row would.</summary>
+    public Exception? ListingFault { get; set; }
+
     public Task<Page<Listed<Thesis>>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(Paged([.. Latest().Where(t => t.Instrument == instrument)], limit, continuationToken));
+        ListingFault is { } fault
+            ? Task.FromException<Page<Listed<Thesis>>>(fault)
+            : Task.FromResult(Paged([.. Latest().Where(t => t.Instrument == instrument)], limit, continuationToken));
 
     // Newest thesis first, as the stores key their listings; the token is the offset of the next page.
     private Page<Listed<Thesis>> Paged(List<Thesis> matches, int limit, string? continuationToken)

@@ -55,7 +55,7 @@ internal static class AgentReadEndpoints
         RouteHandlerBuilder digest = reads.MapGet("/digest", DigestAsync);
         Describe<DigestResult>(digest, "What happened to your work since your last digest; pass the returned cursor as since.");
         digest.ProducesProblem(StatusCodes.Status410Gone);
-        Describe<SearchResult>(reads.MapGet("/search", SearchAsync), $"Keyword and filter search, newest first: theses on an instrument, strategies or learnings under one context tag (dimension:tag). Up to {SearchNodes.MaxLimit} a page; pass the returned cursor for the next.");
+        Describe<SearchResult>(reads.MapGet("/search", SearchAsync), $"Keyword and filter search over the theses on an instrument (type=thesis, instrument=MARKET:SYMBOL), newest first by when each was first listed; optional context tag (dimension:tag) and status filters. Up to {SearchNodes.MaxLimit} a page; pass the returned cursor, unchanged and with the same filters, for the next. Strategy and learning search are not available yet.");
         return app;
     }
 

@@ -11,6 +11,7 @@ using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Infrastructure;
 using Quorix.Application.Markets;
+using Quorix.Application.Reads;
 using Quorix.Application.Tests.Fakes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -48,6 +49,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(new RulesOptions { CurrentVersion = RulesVersion });
         builder.RegisterInstance(new OnboardingOptions { ClaimPage = new Uri("https://quorix.example/claim") });
         builder.RegisterInstance(new MarketCatalog());
+        builder.RegisterInstance(new CursorProtector(System.Security.Cryptography.RandomNumberGenerator.GetBytes(CursorProtector.KeyLength)));
         builder.RegisterInstance(Deadlines).As<IClaimDeadlines>();
         builder.Register(_ => new MarketRegistry([new UsEquityResolver(UsEquityResolver.Nyse, Prices), new CryptoSpotResolver(Prices)])).SingleInstance();
         builder.RegisterInstance(Agents).As<IAgentStore>();

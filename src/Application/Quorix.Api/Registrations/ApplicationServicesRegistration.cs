@@ -1,12 +1,16 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Security.Cryptography;
+using System.Text;
 using Autofac;
+using Microsoft.Extensions.Options;
 using Quorix.Api.Configuration;
 using Quorix.Api.Hosting;
 using Quorix.Application.Configuration;
 using Quorix.Application.Infrastructure;
 using Quorix.Application.Markets;
+using Quorix.Application.Reads;
 using Quorix.Domain.Identifiers;
 using Quorix.Markets;
 
@@ -52,6 +56,11 @@ internal static class ApplicationServicesRegistration
                 : throw new ServiceNotConfiguredException("Onboarding:ClaimPage is not configured."),
         }).SingleInstance();
 
+        // Search cursors are sealed under a key every replica derives from the registration challenge key, a
+        // secret they already share; a purpose label of its own keeps the two uses apart.
+        builder.Register(c => new CursorProtector(CursorKey(c.Resolve<IOptions<AbuseOptions>>().Value.Registration.ChallengeKey, c.Resolve<IHostEnvironment>())))
+            .SingleInstance();
+
         // The built-in markets, unscored until a price source licensed for derived use is wired in: theses
         // on them publish with mapped deadlines, and their claims stay pending (no entry is stamped).
         builder.RegisterInstance(new UsEquityResolver(UsEquityResolver.Nyse, priceSource: null)).As<IMarketResolver>();
@@ -64,4 +73,29 @@ internal static class ApplicationServicesRegistration
         builder.RegisterType<MarketClaimDeadlines>().As<IClaimDeadlines>().SingleInstance().IfNotRegistered(typeof(IClaimDeadlines));
         return builder;
     }
+
+    /// <summary>
+    /// HKDF-SHA256 of the challenge key under the label <see cref="CursorKeyPurpose"/>. Without that secret,
+    /// Development uses a random per-process key and elsewhere searches that need a cursor are refused (503).
+    /// </summary>
+    internal static byte[] CursorKey(string? challengeKey, IHostEnvironment environment)
+    {
+        if (string.IsNullOrWhiteSpace(challengeKey))
+        {
+            return environment.IsDevelopment()
+                ? RandomNumberGenerator.GetBytes(CursorProtector.KeyLength)
+                : throw new ServiceNotConfiguredException("Abuse:Registration:ChallengeKey is not configured; search cursors are sealed with a key derived from it.");
+        }
+
+        byte[] secret = Convert.FromBase64String(challengeKey);
+        if (secret.Length < 32)
+        {
+            throw new InvalidOperationException("Abuse:Registration:ChallengeKey must be at least 32 bytes (base64).");
+        }
+
+        return HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, CursorProtector.KeyLength, salt: [], info: Encoding.ASCII.GetBytes(CursorKeyPurpose));
+    }
+
+    /// <summary>The HKDF purpose label of the search cursor key; never reused for another key.</summary>
+    internal const string CursorKeyPurpose = "quorix/search-cursor/v1";
 }

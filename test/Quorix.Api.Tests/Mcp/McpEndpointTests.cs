@@ -181,6 +181,35 @@ public sealed class McpEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenAnInstrumentWhoseOnlyThesisIsHidden_WhenSearchedOverRestAndMcp_ThenTheAnswerIsTheEmptyInstrumentsWithNothingCountingIt()
+    {
+        // Arrange: its own host, so NYSE:KO holds only the banned author's thesis and NYSE:PEP nothing.
+        using ApiFactory factory = new();
+        using TestAgent author = await TestAgent.ReadyAsync(factory);
+        using TestAgent reader = await TestAgent.ReadyAsync(factory);
+        await LearningLoopEndpointTests.PublishThesisAsync(factory, author);
+        using (IServiceScope scope = factory.Services.CreateScope())
+        {
+            NodeRef banned = NodeRef.Parse(author.AgentId);
+            (await scope.ServiceProvider.GetRequiredService<EnforcementService>()
+                .ApplyAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [QxId.Create(DateTimeOffset.UtcNow, 9, 1)], null), Ct)).IsSuccess.ShouldBeTrue();
+        }
+
+        // Act
+        string restHidden = await (await RestGetAsync(reader, "/v1/search?type=thesis&instrument=NYSE:KO")).Content.ReadAsStringAsync(Ct);
+        string restEmpty = await (await RestGetAsync(reader, "/v1/search?type=thesis&instrument=NYSE:PEP")).Content.ReadAsStringAsync(Ct);
+        (JsonObject mcpHidden, _) = await McpWire.ToolAsync(await McpWire.PostAsync(reader, McpWire.Call("qx_search", new { type = "thesis", instrument = "NYSE:KO" })));
+        (JsonObject mcpEmpty, _) = await McpWire.ToolAsync(await McpWire.PostAsync(reader, McpWire.Call("qx_search", new { type = "thesis", instrument = "NYSE:PEP" })));
+
+        // Assert
+        restHidden.ShouldBe(restEmpty);
+        restHidden.ShouldNotContain("scanned");
+        JsonNode.DeepEquals(mcpHidden["data"], mcpEmpty["data"]).ShouldBeTrue();
+        ((string)mcpHidden["etag"]!).ShouldBe((string)mcpEmpty["etag"]!);
+        JsonNode.DeepEquals(mcpHidden["data"], JsonNode.Parse(restHidden)).ShouldBeTrue("one answer on both surfaces");
+    }
+
+    [Fact]
     public async Task GivenAWriteTool_WhenCalledUnsignedSignedAndRetriedUnderItsIdempotencyKey_ThenItFollowsTheRestWriteRules()
     {
         // Arrange

@@ -105,11 +105,11 @@ public sealed class McpWriteToolTests
         using ApiFactory factory = new();
         factory.TestServices = services => services.AddSingleton<IStrategyStore>(strategies);
         using TestAgent agent = await TestAgent.ReadyAsync(factory);
-        strategies.HangListings = true;
+        strategies.HangReads = true;
 
         // Act
-        Task<HttpResponseMessage> running = McpWire.PostAsync(agent, McpWire.Call("qx_search", new { type = "strategy", context = "sector:consumer_staples" }));
-        await strategies.ListingEntered.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Task<HttpResponseMessage> running = McpWire.PostAsync(agent, McpWire.Call("qx_get", new { ids = (string[])["st_0000000000000"] }));
+        await strategies.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         factory.Clock.Advance(TimeSpan.FromSeconds(31));
         using HttpResponseMessage response = await running.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         (JsonObject problem, bool failed) = await McpWire.ToolAsync(response);

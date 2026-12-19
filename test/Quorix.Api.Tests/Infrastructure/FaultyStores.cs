@@ -36,27 +36,27 @@ public sealed class FaultyStrategyStore(IStrategyStore inner) : IStrategyStore
         return outcome;
     }
 
-    public Task<Strategy?> GetAsync(QxId strategyId, int? version, CancellationToken cancellationToken) => inner.GetAsync(strategyId, version, cancellationToken);
+    /// <summary>When set, strategy reads never answer until cancelled; <see cref="ReadEntered"/> completes when one starts.</summary>
+    public bool HangReads { get; set; }
+
+    public TaskCompletionSource ReadEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async Task<Strategy?> GetAsync(QxId strategyId, int? version, CancellationToken cancellationToken)
+    {
+        if (HangReads)
+        {
+            ReadEntered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        return await inner.GetAsync(strategyId, version, cancellationToken);
+    }
 
     public Task<Versioned<StrategyScorecard>?> GetScorecardAsync(QxId strategyId, string contextHash, CancellationToken cancellationToken) => inner.GetScorecardAsync(strategyId, contextHash, cancellationToken);
 
     public Task<ConditionalWriteResult> SaveScorecardAsync(StrategyScorecard scorecard, VersionToken? expected, CancellationToken cancellationToken) => inner.SaveScorecardAsync(scorecard, expected, cancellationToken);
 
-    /// <summary>When set, listings never answer until cancelled; <see cref="ListingEntered"/> completes when one starts.</summary>
-    public bool HangListings { get; set; }
-
-    public TaskCompletionSource ListingEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    public async Task<Page<StrategyScorecard>> ListByContextAsync(ContextDimension dimension, string tag, int limit, string? continuationToken, CancellationToken cancellationToken)
-    {
-        if (HangListings)
-        {
-            ListingEntered.TrySetResult();
-            await Task.Delay(Timeout.Infinite, cancellationToken);
-        }
-
-        return await inner.ListByContextAsync(dimension, tag, limit, continuationToken, cancellationToken);
-    }
+    public Task<Page<StrategyScorecard>> ListByContextAsync(ContextDimension dimension, string tag, int limit, string? continuationToken, CancellationToken cancellationToken) => inner.ListByContextAsync(dimension, tag, limit, continuationToken, cancellationToken);
 }
 
 /// <summary>A transparency log that can fail its next single appends, over a real InMemory log.</summary>
