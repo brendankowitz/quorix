@@ -42,6 +42,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
             versions[thesis.Version] = (thesis, hash);
             _db.ListedAt.TryAdd(thesis.Id, _db.Clock.GetUtcNow());
+            _db.ObligationListedAt.TryAdd(thesis.Ref, _db.Clock.GetUtcNow());
             return Task.FromResult(WriteOutcome.Created);
         }
     }
@@ -106,7 +107,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
                 if (triggers.Count > 0)
                 {
-                    due.Add(triggers.OrderBy(t => t.OwedSince).ThenBy(t => t.Trigger).First());
+                    due.Add(triggers.OrderBy(t => t.OwedSince).ThenBy(t => t.Trigger).First() with { ListedAt = _db.ObligationListedAt.TryGetValue(thesis.Ref, out DateTimeOffset at) ? at : null });
                 }
             }
 

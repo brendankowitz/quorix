@@ -111,6 +111,16 @@ public static class StorageKeys
     /// <summary><c>ByAgent</c>: one row per thesis version, tracking whether it owes a retrospective.</summary>
     public static string ThesisVersionRow(VersionRef thesis) => $"tv:{thesis.Id}:{thesis.Version.ToString("D6", CultureInfo.InvariantCulture)}";
 
+    /// <summary>
+    /// <c>ByAgent</c>: the insert-only marker beside a <see cref="ThesisVersionRow"/>, whose service
+    /// <c>Timestamp</c> is when the version's obligation projection was first readable. Shares the row's
+    /// prefix, so the obligation query returns both.
+    /// </summary>
+    public static string ThesisVersionListedRow(VersionRef thesis) => ThesisVersionRow(thesis) + ThesisVersionListedSuffix;
+
+    /// <summary>The suffix that tells a <see cref="ThesisVersionListedRow"/> from the row it marks.</summary>
+    public const string ThesisVersionListedSuffix = ":l";
+
     /// <summary>Prefix of the <see cref="ThesisVersionRow"/> rows.</summary>
     public const string ThesisVersionPrefix = "tv:";
 

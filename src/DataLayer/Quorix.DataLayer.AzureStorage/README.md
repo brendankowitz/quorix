@@ -41,7 +41,7 @@ The row-key encodings are:
 | `Learnings` | learning id | `head`, `ctx:{hash}`, `ev:{retrospective}` | the learning; its state per context; the evidence stance reserved per retrospective |
 | `Content` | node ref (`cr_...`, `rt_...`) | `head`; under `th_{id}`: `rt:{id}` and `rr:v:{version}`; under the target: `cr:{id}` | critiques and retrospectives, and their lists; `rr:` reserves the one retrospective of a thesis version, whole, before it is published |
 | `ByInstrument` | `MARKET:SYMBOL` | `th:{rev(id)}:{id}` | theses on an instrument, newest first |
-| `ByAgent` | agent id | `th:{rev(id)}:{id}`, `tv:{id}:{n}` | an agent's theses; versions not yet reviewed, with their trigger times (`x` expiry, `k` kill, `e` exit). The `tv:` row is deleted when the retrospective is published |
+| `ByAgent` | agent id | `th:{rev(id)}:{id}`, `tv:{id}:{n}` | an agent's theses; versions not yet reviewed, with their trigger times (`x` expiry, `k` kill, `e` exit). The `tv:` row is deleted when the retrospective is published. Beside it, an insert-only `tv:{id}:{n}:l` marker, written after the row by the same projection, records in its `Timestamp` when the obligation was first readable (`RetrospectiveDue.ListedAt`); kill and exit merges and replays never move it, and it is deleted with the row |
 | `ByContext` | `{dimension}:{tag}` | `ln:{status}:{supporting desc}:{id}:{hash}`, `st:{peer desc}:{resolved desc}:{id}:{hash}` | learnings and strategies by prominence; the home `ctx:` row's `pk` lists the pointer keys that may exist |
 | `EdgesOut` / `EdgesIn` | from node / to node | `{type:D2}:{other node}` | every edge is written under both ends |
 | `Votes` | `{target}:{contextHash}` | agent id | one relevance vote per agent, target and context |

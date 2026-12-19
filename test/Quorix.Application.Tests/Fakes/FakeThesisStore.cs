@@ -12,6 +12,7 @@ internal sealed class FakeThesisStore : IThesisStore
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<QxId, DateTimeOffset> _listedAt = [];
+    private readonly Dictionary<VersionRef, DateTimeOffset> _obligationListedAt = [];
     private int _versionReads;
     private readonly Dictionary<VersionRef, (Thesis Thesis, ContentHash Hash)> _versions = [];
     private readonly Dictionary<VersionRef, PriceObservation> _entries = [];
@@ -49,6 +50,7 @@ internal sealed class FakeThesisStore : IThesisStore
 
             _versions[thesis.Ref] = (thesis, hash);
             _listedAt.TryAdd(thesis.Id, Clock.GetUtcNow());
+            _obligationListedAt.TryAdd(thesis.Ref, Clock.GetUtcNow());
             return Task.FromResult(WriteOutcome.Created);
         }
     }
@@ -95,7 +97,8 @@ internal sealed class FakeThesisStore : IThesisStore
             return Task.FromResult<IReadOnlyList<RetrospectiveDue>>([.. owed
                 .Where(d => d.OwedSince <= asOf && _versions.TryGetValue(d.Thesis, out (Thesis Thesis, ContentHash Hash) v) && v.Thesis.AgentId == agentId)
                 .GroupBy(d => d.Thesis)
-                .Select(g => g.MinBy(d => d.OwedSince)!)]);
+                .Select(g => g.MinBy(d => d.OwedSince)!)
+                .Select(d => d.ListedAt is null && _obligationListedAt.TryGetValue(d.Thesis, out DateTimeOffset at) ? d with { ListedAt = at } : d)]);
         }
     }
 
@@ -123,8 +126,14 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    /// <summary>How many verdict reads (by version or by range) have been made.</summary>
+    public int ResolutionReads => Volatile.Read(ref _resolutionReads);
+
+    private int _resolutionReads;
+
     public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref _resolutionReads);
         lock (_gate)
         {
             HashSet<QxId> claims = _versions.TryGetValue(thesis, out (Thesis Thesis, ContentHash Hash) v) ? [.. v.Thesis.Claims.Select(c => c.Id)] : [];
@@ -134,6 +143,7 @@ internal sealed class FakeThesisStore : IThesisStore
 
     public Task<IReadOnlyList<ClaimResolution>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref _resolutionReads);
         lock (_gate)
         {
             return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. _resolutions.Values.Where(r => r.Thesis.Id == thesisId && r.Thesis.Version >= fromVersion).OrderBy(r => r.Thesis.Version)]);

@@ -108,7 +108,9 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
         TableEntity? version = await _tables.Theses.GetAsync(partitionKey, StorageKeys.VersionRow(thesis.Version), cancellationToken);
         if (version is not null)
         {
-            await _tables.ByAgent.DeleteIfExistsAsync(StorageKeys.ObjectPartition(Values.Id(version, "a")), StorageKeys.ThesisVersionRow(thesis), cancellationToken);
+            string agent = StorageKeys.ObjectPartition(Values.Id(version, "a"));
+            await _tables.ByAgent.DeleteIfExistsAsync(agent, StorageKeys.ThesisVersionRow(thesis), cancellationToken);
+            await _tables.ByAgent.DeleteIfExistsAsync(agent, StorageKeys.ThesisVersionListedRow(thesis), cancellationToken);
         }
     }
 }

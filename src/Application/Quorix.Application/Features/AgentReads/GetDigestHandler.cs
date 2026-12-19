@@ -100,25 +100,26 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             limited |= theses.IsCut(thesis);
             int oldest = Math.Max(1, shown.Thesis.Version - MaxVersions + 1);
             limited |= oldest > 1;
-            for (int version = shown.Thesis.Version; version >= oldest; version--)
+
+            // One range read per thesis for every version's verdicts. A run stamps every claim it resolves with
+            // one instant, so one event per version and instant.
+            foreach ((int resolved, DateTimeOffset at) in (await store.GetResolutionsFromAsync(shown.Thesis.Id, oldest, cancellationToken))
+                .Where(r => r.Verdict != Verdict.Pending)
+                .Select(r => (r.Thesis.Version, r.ResolvedAt))
+                .Distinct())
             {
-                // A run stamps every claim it resolves with one instant, so one event per version and instant.
-                foreach ((int resolved, DateTimeOffset at) in (await theses.ResolutionsAsync(new VersionRef(shown.Thesis.Id, version), cancellationToken))
-                    .Where(r => r.Verdict != Verdict.Pending)
-                    .Select(r => (r.Thesis.Version, r.ResolvedAt))
-                    .Distinct())
-                {
-                    events.Add(new Event(at, Latest(at, ownListed), "claim_resolved", thesis, resolved));
-                }
+                events.Add(new Event(at, Latest(at, ownListed), "claim_resolved", thesis, resolved));
             }
         }
 
         foreach (RetrospectiveDue owed in await store.ListAwaitingRetrospectiveAsync(request.AgentId, now, cancellationToken))
         {
-            // The obligation row is written in the same projection as the thesis's agent listing, just after it,
-            // so the listing's time also bounds when the obligation became readable.
-            DateTimeOffset seen = mine.FirstOrDefault(t => t.Thesis.Id == owed.Thesis.Id)?.ListedAt is { } listed ? Latest(owed.OwedSince, listed) : owed.OwedSince;
-            events.Add(new Event(owed.OwedSince, seen, "retrospective_owed", new NodeRef(NodeType.Thesis, owed.Thesis.Id), owed.Thesis.Version));
+            // Ordered by when the obligation's own projection was first readable, which a repair never moves;
+            // one whose projection is still incomplete is left for a later digest, once its replay completes it.
+            if (owed.ListedAt is { } listed)
+            {
+                events.Add(new Event(owed.OwedSince, Latest(owed.OwedSince, listed), "retrospective_owed", new NodeRef(NodeType.Thesis, owed.Thesis.Id), owed.Thesis.Version));
+            }
         }
 
         InstrumentRef[] instruments = [.. own.Select(t => t.Thesis.Instrument).Distinct()];
@@ -199,11 +200,12 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
     /// <summary>
     /// One change. <see cref="At"/> is when it happened; <see cref="Seen"/>, the ordering time, is the
     /// latest of that and the first-listed time of every listing it was found through, so it is fixed once
-    /// readable and never earlier than the moment it became readable. Its key is unique per node, kind and
-    /// version, so a page boundary never splits equals.
+    /// readable and never earlier than the moment it became readable. Its key is unique per node, kind,
+    /// version and own time, so two events that share an ordering time (resolutions at different instants
+    /// found through one late-repaired listing) stay distinct, and a page boundary never splits equals.
     /// </summary>
     private sealed record Event(DateTimeOffset At, DateTimeOffset Seen, string Kind, NodeRef Node, int? Version)
     {
-        public string Key { get; } = $"{Node}~{Kind}~{Version?.ToString("D5", CultureInfo.InvariantCulture) ?? "-"}";
+        public string Key { get; } = $"{Node}~{Kind}~{Version?.ToString("D5", CultureInfo.InvariantCulture) ?? "-"}~{At.UtcTicks.ToString("D19", CultureInfo.InvariantCulture)}";
     }
 }

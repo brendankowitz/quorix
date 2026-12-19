@@ -295,7 +295,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
 
         // Assert
         before.ShouldBeEmpty();
-        after.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt)]);
+        after.Select(d => d with { ListedAt = null }).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt)]);
     }
 
     [Fact]
@@ -316,8 +316,8 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
 
         // Assert
         beforeKill.ShouldBeEmpty();
-        afterKill.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, killedAt)]);
-        afterExpiry.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, killedAt)]);
+        afterKill.Select(d => d with { ListedAt = null }).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, killedAt)]);
+        afterExpiry.Select(d => d with { ListedAt = null }).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, killedAt)]);
     }
 
     [Fact]
@@ -351,6 +351,27 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenAnOwedVersion_WhenItIsExitedKilledAndReplayed_ThenItsObligationsListedTimeIsSetAndDoesNotMove()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        DateTimeOffset asOf = thesis.ExpiresAt.AddDays(1);
+        DateTimeOffset listed = (await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, asOf, Ct)).ShouldHaveSingleItem().ListedAt.ShouldNotBeNull();
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+
+        // Act
+        await Store.RecordExitAsync(thesis.Ref, Samples.Now.AddDays(5), Ct);
+        await Store.TryRecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null), Ct);
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        RetrospectiveDue due = (await Store.ListAwaitingRetrospectiveAsync(thesis.AgentId, asOf, Ct)).ShouldHaveSingleItem();
+
+        // Assert
+        due.Trigger.ShouldBe(RetroTrigger.KillCriterionMet);
+        due.ListedAt.ShouldBe(listed);
+    }
+
+    [Fact]
     public async Task GivenOpenThesis_WhenItsPositionIsExited_ThenItOwesARetrospectiveFromTheEarliestExit()
     {
         // Arrange
@@ -368,8 +389,8 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
 
         // Assert
         before.ShouldBeEmpty();
-        after.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Exit, exitedAt)]);
-        earlier.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Exit, exitedAt.AddDays(-1))]);
+        after.Select(d => d with { ListedAt = null }).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Exit, exitedAt)]);
+        earlier.Select(d => d with { ListedAt = null }).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Exit, exitedAt.AddDays(-1))]);
     }
 
     [Fact]

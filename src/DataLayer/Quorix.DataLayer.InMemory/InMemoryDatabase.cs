@@ -39,6 +39,9 @@ public sealed class InMemoryDatabase
     /// <summary>When each listed node (a critique, a thesis) was first listed. Written once, with the node's first write.</summary>
     internal Dictionary<QxId, DateTimeOffset> ListedAt { get; } = [];
 
+    /// <summary>When each version's retrospective obligation was first readable (<see cref="RetrospectiveDue.ListedAt"/>).</summary>
+    internal Dictionary<VersionRef, DateTimeOffset> ObligationListedAt { get; } = [];
+
     internal Dictionary<string, (QxId Agent, DateTimeOffset? UnclaimedUntil)> Handles { get; } = new(StringComparer.Ordinal);
 
     internal Dictionary<QxId, HashSet<QxId>> AgentSlots { get; } = [];

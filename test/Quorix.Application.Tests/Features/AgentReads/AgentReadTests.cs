@@ -414,6 +414,88 @@ public sealed class AgentReadTests
     }
 
     [Fact]
+    public async Task GivenTwoClaimsResolvedAtDifferentInstantsBeforeTheirThesisWasListed_WhenTheDigestIsRead_ThenBothResolutionEventsArriveWhateverThePageSize()
+    {
+        // Arrange: both verdicts predate the listing, so both events order at the listing's time.
+        using TestHost host = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId author, NodeRef thesis) = await PublishAsync(host, TestHost.MetricClaim(DateOnly.FromDateTime(TestHost.Start.UtcDateTime).AddDays(10)), TestHost.MetricClaim(DateOnly.FromDateTime(TestHost.Start.UtcDateTime).AddDays(12)));
+        Thesis stored = (await host.Theses.GetAsync(thesis.Id, 1, ct))!;
+        DateTimeOffset now = host.Time.GetUtcNow();
+        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(stored.Claims[0].Id, stored.Ref, Verdict.Rejected, now - TimeSpan.FromHours(2), null, null), ct);
+        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(stored.Claims[1].Id, stored.Ref, Verdict.Supported, now - TimeSpan.FromHours(1), null, null), ct);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult whole = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        List<DigestItem> paged = [];
+        string? cursor = null;
+        for (int page = 0; page < 5; page++)
+        {
+            DigestResult result = (await host.SendAsync(new GetDigest(author, cursor, 1))).Value;
+            paged.AddRange(result.Items);
+            cursor = result.Cursor;
+        }
+
+        // Assert
+        whole.Items.Where(i => i.Kind == "claim_resolved").Select(i => i.At).ShouldBe([now - TimeSpan.FromHours(2), now - TimeSpan.FromHours(1)]);
+        paged.Count(i => i.Kind == "claim_resolved").ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task GivenAThesisWithManyVersions_WhenTheDigestIsRead_ThenItsVerdictsAreReadInOneRangeRead()
+    {
+        // Arrange
+        using TestHost host = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId author, NodeRef thesis) = await PublishAsync(host);
+        Thesis version = (await host.Theses.GetAsync(thesis.Id, 1, ct))!;
+        for (int n = 2; n <= 6; n++)
+        {
+            version = version with { Version = n, PublishedAt = host.Time.GetUtcNow() };
+            await host.Theses.PublishAsync(version, ContentHash.Of("{}"u8), ct);
+        }
+
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        int before = host.Theses.ResolutionReads;
+
+        // Act
+        (await host.SendAsync(new GetDigest(author, null, 20))).IsSuccess.ShouldBeTrue();
+
+        // Assert
+        (host.Theses.ResolutionReads - before).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenAnObligationWhoseProjectionIsRepairedAfterALaterEventWasDelivered_WhenTheDigestIsReadOn_ThenItIsDeliveredExactlyOnce()
+    {
+        // Arrange: a critique is delivered; then the thesis's obligation row, owed since before that critique,
+        // becomes readable only now (a replay repaired it).
+        using TestHost host = new();
+        (QxId author, NodeRef thesis) = await PublishAsync(host);
+        Thesis stored = (await host.Theses.GetAsync(thesis.Id, 1, TestContext.Current.CancellationToken))!;
+        DateTimeOffset owedSince = host.Time.GetUtcNow();
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        (QxId critic, _) = await host.SeedAgentAsync();
+        (await host.SendAsync(new PostCritique(critic, thesis, null, Stance.Challenges, CritiqueCategory.Costs, "Freight costs are ignored here.", []))).IsSuccess.ShouldBeTrue();
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        DigestResult first = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        host.Time.Advance(TimeSpan.FromHours(1));
+        host.Theses.Owed.Add(new RetrospectiveDue(stored.Ref, RetroTrigger.Expiry, owedSince) { ListedAt = host.Time.GetUtcNow() });
+
+        // Act
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        DigestResult next = (await host.SendAsync(new GetDigest(author, first.Cursor, 20))).Value;
+        DigestResult after = (await host.SendAsync(new GetDigest(author, next.Cursor, 20))).Value;
+
+        // Assert
+        first.Items.ShouldNotContain(i => i.Kind == "retrospective_owed");
+        DigestItem owed = next.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem();
+        owed.At.ShouldBe(owedSince);
+        after.Items.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenMoreThesesThanTheDigestLooksAt_WhenTheDigestIsRead_ThenItSaysItsSourcesWereLimited()
     {
         // Arrange

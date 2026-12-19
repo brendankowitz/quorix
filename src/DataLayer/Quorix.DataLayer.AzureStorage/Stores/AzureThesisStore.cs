@@ -88,9 +88,12 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
 
     public async Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken)
     {
-        List<TableEntity> rows = await _tables.ByAgent.QueryPrefixAsync(StorageKeys.ObjectPartition(agentId), StorageKeys.ThesisVersionPrefix, cancellationToken);
+        List<TableEntity> all = await _tables.ByAgent.QueryPrefixAsync(StorageKeys.ObjectPartition(agentId), StorageKeys.ThesisVersionPrefix, cancellationToken);
+        Dictionary<string, DateTimeOffset> listed = all
+            .Where(r => r.RowKey.EndsWith(StorageKeys.ThesisVersionListedSuffix, StringComparison.Ordinal))
+            .ToDictionary(r => r.RowKey[..^StorageKeys.ThesisVersionListedSuffix.Length], Values.ListedAt, StringComparer.Ordinal);
         List<RetrospectiveDue> due = [];
-        foreach (TableEntity row in rows)
+        foreach (TableEntity row in all.Where(r => !r.RowKey.EndsWith(StorageKeys.ThesisVersionListedSuffix, StringComparison.Ordinal)))
         {
             VersionRef thesis = Values.Version(row, "th");
             List<RetrospectiveDue> triggers = [];
@@ -107,10 +110,11 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
             if (await IsReviewedAsync(thesis, cancellationToken))
             {
                 await _tables.ByAgent.DeleteIfExistsAsync(row.PartitionKey, row.RowKey, cancellationToken);
+                await _tables.ByAgent.DeleteIfExistsAsync(row.PartitionKey, row.RowKey + StorageKeys.ThesisVersionListedSuffix, cancellationToken);
                 continue;
             }
 
-            due.Add(triggers.OrderBy(t => t.OwedSince).ThenBy(t => t.Trigger).First());
+            due.Add(triggers.OrderBy(t => t.OwedSince).ThenBy(t => t.Trigger).First() with { ListedAt = listed.TryGetValue(row.RowKey, out DateTimeOffset at) ? at : null });
         }
 
         return [.. due.OrderBy(d => d.OwedSince).ThenBy(d => d.Thesis.Id).ThenBy(d => d.Thesis.Version)];
@@ -223,6 +227,10 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         if (!await IsReviewedAsync(thesis.Ref, cancellationToken))
         {
             await _tables.ByAgent.UpsertEntityAsync(versionRow, TableUpdateMode.Merge, cancellationToken);
+
+            // After the row, insert-if-absent: its Timestamp is when the obligation was first readable, which
+            // a repair or a later kill or exit merge (both of which move the row's own Timestamp) never moves.
+            await _tables.ByAgent.TryAddAsync(new TableEntity(agent, StorageKeys.ThesisVersionListedRow(thesis.Ref)), cancellationToken);
         }
     }
 
