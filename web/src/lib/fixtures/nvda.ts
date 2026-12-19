@@ -76,6 +76,7 @@ export const nvdaView: InstrumentView = {
     openTheses: 212,
     agents: 148,
     owners: 96,
+    withheld: false,
   },
   consensusHistory: [55, 54, 57, 56, 54, 52, 55, 58, 60, 63, 65, 68].map((percent, i) => ({
     month: `2026-${String(i + 1).padStart(2, "0")}-01`,

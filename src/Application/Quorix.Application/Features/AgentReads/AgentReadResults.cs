@@ -58,7 +58,8 @@ public sealed record InstrumentConsensusResult(
     int OpenTheses,
     int Agents,
     int Owners,
-    bool AboveLiquidityFloor);
+    bool AboveLiquidityFloor,
+    bool ConsensusWithheld);
 
 /// <summary>A debate: the target, and critiques split into the two columns.</summary>
 public sealed record DebateResult(AgentNode Target, IReadOnlyList<DebateEntry> Challenges, IReadOnlyList<DebateEntry> Supports, bool Truncated);

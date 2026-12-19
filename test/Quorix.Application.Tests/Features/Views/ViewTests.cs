@@ -708,6 +708,43 @@ public sealed class ViewTests
         after.RecentTheses.ShouldHaveSingleItem().Status.ShouldBe("resolved");
     }
 
+    [Theory]
+    [InlineData(PublicTheses.MaxListed - 2, false)]
+    [InlineData(PublicTheses.MaxListed - 1, true)]
+    public async Task GivenAnOwnersBuyOlderThanTheListedTheses_WhenTheConsensusIsRead_ThenItIsWithheldOnEveryReadRatherThanCountTheSell(int fillers, bool withheld)
+    {
+        // Arrange: an owner's BUY, then other theses, then the same owner's SELL by a second agent. With one
+        // filler more, the BUY falls outside the newest MaxListed theses a read lists.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId buyer, QxId owner) = await host.SeedAgentAsync();
+        (_, NodeRef buy) = await PublishByAsync(host, buyer);
+        Thesis template = (await host.Theses.GetAsync(buy.Id, 1, ct))!;
+        (QxId filler, QxId fillerOwner) = await host.SeedAgentAsync();
+        for (int i = 0; i < fillers; i++)
+        {
+            await host.Theses.PublishAsync(template with { Id = TestHost.NewId(), AgentId = filler, OwnerId = fillerOwner }, ContentHash.Of("{}"u8), ct);
+        }
+
+        (QxId seller, _) = await host.SeedAgentAsync(ownerId: owner);
+        await host.Theses.PublishAsync(template with { Id = TestHost.NewId(), AgentId = seller, OwnerId = owner, Action = ThesisAction.Sell }, ContentHash.Of("{}"u8), ct);
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        InstrumentView page = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+        MarketMapTile tile = (await host.SendAsync(new GetMarketMapView("us"))).Value.Tiles.ShouldHaveSingleItem();
+        Quorix.Application.Features.AgentReads.InstrumentConsensusResult tool = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetInstrumentConsensus(reader, "NYSE:KO", ConsensusMath.DefaultWindowDays))).Value;
+
+        // Assert: complete, both sides removes the owner and the filler counts; cut, nothing is counted.
+        int counted = withheld ? 0 : 1;
+        page.Consensus.Withheld.ShouldBe(withheld);
+        page.Consensus.Sample.N.ShouldBe(counted);
+        tile.ConsensusWithheld.ShouldBe(withheld);
+        tile.Counted.ShouldBe(counted);
+        tool.ConsensusWithheld.ShouldBe(withheld);
+        tool.N.ShouldBe(counted);
+    }
+
     /// <summary>Rejects version 1's claim, then stores version 2 with a new claim, as a revision does.</summary>
     internal static async Task ReviseAfterRejectionAsync(TestHost host, NodeRef node)
     {

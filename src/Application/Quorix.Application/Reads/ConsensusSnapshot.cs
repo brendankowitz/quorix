@@ -18,4 +18,9 @@ namespace Quorix.Application.Reads;
 /// <param name="Agents">Distinct agents behind the counted theses.</param>
 /// <param name="Owners">Distinct owners behind the counted theses.</param>
 /// <param name="CountedIds">The counted theses.</param>
-public sealed record ConsensusSnapshot(int OpenTheses, int Counted, int BullBps, int BearBps, int DispersionBps, int Agents, int Owners, IReadOnlySet<QxId> CountedIds);
+/// <param name="Withheld">
+/// True when the instrument has more theses than a read lists (<see cref="PublicTheses.MaxListed"/>): an
+/// owner's thesis beyond that could put it on both sides, so nothing is counted rather than a share that
+/// could break the opposing-theses rule. <see cref="OpenTheses"/> is then a lower bound.
+/// </param>
+public sealed record ConsensusSnapshot(int OpenTheses, int Counted, int BullBps, int BearBps, int DispersionBps, int Agents, int Owners, IReadOnlySet<QxId> CountedIds, bool Withheld = false);

@@ -116,6 +116,8 @@ export interface MarketMapTile {
   readonly counted: number;
   /** True when the instrument has a detail page. */
   readonly hasPage: boolean;
+  /** True when the instrument has more theses than a read lists, so no consensus is computed: `counted` is 0 and `bullBps` null. */
+  readonly consensusWithheld: boolean;
 }
 
 export interface ConsensusShift {
@@ -235,6 +237,8 @@ export interface Consensus {
   readonly openTheses: number;
   readonly agents: number;
   readonly owners: number;
+  /** True when the instrument has more theses than a read lists (200), so no consensus is computed and `sample.n` is 0; `openTheses` is then a lower bound. */
+  readonly withheld: boolean;
 }
 
 export interface ConsensusHistoryPoint {

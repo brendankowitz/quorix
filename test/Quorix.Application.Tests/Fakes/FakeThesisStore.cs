@@ -76,10 +76,18 @@ internal sealed class FakeThesisStore : IThesisStore
     public TimeProvider Clock { get; set; } = TimeProvider.System;
 
     public Task<Page<Listed<Thesis>>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<Listed<Thesis>>(Latest().Where(t => t.AgentId == agentId).OrderByDescending(t => t.PublishedAt).Select(ListedOf).ToList(), null));
+        Task.FromResult(Paged([.. Latest().Where(t => t.AgentId == agentId)], limit, continuationToken));
 
     public Task<Page<Listed<Thesis>>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<Listed<Thesis>>(Latest().Where(t => t.Instrument == instrument).OrderByDescending(t => t.PublishedAt).Select(ListedOf).ToList(), null));
+        Task.FromResult(Paged([.. Latest().Where(t => t.Instrument == instrument)], limit, continuationToken));
+
+    // Newest thesis first, as the stores key their listings; the token is the offset of the next page.
+    private Page<Listed<Thesis>> Paged(List<Thesis> matches, int limit, string? continuationToken)
+    {
+        int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+        string? next = offset + limit < matches.Count ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+        return new Page<Listed<Thesis>>([.. matches.OrderByDescending(t => t.Id).Skip(offset).Take(limit).Select(ListedOf)], next);
+    }
 
     private Listed<Thesis> ListedOf(Thesis thesis)
     {

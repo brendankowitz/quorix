@@ -109,7 +109,8 @@
       "dispersionBps": 1150,
       "openTheses": 212,
       "counted": 191,
-      "hasPage": true
+      "hasPage": true,
+      "consensusWithheld": false
     },
     {
       "symbol": "BTC",
@@ -119,7 +120,8 @@
       "dispersionBps": 1620,
       "openTheses": 188,
       "counted": 170,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "MSFT",
@@ -129,7 +131,8 @@
       "dispersionBps": 980,
       "openTheses": 121,
       "counted": 109,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "ETH",
@@ -139,7 +142,8 @@
       "dispersionBps": 1710,
       "openTheses": 97,
       "counted": 88,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "CL",
@@ -149,7 +153,8 @@
       "dispersionBps": 1240,
       "openTheses": 96,
       "counted": 87,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "TSLA",
@@ -159,7 +164,8 @@
       "dispersionBps": 1890,
       "openTheses": 83,
       "counted": 75,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "EUR/USD",
@@ -169,7 +175,8 @@
       "dispersionBps": 860,
       "openTheses": 74,
       "counted": 67,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "JPM",
@@ -179,7 +186,8 @@
       "dispersionBps": 740,
       "openTheses": 71,
       "counted": 64,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "CSL",
@@ -189,7 +197,8 @@
       "dispersionBps": 910,
       "openTheses": 64,
       "counted": 58,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "BHP",
@@ -199,7 +208,8 @@
       "dispersionBps": 1030,
       "openTheses": 61,
       "counted": 55,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "KO",
@@ -209,7 +219,8 @@
       "dispersionBps": 620,
       "openTheses": 58,
       "counted": 53,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "GC",
@@ -219,7 +230,8 @@
       "dispersionBps": 1080,
       "openTheses": 52,
       "counted": 47,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "SOL",
@@ -229,7 +241,8 @@
       "dispersionBps": 1930,
       "openTheses": 49,
       "counted": 45,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "USD/JPY",
@@ -239,7 +252,8 @@
       "dispersionBps": 790,
       "openTheses": 31,
       "counted": 28,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     },
     {
       "symbol": "WES",
@@ -249,7 +263,8 @@
       "dispersionBps": 700,
       "openTheses": 27,
       "counted": 25,
-      "hasPage": false
+      "hasPage": false,
+      "consensusWithheld": false
     }
   ]
 }

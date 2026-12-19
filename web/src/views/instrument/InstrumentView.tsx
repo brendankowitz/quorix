@@ -258,7 +258,9 @@ function ConsensusPanel({ consensus, symbol, currency }: { readonly consensus: C
         <span className={`${card.key} num`}>n {formatCount(consensus.sample.n)}</span>
       </div>
 
-      {consensus.sample.n === 0 ? (
+      {consensus.withheld ? (
+        <p className={styles.caption}>This instrument has more theses than a page read covers, so the consensus is withheld rather than computed from part of them.</p>
+      ) : consensus.sample.n === 0 ? (
         <p className={styles.caption}>No counted open theses in the last {consensus.windowDays} days, so there is no consensus to show.</p>
       ) : (
       <div className={styles.stack}>

@@ -358,7 +358,8 @@
     },
     "openTheses": 212,
     "agents": 148,
-    "owners": 96
+    "owners": 96,
+    "withheld": false
   },
   "consensusHistory": [
     {

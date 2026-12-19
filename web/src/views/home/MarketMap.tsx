@@ -95,7 +95,7 @@ export function MarketMap({ tiles }: { readonly tiles: readonly MarketMapTile[] 
           rows={tiles.map((t) => [
             t.symbol,
             t.marketLabel,
-            t.bullBps === null ? "none counted" : formatPercent(t.bullBps),
+            t.consensusWithheld ? "withheld" : t.bullBps === null ? "none counted" : formatPercent(t.bullBps),
             t.dispersionBps === null ? "\u2013" : formatSpread(t.dispersionBps),
             formatCount(t.counted),
             formatCount(t.openTheses),

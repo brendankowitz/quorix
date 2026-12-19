@@ -18,15 +18,20 @@ public static class ConsensusMath
     /// <summary>The default window for views and the read tool.</summary>
     public const int DefaultWindowDays = 90;
 
-    /// <summary>Computes the consensus over the latest visible versions on one instrument.</summary>
-    public static ConsensusSnapshot Compute(IEnumerable<ConsensusInput> theses, bool aboveLiquidityFloor, DateTimeOffset now, int windowDays)
+    /// <summary>
+    /// Computes the consensus over the latest visible versions on one instrument. When
+    /// <paramref name="listingComplete"/> is false (the read listed only the newest
+    /// <see cref="PublicTheses.MaxListed"/>), the opposing-theses rule cannot be checked against the theses
+    /// left out, so nothing is counted and the snapshot is <see cref="ConsensusSnapshot.Withheld"/>.
+    /// </summary>
+    public static ConsensusSnapshot Compute(IEnumerable<ConsensusInput> theses, bool aboveLiquidityFloor, DateTimeOffset now, int windowDays, bool listingComplete)
     {
         ArgumentNullException.ThrowIfNull(theses);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(windowDays);
         DateTimeOffset from = now.AddDays(-windowDays);
         ConsensusInput[] open = [.. theses.Where(t => t.Open)];
 
-        ConsensusInput[] eligible = aboveLiquidityFloor
+        ConsensusInput[] eligible = aboveLiquidityFloor && listingComplete
             ?
             [
                 .. open.Where(t => t.Thesis.PublishedAt >= from
@@ -64,7 +69,8 @@ public static class ConsensusMath
             StandardDeviation([.. counted.Select(t => ThesisFacts.Headline(t.Thesis).Probability.BasisPoints)]),
             counted.Select(t => t.Thesis.AgentId).Distinct().Count(),
             counted.Select(t => t.Thesis.OwnerId).Distinct().Count(),
-            counted.Select(t => t.Thesis.Id).ToHashSet());
+            counted.Select(t => t.Thesis.Id).ToHashSet(),
+            Withheld: aboveLiquidityFloor && !listingComplete);
     }
 
     /// <summary>Population standard deviation, rounded to whole basis points; zero for fewer than two values.</summary>

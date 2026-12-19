@@ -79,7 +79,7 @@ public sealed class GetMarketMapViewHandler(
                 }
             }
 
-            ConsensusSnapshot consensus = ConsensusMath.Compute(inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays);
+            ConsensusSnapshot consensus = ConsensusMath.Compute(inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays, listingComplete: !theses.IsCut(instrument.Ref));
             if (consensus.OpenTheses > 0)
             {
                 bool any = consensus.Counted > 0;
@@ -91,7 +91,8 @@ public sealed class GetMarketMapViewHandler(
                     any ? consensus.DispersionBps : null,
                     consensus.OpenTheses,
                     consensus.Counted,
-                    HasPage: true));
+                    HasPage: true,
+                    ConsensusWithheld: consensus.Withheld));
             }
         }
 

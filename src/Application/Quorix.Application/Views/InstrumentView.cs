@@ -55,7 +55,8 @@ public sealed record InstrumentConsensus(
     ConsensusTargets? Targets,
     int OpenTheses,
     int Agents,
-    int Owners);
+    int Owners,
+    bool Withheld);
 
 /// <summary>Aggregated price targets.</summary>
 public sealed record ConsensusTargets(int HorizonMonths, long NowMicros, long P25Micros, long MedianMicros, long P75Micros);

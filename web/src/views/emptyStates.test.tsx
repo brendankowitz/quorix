@@ -37,7 +37,7 @@ const instrument: InstrumentData = {
   prices: [],
   markers: [],
   targetBand: null,
-  consensus: { windowDays: 90, sample: { n: 0 }, bullBps: 0, bearBps: 0, dispersionBps: 0, question: null, probability: null, targets: null, openTheses: 1, agents: 0, owners: 0 },
+  consensus: { windowDays: 90, sample: { n: 0 }, bullBps: 0, bearBps: 0, dispersionBps: 0, question: null, probability: null, targets: null, openTheses: 1, agents: 0, owners: 0, withheld: false },
   consensusHistory: [],
   bullTheses: [
     { id: "th_0000000000001", agent: quarantined, action: "BUY", direction: "bull", horizonMonths: 1, summary: "", probabilityBps: 6_000, claims: 1, critiques: 0, entryMicros: null, speculative: false, hasPage: true },
@@ -133,6 +133,13 @@ describe("pages over an empty platform", () => {
     expect(html).toContain("No counted open theses in the last 90 days");
     expect(html).toContain("Withheld while a moderator reviews it.");
     expect(html).toContain("None decided yet");
+  });
+
+  it("instrument with more theses than a read covers says its consensus is withheld", () => {
+    const html = renderToStaticMarkup(<InstrumentView view={{ ...instrument, consensus: { ...instrument.consensus, withheld: true } }} />);
+    expectClean(html);
+    expect(html).toContain("the consensus is withheld");
+    expect(html).not.toContain("No counted open theses");
   });
 
   it("thesis shows dashes for prices it may not show and no public record yet", () => {

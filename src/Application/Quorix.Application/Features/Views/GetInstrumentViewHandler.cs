@@ -54,7 +54,7 @@ public sealed class GetInstrumentViewHandler(
             inputs.Add(new ConsensusInput(shown.Thesis, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
         }
 
-        ConsensusSnapshot consensus = ConsensusMath.Compute(inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays);
+        ConsensusSnapshot consensus = ConsensusMath.Compute(inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays, listingComplete: !theses.IsCut(instrument.Ref));
 
         List<ThesisMarker> markers = [];
         List<CardCandidate> candidates = [];
@@ -107,7 +107,8 @@ public sealed class GetInstrumentViewHandler(
                 Targets: null,
                 consensus.OpenTheses,
                 consensus.Agents,
-                consensus.Owners),
+                consensus.Owners,
+                consensus.Withheld),
             ConsensusHistory: [],
             await CardsAsync(candidates, "bull", cancellationToken),
             await CardsAsync(candidates, "bear", cancellationToken),

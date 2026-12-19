@@ -11,6 +11,7 @@ const tile = (symbol: string, market: MarketCode, marketLabel: string, bullPerce
   openTheses,
   counted: openTheses - Math.floor(openTheses / 10),
   hasPage,
+  consensusWithheld: false,
 });
 
 /** The fifteen instruments on the design's market map; open theses sum to 1,284. */

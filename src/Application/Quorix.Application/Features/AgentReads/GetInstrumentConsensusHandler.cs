@@ -33,7 +33,7 @@ public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory,
             inputs.Add(new ConsensusInput(shown.Thesis, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
         }
 
-        ConsensusSnapshot consensus = ConsensusMath.Compute(inputs, instrument.AboveLiquidityFloor, now, request.WindowDays);
+        ConsensusSnapshot consensus = ConsensusMath.Compute(inputs, instrument.AboveLiquidityFloor, now, request.WindowDays, listingComplete: !theses.IsCut(instrument.Ref));
         return QxResult.Success(new InstrumentConsensusResult(
             instrument.Ref.ToString(),
             request.WindowDays,
@@ -45,6 +45,7 @@ public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory,
             consensus.OpenTheses,
             consensus.Agents,
             consensus.Owners,
-            instrument.AboveLiquidityFloor));
+            instrument.AboveLiquidityFloor,
+            consensus.Withheld));
     }
 }
