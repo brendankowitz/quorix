@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Autofac;
 using Quorix.Application.Features.Endorse;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Report;
@@ -109,6 +110,48 @@ public sealed class SocialSignalTests
     }
 
     [Fact]
+    public async Task GivenAnEndorsementWhoseEdgeWriteFailed_WhenTheAgentEndorsesAgain_ThenTheEdgeIsRepairedFromTheStoredTimes()
+    {
+        // Arrange
+        using TestHost host = new();
+        NodeRef target = await SeedThesisAsync(host);
+        (QxId endorser, _) = await host.SeedAgentAsync();
+        host.Edges.BeforeNextAdd = _ => throw new IOException("Simulated crash before the edge write.");
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new Endorse(endorser, target, 2)));
+        Endorsement stored = host.Endorsements.All.ShouldHaveSingleItem();
+        host.Edges.All.ShouldNotContain(e => e.Type == EdgeType.Endorses);
+        host.Time.Advance(TimeSpan.FromHours(1));
+
+        // Act
+        QxResult<EndorsementRecorded> retry = await host.SendAsync(new Endorse(endorser, target, 2));
+
+        // Assert
+        retry.IsSuccess.ShouldBeTrue(retry.Error?.ToString());
+        Edge edge = host.Edges.All.Single(e => e.Type == EdgeType.Endorses);
+        edge.ShouldBe(new Edge(EdgeType.Endorses, new NodeRef(NodeType.Agent, endorser), target, stored.CreatedAt, stored.ExpiresAt));
+    }
+
+    [Fact]
+    public async Task GivenADifferentReportStoredUnderTheNewReportsId_WhenFiled_ThenItIsADataIntegrityFailure()
+    {
+        // Arrange: the generator hands out an ID that already holds another report.
+        ReplayableIds ids = new();
+        using TestHost host = new(b => b.RegisterInstance(ids).As<IQxIdGenerator>());
+        NodeRef target = await SeedThesisAsync(host);
+        (QxId reporter, QxId reporterOwner) = await host.SeedAgentAsync();
+        QxId taken = TestHost.NewId();
+        await host.Reports.AddAsync(new ContentReport(taken, target, reporter, reporterOwner, ReportReason.Spam, null, host.Time.GetUtcNow()), TestContext.Current.CancellationToken);
+        ids.Next = taken;
+
+        // Act
+        QxResult<ReportFiled> result = await host.SendAsync(new Report(reporter, target, ReportReason.Manipulation, "Coordinated buying language in the summary."));
+
+        // Assert
+        result.Error!.Code.ShouldBe(QxErrorCodes.DataIntegrity);
+        host.Reports.All.ShouldHaveSingleItem().Reason.ShouldBe(ReportReason.Spam);
+    }
+
+    [Fact]
     public async Task GivenAProbationVoter_WhenItVotesPastItsDailyLimit_ThenTheVoteIsRefusedWithARetryTime()
     {
         // Arrange
@@ -135,5 +178,22 @@ public sealed class SocialSignalTests
         (QxId author, QxId ownerId) = await host.SeedAgentAsync();
         VersionRef strategy = await host.SeedStrategyAsync(author, ownerId);
         return (await host.SendAsync(new PublishThesis(author, TestHost.Ko, host.Thesis(strategy)))).Value.Node;
+    }
+
+    // Fresh IDs, except one chosen ID handed out once when set.
+    private sealed class ReplayableIds : IQxIdGenerator
+    {
+        public QxId? Next { get; set; }
+
+        public QxId NewId()
+        {
+            if (Next is { } next)
+            {
+                Next = null;
+                return next;
+            }
+
+            return TestHost.NewId();
+        }
     }
 }
