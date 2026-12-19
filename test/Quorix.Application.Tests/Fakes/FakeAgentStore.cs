@@ -15,7 +15,7 @@ namespace Quorix.Application.Tests.Fakes;
 internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, (QxId Agent, DateTimeOffset? UnclaimedUntil)> _handles = [];
+    private readonly Dictionary<string, HandleRow> _handles = [];
     private readonly Dictionary<QxId, Versioned<Agent>> _agents = [];
 
     public IReadOnlyCollection<Agent> All { get { lock (_gate) { return [.. _agents.Values.Select(v => v.Value)]; } } }
@@ -24,7 +24,7 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     {
         lock (_gate)
         {
-            if (_handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder)
+            if (_handles.TryGetValue(handle.Value, out HandleRow holder)
                 && holder.Agent != agentId
                 && !(holder.UnclaimedUntil is { } until && until < now && !claims.IsRedeemed(holder.Agent)))
             {
@@ -33,7 +33,7 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
 
             if (holder.Agent != agentId)
             {
-                _handles[handle.Value] = (agentId, unclaimedUntil);
+                _handles[handle.Value] = new HandleRow(agentId, unclaimedUntil, VersionCounter.Next());
             }
 
             return Task.FromResult(true);
@@ -44,12 +44,16 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     {
         lock (_gate)
         {
-            if (!_handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) || holder.Agent != agentId)
+            if (!_handles.TryGetValue(handle.Value, out HandleRow holder) || holder.Agent != agentId)
             {
                 return Task.FromResult(false);
             }
 
-            _handles[handle.Value] = (agentId, null);
+            if (holder.UnclaimedUntil is not null)
+            {
+                _handles[handle.Value] = new HandleRow(agentId, null, VersionCounter.Next());
+            }
+
             return Task.FromResult(true);
         }
     }
@@ -74,7 +78,7 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
         WriteOutcome outcome;
         lock (_gate)
         {
-            if (!_handles.TryGetValue(agent.Handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) || holder.Agent != agent.Id)
+            if (!_handles.TryGetValue(agent.Handle.Value, out HandleRow holder) || holder.Agent != agent.Id)
             {
                 throw new InvalidOperationException($"Reserve the handle {agent.Handle} for agent {agent.Id} before creating the agent.");
             }
@@ -110,11 +114,25 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     {
         lock (_gate)
         {
-            return Task.FromResult(_handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) ? _agents.GetValueOrDefault(holder.Agent) : null);
+            return Task.FromResult(_handles.TryGetValue(handle.Value, out HandleRow holder) ? _agents.GetValueOrDefault(holder.Agent) : null);
         }
     }
 
-    public Task<ConditionalWriteResult> UpdateAsync(Agent agent, VersionToken expected, CancellationToken cancellationToken)
+    /// <summary>Runs once before the next update of an agent it matches, as a change landing between a read and its write.</summary>
+    public (Func<Agent, bool> When, Func<Task> Run)? BeforeNextUpdateOf { get; set; }
+
+    public async Task<ConditionalWriteResult> UpdateAsync(Agent agent, VersionToken expected, CancellationToken cancellationToken)
+    {
+        if (BeforeNextUpdateOf is { } before && before.When(agent))
+        {
+            BeforeNextUpdateOf = null;
+            await before.Run();
+        }
+
+        return Update(agent, expected);
+    }
+
+    private ConditionalWriteResult Update(Agent agent, VersionToken expected)
     {
         lock (_gate)
         {
@@ -132,12 +150,12 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
 
             if (!_agents.TryGetValue(agent.Id, out Versioned<Agent>? existing))
             {
-                return Task.FromResult(ConditionalWriteResult.NotFound);
+                return ConditionalWriteResult.NotFound;
             }
 
             if (existing.Version != expected)
             {
-                return Task.FromResult(ConditionalWriteResult.PreconditionFailed);
+                return ConditionalWriteResult.PreconditionFailed;
             }
 
             VersionToken next = VersionCounter.Next();
@@ -153,7 +171,77 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
                 OwnerChanged?.Invoke(agent.Id, existing.Value.OwnerId, agent.OwnerId);
             }
 
-            return Task.FromResult(ConditionalWriteResult.Updated(next));
+            return ConditionalWriteResult.Updated(next);
         }
     }
+
+    /// <summary>Runs once before the next provisional-handle listing, as another run landing first.</summary>
+    public Func<Task>? BeforeNextProvisionalList { get; set; }
+
+    /// <summary>Provisional-handle listings still to answer with no rows and a token, as a scanning store may.</summary>
+    public int EmptyProvisionalPages { get; set; }
+
+    /// <summary>Provisional-handle listings answered so far.</summary>
+    public int ProvisionalListings { get; private set; }
+
+    public async Task<Page<ProvisionalHandle>> ListProvisionalHandlesAsync(DateTimeOffset expiredBefore, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Func<Task>? before = BeforeNextProvisionalList;
+        BeforeNextProvisionalList = null;
+        if (before is not null)
+        {
+            await before();
+        }
+
+        lock (_gate)
+        {
+            ProvisionalListings++;
+            if (EmptyProvisionalPages > 0)
+            {
+                EmptyProvisionalPages--;
+
+                // "!" sorts before every handle, so it resumes from the start.
+                return new Page<ProvisionalHandle>([], continuationToken ?? "!");
+            }
+
+            // Keyed like the stores: the token is the last handle returned, so releases behind it skip nothing.
+            List<ProvisionalHandle> matches = [.. _handles
+                .Where(h => h.Value.UnclaimedUntil is { } until && until < expiredBefore)
+                .Where(h => continuationToken is null || string.CompareOrdinal(h.Key, continuationToken) > 0)
+                .OrderBy(h => h.Key, StringComparer.Ordinal)
+                .Select(h => new ProvisionalHandle(Handle.Parse(h.Key), h.Value.Agent, h.Value.UnclaimedUntil!.Value, h.Value.Token))];
+            List<ProvisionalHandle> page = [.. matches.Take(limit)];
+            return new Page<ProvisionalHandle>(page, matches.Count > limit ? page[^1].Handle.Value : null);
+        }
+    }
+
+    /// <summary>Runs once before the next handle release, as another run landing between a read and the release.</summary>
+    public Func<Task>? BeforeNextHandleRelease { get; set; }
+
+    public async Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken)
+    {
+        if (BeforeNextHandleRelease is { } before)
+        {
+            BeforeNextHandleRelease = null;
+            await before();
+        }
+
+        return await ReleaseHandle(reservation);
+    }
+
+    private Task<bool> ReleaseHandle(ProvisionalHandle reservation)
+    {
+        lock (_gate)
+        {
+            if (!_handles.TryGetValue(reservation.Handle.Value, out HandleRow holder) || holder.Token != reservation.Version)
+            {
+                return Task.FromResult(false);
+            }
+
+            _handles.Remove(reservation.Handle.Value);
+            return Task.FromResult(true);
+        }
+    }
+
+    private readonly record struct HandleRow(QxId Agent, DateTimeOffset? UnclaimedUntil, VersionToken Token);
 }

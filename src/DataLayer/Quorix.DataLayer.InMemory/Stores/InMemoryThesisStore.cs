@@ -67,7 +67,34 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
     {
         lock (_db.Gate)
         {
-            return Task.FromResult(Paging.Read($"theses-by-instrument:{instrument}", Latest().Where(t => t.Instrument == instrument).Select(Keyed), limit, continuationToken));
+            return Task.FromResult(Paging.Read(
+                $"theses-by-instrument:{instrument}",
+                Latest()
+                    .Where(t => t.Instrument == instrument && !(_db.ListingVisibility.TryGetValue(t.Id, out (bool Hidden, long Generation) state) && state.Hidden))
+                    .Select(Keyed),
+                limit,
+                continuationToken));
+        }
+    }
+
+    public Task<ListingVisibilityResult> SetInstrumentListingVisibilityAsync(Thesis thesis, bool hidden, long generation, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        lock (_db.Gate)
+        {
+            // As the Azure store: every decision records its generation; an older one, or one of the same generation
+            // that decided differently, is refused. ListedAt is kept from the first publish, so a restore keeps it.
+            bool known = _db.ListingVisibility.TryGetValue(thesis.Id, out (bool Hidden, long Generation) applied);
+            ListingVisibilityResult result = known && (generation < applied.Generation || (generation == applied.Generation && hidden != applied.Hidden))
+                ? ListingVisibilityResult.Stale
+                : known && applied == (hidden, generation) ? ListingVisibilityResult.Unchanged
+                : ListingVisibilityResult.Applied;
+            if (result == ListingVisibilityResult.Applied)
+            {
+                _db.ListingVisibility[thesis.Id] = (hidden, generation);
+            }
+
+            return Task.FromResult(result);
         }
     }
 

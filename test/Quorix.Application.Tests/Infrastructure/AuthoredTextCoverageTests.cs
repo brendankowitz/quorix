@@ -10,6 +10,7 @@ using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.PublishStrategy;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.RegisterAgent;
+using Quorix.Application.Features.RecomputeVisibility;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Features.Report;
 using Quorix.Application.Features.UpdateThesis;
@@ -70,6 +71,7 @@ public sealed class AuthoredTextCoverageTests
     private static readonly Dictionary<Type, string> WorkerRequests = new()
     {
         [typeof(ReplayAcceptedWrite)] = "Sent by the queue worker with the message the server built.",
+        [typeof(RecomputeVisibility)] = "Sent by the queue worker with a step the server queued; its token is a storage page token the server wrote.",
     };
 
     private static readonly EvidenceInput Evidence = new(EvidenceKind.Url, "https://www.sec.gov/cgi-bin/browse", "The filing.");

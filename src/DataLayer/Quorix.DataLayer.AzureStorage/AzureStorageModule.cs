@@ -47,6 +47,8 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureIdempotencyStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureNetworkSanctionStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureInstanceSlotStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureVisibilityOutbox>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureJobCheckpointStore>().AsImplementedInterfaces().SingleInstance();
 
         builder.Register(c => new AzureTransparencyLog(
                 c.Resolve<AzureStorageClients>().Blobs.GetBlobContainerClient(_options.TransparencyLogContainer),
@@ -60,6 +62,18 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
                 return new AzureAcceptedQueue(
                     clients.Queues.GetQueueClient(_options.AcceptedQueue),
                     clients.Queues.GetQueueClient(_options.AcceptedPoisonQueue),
+                    _options.MaxDequeueCount);
+            })
+            .AsSelf()
+            .AsImplementedInterfaces()
+            .SingleInstance();
+
+        builder.Register(c =>
+            {
+                AzureStorageClients clients = c.Resolve<AzureStorageClients>();
+                return new AzureVisibilityQueue(
+                    clients.Queues.GetQueueClient(_options.VisibilityQueue),
+                    clients.Queues.GetQueueClient(_options.VisibilityPoisonQueue),
                     _options.MaxDequeueCount);
             })
             .AsSelf()

@@ -15,7 +15,7 @@ In-memory implementations of every Domain storage interface, for tests and for r
 | --- | --- |
 | `InMemoryDatabase` | Holds the dictionaries for every store behind one lock, and issues version tokens. Stores built over the same database share state. |
 | `InMemory*Store` | One store per Domain interface (`IThesisStore`, `IAgentStore`, `IQuotaStore` and the rest). Each operation takes the lock once, so a check and its write are atomic, which matches insert-if-absent and ETag semantics. Purges (`PurgeExpiredAsync`) scan their whole set under that store-wide lock; that is fine for development and tests only, which is all this layer is for (the Azure purges are batched at 100). |
-| `InMemoryWorkQueue<T>`, `InMemoryAcceptedQueue` | At-least-once queues driven by a `TimeProvider`: visibility timeout, delayed send, dequeue counts, stale receipts, and a `Poisoned` list after `MaxDequeueCount` deliveries. |
+| `InMemoryWorkQueue<T>`, `InMemoryAcceptedQueue`, `InMemoryVisibilityQueue` | At-least-once queues driven by a `TimeProvider`: visibility timeout, delayed send, dequeue counts, stale receipts, and a `Poisoned` list after `MaxDequeueCount` deliveries. |
 | `InMemoryTransparencyLog` | Append-only leaves, numbered 0, 1, 2 and so on, with idempotent re-appends and group appends. |
 | `InMemoryStorageModule` | Autofac module that registers the database and every store as single instances. It registers `TimeProvider.System` only when the container has no `TimeProvider`. |
 

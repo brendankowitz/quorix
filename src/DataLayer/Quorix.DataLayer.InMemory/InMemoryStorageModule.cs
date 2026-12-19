@@ -43,6 +43,9 @@ public sealed class InMemoryStorageModule : Module
         builder.RegisterType<InMemoryIdempotencyStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryNetworkSanctionStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryInstanceSlotStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryVisibilityOutbox>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryJobCheckpointStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.Register(c => new InMemoryAcceptedQueue(c.Resolve<TimeProvider>())).AsSelf().AsImplementedInterfaces().SingleInstance();
+        builder.Register(c => new InMemoryVisibilityQueue(c.Resolve<TimeProvider>())).AsSelf().AsImplementedInterfaces().SingleInstance();
     }
 }

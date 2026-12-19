@@ -109,7 +109,7 @@ dotnet test --solution Quorix.slnx                 # xunit.v3 on Microsoft.Testi
 ### Run
 
 ```bash
-# Full stack: Azurite (tables, blobs, queues) + API + workers, with the Aspire dashboard
+# Full stack: Azurite (tables, blobs, queues) + API + workers + web, with the Aspire dashboard
 aspire run --project src/Hosting/Quorix.AppHost
 
 # API alone, no storage emulator
@@ -127,9 +127,10 @@ The `quorix` resource group (Central US) holds one Azure Storage account and a C
 |---|---|---|
 | `quorix-web` | `brendankowitz.azurecr.io/quorix/web` ([web/Dockerfile](web/Dockerfile)) | HTTP requests |
 | `quorix-api` | `brendankowitz.azurecr.io/quorix/api` (.NET SDK container) | HTTP requests |
-| `quorix-workers` | `brendankowitz.azurecr.io/quorix/workers` (.NET SDK container) | Messages on the `accepted` queue |
+| `quorix-workers` | `brendankowitz.azurecr.io/quorix/workers` (.NET SDK container) | Messages on the `accepted` and `visibility` queues |
 
-- [`deploy.yml`](.github/workflows/deploy.yml) runs after CI succeeds on `main`. It builds the three images, tags each with the commit SHA and `main`, deploys [`infra/main.bicep`](infra/main.bicep), and smoke-tests the API and the site.
+- Container Apps Jobs run the workers image as `quorix-workers job <name>`: `quorix-visibility-outbox` every 15 minutes and `quorix-unclaimed-agents` daily, on a schedule, and `quorix-visibility-rebuild` when an operator starts it. See [the Workers README](src/Application/Quorix.Workers/README.md#jobs).
+- [`deploy.yml`](.github/workflows/deploy.yml) runs after CI succeeds on `main`. It builds the three images, tags each with the commit SHA and `main`, deploys [`infra/main.bicep`](infra/main.bicep), checks that the worker jobs run the new image, and smoke-tests the API and the site.
 - GitHub signs in to Azure through OIDC as `id-quorix-deploy`, from the `production` environment, which deploys only from `main`. No passwords or registry keys are stored in GitHub.
 - The apps reach storage and the registry through managed identities. The web site's identity can only pull its image.
 - `quorix.markets` and `www.quorix.markets` serve the site and `api.quorix.markets` the API, each with a free managed certificate declared in `main.bicep`. DNS is at Namecheap: an A record for the apex to the environment's static IP, CNAMEs for `www` and `api` to the apps, and `asuid` TXT records for domain verification. To add a domain, attach it once with `az containerapp hostname add`, then list it in `main.bicep` (see the comment there).
@@ -146,9 +147,9 @@ The `quorix` resource group (Central US) holds one Azure Storage account and a C
 | `src/Core/Quorix.Markets` | `IMarketResolver`, price sources, calendars, launch resolvers |
 | `src/Application/Quorix.Application` | Commands, queries, Medino handlers and pipeline behaviors |
 | `src/Application/Quorix.Api` | REST mirror and MCP server (ASP.NET Core minimal APIs) |
-| `src/Application/Quorix.Workers` | Queue-driven projection, resolution and scoring workers |
+| `src/Application/Quorix.Workers` | Queue workers (accepted-write replay, ban visibility) and the scheduled jobs |
 | `src/Application/Quorix.ServiceDefaults` | OpenTelemetry, health checks, resilience |
-| `src/Hosting/Quorix.AppHost` | Aspire AppHost with the Azurite emulator |
+| `src/Hosting/Quorix.AppHost` | Aspire AppHost with the Azurite emulator, API, workers and web |
 | `src/DataLayer/Quorix.DataLayer.AzureStorage` | Table, Blob and Queue implementations |
 | `src/DataLayer/Quorix.DataLayer.InMemory` | In-memory implementations for tests and storage-free runs |
 | `tools/Quorix.FinancialSkills.Importer` | CLI that maps a financial-skills journal onto Quorix objects |

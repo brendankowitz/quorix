@@ -156,23 +156,39 @@ internal static class TableOperations
         string? continuationToken,
         CancellationToken cancellationToken)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
-        byte[] scope = ScopeTag(table.Name, partitionKey, prefix);
-        string? serviceToken = continuationToken is null ? null : UnwrapContinuation(continuationToken, scope);
         string filter = prefix is null
             ? TableClient.CreateQueryFilter($"PartitionKey eq {partitionKey}")
             : PrefixFilter(partitionKey, prefix);
+        return await table.QueryFilteredPageAsync(filter, $"{partitionKey}\n{prefix}", limit, continuationToken, cancellationToken);
+    }
+
+    /// <summary>
+    /// One page of a query by any <paramref name="filter"/>, with a continuation token bound to <paramref name="scope"/>
+    /// (a string naming the query, its partition and arguments), so a token from another query is refused. A filter
+    /// that spans partitions scans: the service may return a page with no entities and a token.
+    /// </summary>
+    public static async Task<Domain.Storage.Page<TableEntity>> QueryFilteredPageAsync(
+        this TableClient table,
+        string filter,
+        string scope,
+        int limit,
+        string? continuationToken,
+        CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        byte[] tag = ScopeTag(table.Name, scope);
+        string? serviceToken = continuationToken is null ? null : UnwrapContinuation(continuationToken, tag);
         AsyncPageable<TableEntity> query = table.QueryAsync<TableEntity>(filter, maxPerPage: limit, cancellationToken: cancellationToken);
         await foreach (Azure.Page<TableEntity> page in query.AsPages(serviceToken, limit))
         {
-            return new Domain.Storage.Page<TableEntity>(page.Values, page.ContinuationToken is null ? null : WrapContinuation(page.ContinuationToken, scope));
+            return new Domain.Storage.Page<TableEntity>(page.Values, page.ContinuationToken is null ? null : WrapContinuation(page.ContinuationToken, tag));
         }
 
         return new Domain.Storage.Page<TableEntity>([], null);
     }
 
-    private static byte[] ScopeTag(string table, string partitionKey, string? prefix) =>
-        SHA256.HashData(Encoding.UTF8.GetBytes($"{table}\n{partitionKey}\n{prefix}"))[..ScopeTagLength];
+    private static byte[] ScopeTag(string table, string scope) =>
+        SHA256.HashData(Encoding.UTF8.GetBytes($"{table}\n{scope}"))[..ScopeTagLength];
 
     private static string WrapContinuation(string serviceToken, byte[] scope) =>
         ContinuationPrefix + Base64Url.EncodeToString([.. scope, .. Encoding.UTF8.GetBytes(serviceToken)]);

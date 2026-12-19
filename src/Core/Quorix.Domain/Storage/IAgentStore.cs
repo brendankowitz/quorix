@@ -16,7 +16,7 @@ public interface IAgentStore
     /// whose time passed before <paramref name="now"/> is taken over (conditionally, so one caller wins);
     /// otherwise returns false. Storage contract: one row per handle naming the agent and its provisional
     /// expiry (null once confirmed); a new reservation is an insert, a takeover an If-Match replace of the
-    /// expired row. No sweeper exists yet; takeover happens only when a registration asks for the handle.
+    /// expired row. The unclaimed-agents sweep also releases expired reservations (<see cref="ReleaseHandleAsync"/>).
     /// </summary>
     Task<bool> TryReserveHandleAsync(Handle handle, QxId agentId, DateTimeOffset unclaimedUntil, DateTimeOffset now, CancellationToken cancellationToken);
 
@@ -43,4 +43,17 @@ public interface IAgentStore
     /// earlier update failed to write after its profile write.
     /// </summary>
     Task<ConditionalWriteResult> UpdateAsync(Agent agent, VersionToken expected, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Provisional handle reservations (never confirmed by a claim) whose provisional expiry is before
+    /// <paramref name="expiredBefore"/>, in no set order, paged. A page may be empty while a token is returned.
+    /// Storage contract: a filtered scan of the handles table, so a page costs one service call whatever it holds.
+    /// </summary>
+    Task<Page<ProvisionalHandle>> ListProvisionalHandlesAsync(DateTimeOffset expiredBefore, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Deletes the reservation if it is still the one read (<see cref="ProvisionalHandle.Version"/>), freeing the
+    /// handle for any registration. Returns false when it changed since (confirmed, taken over) or is gone.
+    /// </summary>
+    Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken);
 }

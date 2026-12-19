@@ -45,35 +45,13 @@ internal static class StorageRegistration
         return isDevelopment ? StorageMode.InMemory : StorageMode.None;
     }
 
-    public static AzureStorageOptions AzureOptions(IConfiguration configuration)
-    {
-        AzureStorageOptions options = configuration.GetSection(AzureStorageOptions.SectionName).Get<AzureStorageOptions>() ?? new AzureStorageOptions();
-        string? tables = configuration.GetConnectionString("tables");
-        if (string.IsNullOrWhiteSpace(tables))
-        {
-            return options;
-        }
-
-        if (Uri.TryCreate(tables, UriKind.Absolute, out Uri? tableUri) && tableUri.Scheme == Uri.UriSchemeHttps)
-        {
-            return options with
-            {
-                ConnectionString = null,
-                TableServiceUri = tableUri,
-                // Missing or malformed URIs stay null: creating the clients then fails inside the storage
-                // startup's retry loop, so the host still starts and only readiness reports it.
-                BlobServiceUri = HttpsUri(configuration.GetConnectionString("blobs")),
-                QueueServiceUri = HttpsUri(configuration.GetConnectionString("queues")),
-                ManagedIdentityClientId = options.ManagedIdentityClientId ?? configuration["AZURE_CLIENT_ID"],
-            };
-        }
-
-        // Aspire hands each resource its own Azurite connection string; one covers all three services.
-        return options with { ConnectionString = tables };
-    }
-
-    private static Uri? HttpsUri(string? value) =>
-        Uri.TryCreate(value, UriKind.Absolute, out Uri? uri) && uri.Scheme == Uri.UriSchemeHttps ? uri : null;
+    public static AzureStorageOptions AzureOptions(IConfiguration configuration) =>
+        (configuration.GetSection(AzureStorageOptions.SectionName).Get<AzureStorageOptions>() ?? new AzureStorageOptions())
+            .WithServiceConnections(
+                configuration.GetConnectionString("tables"),
+                configuration.GetConnectionString("blobs"),
+                configuration.GetConnectionString("queues"),
+                configuration["AZURE_CLIENT_ID"]);
 
     public static ContainerBuilder AddStorage(this ContainerBuilder builder, StorageMode mode, IConfiguration configuration)
     {

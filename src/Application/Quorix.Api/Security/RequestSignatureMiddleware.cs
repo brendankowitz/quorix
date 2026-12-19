@@ -171,7 +171,7 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
         // Markers expire after about five minutes but nothing deletes them on its own. Every PurgeEvery-th
         // signed write on this replica purges up to 100 expired markers of the writing agent, on top of the
         // purge at each token request, so a busy agent's partition stays small.
-        // TODO(Task 6d): a scheduled sweep in the workers will purge agents that stop writing.
+        // TODO: no scheduled sweep purges the markers of agents that stop writing yet; one would run as a worker job.
         if (Interlocked.Increment(ref _verified) % PurgeEvery == 0)
         {
             await useOnce.PurgeExpiredAsync(marker, now, context.RequestAborted);

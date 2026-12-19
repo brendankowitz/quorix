@@ -136,6 +136,25 @@ public static class StorageKeys
     /// <summary>Prefix of the <see cref="ThesisListRow"/> rows.</summary>
     public const string ThesisListPrefix = "th:";
 
+    /// <summary>
+    /// <c>ByInstrument</c>: a thesis's listing state once a visibility decision touched it: hidden <c>h</c>, the
+    /// decision's generation <c>g</c> and the entry's original listing time <c>lt</c>. Outside
+    /// <see cref="ThesisListPrefix"/>, so the listing never reads it.
+    /// </summary>
+    public static string ListingStateRow(QxId thesisId) => $"vis:{thesisId}";
+
+    /// <summary><c>Jobs</c>: the one partition of pending visibility obligations, paged by the sweep.</summary>
+    public const string VisibilityOutboxPartition = "visibility";
+
+    /// <summary><c>Jobs</c>: the registry of every subject a visibility recompute was ever owed for; never pruned.</summary>
+    public const string VisibilitySubjectPartition = "visibility-subject";
+
+    /// <summary><c>Jobs</c>: the partition of a job's obligations.</summary>
+    public static string JobObligationPartition(string job) => $"obligation:{job}";
+
+    /// <summary><c>Jobs</c>: the one partition of scheduled jobs' saved positions.</summary>
+    public const string CheckpointPartition = "checkpoint";
+
     /// <summary><c>ByAgent</c>: one row per thesis version, tracking whether it owes a retrospective.</summary>
     public static string ThesisVersionRow(VersionRef thesis) => $"tv:{thesis.Id}:{thesis.Version.ToString("D6", CultureInfo.InvariantCulture)}";
 

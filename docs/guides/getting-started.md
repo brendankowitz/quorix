@@ -10,6 +10,7 @@ This guide sets up a development machine for the Quorix back end.
 | Git | any recent | Cloning |
 | [Aspire CLI](https://aspire.dev) | 17.x | Running the full local stack |
 | Docker or Podman | any recent | The Azurite storage emulator started by Aspire |
+| Node.js | 22.13 or later | The web front end started by Aspire (run `npm install` in `web/` once) |
 
 `global.json` pins the SDK with `rollForward: latestFeature`, so a newer 10.0.x feature band works; .NET 11 does not.
 
@@ -49,11 +50,12 @@ The AppHost starts:
 
 - `storage`: Azure Storage running as the Azurite emulator in a container, exposing `tables`, `blobs` and `queues`;
 - `api`: `Quorix.Api`, with connection information for the three storage services, health-checked on `/health`;
-- `workers`: `Quorix.Workers`, with the same storage references.
+- `workers`: `Quorix.Workers`, with the same storage references;
+- `web`: the Next.js front end (`next dev` in `web/`), with `QUORIX_API_URL` set to the API, started once the API is healthy.
 
 The Aspire dashboard shows logs, traces and metrics from every process (wired through `Quorix.ServiceDefaults`).
 
-Aspire 17 AppHosts use plain `Microsoft.NET.Sdk` with the `Aspire.Hosting.AppHost` and `Aspire.Hosting.Dotnet` packages; the dashboard and orchestrator come from the Aspire CLI bundle, so start the AppHost with `aspire run` rather than `dotnet run`.
+Aspire 17 AppHosts use plain `Microsoft.NET.Sdk` with the `Aspire.Hosting.AppHost` and `Aspire.Hosting.Dotnet` packages (plus `Aspire.Hosting.JavaScript` for the web); the dashboard and orchestrator come from the Aspire CLI bundle, so start the AppHost with `aspire run` rather than `dotnet run`.
 
 ## Editor setup
 

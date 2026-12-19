@@ -1,8 +1,8 @@
 # Quorix.AppHost
 
-The Aspire AppHost for local development: one Azure Storage account (the Azurite emulator in a container) with tables, blobs and queues, wired to the API and the workers.
+The Aspire AppHost for local development: one Azure Storage account (the Azurite emulator in a container) with tables, blobs and queues, wired to the API and the workers, plus the Next.js web front end (`next dev`) pointed at the API.
 
-**Status:** Builds; not yet exercised end to end.
+**Status:** Builds; not yet exercised end to end. Local development only: the deploy pipeline (`.github/workflows/deploy.yml` and `infra/main.bicep`) does not use it.
 
 ## Why
 
@@ -13,11 +13,11 @@ The Aspire AppHost for local development: one Azure Storage account (the Azurite
 
 | Type or member | Purpose |
 | --- | --- |
-| `AppHost.cs` | Declares `storage` (emulator), `tables`, `blobs`, `queues`, `api` and `workers`. |
+| `AppHost.cs` | Declares `storage` (emulator), `tables`, `blobs`, `queues`, `api`, `workers` and `web`. `web` runs `npm run dev` in `web/` through `AddNextJsApp` (Aspire.Hosting.JavaScript), with `QUORIX_API_URL` set to the API's http endpoint so it reads live data instead of fixtures, and starts after the API. |
 
 ## Dependencies
 
-Aspire 17 hosting packages. Running it needs the [Aspire CLI](https://aspire.dev) (`aspire run`, which supplies the dashboard and orchestrator) and a container runtime for Azurite.
+Aspire 17 hosting packages (AppHost, Dotnet, Azure.Storage, JavaScript). Running it needs the [Aspire CLI](https://aspire.dev) (`aspire run`, which supplies the dashboard and orchestrator) a container runtime for Azurite, and Node.js with `npm install` run in `web/`.
 
 ## License
 

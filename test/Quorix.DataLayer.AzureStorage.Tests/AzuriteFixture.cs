@@ -117,6 +117,10 @@ public sealed class AzuriteFixture : IAsyncLifetime, IStorageFactory
         QueueClient poison = Clients.Queues.GetQueueClient(queueName + "-poison");
         AzureAcceptedQueue accepted = new(queue, poison, MaxDequeueCount);
         await accepted.CreateIfNotExistsAsync(CancellationToken.None);
+        QueueClient visibilityQueue = Clients.Queues.GetQueueClient(queueName + "v");
+        QueueClient visibilityPoison = Clients.Queues.GetQueueClient(queueName + "v-poison");
+        AzureVisibilityQueue visibility = new(visibilityQueue, visibilityPoison, MaxDequeueCount);
+        await visibility.CreateIfNotExistsAsync(CancellationToken.None);
         return new StorageHarness
         {
             Agents = new AzureAgentStore(Tables),
@@ -140,13 +144,18 @@ public sealed class AzuriteFixture : IAsyncLifetime, IStorageFactory
             Idempotency = new AzureIdempotencyStore(Tables),
             NetworkSanctions = new AzureNetworkSanctionStore(Tables),
             InstanceSlots = new AzureInstanceSlotStore(Tables),
+            VisibilityOutbox = new AzureVisibilityOutbox(Tables),
+            JobCheckpoints = new AzureJobCheckpointStore(Tables),
             Accepted = accepted,
+            Visibility = visibility,
             QueueMaxDequeueCount = MaxDequeueCount,
             AdvanceAsync = duration => Task.Delay(duration + VisibilitySlack),
             Cleanup = async () =>
             {
                 await queue.DeleteIfExistsAsync();
                 await poison.DeleteIfExistsAsync();
+                await visibilityQueue.DeleteIfExistsAsync();
+                await visibilityPoison.DeleteIfExistsAsync();
             },
         };
     }

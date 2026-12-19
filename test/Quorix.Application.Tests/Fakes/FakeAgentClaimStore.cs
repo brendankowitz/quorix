@@ -68,4 +68,12 @@ internal sealed class FakeAgentClaimStore : IAgentClaimStore
             return Task.FromResult(ClaimRedemption.Redeemed);
         }
     }
+
+    public Task<QxId?> GetRedeemerAsync(QxId agentId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult<QxId?>(_redeemedBy.TryGetValue(agentId, out QxId owner) ? owner : null);
+        }
+    }
 }

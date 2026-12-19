@@ -24,17 +24,32 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         }
     }
 
-    public Task<WriteOutcome> AppendAsync(EnforcementAction action, CancellationToken cancellationToken)
+    /// <summary>Runs once before the next append is written, as another decision landing first.</summary>
+    public Func<Task>? BeforeNextAppend { get; set; }
+
+    public async Task<WriteOutcome> AppendAsync(EnforcementAction action, CancellationToken cancellationToken)
+    {
+        Func<Task>? before = BeforeNextAppend;
+        BeforeNextAppend = null;
+        if (before is not null)
+        {
+            await before();
+        }
+
+        return Append(action);
+    }
+
+    private WriteOutcome Append(EnforcementAction action)
     {
         lock (_gate)
         {
             if (_actions.FirstOrDefault(a => a.Id == action.Id) is { } stored)
             {
-                return Task.FromResult(StructuralEquality.Same(stored, action) ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict);
+                return StructuralEquality.Same(stored, action) ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict;
             }
 
             _actions.Add(action);
-            return Task.FromResult(WriteOutcome.Created);
+            return WriteOutcome.Created;
         }
     }
 

@@ -142,11 +142,69 @@ internal sealed class FakeThesisStore : IThesisStore
             return Task.FromException<Page<Listed<Thesis>>>(fault);
         }
 
-        Page<Listed<Thesis>> page = Paged([.. Latest().Where(t => t.Instrument == instrument)], limit, continuationToken);
+        Page<Listed<Thesis>> page = Paged([.. Latest().Where(t => t.Instrument == instrument && !IsHidden(t.Id))], limit, continuationToken);
         Action? after = AfterNextListing;
         AfterNextListing = null;
         after?.Invoke();
         return Task.FromResult(page);
+    }
+
+    private readonly Dictionary<QxId, (bool Hidden, long Generation)> _listingVisibility = [];
+
+    /// <summary>The theses hidden from their instrument listing.</summary>
+    public IReadOnlyCollection<QxId> HiddenFromInstrument { get { lock (_gate) { return [.. _listingVisibility.Where(v => v.Value.Hidden).Select(v => v.Key)]; } } }
+
+    /// <summary>Loses every listing decision, as a store whose state rows were lost; every thesis is listed again.</summary>
+    public void ForgetListingVisibility()
+    {
+        lock (_gate)
+        {
+            _listingVisibility.Clear();
+        }
+    }
+
+    /// <summary>Decisions refused as stale so far.</summary>
+    public int StaleListingDecisions { get; private set; }
+
+    private bool IsHidden(QxId thesisId)
+    {
+        lock (_gate)
+        {
+            return _listingVisibility.TryGetValue(thesisId, out (bool Hidden, long Generation) state) && state.Hidden;
+        }
+    }
+
+    /// <summary>Runs once before the next listing decision is written, as a change landing in the middle of a reconciliation.</summary>
+    public Func<Task>? BeforeNextListingDecision { get; set; }
+
+    public async Task<ListingVisibilityResult> SetInstrumentListingVisibilityAsync(Thesis thesis, bool hidden, long generation, CancellationToken cancellationToken)
+    {
+        Func<Task>? before = BeforeNextListingDecision;
+        BeforeNextListingDecision = null;
+        if (before is not null)
+        {
+            await before();
+        }
+
+        lock (_gate)
+        {
+            // As the stores do: every decision records its generation, and one older than the applied decision, or
+            // of the same generation but deciding differently, is refused.
+            bool known = _listingVisibility.TryGetValue(thesis.Id, out (bool Hidden, long Generation) applied);
+            if (known && (generation < applied.Generation || (generation == applied.Generation && hidden != applied.Hidden)))
+            {
+                StaleListingDecisions++;
+                return ListingVisibilityResult.Stale;
+            }
+
+            if (known && applied == (hidden, generation))
+            {
+                return ListingVisibilityResult.Unchanged;
+            }
+
+            _listingVisibility[thesis.Id] = (hidden, generation);
+            return ListingVisibilityResult.Applied;
+        }
     }
 
     // Newest thesis first, as the stores key their listings; the token is the offset of the next page.

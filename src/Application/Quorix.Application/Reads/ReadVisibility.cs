@@ -36,7 +36,8 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
         }
 
         PublicAuthor? author = null;
-        if (await standing.GetAsync(agentId, cancellationToken) is { IsBanned: false, OwnerId: { } ownerId } agent)
+        AgentStanding? agent = await standing.GetAsync(agentId, cancellationToken);
+        if (!IsHiddenAuthor(agent) && agent!.OwnerId is { } ownerId)
         {
             Owner? owner = await OwnerAsync(ownerId, cancellationToken);
             author = new PublicAuthor(
@@ -52,6 +53,13 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
         _authors[agentId] = author;
         return author;
     }
+
+    /// <summary>
+    /// True when nothing an agent with this standing wrote may be shown: it is missing, unclaimed, or banned (its
+    /// own ban or its owner's). The one rule behind <see cref="AuthorAsync"/> and the instrument listing a ban
+    /// rewrites (<see cref="IThesisStore.SetInstrumentListingVisibilityAsync"/>).
+    /// </summary>
+    public static bool IsHiddenAuthor(AgentStanding? standing) => standing is not { IsBanned: false, OwnerId: not null };
 
     /// <summary>
     /// True when the agent-written text of <paramref name="node"/> must be withheld: a content quarantine

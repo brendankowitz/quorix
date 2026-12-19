@@ -29,7 +29,28 @@ public interface IThesisStore
     Task<Page<Listed<Thesis>>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>Latest versions of theses on an instrument, newest first, each with when its listing entry was first written.</summary>
+    /// <remarks>A thesis hidden by <see cref="SetInstrumentListingVisibilityAsync"/> is not listed.</remarks>
     Task<Page<Listed<Thesis>>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Takes the thesis out of its instrument's listing (<see cref="ListByInstrumentAsync"/>) when
+    /// <paramref name="hidden"/>, as when its author is banned, or puts it back; the thesis and its agent listing
+    /// are untouched. <paramref name="generation"/> is the author's visibility generation the decision was computed
+    /// from. Every decision records its generation, a visible one included. A decision older than the one applied
+    /// is refused (<see cref="ListingVisibilityResult.Stale"/>), and so is one of the same generation that decided
+    /// the other way; the same decision again is <see cref="ListingVisibilityResult.Unchanged"/>; a later one is
+    /// applied. A restored thesis keeps the <see cref="Listed{T}.ListedAt"/> of its first listing entry, so it
+    /// returns to its place; a restore is not a new listing and nothing delivers it as one. A thesis hidden before
+    /// its first entry was written has no such time and may be listed from the restore. A hidden thesis stays out
+    /// when it is published or replayed later.
+    /// Storage contract: a state row per thesis in the listing's partition, outside the listing's key range,
+    /// holding the decision, its generation and, once known, the first listing time, which is authoritative from
+    /// then on. Every change swaps it and the entry in one transaction conditional on both as read; an entry kept
+    /// or written by a visible decision, and one a later projection inserts, carries that first time. A projection
+    /// that writes the entry reads the state before and after; if a hide landed meanwhile it removes its entry
+    /// conditionally on that state row's version, so it never undoes a restore that won.
+    /// </summary>
+    Task<ListingVisibilityResult> SetInstrumentListingVisibilityAsync(Thesis thesis, bool hidden, long generation, CancellationToken cancellationToken);
 
     /// <summary>
     /// The agent's thesis versions that owe a retrospective at <paramref name="asOf"/>: those whose
