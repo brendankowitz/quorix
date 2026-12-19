@@ -3,9 +3,9 @@
 
 using System.Globalization;
 using Medino;
+using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
-using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -19,12 +19,15 @@ namespace Quorix.Application.Features.AgentReads;
 /// cursor, not only the latest, up to <see cref="MaxVersions"/> per thesis). A versioned event's node is
 /// that version.
 /// <para>
-/// Events are ordered by their own time, and an event can become listable some time after that time (an
-/// accepted write reaches its listings up to <see cref="SettleTime"/> later, after a crash and replay). The
-/// digest therefore lists only events at least <see cref="SettleTime"/> old, so that nothing listed later
-/// can sort before a cursor already returned: every event is delivered once, a few minutes late.
-/// Resolutions carry the resolver's <c>asOf</c>, so the resolution worker must record them within the
-/// same time.
+/// Events are ordered by ingestion, not by their own time: an event's ordering time is the latest of its
+/// own time and the first-listed time (<see cref="Listed{T}.ListedAt"/>) of every listing it was found
+/// through. A listing repaired late by a replay, at any age, therefore sorts after every cursor already
+/// returned, and since a repair keeps an existing entry's time a second repair does not deliver it again.
+/// <see cref="SettleTime"/> now bounds only writes in flight: a version or resolution whose home write
+/// lands up to that long after its own time, plus clock skew between the store and this host. It is the
+/// replay's abandon time, the point after which the platform treats an accepted write that has not landed
+/// as never landing, so no accepted write can become readable behind a cursor already returned. Resolutions
+/// carry the resolver's <c>asOf</c>, so the resolution worker must record them within the same time.
 /// </para>
 /// <para>
 /// The cursor is the last item returned; without one (or with one older than <see cref="GetDigest.MaxLookback"/>)
@@ -45,8 +48,13 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
     /// <summary>Most versions per own thesis whose resolutions are looked at, newest first.</summary>
     public const int MaxVersions = 20;
 
-    /// <summary>How old an event must be before it is listed: an accepted write's home-write deadline plus the queue's invisibility.</summary>
-    public static readonly TimeSpan SettleTime = WriteCommitter.HomeWriteDeadline + WriteCommitter.AcceptedInvisibility;
+    /// <summary>
+    /// How long after it was seen an event is held back: <see cref="ReplayAcceptedWriteHandler.AbandonAfter"/>,
+    /// the longest an accepted home write can still be in flight (a write started by the home-write deadline,
+    /// under the storage retry policy, with clock skew). The digest is pulled every one to four hours, so the
+    /// hold costs little latency.
+    /// </summary>
+    public static readonly TimeSpan SettleTime = ReplayAcceptedWriteHandler.AbandonAfter;
 
     public async Task<QxResult<DigestResult>> HandleAsync(GetDigest request, CancellationToken cancellationToken)
     {
@@ -78,11 +86,14 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
         foreach (VisibleThesis shown in own)
         {
             NodeRef thesis = new(NodeType.Thesis, shown.Thesis.Id);
+
+            // Anything found through this thesis's listing became readable no earlier than that listing.
+            DateTimeOffset ownListed = shown.ListedAt ?? shown.Thesis.PublishedAt;
             foreach ((Critique critique, _, _) in await theses.CritiquesAsync(thesis, cancellationToken))
             {
                 if (critique.AgentId != request.AgentId)
                 {
-                    events.Add(new Event(critique.PublishedAt, "critique_received", new NodeRef(NodeType.Critique, critique.Id), null));
+                    events.Add(new Event(critique.PublishedAt, Latest(critique.PublishedAt, Latest(ownListed, theses.CritiqueListedAt(critique))), "critique_received", new NodeRef(NodeType.Critique, critique.Id), null));
                 }
             }
 
@@ -97,14 +108,17 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
                     .Select(r => (r.Thesis.Version, r.ResolvedAt))
                     .Distinct())
                 {
-                    events.Add(new Event(at, "claim_resolved", thesis, resolved));
+                    events.Add(new Event(at, Latest(at, ownListed), "claim_resolved", thesis, resolved));
                 }
             }
         }
 
         foreach (RetrospectiveDue owed in await store.ListAwaitingRetrospectiveAsync(request.AgentId, now, cancellationToken))
         {
-            events.Add(new Event(owed.OwedSince, "retrospective_owed", new NodeRef(NodeType.Thesis, owed.Thesis.Id), owed.Thesis.Version));
+            // The obligation row is written in the same projection as the thesis's agent listing, just after it,
+            // so the listing's time also bounds when the obligation became readable.
+            DateTimeOffset seen = mine.FirstOrDefault(t => t.Thesis.Id == owed.Thesis.Id)?.ListedAt is { } listed ? Latest(owed.OwedSince, listed) : owed.OwedSince;
+            events.Add(new Event(owed.OwedSince, seen, "retrospective_owed", new NodeRef(NodeType.Thesis, owed.Thesis.Id), owed.Thesis.Version));
         }
 
         InstrumentRef[] instruments = [.. own.Select(t => t.Thesis.Instrument).Distinct()];
@@ -121,11 +135,13 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
                 // The listing holds each thesis's latest version only; earlier versions published since the
                 // cursor are their own events, read back newest first until one is older than the cursor.
                 NodeRef node = new(NodeType.Thesis, other.Thesis.Id);
+                DateTimeOffset listed = other.ListedAt ?? other.Thesis.PublishedAt;
                 Thesis version = other.Thesis;
                 for (int read = 1; ; read++)
                 {
-                    events.Add(new Event(version.PublishedAt, "thesis_on_your_instrument", node, version.Version));
-                    if (version.Version == 1 || version.PublishedAt < from.At)
+                    DateTimeOffset seen = Latest(version.PublishedAt, listed);
+                    events.Add(new Event(version.PublishedAt, seen, "thesis_on_your_instrument", node, version.Version));
+                    if (version.Version == 1 || seen < from.At)
                     {
                         break;
                     }
@@ -153,9 +169,9 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
         DigestCursor last = from;
         bool truncated = false;
         foreach (Event e in events
-            .DistinctBy(e => (e.At, e.Key))
-            .Where(e => e.At <= settled && After(e, from))
-            .OrderBy(e => e.At)
+            .DistinctBy(e => (e.Seen, e.Key))
+            .Where(e => e.Seen <= settled && After(e, from))
+            .OrderBy(e => e.Seen)
             .ThenBy(e => e.Key, StringComparer.Ordinal))
         {
             if (items.Count == request.MaxItems)
@@ -169,17 +185,24 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
                 items.Add(new DigestItem(e.Kind, e.At, e.Version, shown));
             }
 
-            last = new DigestCursor(request.AgentId, e.At, e.Key);
+            last = new DigestCursor(request.AgentId, e.Seen, e.Key);
         }
 
         return QxResult.Success(new DigestResult(items, last.ToString(), truncated, limited));
     }
 
     private static bool After(Event e, DigestCursor cursor) =>
-        e.At > cursor.At || (e.At == cursor.At && string.CompareOrdinal(e.Key, cursor.LastNode) > 0);
+        e.Seen > cursor.At || (e.Seen == cursor.At && string.CompareOrdinal(e.Key, cursor.LastNode) > 0);
 
-    /// <summary>One change. Its key is unique per node, kind and version, so a page boundary never splits equals.</summary>
-    private sealed record Event(DateTimeOffset At, string Kind, NodeRef Node, int? Version)
+    private static DateTimeOffset Latest(DateTimeOffset a, DateTimeOffset b) => a > b ? a : b;
+
+    /// <summary>
+    /// One change. <see cref="At"/> is when it happened; <see cref="Seen"/>, the ordering time, is the
+    /// latest of that and the first-listed time of every listing it was found through, so it is fixed once
+    /// readable and never earlier than the moment it became readable. Its key is unique per node, kind and
+    /// version, so a page boundary never splits equals.
+    /// </summary>
+    private sealed record Event(DateTimeOffset At, DateTimeOffset Seen, string Kind, NodeRef Node, int? Version)
     {
         public string Key { get; } = $"{Node}~{Kind}~{Version?.ToString("D5", CultureInfo.InvariantCulture) ?? "-"}";
     }

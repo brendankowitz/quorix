@@ -30,6 +30,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
     private readonly Dictionary<NodeRef, IReadOnlyList<Critique>> _critiques = [];
     private readonly HashSet<object> _cut = [];
     private readonly Dictionary<QxId, IReadOnlyList<ResolvedClaim>> _history = [];
+    private readonly Dictionary<QxId, DateTimeOffset> _critiqueListedAt = [];
 
     /// <summary>The latest version of a thesis, or null when it is absent or its author is not shown.</summary>
     public async Task<VisibleThesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken) =>
@@ -104,6 +105,13 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
         return found;
     }
 
+    /// <summary>When a critique returned by <see cref="CritiquesAsync"/> was first listed on its target (see <see cref="Listed{T}"/>).</summary>
+    public DateTimeOffset CritiqueListedAt(Critique critique)
+    {
+        ArgumentNullException.ThrowIfNull(critique);
+        return _critiqueListedAt[critique.Id];
+    }
+
     /// <summary>The server-stamped entry, or null before it is stamped or when the market's prices may not be shown.</summary>
     public async Task<PriceObservation?> EntryAsync(Thesis thesis, CancellationToken cancellationToken)
     {
@@ -121,8 +129,13 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
             int pages = 0;
             do
             {
-                Page<Critique> page = await content.ListCritiquesAsync(target, PageSize, token, cancellationToken);
-                all.AddRange(page.Items);
+                Page<Listed<Critique>> page = await content.ListCritiquesAsync(target, PageSize, token, cancellationToken);
+                all.AddRange(page.Items.Select(l => l.Item));
+                foreach (Listed<Critique> listed in page.Items)
+                {
+                    _critiqueListedAt[listed.Item.Id] = listed.ListedAt;
+                }
+
                 token = page.ContinuationToken;
             }
             while (token is not null && all.Count < MaxCritiques && ++pages < MaxCritiques / PageSize * 4);
@@ -157,7 +170,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
             : null;
     }
 
-    private async Task<IReadOnlyList<VisibleThesis>> CollectAsync(object source, Func<int, string?, Task<Page<Thesis>>> list, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<VisibleThesis>> CollectAsync(object source, Func<int, string?, Task<Page<Listed<Thesis>>>> list, CancellationToken cancellationToken)
     {
         List<VisibleThesis> visible = [];
         string? token = null;
@@ -165,13 +178,13 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
         int pages = 0;
         do
         {
-            Page<Thesis> page = await list(Math.Min(PageSize, MaxListed - read), token);
+            Page<Listed<Thesis>> page = await list(Math.Min(PageSize, MaxListed - read), token);
             read += page.Items.Count;
-            foreach (Thesis thesis in page.Items)
+            foreach (Listed<Thesis> listed in page.Items)
             {
-                if (await VisibleAsync(thesis, cancellationToken) is { } shown)
+                if (await VisibleAsync(listed.Item, cancellationToken) is { } shown)
                 {
-                    visible.Add(shown);
+                    visible.Add(shown with { ListedAt = listed.ListedAt });
                 }
             }
 

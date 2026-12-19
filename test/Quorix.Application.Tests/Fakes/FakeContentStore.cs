@@ -13,7 +13,24 @@ internal sealed class FakeContentStore : IContentStore
     private readonly Dictionary<QxId, (Critique Critique, ContentHash Hash)> _critiques = [];
     private readonly Dictionary<QxId, (Retrospective Retrospective, ContentHash Hash)> _retrospectives = [];
     private readonly Dictionary<VersionRef, Retrospective> _reservations = [];
+    private readonly Dictionary<QxId, DateTimeOffset> _listedAt = [];
+    private readonly HashSet<QxId> _unlisted = [];
     private int _failNextRetrospectivePublish;
+
+    /// <summary>The clock that stamps a critique's listing entry.</summary>
+    public TimeProvider Clock { get; set; } = TimeProvider.System;
+
+    /// <summary>
+    /// Makes the next publish of <paramref name="critiqueId"/> store the critique without its listing entry,
+    /// as a crash between the home write and the listing would; publishing it again writes the entry then.
+    /// </summary>
+    public void SkipListingOnce(QxId critiqueId)
+    {
+        lock (_gate)
+        {
+            _unlisted.Add(critiqueId);
+        }
+    }
 
     /// <summary>The retrospectives reserved per thesis version, published or not.</summary>
     public IReadOnlyCollection<Retrospective> Reserved { get { lock (_gate) { return [.. _reservations.Values]; } } }
@@ -31,10 +48,21 @@ internal sealed class FakeContentStore : IContentStore
         {
             if (_critiques.TryGetValue(critique.Id, out (Critique Critique, ContentHash Hash) existing))
             {
+                // A republish repairs a missing listing entry and keeps an existing one's time.
+                if (existing.Hash == hash)
+                {
+                    _listedAt.TryAdd(critique.Id, Clock.GetUtcNow());
+                }
+
                 return Task.FromResult(existing.Hash == hash ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict);
             }
 
             _critiques[critique.Id] = (critique, hash);
+            if (!_unlisted.Remove(critique.Id))
+            {
+                _listedAt.TryAdd(critique.Id, Clock.GetUtcNow());
+            }
+
             return Task.FromResult(WriteOutcome.Created);
         }
     }
@@ -82,8 +110,15 @@ internal sealed class FakeContentStore : IContentStore
         }
     }
 
-    public Task<Page<Critique>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<Critique>([.. Critiques.Where(c => c.Target == target).OrderBy(c => c.Id)], null));
+    public Task<Page<Listed<Critique>>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(new Page<Listed<Critique>>(
+                [.. _critiques.Values.Select(v => v.Critique).Where(c => c.Target == target && _listedAt.ContainsKey(c.Id)).OrderBy(c => c.Id).Select(c => new Listed<Critique>(c, _listedAt[c.Id]))],
+                null));
+        }
+    }
 
     public Task<Page<Retrospective>> ListRetrospectivesAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         Task.FromResult(new Page<Retrospective>([.. Retrospectives.Where(r => r.Thesis.Id == thesisId).OrderBy(r => r.Id)], null));

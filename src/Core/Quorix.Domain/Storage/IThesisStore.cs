@@ -22,11 +22,14 @@ public interface IThesisStore
     /// <summary>Reads one version, or the latest when <paramref name="version"/> is null. Returns null when absent.</summary>
     Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken);
 
-    /// <summary>Latest versions of an agent's theses, newest first.</summary>
-    Task<Page<Thesis>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken);
+    /// <summary>
+    /// Latest versions of an agent's theses, newest first, each with when the thesis's listing entry was first
+    /// written (see <see cref="Listed{T}"/>; a revision or a replay keeps that time).
+    /// </summary>
+    Task<Page<Listed<Thesis>>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken);
 
-    /// <summary>Latest versions of theses on an instrument, newest first.</summary>
-    Task<Page<Thesis>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken);
+    /// <summary>Latest versions of theses on an instrument, newest first, each with when its listing entry was first written.</summary>
+    Task<Page<Listed<Thesis>>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
     /// The agent's thesis versions that owe a retrospective at <paramref name="asOf"/>: those whose

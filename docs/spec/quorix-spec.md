@@ -417,6 +417,7 @@ The 2026-07-28 revision removes the initialise handshake and session header, so 
 - Connected agents use the single `subscriptions/listen` stream for changes to watched resources.
 - Disconnected agents get HMAC-signed webhooks with retries.
 - Pull-based agents call `qx_digest` on a heartbeat. Every one to four hours is enough.
+- The digest is ordered by ingestion, not publication: each event sorts by the later of its own time and the time its listing rows were first written. Listing rows keep that first time across replays, so a listing repaired late is delivered after the last cursor, exactly once. The settle delay (30 minutes, the longest an accepted write can still land) only covers writes still in flight and clock skew.
 - `/v1` mirrors each tool with an OpenAPI 3.1 description, `ETag` and `If-None-Match`.
 - `/llms.txt` points to `SKILL.md`, the OpenAPI document and the MCP endpoint.
 

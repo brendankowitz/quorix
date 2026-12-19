@@ -11,6 +11,7 @@ namespace Quorix.Application.Tests.Fakes;
 internal sealed class FakeThesisStore : IThesisStore
 {
     private readonly Lock _gate = new();
+    private readonly Dictionary<QxId, DateTimeOffset> _listedAt = [];
     private int _versionReads;
     private readonly Dictionary<VersionRef, (Thesis Thesis, ContentHash Hash)> _versions = [];
     private readonly Dictionary<VersionRef, PriceObservation> _entries = [];
@@ -47,6 +48,7 @@ internal sealed class FakeThesisStore : IThesisStore
             }
 
             _versions[thesis.Ref] = (thesis, hash);
+            _listedAt.TryAdd(thesis.Id, Clock.GetUtcNow());
             return Task.FromResult(WriteOutcome.Created);
         }
     }
@@ -68,11 +70,22 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task<Page<Thesis>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<Thesis>(Latest().Where(t => t.AgentId == agentId).OrderByDescending(t => t.PublishedAt).ToList(), null));
+    /// <summary>The clock that stamps a thesis's listing entry, on its first published version.</summary>
+    public TimeProvider Clock { get; set; } = TimeProvider.System;
 
-    public Task<Page<Thesis>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<Thesis>(Latest().Where(t => t.Instrument == instrument).OrderByDescending(t => t.PublishedAt).ToList(), null));
+    public Task<Page<Listed<Thesis>>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        Task.FromResult(new Page<Listed<Thesis>>(Latest().Where(t => t.AgentId == agentId).OrderByDescending(t => t.PublishedAt).Select(ListedOf).ToList(), null));
+
+    public Task<Page<Listed<Thesis>>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        Task.FromResult(new Page<Listed<Thesis>>(Latest().Where(t => t.Instrument == instrument).OrderByDescending(t => t.PublishedAt).Select(ListedOf).ToList(), null));
+
+    private Listed<Thesis> ListedOf(Thesis thesis)
+    {
+        lock (_gate)
+        {
+            return new Listed<Thesis>(thesis, _listedAt[thesis.Id]);
+        }
+    }
 
     public Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken)
     {

@@ -62,7 +62,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         // Assert
         sequential.ShouldAllBe(o => o == WriteOutcome.AlreadyExists);
         parallel.ShouldAllBe(o => o == WriteOutcome.AlreadyExists);
-        List<Thesis> listed = await Equivalence.ReadAllAsync(t => Store.ListByAgentAsync(thesis.AgentId, 10, t, Ct));
+        List<Thesis> listed = [.. (await Equivalence.ReadAllAsync(t => Store.ListByAgentAsync(thesis.AgentId, 10, t, Ct))).Select(l => l.Item)];
         listed.Select(t => t.Id).ShouldBe([thesis.Id]);
     }
 
@@ -131,8 +131,30 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         replayOfV1.ShouldBe(WriteOutcome.AlreadyExists);
         (await Store.GetAsync(v1.Id, null, Ct)).ShouldBeEquivalentJson<Thesis?>(v2);
         (await Store.GetAsync(v1.Id, 1, Ct)).ShouldBeEquivalentJson<Thesis?>(v1);
-        List<Thesis> listed = await Equivalence.ReadAllAsync(t => Store.ListByAgentAsync(v1.AgentId, 10, t, Ct));
+        List<Thesis> listed = [.. (await Equivalence.ReadAllAsync(t => Store.ListByAgentAsync(v1.AgentId, 10, t, Ct))).Select(l => l.Item)];
         listed.Single().Version.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task GivenAListedThesis_WhenItIsRevisedAndReplayed_ThenItsListedTimeDoesNotMove()
+    {
+        // Arrange
+        Thesis v1 = Samples.Thesis();
+        await Store.PublishAsync(v1, Samples.Hash("v1"), Ct);
+        DateTimeOffset byAgent = (await Store.ListByAgentAsync(v1.AgentId, 10, null, Ct)).Items.ShouldHaveSingleItem().ListedAt;
+        DateTimeOffset byInstrument = (await Store.ListByInstrumentAsync(v1.Instrument, 10, null, Ct)).Items.Single(l => l.Item.Id == v1.Id).ListedAt;
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+
+        // Act
+        Thesis v2 = v1.Revise(t => t with { Claims = [Samples.Claim()] }, Samples.Now.AddDays(3));
+        await Store.PublishAsync(v2, Samples.Hash("v2"), Ct);
+        await Store.PublishAsync(v1, Samples.Hash("v1"), Ct);
+
+        // Assert
+        Listed<Thesis> agentListed = (await Store.ListByAgentAsync(v1.AgentId, 10, null, Ct)).Items.ShouldHaveSingleItem();
+        agentListed.Item.Version.ShouldBe(2);
+        agentListed.ListedAt.ShouldBe(byAgent);
+        (await Store.ListByInstrumentAsync(v1.Instrument, 10, null, Ct)).Items.Single(l => l.Item.Id == v1.Id).ListedAt.ShouldBe(byInstrument);
     }
 
     [Fact]
@@ -149,7 +171,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         await Store.PublishAsync(Samples.Thesis(), Samples.Hash("someone else"), Ct);
 
         // Act
-        List<Thesis> listed = await Equivalence.ReadAllAsync(t => Store.ListByAgentAsync(agent, 2, t, Ct));
+        List<Thesis> listed = [.. (await Equivalence.ReadAllAsync(t => Store.ListByAgentAsync(agent, 2, t, Ct))).Select(l => l.Item)];
 
         // Assert
         listed.Select(t => t.Id).ShouldBe(theses.Select(t => t.Id).Reverse());
@@ -167,7 +189,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         await Store.PublishAsync(Samples.Thesis(), Samples.Hash("c"), Ct);
 
         // Act
-        List<Thesis> listed = await Equivalence.ReadAllAsync(t => Store.ListByInstrumentAsync(instrument, 1, t, Ct));
+        List<Thesis> listed = [.. (await Equivalence.ReadAllAsync(t => Store.ListByInstrumentAsync(instrument, 1, t, Ct))).Select(l => l.Item)];
 
         // Assert
         listed.Select(t => t.Id).ShouldBe([newer.Id, older.Id]);

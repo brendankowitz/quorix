@@ -92,7 +92,8 @@ Projections are written after their home row, so a crash can leave them behind. 
 | `Owners` `agent:{id}` | The new owner's row, missing after the profile write of a claim | `UpdateAsync` upserts the owner's row on every successful update, not only on an owner change. The claim handler, finding the agent already bound to this owner, makes an update that changes nothing, so a retried claim repairs the row. |
 | `ByAgent` `tv:` | The row, recreated by a projection that raced the retrospective | The `v:{n}:reviewed` marker in the thesis partition is the truth. `ListAwaitingRetrospectiveAsync` skips and deletes a `tv:` row whose version has the marker. |
 | Quota counters | The agent unit when the owner step fails or is cancelled | The owner step runs in a `try`, and any failure gives the agent unit back (ignoring cancellation) before the error surfaces. |
-| `ByInstrument`, `ByAgent` `th:`, `EdgesIn` | A missing row | The write is an idempotent upsert, so the caller's retry (the accepted-queue redelivery) completes it. |
+| `ByInstrument`, `ByAgent` `th:`, `Content` `cr:` | A missing row | The write is insert-if-absent, so the caller's retry (the accepted-queue redelivery) completes it. The row's table `Timestamp` is the item's listing time (`Listed<T>.ListedAt`): an existing row is never rewritten, so a repair keeps the first time, and the digest orders by it. |
+| `EdgesIn` | A missing row | The write is an idempotent upsert, so the caller's retry (the accepted-queue redelivery) completes it. |
 
 A crash after the commit but before a listing write leaves that listing incomplete until the object is next written. Two cases:
 

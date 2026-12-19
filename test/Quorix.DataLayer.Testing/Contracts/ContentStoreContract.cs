@@ -45,10 +45,28 @@ public abstract class ContentStoreContract(IStorageFactory factory) : StorageCon
         await Store.PublishCritiqueAsync(Samples.Critique(new NodeRef(NodeType.Strategy, Samples.NewId())), Samples.Hash("other"), Ct);
 
         // Act
-        List<Critique> listed = await Equivalence.ReadAllAsync(t => Store.ListCritiquesAsync(target, 3, t, Ct));
+        List<Critique> listed = [.. (await Equivalence.ReadAllAsync(t => Store.ListCritiquesAsync(target, 3, t, Ct))).Select(l => l.Item)];
 
         // Assert
         listed.Select(c => c.Id).ShouldBe(critiques.Select(c => c.Id));
+    }
+
+    [Fact]
+    public async Task GivenAListedCritique_WhenItIsPublishedAgain_ThenItsListedTimeDoesNotMove()
+    {
+        // Arrange: a replay republishes the same critique, which repairs (or here, re-writes) its listing.
+        NodeRef target = new(NodeType.Thesis, Samples.NewId());
+        Critique critique = Samples.Critique(target);
+        await Store.PublishCritiqueAsync(critique, Samples.Hash(critique.Id.ToString()), Ct);
+        Listed<Critique> first = (await Store.ListCritiquesAsync(target, 10, null, Ct)).Items.ShouldHaveSingleItem();
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+
+        // Act
+        await Store.PublishCritiqueAsync(critique, Samples.Hash(critique.Id.ToString()), Ct);
+        Listed<Critique> again = (await Store.ListCritiquesAsync(target, 10, null, Ct)).Items.ShouldHaveSingleItem();
+
+        // Assert
+        again.ListedAt.ShouldBe(first.ListedAt);
     }
 
     [Fact]

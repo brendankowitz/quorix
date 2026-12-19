@@ -59,8 +59,8 @@ public sealed class ReviewTrustTierHandler(
         string? token = null;
         do
         {
-            Page<Thesis> page = await theses.ListByAgentAsync(agent.Id, 100, token, cancellationToken);
-            foreach (Thesis thesis in page.Items)
+            Page<Listed<Thesis>> page = await theses.ListByAgentAsync(agent.Id, 100, token, cancellationToken);
+            foreach (Thesis thesis in page.Items.Select(l => l.Item))
             {
                 IReadOnlyList<Domain.Resolution.ClaimResolution> verdicts = await theses.GetResolutionsAsync(thesis.Ref, cancellationToken);
                 resolved += verdicts.Count(v => v.Verdict is Verdict.Supported or Verdict.Rejected);

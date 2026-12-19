@@ -39,6 +39,8 @@ internal sealed class TestHost : IDisposable
     {
         Agents = new FakeAgentStore(ClaimTickets);
         Owners = new FakeOwnerStore(Agents);
+        Theses.Clock = Time;
+        Content.Clock = Time;
         ContainerBuilder builder = new();
         builder.RegisterModule<ApplicationModule>();
         builder.RegisterInstance(Time).As<TimeProvider>();

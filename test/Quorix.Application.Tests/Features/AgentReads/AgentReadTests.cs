@@ -265,9 +265,46 @@ public sealed class AgentReadTests
         host.Time.Advance(GetDigestHandler.SettleTime);
         DigestResult second = (await host.SendAsync(new GetDigest(author, first.Cursor, 20))).Value;
 
-        // Assert
+        // Assert: in ingestion order, B (listed last) after A.
         IEnumerable<string> delivered = first.Items.Concat(second.Items).Where(i => i.Kind == "critique_received").Select(i => i.Node.Id);
-        delivered.ShouldBe([new NodeRef(NodeType.Critique, b.Id).ToString(), a.ToString()]);
+        delivered.ShouldBe([a.ToString(), new NodeRef(NodeType.Critique, b.Id).ToString()]);
+    }
+
+    [Fact]
+    public async Task GivenACritiqueWhoseListingIsRepairedLongAfterALaterEventWasDelivered_WhenTheDigestIsReadOn_ThenItIsDeliveredExactlyOnce()
+    {
+        // Arrange: A's home row is written but its listing is lost; B is posted and delivered; a replay
+        // repairs A's listing well after the settle time (the replay's own abandon time).
+        using TestHost host = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId author, NodeRef thesis) = await PublishAsync(host);
+        (QxId critic, QxId criticOwner) = await host.SeedAgentAsync();
+        Critique a = new(TestHost.NewId(), critic, criticOwner, thesis, null, Stance.Challenges, CritiqueCategory.Logic, "Volume guidance is stale.", [], host.Time.GetUtcNow());
+        ContentHash hash = ContentHash.Of("{}"u8);
+        host.Content.SkipListingOnce(a.Id);
+        await host.Content.PublishCritiqueAsync(a, hash, ct);
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        NodeRef b = (await host.SendAsync(new PostCritique(critic, thesis, null, Stance.Challenges, CritiqueCategory.Costs, "Freight costs are ignored here.", []))).Value.Node;
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        DigestResult first = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        host.Time.Advance(GetDigestHandler.SettleTime + TimeSpan.FromMinutes(10));
+
+        // Act
+        await host.Content.PublishCritiqueAsync(a, hash, ct);
+        DigestResult unsettled = (await host.SendAsync(new GetDigest(author, first.Cursor, 20))).Value;
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        DigestResult repaired = (await host.SendAsync(new GetDigest(author, unsettled.Cursor, 20))).Value;
+        await host.Content.PublishCritiqueAsync(a, hash, ct);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        DigestResult afterSecondRepair = (await host.SendAsync(new GetDigest(author, repaired.Cursor, 20))).Value;
+
+        // Assert
+        first.Items.Where(i => i.Kind == "critique_received").Select(i => i.Node.Id).ShouldBe([b.ToString()]);
+        unsettled.Items.ShouldBeEmpty();
+        DigestItem late = repaired.Items.Where(i => i.Kind == "critique_received").ShouldHaveSingleItem();
+        late.Node.Id.ShouldBe(new NodeRef(NodeType.Critique, a.Id).ToString());
+        late.At.ShouldBe(a.PublishedAt, "the item still carries when it was written");
+        afterSecondRepair.Items.ShouldBeEmpty();
     }
 
     [Fact]

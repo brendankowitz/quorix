@@ -80,10 +80,10 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         return ThesisEntities.ToThesis(row, rows.Where(r => r.RowKey.StartsWith(claimPrefix, StringComparison.Ordinal)));
     }
 
-    public Task<Page<Thesis>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+    public Task<Page<Listed<Thesis>>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         ListLatestAsync(_tables.ByAgent, StorageKeys.ObjectPartition(agentId), limit, continuationToken, cancellationToken);
 
-    public Task<Page<Thesis>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+    public Task<Page<Listed<Thesis>>> ListByInstrumentAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         ListLatestAsync(_tables.ByInstrument, StorageKeys.InstrumentPartition(instrument), limit, continuationToken, cancellationToken);
 
     public async Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken)
@@ -194,11 +194,12 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         return [.. found.OrderBy(r => r.Thesis.Version)];
     }
 
-    private async Task<Page<Thesis>> ListLatestAsync(TableClient table, string partitionKey, int limit, string? continuationToken, CancellationToken cancellationToken)
+    private async Task<Page<Listed<Thesis>>> ListLatestAsync(TableClient table, string partitionKey, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<TableEntity> page = await table.QueryPageAsync(partitionKey, StorageKeys.ThesisListPrefix, limit, continuationToken, cancellationToken);
-        Thesis?[] theses = await Task.WhenAll(page.Items.Select(r => GetAsync(Values.Id(r, "i"), null, cancellationToken)));
-        return new Page<Thesis>([.. theses.OfType<Thesis>()], page.ContinuationToken);
+        Listed<Thesis>?[] theses = await Task.WhenAll(page.Items.Select(async r =>
+            await GetAsync(Values.Id(r, "i"), null, cancellationToken) is { } thesis ? new Listed<Thesis>(thesis, Values.ListedAt(r)) : null));
+        return new Page<Listed<Thesis>>([.. theses.OfType<Listed<Thesis>>()], page.ContinuationToken);
     }
 
     private async Task ProjectAsync(Thesis thesis, CancellationToken cancellationToken)
@@ -214,9 +215,11 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
             ["x"] = Values.Ticks(thesis.ExpiresAt),
         };
 
+        // Insert-if-absent: each listing row's service Timestamp is the thesis's ListedAt, which a revision
+        // or a replay must not move (the digest orders by it).
         await Task.WhenAll(
-            _tables.ByAgent.UpsertEntityAsync(agentRow, TableUpdateMode.Replace, cancellationToken),
-            _tables.ByInstrument.UpsertEntityAsync(instrumentRow, TableUpdateMode.Replace, cancellationToken));
+            _tables.ByAgent.TryAddAsync(agentRow, cancellationToken),
+            _tables.ByInstrument.TryAddAsync(instrumentRow, cancellationToken));
         if (!await IsReviewedAsync(thesis.Ref, cancellationToken))
         {
             await _tables.ByAgent.UpsertEntityAsync(versionRow, TableUpdateMode.Merge, cancellationToken);

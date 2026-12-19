@@ -20,7 +20,24 @@ public sealed class InMemoryDatabase
 {
     private long _lastToken;
 
+    /// <summary>A database whose listing times come from the system clock.</summary>
+    public InMemoryDatabase()
+        : this(TimeProvider.System)
+    {
+    }
+
+    /// <summary>A database whose listing times (<see cref="Listed{T}.ListedAt"/>) come from <paramref name="clock"/>.</summary>
+    public InMemoryDatabase(TimeProvider clock)
+    {
+        Clock = clock ?? throw new ArgumentNullException(nameof(clock));
+    }
+
     internal Lock Gate { get; } = new();
+
+    internal TimeProvider Clock { get; }
+
+    /// <summary>When each listed node (a critique, a thesis) was first listed. Written once, with the node's first write.</summary>
+    internal Dictionary<QxId, DateTimeOffset> ListedAt { get; } = [];
 
     internal Dictionary<string, (QxId Agent, DateTimeOffset? UnclaimedUntil)> Handles { get; } = new(StringComparer.Ordinal);
 

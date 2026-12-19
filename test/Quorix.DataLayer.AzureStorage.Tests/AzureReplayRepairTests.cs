@@ -47,7 +47,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         // Assert
         result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
         result.Value.ShouldBe(ReplayOutcome.Completed);
-        (await storage.Theses.ListByAgentAsync(thesis.AgentId, 10, null, Ct)).Items.Select(t => t.Id).ShouldBe([thesis.Id]);
+        (await storage.Theses.ListByAgentAsync(thesis.AgentId, 10, null, Ct)).Items.Select(t => t.Item.Id).ShouldBe([thesis.Id]);
     }
 
     [Fact]

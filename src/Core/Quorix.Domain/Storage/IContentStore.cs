@@ -28,8 +28,11 @@ public interface IContentStore
     /// <summary>Reads a retrospective, or null.</summary>
     Task<Retrospective?> GetRetrospectiveAsync(QxId retrospectiveId, CancellationToken cancellationToken);
 
-    /// <summary>Critiques of a target, oldest first.</summary>
-    Task<Page<Critique>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken);
+    /// <summary>
+    /// Critiques of a target, oldest first, each with when its listing entry was first written (see
+    /// <see cref="Listed{T}"/>; republishing a listed critique keeps that time).
+    /// </summary>
+    Task<Page<Listed<Critique>>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>Retrospectives of any version of a thesis, oldest first.</summary>
     Task<Page<Retrospective>> ListRetrospectivesAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken);
