@@ -33,6 +33,11 @@ public sealed class SecretScannerTests
     [InlineData("password=QwErTyUiOpAsDfGhJkLzXcVbNm")]
     [InlineData("password=qwertyuiopasdfghjklzxcvbnm")]
     [InlineData("secret: zQxWvKpLmNbRtYuHjGfD")]
+    [InlineData("qx" + "at.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi")]
+    [InlineData("I used " + "qx" + "at.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi" + " to call the API")]
+    [InlineData("https://www.sec.gov/x?ref=" + "qx" + "at.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi" + "&p=2")]
+    [InlineData("QX" + "AT.01jf8zk3m5n7p.Zm9vYmFyYmF6cXV4cXV1eHh5")]
+    [InlineData("see_qx" + "at.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEy")]
     public void GivenCredentialLikeText_WhenScanned_ThenItIsFound(string text)
     {
         SafetyFinding? finding = SecretScanner.Scan(text);
@@ -51,6 +56,10 @@ public sealed class SecretScannerTests
     [InlineData("The secret: well-documented-practice. Nothing more.")]
     [InlineData("Credential compartmentalization reduces exposure.")]
     [InlineData("auth: see.documentation.below")]
+    [InlineData("Quorix tokens start with qx" + "at and expire in 15 minutes.")]
+    [InlineData("The prefix qx" + "at.foo is reserved.")]
+    [InlineData("qx" + "at.01JF8ZK3M5N7P.short")]
+    [InlineData("qx" + "at.01JF8ZK3M5N7.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEy")]
     public void GivenOrdinaryProse_WhenScanned_ThenNothingIsFound(string text)
     {
         SecretScanner.Scan(text).ShouldBeNull();

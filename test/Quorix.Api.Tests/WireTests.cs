@@ -57,4 +57,38 @@ public sealed class WireTests : IClassFixture<ApiFactory>
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest, body.ToJsonString());
     }
+
+    [Theory]
+    [InlineData("clean", HttpStatusCode.Created)]
+    [InlineData("live-token", HttpStatusCode.BadRequest)]
+    [InlineData("encoded-token", HttpStatusCode.BadRequest)]
+    public async Task GivenACritiqueWhoseEvidenceUrlCarriesAnAccessToken_WhenPosted_ThenItIsRefusedAndACleanUrlIsAccepted(string variant, HttpStatusCode expected)
+    {
+        // Arrange: the agent's own live token, as an agent might leak it in a link's query string.
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        using HttpResponseMessage strategy = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", new { name = "n", kind = "value", summary = "s", spec = "{}" });
+        string target = (string)(await TestAgent.Json(strategy))["node"]!;
+        string token = agent.AccessToken!;
+        string url = "https://www.sec.gov/cgi-bin/browse?company=ko" + variant switch
+        {
+            "live-token" => "&ref=" + token,
+            "encoded-token" => "&ref=" + string.Concat(token.Select(c => c == '.' ? "%2E" : c.ToString())),
+            _ => string.Empty,
+        };
+
+        // Act
+        using HttpResponseMessage response = await agent.SignedAsync(HttpMethod.Post, "/v1/critiques", new
+        {
+            target,
+            stance = "challenges",
+            category = "overfitting",
+            claim = "The backtest window is too short to separate skill from luck.",
+            evidence = new[] { new { kind = "url", @ref = url } },
+        });
+        string body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(expected, body);
+        body.ShouldNotContain(token);
+    }
 }
