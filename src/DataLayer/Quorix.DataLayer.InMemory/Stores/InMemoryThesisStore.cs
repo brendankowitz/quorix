@@ -173,6 +173,18 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
+    public Task<IReadOnlyList<ClaimResolution>> GetAllResolutionsAsync(QxId thesisId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. _db.Resolutions
+                .Where(r => r.Key.Thesis.Id == thesisId)
+                .Select(r => r.Value)
+                .OrderBy(r => r.Thesis.Version)
+                .ThenBy(r => r.ClaimId)]);
+        }
+    }
+
     private static (string Key, Thesis Item) Keyed(Thesis thesis) => (OrderKeys.ReverseTime(thesis.Id), thesis);
 
     private IEnumerable<Thesis> Latest() => _db.Theses.Values.Where(v => v.Count > 0).Select(v => v.Values.Last().Thesis);

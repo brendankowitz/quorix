@@ -216,6 +216,36 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenVerdictsOnSeveralVersions_WhenAllAreRead_ThenEveryVersionsVerdictsComeBackInVersionOrderAndNoOtherThesis()
+    {
+        // Arrange
+        Thesis v1 = Samples.Thesis();
+        Thesis v2 = v1.Revise(t => t with { Claims = [Samples.Claim()] }, Samples.Now.AddDays(3));
+        Thesis other = Samples.Thesis();
+        await Store.PublishAsync(v1, Samples.Hash("v1"), Ct);
+        await Store.PublishAsync(v2, Samples.Hash("v2"), Ct);
+        await Store.PublishAsync(other, Samples.Hash("other"), Ct);
+        ClaimResolution first = new(v1.Claims[0].Id, v1.Ref, Verdict.Rejected, Samples.Now.AddDays(5), Price.FromDecimal(61m), MetricValue.FromDecimal(58m));
+        ClaimResolution kill = new(v1.Claims[1].Id, v1.Ref, Verdict.Supported, Samples.Now.AddDays(5), null, null);
+        ClaimResolution second = new(v2.Claims[0].Id, v2.Ref, Verdict.Supported, Samples.Now.AddDays(9), null, MetricValue.FromDecimal(73m));
+        ClaimResolution unrelated = new(other.Claims[0].Id, other.Ref, Verdict.Supported, Samples.Now.AddDays(9), null, null);
+        foreach (ClaimResolution resolution in new[] { second, first, kill, unrelated })
+        {
+            await Store.TryRecordResolutionAsync(resolution, Ct);
+        }
+
+        // Act
+        IReadOnlyList<ClaimResolution> all = await Store.GetAllResolutionsAsync(v1.Id, Ct);
+        IReadOnlyList<ClaimResolution> none = await Store.GetAllResolutionsAsync(Samples.NewId(), Ct);
+
+        // Assert
+        all.Select(r => r.Thesis.Version).ShouldBe([1, 1, 2]);
+        all.Where(r => r.Thesis.Version == 1).OrderBy(r => r.ClaimId).ShouldBe(new[] { first, kill }.OrderBy(r => r.ClaimId));
+        all[^1].ShouldBe(second);
+        none.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenPendingVerdict_WhenRecorded_ThenItIsRefused()
     {
         // Arrange

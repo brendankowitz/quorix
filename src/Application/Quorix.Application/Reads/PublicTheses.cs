@@ -26,6 +26,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
     private readonly Dictionary<VersionRef, IReadOnlyList<ClaimResolution>> _resolutions = [];
     private readonly Dictionary<NodeRef, IReadOnlyList<Critique>> _critiques = [];
     private readonly HashSet<object> _cut = [];
+    private readonly Dictionary<QxId, IReadOnlyList<ResolvedClaim>> _history = [];
 
     /// <summary>The latest version of a thesis, or null when it is absent or its author is not shown.</summary>
     public async Task<VisibleThesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken) =>
@@ -64,6 +65,37 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
             _resolutions[version] = found;
         }
 
+        return found;
+    }
+
+    /// <summary>
+    /// Every verdict recorded on any version of the thesis, with its claim, in version order. A revision
+    /// keeps its earlier versions' verdicts (INV-6), so track records (scorecards, base rates, an
+    /// instrument's record, recent resolutions) read this; current lists and consensus use the latest
+    /// version. Reads each earlier version that has a verdict.
+    /// </summary>
+    public async Task<IReadOnlyList<ResolvedClaim>> HistoryAsync(Thesis latest, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(latest);
+        if (_history.TryGetValue(latest.Id, out IReadOnlyList<ResolvedClaim>? cached))
+        {
+            return cached;
+        }
+
+        List<ResolvedClaim> found = [];
+        foreach (IGrouping<int, ClaimResolution> version in (await theses.GetAllResolutionsAsync(latest.Id, cancellationToken)).GroupBy(r => r.Thesis.Version))
+        {
+            Thesis? stored = version.Key == latest.Version ? latest : await theses.GetAsync(latest.Id, version.Key, cancellationToken);
+            foreach (ClaimResolution resolution in version)
+            {
+                if (stored?.Claims.FirstOrDefault(c => c.Id == resolution.ClaimId) is { } claim)
+                {
+                    found.Add(new ResolvedClaim(stored, claim, resolution));
+                }
+            }
+        }
+
+        _history[latest.Id] = found;
         return found;
     }
 

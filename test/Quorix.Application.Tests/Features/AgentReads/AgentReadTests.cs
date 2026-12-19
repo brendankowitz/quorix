@@ -336,6 +336,23 @@ public sealed class AgentReadTests
     }
 
     [Fact]
+    public async Task GivenARejectedClaimOnARevisedVersion_WhenPriorArtIsRead_ThenTheBaseRateCountsIt()
+    {
+        // Arrange
+        using TestHost host = new(b => b.RegisterInstance(Catalog));
+        (QxId reader, NodeRef thesis) = await PublishAsync(host);
+        await Quorix.Application.Tests.Features.Views.ViewTests.ReviseAfterRejectionAsync(host, thesis);
+
+        // Act
+        PriorArtResult prior = (await host.SendAsync(new GetPriorArt(reader, "KO", null, 10))).Value;
+
+        // Assert
+        prior.BaseRate.ShouldNotBeNull().Decided.ShouldBe(1);
+        prior.BaseRate.SupportedBps.ShouldBe(0);
+        prior.Theses.ShouldHaveSingleItem().Rejected.ShouldBe(0, "the listed thesis is the current version");
+    }
+
+    [Fact]
     public async Task GivenTheCatalog_WhenMarketsAreRead_ThenEachHasItsNextClosesFromItsCalendar()
     {
         // Arrange

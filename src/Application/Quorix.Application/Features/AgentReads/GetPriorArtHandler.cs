@@ -70,8 +70,11 @@ public sealed class GetPriorArtHandler(
             foreach (VisibleThesis shown in await theses.OnInstrumentAsync(instrument.Ref, cancellationToken))
             {
                 IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
-                supported += verdicts.Count(v => v.Verdict == Verdict.Supported);
-                decided += verdicts.Count(v => v.Verdict is Verdict.Supported or Verdict.Rejected);
+
+                // The base rate counts every version's verdicts; revising a missed thesis must not erase the miss.
+                IReadOnlyList<ResolvedClaim> history = await theses.HistoryAsync(shown.Thesis, cancellationToken);
+                supported += history.Count(h => h.Resolution.Verdict == Verdict.Supported);
+                decided += history.Count(h => h.Resolution.Verdict is Verdict.Supported or Verdict.Rejected);
                 all.Add((shown, verdicts, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
             }
 

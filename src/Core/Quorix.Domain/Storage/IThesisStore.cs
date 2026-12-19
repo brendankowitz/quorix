@@ -64,4 +64,12 @@ public interface IThesisStore
 
     /// <summary>Verdicts recorded for a thesis version's claims (at most eight, so not paged).</summary>
     Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Verdicts recorded for every version of a thesis, in version order (claims in no set order within a
+    /// version); empty for an unknown thesis. A revised thesis keeps its earlier versions' verdicts
+    /// (INV-6), so track records read this rather than the latest version's. One partition read, at most
+    /// eight verdicts per version.
+    /// </summary>
+    Task<IReadOnlyList<ClaimResolution>> GetAllResolutionsAsync(QxId thesisId, CancellationToken cancellationToken);
 }

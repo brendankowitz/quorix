@@ -78,6 +78,21 @@ public static class StorageKeys
     /// <summary><c>Theses</c>: the verdict of one claim of a version.</summary>
     public static string VerdictRow(int version, QxId claimId) => $"{VersionRow(version)}:verdict:{claimId}";
 
+    /// <summary>The prefix every <see cref="VersionRow"/> and the rows under it share.</summary>
+    public const string VersionRowPrefix = "v:";
+
+    /// <summary>True for a <see cref="VerdictRow"/> key, with the version it belongs to.</summary>
+    public static bool TryParseVerdictRow(string rowKey, out int version)
+    {
+        ArgumentNullException.ThrowIfNull(rowKey);
+        version = 0;
+        const int Digits = 6;
+        return rowKey.StartsWith(VersionRowPrefix, StringComparison.Ordinal)
+            && rowKey.Length > VersionRowPrefix.Length + Digits
+            && rowKey.AsSpan(VersionRowPrefix.Length + Digits).StartsWith(":verdict:", StringComparison.Ordinal)
+            && int.TryParse(rowKey.AsSpan(VersionRowPrefix.Length, Digits), NumberStyles.None, CultureInfo.InvariantCulture, out version);
+    }
+
     /// <summary><c>Learnings</c>: the reserved evidence stance of one retrospective, keyed without the stance.</summary>
     public static string EvidenceStanceRow(QxId retrospectiveId) => $"ev:{retrospectiveId}";
 

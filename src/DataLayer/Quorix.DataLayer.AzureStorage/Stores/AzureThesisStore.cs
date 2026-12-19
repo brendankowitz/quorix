@@ -172,6 +172,23 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         return [.. rows.Select(r => ThesisEntities.ToResolution(r, thesis))];
     }
 
+    public async Task<IReadOnlyList<ClaimResolution>> GetAllResolutionsAsync(QxId thesisId, CancellationToken cancellationToken)
+    {
+        // Every version's rows share the thesis partition, so one prefix query over "v:" reads them all; the
+        // version and claim rows it also returns are skipped (a version has at most about twenty rows).
+        List<TableEntity> rows = await _tables.Theses.QueryPrefixAsync(StorageKeys.ObjectPartition(thesisId), StorageKeys.VersionRowPrefix, cancellationToken);
+        List<ClaimResolution> found = [];
+        foreach (TableEntity row in rows)
+        {
+            if (StorageKeys.TryParseVerdictRow(row.RowKey, out int version))
+            {
+                found.Add(ThesisEntities.ToResolution(row, new VersionRef(thesisId, version)));
+            }
+        }
+
+        return [.. found.OrderBy(r => r.Thesis.Version)];
+    }
+
     private async Task<Page<Thesis>> ListLatestAsync(TableClient table, string partitionKey, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<TableEntity> page = await table.QueryPageAsync(partitionKey, StorageKeys.ThesisListPrefix, limit, continuationToken, cancellationToken);

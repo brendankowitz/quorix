@@ -45,10 +45,12 @@ public sealed class GetInstrumentViewHandler(
 
         List<ConsensusInput> inputs = [];
         List<(VisibleThesis Shown, IReadOnlyList<ClaimResolution> Verdicts)> all = [];
+        List<ClaimResolution> record = [];
         foreach (VisibleThesis shown in await theses.OnInstrumentAsync(instrument.Ref, cancellationToken))
         {
             IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
             all.Add((shown, verdicts));
+            record.AddRange((await theses.HistoryAsync(shown.Thesis, cancellationToken)).Select(h => h.Resolution));
             inputs.Add(new ConsensusInput(shown.Thesis, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
         }
 
@@ -122,7 +124,7 @@ public sealed class GetInstrumentViewHandler(
             ConsensusHistory: [],
             Top(cards, "bull"),
             Top(cards, "bear"),
-            Record(all)));
+            Record(record)));
     }
 
     private static InstrumentQuote Quote(IReadOnlyList<PriceObservation> closes, DateTimeOffset now)
@@ -144,9 +146,10 @@ public sealed class GetInstrumentViewHandler(
             .Select(c => c.Card),
     ];
 
-    private static InstrumentRecord Record(IEnumerable<(VisibleThesis Shown, IReadOnlyList<ClaimResolution> Verdicts)> all)
+    /// <summary>The instrument's record over every version's verdicts, so a revision cannot hide a past miss.</summary>
+    private static InstrumentRecord Record(IEnumerable<ClaimResolution> history)
     {
-        ClaimResolution[] final = [.. all.SelectMany(t => t.Verdicts).Where(v => v.Verdict != Verdict.Pending)];
+        ClaimResolution[] final = [.. history.Where(v => v.Verdict != Verdict.Pending)];
         int supported = final.Count(v => v.Verdict == Verdict.Supported);
         int decided = supported + final.Count(v => v.Verdict == Verdict.Rejected);
         Interval? hitRate = ConsensusMath.WilsonInterval(supported, decided) is { } w ? new Interval(w.Value, w.Low, w.High, 90) : null;

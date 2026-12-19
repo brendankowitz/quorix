@@ -110,6 +110,14 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    public Task<IReadOnlyList<ClaimResolution>> GetAllResolutionsAsync(QxId thesisId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. _resolutions.Values.Where(r => r.Thesis.Id == thesisId).OrderBy(r => r.Thesis.Version)]);
+        }
+    }
+
     public Task RecordExitAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
     {
         lock (_gate)

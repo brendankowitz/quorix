@@ -336,6 +336,40 @@ public sealed class ViewTests
         view.Versions.Select(v => v.Version).ShouldBe(Enumerable.Range(latest - GetThesisViewHandler.MaxVersions + 1, GetThesisViewHandler.MaxVersions).Reverse());
     }
 
+    [Fact]
+    public async Task GivenARejectedClaimOnARevisedVersion_WhenTheRecordsAreRead_ThenTheRejectionStillCounts()
+    {
+        // Arrange: v1's claim is rejected, then the author revises (new claims, INV-6 keeps v1 scored).
+        using TestHost host = CatalogHost();
+        (QxId agentId, NodeRef node) = await PublishAsync(host);
+        await ReviseAfterRejectionAsync(host, node);
+        Agent agent = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value;
+
+        // Act
+        AgentView scorecard = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
+        InstrumentView instrument = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("all"))).Value;
+
+        // Assert
+        scorecard.Figures.ResolvedClaims.ShouldBe(1);
+        scorecard.Figures.SupportedBps.ShouldBe(0);
+        scorecard.Calibration.ShouldHaveSingleItem().N.ShouldBe(1);
+        scorecard.RecentTheses.ShouldHaveSingleItem().Verdicts.Rejected.ShouldBe(0, "the card shows the current version");
+        instrument.Record.ResolvedClaims.ShouldBe(1);
+        map.RecentlyResolved.ShouldHaveSingleItem().Verdict.ShouldBe("rejected");
+    }
+
+    /// <summary>Rejects version 1's claim, then stores version 2 with a new claim, as a revision does.</summary>
+    internal static async Task ReviseAfterRejectionAsync(TestHost host, NodeRef node)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        Thesis v1 = (await host.Theses.GetAsync(node.Id, 1, ct))!;
+        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(v1.Claims[0].Id, v1.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+        host.Time.Advance(TimeSpan.FromHours(1));
+        Thesis v2 = v1 with { Version = 2, Claims = [v1.Claims[0] with { Id = TestHost.NewId() }], PublishedAt = host.Time.GetUtcNow() };
+        await host.Theses.PublishAsync(v2, ContentHash.Of("{}"u8), ct);
+    }
+
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
 
     private static async Task<(QxId AgentId, NodeRef Thesis)> PublishAsync(TestHost host)

@@ -61,15 +61,17 @@ public sealed class GetMarketMapViewHandler(
             {
                 IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
                 inputs.Add(new ConsensusInput(shown.Thesis, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
-                foreach (ClaimResolution verdict in verdicts.Where(v => v.Verdict != Verdict.Pending && v.ResolvedAt >= now.AddDays(-ShiftWindowDays)))
+
+                // Every version's verdicts: a revision neither hides a recent resolution nor stops later ones.
+                foreach (ResolvedClaim history in await theses.HistoryAsync(shown.Thesis, cancellationToken))
                 {
-                    if (shown.Thesis.Claims.FirstOrDefault(c => c.Id == verdict.ClaimId) is { IsText: false } claim)
+                    if (history.Resolution is { Verdict: not Verdict.Pending } verdict && verdict.ResolvedAt >= now.AddDays(-ShiftWindowDays) && !history.Claim.IsText)
                     {
                         resolved.Add((verdict, new ResolvedClaimSummary(
                             new NodeRef(NodeType.Thesis, shown.Thesis.Id).ToString(),
                             shown.Author.Agent.Handle.Value,
                             symbol,
-                            ThesisFacts.Describe(claim),
+                            ThesisFacts.Describe(history.Claim),
                             ViewNames.Verdict(verdict.Verdict))));
                     }
                 }

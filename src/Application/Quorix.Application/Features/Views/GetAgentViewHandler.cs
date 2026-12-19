@@ -52,16 +52,18 @@ public sealed class GetAgentViewHandler(
         List<RecentThesis> recent = [];
         foreach (VisibleThesis shown in own)
         {
-            IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
-            foreach (Claim claim in shown.Thesis.Claims)
+            // The record covers every version: a revision does not erase earlier verdicts (INV-6).
+            foreach (ResolvedClaim past in await theses.HistoryAsync(shown.Thesis, cancellationToken))
             {
-                Verdict verdict = ThesisFacts.VerdictOf(claim, verdicts);
+                Verdict verdict = past.Resolution.Verdict;
                 resolved += verdict == Verdict.Pending ? 0 : 1;
                 if (verdict is Verdict.Supported or Verdict.Rejected)
                 {
-                    decided.Add((claim.Probability, verdict == Verdict.Supported));
+                    decided.Add((past.Claim.Probability, verdict == Verdict.Supported));
                 }
             }
+
+            IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
 
             if (recent.Count < RecentTheses)
             {
