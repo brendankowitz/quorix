@@ -6,7 +6,9 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Schema;
 using Medino;
 using Quorix.Api.Contracts;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Quorix.Api.Endpoints;
+using Quorix.Api.Errors;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
@@ -247,14 +249,38 @@ internal static class McpTools
         return invalid is not null ? call.RefuseAsync(invalid) : call.ReadAsync(query!, arguments);
     }
 
+    // The REST routes name the thesis in the route (thesis_id) and take the revision as the whole body; here it
+    // is id and thesis, so field paths are translated into this tool's own schema.
     private static Task<IResult> UpdateThesisAsync(QxId agent, UpdateThesisArguments arguments, IMediator mediator, CancellationToken cancellationToken) =>
         arguments switch
         {
-            { Action: ThesisUpdate.Revise, Thesis: { } thesis } => AgentWriteEndpoints.ReviseThesisAsync(agent, arguments.Id, thesis, mediator, cancellationToken),
-            { Action: ThesisUpdate.Reaffirm, Thesis: null } => AgentWriteEndpoints.ReaffirmThesisAsync(agent, arguments.Id, mediator, cancellationToken),
+            { Action: ThesisUpdate.Revise, Thesis: { } thesis } => TranslatePathsAsync(
+                AgentWriteEndpoints.ReviseThesisAsync(agent, arguments.Id, thesis, mediator, cancellationToken),
+                path => path == "thesis_id" ? "id" : "thesis." + path),
+            { Action: ThesisUpdate.Reaffirm, Thesis: null } => TranslatePathsAsync(
+                AgentWriteEndpoints.ReaffirmThesisAsync(agent, arguments.Id, mediator, cancellationToken),
+                path => path == "thesis_id" ? "id" : path),
             { Action: ThesisUpdate.Revise } => Task.FromResult<IResult>(Errors.Problems.From(QxError.Invalid("thesis", "Send the revised thesis to revise."))),
             _ => Task.FromResult<IResult>(Errors.Problems.From(QxError.Invalid("thesis", "Send no thesis to reaffirm; reaffirming keeps the current version."))),
         };
+
+    /// <summary>
+    /// Rewrites the field paths of a REST problem into a tool's own argument names, for a tool whose arguments
+    /// name or nest a field differently from the REST route and body. Applied before the answer is rendered,
+    /// so a replay under the same idempotency key answers the same paths.
+    /// </summary>
+    internal static async Task<IResult> TranslatePathsAsync(Task<IResult> running, Func<string, string> translate)
+    {
+        IResult result = await running;
+        if (result is ProblemHttpResult { ProblemDetails.Extensions: { } extensions }
+            && extensions.TryGetValue("errors", out object? errors)
+            && errors is IEnumerable<FieldProblem> fields)
+        {
+            extensions["errors"] = fields.Select(f => f with { Path = translate(f.Path) }).ToList();
+        }
+
+        return result;
+    }
 
     // The two shapes are told apart by learning_id, which only the evidence link has; each binds strictly.
     private static Task<McpToolAnswer> ProposeLearningAsync(McpToolCall call) =>

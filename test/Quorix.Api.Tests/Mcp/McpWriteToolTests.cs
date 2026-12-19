@@ -74,6 +74,33 @@ public sealed class McpWriteToolTests
     }
 
     [Fact]
+    public async Task GivenAMalformedIdOrNestedClaim_WhenQxUpdateThesisIsCalled_ThenTheErrorPathsNameTheToolsOwnArguments()
+    {
+        // Arrange: the REST routes call these thesis_id (route) and claims[0].target (whole body).
+        using ApiFactory factory = new();
+        using TestAgent author = await TestAgent.ReadyAsync(factory);
+        JsonObject strategy = await WriteAsync(author, "qx_propose_strategy", new { name = "Dividend value", kind = "value", summary = "Buy durable dividend payers below fair value.", spec = "{}" });
+        JsonObject thesisBody = JsonSerializer.SerializeToNode(EndToEndTests.Thesis(factory, (string)strategy["data"]!["node"]!))!.AsObject();
+        string thesis = (string)(await WriteAsync(author, "qx_publish_thesis", thesisBody))["data"]!["node"]!;
+        JsonObject badClaim = thesisBody.DeepClone().AsObject();
+        badClaim["claims"]![0]!["target"] = "not a number";
+
+        // Act
+        JsonObject badId = await WriteAsync(author, "qx_update_thesis", new JsonObject { ["id"] = "not-an-id", ["action"] = "revise", ["thesis"] = thesisBody.DeepClone() });
+        JsonObject badIdReaffirm = await WriteAsync(author, "qx_update_thesis", new { id = "not-an-id", action = "reaffirm" });
+        JsonObject badNested = await WriteAsync(author, "qx_update_thesis", new JsonObject { ["id"] = thesis, ["action"] = "revise", ["thesis"] = badClaim });
+
+        // Assert
+        Paths(badId).ShouldBe(["id"]);
+        Paths(badIdReaffirm).ShouldBe(["id"]);
+        Paths(badNested).ShouldBe(["thesis.claims[0].target"]);
+        foreach (JsonObject answer in new[] { badId, badIdReaffirm, badNested })
+        {
+            ((int)answer["status"]!).ShouldBe(400, answer.ToJsonString());
+        }
+    }
+
+    [Fact]
     public async Task GivenAnAgentWhoseToolCallsKeepFailing_WhenTheThresholdIsCrossed_ThenItIsThrottledAsForFailedRestRequests()
     {
         // Arrange
@@ -194,4 +221,6 @@ public sealed class McpWriteToolTests
         (JsonObject result, _) = await McpWire.ToolAsync(await McpWire.SignedAsync(agent, McpWire.Call(tool, arguments), Guid.NewGuid().ToString("N")));
         return result;
     }
+
+    private static string[] Paths(JsonObject problem) => [.. problem["errors"]!.AsArray().Select(e => (string)e!["path"]!)];
 }
