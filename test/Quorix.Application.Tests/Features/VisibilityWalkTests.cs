@@ -329,6 +329,47 @@ public sealed class VisibilityWalkTests
     }
 
     [Fact]
+    public async Task GivenALateBanWriteRacingAnOverturn_WhenAProfileUpdateLandsBeforeItsCorrection_ThenTheCorrectionRetriesOnTheFreshProfileAndTheAgentEndsUnbanned()
+    {
+        // Arrange: as above, and a profile update (any write to the agent row) lands just before the correction.
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        List<QxId> theses = await PublishManyAsync(host, agent, owner, 1);
+        TrustTier before = (await host.Agents.GetAsync(agent, Ct))!.Value.Tier;
+        host.Agents.FailNextUpdateOf = a => a.Id == agent;
+        await Should.ThrowAsync<Exception>(() => host.ApplySanctionAsync(Ban(new NodeRef(NodeType.Agent, agent))));
+        EnforcementAction ban = (await host.Enforcement.ListAsync(new NodeRef(NodeType.Agent, agent), 10, null, Ct)).Items.Single();
+        await DropQueuedAsync(host);
+        bool profileUpdated = false;
+        async Task UpdateProfile()
+        {
+            Versioned<Agent> fresh = (await host.Agents.GetAsync(agent, Ct))!;
+            (await host.Agents.UpdateAsync(fresh.Value, fresh.Version, Ct)).Status.ShouldBe(ConditionalWriteStatus.Updated);
+            profileUpdated = true;
+        }
+
+        host.Agents.BeforeNextUpdateOf = (a => a.Id == agent && a.Tier == TrustTier.Banned, async () =>
+        {
+            await host.OverturnAsync(ban);
+            host.Agents.BeforeNextUpdateOf = (a => a.Id == agent && a.Tier != TrustTier.Banned, UpdateProfile);
+        });
+
+        // Act
+        host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
+        await host.SendAsync(new SweepVisibilityOutbox());
+        await host.DrainVisibilityAsync();
+        host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
+        await host.SendAsync(new SweepVisibilityOutbox());
+        await host.DrainVisibilityAsync();
+
+        // Assert
+        profileUpdated.ShouldBeTrue("the profile update ran just before the correction's first write");
+        (await host.Agents.GetAsync(agent, Ct))!.Value.Tier.ShouldBe(before);
+        (await ListedOnInstrumentAsync(host)).ShouldBe(theses);
+        (await PendingAsync(host)).ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenAnObligationWhoseHistoryIsOverItsBoundAheadOfALostBan_WhenTheSweepRuns_ThenThePoisonedOneIsBackedOffAndTheLostBanIsRestartedInTheSameRun()
     {
         // Arrange: the poisoned subject's ID is older, so its obligation is read first.

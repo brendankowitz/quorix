@@ -603,10 +603,13 @@ public sealed class EnforcementService(
 
             // The ban's effects may run late (a resume or the outbox sweep), after an overturn whose restore found
             // the agent not yet banned and wrote nothing. The history read after this write sees that overturn, so
-            // the tier goes back, conditionally on this write; the keys stay cleared, as after any overturn.
-            if (result.Status == ConditionalWriteStatus.Updated && !await IsStillBannedAsync(banned, cancellationToken))
+            // the tier goes back to the one this write replaced, through the same restore as an overturn's: it reads
+            // the profile and the history afresh, retries on a concurrent update and throws once it gives up, so the
+            // obligation of the action that brought it here stays pending. The keys stay cleared, as after any
+            // overturn. A tier that was already Banned was not this write's change; the overturn restores it.
+            if (result.Status == ConditionalWriteStatus.Updated && stored.Value.Tier != TrustTier.Banned && !await IsStillBannedAsync(banned, cancellationToken))
             {
-                await agents.UpdateAsync(banned with { Tier = stored.Value.Tier }, result.Version!.Value, cancellationToken);
+                await RestoreTierAsync(agentId, stored.Value.Tier, cancellationToken);
             }
 
             return;
