@@ -58,6 +58,12 @@ public sealed class AuthoredTextCoverageTests
         ["GetPriorArt.Instrument"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
         ["GetPriorArt.Strategy"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
         ["GetDigest.Since"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
+        ["SearchNodes.Type"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
+        ["SearchNodes.Query"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
+        ["SearchNodes.Instrument"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
+        ["SearchNodes.Context"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
+        ["SearchNodes.Status"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
+        ["SearchNodes.Cursor"] = "An opaque token the server issued, bound to the caller and the search filters; parsed, never stored and never echoed in an error.",
         ["PublishStrategy.Spec"] = "Parsed as JSON and refused otherwise; SpecStrings lists every key and string value inside it.",
     };
 
