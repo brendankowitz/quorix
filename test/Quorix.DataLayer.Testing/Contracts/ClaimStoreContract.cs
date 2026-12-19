@@ -353,6 +353,88 @@ public abstract class ClaimStoreContract(IStorageFactory factory) : StorageContr
         results.Count(r => r == ClaimRedemption.Other).ShouldBe(owners.Length - 1);
     }
 
+    [Fact]
+    public async Task GivenProvisionalReservations_WhenListedBeforeACutoff_ThenOnlyExpiredUnconfirmedOnesComeBack()
+    {
+        // Arrange: expiries long before any other test's, so the shared table's other rows stay out.
+        DateTimeOffset start = new DateTimeOffset(2001, 1, 1, 0, 0, 0, TimeSpan.Zero).AddSeconds(Random.Shared.Next(1_000_000));
+        (Handle Handle, QxId Agent) expired = (Samples.NewHandle(), Samples.NewId());
+        (Handle Handle, QxId Agent) confirmed = (Samples.NewHandle(), Samples.NewId());
+        (Handle Handle, QxId Agent) current = (Samples.NewHandle(), Samples.NewId());
+        await Storage.Agents.TryReserveHandleAsync(expired.Handle, expired.Agent, start, start.AddDays(-1), Ct);
+        await Storage.Agents.TryReserveHandleAsync(confirmed.Handle, confirmed.Agent, start, start.AddDays(-1), Ct);
+        await Storage.Agents.ConfirmHandleAsync(confirmed.Handle, confirmed.Agent, Ct);
+        await Storage.Agents.TryReserveHandleAsync(current.Handle, current.Agent, start.AddDays(2), start.AddDays(-1), Ct);
+
+        // Act
+        List<ProvisionalHandle> listed = await Equivalence.ReadAllAsync(t => Storage.Agents.ListProvisionalHandlesAsync(start.AddDays(1), 50, t, Ct));
+
+        // Assert
+        ProvisionalHandle found = listed.ShouldHaveSingleItem().ShouldNotBeNull();
+        found.Handle.ShouldBe(expired.Handle);
+        found.AgentId.ShouldBe(expired.Agent);
+        found.UnclaimedUntil.ShouldBe(start);
+    }
+
+    [Fact]
+    public async Task GivenListedReservation_WhenReleased_ThenAnyAgentMayReserveTheHandle()
+    {
+        // Arrange
+        DateTimeOffset expiry = new DateTimeOffset(2001, 1, 1, 0, 0, 0, TimeSpan.Zero).AddSeconds(Random.Shared.Next(1_000_000));
+        Handle handle = Samples.NewHandle();
+        await Storage.Agents.TryReserveHandleAsync(handle, Samples.NewId(), expiry, expiry.AddDays(-1), Ct);
+        ProvisionalHandle reservation = (await Equivalence.ReadAllAsync(t => Storage.Agents.ListProvisionalHandlesAsync(expiry.AddTicks(1), 50, t, Ct))).Single(h => h.Handle == handle);
+
+        // Act
+        bool released = await Storage.Agents.ReleaseHandleAsync(reservation, Ct);
+        bool again = await Storage.Agents.ReleaseHandleAsync(reservation, Ct);
+        QxId next = Samples.NewId();
+        bool reserved = await Storage.Agents.TryReserveHandleAsync(handle, next, Expiry, expiry.AddDays(-1), Ct);
+
+        // Assert
+        released.ShouldBeTrue();
+        again.ShouldBeFalse();
+        reserved.ShouldBeTrue();
+        await ShouldBeHeldByAsync(handle, next);
+    }
+
+    [Fact]
+    public async Task GivenReservationTakenOverAfterItWasListed_WhenTheStaleListingIsReleased_ThenTheNewHolderKeepsTheHandle()
+    {
+        // Arrange
+        DateTimeOffset expiry = new DateTimeOffset(2001, 1, 1, 0, 0, 0, TimeSpan.Zero).AddSeconds(Random.Shared.Next(1_000_000));
+        Handle handle = Samples.NewHandle();
+        await Storage.Agents.TryReserveHandleAsync(handle, Samples.NewId(), expiry, expiry.AddDays(-1), Ct);
+        ProvisionalHandle stale = (await Equivalence.ReadAllAsync(t => Storage.Agents.ListProvisionalHandlesAsync(expiry.AddTicks(1), 50, t, Ct))).Single(h => h.Handle == handle);
+        QxId taker = Samples.NewId();
+        await Storage.Agents.TryReserveHandleAsync(handle, taker, Expiry, expiry.AddTicks(1), Ct);
+
+        // Act
+        bool released = await Storage.Agents.ReleaseHandleAsync(stale, Ct);
+
+        // Assert
+        released.ShouldBeFalse();
+        await ShouldBeHeldByAsync(handle, taker);
+    }
+
+    [Fact]
+    public async Task GivenTicket_WhenRedeemed_ThenTheRedeemerIsReadBack()
+    {
+        // Arrange
+        AgentClaimTicket ticket = Ticket(Samples.NewId());
+        await Storage.AgentClaims.CreateAsync(ticket, Ct);
+        QxId owner = Samples.NewId();
+        QxId? before = await Storage.AgentClaims.GetRedeemerAsync(ticket.AgentId, Ct);
+
+        // Act
+        await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, owner, Samples.Now, Ct);
+
+        // Assert
+        before.ShouldBeNull();
+        (await Storage.AgentClaims.GetRedeemerAsync(ticket.AgentId, Ct)).ShouldBe(owner);
+        (await Storage.AgentClaims.GetRedeemerAsync(Samples.NewId(), Ct)).ShouldBeNull();
+    }
+
     private static AgentClaimTicket Ticket(QxId agentId) => new(agentId, Samples.Hash(Samples.Unique()), Samples.Now, Samples.Now.AddDays(7));
 
     /// <summary>Only the holder may create the agent profile, and the handle then resolves to it.</summary>

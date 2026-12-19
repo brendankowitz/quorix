@@ -27,6 +27,8 @@ namespace Quorix.Application.Features.ReplayAcceptedWrite;
 /// (<see cref="ReplayOutcome.Deferred"/>); only after that is it discarded and its quarantine withdrawn.
 /// The API never starts a home write later than <see cref="WriteCommitter.HomeWriteDeadline"/> after
 /// acceptance, so a write that has not landed by then never will.
+/// A thesis's projection ends by reconciling its instrument listing with its author's standing
+/// (<see cref="Visibility.ListingReconciler"/>), which covers a thesis listed after a ban's walk had passed it.
 /// </remarks>
 public sealed partial class ReplayAcceptedWriteHandler(
     IThesisStore theses,

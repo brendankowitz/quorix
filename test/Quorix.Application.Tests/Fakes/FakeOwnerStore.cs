@@ -63,10 +63,19 @@ internal sealed class FakeOwnerStore : IOwnerStore
         }
     }
 
+    /// <summary>When set, the next slot release throws, as a process stopping before it.</summary>
+    public bool FailNextSlotRelease { get; set; }
+
     public Task ReleaseAgentSlotAsync(QxId ownerId, QxId agentId, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
+            if (FailNextSlotRelease)
+            {
+                FailNextSlotRelease = false;
+                throw new IOException("Injected slot release failure.");
+            }
+
             if (_slotRows.Remove((ownerId, agentId)))
             {
                 _slotCounters[ownerId]--;

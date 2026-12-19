@@ -15,6 +15,13 @@ namespace Quorix.Application.Standing;
 /// <param name="InForce">Sanctions in force on the agent or its owner, newest first.</param>
 public sealed record AgentStanding(Agent Agent, VersionToken Version, TrustTier EffectiveTier, ImmutableArray<EnforcementAction> InForce)
 {
+    /// <summary>
+    /// The agent's visibility generation: how many enforcement actions its own and its owner's histories hold.
+    /// Histories are append-only and every ban and every appeal decision appends one, so it only grows; a
+    /// decision about what readers may see is ordered by it (<see cref="IThesisStore.SetInstrumentListingVisibilityAsync"/>).
+    /// </summary>
+    public long Generation { get; init; }
+
     /// <summary>The owner, or null before an owner claims the agent.</summary>
     public QxId? OwnerId => Agent.OwnerId;
 

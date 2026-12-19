@@ -47,6 +47,9 @@ public static class TableNames
     /// <summary>ID generator instance leases: partition the pool, row the slot number.</summary>
     public const string InstanceSlots = "InstanceSlots";
 
+    /// <summary>Background bookkeeping: pending visibility recomputes (the ban outbox) and scheduled jobs' saved positions.</summary>
+    public const string Jobs = "Jobs";
+
     /// <summary>
     /// Every table a store of this assembly uses, in the order the initializer creates them.
     /// <see cref="Markets"/>, <see cref="Instruments"/> and <see cref="Contexts"/> are named here for
@@ -56,6 +59,6 @@ public static class TableNames
     [
         Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
-        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots,
+        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs,
     ];
 }

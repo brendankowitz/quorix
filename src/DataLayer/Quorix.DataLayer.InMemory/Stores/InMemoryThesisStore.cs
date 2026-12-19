@@ -67,7 +67,32 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
     {
         lock (_db.Gate)
         {
-            return Task.FromResult(Paging.Read($"theses-by-instrument:{instrument}", Latest().Where(t => t.Instrument == instrument).Select(Keyed), limit, continuationToken));
+            return Task.FromResult(Paging.Read(
+                $"theses-by-instrument:{instrument}",
+                Latest()
+                    .Where(t => t.Instrument == instrument && !(_db.ListingVisibility.TryGetValue(t.Id, out (bool Hidden, long Generation) state) && state.Hidden))
+                    .Select(Keyed),
+                limit,
+                continuationToken));
+        }
+    }
+
+    public Task<ListingVisibilityResult> SetInstrumentListingVisibilityAsync(Thesis thesis, bool hidden, long generation, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        lock (_db.Gate)
+        {
+            // No state means listed (or listed once projected), as in the Azure store; a restore keeps ListedAt.
+            bool known = _db.ListingVisibility.TryGetValue(thesis.Id, out (bool Hidden, long Generation) applied);
+            ListingVisibilityResult result = known && generation < applied.Generation ? ListingVisibilityResult.Stale
+                : (known ? applied == (hidden, generation) : !hidden) ? ListingVisibilityResult.Unchanged
+                : ListingVisibilityResult.Applied;
+            if (result == ListingVisibilityResult.Applied)
+            {
+                _db.ListingVisibility[thesis.Id] = (hidden, generation);
+            }
+
+            return Task.FromResult(result);
         }
     }
 

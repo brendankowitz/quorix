@@ -11,6 +11,7 @@ using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Learnings;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
+using Quorix.Application.Visibility;
 using Quorix.Application.Writes;
 using Quorix.DataLayer.AzureStorage.Stores;
 using Quorix.DataLayer.AzureStorage.Tables;
@@ -79,14 +80,15 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         FakeTimeProvider clock = new(Samples.Now);
         RulesOptions rules = new() { CurrentVersion = "2026-01" };
         EnforcementService enforcement = new(
-            storage.Enforcement, storage.Agents, storage.Owners, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, clock);
+            storage.Enforcement, storage.Agents, storage.Owners, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
+        StandingReader standing = new(storage.Agents, storage.Enforcement, clock);
         ReplayAcceptedWriteHandler handler = new(
             storage.Theses,
             storage.Strategies,
             storage.Content,
             storage.Learnings,
-            new Projector(storage.Edges, storage.Due),
-            new LearningStateService(storage.Learnings, storage.Edges, storage.Content, new StandingReader(storage.Agents, storage.Enforcement, clock), storage.Enforcement, clock, NullLogger<LearningStateService>.Instance),
+            new Projector(storage.Edges, storage.Due, new ListingReconciler(storage.Theses, storage.VisibilityOutbox, standing, clock)),
+            new LearningStateService(storage.Learnings, storage.Edges, storage.Content, standing, storage.Enforcement, clock, NullLogger<LearningStateService>.Instance),
             storage.Log,
             storage.Accepted,
             enforcement,

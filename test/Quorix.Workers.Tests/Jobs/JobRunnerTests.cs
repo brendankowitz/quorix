@@ -1,0 +1,76 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.DataLayer.InMemory.Queues;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
+using Quorix.Workers.Jobs;
+
+namespace Quorix.Workers.Tests.Jobs;
+
+public sealed class JobRunnerTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData("no-such-job", null)]
+    [InlineData(WorkerJobs.VisibilityOutbox, "ag_01J9Z3K4M5N6P")]
+    [InlineData(WorkerJobs.VisibilityRecompute, null)]
+    [InlineData(WorkerJobs.VisibilityRecompute, "th_01J9Z3K4M5N6P")]
+    [InlineData(WorkerJobs.VisibilityRecompute, "not a reference")]
+    public async Task GivenAnUnknownJobOrArgument_WhenRun_ThenItExitsWithTheUsageCodeAndDoesNothing(string name, string? argument)
+    {
+        // Arrange
+        using WorkerHost host = new(job: true);
+
+        // Act
+        int code = await host.Resolve<JobRunner>().RunAsync(name, argument, Ct);
+
+        // Assert
+        code.ShouldBe(JobRunner.Usage);
+        (await host.Resolve<InMemoryVisibilityQueue>().ReceiveAsync(32, TimeSpan.Zero, Ct)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnAgentReference_WhenTheRecomputeJobRuns_ThenItExitsCleanlyAndQueuesTheAgentsWalkUnderAMark()
+    {
+        // Arrange
+        using WorkerHost host = new(job: true);
+        NodeRef agent = NodeRef.Parse("ag_01J9Z3K4M5N6P");
+
+        // Act
+        int code = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.VisibilityRecompute, agent.ToString(), Ct);
+
+        // Assert
+        code.ShouldBe(JobRunner.Succeeded);
+        PendingVisibility mark = (await host.Resolve<IVisibilityOutbox>().GetAsync(agent, null, Ct)).ShouldNotBeNull();
+        mark.Confirmed.ShouldBeTrue();
+        (await host.Resolve<InMemoryVisibilityQueue>().ReceiveAsync(32, TimeSpan.Zero, Ct)).ShouldHaveSingleItem().Body
+            .ShouldBe(new VisibilityWork(mark.Mark, true, null));
+    }
+
+    [Theory]
+    [InlineData(WorkerJobs.VisibilityOutbox)]
+    [InlineData(WorkerJobs.UnclaimedAgents)]
+    [InlineData(WorkerJobs.VisibilityRebuild)]
+    public async Task GivenEmptyStorage_WhenAScheduledOrRebuildJobRunsWithoutAnIdInstance_ThenItSucceeds(string name)
+    {
+        // Arrange: jobs hold no ID instance, so one that tried to mint an ID would fail.
+        using WorkerHost host = new(job: true);
+
+        // Act
+        int code = await host.Resolve<JobRunner>().RunAsync(name, null, Ct);
+
+        // Assert
+        code.ShouldBe(JobRunner.Succeeded);
+        host.Logs.Entries.ShouldContain(e => e.EventId == 4020);
+    }
+
+    [Fact]
+    public void GivenAJobHost_WhenAnIdIsMinted_ThenItIsRefused() =>
+        Should.Throw<InvalidOperationException>(() =>
+        {
+            using WorkerHost host = new(job: true);
+            host.Resolve<IQxIdGenerator>().NewId();
+        });
+}

@@ -42,6 +42,7 @@
     <Project Path="test/Quorix.Markets.Tests/Quorix.Markets.Tests.csproj" />
     <Project Path="test/Quorix.Safety.Tests/Quorix.Safety.Tests.csproj" />
     <Project Path="test/Quorix.Scoring.Tests/Quorix.Scoring.Tests.csproj" />
+    <Project Path="test/Quorix.Workers.Tests/Quorix.Workers.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/Quorix.FinancialSkills.Importer/Quorix.FinancialSkills.Importer.csproj" />

@@ -17,7 +17,7 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
         ArgumentNullException.ThrowIfNull(handle.Value, nameof(handle));
         lock (_db.Gate)
         {
-            if (_db.Handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder))
+            if (_db.Handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil, VersionToken Token) holder))
             {
                 if (holder.Agent == agentId)
                 {
@@ -31,7 +31,7 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
                 }
             }
 
-            _db.Handles[handle.Value] = (agentId, unclaimedUntil);
+            _db.Handles[handle.Value] = (agentId, unclaimedUntil, _db.NextToken());
             return Task.FromResult(true);
         }
     }
@@ -41,12 +41,16 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
         ArgumentNullException.ThrowIfNull(handle.Value, nameof(handle));
         lock (_db.Gate)
         {
-            if (!_db.Handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) || holder.Agent != agentId)
+            if (!_db.Handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil, VersionToken Token) holder) || holder.Agent != agentId)
             {
                 return Task.FromResult(false);
             }
 
-            _db.Handles[handle.Value] = (agentId, null);
+            if (holder.UnclaimedUntil is not null)
+            {
+                _db.Handles[handle.Value] = (agentId, null, _db.NextToken());
+            }
+
             return Task.FromResult(true);
         }
     }
@@ -57,7 +61,7 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
         StorageLimits.CheckPublicKeys(agent);
         lock (_db.Gate)
         {
-            if (!_db.Handles.TryGetValue(agent.Handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) || holder.Agent != agent.Id)
+            if (!_db.Handles.TryGetValue(agent.Handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil, VersionToken Token) holder) || holder.Agent != agent.Id)
             {
                 throw new InvalidOperationException($"Reserve the handle {agent.Handle} for agent {agent.Id} before creating the agent.");
             }
@@ -85,7 +89,7 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
         ArgumentNullException.ThrowIfNull(handle.Value, nameof(handle));
         lock (_db.Gate)
         {
-            return Task.FromResult(_db.Handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) ? Read(holder.Agent) : null);
+            return Task.FromResult(_db.Handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil, VersionToken Token) holder) ? Read(holder.Agent) : null);
         }
     }
 
@@ -113,6 +117,36 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
             VersionToken token = _db.NextToken();
             _db.Agents[agent.Id] = (agent, token);
             return Task.FromResult(ConditionalWriteResult.Updated(token));
+        }
+    }
+
+    public Task<Page<ProvisionalHandle>> ListProvisionalHandlesAsync(DateTimeOffset expiredBefore, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(Paging.Read(
+                "provisional-handles:" + expiredBefore.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                _db.Handles
+                    .Where(h => h.Value.UnclaimedUntil < expiredBefore)
+                    .Select(h => (h.Key, new ProvisionalHandle(Handle.Parse(h.Key), h.Value.Agent, h.Value.UnclaimedUntil!.Value, h.Value.Token))),
+                limit,
+                continuationToken));
+        }
+    }
+
+    public Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(reservation);
+        lock (_db.Gate)
+        {
+            if (!_db.Handles.TryGetValue(reservation.Handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil, VersionToken Token) holder)
+                || holder.Token != reservation.Version)
+            {
+                return Task.FromResult(false);
+            }
+
+            _db.Handles.Remove(reservation.Handle.Value);
+            return Task.FromResult(true);
         }
     }
 

@@ -184,6 +184,51 @@ public sealed class SearchNodesTests
     }
 
     [Fact]
+    public async Task GivenAnInstrumentWhoseOnlyThesesAreABannedAuthors_WhenTheBanWalkHasRun_ThenSearchAnswersExactlyAsForAnEmptyInstrumentAndAnOverturnBringsThemBack()
+    {
+        // Arrange: more of the banned author's theses than a page may examine, so before the walk the scan stops
+        // at its bound with a cursor; and an instrument nobody has published on, for comparison.
+        using TestHost host = NewHost();
+        using TestHost empty = NewHost();
+        (QxId reader, _) = await host.SeedAgentAsync();
+        (QxId emptyReader, _) = await empty.SeedAgentAsync();
+        (QxId banned, QxId bannedOwner) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(banned, bannedOwner);
+        for (int i = 0; i <= SearchNodesHandler.MaxScanned; i++)
+        {
+            if (i % 10 == 9)
+            {
+                host.Time.Advance(TimeSpan.FromDays(1)); // the daily thesis quota
+            }
+
+            (await host.SendAsync(new PublishThesis(banned, TestHost.Ko, host.Thesis(strategy) with { Summary = $"Hidden thesis {i}." }))).IsSuccess.ShouldBeTrue();
+        }
+
+        NodeRef author = new(NodeType.Agent, banned);
+        EnforcementAction ban = await host.ApplySanctionAsync(new SanctionDecision(author, SanctionStep.AgentBan, "fund_extraction", [author], DecisionMaker.Human, [TestHost.NewId()], null));
+        SearchResult beforeWalk = (await host.SendAsync(Search(reader, limit: 5))).Value;
+
+        // Act
+        await host.DrainVisibilityAsync();
+        SearchResult afterWalk = (await host.SendAsync(Search(reader, limit: 5))).Value;
+        SearchResult nothingPublished = (await empty.SendAsync(Search(emptyReader, limit: 5))).Value;
+        await host.OverturnAsync(ban);
+        await host.DrainVisibilityAsync();
+        SearchResult afterOverturn = (await host.SendAsync(Search(reader, limit: 5))).Value;
+
+        // Assert
+        beforeWalk.Items.ShouldBeEmpty();
+        beforeWalk.Cursor.ShouldNotBeNull("the residual the walk removes: a scan that met only hidden theses");
+        afterWalk.Items.ShouldBeEmpty();
+        afterWalk.Cursor.ShouldBeNull();
+        afterWalk.ValidatorForm.ShouldBeNull();
+        nothingPublished.Items.ShouldBeEmpty();
+        (afterWalk.Type, afterWalk.Cursor, afterWalk.CursorValidator).ShouldBe((nothingPublished.Type, nothingPublished.Cursor, nothingPublished.CursorValidator));
+        afterOverturn.Items.Count.ShouldBe(5);
+        afterOverturn.Cursor.ShouldNotBeNull();
+    }
+
+    [Fact]
     public async Task GivenAListingFault_WhenNoCursorWasSent_ThenItPropagatesAndOnlyTheCallersOwnPageTokenIsAnsweredAsAnExpiredCursor()
     {
         // Arrange: a known key, so the test can seal a cursor whose page token the store refuses.

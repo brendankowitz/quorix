@@ -11,7 +11,7 @@ namespace Quorix.Workers;
 /// singleton, so it must not hold an <see cref="IMediator"/>: that would resolve scoped handlers from the root
 /// container and keep them alive for the life of the host. Dispatch one unit of work (one queue message) per call.
 /// </summary>
-internal sealed class ScopedMessageDispatcher(ILifetimeScope root)
+public sealed class ScopedMessageDispatcher(ILifetimeScope root)
 {
     public async Task<TResponse> SendAsync<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken)
     {

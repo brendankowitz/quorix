@@ -7,15 +7,16 @@ using Quorix.DataLayer.AzureStorage.Tables;
 namespace Quorix.DataLayer.AzureStorage;
 
 /// <summary>
-/// Creates every table, the transparency-log container and the accepted queue (with its poison queue)
+/// Creates every table, the transparency-log container and the accepted and visibility queues (each with its poison queue)
 /// if they do not exist. Idempotent; the host runs it once at startup before serving traffic.
 /// </summary>
-public sealed class AzureStorageInitializer(AzureStorageClients clients, StorageTables tables, AzureStorageOptions options, AzureAcceptedQueue acceptedQueue)
+public sealed class AzureStorageInitializer(AzureStorageClients clients, StorageTables tables, AzureStorageOptions options, AzureAcceptedQueue acceptedQueue, AzureVisibilityQueue visibilityQueue)
 {
     public async Task InitializeAsync(CancellationToken cancellationToken)
     {
         await tables.CreateAllAsync(cancellationToken);
         await clients.Blobs.GetBlobContainerClient(options.TransparencyLogContainer).CreateIfNotExistsAsync(cancellationToken: cancellationToken);
         await acceptedQueue.CreateIfNotExistsAsync(cancellationToken);
+        await visibilityQueue.CreateIfNotExistsAsync(cancellationToken);
     }
 }

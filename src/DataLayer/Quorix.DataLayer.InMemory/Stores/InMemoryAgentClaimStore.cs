@@ -57,4 +57,13 @@ public sealed class InMemoryAgentClaimStore(InMemoryDatabase database) : IAgentC
             return Task.FromResult(ClaimRedemption.Redeemed);
         }
     }
+
+    public Task<QxId?> GetRedeemerAsync(QxId agentId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult<QxId?>(_db.ClaimRedemptions.TryGetValue(agentId, out QxId owner) ? owner : null);
+        }
+    }
+
 }

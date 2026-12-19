@@ -26,10 +26,10 @@ namespace Quorix.Application.Learnings;
 /// <para>
 /// A retrospective whose author is banned (an agent ban, or a ban of its owner, in force at refresh time)
 /// does not count, nor does one whose filing owner is under an owner ban. Exclusion applies whenever a
-/// state is refreshed; a ban does not itself refresh the learnings its contributor supplied evidence to.
-/// TODO(Task 6): when an agent or owner ban is applied or overturned, enqueue a recompute of the learnings
-/// the contributor's retrospectives are linked to. Finding them fans out over every thesis of every agent
-/// of the owner, so it belongs on the queue worker, not inside the enforcement call.
+/// state is refreshed. A ban or its overturn refreshes the learnings its contributor's retrospectives are linked
+/// to through the visibility walk on the queue worker (<c>RecomputeVisibility</c>), since finding them fans out
+/// over every thesis of every agent of the owner; until that walk reaches a learning its saved state may still
+/// count the banned contributor, which is why reads assess on current evidence (<see cref="AssessAsync"/>).
 /// </para>
 /// </remarks>
 public sealed partial class LearningStateService(
@@ -48,7 +48,7 @@ public sealed partial class LearningStateService(
     /// Each counted link costs a retrospective read and a standing check, so a public read of a learning
     /// with more links would do storage work proportional to its evidence; past this many, the read reports
     /// <see cref="LearningCheck.Limited"/> instead of a status computed from part of the evidence. Bounded
-    /// aggregates that keep the current ban checks replace this cap with Task 6d.
+    /// aggregates that keep the current ban checks replace this cap with Task 6e.
     /// </summary>
     public const int MaxAssessedEdges = 500;
 
@@ -69,7 +69,10 @@ public sealed partial class LearningStateService(
 
         for (int attempt = 0; attempt < MaxSaveAttempts; attempt++)
         {
+            // The state's version first, then every contributor's standing afresh (not from earlier in this scope or an
+            // earlier attempt): a save that wins was computed from standings read after the state it replaces.
             Versioned<LearningContextState>? current = await learnings.GetStateAsync(learning.Id, context.Hash, cancellationToken);
+            standing.InvalidateAll();
             DateTimeOffset now = timeProvider.GetUtcNow();
             if (await EvaluateAsync(learning, context, now, cancellationToken) is not { } assessment)
             {
@@ -90,8 +93,8 @@ public sealed partial class LearningStateService(
     /// <summary>
     /// The learning's assessment in <paramref name="context"/> on the evidence that counts now, computed
     /// exactly as <see cref="RefreshAsync"/> computes it but not saved. Reads use it instead of the saved
-    /// state, which can be stale: a ban does not yet refresh the learnings its contributor supplied evidence
-    /// to. The evidence is read once per learning and kept for the rest of the scope, so assessing several
+    /// state, which lags a ban or an overturn until its visibility walk has refreshed the learnings the
+    /// contributor supplied evidence to. The evidence is read once per learning and kept for the rest of the scope, so assessing several
     /// contexts costs one read.
     /// </summary>
     /// <returns>
