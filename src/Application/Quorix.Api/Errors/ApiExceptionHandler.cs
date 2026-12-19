@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Quorix.Api.Hosting;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
@@ -20,24 +21,34 @@ public sealed class ApiExceptionHandler(ILogger<ApiExceptionHandler> logger) : I
     {
         ArgumentNullException.ThrowIfNull(httpContext);
         ArgumentNullException.ThrowIfNull(exception);
-        (string code, string detail) = Classify(exception);
-
-        if (code == Problems.Codes.ServerError || code == Problems.Codes.NotConfigured || code == Problems.Codes.ReviewRequired || code == Problems.Codes.Unavailable)
-        {
-            // The endpoint name, not the path: the path carries caller-chosen text. The exception handler
-            // middleware clears the request's endpoint before calling handlers; the feature keeps it.
-            Endpoint? endpoint = httpContext.Features.Get<IExceptionHandlerFeature>()?.Endpoint ?? httpContext.GetEndpoint();
-            logger.LogError(exception, "Request to {Endpoint} failed with {Code}.", endpoint?.DisplayName ?? "no endpoint", code);
-        }
-
+        // The endpoint name, not the path: the path carries caller-chosen text. The exception handler
+        // middleware clears the request's endpoint before calling handlers; the feature keeps it.
+        Endpoint? endpoint = httpContext.Features.Get<IExceptionHandlerFeature>()?.Endpoint ?? httpContext.GetEndpoint();
+        ProblemHttpResult problem = ProblemFor(exception, logger, endpoint?.DisplayName ?? "no endpoint");
         if (httpContext.Response.HasStarted)
         {
             return false;
         }
 
         httpContext.Response.Clear();
-        await Problems.Create(code, detail, code == Problems.Codes.Unavailable ? TimeSpan.FromSeconds(5) : null).ExecuteAsync(httpContext);
+        await problem.ExecuteAsync(httpContext);
         return true;
+    }
+
+    /// <summary>
+    /// The problem that answers <paramref name="exception"/>, logged under <paramref name="source"/> when it
+    /// is the server's fault. The MCP tools answer their exceptions with it too, so a tool and its REST route
+    /// fail with the same problem.
+    /// </summary>
+    internal static ProblemHttpResult ProblemFor(Exception exception, ILogger logger, string source)
+    {
+        (string code, string detail) = Classify(exception);
+        if (code == Problems.Codes.ServerError || code == Problems.Codes.NotConfigured || code == Problems.Codes.ReviewRequired || code == Problems.Codes.Unavailable)
+        {
+            logger.LogError(exception, "Request to {Endpoint} failed with {Code}.", source, code);
+        }
+
+        return Problems.Create(code, detail, code == Problems.Codes.Unavailable ? TimeSpan.FromSeconds(5) : null);
     }
 
     /// <summary>The status <see cref="TryHandleAsync"/> answers <paramref name="exception"/> with, for code that must count the response before it is written.</summary>

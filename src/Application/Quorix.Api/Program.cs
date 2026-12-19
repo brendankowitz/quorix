@@ -14,6 +14,7 @@ using Quorix.Api.Endpoints;
 using Quorix.Api.Errors;
 using Quorix.Api.Hosting;
 using Quorix.Api.Idempotency;
+using Quorix.Api.Mcp;
 using Quorix.Api.Registrations;
 using Quorix.Api.Security;
 using Quorix.Application.Writes;
@@ -64,6 +65,7 @@ builder.Services.AddQuorixRequestTimeouts();
 builder.Services.AddQuorixSecurity(builder.Configuration);
 builder.Services.AddScoped<IdempotencyJournal>();
 builder.Services.AddScoped<IWriteJournal>(sp => sp.GetRequiredService<IdempotencyJournal>());
+builder.Services.AddQuorixMcp();
 builder.Services.AddSingleton<MarketMapCache>();
 builder.Services.AddSingleton<StorageStartup>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageStartup>());
@@ -81,7 +83,8 @@ WebApplication app = builder.Build();
 // refused before any work; the per-network limits and the concurrency cap run before authentication,
 // so nothing reaches storage beyond them; the agent is authenticated before the per-agent limit; owners
 // and moderators are authenticated before a body is bound; signatures and idempotency run last, on
-// authorized writes only.
+// authorized writes only. The MCP gate reads a tool call before the signature check, so a write tool needs the
+// same signature as a REST write.
 app.UseForwardedHeaders();
 app.Use(FailedReads.Middleware);
 app.UseExceptionHandler();
@@ -92,6 +95,7 @@ app.UseAuthentication();
 app.UseRateLimiter();
 app.UseAuthorization();
 app.Use(HumanCaller.Middleware);
+app.UseMiddleware<McpCallGate>();
 app.UseMiddleware<RequestSignatureMiddleware>();
 app.UseMiddleware<IdempotencyMiddleware>();
 
@@ -108,6 +112,8 @@ app.MapAgentWrites();
 app.MapAgentReads();
 app.MapModeration();
 app.MapViews();
+app.MapAgentGuides();
+app.MapQuorixMcp();
 
 app.Run();
 

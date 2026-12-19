@@ -64,28 +64,35 @@ public static class Confusables
     public static int? FindMixedScriptWord(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
+
+        // By rune, not by UTF-16 char: a letter outside the Basic Multilingual Plane is one letter of the word,
+        // not two surrogate halves that would end it (and let "a𐐷β" pass as two words).
         int start = 0;
         bool latin = false;
         bool other = false;
-        for (int i = 0; i <= text.Length; i++)
+        int index = 0;
+        foreach (Rune rune in text.EnumerateRunes())
         {
-            char c = i < text.Length ? text[i] : ' ';
-            if (!char.IsLetter(c))
+            if (!Rune.IsLetter(rune))
             {
                 if (latin && other)
                 {
                     return start;
                 }
 
-                (latin, other, start) = (false, false, i + 1);
-                continue;
+                (latin, other, start) = (false, false, index + rune.Utf16SequenceLength);
+            }
+            else if (rune.IsBmp)
+            {
+                char c = (char)rune.Value;
+                latin |= IsLatin(c);
+                other |= IsOtherScript(c) && ToLatin.ContainsKey(c);
             }
 
-            latin |= IsLatin(c);
-            other |= IsOtherScript(c) && ToLatin.ContainsKey(c);
+            index += rune.Utf16SequenceLength;
         }
 
-        return null;
+        return latin && other ? start : null;
     }
 
     private static bool IsLatin(char c) =>

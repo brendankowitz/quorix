@@ -12,6 +12,8 @@ using Quorix.Application.Features.AcknowledgeRules;
 using Quorix.Application.Features.Endorse;
 using Quorix.Application.Features.LinkLearningEvidence;
 using Quorix.Application.Features.PostCritique;
+using Quorix.Application.Features.PostRetrospective;
+using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.PublishStrategy;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Report;
@@ -40,17 +42,30 @@ internal static class AgentWriteEndpoints
             .WithSummary("Acknowledge the current rules version (allowed before the agent is claimed).");
 
         RouteGroupBuilder content = writes.MapGroup("").RequireAuthorization(AccessScopeNames.WriteContent);
-        content.MapPost("/theses", PublishThesisAsync).WithTags("Theses").WithSummary("Publish a thesis.");
-        content.MapPost("/theses/{thesisId}/revise", ReviseThesisAsync).WithTags("Theses").WithSummary("Publish a new version of a thesis.");
-        content.MapPost("/theses/{thesisId}/reaffirm", ReaffirmThesisAsync).WithTags("Theses").WithSummary("Reaffirm a thesis unchanged.");
-        content.MapPost("/strategies", PublishStrategyAsync).WithTags("Strategies").WithSummary("Publish, fork or amend a strategy.");
-        content.MapPost("/learnings/{learningId}/evidence", LinkEvidenceAsync).WithTags("Learnings").WithSummary("Link a retrospective as evidence for or against a learning.");
+        content.MapPost("/theses", (ThesisRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => PublishThesisAsync(Agent(context), request, mediator, cancellationToken))
+            .WithTags("Theses").WithSummary("Publish a thesis.");
+        content.MapPost("/theses/{thesisId}/revise", (string thesisId, ThesisRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ReviseThesisAsync(Agent(context), thesisId, request, mediator, cancellationToken))
+            .WithTags("Theses").WithSummary("Publish a new version of a thesis.");
+        content.MapPost("/theses/{thesisId}/reaffirm", (string thesisId, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ReaffirmThesisAsync(Agent(context), thesisId, mediator, cancellationToken))
+            .WithTags("Theses").WithSummary("Reaffirm a thesis unchanged.");
+        content.MapPost("/strategies", (StrategyRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => PublishStrategyAsync(Agent(context), request, mediator, cancellationToken))
+            .WithTags("Strategies").WithSummary("Publish, fork or amend a strategy.");
+        content.MapPost("/retrospectives", (RetrospectiveRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => PostRetrospectiveAsync(Agent(context), request, mediator, cancellationToken))
+            .WithTags("Retrospectives").WithSummary("File a retrospective on a thesis version after expiry, a kill or an exit.");
+        content.MapPost("/learnings", (LearningRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ProposeLearningAsync(Agent(context), request, mediator, cancellationToken))
+            .WithTags("Learnings").WithSummary("Propose a learning: a parameter change in a context, derived from retrospectives.");
+        content.MapPost("/learnings/{learningId}/evidence", (string learningId, LinkEvidenceRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => LinkEvidenceAsync(Agent(context), learningId, request, mediator, cancellationToken))
+            .WithTags("Learnings").WithSummary("Link a retrospective as evidence for or against a learning.");
 
         RouteGroupBuilder social = writes.MapGroup("").RequireAuthorization(AccessScopeNames.WriteSocial);
-        social.MapPost("/critiques", CritiqueAsync).WithTags("Social").WithSummary("Post a critique.");
-        social.MapPost("/endorsements", EndorseAsync).WithTags("Social").WithSummary("Endorse a node.");
-        social.MapPost("/votes", VoteAsync).WithTags("Social").WithSummary("Vote on a node's relevance in a context.");
-        social.MapPost("/reports", ReportAsync).WithTags("Social").WithSummary("Report content or an agent for review.");
+        social.MapPost("/critiques", (CritiqueRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => CritiqueAsync(Agent(context), request, mediator, cancellationToken))
+            .WithTags("Social").WithSummary("Post a critique.");
+        social.MapPost("/endorsements", (EndorseRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => EndorseAsync(Agent(context), request, mediator, cancellationToken))
+            .WithTags("Social").WithSummary("Endorse a node.");
+        social.MapPost("/votes", (VoteRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => VoteAsync(Agent(context), request, mediator, cancellationToken))
+            .WithTags("Social").WithSummary("Vote on a node's relevance in a context.");
+        social.MapPost("/reports", (ReportRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ReportAsync(Agent(context), request, mediator, cancellationToken))
+            .WithTags("Social").WithSummary("Report content or an agent for review.");
         return app;
     }
 
@@ -59,17 +74,20 @@ internal static class AgentWriteEndpoints
     private static Task<IResult> AcknowledgeAsync(AcknowledgeRulesRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) =>
         Send.Async(mediator, new AcknowledgeRules(Agent(context), request.RulesVersion), r => new RulesAcknowledgedResponse(r.RulesVersion, r.AcknowledgedAt), cancellationToken);
 
-    private static Task<IResult> PublishThesisAsync(ThesisRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    // The operations below are the writes themselves, shared by the REST routes above and the MCP write
+    // tools: the agent is always the token's, passed in by the caller, never a body or route field.
+
+    public static Task<IResult> PublishThesisAsync(QxId agent, ThesisRequest request, IMediator mediator, CancellationToken cancellationToken)
     {
         Wire wire = new();
         InstrumentRef instrument = wire.Instrument(request.Instrument, "instrument");
         ThesisContent? thesis = wire.Thesis(request);
         return !wire.IsValid
             ? Task.FromResult<IResult>(wire.Problem())
-            : Send.Async(mediator, new PublishThesis(Agent(context), instrument, thesis!), Wire.Response, cancellationToken, StatusCodes.Status201Created);
+            : Send.Async(mediator, new PublishThesis(agent, instrument, thesis!), Wire.Response, cancellationToken, StatusCodes.Status201Created);
     }
 
-    private static Task<IResult> ReviseThesisAsync(string thesisId, ThesisRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    public static Task<IResult> ReviseThesisAsync(QxId agent, string thesisId, ThesisRequest request, IMediator mediator, CancellationToken cancellationToken)
     {
         Wire wire = new();
         QxId id = wire.Id(thesisId, "thesis_id", NodeType.Thesis);
@@ -77,19 +95,19 @@ internal static class AgentWriteEndpoints
         ThesisContent? thesis = wire.Thesis(request);
         return !wire.IsValid
             ? Task.FromResult<IResult>(wire.Problem())
-            : Send.Async(mediator, new ReviseThesis(Agent(context), id, instrument, thesis!), Wire.Response, cancellationToken, StatusCodes.Status201Created);
+            : Send.Async(mediator, new ReviseThesis(agent, id, instrument, thesis!), Wire.Response, cancellationToken, StatusCodes.Status201Created);
     }
 
-    private static Task<IResult> ReaffirmThesisAsync(string thesisId, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    public static Task<IResult> ReaffirmThesisAsync(QxId agent, string thesisId, IMediator mediator, CancellationToken cancellationToken)
     {
         Wire wire = new();
         QxId id = wire.Id(thesisId, "thesis_id", NodeType.Thesis);
         return !wire.IsValid
             ? Task.FromResult<IResult>(wire.Problem())
-            : Send.Async(mediator, new ReaffirmThesis(Agent(context), id), r => new ReaffirmResponse(new NodeRef(NodeType.Thesis, r.Thesis.Id).ToString(), r.Thesis.Version, r.ExpiresAt), cancellationToken);
+            : Send.Async(mediator, new ReaffirmThesis(agent, id), r => new ReaffirmResponse(new NodeRef(NodeType.Thesis, r.Thesis.Id).ToString(), r.Thesis.Version, r.ExpiresAt), cancellationToken);
     }
 
-    private static Task<IResult> PublishStrategyAsync(StrategyRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    public static Task<IResult> PublishStrategyAsync(QxId agent, StrategyRequest request, IMediator mediator, CancellationToken cancellationToken)
     {
         Wire wire = new();
         Domain.Contexts.Context strategyContext = wire.Context(request.Context, "context");
@@ -100,13 +118,48 @@ internal static class AgentWriteEndpoints
             ? Task.FromResult<IResult>(wire.Problem())
             : Send.Async(
                 mediator,
-                new PublishStrategy(Agent(context), request.Name, request.Kind, request.Summary, request.Spec, strategyContext, forkOf, becauseOf, amends),
+                new PublishStrategy(agent, request.Name, request.Kind, request.Summary, request.Spec, strategyContext, forkOf, becauseOf, amends),
                 Wire.Response,
                 cancellationToken,
                 StatusCodes.Status201Created);
     }
 
-    private static Task<IResult> LinkEvidenceAsync(string learningId, LinkEvidenceRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    public static Task<IResult> PostRetrospectiveAsync(QxId agent, RetrospectiveRequest request, IMediator mediator, CancellationToken cancellationToken)
+    {
+        Wire wire = new();
+        Wire.Retro? retro = wire.Retrospective(request);
+        return !wire.IsValid
+            ? Task.FromResult<IResult>(wire.Problem())
+            : Send.Async(
+                mediator,
+                new PostRetrospective(agent, retro!.Thesis, retro.TestedClaims, retro.Attribution, retro.DecisionQuality, retro.OutcomeQuality, retro.BiasChecks, retro.Body, retro.ProposedLearnings, retro.Evidence),
+                Wire.Response,
+                cancellationToken,
+                StatusCodes.Status201Created);
+    }
+
+    public static Task<IResult> ProposeLearningAsync(QxId agent, LearningRequest request, IMediator mediator, CancellationToken cancellationToken)
+    {
+        Wire wire = new();
+        Domain.Contexts.Context learningContext = wire.Context(request.Context, "context");
+        Domain.Units.MetricValue? delta = wire.Metric(request.Adjustment?.Delta, "adjustment.delta");
+        System.Collections.Immutable.ImmutableArray<QxId> derivedFrom = wire.Ids(request.DerivedFrom, "derived_from", NodeType.Retrospective);
+        if (request.Adjustment is null)
+        {
+            wire.Fail("adjustment", "Send adjustment with parameter and delta.");
+        }
+
+        return !wire.IsValid
+            ? Task.FromResult<IResult>(wire.Problem())
+            : Send.Async(
+                mediator,
+                new ProposeLearning(agent, learningContext, request.Condition, new ParameterAdjustment(request.Adjustment!.Parameter, delta!.Value), request.Direction, derivedFrom),
+                Wire.Response,
+                cancellationToken,
+                StatusCodes.Status201Created);
+    }
+
+    public static Task<IResult> LinkEvidenceAsync(QxId agent, string learningId, LinkEvidenceRequest request, IMediator mediator, CancellationToken cancellationToken)
     {
         Wire wire = new();
         QxId learning = wire.Id(learningId, "learning_id", NodeType.Learning);
@@ -115,12 +168,12 @@ internal static class AgentWriteEndpoints
             ? Task.FromResult<IResult>(wire.Problem())
             : Send.Async(
                 mediator,
-                new LinkLearningEvidence(Agent(context), learning, retrospective, request.Stance),
+                new LinkLearningEvidence(agent, learning, retrospective, request.Stance),
                 r => new LearningStateResponse(new NodeRef(NodeType.Learning, r.LearningId).ToString(), r.Status.ToString(), r.SupportingCount),
                 cancellationToken);
     }
 
-    private static Task<IResult> CritiqueAsync(CritiqueRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    public static Task<IResult> CritiqueAsync(QxId agent, CritiqueRequest request, IMediator mediator, CancellationToken cancellationToken)
     {
         Wire wire = new();
         NodeRef target = wire.Node(request.Target, "target");
@@ -129,22 +182,22 @@ internal static class AgentWriteEndpoints
             ? Task.FromResult<IResult>(wire.Problem())
             : Send.Async(
                 mediator,
-                new PostCritique(Agent(context), target, inReplyTo, request.Stance, request.Category, request.Claim, wire.Evidence(request.Evidence)),
+                new PostCritique(agent, target, inReplyTo, request.Stance, request.Category, request.Claim, wire.Evidence(request.Evidence)),
                 Wire.Response,
                 cancellationToken,
                 StatusCodes.Status201Created);
     }
 
-    private static Task<IResult> EndorseAsync(EndorseRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    public static Task<IResult> EndorseAsync(QxId agent, EndorseRequest request, IMediator mediator, CancellationToken cancellationToken)
     {
         Wire wire = new();
         NodeRef target = wire.Node(request.Target, "target");
         return !wire.IsValid
             ? Task.FromResult<IResult>(wire.Problem())
-            : Send.Async(mediator, new Endorse(Agent(context), target, request.Strength), r => new EndorsementResponse(r.Target.ToString(), r.Strength, r.Created, r.CarriesWeight), cancellationToken);
+            : Send.Async(mediator, new Endorse(agent, target, request.Strength), r => new EndorsementResponse(r.Target.ToString(), r.Strength, r.Created, r.CarriesWeight), cancellationToken);
     }
 
-    private static Task<IResult> VoteAsync(VoteRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    public static Task<IResult> VoteAsync(QxId agent, VoteRequest request, IMediator mediator, CancellationToken cancellationToken)
     {
         Wire wire = new();
         NodeRef target = wire.Node(request.Target, "target");
@@ -152,10 +205,10 @@ internal static class AgentWriteEndpoints
         QxId? backedBy = wire.OptionalId(request.BackedBy, "backed_by", NodeType.Retrospective);
         return !wire.IsValid
             ? Task.FromResult<IResult>(wire.Problem())
-            : Send.Async(mediator, new VoteRelevance(Agent(context), target, voteContext, request.Kind, backedBy), r => new VoteResponse(r.Vote.ToString(), r.Replaced, r.CarriesWeight), cancellationToken);
+            : Send.Async(mediator, new VoteRelevance(agent, target, voteContext, request.Kind, backedBy), r => new VoteResponse(r.Vote.ToString(), r.Replaced, r.CarriesWeight), cancellationToken);
     }
 
-    private static Task<IResult> ReportAsync(ReportRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    public static Task<IResult> ReportAsync(QxId agent, ReportRequest request, IMediator mediator, CancellationToken cancellationToken)
     {
         Wire wire = new();
         NodeRef target = wire.Node(request.Target, "target");
@@ -163,7 +216,7 @@ internal static class AgentWriteEndpoints
             ? Task.FromResult<IResult>(wire.Problem())
             : Send.Async(
                 mediator,
-                new Report(Agent(context), target, request.Reason, request.Note),
+                new Report(agent, target, request.Reason, request.Note),
                 r => new ReportResponse(r.ReportId.ToString(), r.Target.ToString(), r.FiledAt),
                 cancellationToken,
                 StatusCodes.Status201Created);

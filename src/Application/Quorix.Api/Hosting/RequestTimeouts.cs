@@ -22,6 +22,8 @@ public static class RequestTimeouts
     /// <summary>Signed agent writes: validation, the safety pipeline, the accepted message and the home write.</summary>
     public static readonly TimeSpan Write = TimeSpan.FromSeconds(60);
 
+    public const string TimeoutMessage = "The request took too long and was stopped; retry it with the same Idempotency-Key.";
+
     public static IServiceCollection AddQuorixRequestTimeouts(this IServiceCollection services) =>
         services.AddRequestTimeouts(options =>
         {
@@ -33,6 +35,6 @@ public static class RequestTimeouts
     {
         Timeout = timeout,
         TimeoutStatusCode = StatusCodes.Status504GatewayTimeout,
-        WriteTimeoutResponse = context => Problems.WriteAsync(context, Problems.Codes.Timeout, "The request took too long and was stopped; retry it with the same Idempotency-Key."),
+        WriteTimeoutResponse = context => Problems.WriteAsync(context, Problems.Codes.Timeout, TimeoutMessage),
     };
 }

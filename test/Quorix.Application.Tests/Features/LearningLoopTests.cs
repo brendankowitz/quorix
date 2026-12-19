@@ -67,7 +67,7 @@ public sealed class LearningLoopTests
 
         // Assert
         forged.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
-        forged.Error.Details.ShouldContain(d => d.Path == "derived_from");
+        forged.Error.Details.ShouldContain(d => d.Path == "derived_from[1]");
         host.Learnings.States.ShouldBeEmpty();
     }
 
@@ -345,6 +345,58 @@ public sealed class LearningLoopTests
         result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
         result.Value.SupportingCount.ShouldBe(3);
         host.Learnings.States.Single(s => s.LearningId == learningId).SupportingCount.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task GivenVisibleHiddenAndAbsentLearnings_WhenLinkedOrProposedInARetrospective_ThenHiddenIsRefusedExactlyAsAbsent()
+    {
+        // Arrange: the hidden learning's author is banned, so readers may not see it.
+        using TestHost host = new();
+        (QxId visibleLearning, _, _) = await LearningWithTwoLinkersAsync(host);
+        (QxId bannedAgent, Thesis bannedThesis) = await PublishOwedThesisAsync(host);
+        QxId bannedRetro = (await host.SendAsync(Retro(bannedAgent, bannedThesis))).Value.Node.Id;
+        QxId hiddenLearning = (await host.SendAsync(Learning(bannedAgent, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, bannedRetro))).Value.Node.Id;
+        NodeRef banned = new(NodeType.Agent, bannedAgent);
+        await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+        (QxId caller, Thesis callerThesis) = await PublishOwedThesisAsync(host);
+
+        // Act
+        QxError? proposedHidden = (await host.SendAsync(Retro(caller, callerThesis) with { ProposedLearnings = [hiddenLearning] })).Error;
+        QxError? proposedAbsent = (await host.SendAsync(Retro(caller, callerThesis) with { ProposedLearnings = [TestHost.NewId()] })).Error;
+        QxResult<WriteReceipt> proposedVisible = await host.SendAsync(Retro(caller, callerThesis) with { ProposedLearnings = [visibleLearning] });
+        QxId callerRetro = proposedVisible.Value.Node.Id;
+        QxError? linkHidden = (await host.SendAsync(new LinkLearningEvidence(caller, hiddenLearning, callerRetro, EvidenceStance.Supports))).Error;
+        QxError? linkAbsent = (await host.SendAsync(new LinkLearningEvidence(caller, TestHost.NewId(), callerRetro, EvidenceStance.Supports))).Error;
+        QxResult<LearningContextState> linkVisible = await host.SendAsync(new LinkLearningEvidence(caller, visibleLearning, callerRetro, EvidenceStance.Supports));
+
+        // Assert
+        proposedVisible.IsSuccess.ShouldBeTrue(proposedVisible.Error?.ToString());
+        proposedHidden!.Details.ShouldHaveSingleItem().Path.ShouldBe("proposed_learnings[0]");
+        ReferenceVisibilityTests.Same(proposedHidden, proposedAbsent);
+        linkVisible.IsSuccess.ShouldBeTrue(linkVisible.Error?.ToString());
+        linkHidden.ShouldNotBeNull();
+        ReferenceVisibilityTests.Same(linkHidden, linkAbsent);
+    }
+
+    [Fact]
+    public async Task GivenAnAbsentAndAnotherAgentsRetrospective_WhenNamedInDerivedFrom_ThenBothAreRefusedIdentically()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentA, Thesis thesisA) = await PublishOwedThesisAsync(host);
+        (QxId agentB, Thesis thesisB) = await PublishOwedThesisAsync(host);
+        QxId ownRetro = (await host.SendAsync(Retro(agentA, thesisA))).Value.Node.Id;
+        QxId othersRetro = (await host.SendAsync(Retro(agentB, thesisB))).Value.Node.Id;
+
+        // Act
+        QxError? others = (await host.SendAsync(Learning(agentA, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, othersRetro))).Error;
+        QxError? absent = (await host.SendAsync(Learning(agentA, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, TestHost.NewId()))).Error;
+        QxError? own = (await host.SendAsync(Learning(agentA, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, ownRetro))).Error;
+
+        // Assert
+        own.ShouldBeNull();
+        others!.Details.ShouldHaveSingleItem().Path.ShouldBe("derived_from[0]");
+        ReferenceVisibilityTests.Same(others, absent);
     }
 
     // A learning with one supporting retrospective, and two other agents each holding a retrospective to link.

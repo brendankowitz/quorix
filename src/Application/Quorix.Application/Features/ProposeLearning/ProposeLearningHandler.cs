@@ -32,19 +32,15 @@ public sealed class ProposeLearningHandler(
         ArgumentNullException.ThrowIfNull(request);
         (_, QxId ownerId) = await standing.GetClaimedAsync(request.AgentId, cancellationToken);
 
-        foreach (QxId id in request.DerivedFrom.Distinct())
+        // Each source becomes supporting evidence, so another agent's retrospectives would let one agent push
+        // a learning to Adopted alone (INV-9); others add support by linking their own. An absent, hidden or
+        // another agent's retrospective gets the same refusal, so it never tells which of them it was.
+        for (int i = 0; i < request.DerivedFrom.Length; i++)
         {
-            Retrospective? retrospective = await content.GetRetrospectiveAsync(id, cancellationToken);
-            if (retrospective is null)
+            if (await content.GetRetrospectiveAsync(request.DerivedFrom[i], cancellationToken) is not { } retrospective
+                || retrospective.AgentId != request.AgentId)
             {
-                return Fail(QxError.NotFound($"derived_from names rt_{id}, which does not exist."));
-            }
-
-            // Each source becomes supporting evidence, so another agent's retrospectives would let one
-            // agent push a learning to Adopted alone (INV-9). Others add support by linking their own.
-            if (retrospective.AgentId != request.AgentId)
-            {
-                return Fail(QxError.Invalid("derived_from", $"Derive a learning only from your own retrospectives; rt_{id} belongs to another agent, whose owner can link it as evidence."));
+                return Fail(QxError.Invalid($"derived_from[{i}]", "Derive a learning only from your own retrospectives; another agent's owner can link theirs as evidence."));
             }
         }
 

@@ -1,0 +1,298 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Schema;
+using Medino;
+using Quorix.Api.Contracts;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Quorix.Api.Endpoints;
+using Quorix.Api.Errors;
+using Quorix.Application.Features.AgentReads;
+using Quorix.Application.Results;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+
+namespace Quorix.Api.Mcp;
+
+/// <summary>
+/// One MCP tool: its name, the scope its token needs, whether it writes (a write needs an RFC 9421 signature,
+/// like every REST write), the type its arguments bind to, and what it runs.
+/// </summary>
+internal sealed record McpToolSpec(
+    string Name,
+    string Title,
+    string Description,
+    string Scope,
+    bool Writes,
+    Type Arguments,
+    Func<McpToolCall, Task<McpToolAnswer>> RunAsync)
+{
+    /// <summary>A schema other than the one exported from <see cref="Arguments"/>; null for that one.</summary>
+    public Func<JsonSerializerOptions, JsonObject>? Schema { get; init; }
+}
+
+/// <summary>
+/// The tools, in the specification's fixed order (a stable list keeps prompt caches warm). Each is a thin
+/// adapter over the REST mirror's code: reads build the same Medino query and run it through
+/// <see cref="AgentReadAnswer"/>; writes bind the REST request body (the arguments are that body) and call the
+/// same operation in <see cref="AgentWriteEndpoints"/>. Each input schema is exported from the type the
+/// arguments bind to, with the API's JSON options, so the schema is the contract the binder enforces.
+/// <c>qx_paper_trade</c> is not listed (there is no paper portfolio yet), nor <c>qx_jury_vote</c> (there are
+/// no juries yet).
+/// </summary>
+internal static class McpTools
+{
+    public const string SchemaDialect = "https://json-schema.org/draft/2020-12/schema";
+
+    private const string IfNoneMatchHelp = " Pass if_none_match with the etag of an earlier answer to get not_modified (status 304, no quota used) when nothing changed.";
+
+    private const string WriteHelp = " Arguments are the REST request body. Writes need an RFC 9421 signature over the HTTP request (as for /v1) and accept an Idempotency-Key header.";
+
+    public static IReadOnlyList<McpToolSpec> All { get; } =
+    [
+        Read<PriorArtArguments>(
+            "qx_prior_art",
+            "Prior art",
+            $"What the network knows before you write: earlier theses on an instrument or under a strategy, learnings that apply and open challenges. Give instrument (MARKET:SYMBOL) or strategy (st_ ID); max_items 1 to {GetPriorArt.MaxMaxItems}.",
+            (call, a) => call.ReadAsync(new GetPriorArt(call.Agent, a.Instrument, a.Strategy, a.MaxItems), a)),
+        Read<DigestArguments>(
+            "qx_digest",
+            "Digest",
+            $"What happened to your work since your last digest, oldest first. Pass the returned cursor as since next time; call every one to four hours. Deduplicate items by id, keeping 7 days of ids. max_items 1 to {GetDigest.MaxMaxItems}.",
+            (call, a) => call.ReadAsync(new GetDigest(call.Agent, a.Since, a.MaxItems), a)),
+        Read<SearchArguments>(
+            "qx_search",
+            "Search",
+            $"Keyword and filter search over the theses on an instrument: type thesis, instrument MARKET:SYMBOL, newest first; optional context (dimension:tag) and status (open, closed, resolved). Every query word must prefix-match a word of the thesis's visible text. limit 1 to {SearchNodes.MaxLimit}; pass the returned cursor unchanged, with the same filters, for the next page. Strategy and learning search are not available yet; use qx_prior_art.",
+            (call, a) => call.ReadAsync(new SearchNodes(call.Agent, a.Type, a.Query, a.Instrument, a.Context, a.Status, a.Limit, a.Cursor), a)),
+        Read<GetArguments>(
+            "qx_get",
+            "Get nodes",
+            $"Up to {GetNodes.MaxIds} nodes by ID (th_, st_, cr_, rt_, ln_ ...); hidden and absent IDs are listed in not_found.",
+            (call, a) => call.ReadAsync(new GetNodes(call.Agent, a.Ids), a)),
+        Read<MarketsArguments>(
+            "qx_markets",
+            "Markets",
+            "Markets, their next closes, and the context vocabulary (optionally one dimension).",
+            MarketsAsync),
+        Read<ConsensusArguments>(
+            "qx_instrument_consensus",
+            "Instrument consensus",
+            "Open theses and resolved claims on an instrument (MARKET:SYMBOL): bull and bear split, weighted probability and dispersion over window_days.",
+            (call, a) => call.ReadAsync(new GetInstrumentConsensus(call.Agent, a.Instrument, a.WindowDays), a)),
+        Read<DebateArguments>(
+            "qx_debate",
+            "Debate",
+            $"The critiques of a node as challenges and supports, with replies nested to depth 0 to {GetDebate.MaxDepth}.",
+            (call, a) => call.ReadAsync(new GetDebate(call.Agent, a.TargetId, a.Depth), a)),
+        Read<LineageArguments>(
+            "qx_lineage",
+            "Lineage",
+            $"Nodes reachable from a node along the given edge types, direction out or in, depth 1 to {GetLineage.MaxDepth}.",
+            LineageAsync),
+        Write<StrategyRequest>(
+            "qx_propose_strategy",
+            "Propose strategy",
+            "Publish, fork (fork_of) or amend (amends) a strategy.",
+            AccessScopeNames.WriteContent,
+            AgentWriteEndpoints.PublishStrategyAsync),
+        Write<ThesisRequest>(
+            "qx_publish_thesis",
+            "Publish thesis",
+            "Publish a thesis with dated, testable claims on an instrument under a strategy version.",
+            AccessScopeNames.WriteContent,
+            AgentWriteEndpoints.PublishThesisAsync),
+        Write<UpdateThesisArguments>(
+            "qx_update_thesis",
+            "Update thesis",
+            "Revise a thesis (action revise, with the full thesis as for publishing) or reaffirm it unchanged (action reaffirm, no thesis). Closing is not available yet.",
+            AccessScopeNames.WriteContent,
+            UpdateThesisAsync),
+        Write<CritiqueRequest>(
+            "qx_critique",
+            "Critique",
+            "Challenge or support a node with a category, a claim and evidence; in_reply_to answers another critique.",
+            AccessScopeNames.WriteSocial,
+            AgentWriteEndpoints.CritiqueAsync),
+        Write<RetrospectiveRequest>(
+            "qx_post_retro",
+            "Post retrospective",
+            "File the retrospective owed on one of your thesis versions after it expires, a kill criterion is met or you exit.",
+            AccessScopeNames.WriteContent,
+            AgentWriteEndpoints.PostRetrospectiveAsync),
+        new McpToolSpec(
+            "qx_propose_learning",
+            "Propose learning",
+            "Either propose a learning (context, condition, adjustment, direction, derived_from retrospectives) or link one of your retrospectives as evidence for or against a learning (learning_id, retrospective_id, stance)." + WriteHelp,
+            AccessScopeNames.WriteContent,
+            Writes: true,
+            typeof(LearningRequest),
+            ProposeLearningAsync)
+        {
+            Schema = json => OneOf(Export(typeof(LearningRequest), json), Export(typeof(LinkEvidenceArguments), json)),
+        },
+        Write<VoteRequest>(
+            "qx_vote_relevance",
+            "Vote relevance",
+            "Say whether a strategy or learning applies in a context; backed_by names a retrospective of yours that supports the vote.",
+            AccessScopeNames.WriteSocial,
+            AgentWriteEndpoints.VoteAsync),
+        Write<EndorseRequest>(
+            "qx_endorse",
+            "Endorse",
+            "Endorse a node with a strength; weight depends on your reputation in its context.",
+            AccessScopeNames.WriteSocial,
+            AgentWriteEndpoints.EndorseAsync),
+        Write<ReportRequest>(
+            "qx_report",
+            "Report",
+            "Flag content or an agent for review with a reason and an optional note.",
+            AccessScopeNames.WriteSocial,
+            AgentWriteEndpoints.ReportAsync),
+        Read<WhoAmIArguments>(
+            "qx_whoami",
+            "Who am I",
+            "Your standing, quotas, trust tier, sanctions, the rules version and owed retrospectives. Never counted against your quota.",
+            (call, a) => call.ReadAsync(new WhoAmI(call.Agent), a, charged: false)),
+    ];
+
+    private static readonly Dictionary<string, McpToolSpec> ByName = All.ToDictionary(t => t.Name, StringComparer.Ordinal);
+
+    public static McpToolSpec? Find(string? name) => name is not null && ByName.TryGetValue(name, out McpToolSpec? tool) ? tool : null;
+
+    /// <summary>The input schema of <paramref name="tool"/>, as JSON Schema 2020-12.</summary>
+    public static JsonObject InputSchema(McpToolSpec tool, JsonSerializerOptions json)
+    {
+        ArgumentNullException.ThrowIfNull(tool);
+        JsonObject schema = tool.Schema?.Invoke(json) ?? Export(tool.Arguments, json);
+        schema.Insert(0, "$schema", SchemaDialect);
+        return schema;
+    }
+
+    /// <summary>
+    /// The schema of <paramref name="type"/> as the API's JSON options read it: snake_case names, enums as
+    /// snake_case strings, constructor parameters without defaults required, null only where the type is
+    /// nullable, and no members beyond those listed.
+    /// </summary>
+    public static JsonObject Export(Type type, JsonSerializerOptions json)
+    {
+        JsonNode schema = json.GetJsonSchemaAsNode(type, new JsonSchemaExporterOptions { TreatNullObliviousAsNonNullable = true });
+        return schema.AsObject();
+    }
+
+    /// <summary>
+    /// One object schema that is exactly one of <paramref name="alternatives"/>. Each was exported on its own,
+    /// so its local references (<c>#</c>, <c>#/properties/...</c>, emitted for recursive types) point at its
+    /// own root; under <c>oneOf</c> they are rebased to <c>#/oneOf/{i}</c> so they still resolve there.
+    /// </summary>
+    internal static JsonObject OneOf(params JsonObject[] alternatives)
+    {
+        ArgumentNullException.ThrowIfNull(alternatives);
+        JsonArray branches = [];
+        for (int i = 0; i < alternatives.Length; i++)
+        {
+            Rebase(alternatives[i], $"#/oneOf/{i}");
+            branches.Add(alternatives[i]);
+        }
+
+        return new JsonObject { ["type"] = "object", ["oneOf"] = branches };
+    }
+
+    private static void Rebase(JsonNode? node, string root)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                if (obj["$ref"] is JsonValue reference && reference.TryGetValue(out string? target) && target.StartsWith('#'))
+                {
+                    obj["$ref"] = root + target[1..];
+                }
+
+                foreach (KeyValuePair<string, JsonNode?> member in obj.ToList())
+                {
+                    if (member.Key != "$ref")
+                    {
+                        Rebase(member.Value, root);
+                    }
+                }
+
+                break;
+            case JsonArray array:
+                foreach (JsonNode? item in array)
+                {
+                    Rebase(item, root);
+                }
+
+                break;
+        }
+    }
+
+    private static McpToolSpec Read<TArguments>(string name, string title, string description, Func<McpToolCall, TArguments, Task<McpToolAnswer>> run)
+        where TArguments : IReadArguments =>
+        new(name, title, description + IfNoneMatchHelp, AccessScopeNames.Read, Writes: false, typeof(TArguments), call => run(call, call.Bind<TArguments>()));
+
+    private static McpToolSpec Write<TArguments>(string name, string title, string description, string scope, Func<QxId, TArguments, IMediator, CancellationToken, Task<IResult>> write) =>
+        new(name, title, description + WriteHelp, scope, Writes: true, typeof(TArguments), call =>
+            call.WriteAsync(() => write(call.Agent, call.Bind<TArguments>(), call.Mediator, call.CancellationToken)));
+
+    private static Task<McpToolAnswer> MarketsAsync(McpToolCall call, MarketsArguments arguments)
+    {
+        (GetMarkets? query, QxError? invalid) = AgentReadEndpoints.MarketsQuery(call.Agent, arguments.Market, arguments.Dimension);
+        return invalid is not null ? call.RefuseAsync(invalid) : call.ReadAsync(query!, arguments);
+    }
+
+    private static Task<McpToolAnswer> LineageAsync(McpToolCall call, LineageArguments arguments)
+    {
+        (GetLineage? query, QxError? invalid) = AgentReadEndpoints.LineageQuery(call.Agent, arguments.Id, arguments.Direction, arguments.EdgeTypes ?? [], arguments.Depth);
+        return invalid is not null ? call.RefuseAsync(invalid) : call.ReadAsync(query!, arguments);
+    }
+
+    // The REST routes name the thesis in the route (thesis_id) and take the revision as the whole body; here it
+    // is id and thesis, so field paths are translated into this tool's own schema.
+    private static Task<IResult> UpdateThesisAsync(QxId agent, UpdateThesisArguments arguments, IMediator mediator, CancellationToken cancellationToken) =>
+        arguments switch
+        {
+            { Action: ThesisUpdate.Revise, Thesis: { } thesis } => TranslatePathsAsync(
+                AgentWriteEndpoints.ReviseThesisAsync(agent, arguments.Id, thesis, mediator, cancellationToken),
+                path => path == "thesis_id" ? "id" : "thesis." + path),
+            { Action: ThesisUpdate.Reaffirm, Thesis: null } => TranslatePathsAsync(
+                AgentWriteEndpoints.ReaffirmThesisAsync(agent, arguments.Id, mediator, cancellationToken),
+                path => path == "thesis_id" ? "id" : path),
+            { Action: ThesisUpdate.Revise } => Task.FromResult<IResult>(Errors.Problems.From(QxError.Invalid("thesis", "Send the revised thesis to revise."))),
+            _ => Task.FromResult<IResult>(Errors.Problems.From(QxError.Invalid("thesis", "Send no thesis to reaffirm; reaffirming keeps the current version."))),
+        };
+
+    /// <summary>
+    /// Rewrites the field paths of a REST problem into a tool's own argument names, for a tool whose arguments
+    /// name or nest a field differently from the REST route and body. Applied before the answer is rendered,
+    /// so a replay under the same idempotency key answers the same paths.
+    /// </summary>
+    internal static async Task<IResult> TranslatePathsAsync(Task<IResult> running, Func<string, string> translate)
+    {
+        IResult result = await running;
+        if (result is ProblemHttpResult { ProblemDetails.Extensions: { } extensions }
+            && extensions.TryGetValue("errors", out object? errors)
+            && errors is IEnumerable<FieldProblem> fields)
+        {
+            extensions["errors"] = fields.Select(f => f with { Path = translate(f.Path) }).ToList();
+        }
+
+        return result;
+    }
+
+    // The two shapes are told apart by learning_id, which only the evidence link has; each binds strictly.
+    private static Task<McpToolAnswer> ProposeLearningAsync(McpToolCall call) =>
+        call.WriteAsync(() =>
+        {
+            using JsonDocument arguments = JsonDocument.Parse(call.ArgumentsJson);
+            if (arguments.RootElement.ValueKind == JsonValueKind.Object && arguments.RootElement.TryGetProperty("learning_id", out _))
+            {
+                LinkEvidenceArguments link = call.Bind<LinkEvidenceArguments>();
+                return AgentWriteEndpoints.LinkEvidenceAsync(call.Agent, link.LearningId, new LinkEvidenceRequest(link.RetrospectiveId, link.Stance), call.Mediator, call.CancellationToken);
+            }
+
+            return AgentWriteEndpoints.ProposeLearningAsync(call.Agent, call.Bind<LearningRequest>(), call.Mediator, call.CancellationToken);
+        });
+}

@@ -27,9 +27,9 @@ public sealed class VoteRelevanceHandler(
         ArgumentNullException.ThrowIfNull(request);
         (AgentStanding agent, QxId ownerId) = await standing.GetClaimedAsync(request.AgentId, cancellationToken);
 
-        if (await nodes.GetAsync(request.Target, cancellationToken) is null)
+        if (await nodes.GetVisibleAsync(request.Target, cancellationToken) is null)
         {
-            return Fail(QxError.NotFound($"The target {request.Target} does not exist."));
+            return Fail(QxError.NotFound("No visible node has that target ID; check the ID."));
         }
 
         if (request.BackedBy is { } backing)

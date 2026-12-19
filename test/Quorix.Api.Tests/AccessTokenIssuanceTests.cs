@@ -27,15 +27,15 @@ public sealed class AccessTokenIssuanceTests
         using AccessTokens tokens = new(store, new FakeTimeProvider(Now));
         for (int i = 0; i < AccessTokens.MaxActivePerAgent - 1; i++)
         {
-            (await tokens.IssueAsync(agentId, key, AccessScopes.Read, Ct)).ShouldNotBeNull();
+            (await tokens.IssueAsync(agentId, key, AccessScopes.Read, "https://api.test", Ct)).ShouldNotBeNull();
         }
 
         store.Race = true;
 
         // Act
         (string Token, AccessTokenRecord Record)?[] issued = await Task.WhenAll(
-            Task.Run(() => tokens.IssueAsync(agentId, key, AccessScopes.Read, Ct), Ct),
-            Task.Run(() => tokens.IssueAsync(agentId, key, AccessScopes.Read, Ct), Ct));
+            Task.Run(() => tokens.IssueAsync(agentId, key, AccessScopes.Read, "https://api.test", Ct), Ct),
+            Task.Run(() => tokens.IssueAsync(agentId, key, AccessScopes.Read, "https://api.test", Ct), Ct));
         store.Race = false;
 
         // Assert

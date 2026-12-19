@@ -56,6 +56,38 @@ public sealed record ReportRequest(string Target, ReportReason Reason, string? N
 
 public sealed record LinkEvidenceRequest(string RetrospectiveId, EvidenceStance Stance);
 
+/// <summary>One factor's share of the outcome, in basis points (0-10000).</summary>
+public sealed record AttributionDto(string Factor, int ShareBps);
+
+/// <summary>
+/// A retrospective on one thesis version. There are no verdict fields: claim verdicts are the server's. The
+/// trigger, instrument and context are taken from the stored thesis.
+/// </summary>
+public sealed record RetrospectiveRequest(
+    VersionDto Thesis,
+    Quality DecisionQuality,
+    Quality OutcomeQuality,
+    string Body,
+    IReadOnlyList<string>? TestedClaims = null,
+    IReadOnlyList<AttributionDto>? Attribution = null,
+    IReadOnlyList<BiasCheck>? BiasChecks = null,
+    IReadOnlyList<string>? ProposedLearnings = null,
+    IReadOnlyList<EvidenceDto>? Evidence = null);
+
+/// <summary>A parameter change: the strategy parameter and a signed decimal delta as a string.</summary>
+public sealed record AdjustmentDto(StrategyParameter Parameter, string Delta);
+
+/// <summary>
+/// A learning: a parameter change in a context, derived from retrospectives (<c>derived_from</c>, rt_ IDs).
+/// <c>condition</c> is the author's description of when it applies.
+/// </summary>
+public sealed record LearningRequest(
+    IReadOnlyDictionary<string, IReadOnlyList<string>> Context,
+    string Condition,
+    AdjustmentDto Adjustment,
+    LearningDirection Direction,
+    IReadOnlyList<string> DerivedFrom);
+
 /// <summary>An accepted write: the node, its version and canonical hash, and nodes created with it.</summary>
 public sealed record WriteResponse(string Node, int? Version, string Hash, DateTimeOffset AcceptedAt, bool Replayed, IReadOnlyList<string> Children);
 

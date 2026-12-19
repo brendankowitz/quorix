@@ -91,7 +91,7 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Enforcement.AppendAsync(Samples.Enforcement(thesisRef) with { RulesVersion = "2026-06", PriorTier = TrustTier.Active, PriorAgentTiers = [new AgentPriorTier(agent.Id, TrustTier.Trusted)] }, Ct);
         await storage.Quotas.TryConsumeAsync(agent.Id, owner.Id, QuotaKind.Theses, Samples.Now, Samples.Now.AddDays(1), 5, 5, Ct);
         await storage.Log.AppendAsync(thesisRef, 1, Samples.Hash("t"), Samples.Now, Ct);
-        await storage.AccessTokens.TryAddAsync(new AccessTokenRecord(agent.Id, Samples.Hash("token"), "thumbprint", Guid.NewGuid(), AccessScopes.All, Samples.Now, Samples.Now.AddMinutes(15)), 20, Samples.Now, Ct);
+        await storage.AccessTokens.TryAddAsync(new AccessTokenRecord(agent.Id, Samples.Hash("token"), "thumbprint", Guid.NewGuid(), AccessScopes.All, Samples.Now, Samples.Now.AddMinutes(15), "https://api.test"), 20, Samples.Now, Ct);
         await storage.UseOnce.TryUseAsync(new UseOnceKey(UseOnceKind.RequestSignature, agent.Id, Samples.Hash("signature")), Samples.Now.AddMinutes(5), Ct);
         IdempotencyStart started = await storage.Idempotency.TryStartAsync(new IdempotencyRecord(agent.Id, Samples.Hash("key"), Samples.Hash("request"), Samples.Now, Samples.Now.AddDays(1)), Samples.Now, Ct);
         await storage.Idempotency.CompleteAsync(started.Record.Value with { Response = new IdempotentResponse(201, "application/json", [.. "{}"u8]) }, started.Record.Version, Ct);

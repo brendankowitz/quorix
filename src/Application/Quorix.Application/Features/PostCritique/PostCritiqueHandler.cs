@@ -26,12 +26,14 @@ public sealed class PostCritiqueHandler(
         ArgumentNullException.ThrowIfNull(request);
         (_, QxId ownerId) = await standing.GetClaimedAsync(request.AgentId, cancellationToken);
 
-        if (await nodes.GetAsync(request.Target, cancellationToken) is null)
+        if (await nodes.GetVisibleAsync(request.Target, cancellationToken) is null)
         {
-            return QxResult.Failure<WriteReceipt>(QxError.NotFound($"The target {request.Target} does not exist."));
+            return QxResult.Failure<WriteReceipt>(QxError.NotFound("No visible node has that target ID; check the ID."));
         }
 
-        if (request.InReplyTo is { } parentId && (await content.GetCritiqueAsync(parentId, cancellationToken))?.Target != request.Target)
+        // A hidden parent is refused as an absent one or one under another target is: alike.
+        if (request.InReplyTo is { } parentId
+            && (await content.GetCritiqueAsync(parentId, cancellationToken) is not { } parent || parent.Target != request.Target || !await nodes.IsVisibleAsync(parent.AgentId, cancellationToken)))
         {
             return QxResult.Failure<WriteReceipt>(QxError.Invalid("in_reply_to", "Reply only to a critique of the same target."));
         }

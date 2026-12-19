@@ -34,8 +34,11 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
 
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 100_000 });
 
-    /// <summary>Mints and stores a token; null when the agent already holds <see cref="MaxActivePerAgent"/>.</summary>
-    public async Task<(string Token, AccessTokenRecord Record)?> IssueAsync(QxId agentId, AgentPublicKey key, AccessScopes scopes, CancellationToken cancellationToken)
+    /// <summary>
+    /// Mints and stores a token for <paramref name="audience"/>, the canonical resource identifier; null when
+    /// the agent already holds <see cref="MaxActivePerAgent"/>.
+    /// </summary>
+    public async Task<(string Token, AccessTokenRecord Record)?> IssueAsync(QxId agentId, AgentPublicKey key, AccessScopes scopes, string audience, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(key);
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -43,7 +46,7 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
         // Housekeeping only; the cap is enforced by the insert itself, atomically with the count.
         await store.PurgeExpiredAsync(agentId, now, cancellationToken);
         string token = Prefix + agentId + "." + Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
-        AccessTokenRecord record = new(agentId, Hash(token), key.Thumbprint, key.Incarnation, scopes, now, now + Lifetime);
+        AccessTokenRecord record = new(agentId, Hash(token), key.Thumbprint, key.Incarnation, scopes, now, now + Lifetime, audience);
         if (!await store.TryAddAsync(record, MaxActivePerAgent, now, cancellationToken))
         {
             return null;

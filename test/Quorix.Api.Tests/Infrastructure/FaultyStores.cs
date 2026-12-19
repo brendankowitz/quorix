@@ -36,7 +36,21 @@ public sealed class FaultyStrategyStore(IStrategyStore inner) : IStrategyStore
         return outcome;
     }
 
-    public Task<Strategy?> GetAsync(QxId strategyId, int? version, CancellationToken cancellationToken) => inner.GetAsync(strategyId, version, cancellationToken);
+    /// <summary>When set, strategy reads never answer until cancelled; <see cref="ReadEntered"/> completes when one starts.</summary>
+    public bool HangReads { get; set; }
+
+    public TaskCompletionSource ReadEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async Task<Strategy?> GetAsync(QxId strategyId, int? version, CancellationToken cancellationToken)
+    {
+        if (HangReads)
+        {
+            ReadEntered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        return await inner.GetAsync(strategyId, version, cancellationToken);
+    }
 
     public Task<Versioned<StrategyScorecard>?> GetScorecardAsync(QxId strategyId, string contextHash, CancellationToken cancellationToken) => inner.GetScorecardAsync(strategyId, contextHash, cancellationToken);
 

@@ -1,19 +1,34 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Application.Reads;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Writes;
 
-/// <summary>Reads a node of any stored type by reference (latest version for versioned nodes).</summary>
+/// <summary>
+/// Reads a node of any stored type by reference (latest version for versioned nodes). A write that names a
+/// node the caller supplied uses <see cref="GetVisibleAsync"/> or <see cref="IsVisibleAsync"/>, so a node
+/// readers may not see (its author or the author's owner banned) is refused exactly as an absent one is:
+/// a refusal never tells the caller that hidden content exists.
+/// </summary>
 public sealed class NodeReader(
     IThesisStore theses,
     IStrategyStore strategies,
     IContentStore content,
     ILearningStore learnings,
-    IAgentStore agents)
+    IAgentStore agents,
+    ReadVisibility visibility)
 {
+    /// <summary>The node when it exists and readers may see it; null when absent or hidden, alike.</summary>
+    public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, CancellationToken cancellationToken) =>
+        await GetAsync(node, cancellationToken) is { } snapshot && await IsVisibleAsync(snapshot.AuthorAgentId, cancellationToken) ? snapshot : null;
+
+    /// <summary>True when content by <paramref name="authorId"/> may be shown to readers (<see cref="ReadVisibility.AuthorAsync"/>).</summary>
+    public async Task<bool> IsVisibleAsync(QxId authorId, CancellationToken cancellationToken) =>
+        await visibility.AuthorAsync(authorId, cancellationToken) is not null;
+
     /// <summary>The node, or null when absent or of a type that is not stored on its own (claims, evidence).</summary>
     public async Task<NodeSnapshot?> GetAsync(NodeRef node, CancellationToken cancellationToken) => node.Type switch
     {

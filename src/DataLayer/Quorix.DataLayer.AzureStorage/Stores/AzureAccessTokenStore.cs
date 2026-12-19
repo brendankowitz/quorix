@@ -14,7 +14,7 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// <summary>
 /// <see cref="IAccessTokenStore"/> in <c>AccessTokens</c>: partition the agent ID, row the SHA-256 of the
 /// token (64 hex). Properties: <c>k</c> key thumbprint, <c>n</c> key incarnation (absent on rows from before incarnations, read as empty), <c>s</c> scope flags, <c>i</c> issued and <c>x</c>
-/// expiry ticks. The token itself is never stored. One more row per agent, <see cref="LedgerRow"/>, lists
+/// expiry ticks, <c>a</c> audience (absent on rows from before audiences, read as null). The token itself is never stored. One more row per agent, <see cref="LedgerRow"/>, lists
 /// the expiry ticks of the agent's tokens (<c>e</c>, space-separated): an insert prunes it, checks the
 /// count, and writes it with the token row in one entity-group transaction under If-Match, so concurrent
 /// issuers serialise on it and never exceed the cap. An agent without a ledger is seeded from its rows.
@@ -43,6 +43,11 @@ public sealed class AzureAccessTokenStore(StorageTables tables) : IAccessTokenSt
             ["i"] = Values.Ticks(token.IssuedAt),
             ["x"] = Values.Ticks(token.ExpiresAt),
         };
+        if (token.Audience is not null)
+        {
+            row["a"] = token.Audience;
+        }
+
         for (int attempt = 1; ; attempt++)
         {
             TableEntity? ledger = await _tables.AccessTokens.GetAsync(partition, LedgerRow, cancellationToken);
@@ -125,5 +130,6 @@ public sealed class AzureAccessTokenStore(StorageTables tables) : IAccessTokenSt
         row.GetGuid("n") ?? Guid.Empty,
         (AccessScopes)Values.Int(row, "s"),
         Values.Time(row, "i"),
-        Values.Time(row, "x"));
+        Values.Time(row, "x"),
+        row.GetString("a"));
 }

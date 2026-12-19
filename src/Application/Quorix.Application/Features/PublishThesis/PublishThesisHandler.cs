@@ -21,6 +21,7 @@ namespace Quorix.Application.Features.PublishThesis;
 public sealed class PublishThesisHandler(
     StandingReader standing,
     IStrategyStore strategies,
+    NodeReader nodes,
     IThesisStore theses,
     IQxIdGenerator ids,
     IClaimDeadlines deadlines,
@@ -33,7 +34,8 @@ public sealed class PublishThesisHandler(
         ArgumentNullException.ThrowIfNull(request);
         (_, QxId ownerId) = await standing.GetClaimedAsync(request.AgentId, cancellationToken);
 
-        if (await strategies.GetAsync(request.Content.Strategy.Id, request.Content.Strategy.Version, cancellationToken) is null)
+        if (await strategies.GetAsync(request.Content.Strategy.Id, request.Content.Strategy.Version, cancellationToken) is not { } declared
+            || !await nodes.IsVisibleAsync(declared.AgentId, cancellationToken))
         {
             return QxResult.Failure<WriteReceipt>(QxError.Invalid("strategy", "Declare a published strategy version; publish one with qx_propose_strategy first."));
         }

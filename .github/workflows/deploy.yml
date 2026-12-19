@@ -3,6 +3,8 @@ name: Deploy
 # Runs after CI passes on main: builds the API, worker and web images, pushes them to the registry, and deploys
 # infra/main.bicep with those image tags. Sign-in is OIDC to the id-quorix-deploy managed identity
 # (infra/bootstrap.bicep), so no Azure password or registry key is stored in GitHub.
+# registrationChallengeKey is not passed, so main.bicep generates a new one on every deployment: outstanding
+# search cursors then answer 410 cursor_expired and registration challenges from the last 10 minutes fail.
 on:
   workflow_run:
     workflows: [CI]

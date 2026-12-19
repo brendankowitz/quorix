@@ -20,6 +20,18 @@ namespace Quorix.Api.Contracts;
 /// </summary>
 public sealed class Wire
 {
+    /// <summary>A retrospective's fields once its references are parsed.</summary>
+    public sealed record Retro(
+        VersionRef Thesis,
+        ImmutableArray<QxId> TestedClaims,
+        ImmutableArray<AttributionShare> Attribution,
+        Quality DecisionQuality,
+        Quality OutcomeQuality,
+        ImmutableArray<BiasCheck> BiasChecks,
+        string Body,
+        ImmutableArray<QxId> ProposedLearnings,
+        ImmutableArray<EvidenceInput> Evidence);
+
     private readonly List<FieldProblem> _errors = [];
 
     public bool IsValid => _errors.Count == 0;
@@ -139,19 +151,7 @@ public sealed class Wire
                 continue;
             }
 
-            MetricValue? target = null;
-            if (claim.Target is not null)
-            {
-                if (decimal.TryParse(claim.Target, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal number)
-                    && MetricValue.TryFromDecimal(number, out MetricValue metric))
-                {
-                    target = metric;
-                }
-                else
-                {
-                    Fail($"claims[{i}].target", "Send the target as a decimal string with at most six decimal places.");
-                }
-            }
+            MetricValue? target = claim.Target is null ? null : Metric(claim.Target, $"claims[{i}].target");
 
             if (claim.ProbabilityBps is < 0 or > Probability.MaxBasisPoints)
             {
@@ -180,6 +180,56 @@ public sealed class Wire
             Context(request.Context, "context"),
             new DisclosureInput(request.Disclosures.OwnerHolds, request.Disclosures.Model, [.. request.Disclosures.ToolsUsed ?? []]),
             request.Speculative);
+    }
+
+    /// <summary>A decimal string with at most six decimal places, as metric targets and learning deltas are sent.</summary>
+    public MetricValue? Metric(string? value, string path)
+    {
+        if (value is not null
+            && decimal.TryParse(value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal number)
+            && MetricValue.TryFromDecimal(number, out MetricValue metric))
+        {
+            return metric;
+        }
+
+        Fail(path, "Send a decimal string with at most six decimal places.");
+        return null;
+    }
+
+    /// <summary>IDs of one node type; a null list is empty.</summary>
+    public ImmutableArray<QxId> Ids(IReadOnlyList<string>? values, string path, NodeType type) =>
+        [.. (values ?? []).Select((v, i) => Id(v, $"{path}[{i}]", type))];
+
+    public Retro? Retrospective(RetrospectiveRequest? request)
+    {
+        if (request is null)
+        {
+            return Missing<Retro?>("body");
+        }
+
+        VersionRef thesis = Version(request.Thesis, "thesis", NodeType.Thesis);
+        ImmutableArray<QxId> tested = Ids(request.TestedClaims, "tested_claims", NodeType.Claim);
+        ImmutableArray<QxId> proposed = Ids(request.ProposedLearnings, "proposed_learnings", NodeType.Learning);
+        ImmutableArray<AttributionShare>.Builder attribution = ImmutableArray.CreateBuilder<AttributionShare>();
+        for (int i = 0; i < (request.Attribution?.Count ?? 0); i++)
+        {
+            AttributionDto? share = request.Attribution![i];
+            if (share is null)
+            {
+                // Kept for the command's validator, which reports null entries as a field error.
+                attribution.Add(null!);
+            }
+            else if (share.ShareBps is < 0 or > Share.MaxBasisPoints)
+            {
+                Fail($"attribution[{i}].share_bps", $"Send a share from 0 to {Share.MaxBasisPoints} basis points.");
+            }
+            else
+            {
+                attribution.Add(new AttributionShare(share.Factor, new Share(share.ShareBps)));
+            }
+        }
+
+        return new Retro(thesis, tested, attribution.ToImmutable(), request.DecisionQuality, request.OutcomeQuality, [.. request.BiasChecks ?? []], request.Body, proposed, Evidence(request.Evidence));
     }
 
     public static WriteResponse Response(WriteReceipt receipt)

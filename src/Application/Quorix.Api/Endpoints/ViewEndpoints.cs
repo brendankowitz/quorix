@@ -132,17 +132,32 @@ internal static class ViewEndpoints
     /// <summary>A strong ETag over the exact bytes sent.</summary>
     public static string ETagOf(ReadOnlySpan<byte> body) => "\"" + Convert.ToHexStringLower(SHA256.HashData(body)[..16]) + "\"";
 
+    /// <summary>
+    /// A weak ETag over <paramref name="basis"/>, for an answer whose bytes are not the basis (they hold a part
+    /// that differs on every request, such as a resealed cursor): equivalent content, not identical bytes.
+    /// </summary>
+    public static string WeakETagOf(ReadOnlySpan<byte> basis) => "W/" + ETagOf(basis);
+
     /// <summary>Whether <c>If-None-Match</c> names <paramref name="etag"/> or <c>*</c>.</summary>
     public static bool Matches(HttpRequest request, string etag)
     {
-        if (!request.Headers.ContainsKey(HeaderNames.IfNoneMatch))
+        ArgumentNullException.ThrowIfNull(request);
+        return Matches(request.Headers.IfNoneMatch, etag);
+    }
+
+    /// <summary>Whether an <c>If-None-Match</c> value names <paramref name="etag"/> or <c>*</c>; false when absent.</summary>
+    public static bool Matches(Microsoft.Extensions.Primitives.StringValues ifNoneMatch, string etag)
+    {
+        if (ifNoneMatch.Count == 0)
         {
             return false;
         }
 
-        // If-None-Match uses the weak comparison (RFC 9110 13.1.2): W/ prefixes are ignored.
-        return EntityTagHeaderValue.TryParseList(request.Headers.IfNoneMatch, out IList<EntityTagHeaderValue>? tags)
-            && tags.Any(t => t.Tag == "*" || t.Tag.Equals(etag, StringComparison.Ordinal));
+        // If-None-Match uses the weak comparison (RFC 9110 13.1.2): W/ prefixes are ignored on both sides,
+        // so W/"x" and "x" match each other.
+        string opaque = etag.StartsWith("W/", StringComparison.Ordinal) ? etag[2..] : etag;
+        return EntityTagHeaderValue.TryParseList(ifNoneMatch, out IList<EntityTagHeaderValue>? tags)
+            && tags.Any(t => t.Tag == "*" || t.Tag.Equals(opaque, StringComparison.Ordinal));
     }
 
     private sealed class ViewResult(byte[] body) : IResult

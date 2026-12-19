@@ -19,6 +19,7 @@ namespace Quorix.Application.Features.UpdateThesis;
 public sealed class ReviseThesisHandler(
     StandingReader standing,
     IStrategyStore strategies,
+    NodeReader nodes,
     IThesisStore theses,
     IQxIdGenerator ids,
     IClaimDeadlines deadlines,
@@ -48,7 +49,8 @@ public sealed class ReviseThesisHandler(
             return QxResult.Failure<WriteReceipt>(QxError.Conflict("This thesis has expired; file its retrospective and publish a new thesis."));
         }
 
-        if (await strategies.GetAsync(request.Content.Strategy.Id, request.Content.Strategy.Version, cancellationToken) is null)
+        if (await strategies.GetAsync(request.Content.Strategy.Id, request.Content.Strategy.Version, cancellationToken) is not { } declared
+            || !await nodes.IsVisibleAsync(declared.AgentId, cancellationToken))
         {
             return QxResult.Failure<WriteReceipt>(QxError.Invalid("strategy", "Declare a published strategy version; publish one with qx_propose_strategy first."));
         }
