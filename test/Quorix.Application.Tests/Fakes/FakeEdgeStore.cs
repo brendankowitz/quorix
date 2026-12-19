@@ -33,8 +33,16 @@ internal sealed class FakeEdgeStore : IEdgeStore
     }
 
     public Task<Page<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<Edge>([.. All.Where(e => e.From == from && (type is null || e.Type == type))], null));
+        Task.FromResult(Paged([.. All.Where(e => e.From == from && (type is null || e.Type == type))], limit, continuationToken));
 
     public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<Edge>([.. All.Where(e => e.To == target && (type is null || e.Type == type))], null));
+        Task.FromResult(Paged([.. All.Where(e => e.To == target && (type is null || e.Type == type))], limit, continuationToken));
+
+    // Pages in insertion order; the token is the offset of the next page, as opaque to callers as a real one.
+    private static Page<Edge> Paged(List<Edge> matches, int limit, string? continuationToken)
+    {
+        int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+        string? next = offset + limit < matches.Count ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+        return new Page<Edge>([.. matches.Skip(offset).Take(limit)], next);
+    }
 }

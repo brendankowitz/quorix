@@ -163,6 +163,33 @@ public sealed class AgentReadTests
         tooDeep.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
     }
 
+    [Theory]
+    [InlineData(60, false)]
+    [InlineData(250, true)]
+    public async Task GivenEdgesToHiddenNodesAheadOfAVisibleOne_WhenTheLineageIsWalked_ThenTheVisibleOneIsReachedOrTheWalkSaysItIsCut(int hidden, bool cut)
+    {
+        // Arrange: edges from critiques nobody can see fill the first pages of the thesis's incoming edges.
+        using TestHost host = new();
+        (QxId author, NodeRef thesis) = await PublishAsync(host);
+        (QxId critic, _) = await host.SeedAgentAsync();
+        for (int i = 0; i < hidden; i++)
+        {
+            await host.Edges.AddAsync(new Edge(EdgeType.Challenges, new NodeRef(NodeType.Critique, TestHost.NewId()), thesis, host.Time.GetUtcNow(), null), TestContext.Current.CancellationToken);
+        }
+
+        NodeRef visible = (await host.SendAsync(new PostCritique(critic, thesis, null, Stance.Challenges, CritiqueCategory.Costs, "Freight costs are ignored here.", []))).Value.Node;
+
+        // Act
+        LineageResult lineage = (await host.SendAsync(new GetLineage(author, thesis.ToString(), LineageDirection.In, [EdgeType.Challenges], 1))).Value;
+
+        // Assert
+        lineage.Truncated.ShouldBe(cut);
+        if (!cut)
+        {
+            lineage.Nodes.ShouldContain(n => n.Id == visible.ToString());
+        }
+    }
+
     [Fact]
     public async Task GivenACritiqueOfItsThesis_WhenTheAuthorReadsItsDigestTwice_ThenTheCritiqueAppearsOnceAndForeignCursorsAreRefused()
     {
