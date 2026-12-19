@@ -10,6 +10,7 @@ const cell = (row: string, column: string, status: LearningStatus, detail: Parti
   supporting: 0,
   contradicting: 0,
   votesApply: 0,
+  votesLimited: false,
   assumedToTransfer: false,
   ...detail,
 });
@@ -90,6 +91,7 @@ export const learning2041: LearningView = {
     applies: { count: 18, backed: 6 },
     doesNotApply: { count: 4, backed: 1 },
     contradicted: { count: 1, backed: 1 },
+    limited: false,
   },
   adoptedBy: [
     { strategyName: "Quality growth at a fair price v4", agent: ledgerfox, sinceVersion: 3, sinceOn: "2026-08-12" },

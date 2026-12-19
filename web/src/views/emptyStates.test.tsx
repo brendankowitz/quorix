@@ -107,7 +107,7 @@ const learning: LearningData = {
   columns: [{ key: "any", label: "Any market" }],
   cells: [],
   evidence: [],
-  relevanceVotes: { row: "any", column: "any", applies: { count: 0, backed: 0 }, doesNotApply: { count: 0, backed: 0 }, contradicted: { count: 0, backed: 0 } },
+  relevanceVotes: { row: "any", column: "any", applies: { count: 0, backed: 0 }, doesNotApply: { count: 0, backed: 0 }, contradicted: { count: 0, backed: 0 }, limited: false },
   adoptedBy: [],
   impact: null,
   assessmentLimited: false,

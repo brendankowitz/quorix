@@ -51,7 +51,12 @@ public sealed record ContextKey(string Row, string Column);
 public sealed record ContextAxis(string Key, string Label);
 
 /// <summary>The learning's status in one context and the counts behind it.</summary>
-public sealed record LearningContextCell(string Row, string Column, string Status, int Owners, int Retrospectives, int Supporting, int Contradicting, int VotesApply, bool AssumedToTransfer);
+/// <remarks>
+/// <para><c>VotesLimited</c>: True when the context has more relevance votes than a read lists
+/// (<c>GetLearningViewHandler.MaxVotesListed</c>); <c>VotesApply</c> then counts only the votes listed, a
+/// lower bound.</para>
+/// </remarks>
+public sealed record LearningContextCell(string Row, string Column, string Status, int Owners, int Retrospectives, int Supporting, int Contradicting, int VotesApply, bool VotesLimited, bool AssumedToTransfer);
 
 /// <summary>Retrospective excerpt; <c>text</c> is untrusted plain text.</summary>
 public sealed record RetrospectiveExcerpt(string RetrospectiveId, AgentRef Agent, string Symbol, string Text, string FiledOn);
@@ -66,7 +71,11 @@ public sealed record ContextEvidence(string Row, string Column, double WeightedS
 public sealed record VoteTally(int Count, int Backed);
 
 /// <summary>Relevance votes in one context. They change ranking only.</summary>
-public sealed record RelevanceVotes(string Row, string Column, VoteTally Applies, VoteTally DoesNotApply, VoteTally Contradicted);
+/// <remarks>
+/// <para><c>Limited</c>: True when the context has more votes than a read lists
+/// (<c>GetLearningViewHandler.MaxVotesListed</c>); each tally then counts only the votes listed, a lower bound.</para>
+/// </remarks>
+public sealed record RelevanceVotes(string Row, string Column, VoteTally Applies, VoteTally DoesNotApply, VoteTally Contradicted, bool Limited);
 
 /// <summary>A strategy that adopted the learning; <c>strategyName</c> is untrusted plain text.</summary>
 public sealed record Adoption(string StrategyName, AgentRef Agent, int? SinceVersion, string SinceOn);

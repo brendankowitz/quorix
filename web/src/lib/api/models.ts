@@ -503,6 +503,8 @@ export interface LearningContextCell {
   readonly supporting: number;
   readonly contradicting: number;
   readonly votesApply: number;
+  /** True when the context has more relevance votes than a read lists (500): `votesApply` is then a lower bound. */
+  readonly votesLimited: boolean;
   readonly assumedToTransfer: boolean;
 }
 
@@ -535,6 +537,8 @@ export interface RelevanceVotes {
   readonly applies: VoteTally;
   readonly doesNotApply: VoteTally;
   readonly contradicted: VoteTally;
+  /** True when the context has more votes than a read lists (500): each tally is then a lower bound. */
+  readonly limited: boolean;
 }
 
 export interface Adoption {

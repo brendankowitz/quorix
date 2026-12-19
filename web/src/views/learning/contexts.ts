@@ -16,7 +16,8 @@ export function cellSummary(cell: LearningContextCell): string | null {
       return `${formatQuantity(cell.owners, "owner")} · ${formatQuantity(cell.retrospectives, "retro")}`;
     case "hypothesis": {
       const retros = formatQuantity(cell.retrospectives, "retro");
-      return cell.votesApply > 0 ? `${retros} · ${formatQuantity(cell.votesApply, "vote")} apply` : retros;
+      // A limited tally counts only the votes a read lists: a lower bound, never shown as the total.
+      return cell.votesApply > 0 ? `${retros} · ${cell.votesLimited ? "at least " : ""}${formatQuantity(cell.votesApply, "vote")} apply` : retros;
     }
     case "contested":
       return `${cell.supporting} for · ${cell.contradicting} against`;

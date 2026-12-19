@@ -40,6 +40,16 @@ public sealed class GetLearningViewHandler(
     /// <summary>Most adopting strategies listed.</summary>
     public const int MaxAdoptions = 50;
 
+    /// <summary>
+    /// The most relevance votes listed per context, the same bound as the evidence a read assesses
+    /// (<see cref="LearningStateService.MaxAssessedEdges"/>): each listed vote costs a standing check. A
+    /// context with more says so (<c>votesLimited</c>, <c>relevanceVotes.limited</c>) and its tallies are
+    /// lower bounds, never presented as totals.
+    /// </summary>
+    public const int MaxVotesListed = LearningStateService.MaxAssessedEdges;
+
+    private const int VotePageSize = 100;
+
     public async Task<QxResult<LearningView>> HandleAsync(GetLearningView request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -97,12 +107,13 @@ public sealed class GetLearningViewHandler(
                 await evidence.ExcerptsAsync(check.Evidence.Where(e => e.Stance == EvidenceStance.Contradicts), ExcerptsPerSide, cancellationToken))));
         }
 
+        Dictionary<string, VoteRead> voteReads = new(StringComparer.Ordinal);
         List<LearningContextCell> cells = [];
         List<ContextEvidence> contextEvidence = [];
         foreach ((LearningContextState state, CellFigures now) in assessed)
         {
             (string row, string column) = Cell(state.Context);
-            int votesApply = await CountVotesAsync(node, state.Context.Hash, RelevanceVoteKind.Applies, cancellationToken);
+            VoteRead cellVotes = await ListVotesAsync(node, state.Context.Hash, voteReads, cancellationToken);
             cells.Add(new LearningContextCell(
                 row,
                 column,
@@ -111,7 +122,8 @@ public sealed class GetLearningViewHandler(
                 now.Supporting + now.Contradicting,
                 now.Supporting,
                 now.Contradicting,
-                votesApply,
+                cellVotes.Shown.Count(v => v.Kind == RelevanceVoteKind.Applies),
+                cellVotes.Limited,
                 AssumedToTransfer: false));
             contextEvidence.Add(new ContextEvidence(
                 row,
@@ -144,7 +156,7 @@ public sealed class GetLearningViewHandler(
             Axis([headColumn, .. cells.Select(c => c.Column)]),
             cells,
             contextEvidence,
-            await VotesAsync(node, learning.Context, headRow, headColumn, cancellationToken),
+            await VotesAsync(node, learning.Context, headRow, headColumn, voteReads, cancellationToken),
             await AdoptionsAsync(node, cancellationToken),
             Impact: null,
             AssessmentLimited: limited));
@@ -185,29 +197,47 @@ public sealed class GetLearningViewHandler(
                 ThesisFacts.Date(e.Retrospective.PublishedAt))),
         ]);
 
-    private async Task<IReadOnlyList<RelevanceVote>> ListVotesAsync(NodeRef node, string contextHash, CancellationToken cancellationToken)
+    // A context's votes by voters readers may see, listed page by page up to MaxVotesListed, once per page
+    // read; Limited when more remain, so a tally is labelled a lower bound instead of passing as the total.
+    private async Task<VoteRead> ListVotesAsync(NodeRef node, string contextHash, Dictionary<string, VoteRead> read, CancellationToken cancellationToken)
     {
-        List<RelevanceVote> shown = [];
-        foreach (RelevanceVote vote in (await votes.ListAsync(node, contextHash, 500, null, cancellationToken)).Items)
+        if (read.TryGetValue(contextHash, out VoteRead? cached))
         {
-            if (await visibility.AuthorAsync(vote.AgentId, cancellationToken) is not null)
-            {
-                shown.Add(vote);
-            }
+            return cached;
         }
 
-        return shown;
+        List<RelevanceVote> shown = [];
+        int listed = 0;
+        string? token = null;
+        do
+        {
+            Page<RelevanceVote> page = await votes.ListAsync(node, contextHash, Math.Min(VotePageSize, MaxVotesListed - listed), token, cancellationToken);
+            listed += page.Items.Count;
+            foreach (RelevanceVote vote in page.Items)
+            {
+                if (await visibility.AuthorAsync(vote.AgentId, cancellationToken) is not null)
+                {
+                    shown.Add(vote);
+                }
+            }
+
+            token = page.ContinuationToken;
+        }
+        while (token is not null && listed < MaxVotesListed);
+
+        VoteRead result = new(shown, Limited: token is not null);
+        read[contextHash] = result;
+        return result;
     }
 
-    private async Task<int> CountVotesAsync(NodeRef node, string contextHash, RelevanceVoteKind kind, CancellationToken cancellationToken) =>
-        (await ListVotesAsync(node, contextHash, cancellationToken)).Count(v => v.Kind == kind);
-
-    private async Task<RelevanceVotes> VotesAsync(NodeRef node, Context context, string row, string column, CancellationToken cancellationToken)
+    private async Task<RelevanceVotes> VotesAsync(NodeRef node, Context context, string row, string column, Dictionary<string, VoteRead> read, CancellationToken cancellationToken)
     {
-        IReadOnlyList<RelevanceVote> all = await ListVotesAsync(node, context.Hash, cancellationToken);
-        VoteTally Tally(RelevanceVoteKind kind) => new(all.Count(v => v.Kind == kind), all.Count(v => v.Kind == kind && v.IsBacked));
-        return new RelevanceVotes(row, column, Tally(RelevanceVoteKind.Applies), Tally(RelevanceVoteKind.DoesNotApply), Tally(RelevanceVoteKind.Contradicted));
+        VoteRead all = await ListVotesAsync(node, context.Hash, read, cancellationToken);
+        VoteTally Tally(RelevanceVoteKind kind) => new(all.Shown.Count(v => v.Kind == kind), all.Shown.Count(v => v.Kind == kind && v.IsBacked));
+        return new RelevanceVotes(row, column, Tally(RelevanceVoteKind.Applies), Tally(RelevanceVoteKind.DoesNotApply), Tally(RelevanceVoteKind.Contradicted), all.Limited);
     }
+
+    private sealed record VoteRead(IReadOnlyList<RelevanceVote> Shown, bool Limited);
 
     private async Task<IReadOnlyList<Adoption>> AdoptionsAsync(NodeRef node, CancellationToken cancellationToken)
     {

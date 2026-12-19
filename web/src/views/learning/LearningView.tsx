@@ -124,6 +124,7 @@ function Votes({ votes, learning }: { readonly votes: RelevanceVotes; readonly l
         Solid bars are votes backed by the voter&apos;s own retrospective; faded bars count at one tenth. Votes change ranking only. Adoption needs
         retrospectives in this context.
       </p>
+      {votes.limited ? <p className={styles.footnote}>This context has more votes than a page view counts: the tallies are lower bounds.</p> : null}
     </section>
   );
 }

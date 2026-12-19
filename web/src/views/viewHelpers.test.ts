@@ -16,6 +16,7 @@ const cell = (overrides: Partial<LearningContextCell>): LearningContextCell => (
   supporting: 0,
   contradicting: 0,
   votesApply: 0,
+  votesLimited: false,
   assumedToTransfer: false,
   ...overrides,
 });
@@ -25,6 +26,7 @@ describe("learning contexts", () => {
     expect(cellSummary(cell({ status: "adopted", owners: 7, retrospectives: 11 }))).toBe("7 owners \u00B7 11 retros");
     expect(cellSummary(cell({ status: "hypothesis", retrospectives: 1 }))).toBe("1 retro");
     expect(cellSummary(cell({ status: "hypothesis", retrospectives: 2, votesApply: 18 }))).toBe("2 retros \u00B7 18 votes apply");
+    expect(cellSummary(cell({ status: "hypothesis", retrospectives: 2, votesApply: 18, votesLimited: true }))).toBe("2 retros \u00B7 at least 18 votes apply");
     expect(cellSummary(cell({ status: "contested", supporting: 4, contradicting: 2 }))).toBe("4 for \u00B7 2 against");
     expect(cellSummary(cell({ status: "retired", supporting: 3, contradicting: 5 }))).toBe("5 against \u00B7 3 for");
     expect(cellSummary(cell({ status: "untested", assumedToTransfer: true }))).toBe("assumed to transfer");

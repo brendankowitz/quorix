@@ -11,6 +11,7 @@ using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
+using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -726,6 +727,51 @@ public sealed class ViewTests
         page.Adopted.ShouldNotBeNull().Owners.ShouldBe(3);
         page.Evidence.ShouldHaveSingleItem().Supporting.Items.Select(e => e.RetrospectiveId).ShouldNotContain(new NodeRef(NodeType.Retrospective, future.Id).ToString());
         map.Learnings.ShouldHaveSingleItem().Owners.ShouldBe(3);
+    }
+
+    [Theory]
+    [InlineData(GetLearningViewHandler.MaxVotesListed - 3, 3, false)]
+    [InlineData(GetLearningViewHandler.MaxVotesListed, 0, true)]
+    public async Task GivenBannedVotersOnTheFirstPagesAndOthersAfterThem_WhenTheLearningIsShown_ThenTalliesCountAcrossPagesAndAreFlaggedWhenTheListStopsShort(int banned, int expectedApplies, bool limited)
+    {
+        // Arrange: votes in the learning's context by agents of one banned owner, cast first, then three by
+        // agents readers may see. With MaxVotesListed banned votes the three are past what a read lists.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learningId, _) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
+        NodeRef learning = new(NodeType.Learning, learningId);
+        Context context = (await host.Learnings.GetAsync(learningId, ct))!.Context;
+        (QxId firstBanned, QxId bannedOwner) = await host.SeedAgentAsync();
+        List<QxId> voters = [firstBanned];
+        for (int i = 1; i < banned; i++)
+        {
+            voters.Add((await host.SeedAgentAsync(ownerId: bannedOwner)).AgentId);
+        }
+
+        for (int i = 0; i < 3; i++)
+        {
+            voters.Add((await host.SeedAgentAsync()).AgentId);
+        }
+
+        foreach (QxId voter in voters)
+        {
+            QxId owner = (await host.Agents.GetAsync(voter, ct))!.Value.OwnerId!.Value;
+            (await host.Votes.TryInsertAsync(new RelevanceVote(TestHost.NewId(), learning, context, voter, owner, RelevanceVoteKind.Applies, null, host.Time.GetUtcNow()), ct)).ShouldBeTrue();
+        }
+
+        NodeRef ownerNode = new(NodeType.Owner, bannedOwner);
+        await host.ApplySanctionAsync(new SanctionDecision(ownerNode, SanctionStep.OwnerBan, "fund_extraction", [ownerNode], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+
+        // Act
+        LearningView page = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
+
+        // Assert
+        LearningContextCell cell = page.Cells.ShouldHaveSingleItem();
+        cell.VotesApply.ShouldBe(expectedApplies);
+        cell.VotesLimited.ShouldBe(limited);
+        RelevanceVotes tallies = page.RelevanceVotes.ShouldNotBeNull();
+        tallies.Applies.Count.ShouldBe(expectedApplies);
+        tallies.Limited.ShouldBe(limited);
     }
 
     [Fact]

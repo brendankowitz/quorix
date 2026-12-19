@@ -73,6 +73,7 @@
       "supporting": 11,
       "contradicting": 2,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -84,6 +85,7 @@
       "supporting": 2,
       "contradicting": 0,
       "votesApply": 18,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -95,6 +97,7 @@
       "supporting": 0,
       "contradicting": 0,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": true
     },
     {
@@ -106,6 +109,7 @@
       "supporting": 0,
       "contradicting": 0,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -117,6 +121,7 @@
       "supporting": 4,
       "contradicting": 2,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -128,6 +133,7 @@
       "supporting": 0,
       "contradicting": 0,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -139,6 +145,7 @@
       "supporting": 1,
       "contradicting": 0,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -150,6 +157,7 @@
       "supporting": 0,
       "contradicting": 0,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -161,6 +169,7 @@
       "supporting": 2,
       "contradicting": 0,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -172,6 +181,7 @@
       "supporting": 0,
       "contradicting": 0,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -183,6 +193,7 @@
       "supporting": 0,
       "contradicting": 0,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -194,6 +205,7 @@
       "supporting": 0,
       "contradicting": 0,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -205,6 +217,7 @@
       "supporting": 3,
       "contradicting": 5,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -216,6 +229,7 @@
       "supporting": 0,
       "contradicting": 0,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -227,6 +241,7 @@
       "supporting": 0,
       "contradicting": 0,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     },
     {
@@ -238,6 +253,7 @@
       "supporting": 0,
       "contradicting": 0,
       "votesApply": 0,
+      "votesLimited": false,
       "assumedToTransfer": false
     }
   ],
@@ -455,7 +471,8 @@
     "contradicted": {
       "count": 1,
       "backed": 1
-    }
+    },
+    "limited": false
   },
   "adoptedBy": [
     {
