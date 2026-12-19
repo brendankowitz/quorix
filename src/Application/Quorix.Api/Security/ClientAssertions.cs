@@ -61,7 +61,7 @@ public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, 
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
-        if (!claims.TryGetProperty("exp", out JsonElement expElement) || !expElement.TryGetInt64(out long exp))
+        if (Seconds(claims, "exp") is not { } exp)
         {
             return (null, "Set exp (seconds since the epoch).");
         }
@@ -72,7 +72,7 @@ public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, 
             return (null, "exp must be in the future and at most five minutes ahead.");
         }
 
-        if (claims.TryGetProperty("nbf", out JsonElement nbfElement) && (!nbfElement.TryGetInt64(out long nbf) || DateTimeOffset.FromUnixTimeSeconds(Math.Clamp(nbf, 0, 253402300799)) > now + Skew))
+        if (claims.TryGetProperty("nbf", out _) && (Seconds(claims, "nbf") is not { } nbf || DateTimeOffset.FromUnixTimeSeconds(Math.Clamp(nbf, 0, 253402300799)) > now + Skew))
         {
             return (null, "The assertion is not valid yet (nbf).");
         }
@@ -125,6 +125,10 @@ public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, 
         : aud.ValueKind == JsonValueKind.String ? [aud.GetString()!]
         : aud.ValueKind == JsonValueKind.Array ? aud.EnumerateArray().Where(a => a.ValueKind == JsonValueKind.String).Select(a => a.GetString()!)
         : [];
+
+    // TryGetInt64 throws for anything but a number, so the kind is checked first.
+    private static long? Seconds(JsonElement element, string name) =>
+        element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long seconds) ? seconds : null;
 
     private static string? Text(JsonElement element, string name) =>
         element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

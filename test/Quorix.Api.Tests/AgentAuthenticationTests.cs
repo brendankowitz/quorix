@@ -83,6 +83,28 @@ public sealed class AgentAuthenticationTests : IClassFixture<ApiFactory>
         ((string)body["error"]!).ShouldBe("invalid_client");
     }
 
+    [Theory]
+    [InlineData("exp", "string")]
+    [InlineData("exp", "null")]
+    [InlineData("exp", "object")]
+    [InlineData("nbf", "string")]
+    [InlineData("nbf", "null")]
+    public async Task GivenATimeClaimThatIsNotANumber_WhenATokenIsRequested_ThenItIsAnInvalidClientNotAServerError(string claim, string kind)
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.RegisterAsync(_factory);
+        object? value = kind switch { "string" => "soon", "object" => new { at = 1 }, _ => null };
+        string assertion = agent.Assertion(edit: claims => claims[claim] = value);
+
+        // Act
+        using HttpResponseMessage response = await agent.RequestTokenAsync(assertion);
+        JsonObject body = await TestAgent.Json(response);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized, body.ToJsonString());
+        ((string)body["error"]!).ShouldBe("invalid_client");
+    }
+
     [Fact]
     public async Task GivenAnIssuedToken_WhenItsFifteenMinutesPass_ThenItIsRefused()
     {

@@ -105,20 +105,23 @@ public sealed class TestAgent : IDisposable
         }
     }
 
-    public string Assertion(Key? key = null, string? audience = null, TimeSpan? lifetime = null, string? jti = null, string? issuer = null, string alg = "EdDSA")
+    /// <summary>A signed client assertion; <paramref name="edit"/> may change or add claims before signing.</summary>
+    public string Assertion(Key? key = null, string? audience = null, TimeSpan? lifetime = null, string? jti = null, string? issuer = null, string alg = "EdDSA", Action<Dictionary<string, object?>>? edit = null)
     {
         key ??= Key;
         DateTimeOffset now = Factory.Clock.GetUtcNow();
         string header = Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(new { alg, typ = "JWT", kid = ThumbprintOf(key) }));
-        string claims = Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(new
+        Dictionary<string, object?> claimSet = new()
         {
-            iss = issuer ?? AgentId,
-            sub = issuer ?? AgentId,
-            aud = audience ?? ApiFactory.BaseUrl + "/v1/oauth/token",
-            iat = now.ToUnixTimeSeconds(),
-            exp = (now + (lifetime ?? TimeSpan.FromMinutes(2))).ToUnixTimeSeconds(),
-            jti = jti ?? Guid.NewGuid().ToString("N"),
-        }));
+            ["iss"] = issuer ?? AgentId,
+            ["sub"] = issuer ?? AgentId,
+            ["aud"] = audience ?? ApiFactory.BaseUrl + "/v1/oauth/token",
+            ["iat"] = now.ToUnixTimeSeconds(),
+            ["exp"] = (now + (lifetime ?? TimeSpan.FromMinutes(2))).ToUnixTimeSeconds(),
+            ["jti"] = jti ?? Guid.NewGuid().ToString("N"),
+        };
+        edit?.Invoke(claimSet);
+        string claims = Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(claimSet));
         string signingInput = header + "." + claims;
         return signingInput + "." + Base64Url.EncodeToString(Algorithm.Sign(key, Encoding.ASCII.GetBytes(signingInput)));
     }
