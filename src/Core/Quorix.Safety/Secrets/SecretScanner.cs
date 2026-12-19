@@ -128,55 +128,59 @@ public static partial class SecretScanner
         return entropy;
     }
 
-    [GeneratedRegex(@"-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex PrivateKeyBlock();
 
-    [GeneratedRegex(@"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex Jwt();
 
-    [GeneratedRegex(@"\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex AwsAccessKey();
 
-    [GeneratedRegex(@"aws_?secret_?access_?key\s*[:=]", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"aws_?secret_?access_?key\s*[:=]", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex AwsSecretKeyAssignment();
 
-    [GeneratedRegex(@"\bAIza[0-9A-Za-z_-]{35}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\bAIza[0-9A-Za-z_-]{35}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex GoogleApiKey();
 
-    [GeneratedRegex(@"\bya29\.[0-9A-Za-z_-]{20,}|""private_key_id""\s*:", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\bya29\.[0-9A-Za-z_-]{20,}|""private_key_id""\s*:", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex GoogleOAuthToken();
 
-    [GeneratedRegex(@"(?:AccountKey|SharedAccessKey|SharedAccessSignature)\s*=\s*[A-Za-z0-9+/=%]{16,}|DefaultEndpointsProtocol\s*=", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?:AccountKey|SharedAccessKey|SharedAccessSignature)\s*=\s*[A-Za-z0-9+/=%]{16,}|DefaultEndpointsProtocol\s*=", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex AzureConnectionString();
 
-    [GeneratedRegex(@"[?&]sig=[A-Za-z0-9%+/=]{16,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"[?&]sig=[A-Za-z0-9%+/=]{16,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex AzureSasSignature();
 
-    [GeneratedRegex(@"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,})", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex GitHubToken();
 
-    [GeneratedRegex(@"\bxox[abposre]-[A-Za-z0-9-]{10,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\bxox[abposre]-[A-Za-z0-9-]{10,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex SlackToken();
 
-    [GeneratedRegex(@"hooks\.slack\.com/services/", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"hooks\.slack\.com/services/", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex SlackWebhook();
 
     // OpenAI (sk-, sk-proj-, sk-svcacct-, sk-admin-) and Anthropic (sk-ant-) style keys.
-    [GeneratedRegex(@"\bsk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\bsk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex AiProviderKey();
 
-    [GeneratedRegex(@"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex StripeKey();
 
-    [GeneratedRegex(@"\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex BearerToken();
 
-    [GeneratedRegex(@"\b[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    // user:password@ after a scheme. The scheme is bounded and unanchored: an unbounded scheme run tried from
+    // every word boundary was quadratic on text such as "a.a.a.a..." (each start scanned to the end looking
+    // for "://"). A longer scheme still matches through its last 64 characters, and the userinfo runs stop
+    // at the next "/", which every later "://" contains, so the whole pattern is linear.
+    [GeneratedRegex(@"[a-z][a-z0-9+.-]{0,63}://[^\s/:@]+:[^\s/@]+@", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex UrlCredentials();
 
     [GeneratedRegex(
         @"(?:pass(?:word|wd|phrase)?|secret|token|api[_ -]?key|apikey|access[_ -]?key|private[_ -]?key|client[_ -]?secret|credential|auth)s?\W{0,3}(?:is\W{0,3})?(?<value>[A-Za-z0-9_\-+/=.]{16,})",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
-        matchTimeoutMilliseconds: 250)]
+        matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex KeyWordValue();
 }

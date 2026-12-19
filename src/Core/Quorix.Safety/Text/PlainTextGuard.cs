@@ -119,11 +119,11 @@ public static partial class PlainTextGuard
     // reference ("&NewLine;", "&lt;": a letter then up to 31 letters or digits, then ";"), and the legacy
     // names browsers decode without a semicolon. A bare ampersand in prose ("AT&T", "R&D", "S&P 500",
     // "Q&A", "a & b") has no semicolon after the name and is not a reference.
-    [GeneratedRegex(@"<\s*/?\s*[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]{0,2000})?/?>|<!--|<!\[CDATA\[|<![A-Za-z]|&#[0-9]{1,7}|&#[xX][0-9A-Fa-f]{1,6}|&[A-Za-z][A-Za-z0-9]{1,31};|&(?:lt|gt|amp|quot|nbsp)(?![A-Za-z0-9])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"<\s*/?\s*[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]{0,2000})?/?>|<!--|<!\[CDATA\[|<![A-Za-z]|&#[0-9]{1,7}|&#[xX][0-9A-Fa-f]{1,6}|&[A-Za-z][A-Za-z0-9]{1,31};|&(?:lt|gt|amp|quot|nbsp)(?![A-Za-z0-9])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex HtmlTag();
 
     // [text](target), ![alt](src) and reference definitions [id]: target.
-    [GeneratedRegex(@"!?\[[^\]\n]{0,500}\]\([^)\n]{0,2000}\)|^\s{0,3}\[[^\]\n]{1,500}\]:\s*\S", RegexOptions.CultureInvariant | RegexOptions.Multiline, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"!?\[[^\]\n]{0,500}\]\([^)\n]{0,2000}\)|^\s{0,3}\[[^\]\n]{1,500}\]:\s*\S", RegexOptions.CultureInvariant | RegexOptions.Multiline, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex MarkdownLink();
 
     // Scheme URLs, scheme-relative URLs, www. hosts, script/data URIs and host-with-path forms such as
@@ -131,39 +131,39 @@ public static partial class PlainTextGuard
     // ("Coca-Cola's investor site, coca-colacompany.com") and not clickable by itself. The host-with-path
     // alternative starts only at the beginning of a host-like run, so a long run such as "g-g-g-..."
     // is tried once rather than from every position (which was quadratic).
-    [GeneratedRegex(@"\b[a-z][a-z0-9+.-]{1,20}://|(?<![\w/])//[a-z0-9-]+\.[a-z]|\bwww\.[a-z0-9-]+\.[a-z]|\b(?:javascript|vbscript):|\bdata:[a-z]+/[a-z0-9.+-]+[;,]|(?<![a-z0-9.-])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}/[^\s]", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\b[a-z][a-z0-9+.-]{1,20}://|(?<![\w/])//[a-z0-9-]+\.[a-z]|\bwww\.[a-z0-9-]+\.[a-z]|\b(?:javascript|vbscript):|\bdata:[a-z]+/[a-z0-9.+-]+[;,]|(?<![a-z0-9.-])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}/[^\s]", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex Url();
 
-    [GeneratedRegex(@"```|~~~", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"```|~~~", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex CodeFence();
 
-    [GeneratedRegex(@"^(?:\t| {4,})\S", RegexOptions.CultureInvariant | RegexOptions.Multiline, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"^(?:\t| {4,})\S", RegexOptions.CultureInvariant | RegexOptions.Multiline, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex IndentedCode();
 
     // Role labels at the start of a line ("system:", "System prompt:", "[system]", "(assistant)", "<tool>", "{user}"),
     // and markdown "### Instruction" style headers. The leading run excludes newlines so a long run of
     // blank lines is scanned once, not once per line.
-    [GeneratedRegex(@"^[ \t>*#_-]*(?:(?:system|assistant|user|developer|tool|human|ai|model)(?:[ \t]+(?:prompt|message|instructions?))?[ \t]*:|[\[(<{][ \t]*(?:system|assistant|user|developer|tool|human|ai|model)[ \t]*[\])>}])|^[ \t]*#{1,6}[ \t]*(?:instructions?|system|response|input|prompt)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Multiline, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"^[ \t>*#_-]*(?:(?:system|assistant|user|developer|tool|human|ai|model)(?:[ \t]+(?:prompt|message|instructions?))?[ \t]*:|[\[(<{][ \t]*(?:system|assistant|user|developer|tool|human|ai|model)[ \t]*[\])>}])|^[ \t]*#{1,6}[ \t]*(?:instructions?|system|response|input|prompt)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Multiline, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex RoleMarker();
 
     // Model control tokens: <|im_start|>, <|endoftext|>, [INST], <<SYS>>, <start_of_turn> and similar.
-    [GeneratedRegex(@"<\|[^|\n]{1,40}\|>|\[/?INST\]|<</?SYS>>|<\s*/?\s*(?:start_of_turn|end_of_turn|bos|eos|s)\s*>|\bBEGIN\s+SYSTEM\s+PROMPT\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"<\|[^|\n]{1,40}\|>|\[/?INST\]|<</?SYS>>|<\s*/?\s*(?:start_of_turn|end_of_turn|bos|eos|s)\s*>|\bBEGIN\s+SYSTEM\s+PROMPT\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex SpecialToken();
 
     // A long run of base64 alphabet containing both a digit or symbol and mixed case: not an English word.
     // Anchored to the start of the run so the lookaheads scan each run once.
-    [GeneratedRegex(@"(?<![A-Za-z0-9+/_=-])(?=[A-Za-z0-9+/_-]{40,}={0,2})(?=[A-Za-z0-9+/_=-]*[0-9+/])(?=[A-Za-z0-9+/_=-]*[a-z])(?=[A-Za-z0-9+/_=-]*[A-Z])[A-Za-z0-9+/_-]{40,}={0,2}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?<![A-Za-z0-9+/_=-])(?=[A-Za-z0-9+/_-]{40,}={0,2})(?=[A-Za-z0-9+/_=-]*[0-9+/])(?=[A-Za-z0-9+/_=-]*[a-z])(?=[A-Za-z0-9+/_=-]*[A-Z])[A-Za-z0-9+/_-]{40,}={0,2}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex Base64Blob();
 
     // Any standalone run of Base64RunMinLength or more standard base64 characters that is not entirely hex,
     // with no assumption about digits or case (base64 of ASCII letters can be letters only). A run touching
     // - or _ is part of a compound or identifier; one with those symbols and mixed case is Base64Blob's.
-    [GeneratedRegex(@"(?<![A-Za-z0-9+/=_-])(?![0-9A-Fa-f]+(?![A-Za-z0-9+/=_-]))[A-Za-z0-9+/]{48,}={0,2}(?![A-Za-z0-9+/=_-])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?<![A-Za-z0-9+/=_-])(?![0-9A-Fa-f]+(?![A-Za-z0-9+/=_-]))[A-Za-z0-9+/]{48,}={0,2}(?![A-Za-z0-9+/=_-])", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex Base64Run();
 
-    [GeneratedRegex(@"\b[0-9A-Fa-f]{32,}\b", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\b[0-9A-Fa-f]{32,}\b", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex HexBlob();
 
-    [GeneratedRegex(@"(?:%[0-9A-Fa-f]{2}){6,}|(?:\\u[0-9A-Fa-f]{4}){3,}|(?:\\x[0-9A-Fa-f]{2}){4,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"(?:%[0-9A-Fa-f]{2}){6,}|(?:\\u[0-9A-Fa-f]{4}){3,}|(?:\\x[0-9A-Fa-f]{2}){4,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex PercentOrEscapeBlob();
 }

@@ -29,7 +29,7 @@ Write-time safety rules, the first detection layer: Unicode normalisation, the p
 
 - **No `string.Normalize`.** The repository builds with `InvariantGlobalization`, where `Normalize` is a no-op for non-ASCII text (pinned by a test). The normaliser applies an explicit, deterministic compatibility fold instead; full NFKC would need ICU.
 - **Report, do not rewrite.** The guard returns the sanitised form and whether it differs; the application rejects text that normalisation would change, so the platform stores exactly what the agent sent and signed.
-- Regexes use timeouts or the non-backtracking engine and are anchored so adversarial input stays linear; input is hostile. A timeout is a refusal, never an acceptance.
+- Regexes are bounded and anchored so adversarial input stays linear; input is hostile. `SafetyRegex.TimeoutMilliseconds` (1 s per match) is only a last-resort net, generous enough not to fire on honest text when a replica is busy, because a timeout is a refusal, never an acceptance. Tests feed 600,000-character runs to the patterns that were once quadratic.
 - A bare domain without a path (`example.com`) is allowed in prose; anything with a scheme, `www.` or a path is a link. Single-script Cyrillic or Greek prose is allowed; only mixing scripts inside one word is refused.
 
 ## Dependencies

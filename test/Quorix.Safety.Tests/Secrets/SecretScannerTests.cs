@@ -62,4 +62,27 @@ public sealed class SecretScannerTests
         SecretScanner.ShannonEntropy("aaaaaaaa").ShouldBe(0);
         SecretScanner.ShannonEntropy("abcd").ShouldBe(2, 1e-9);
     }
+
+    [Theory]
+    [InlineData("a.")]
+    [InlineData("g-")]
+    [InlineData("ab-cd.")]
+    public void GivenAVeryLongRunOfSchemeCharacters_WhenACredentialUrlFollows_ThenItIsFoundWithoutTimingOut(string unit)
+    {
+        // Before the scheme was bounded this was quadratic: about three seconds for 600,000 characters, so
+        // the match timed out instead of finding the credential.
+        string text = string.Concat(Enumerable.Repeat(unit, 600_000 / unit.Length)) + " https://user:hunter2@example.com/";
+
+        SafetyFinding? finding = SecretScanner.Scan(text);
+
+        finding.ShouldNotBeNull().Reason.ShouldBe(SafetyReason.Secret);
+    }
+
+    [Theory]
+    [InlineData("svn+ssh://deploy:s3cret@host")]
+    [InlineData("averyveryveryveryveryveryveryveryveryveryveryveryveryveryveryverylongscheme://u:p@host")]
+    public void GivenCredentialsAfterAnyScheme_WhenScanned_ThenTheyAreFound(string text)
+    {
+        SecretScanner.Scan(text).ShouldNotBeNull();
+    }
 }

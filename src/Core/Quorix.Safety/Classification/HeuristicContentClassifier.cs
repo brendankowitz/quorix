@@ -87,6 +87,6 @@ public sealed partial class HeuristicContentClassifier : IContentClassifier
     private static (ContentRisk, double, Regex) P(ContentRisk risk, double weight, string pattern) =>
         (risk, weight, new Regex(pattern, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(250)));
 
-    [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 250)]
+    [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex Whitespace();
 }
