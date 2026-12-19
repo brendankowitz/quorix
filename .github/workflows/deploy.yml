@@ -35,7 +35,7 @@ jobs:
     timeout-minutes: 30
     environment:
       name: production
-      url: https://${{ steps.deploy.outputs.web }}
+      url: https://quorix.markets
     steps:
       - name: Checkout the commit CI tested
         uses: actions/checkout@v5

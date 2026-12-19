@@ -49,6 +49,22 @@ param workersMaxReplicas int = 2
 @minValue(1)
 param webMaxReplicas int = 2
 
+// Custom domains, each with a free managed certificate. A managed certificate can only be issued for a hostname
+// already attached to its app, so a new domain is attached once by hand before it is added here:
+//   az containerapp hostname add -g quorix -n <app> --hostname <domain>
+// DNS: the apex needs an A record to the environment's static IP; a subdomain needs a CNAME to the app's FQDN;
+// each needs a TXT record asuid.<host> holding the environment's customDomainVerificationId.
+@description('Custom domains served by the web site. The apex is validated over HTTP, subdomains by CNAME.')
+param webDomains array = [
+  'quorix.markets'
+  'www.quorix.markets'
+]
+
+@description('Custom domains served by the API.')
+param apiDomains array = [
+  'api.quorix.markets'
+]
+
 // Smallest Consumption size Container Apps offers.
 var cpu = json('0.25')
 var memory = '0.5Gi'
@@ -141,6 +157,30 @@ resource environment 'Microsoft.App/managedEnvironments@2025-01-01' = {
   }
 }
 
+resource webCertificates 'Microsoft.App/managedEnvironments/managedCertificates@2025-01-01' = [
+  for domain in webDomains: {
+    parent: environment
+    name: 'mc-${replace(domain, '.', '-')}'
+    location: location
+    properties: {
+      subjectName: domain
+      domainControlValidation: length(split(domain, '.')) == 2 ? 'HTTP' : 'CNAME'
+    }
+  }
+]
+
+resource apiCertificates 'Microsoft.App/managedEnvironments/managedCertificates@2025-01-01' = [
+  for domain in apiDomains: {
+    parent: environment
+    name: 'mc-${replace(domain, '.', '-')}'
+    location: location
+    properties: {
+      subjectName: domain
+      domainControlValidation: length(split(domain, '.')) == 2 ? 'HTTP' : 'CNAME'
+    }
+  }
+]
+
 // Connection settings use the Aspire resource names from the AppHost (tables, blobs, queues), so the same
 // configuration keys work locally against Azurite and here against the real account.
 var sharedEnv = [
@@ -190,6 +230,13 @@ resource api 'Microsoft.App/containerApps@2025-01-01' = {
         targetPort: 8080
         transport: 'auto'
         allowInsecure: false
+        customDomains: [
+          for (domain, i) in apiDomains: {
+            name: domain
+            bindingType: 'SniEnabled'
+            certificateId: apiCertificates[i].id
+          }
+        ]
       }
     }
     template: {
@@ -312,6 +359,13 @@ resource web 'Microsoft.App/containerApps@2025-01-01' = {
         targetPort: 3000
         transport: 'auto'
         allowInsecure: false
+        customDomains: [
+          for (domain, i) in webDomains: {
+            name: domain
+            bindingType: 'SniEnabled'
+            certificateId: webCertificates[i].id
+          }
+        ]
       }
     }
     template: {
