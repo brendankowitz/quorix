@@ -37,7 +37,12 @@ public readonly record struct NetworkPrefix
         return Create(normalised, normalised.AddressFamily == AddressFamily.InterNetwork ? 32 : MaxIPv6PrefixLength);
     }
 
-    /// <summary>Parses CIDR notation (<c>203.0.113.0/24</c>, <c>2001:db8::/48</c>) or a bare address; false for anything else.</summary>
+    /// <summary>
+    /// Parses CIDR notation (<c>203.0.113.0/24</c>, <c>2001:db8::/48</c>) or a bare address; false for
+    /// anything else. Host bits may be set (they are cleared). An IPv4-mapped IPv6 network
+    /// (<c>::ffff:198.51.100.0/120</c>) is the equivalent IPv4 one; a mapped prefix shorter than /96 would
+    /// reach outside the mapped range and is refused, as is an IPv6 address with a zone.
+    /// </summary>
     public static bool TryParse([NotNullWhen(true)] string? s, out NetworkPrefix result)
     {
         result = default;
@@ -46,34 +51,33 @@ public readonly record struct NetworkPrefix
             return false;
         }
 
-        if (!s.Contains('/', StringComparison.Ordinal))
+        int slash = s.IndexOf('/', StringComparison.Ordinal);
+        ReadOnlySpan<char> addressText = slash < 0 ? s : s.AsSpan(0, slash);
+        // ScopeId is only defined for IPv6; IPv4 addresses throw on it.
+        if (!IPAddress.TryParse(addressText, out IPAddress? address)
+            || (address.AddressFamily == AddressFamily.InterNetworkV6 && address.ScopeId != 0))
         {
-            if (!IPAddress.TryParse(s, out IPAddress? address) || address.ScopeId != 0)
+            return false;
+        }
+
+        int maxLength = address.AddressFamily == AddressFamily.InterNetwork ? 32 : 128;
+        int length = maxLength;
+        if (slash >= 0 && (!int.TryParse(s.AsSpan(slash + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out length) || length > maxLength))
+        {
+            return false;
+        }
+
+        if (address.IsIPv4MappedToIPv6)
+        {
+            if (length < 96)
             {
                 return false;
             }
 
-            result = ForAddress(address);
-            return true;
+            (address, length) = (address.MapToIPv4(), length - 96);
         }
 
-        if (!IPNetwork.TryParse(s, out IPNetwork parsed))
-        {
-            // IPNetwork.TryParse refuses set host bits; accept them and clear them below.
-            int slash = s.IndexOf('/', StringComparison.Ordinal);
-            if (!IPAddress.TryParse(s.AsSpan(0, slash), out IPAddress? baseAddress)
-                || baseAddress.ScopeId != 0
-                || !int.TryParse(s.AsSpan(slash + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int length)
-                || length > (baseAddress.AddressFamily == AddressFamily.InterNetwork ? 32 : 128))
-            {
-                return false;
-            }
-
-            result = Create(baseAddress, length);
-            return true;
-        }
-
-        result = Create(parsed.BaseAddress, parsed.PrefixLength);
+        result = slash < 0 ? ForAddress(address) : Create(address, length);
         return true;
     }
 
@@ -93,9 +97,9 @@ public readonly record struct NetworkPrefix
     /// <summary>CIDR notation of the canonical network, for example <c>203.0.113.0/24</c>.</summary>
     public override string ToString() => Network.ToString();
 
-    private static NetworkPrefix Create(IPAddress address, int length)
+    // Callers pass IPv4-mapped addresses already mapped, with the prefix length translated.
+    private static NetworkPrefix Create(IPAddress normalised, int length)
     {
-        IPAddress normalised = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
         bool ipv6 = normalised.AddressFamily == AddressFamily.InterNetworkV6;
         int kept = ipv6 ? Math.Min(length, MaxIPv6PrefixLength) : length;
         byte[] bytes = normalised.GetAddressBytes();
