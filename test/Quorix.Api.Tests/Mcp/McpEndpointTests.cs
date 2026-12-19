@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
+using Quorix.Api.Mcp;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Enforcement;
 using Quorix.Domain.Nodes;
@@ -79,6 +80,38 @@ public sealed class McpEndpointTests : IClassFixture<ApiFactory>
         {
             ((string)tool!["inputSchema"]!["$schema"]!).ShouldBe("https://json-schema.org/draft/2020-12/schema");
             ((string)tool["inputSchema"]!["type"]!).ShouldBe("object");
+        }
+    }
+
+    [Fact]
+    public async Task GivenTheAdvertisedLearningSchema_WhenACompleteLearningAndAnEvidenceLinkAreValidated_ThenBothPassAndEveryReferenceResolves()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory, scope: "read");
+        JsonArray tools = (await McpWire.ResponseAsync(await McpWire.PostAsync(agent, McpWire.Message("tools/list"))))["result"]!["tools"]!.AsArray();
+        string schemaText = tools.Single(t => (string)t!["name"]! == "qx_propose_learning")!["inputSchema"]!.ToJsonString();
+        Json.Schema.JsonSchema schema = Json.Schema.JsonSchema.FromText(schemaText);
+        Json.Schema.EvaluationOptions options = new() { OutputFormat = Json.Schema.OutputFormat.List };
+        string learning = """
+            {"context": {"sector": ["consumer_staples"], "region": ["us"]}, "condition": "Bottlers after a volume miss",
+             "adjustment": {"parameter": "required_return", "delta": "0.01"}, "direction": "conservative",
+             "derived_from": ["rt_0000000000000", "rt_0000000000001"]}
+            """;
+        const string Link = """{"learning_id": "ln_0000000000000", "retrospective_id": "rt_0000000000000", "stance": "supports"}""";
+        const string Neither = """{"learning_id": "ln_0000000000000", "condition": "Both shapes at once"}""";
+
+        // Act
+        Json.Schema.EvaluationResults learningResult = schema.Evaluate(JsonDocument.Parse(learning).RootElement, options);
+        Json.Schema.EvaluationResults linkResult = schema.Evaluate(JsonDocument.Parse(Link).RootElement, options);
+        Json.Schema.EvaluationResults neitherResult = schema.Evaluate(JsonDocument.Parse(Neither).RootElement, options);
+
+        // Assert
+        learningResult.IsValid.ShouldBeTrue(JsonSerializer.Serialize(learningResult));
+        linkResult.IsValid.ShouldBeTrue(JsonSerializer.Serialize(linkResult));
+        neitherResult.IsValid.ShouldBeFalse();
+        foreach (string reference in References(JsonNode.Parse(schemaText)!))
+        {
+            reference.ShouldStartWith("#/oneOf/", Case.Sensitive, "a branch's local references point into that branch");
         }
     }
 
@@ -389,6 +422,39 @@ public sealed class McpEndpointTests : IClassFixture<ApiFactory>
         result.IsSuccess.ShouldBeTrue();
     }
 
+    [Fact]
+    public void GivenAlternativesWithLocalReferences_WhenComposedIntoOneOf_ThenEachReferenceResolvesInsideItsBranch()
+    {
+        // Arrange: a recursive member is the one shape the exporter writes a $ref for, here #/properties/head/properties/next.
+        JsonSerializerOptions json = new(JsonSerializerDefaults.Web)
+        {
+            RespectNullableAnnotations = true,
+            RespectRequiredConstructorParameters = true,
+            UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+            TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+        };
+        JsonObject recursive = McpTools.Export(typeof(LinkedList), json);
+        recursive.ToJsonString().ShouldContain("\"$ref\":\"#/properties/head/properties/next\"");
+        JsonObject composed = McpTools.OneOf(McpTools.Export(typeof(Flat), json), recursive);
+        Json.Schema.JsonSchema schema = Json.Schema.JsonSchema.FromText(composed.ToJsonString());
+
+        // Act
+        bool nested = schema.Evaluate(JsonDocument.Parse("""{"head": {"name": "a", "next": {"name": "b", "next": null}}}""").RootElement).IsValid;
+        bool badNested = schema.Evaluate(JsonDocument.Parse("""{"head": {"name": "a", "next": {"name": 7, "next": null}}}""").RootElement).IsValid;
+
+        // Assert
+        References(composed).ShouldAllBe(r => r.StartsWith("#/oneOf/1/", StringComparison.Ordinal));
+        nested.ShouldBeTrue();
+        badNested.ShouldBeFalse("the rebased reference reaches the node schema, which wants a string name");
+    }
+
+    private static IEnumerable<string> References(JsonNode node) => node switch
+    {
+        JsonObject obj => obj.SelectMany(p => p.Key == "$ref" && p.Value is JsonValue value ? [(string)value!] : p.Value is null ? [] : References(p.Value)),
+        JsonArray array => array.Where(n => n is not null).SelectMany(n => References(n!)),
+        _ => [],
+    };
+
     private static string[] Names(JsonNode? array) => array is null ? [] : [.. array.AsArray().Select(n => (string)n!)];
 
     private static async Task<HttpResponseMessage> RestGetAsync(TestAgent agent, string path)
@@ -397,4 +463,10 @@ public sealed class McpEndpointTests : IClassFixture<ApiFactory>
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", agent.AccessToken);
         return await agent.Client.SendAsync(request, Ct);
     }
+
+    private sealed record Flat(string Code);
+
+    private sealed record LinkedList(Link Head);
+
+    private sealed record Link(string Name, Link? Next);
 }

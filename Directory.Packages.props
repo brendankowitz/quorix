@@ -102,6 +102,8 @@
     <PackageVersion Include="Microsoft.Testing.Extensions.TrxReport" Version="2.5.3" />
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
+    <!-- A JSON Schema 2020-12 validator, to check the MCP tools' advertised input schemas against real input. -->
+    <PackageVersion Include="JsonSchema.Net" Version="9.7.3" />
   </ItemGroup>
 
 </Project>

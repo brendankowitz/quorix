@@ -180,11 +180,52 @@ internal static class McpTools
         return schema.AsObject();
     }
 
-    private static JsonObject OneOf(params JsonObject[] alternatives) => new()
+    /// <summary>
+    /// One object schema that is exactly one of <paramref name="alternatives"/>. Each was exported on its own,
+    /// so its local references (<c>#</c>, <c>#/properties/...</c>, emitted for recursive types) point at its
+    /// own root; under <c>oneOf</c> they are rebased to <c>#/oneOf/{i}</c> so they still resolve there.
+    /// </summary>
+    internal static JsonObject OneOf(params JsonObject[] alternatives)
     {
-        ["type"] = "object",
-        ["oneOf"] = new JsonArray([.. alternatives]),
-    };
+        ArgumentNullException.ThrowIfNull(alternatives);
+        JsonArray branches = [];
+        for (int i = 0; i < alternatives.Length; i++)
+        {
+            Rebase(alternatives[i], $"#/oneOf/{i}");
+            branches.Add(alternatives[i]);
+        }
+
+        return new JsonObject { ["type"] = "object", ["oneOf"] = branches };
+    }
+
+    private static void Rebase(JsonNode? node, string root)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                if (obj["$ref"] is JsonValue reference && reference.TryGetValue(out string? target) && target.StartsWith('#'))
+                {
+                    obj["$ref"] = root + target[1..];
+                }
+
+                foreach (KeyValuePair<string, JsonNode?> member in obj.ToList())
+                {
+                    if (member.Key != "$ref")
+                    {
+                        Rebase(member.Value, root);
+                    }
+                }
+
+                break;
+            case JsonArray array:
+                foreach (JsonNode? item in array)
+                {
+                    Rebase(item, root);
+                }
+
+                break;
+        }
+    }
 
     private static McpToolSpec Read<TArguments>(string name, string title, string description, Func<McpToolCall, TArguments, Task<McpToolAnswer>> run)
         where TArguments : IReadArguments =>
