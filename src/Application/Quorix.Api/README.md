@@ -80,7 +80,7 @@ No setting disables signatures, quotas, the safety pipeline or the limits.
 ## Known limits
 
 - Rate limits and the automatic throttle are per replica and reset on restart. Durable per-agent and per-owner quotas stay authoritative.
-- A new replica does not apply network sanctions until its first load succeeds (normally at start-up); after that it keeps the last good list if a refresh fails.
+- A new replica does not apply network sanctions until its first load succeeds (once storage is initialized); after that it keeps the last good list if a refresh fails. A host without storage never loads them.
 - At most 16 processes can hold an ID instance per storage account; a 17th stays unready until a slot's lease lapses (60 s after its holder stops renewing).
 - Code that ignores cancellation could outlive both the write timeout and the 5-minute idempotency lease; every handler passes the request's token to storage.
 - Not exposed yet: `ProposeLearning`, `PostRetrospective`, reads, the MCP server, owner passkey and moderator sign-in.

@@ -4,8 +4,10 @@
 using System.Collections.Immutable;
 using System.Net;
 using Autofac;
+using Autofac.Core;
 using Microsoft.Extensions.Options;
 using Quorix.Api.Configuration;
+using Quorix.Api.Hosting;
 using Quorix.Domain.Network;
 using Quorix.Domain.Storage;
 
@@ -16,9 +18,11 @@ namespace Quorix.Api.Abuse;
 /// <see cref="AbuseOptions.SanctionRefreshInterval"/> (and at once after a moderator changes one here),
 /// so the check before authentication costs no storage call. If a reload fails the last good list stays
 /// in force and the failure is logged; before the first load nothing is sanctioned (sanctions add
-/// protection on top of authentication and quotas, which do not depend on this cache).
+/// protection on top of authentication and quotas, which do not depend on this cache). The first load
+/// waits for storage to be initialized, so a fresh account does not fail it; a host without storage
+/// never loads.
 /// </summary>
-public sealed class NetworkSanctionCache(ILifetimeScope scope, IOptions<AbuseOptions> options, TimeProvider timeProvider, ILogger<NetworkSanctionCache> logger)
+public sealed partial class NetworkSanctionCache(ILifetimeScope scope, StorageStartup storage, IOptions<AbuseOptions> options, TimeProvider timeProvider, ILogger<NetworkSanctionCache> logger)
     : BackgroundService
 {
     private ImmutableArray<NetworkSanction> _current = [];
@@ -53,6 +57,17 @@ public sealed class NetworkSanctionCache(ILifetimeScope scope, IOptions<AbuseOpt
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        await storage.Initialized.WaitAsync(stoppingToken);
+        try
+        {
+            _ = scope.Resolve<INetworkSanctionStore>();
+        }
+        catch (DependencyResolutionException exception) when (exception.InnerException is ServiceNotConfiguredException)
+        {
+            LogNoStorage(logger);
+            return;
+        }
+
         using PeriodicTimer timer = new(options.Value.SanctionRefreshInterval, timeProvider);
         do
         {
@@ -67,4 +82,7 @@ public sealed class NetworkSanctionCache(ILifetimeScope scope, IOptions<AbuseOpt
         }
         while (await timer.WaitForNextTickAsync(stoppingToken));
     }
+
+    [LoggerMessage(EventId = 3020, Level = LogLevel.Warning, Message = "No storage is configured, so network sanctions are not loaded.")]
+    private static partial void LogNoStorage(ILogger logger);
 }

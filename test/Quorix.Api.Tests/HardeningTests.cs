@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Quorix.Api.Hosting;
 using Quorix.Api.Idempotency;
@@ -54,6 +55,26 @@ public sealed class HardeningTests
         health.StatusCode.ShouldBe(HttpStatusCode.OK);
         alive.StatusCode.ShouldBe(HttpStatusCode.OK);
         ready.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+    }
+
+    [Fact]
+    public async Task GivenProductionWithoutStorage_WhenTheHostRuns_ThenNoBackgroundServiceLogsAnError()
+    {
+        // Arrange
+        using NoStorageFactory factory = new();
+        using HttpClient client = factory.CreateClient();
+
+        // Act
+        using HttpResponseMessage health = await client.GetAsync(new Uri("/health", UriKind.Relative), Ct);
+        for (int attempt = 0; attempt < 40 && !factory.Logs.Messages.Any(m => m.Category.EndsWith("NetworkSanctionCache", StringComparison.Ordinal)); attempt++)
+        {
+            await Task.Delay(25, Ct);
+        }
+
+        // Assert
+        health.StatusCode.ShouldBe(HttpStatusCode.OK);
+        factory.Logs.Messages.ShouldContain(m => m.Category.EndsWith("NetworkSanctionCache", StringComparison.Ordinal) && m.Level == LogLevel.Warning);
+        factory.Logs.Messages.ShouldNotContain(m => m.Level >= LogLevel.Error);
     }
 
     [Fact]
@@ -484,10 +505,13 @@ public sealed class HardeningTests
     /// <summary>Production with no storage, no instance and no connection strings: only the probes can answer.</summary>
     private sealed class NoStorageFactory : WebApplicationFactory<Program>
     {
+        public CapturingLoggerProvider Logs { get; } = new();
+
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Production");
             builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(new Dictionary<string, string?>()));
+            builder.ConfigureLogging(logging => logging.AddProvider(Logs));
         }
     }
 }
