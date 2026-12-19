@@ -13,7 +13,9 @@ namespace Quorix.Application.Infrastructure;
 /// process that mints IDs in the same <see cref="Pool"/> (API replicas and workers) runs one, so no two
 /// running processes share an instance and so no two can mint the same <see cref="QxId"/>.
 /// <list type="bullet">
-/// <item>Leases last <see cref="LeaseDuration"/> and are renewed every <see cref="RenewEvery"/>.</item>
+/// <item>Leases last <see cref="LeaseDuration"/> and are renewed every <see cref="RenewEvery"/>; a renewal
+/// never moves the expiry earlier, and a release never below the highest timestamp granted plus the margin,
+/// so a clock that steps back cannot hand a successor milliseconds this process already used.</item>
 /// <item>The instance is offered only until <see cref="SafetyMargin"/> before the lease's expiry, so a
 /// process whose renewals fail stops minting before another can claim the slot, even with clock skew
 /// between them up to the margin; and because IDs carry their millisecond, the two never overlap.</item>
@@ -40,23 +42,33 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
     private readonly Lock _gate = new();
     private Versioned<InstanceSlotLease>? _held;
     private DateTimeOffset _validFrom;
+    private DateTimeOffset _highestGranted;
 
     /// <summary>True while this process may mint IDs.</summary>
     public bool IsHolding => TryGetInstance(out _);
 
-    /// <summary>The instance this process may stamp on IDs minted now.</summary>
-    public bool TryGetInstance(out int instance) => TryGetInstance(timeProvider.GetUtcNow(), out instance);
+    /// <summary>The instance this process may stamp on IDs minted now. A check only: it grants nothing.</summary>
+    public bool TryGetInstance(out int instance) => Check(timeProvider.GetUtcNow(), grant: false, out instance);
 
     /// <summary>
     /// The instance for IDs stamped at <paramref name="at"/>: held, <paramref name="at"/> no earlier than
     /// the acquisition that is held now, and at least <see cref="SafetyMargin"/> before the lease's expiry.
+    /// The generator asks right before stamping, so <paramref name="at"/> is recorded as granted:
+    /// <see cref="ReleaseAsync"/> never shortens the lease below the highest granted timestamp.
     /// </summary>
-    public bool TryGetInstance(DateTimeOffset at, out int instance)
+    public bool TryGetInstance(DateTimeOffset at, out int instance) => Check(at, grant: true, out instance);
+
+    private bool Check(DateTimeOffset at, bool grant, out int instance)
     {
         lock (_gate)
         {
             if (_held is { } held && at >= _validFrom && at < held.Value.ExpiresAt - SafetyMargin)
             {
+                if (grant && at > _highestGranted)
+                {
+                    _highestGranted = at;
+                }
+
                 instance = held.Value.Slot;
                 return true;
             }
@@ -80,7 +92,10 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
         {
             if (held is not null && now < held.Value.ExpiresAt)
             {
-                Versioned<InstanceSlotLease>? renewed = await store.TryRenewAsync(held.Value with { ExpiresAt = now + LeaseDuration }, held.Version, cancellationToken);
+                // Never earlier than the lease being renewed: every timestamp granted under it is at least
+                // SafetyMargin before its expiry, and a clock that stepped back must not pull that in.
+                DateTimeOffset expiresAt = Max(now + LeaseDuration, held.Value.ExpiresAt);
+                Versioned<InstanceSlotLease>? renewed = await store.TryRenewAsync(held.Value with { ExpiresAt = expiresAt }, held.Version, cancellationToken);
                 if (renewed is not null)
                 {
                     Renew(held, renewed);
@@ -134,23 +149,27 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
     }
 
     /// <summary>
-    /// Stops minting and shortens the held lease to <see cref="SafetyMargin"/> from now, so another process
-    /// can take the slot soon but not at once: a successor whose clock runs behind ours could otherwise mint
-    /// IDs in milliseconds this process already used. The row is never deleted.
+    /// Stops minting and shortens the held lease to <see cref="SafetyMargin"/> after the later of now and the
+    /// highest timestamp granted under it (never past its current expiry), so another process can take the
+    /// slot soon but not at once: a successor whose clock runs behind ours, or a clock of ours that stepped
+    /// back after minting, could otherwise let it mint IDs in milliseconds this process already used. The row
+    /// is never deleted.
     /// </summary>
     public async Task ReleaseAsync()
     {
         Versioned<InstanceSlotLease>? held;
+        DateTimeOffset highestGranted;
         lock (_gate)
         {
-            (held, _held) = (_held, null);
+            (held, _held, highestGranted) = (_held, null, _highestGranted);
         }
 
         if (held is not null)
         {
+            DateTimeOffset expiresAt = Min(Max(timeProvider.GetUtcNow(), highestGranted) + SafetyMargin, held.Value.ExpiresAt);
             try
             {
-                await store.TryRenewAsync(held.Value with { ExpiresAt = timeProvider.GetUtcNow() + SafetyMargin }, held.Version, CancellationToken.None);
+                await store.TryRenewAsync(held.Value with { ExpiresAt = expiresAt }, held.Version, CancellationToken.None);
             }
             catch (Exception exception)
             {
@@ -163,7 +182,7 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
     {
         lock (_gate)
         {
-            (_held, _validFrom) = (claimed, validFrom);
+            (_held, _validFrom, _highestGranted) = (claimed, validFrom, DateTimeOffset.MinValue);
         }
     }
 
@@ -178,6 +197,10 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
             }
         }
     }
+
+    private static DateTimeOffset Max(DateTimeOffset a, DateTimeOffset b) => a > b ? a : b;
+
+    private static DateTimeOffset Min(DateTimeOffset a, DateTimeOffset b) => a < b ? a : b;
 
     private void Drop()
     {

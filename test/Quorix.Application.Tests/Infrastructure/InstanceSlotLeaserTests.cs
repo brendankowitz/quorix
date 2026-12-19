@@ -187,6 +187,59 @@ public sealed class InstanceSlotLeaserTests
         late.IsHolding.ShouldBeTrue();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenIdsMintedBeforeTheClockSteppedBack_WhenTheSlotIsReleasedOrRenewedThenAbandoned_ThenASuccessorNeverMintsInThoseMilliseconds(bool release)
+    {
+        // Arrange: one free slot. The first holder's clock ran ten minutes ahead, minted, then stepped back.
+        FakeInstanceSlotStore store = new();
+        DateTimeOffset ahead = Start.AddMinutes(10);
+        ManualClock firstClock = new() { UtcNow = ahead };
+        InstanceSlotLeaser first = Leaser(store, firstClock);
+        await first.TickAsync(Ct);
+        first.TryGetInstance(out int slot).ShouldBeTrue();
+        foreach (int other in Enumerable.Range(0, QxId.MaxInstance + 1).Where(s => s != slot))
+        {
+            store.Steal(InstanceSlotLeaser.Pool, other, Start.AddDays(1));
+        }
+
+        QxId issued = new QxIdGenerator(firstClock, first).NewId();
+        firstClock.UtcNow = Start;
+
+        // Act: released on shutdown, or renewed once and then the process dies.
+        if (release)
+        {
+            await first.ReleaseAsync();
+        }
+        else
+        {
+            await first.TickAsync(Ct);
+        }
+
+        FakeTimeProvider successorClock = new(Start);
+        InstanceSlotLeaser successor = Leaser(store, successorClock);
+        bool mintsInIssuedMillisecond = false;
+        while (successorClock.GetUtcNow() <= issued.Timestamp.AddMinutes(1))
+        {
+            await successor.TickAsync(Ct);
+            mintsInIssuedMillisecond |= successor.TryGetInstance(issued.Timestamp, out _);
+            successorClock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        // Assert: the successor got the slot eventually, but never for the millisecond already used.
+        successor.TryGetInstance(out int taken).ShouldBeTrue();
+        taken.ShouldBe(slot);
+        mintsInIssuedMillisecond.ShouldBeFalse();
+    }
+
     private static InstanceSlotLeaser Leaser(FakeInstanceSlotStore store, TimeProvider clock) =>
         new(store, clock, NullLogger<InstanceSlotLeaser>.Instance);
+
+    private sealed class ManualClock : TimeProvider
+    {
+        public DateTimeOffset UtcNow { get; set; }
+
+        public override DateTimeOffset GetUtcNow() => UtcNow;
+    }
 }
