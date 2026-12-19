@@ -74,11 +74,11 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
 
     /// <summary>
     /// The verdicts recorded on the latest <see cref="MaxHistoryVersions"/> versions of the thesis, with
-    /// their claims, in version order. A revision keeps its earlier versions' verdicts (INV-6), so track
-    /// records (scorecards, base rates, an instrument's record, recent resolutions) read this; current
-    /// lists and consensus use the latest version. One range read for the verdicts plus one read per earlier
-    /// version that has one, so at most <see cref="MaxHistoryVersions"/> reads per thesis; verdicts on older
-    /// versions are left out of those records.
+    /// their claims, in version order. A revision keeps its earlier versions' verdicts (INV-6); the market map's
+    /// recently resolved list reads this (track records come from the maintained tallies,
+    /// <see cref="ITrackRecordStore"/>, which count every version). One range read for the verdicts plus one read
+    /// per earlier version that has one, so at most <see cref="MaxHistoryVersions"/> reads per thesis; verdicts on
+    /// older versions are left out of that list.
     /// </summary>
     public async Task<IReadOnlyList<ResolvedClaim>> HistoryAsync(Thesis latest, CancellationToken cancellationToken)
     {

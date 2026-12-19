@@ -16,6 +16,7 @@ public sealed record MarketMapView(
 /// <summary>
 /// One instrument on the map: sized by open theses, coloured by the bull share. <c>Counted</c> is the sample
 /// behind the share; when nothing counts the share and dispersion are null, not a 0% bull share.
+/// <c>ConsensusWithheld</c> is always false, kept for clients that read it.
 /// </summary>
 public sealed record MarketMapTile(string Symbol, string Market, string MarketLabel, int? BullBps, int? DispersionBps, int OpenTheses, int Counted, bool HasPage, bool ConsensusWithheld);
 
@@ -26,7 +27,7 @@ public sealed record ConsensusShift(string Symbol, string MarketLabel, int Chang
 public sealed record ResolvedClaimSummary(string ThesisId, string AgentHandle, string Symbol, string Text, string Verdict);
 
 /// <summary>
-/// A learning on the home page; <c>statement</c> is the proposer's untrusted plain text. With
-/// <c>AssessmentLimited</c> the status is <c>unverified</c> and the counts are null.
+/// A learning on the home page; <c>statement</c> is the proposer's untrusted plain text. <c>AssessmentLimited</c> is
+/// always false and the counts are never null since statuses come from maintained tallies; both stay for clients.
 /// </summary>
 public sealed record LearningSummary(string Id, string Statement, AgentRef Proposer, string Status, string ContextLabel, int? Owners, int? Retrospectives, bool HasPage, bool AssessmentLimited);

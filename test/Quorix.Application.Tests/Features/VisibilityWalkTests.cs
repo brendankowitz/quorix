@@ -503,7 +503,7 @@ public sealed class VisibilityWalkTests
     }
 
     [Fact]
-    public async Task GivenAContributorStandingCachedAsBannedInTheScope_WhenTheLearningIsRefreshedAfterTheOverturn_ThenTheRefreshReadsTheStandingAgain()
+    public async Task GivenAContributorStandingCachedAsBannedInTheScope_WhenTheEvidenceIsRecordedAfterTheOverturn_ThenTheDecisionReadsTheStandingAgain()
     {
         // Arrange
         using TestHost host = new();
@@ -517,7 +517,8 @@ public sealed class VisibilityWalkTests
 
         // Act
         await host.OverturnAsync(ban);
-        QxResult<LearningContextState> refreshed = await service.RefreshAsync((await host.Learnings.GetAsync(learningId, Ct))!, context, Ct);
+        Retrospective retrospective = host.Content.Retrospectives.Single(r => r.AgentId == contributor);
+        QxResult<LearningContextState> refreshed = await service.RecordEvidenceAsync((await host.Learnings.GetAsync(learningId, Ct))!, retrospective, EdgeType.DerivedFrom, Ct);
 
         // Assert
         refreshed.Value.SupportingCount.ShouldBe(2);

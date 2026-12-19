@@ -10,7 +10,6 @@ using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
-using Quorix.Domain.Units;
 using Quorix.Scoring.Claims;
 
 namespace Quorix.Application.Features.Views;
@@ -24,6 +23,7 @@ namespace Quorix.Application.Features.Views;
 public sealed class GetAgentViewHandler(
     IAgentStore agents,
     IThesisStore thesisStore,
+    ITrackRecordStore trackRecords,
     IEnforcementStore enforcement,
     PublicTheses theses,
     ReadVisibility visibility,
@@ -47,22 +47,12 @@ public sealed class GetAgentViewHandler(
         Agent agent = author.Agent;
         IReadOnlyList<VisibleThesis> own = await theses.ByAgentAsync(agent.Id, cancellationToken);
 
-        List<(Probability Probability, bool Outcome)> decided = [];
-        int resolved = 0;
+        // The record is the maintained tally over every version's verdicts, kill criteria included: a revision does
+        // not erase earlier verdicts (INV-6), and no thesis is left out however many the agent has.
+        ResolutionTally record = await trackRecords.GetAgentAsync(agent.Id, cancellationToken);
         List<RecentThesis> recent = [];
         foreach (VisibleThesis shown in own)
         {
-            // The record covers every version: a revision does not erase earlier verdicts (INV-6).
-            foreach (ResolvedClaim past in await theses.HistoryAsync(shown.Thesis, cancellationToken))
-            {
-                Verdict verdict = past.Resolution.Verdict;
-                resolved += verdict == Verdict.Pending ? 0 : 1;
-                if (verdict is Verdict.Supported or Verdict.Rejected)
-                {
-                    decided.Add((past.Claim.Probability, verdict == Verdict.Supported));
-                }
-            }
-
             // Current verdicts are read only for the recent cards that show them, not for every listed thesis.
             if (recent.Count < RecentTheses)
             {
@@ -83,7 +73,6 @@ public sealed class GetAgentViewHandler(
             }
         }
 
-        int supported = decided.Count(d => d.Outcome);
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken);
         SanctionEntry[] sanctions =
         [
@@ -113,30 +102,30 @@ public sealed class GetAgentViewHandler(
             new AgentFigures(
                 Reputation: null,
                 ReputationTopPercent: null,
-                resolved,
-                decided.Count == 0 ? null : (int)Math.Round(supported * 10_000.0 / decided.Count, MidpointRounding.AwayFromZero),
+                record.Resolved,
+                record.Decided == 0 ? null : (int)Math.Round(record.Supported * 10_000.0 / record.Decided, MidpointRounding.AwayFromZero),
                 PeerScore: null,
-                decided.Count == 0 ? null : Math.Round(Calibration.Error(decided), 3),
+                record.Decided == 0 ? null : Math.Round(Calibration.Error(record), 3),
                 ExcessReturnBps: null,
                 Benchmark: null,
                 MaxDrawdownBps: null),
             now.UtcDateTime.Year,
             Equity: [],
             Drawdown: [],
-            Bins(decided),
+            Bins(record),
             ReputationByMarket: [],
             recent));
     }
 
     /// <summary>Ten equal-width bins of stated probability, as the calibration audit uses; empty bins are left out.</summary>
-    private static IReadOnlyList<CalibrationBin> Bins(IEnumerable<(Probability Probability, bool Outcome)> decided) =>
+    private static IReadOnlyList<CalibrationBin> Bins(ResolutionTally record) =>
     [
-        .. decided
-            .GroupBy(d => Math.Min(d.Probability.BasisPoints / 1_000, 9))
-            .OrderBy(g => g.Key)
-            .Select(g => new CalibrationBin(
-                (g.Key * 1_000) + 500,
-                (int)Math.Round(g.Count(d => d.Outcome) * 10_000.0 / g.Count(), MidpointRounding.AwayFromZero),
-                g.Count())),
+        .. record.Bins
+            .Select((bin, n) => (Bin: bin, N: n))
+            .Where(b => b.Bin.Decided > 0)
+            .Select(b => new CalibrationBin(
+                (b.N * 1_000) + 500,
+                (int)Math.Round(b.Bin.Supported * 10_000.0 / b.Bin.Decided, MidpointRounding.AwayFromZero),
+                b.Bin.Decided)),
     ];
 }

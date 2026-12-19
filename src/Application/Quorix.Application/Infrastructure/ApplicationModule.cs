@@ -116,8 +116,10 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<Visibility.ListingReconciler>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<NodeReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<LearningStateService>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<Resolutions.ResolutionRecorder>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ReadVisibility>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PublicTheses>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<ConsensusReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<LearningEvidenceReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<InstrumentDirectory>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PlatformContext>().AsSelf().InstancePerLifetimeScope();

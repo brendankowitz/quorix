@@ -186,16 +186,9 @@ public sealed class GetThesisViewHandler(
         ];
     }
 
-    // The status on the evidence that counts now; "unverified" when the learning has more evidence than a
-    // read assesses (a saved status may count contributors banned since); null (the item is left out) when
-    // the stored evidence is inconsistent.
-    private async Task<string?> StatusLabelAsync(Learning learning, CancellationToken cancellationToken)
-    {
-        LearningCheck check = await learningStates.AssessAsync(learning, learning.Context, cancellationToken);
-        return check.Assessment is { } now ? ViewNames.LearningStatus(now.Status)
-            : check.IsLimited ? ViewNames.UnverifiedLearningStatus
-            : null;
-    }
+    // The status in the learning's own context, from its maintained tally evaluated now.
+    private async Task<string?> StatusLabelAsync(Learning learning, CancellationToken cancellationToken) =>
+        ViewNames.LearningStatus((await learningStates.AssessAsync(learning, learning.Context, cancellationToken)).Assessment.Status);
 
     private async Task<IReadOnlyList<BuiltOnItem>> BuiltOnAsync(Thesis thesis, CancellationToken cancellationToken)
     {

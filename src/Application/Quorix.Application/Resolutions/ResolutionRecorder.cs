@@ -1,0 +1,69 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Application.Reads;
+using Quorix.Application.Standing;
+using Quorix.Application.Visibility;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Resolutions;
+
+/// <summary>
+/// Records a claim's final verdict and brings the projections that count it in line: the author's track record, the
+/// author's record on the instrument (and the instrument's, while the author is shown), and the thesis's direction
+/// entry (a supported kill criterion closes the thesis). Every step is idempotent, so the resolver's at-least-once
+/// delivery, a replay after a crash part way, or the rebuild job (<see cref="ApplyAsync"/>) counts each verdict exactly
+/// once: the stores keep a marker per applied claim in the same transaction as the counts.
+/// </summary>
+public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore trackRecords, ListingReconciler listings, StandingReader standing)
+{
+    /// <summary>
+    /// Records <paramref name="resolution"/> (the first verdict stored for a claim is final) and applies the stored
+    /// verdict. Returns true when this call stored it.
+    /// </summary>
+    /// <exception cref="ArgumentException">The verdict is pending, or the thesis version is not stored.</exception>
+    public async Task<bool> RecordAsync(ClaimResolution resolution, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(resolution);
+        bool recorded = await theses.TryRecordResolutionAsync(resolution, cancellationToken);
+
+        // The verdict stored first wins; apply that one, not this call's, so a race of two resolvers counts one verdict.
+        ClaimResolution kept = (await theses.GetResolutionsAsync(resolution.Thesis, cancellationToken)).FirstOrDefault(r => r.ClaimId == resolution.ClaimId)
+            ?? throw new InvalidOperationException($"The verdict on claim {resolution.ClaimId} of {resolution.Thesis} was recorded but cannot be read.");
+        await ApplyAsync(kept, cancellationToken);
+        return recorded;
+    }
+
+    /// <summary>
+    /// Applies a stored final verdict to the track records, then reconciles the thesis's latest version (its direction
+    /// entry and the author's inclusion on the instrument). Safe to repeat.
+    /// </summary>
+    /// <exception cref="ArgumentException">The thesis version or the claim is not stored.</exception>
+    public async Task ApplyAsync(ClaimResolution kept, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(kept);
+        if (kept.Verdict == Verdict.Pending)
+        {
+            return;
+        }
+
+        Thesis version = await theses.GetAsync(kept.Thesis.Id, kept.Thesis.Version, cancellationToken)
+            ?? throw new ArgumentException($"Thesis version {kept.Thesis} is not stored.", nameof(kept));
+        Claim claim = version.Claims.FirstOrDefault(c => c.Id == kept.ClaimId)
+            ?? throw new ArgumentException($"Claim {kept.ClaimId} is not part of {kept.Thesis}.", nameof(kept));
+        await trackRecords.ApplyToAgentAsync(version.AgentId, kept, claim.Probability, cancellationToken);
+
+        // The verdict lands in the instrument's tally under the author's visibility decision as read now; the store keeps
+        // a newer decision already applied, and the reconciliation below re-reads the standing until it holds still.
+        standing.Invalidate(version.AgentId);
+        AgentStanding? author = await standing.GetAsync(version.AgentId, cancellationToken);
+        await trackRecords.ApplyToInstrumentAsync(
+            version.Instrument, version.AgentId, kept, claim.Probability, ReadVisibility.IsHiddenAuthor(author), author?.Generation ?? 0, cancellationToken);
+        if (await theses.GetAsync(kept.Thesis.Id, null, cancellationToken) is { } latest)
+        {
+            await listings.ReconcileAsync(latest, cancellationToken);
+        }
+    }
+}

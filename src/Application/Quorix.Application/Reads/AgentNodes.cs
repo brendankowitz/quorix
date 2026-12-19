@@ -203,13 +203,10 @@ public sealed class AgentNodes(
 
     private async Task<AgentNode> LearningAsync(NodeRef node, Learning learning, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
-        // The status on the evidence that counts now (a saved state can be stale after a ban); "unverified"
-        // when the learning has more evidence than a read assesses (status_basis "assessment_limited"), since a
-        // saved status may count contributors banned since; null when the stored evidence is inconsistent.
+        // The status from the learning's maintained tally, evaluated now. status_basis is always "current" since the
+        // tally replaced the bounded assessment; the field stays for clients that read it.
         LearningCheck check = await learningStates.AssessAsync(learning, learning.Context, cancellationToken);
-        string? status = check.Assessment is { } now ? ViewNames.LearningStatus(now.Status)
-            : check.IsLimited ? ViewNames.UnverifiedLearningStatus
-            : null;
+        string status = ViewNames.LearningStatus(check.Assessment.Status);
         return new AgentNode(
             node.ToString(),
             "learning",
@@ -223,7 +220,7 @@ public sealed class AgentNodes(
                 ["delta"] = learning.Adjustment.Delta.ToDecimal(),
                 ["direction"] = ViewNames.Snake(learning.Direction),
                 ["status"] = status,
-                ["status_basis"] = status is null ? null : check.IsLimited ? "assessment_limited" : "current",
+                ["status_basis"] = "current",
             },
             Envelope(author, quarantined, WithContext(new Dictionary<string, string>(StringComparer.Ordinal) { ["condition"] = learning.Condition }, learning.Context)));
     }

@@ -24,4 +24,15 @@ public sealed record LearningContextState(
     int SupportingCount,
     int ContradictingCount,
     string Reason,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt)
+{
+    /// <summary>
+    /// When the current run of <see cref="LearningStatus.Adopted"/> began, as the refresh that saved it saw it; null
+    /// when not adopted. A refresh that keeps the learning adopted keeps the date, unless its support lapsed between
+    /// the two refreshes (<see cref="SupportLapsesAt"/>), which ended the run.
+    /// </summary>
+    public DateTimeOffset? AdoptedSince { get; init; }
+
+    /// <summary>When the newest support counted at this refresh lapses; null when none counts.</summary>
+    public DateTimeOffset? SupportLapsesAt { get; init; }
+}

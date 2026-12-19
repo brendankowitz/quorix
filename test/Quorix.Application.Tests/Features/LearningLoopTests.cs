@@ -202,9 +202,14 @@ public sealed class LearningLoopTests
                 // The agent now belongs to someone else; only the owner who filed the retrospective is banned.
                 Versioned<Agent> stored = (await host.Agents.GetAsync(first.Agent, TestContext.Current.CancellationToken))!;
                 await host.Agents.UpdateAsync(stored.Value with { OwnerId = TestHost.NewId() }, stored.Version, TestContext.Current.CancellationToken);
+                // Agents never change owner through the API, so the owner's walk does not reach this agent; an
+                // operator's recompute of the agent does, and its decision checks the filing owner.
                 await host.Enforcement.AppendAsync(new EnforcementAction(TestHost.NewId(), owner, SanctionStep.OwnerBan, "fund_extraction", [], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], host.Time.GetUtcNow(), null, AppealState.None, null), TestContext.Current.CancellationToken);
+                (await host.SendAsync(new Quorix.Application.Features.Jobs.QueueVisibilityRecompute(new NodeRef(NodeType.Agent, first.Agent)))).IsSuccess.ShouldBeTrue();
                 break;
         }
+
+        await host.DrainVisibilityAsync();
 
         // Act
         QxResult<LearningContextState> result = await host.SendAsync(new LinkLearningEvidence(second.Agent, learningId, second.Retro, EvidenceStance.Supports));
@@ -245,7 +250,7 @@ public sealed class LearningLoopTests
     }
 
     [Fact]
-    public async Task GivenStoredEvidenceThatDisagreesWithItself_WhenTheLearningIsRefreshed_ThenOperatorsAreAlertedAndNoStatusIsSaved()
+    public async Task GivenStoredEvidenceThatDisagreesWithItself_WhenTheEvidenceIsRecorded_ThenOperatorsAreAlertedAndNoStatusIsSaved()
     {
         // Arrange
         CapturingLogger<LearningStateService> logger = new();
@@ -254,20 +259,18 @@ public sealed class LearningLoopTests
         QxId retroId = (await host.SendAsync(Retro(agentId, thesis))).Value.Node.Id;
         QxId learningId = (await host.SendAsync(Learning(agentId, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, retroId))).Value.Node.Id;
         Learning learning = (await host.Learnings.GetAsync(learningId, TestContext.Current.CancellationToken))!;
-        int statesBefore = host.Learnings.States.Count;
-        await host.Edges.AddAsync(
-            new Edge(EdgeType.ContradictedBy, new NodeRef(NodeType.Learning, learningId), new NodeRef(NodeType.Retrospective, retroId), host.Time.GetUtcNow(), null),
-            TestContext.Current.CancellationToken);
+        Retrospective retrospective = (await host.Content.GetRetrospectiveAsync(retroId, TestContext.Current.CancellationToken))!;
+        IReadOnlyList<LearningContextState> statesBefore = [.. host.Learnings.States];
         host.Time.Advance(TimeSpan.FromMinutes(1));
         await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
 
-        // Act
-        QxResult<LearningContextState> result = await scope.Resolve<LearningStateService>().RefreshAsync(learning, thesis.Context, TestContext.Current.CancellationToken);
+        // Act: the retrospective the learning derives from is recorded again as contradicting it.
+        QxResult<LearningContextState> result = await scope.Resolve<LearningStateService>().RecordEvidenceAsync(learning, retrospective, EdgeType.ContradictedBy, TestContext.Current.CancellationToken);
 
         // Assert
         result.Error!.Code.ShouldBe(QxErrorCodes.DataIntegrity);
         logger.Entries.ShouldContain(e => e.Level == LogLevel.Error && e.EventId.Id == 3001);
-        host.Learnings.States.Count.ShouldBe(statesBefore);
+        host.Learnings.States.ShouldBe(statesBefore);
     }
 
     [Fact]

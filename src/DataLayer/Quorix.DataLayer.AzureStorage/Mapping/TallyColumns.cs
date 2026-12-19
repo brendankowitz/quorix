@@ -45,5 +45,6 @@ internal static class TallyColumns
                 entity.GetInt64(Bin(n, 'p')) ?? 0))]);
     }
 
-    private static string Bin(int n, char column) => string.Create(CultureInfo.InvariantCulture, $"b{n}{column}");
+    // Two characters, as every stored property name is: the column letter, then the bin digit.
+    private static string Bin(int n, char column) => string.Create(CultureInfo.InvariantCulture, $"{column}{n}");
 }

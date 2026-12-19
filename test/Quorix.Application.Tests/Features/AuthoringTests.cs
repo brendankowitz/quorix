@@ -129,7 +129,7 @@ public sealed class AuthoringTests
         WriteReceipt receipt = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy, claim, claim with { Kind = ClaimKind.Kill })))).Value;
         Thesis thesis = (await host.Theses.GetAsync(receipt.Node.Id, 1, TestContext.Current.CancellationToken))!;
         Claim judged = thesis.Claims.First(c => c.Kind == kind);
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(judged.Id, thesis.Ref, verdict, host.Time.GetUtcNow(), null, null), TestContext.Current.CancellationToken);
+        await host.RecordResolutionAsync(new ClaimResolution(judged.Id, thesis.Ref, verdict, host.Time.GetUtcNow(), null, null), TestContext.Current.CancellationToken);
 
         // Act
         QxResult<ThesisReaffirmed> result = await host.SendAsync(new ReaffirmThesis(agentId, thesis.Id));

@@ -18,12 +18,13 @@ namespace Quorix.Application.Features.RecomputeVisibility;
 /// never with the action that queued it, so steps that run late or out of order converge:
 /// <list type="bullet">
 /// <item>Owner: a page of the owner's agents; each gets an agent walk.</item>
-/// <item>Agent: a page of the agent's theses; each has its instrument listing reconciled
-/// (<see cref="ListingReconciler"/>) and gets a thesis walk.</item>
+/// <item>Agent: a page of the agent's theses; each has its instrument listing, its direction entry and the agent's
+/// inclusion in the instrument's track record reconciled (<see cref="ListingReconciler"/>) and gets a thesis walk.</item>
 /// <item>Thesis: a page of the thesis's retrospectives; each gets a retrospective walk.</item>
-/// <item>Retrospective: a page of the learnings that link it as evidence; each has its state in the
-/// retrospective's context re-evaluated and saved (<see cref="LearningStateService.RefreshAsync"/>), which counts
-/// the retrospective only while its contributor is not banned.</item>
+/// <item>Retrospective: a page of the learnings that link it as evidence; each records the retrospective's evidence
+/// decision again at the contributor's current generation, which counts it only while its contributor is not banned,
+/// and has its state in the retrospective's context re-evaluated from the tally and saved
+/// (<see cref="LearningStateService.RecordEvidenceAsync"/>).</item>
 /// </list>
 /// </summary>
 /// <remarks>
@@ -136,7 +137,7 @@ public sealed class RecomputeVisibilityHandler(
                 continue;
             }
 
-            QxResult<LearningContextState> saved = await learningStates.RefreshAsync(learning, retrospective.Context, cancellationToken);
+            QxResult<LearningContextState> saved = await learningStates.RecordEvidenceAsync(learning, retrospective, type, cancellationToken);
             if (!saved.IsSuccess && saved.Error!.Code != QxErrorCodes.DataIntegrity)
             {
                 // Contended: leave the message so the step is retried. Inconsistent evidence was alerted by the

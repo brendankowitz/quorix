@@ -25,6 +25,7 @@ public sealed class LinkLearningEvidenceHandler(
     NodeReader nodes,
     IContentStore content,
     IEdgeStore edges,
+    ILearningEvidenceStore evidence,
     LearningStateService states,
     TimeProvider timeProvider) : IRequestHandler<LinkLearningEvidence, QxResult<LearningContextState>>
 {
@@ -55,8 +56,10 @@ public sealed class LinkLearningEvidenceHandler(
 
         // A retrospective the learning was derived from supports it by definition; the learning is
         // immutable and readable before its edges are projected, so this needs no reservation.
+        // A link recorded before the stance reservation existed has its decision row (the rebuild records one for
+        // every link), so one point read finds it.
         bool derivedFrom = learning.DerivedFrom.Contains(retrospective.Id);
-        if ((derivedFrom && wanted != EdgeType.DerivedFrom) || await IsLinkedAsync(from, to, opposite, cancellationToken))
+        if ((derivedFrom && wanted != EdgeType.DerivedFrom) || (await evidence.GetDecisionAsync(learning.Id, retrospective.Id, cancellationToken))?.Stance == opposite)
         {
             return Fail(OppositeStance());
         }
@@ -67,25 +70,7 @@ public sealed class LinkLearningEvidenceHandler(
         }
 
         await edges.AddAsync(new Edge(wanted, from, to, timeProvider.GetUtcNow(), null), cancellationToken);
-        return await states.RefreshAsync(learning, retrospective.Context, cancellationToken);
-    }
-
-    private async Task<bool> IsLinkedAsync(NodeRef from, NodeRef to, EdgeType type, CancellationToken cancellationToken)
-    {
-        string? token = null;
-        do
-        {
-            Page<Edge> page = await edges.ListOutgoingAsync(from, type, 100, token, cancellationToken);
-            if (page.Items.Any(e => e.To == to))
-            {
-                return true;
-            }
-
-            token = page.ContinuationToken;
-        }
-        while (token is not null);
-
-        return false;
+        return await states.RecordEvidenceAsync(learning, retrospective, wanted, cancellationToken);
     }
 
     private static QxError OppositeStance() =>

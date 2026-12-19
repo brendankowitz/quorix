@@ -47,6 +47,8 @@ internal static class LearningEntities
             ["c"] = s.ContradictingCount,
             ["rs"] = s.Reason,
             ["u"] = Values.Ticks(s.UpdatedAt),
+            ["ad"] = s.AdoptedSince is { } adopted ? Values.Ticks(adopted) : null,
+            ["sl"] = s.SupportLapsesAt is { } lapses ? Values.Ticks(lapses) : null,
         };
 
     public static LearningContextState ToState(TableEntity e) => new(
@@ -56,5 +58,9 @@ internal static class LearningEntities
         Values.Int(e, "s"),
         Values.Int(e, "c"),
         Values.String(e, "rs"),
-        Values.Time(e, "u"));
+        Values.Time(e, "u"))
+    {
+        AdoptedSince = Values.OptionalTime(e, "ad"),
+        SupportLapsesAt = Values.OptionalTime(e, "sl"),
+    };
 }

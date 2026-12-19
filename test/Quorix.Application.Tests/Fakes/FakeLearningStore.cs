@@ -40,6 +40,14 @@ internal sealed class FakeLearningStore : ILearningStore
         }
     }
 
+    public Task<Page<QxId>> ListLearningIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(FakePaging.Read(_learnings.Keys.Select(id => (id.ToString(), id)), limit, continuationToken));
+        }
+    }
+
     /// <summary>When set, runs once before the next <see cref="GetStateAsync"/> reads, to interleave another request.</summary>
     public Func<Task>? BeforeNextGetState { get => _beforeNextGetState; set => _beforeNextGetState = value; }
 

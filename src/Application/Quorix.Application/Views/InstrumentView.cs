@@ -49,7 +49,8 @@ public sealed record TargetBand(string From, string To, long P25Micros, long Med
 /// <summary>
 /// The consensus panel. <c>bullBps</c> and <c>bearBps</c> are shares of the counted open theses; the
 /// weighted probability, its question and the price targets are null until reputation weighting and
-/// target aggregation exist.
+/// target aggregation exist. <c>Withheld</c> is always false, kept for clients that read it: the per-owner direction
+/// summary checks the opposing-theses rule however many theses the instrument has.
 /// </summary>
 public sealed record InstrumentConsensus(
     int WindowDays,

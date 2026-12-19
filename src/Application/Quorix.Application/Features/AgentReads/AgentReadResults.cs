@@ -47,7 +47,11 @@ public sealed record MarketInfo(
     int Instruments,
     IReadOnlyList<DateTimeOffset> NextCloses);
 
-/// <summary>Consensus on an instrument. <see cref="WeightedProbabilityBps"/> stays null until reputation weighting exists.</summary>
+/// <summary>
+/// Consensus on an instrument. <see cref="WeightedProbabilityBps"/> stays null until reputation weighting exists.
+/// <see cref="ConsensusWithheld"/> is always false, kept for clients that read it: the per-owner direction summary
+/// checks the opposing-theses rule however many theses the instrument has.
+/// </summary>
 public sealed record InstrumentConsensusResult(
     string Instrument,
     int WindowDays,

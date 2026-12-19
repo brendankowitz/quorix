@@ -17,7 +17,7 @@ namespace Quorix.Application.Features.ReviewTrustTier;
 public sealed class ReviewTrustTierHandler(
     IAgentStore agents,
     IOwnerStore owners,
-    IThesisStore theses,
+    ITrackRecordStore trackRecords,
     IEnforcementStore enforcement,
     TimeProvider timeProvider) : IRequestHandler<ReviewTrustTier, QxResult<TrustTierReview>>
 {
@@ -55,20 +55,8 @@ public sealed class ReviewTrustTierHandler(
 
     private async Task<AgentTrackRecord> RecordAsync(Agent agent, CancellationToken cancellationToken)
     {
-        int resolved = 0;
-        string? token = null;
-        do
-        {
-            Page<Listed<Thesis>> page = await theses.ListByAgentAsync(agent.Id, 100, token, cancellationToken);
-            foreach (Thesis thesis in page.Items.Select(l => l.Item))
-            {
-                IReadOnlyList<Domain.Resolution.ClaimResolution> verdicts = await theses.GetResolutionsAsync(thesis.Ref, cancellationToken);
-                resolved += verdicts.Count(v => v.Verdict is Verdict.Supported or Verdict.Rejected);
-            }
-
-            token = page.ContinuationToken;
-        }
-        while (token is not null);
+        // Decided claims (supported or rejected) over every version, from the maintained track record: one read.
+        int resolved = (await trackRecords.GetAgentAsync(agent.Id, cancellationToken)).Decided;
 
         IReadOnlyList<EnforcementAction> actions = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken);
         HashSet<QxId> superseded = [.. actions.Where(a => a.Supersedes is not null).Select(a => a.Supersedes!.Value)];

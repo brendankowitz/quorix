@@ -31,6 +31,13 @@ public sealed class AzureLearningStore(StorageTables tables) : ILearningStore
             ? LearningEntities.ToLearning(row)
             : null;
 
+    public async Task<Page<QxId>> ListLearningIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        string filter = TableClient.CreateQueryFilter($"RowKey eq {StorageKeys.Head}");
+        Page<TableEntity> page = await _tables.Learnings.QueryFilteredPageAsync(filter, "learnings\nhead", limit, continuationToken, cancellationToken);
+        return new Page<QxId>([.. page.Items.Select(r => QxId.Parse(r.PartitionKey))], page.ContinuationToken);
+    }
+
     public async Task<Versioned<LearningContextState>?> GetStateAsync(QxId learningId, string contextHash, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(contextHash);

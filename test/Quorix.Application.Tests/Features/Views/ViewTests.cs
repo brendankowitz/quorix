@@ -7,7 +7,6 @@ using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
-using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
@@ -639,7 +638,7 @@ public sealed class ViewTests
     }
 
     [Fact]
-    public async Task GivenAThesisRevisedThirtyTimesWithEachVersionRejected_WhenTheRecordsAreRead_ThenTheyCountTheLatestTwentyVersionsAndReadNoMore()
+    public async Task GivenAThesisRevisedThirtyTimesWithEachVersionRejected_WhenTheRecordsAreRead_ThenTheyCountEveryVersionWithoutReadingThem()
     {
         // Arrange: versions 1 to 29 each have a rejected claim; version 30 is pending.
         using TestHost host = CatalogHost();
@@ -648,7 +647,7 @@ public sealed class ViewTests
         Thesis version = (await host.Theses.GetAsync(node.Id, 1, ct))!;
         for (int n = 2; n <= 30; n++)
         {
-            await host.Theses.TryRecordResolutionAsync(new ClaimResolution(version.Claims[0].Id, version.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+            await host.RecordResolutionAsync(new ClaimResolution(version.Claims[0].Id, version.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
             version = version with { Version = n, Claims = [version.Claims[0] with { Id = TestHost.NewId() }], PublishedAt = host.Time.GetUtcNow() };
             await host.Theses.PublishAsync(version, ContentHash.Of("{}"u8), ct);
         }
@@ -662,21 +661,22 @@ public sealed class ViewTests
         InstrumentView instrument = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
         int? baseRateDecided = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetPriorArt(agentId, "KO", null, 10))).Value.BaseRate?.Decided;
 
-        // Assert: versions 11 to 30 are read, so 19 rejections count, and no request reads more than 19 old versions.
-        scorecard.Figures.ResolvedClaims.ShouldBe(19);
-        instrument.Record.ResolvedClaims.ShouldBe(19);
-        baseRateDecided.ShouldBe(19);
-        scorecardReads.ShouldBeLessThanOrEqualTo(PublicTheses.MaxHistoryVersions - 1);
+        // Assert: the tallies count all 29 rejections, and the scorecard reads no old version to count them.
+        scorecard.Figures.ResolvedClaims.ShouldBe(29);
+        instrument.Record.ResolvedClaims.ShouldBe(29);
+        baseRateDecided.ShouldBe(29);
+        scorecardReads.ShouldBe(0);
     }
 
     [Fact]
-    public async Task GivenAnAdoptedLearningWhoseContributorIsThenBanned_WhenItIsShown_ThenEveryReadShowsItsCurrentStatusNotTheSavedOne()
+    public async Task GivenAnAdoptedLearningWhoseContributorIsThenBanned_WhenTheWalkHasRunAndItIsShown_ThenEveryReadShowsItsCurrentStatus()
     {
-        // Arrange: the saved state still says adopted, from three owners; a ban leaves two.
+        // Arrange: adopted from three owners; a ban, carried by the visibility walk, leaves two.
         using TestHost host = CatalogHost();
         (QxId learningId, QxId contributor) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
         NodeRef banned = new(NodeType.Agent, contributor);
         await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+        await host.DrainVisibilityAsync();
         NodeRef learning = new(NodeType.Learning, learningId);
         (QxId reader, _) = await host.SeedAgentAsync();
 
@@ -686,7 +686,7 @@ public sealed class ViewTests
         Quorix.Application.Features.AgentReads.AgentNode node = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetNodes(reader, [learning.ToString()]))).Value.Nodes.ShouldHaveSingleItem();
 
         // Assert
-        host.Learnings.States.Single(s => s.LearningId == learningId).Status.ShouldBe(LearningStatus.Adopted);
+        host.Learnings.States.Single(s => s.LearningId == learningId).Status.ShouldBe(LearningStatus.Hypothesis, "the walk refreshed the saved state");
         page.Adopted.ShouldBeNull();
         LearningContextCell cell = page.Cells.ShouldHaveSingleItem();
         cell.Status.ShouldBe("hypothesis");
@@ -719,14 +719,13 @@ public sealed class ViewTests
         (host.Content.CritiqueListReads - before).ShouldBe(GetInstrumentViewHandler.CardsPerSide);
     }
 
-    [Theory]
-    [InlineData(LearningStateService.MaxAssessedEdges, false)]
-    [InlineData(LearningStateService.MaxAssessedEdges + 1, true)]
-    public async Task GivenALearningWithManyEvidenceLinksAndABannedContributor_WhenItIsShown_ThenOverTheCapEveryReadWithholdsTheSavedStatusAndCountsAndAssessesNoLink(int links, bool limited)
+    [Fact]
+    public async Task GivenALearningWithManyEvidenceLinksAndABannedContributor_WhenTheWalkHasRunAndItIsShown_ThenEveryReadShowsTheCurrentStatusFromTheMaintainedTally()
     {
         // Arrange: the saved state says adopted from three owners; a ban leaves two, so the current status is a
-        // hypothesis. Links past the three real ones point at retrospectives that do not exist. A strategy built
-        // on the learning backs a thesis whose page lists it.
+        // hypothesis. Six hundred stray links (more than any former cap) point at retrospectives that do not exist:
+        // they were never decided, so they count nowhere and no read lists them. A strategy built on the learning
+        // backs a thesis whose page lists it.
         using TestHost host = CatalogHost();
         CancellationToken ct = TestContext.Current.CancellationToken;
         (QxId learningId, QxId contributor) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
@@ -737,13 +736,14 @@ public sealed class ViewTests
         adopting.IsSuccess.ShouldBeTrue(adopting.Error?.ToString());
         QxResult<Quorix.Application.Writes.WriteReceipt> built = await host.SendAsync(new PublishThesis(builder, TestHost.Ko, host.Thesis(new VersionRef(adopting.Value.Node.Id, 1))));
         built.IsSuccess.ShouldBeTrue(built.Error?.ToString());
-        for (int i = 3; i < links; i++)
+        for (int i = 0; i < 600; i++)
         {
             await host.Edges.AddAsync(new Edge(EdgeType.DerivedFrom, learning, new NodeRef(NodeType.Retrospective, TestHost.NewId()), host.Time.GetUtcNow(), null), ct);
         }
 
         NodeRef banned = new(NodeType.Agent, contributor);
         await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+        await host.DrainVisibilityAsync();
         (QxId reader, _) = await host.SeedAgentAsync();
         int retrospectivesBefore = host.Content.RetrospectiveReads;
         int edgesBefore = host.Edges.OutgoingListed;
@@ -758,48 +758,24 @@ public sealed class ViewTests
         string builtOn = (await host.SendAsync(new GetThesisView(built.Value.Node.ToString()))).Value.BuiltOn.Single(b => b.Kind == "learning").Detail;
 
         // Assert
-        page.AssessmentLimited.ShouldBe(limited);
+        page.AssessmentLimited.ShouldBeFalse();
         LearningContextCell cell = page.Cells.ShouldHaveSingleItem();
         LearningSummary summary = map.Learnings.ShouldHaveSingleItem();
-        summary.AssessmentLimited.ShouldBe(limited);
+        summary.AssessmentLimited.ShouldBeFalse();
         prior.Learnings.ShouldBeEmpty("prior art lists only adoptions confirmed on current evidence");
-        if (limited)
-        {
-            // Nothing saved is shown: the saved "adopted" still counts the banned contributor.
-            cell.Status.ShouldBe("unverified");
-            cell.Owners.ShouldBeNull();
-            cell.Retrospectives.ShouldBeNull();
-            cell.Supporting.ShouldBeNull();
-            cell.Contradicting.ShouldBeNull();
-            ContextEvidence here = page.Evidence.ShouldHaveSingleItem();
-            here.WeightedSupport.ShouldBeNull();
-            here.Supporting.Total.ShouldBeNull();
-            here.Supporting.Items.Count.ShouldBe(2, "excerpts come from the sample of visible evidence");
-            page.Adopted.ShouldBeNull();
-            summary.Status.ShouldBe("unverified");
-            summary.Owners.ShouldBeNull();
-            summary.Retrospectives.ShouldBeNull();
-            node.Facts["status"].ShouldBe("unverified");
-            node.Facts["status_basis"].ShouldBe("assessment_limited");
-            builtOn.ShouldStartWith("Learning · unverified in ");
+        cell.Status.ShouldBe("hypothesis");
+        cell.Supporting.ShouldBe(2);
+        cell.Owners.ShouldBe(2);
+        page.Adopted.ShouldBeNull();
+        summary.Status.ShouldBe("hypothesis");
+        summary.Owners.ShouldBe(2);
+        builtOn.ShouldStartWith("Learning · hypothesis in ");
+        node.Facts["status"].ShouldBe("hypothesis");
+        node.Facts["status_basis"].ShouldBe("current");
 
-            // The page's only retrospective reads are its bounded excerpts; the assessment lists one link past
-            // the cap and reads none of them.
-            retrospectivesRead.ShouldBeLessThanOrEqualTo(LearningEvidenceReader.MaxRetrospectives);
-            edgesListed.ShouldBeLessThanOrEqualTo(LearningStateService.MaxAssessedEdges + 1 + LearningEvidenceReader.MaxRetrospectives);
-        }
-        else
-        {
-            cell.Status.ShouldBe("hypothesis");
-            cell.Supporting.ShouldBe(2);
-            page.Adopted.ShouldBeNull();
-            summary.Status.ShouldBe("hypothesis");
-            summary.Owners.ShouldBe(2);
-            builtOn.ShouldStartWith("Learning · hypothesis in ");
-            node.Facts["status"].ShouldBe("hypothesis");
-            node.Facts["status_basis"].ShouldBe("current");
-            retrospectivesRead.ShouldBeGreaterThanOrEqualTo(LearningStateService.MaxAssessedEdges);
-        }
+        // The page's only retrospective reads are its bounded excerpts, and it lists no links: the counts are kept.
+        retrospectivesRead.ShouldBeLessThanOrEqualTo(2 * GetLearningViewHandler.ExcerptsPerSide * LearningEvidenceReader.CandidatesPerExcerpt);
+        edgesListed.ShouldBe(0);
     }
 
     [Theory]
@@ -827,23 +803,41 @@ public sealed class ViewTests
         (host.Learnings.ContextPagesRead - pagesBefore).ShouldBeLessThanOrEqualTo(GetMarketMapViewHandler.MaxLearningStatesScanned / GetMarketMapViewHandler.MaxLearnings);
     }
 
-    [Fact]
-    public async Task GivenAnAdoptionThatABanBrokeAndALaterRetrospectiveRestored_WhenTheLearningPageIsRead_ThenItIsAdoptedSinceThatRetrospective()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAnAdoptionAndABanOnOneOfItsContributors_WhenTheLearningPageIsRead_ThenItIsAdoptedSinceItLastBecameAdopted(bool banFirst)
     {
-        // Arrange: adopted by three owners; a fourth owner's retrospective a quarter later, then a ban on one of
-        // the first three a week after that. On current evidence the adoption began with the fourth retrospective.
+        // Arrange: adopted by three owners. A fourth owner's retrospective a quarter later, and a ban on one of the
+        // first three. Banned first, the learning drops to a hypothesis and the fourth retrospective adopts it again;
+        // banned after, it never stops being adopted, so it stays adopted since it first was.
         using TestHost host = CatalogHost();
         CancellationToken ct = TestContext.Current.CancellationToken;
         (QxId learningId, QxId contributor) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
         NodeRef learning = new(NodeType.Learning, learningId);
-        DateTimeOffset saved = host.Learnings.States.Single(s => s.LearningId == learningId).UpdatedAt;
+        DateTimeOffset adoptedAt = host.Learnings.States.Single(s => s.LearningId == learningId).UpdatedAt;
+        NodeRef banned = new(NodeType.Agent, contributor);
+        async Task BanAsync()
+        {
+            await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+            await host.DrainVisibilityAsync();
+        }
+
+        if (banFirst)
+        {
+            await BanAsync();
+        }
+
         host.Time.Advance(TimeSpan.FromDays(92));
         Retrospective fourth = host.Content.Retrospectives.First() with { Id = TestHost.NewId(), OwnerId = TestHost.NewId(), PublishedAt = host.Time.GetUtcNow() };
         await host.Content.PublishRetrospectiveAsync(fourth, ContentHash.Of("{}"u8), ct);
-        await host.Edges.AddAsync(new Edge(EdgeType.DerivedFrom, learning, new NodeRef(NodeType.Retrospective, fourth.Id), host.Time.GetUtcNow(), null), ct);
+        await host.LinkEvidenceAsync(learningId, fourth, EdgeType.DerivedFrom, ct);
         host.Time.Advance(TimeSpan.FromDays(7));
-        NodeRef banned = new(NodeType.Agent, contributor);
-        await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+        if (!banFirst)
+        {
+            await BanAsync();
+        }
+
         host.Time.Advance(TimeSpan.FromDays(7));
 
         // Act
@@ -851,8 +845,7 @@ public sealed class ViewTests
 
         // Assert
         LearningAdoption adopted = page.Adopted.ShouldNotBeNull();
-        adopted.On.ShouldBe(ThesisFacts.Date(fourth.PublishedAt));
-        adopted.On.ShouldNotBe(ThesisFacts.Date(saved));
+        adopted.On.ShouldBe(ThesisFacts.Date(banFirst ? fourth.PublishedAt : adoptedAt));
         adopted.Owners.ShouldBe(3);
         adopted.Retrospectives.ShouldBe(3);
     }
@@ -867,14 +860,14 @@ public sealed class ViewTests
         (QxId learningId, _) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
         NodeRef learning = new(NodeType.Learning, learningId);
         Retrospective template = host.Content.Retrospectives.First();
-        const int Added = LearningEvidenceReader.MaxRetrospectives + 50;
+        const int Added = 550;
         List<QxId> added = [];
         for (int i = 0; i < Added; i++)
         {
             host.Time.Advance(TimeSpan.FromMinutes(1));
             Retrospective copy = template with { Id = TestHost.NewId(), OwnerId = TestHost.NewId(), Body = $"Excerpt {i}.", PublishedAt = host.Time.GetUtcNow() };
             await host.Content.PublishRetrospectiveAsync(copy, ContentHash.Of("{}"u8), ct);
-            await host.Edges.AddAsync(new Edge(EdgeType.DerivedFrom, learning, new NodeRef(NodeType.Retrospective, copy.Id), host.Time.GetUtcNow(), null), ct);
+            await host.LinkEvidenceAsync(learningId, copy, EdgeType.DerivedFrom, ct);
             added.Add(copy.Id);
         }
 
@@ -899,17 +892,18 @@ public sealed class ViewTests
     }
 
     [Fact]
-    public async Task GivenSupportingEvidenceDatedAfterTheReadsClock_WhenTheLearningIsShown_ThenItsOwnerAndExcerptAreLeftOutAsTheStatusLeavesThemOut()
+    public async Task GivenSupportingEvidenceDatedAfterTheReadsClock_WhenTheLearningIsShown_ThenTheStatusAndItsFiguresCountItAlike()
     {
         // Arrange: an adopted learning (three owners, all in the past) gains a link to a retrospective from a
-        // fourth owner dated a day ahead of the clock, as clock skew between writers can leave it.
+        // fourth owner dated a day ahead of the clock, as clock skew between writers can leave it. The tally counts
+        // a decision from when it is recorded, whatever the reader's clock, and every figure comes from that tally.
         using TestHost host = CatalogHost();
         CancellationToken ct = TestContext.Current.CancellationToken;
         (QxId learningId, _) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
         NodeRef learning = new(NodeType.Learning, learningId);
         Retrospective future = host.Content.Retrospectives.First() with { Id = TestHost.NewId(), OwnerId = TestHost.NewId(), Body = "From the future.", PublishedAt = host.Time.GetUtcNow().AddDays(1) };
         await host.Content.PublishRetrospectiveAsync(future, ContentHash.Of("{}"u8), ct);
-        await host.Edges.AddAsync(new Edge(EdgeType.DerivedFrom, learning, new NodeRef(NodeType.Retrospective, future.Id), host.Time.GetUtcNow(), null), ct);
+        await host.LinkEvidenceAsync(learningId, future, EdgeType.DerivedFrom, ct);
 
         // Act
         LearningView page = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
@@ -917,11 +911,11 @@ public sealed class ViewTests
 
         // Assert
         LearningContextCell cell = page.Cells.ShouldHaveSingleItem();
-        cell.Supporting.ShouldBe(3);
-        cell.Owners.ShouldBe(3);
-        page.Adopted.ShouldNotBeNull().Owners.ShouldBe(3);
-        page.Evidence.ShouldHaveSingleItem().Supporting.Items.Select(e => e.RetrospectiveId).ShouldNotContain(new NodeRef(NodeType.Retrospective, future.Id).ToString());
-        map.Learnings.ShouldHaveSingleItem().Owners.ShouldBe(3);
+        cell.Supporting.ShouldBe(4);
+        cell.Owners.ShouldBe(4);
+        page.Adopted.ShouldNotBeNull().Owners.ShouldBe(4);
+        page.Evidence.ShouldHaveSingleItem().Supporting.Items.Select(e => e.RetrospectiveId).ShouldContain(new NodeRef(NodeType.Retrospective, future.Id).ToString());
+        map.Learnings.ShouldHaveSingleItem().Owners.ShouldBe(4);
     }
 
     [Theory]
@@ -1135,7 +1129,7 @@ public sealed class ViewTests
         AgentView before = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
         foreach (Claim claim in thesis.Claims.Where(c => c.Kind != ClaimKind.Kill))
         {
-            await host.Theses.TryRecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
+            await host.RecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
         }
 
         AgentView after = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
@@ -1160,10 +1154,10 @@ public sealed class ViewTests
         Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
         host.Time.Advance(thesis.ExpiresAt - host.Time.GetUtcNow() + TimeSpan.FromDays(1));
         Claim claim = thesis.Claims.Single(c => c.Kind == ClaimKind.Claim);
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
         if (kill != Verdict.Pending)
         {
-            await host.Theses.TryRecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, kill, host.Time.GetUtcNow(), null, null), ct);
+            await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, kill, host.Time.GetUtcNow(), null, null), ct);
         }
 
         Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
@@ -1192,8 +1186,8 @@ public sealed class ViewTests
         (QxId agentId, NodeRef node) = await PublishAsync(host, TestHost.MetricClaim(by), TestHost.MetricClaim(by) with { Kind = ClaimKind.Kill, Op = ComparisonOp.Lt });
         Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
         host.Time.Advance(TimeSpan.FromDays(31));
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(thesis.Claims.Single(c => c.Kind == ClaimKind.Claim).Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims.Single(c => c.Kind == ClaimKind.Claim).Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
         Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
         (QxId reader, _) = await host.SeedAgentAsync();
 
@@ -1237,9 +1231,9 @@ public sealed class ViewTests
         // Act
         AgentView view = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
 
-        // Assert: one history read per thesis, one current-verdict read per card.
+        // Assert: one current-verdict read per card; the record comes from the maintained tally, not per-thesis reads.
         view.RecentTheses.Count.ShouldBe(GetAgentViewHandler.RecentTheses);
-        (host.Theses.ResolutionReads - before).ShouldBe(Theses + GetAgentViewHandler.RecentTheses);
+        (host.Theses.ResolutionReads - before).ShouldBe(GetAgentViewHandler.RecentTheses);
     }
 
     [Fact]
@@ -1263,7 +1257,7 @@ public sealed class ViewTests
             await host.Theses.PublishAsync(thesis, ContentHash.Of("{}"u8), ct);
             foreach (Claim decided in thesis.Claims)
             {
-                await host.Theses.TryRecordResolutionAsync(new ClaimResolution(decided.Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+                await host.RecordResolutionAsync(new ClaimResolution(decided.Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
             }
         }
 
@@ -1278,12 +1272,14 @@ public sealed class ViewTests
     }
 
     [Theory]
-    [InlineData(PublicTheses.MaxListed - 2, false)]
-    [InlineData(PublicTheses.MaxListed - 1, true)]
-    public async Task GivenAnOwnersBuyOlderThanTheListedTheses_WhenTheConsensusIsRead_ThenItIsWithheldOnEveryReadRatherThanCountTheSell(int fillers, bool withheld)
+    [InlineData(PublicTheses.MaxListed - 2)]
+    [InlineData(PublicTheses.MaxListed - 1)]
+    [InlineData(PublicTheses.MaxListed + 20)]
+    public async Task GivenAnOwnersBuyOlderThanTheListedTheses_WhenTheConsensusIsRead_ThenTheDirectionSummaryStillRemovesTheOwnerOnEveryRead(int fillers)
     {
         // Arrange: an owner's BUY, then other theses, then the same owner's SELL by a second agent. With one
-        // filler more, the BUY falls outside the newest MaxListed theses a read lists.
+        // filler more, the BUY falls outside the newest MaxListed theses a read lists; the owner's direction summary
+        // still has it.
         using TestHost host = CatalogHost();
         CancellationToken ct = TestContext.Current.CancellationToken;
         (QxId buyer, QxId owner) = await host.SeedAgentAsync();
@@ -1304,14 +1300,13 @@ public sealed class ViewTests
         MarketMapTile tile = (await host.SendAsync(new GetMarketMapView("us"))).Value.Tiles.ShouldHaveSingleItem();
         Quorix.Application.Features.AgentReads.InstrumentConsensusResult tool = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetInstrumentConsensus(reader, "NYSE:KO", ConsensusMath.DefaultWindowDays))).Value;
 
-        // Assert: complete, both sides removes the owner and the filler counts; cut, nothing is counted.
-        int counted = withheld ? 0 : 1;
-        page.Consensus.Withheld.ShouldBe(withheld);
-        page.Consensus.Sample.N.ShouldBe(counted);
-        tile.ConsensusWithheld.ShouldBe(withheld);
-        tile.Counted.ShouldBe(counted);
-        tool.ConsensusWithheld.ShouldBe(withheld);
-        tool.N.ShouldBe(counted);
+        // Assert: listed or cut, both sides removes the owner and the filler counts; nothing is withheld.
+        page.Consensus.Withheld.ShouldBeFalse();
+        page.Consensus.Sample.N.ShouldBe(1);
+        tile.ConsensusWithheld.ShouldBeFalse();
+        tile.Counted.ShouldBe(1);
+        tool.ConsensusWithheld.ShouldBeFalse();
+        tool.N.ShouldBe(1);
     }
 
     [Fact]
@@ -1380,7 +1375,7 @@ public sealed class ViewTests
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         Thesis v1 = (await host.Theses.GetAsync(node.Id, 1, ct))!;
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(v1.Claims[0].Id, v1.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(v1.Claims[0].Id, v1.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
         host.Time.Advance(TimeSpan.FromHours(1));
         Thesis v2 = v1 with { Version = 2, Claims = [v1.Claims[0] with { Id = TestHost.NewId() }], PublishedAt = host.Time.GetUtcNow() };
         await host.Theses.PublishAsync(v2, ContentHash.Of("{}"u8), ct);

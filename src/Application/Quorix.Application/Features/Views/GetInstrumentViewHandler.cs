@@ -8,6 +8,7 @@ using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.Views;
 
@@ -19,6 +20,8 @@ namespace Quorix.Application.Features.Views;
 public sealed class GetInstrumentViewHandler(
     InstrumentDirectory directory,
     PublicTheses theses,
+    ITrackRecordStore trackRecords,
+    ConsensusReader consensusReader,
     MarketPrices prices,
     TimeProvider timeProvider) : IRequestHandler<GetInstrumentView, QxResult<InstrumentView>>
 {
@@ -45,16 +48,14 @@ public sealed class GetInstrumentViewHandler(
 
         List<ConsensusInput> inputs = [];
         List<(VisibleThesis Shown, IReadOnlyList<ClaimResolution> Verdicts)> all = [];
-        List<ClaimResolution> record = [];
         foreach (VisibleThesis shown in await theses.OnInstrumentAsync(instrument.Ref, cancellationToken))
         {
             IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
             all.Add((shown, verdicts));
-            record.AddRange((await theses.HistoryAsync(shown.Thesis, cancellationToken)).Select(h => h.Resolution));
             inputs.Add(new ConsensusInput(shown.Thesis, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
         }
 
-        ConsensusSnapshot consensus = ConsensusMath.Compute(inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays, listingComplete: !theses.IsCut(instrument.Ref));
+        ConsensusSnapshot consensus = await consensusReader.ComputeAsync(instrument.Ref, inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays, cancellationToken);
 
         List<ThesisMarker> markers = [];
         List<CardCandidate> candidates = [];
@@ -110,11 +111,11 @@ public sealed class GetInstrumentViewHandler(
                 consensus.OpenTheses,
                 consensus.Agents,
                 consensus.Owners,
-                consensus.Withheld),
+                Withheld: false),
             ConsensusHistory: [],
             await CardsAsync(candidates, "bull", cancellationToken),
             await CardsAsync(candidates, "bear", cancellationToken),
-            Record(record)));
+            Record(await trackRecords.GetInstrumentAsync(instrument.Ref, cancellationToken))));
     }
 
     private static InstrumentQuote Quote(IReadOnlyList<PriceObservation> closes, DateTimeOffset now)
@@ -158,13 +159,13 @@ public sealed class GetInstrumentViewHandler(
 
     private sealed record CardCandidate(VisibleThesis Shown, string Id, string Direction, PriceObservation? Entry, bool Counted);
 
-    /// <summary>The instrument's record over every version's verdicts, so a revision cannot hide a past miss.</summary>
-    private static InstrumentRecord Record(IEnumerable<ClaimResolution> history)
+    /// <summary>
+    /// The instrument's record: the maintained tally over every version's verdicts by the agents shown there, so a
+    /// revision cannot hide a past miss and no thesis is left out.
+    /// </summary>
+    private static InstrumentRecord Record(ResolutionTally record)
     {
-        ClaimResolution[] final = [.. history.Where(v => v.Verdict != Verdict.Pending)];
-        int supported = final.Count(v => v.Verdict == Verdict.Supported);
-        int decided = supported + final.Count(v => v.Verdict == Verdict.Rejected);
-        Interval? hitRate = ConsensusMath.WilsonInterval(supported, decided) is { } w ? new Interval(w.Value, w.Low, w.High, 90) : null;
-        return new InstrumentRecord(final.Length, hitRate, MeanPeerScore: null, Best: null);
+        Interval? hitRate = ConsensusMath.WilsonInterval(record.Supported, record.Decided) is { } w ? new Interval(w.Value, w.Low, w.High, 90) : null;
+        return new InstrumentRecord(record.Resolved, hitRate, MeanPeerScore: null, Best: null);
     }
 }

@@ -327,7 +327,7 @@ public sealed class AgentReadTests
         Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
         host.Time.Advance(TimeSpan.FromDays(1));
         DigestResult before = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, thesis.PublishedAt.AddHours(1), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, thesis.PublishedAt.AddHours(1), null, null), ct);
         host.Time.Advance(GetDigestHandler.SettleTime);
 
         // Act
@@ -569,7 +569,7 @@ public sealed class AgentReadTests
         (QxId author, NodeRef thesis) = await PublishAsync(host);
         Thesis original = (await host.Theses.GetAsync(thesis.Id, 1, TestContext.Current.CancellationToken))!;
         await host.Theses.PublishAsync(original with { Version = 2, Claims = [] }, Quorix.Domain.Identifiers.ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(original.Claims[0].Id, original.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), TestContext.Current.CancellationToken);
+        await host.RecordResolutionAsync(new ClaimResolution(original.Claims[0].Id, original.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), TestContext.Current.CancellationToken);
         host.Time.Advance(GetDigestHandler.SettleTime);
 
         // Act
@@ -592,7 +592,7 @@ public sealed class AgentReadTests
         DateTimeOffset asOf = host.Time.GetUtcNow();
         foreach (Claim claim in stored.Claims)
         {
-            await host.Theses.TryRecordResolutionAsync(new ClaimResolution(claim.Id, stored.Ref, Verdict.Rejected, asOf, null, null), TestContext.Current.CancellationToken);
+            await host.RecordResolutionAsync(new ClaimResolution(claim.Id, stored.Ref, Verdict.Rejected, asOf, null, null), TestContext.Current.CancellationToken);
         }
 
         host.Time.Advance(GetDigestHandler.SettleTime);
@@ -622,8 +622,8 @@ public sealed class AgentReadTests
         (QxId author, NodeRef thesis) = await PublishAsync(host, TestHost.MetricClaim(DateOnly.FromDateTime(TestHost.Start.UtcDateTime).AddDays(10)), TestHost.MetricClaim(DateOnly.FromDateTime(TestHost.Start.UtcDateTime).AddDays(12)));
         Thesis stored = (await host.Theses.GetAsync(thesis.Id, 1, ct))!;
         DateTimeOffset now = host.Time.GetUtcNow();
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(stored.Claims[0].Id, stored.Ref, Verdict.Rejected, now - TimeSpan.FromHours(2), null, null), ct);
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(stored.Claims[1].Id, stored.Ref, Verdict.Supported, now - TimeSpan.FromHours(1), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(stored.Claims[0].Id, stored.Ref, Verdict.Rejected, now - TimeSpan.FromHours(2), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(stored.Claims[1].Id, stored.Ref, Verdict.Supported, now - TimeSpan.FromHours(1), null, null), ct);
         host.Time.Advance(GetDigestHandler.SettleTime);
 
         // Act
@@ -968,20 +968,21 @@ public sealed class AgentReadTests
     }
 
     [Fact]
-    public async Task GivenAnAdoptedLearningWhoseContributorIsThenBanned_WhenPriorArtIsRead_ThenTheStaleAdoptionIsNotListed()
+    public async Task GivenAnAdoptedLearningWhoseContributorIsThenBanned_WhenPriorArtIsRead_ThenTheBrokenAdoptionIsNotListed()
     {
-        // Arrange: a ban does not refresh the saved status, which still says adopted.
+        // Arrange: a ban that the visibility walk has carried to the learning's evidence tally.
         using TestHost host = new(b => b.RegisterInstance(Catalog));
         (QxId learning, QxId contributor) = await AdoptedLearningAsync(host);
         NodeRef banned = new(NodeType.Agent, contributor);
         await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+        await host.DrainVisibilityAsync();
         (QxId reader, _) = await host.SeedAgentAsync();
 
         // Act
         PriorArtResult prior = (await host.SendAsync(new GetPriorArt(reader, "KO", null, 10))).Value;
 
         // Assert
-        host.Learnings.States.Single(s => s.LearningId == learning).Status.ShouldBe(LearningStatus.Adopted);
+        host.Learnings.States.Single(s => s.LearningId == learning).Status.ShouldBe(LearningStatus.Hypothesis, "the walk refreshed the saved state");
         prior.Learnings.ShouldBeEmpty();
     }
 
@@ -1064,7 +1065,7 @@ public sealed class AgentReadTests
         Context weeks = InstrumentDirectory.ContextOf(Catalog.Instruments[0]).With(ContextDimension.Horizon, "weeks");
         Retrospective against = host.Content.Retrospectives.First() with { Id = TestHost.NewId(), OwnerId = TestHost.NewId(), Context = weeks, PublishedAt = host.Time.GetUtcNow() };
         await host.Content.PublishRetrospectiveAsync(against, ContentHash.Of("{}"u8), ct);
-        await host.Edges.AddAsync(new Edge(EdgeType.ContradictedBy, new NodeRef(NodeType.Learning, learning), new NodeRef(NodeType.Retrospective, against.Id), host.Time.GetUtcNow(), null), ct);
+        await host.LinkEvidenceAsync(learning, against, EdgeType.ContradictedBy, ct);
         (QxId reader, _) = await host.SeedAgentAsync();
         QxResult<WriteReceipt> strategy = await host.SendAsync(new PublishStrategy(
             reader, "Weekly staples", "value", "Buy bottlers for a few weeks.", "{\"lookback\":5}", weeks, null, [], null));
