@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Aggregates;
 using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
@@ -30,7 +31,8 @@ public sealed class GetLearningViewHandler(
     ReadVisibility visibility,
     LearningStateService learningStates,
     InstrumentDirectory directory,
-    PlatformContext contexts) : IRequestHandler<GetLearningView, QxResult<LearningView>>
+    PlatformContext contexts,
+    AggregateReadiness readiness) : IRequestHandler<GetLearningView, QxResult<LearningView>>
 {
     /// <summary>Excerpts shown per side and context.</summary>
     public const int ExcerptsPerSide = 3;
@@ -84,8 +86,8 @@ public sealed class GetLearningViewHandler(
                 now?.WeightedContradiction,
                 check.Tally?.Owners,
                 now?.DistinctOwners,
-                await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports: true, ExcerptsPerSide, check.AsOf, cancellationToken),
-                await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports: false, ExcerptsPerSide, check.AsOf, cancellationToken))));
+                await ExcerptsAsync(learning, state, check, supports: true, cancellationToken),
+                await ExcerptsAsync(learning, state, check, supports: false, cancellationToken))));
         }
 
         Dictionary<string, VoteRead> voteReads = new(StringComparer.Ordinal);
@@ -218,6 +220,30 @@ public sealed class GetLearningViewHandler(
         VoteRead all = await ListVotesAsync(node, context.Hash, read, cancellationToken);
         VoteTally Tally(RelevanceVoteKind kind) => new(all.Shown.Count(v => v.Kind == kind), all.Shown.Count(v => v.Kind == kind && v.IsBacked));
         return new RelevanceVotes(row, column, Tally(RelevanceVoteKind.Applies), Tally(RelevanceVoteKind.DoesNotApply), Tally(RelevanceVoteKind.Contradicted), all.Limited);
+    }
+
+    // The cell's excerpts: none while an aggregates reset is in progress (the evidence may be deleted at any moment, so
+    // it is not read), nor when a reset that began since the check deleted it under the read; any other failure propagates.
+    private async Task<IReadOnlyList<LearningEvidence>> ExcerptsAsync(Learning learning, LearningContextState state, LearningCheck check, bool supports, CancellationToken cancellationToken)
+    {
+        if (check.EvidenceUnavailable)
+        {
+            return [];
+        }
+
+        try
+        {
+            return await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports, ExcerptsPerSide, check.AsOf, cancellationToken);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            if ((await readiness.GetResetStateAsync(cancellationToken)).Resetting)
+            {
+                return [];
+            }
+
+            throw;
+        }
     }
 
     private sealed record VoteRead(IReadOnlyList<RelevanceVote> Shown, bool Limited);

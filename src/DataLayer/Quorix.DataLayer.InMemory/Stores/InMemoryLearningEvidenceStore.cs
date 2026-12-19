@@ -46,8 +46,20 @@ public sealed class InMemoryLearningEvidenceStore(InMemoryDatabase database) : I
         }
     }
 
+    /// <summary>
+    /// When set, every read of a tally, a mark or a counted list throws it, as reads of a deleted table do while an
+    /// aggregates reset is clearing; for tests.
+    /// </summary>
+    public Exception? ReadFault { get; set; }
+
+    /// <summary>How many tallies, marks and counted lists were read, for tests.</summary>
+    public int Reads => Volatile.Read(ref _reads);
+
+    private int _reads;
+
     public Task<LearningEvidenceTally?> GetTallyAsync(QxId learningId, string contextHash, DateTimeOffset asOf, CancellationToken cancellationToken)
     {
+        ThrowIfFaulted();
         lock (_db.Gate)
         {
             EvidenceDecision[] here = [.. InContext(learningId, contextHash)];
@@ -57,6 +69,7 @@ public sealed class InMemoryLearningEvidenceStore(InMemoryDatabase database) : I
 
     public Task<LearningMark?> GetMarkAsync(QxId learningId, CancellationToken cancellationToken)
     {
+        ThrowIfFaulted();
         lock (_db.Gate)
         {
             return Task.FromResult(_db.RebuiltLearnings.TryGetValue(learningId, out (bool Consistent, DateTimeOffset At, long Epoch) mark)
@@ -79,8 +92,10 @@ public sealed class InMemoryLearningEvidenceStore(InMemoryDatabase database) : I
     {
         lock (_db.Gate)
         {
-            if (_db.RebuiltLearnings.TryGetValue(learningId, out (bool Consistent, DateTimeOffset At, long Epoch) mark) && !mark.Consistent && mark.At >= verifiedSince)
+            if (_db.RebuiltLearnings.TryGetValue(learningId, out (bool Consistent, DateTimeOffset At, long Epoch) mark)
+                && ((!mark.Consistent && mark.At >= verifiedSince) || (mark.Consistent && mark.Epoch > epoch)))
             {
+                // A doubt this verification may not have seen, or a mark of a later epoch: never downgraded.
                 return Task.FromResult(false);
             }
 
@@ -104,6 +119,7 @@ public sealed class InMemoryLearningEvidenceStore(InMemoryDatabase database) : I
 
     public Task<Page<CountedEvidence>> ListCountedAsync(QxId learningId, string contextHash, EdgeType stance, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        ThrowIfFaulted();
         lock (_db.Gate)
         {
             IEnumerable<(string, CountedEvidence)> counted = InContext(learningId, contextHash)
@@ -117,4 +133,13 @@ public sealed class InMemoryLearningEvidenceStore(InMemoryDatabase database) : I
 
     private IEnumerable<EvidenceDecision> InContext(QxId learningId, string contextHash) =>
         _db.EvidenceDecisions.Values.Where(d => d.LearningId == learningId && d.ContextHash == contextHash);
+
+    private void ThrowIfFaulted()
+    {
+        Interlocked.Increment(ref _reads);
+        if (ReadFault is { } fault)
+        {
+            throw fault;
+        }
+    }
 }

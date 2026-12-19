@@ -56,9 +56,10 @@ public interface ILearningEvidenceStore
     /// <summary>
     /// Marks the learning's tallies complete in reset epoch <paramref name="epoch"/>, unless they were marked in doubt
     /// at or after <paramref name="verifiedSince"/>, when the verification behind this call began: a doubt found while it
-    /// ran, which it may not have seen, is kept. Pass <see cref="DateTimeOffset.MinValue"/> to never replace a doubt.
-    /// Returns true when the stored mark is now consistent. Conditional on the mark read, so a concurrent doubt is never
-    /// overwritten.
+    /// ran, which it may not have seen, is kept. Pass <see cref="DateTimeOffset.MinValue"/> to never replace a doubt. A
+    /// consistent mark of a later epoch is kept too, so a delayed write from before a reset never downgrades the mark a
+    /// pass after it wrote. Returns true when the stored mark is now consistent in <paramref name="epoch"/>. Conditional
+    /// on the mark read, so a concurrent doubt is never overwritten.
     /// </summary>
     Task<bool> MarkConsistentAsync(QxId learningId, DateTimeOffset verifiedSince, long epoch, CancellationToken cancellationToken);
 

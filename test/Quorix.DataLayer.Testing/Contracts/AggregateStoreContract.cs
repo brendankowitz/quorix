@@ -493,6 +493,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         bool refused = await Storage.LearningEvidence.MarkConsistentAsync(learning, Samples.Now, 5, Ct);
         LearningMark? doubted = await Storage.LearningEvidence.GetMarkAsync(learning, Ct);
         bool cleared = await Storage.LearningEvidence.MarkConsistentAsync(learning, Samples.Now.AddSeconds(1), 5, Ct);
+        bool downgraded = await Storage.LearningEvidence.MarkConsistentAsync(learning, DateTimeOffset.MinValue, 4, Ct);
 
         // Assert
         none.ShouldBeNull("nothing vouches for a learning never marked");
@@ -503,6 +504,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         refused.ShouldBeFalse("a doubt raised at or after the verification began is kept");
         doubted.ShouldNotBeNull().Consistent.ShouldBeFalse();
         cleared.ShouldBeTrue();
+        downgraded.ShouldBeFalse("a delayed write from an earlier epoch never replaces a later epoch's mark");
         (await Storage.LearningEvidence.GetMarkAsync(learning, Ct)).ShouldBe(new LearningMark(true, 5));
     }
 

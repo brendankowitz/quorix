@@ -140,6 +140,13 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
                 return false;
             }
 
+            if (row?.GetBoolean("ok") == true && (row.GetInt64("e") ?? 0) > epoch)
+            {
+                // Marked in a later epoch (a pass begun after a reset finished first): a delayed write from before the
+                // reset never downgrades it.
+                return false;
+            }
+
             if ((row?.GetBoolean("ok") == true && row.GetInt64("e") == epoch)
                 || await _tables.Aggregates.TrySubmitAsync([Save(new TableEntity(partition, RebuiltRow) { ["ok"] = true, ["e"] = epoch }, row)], cancellationToken))
             {

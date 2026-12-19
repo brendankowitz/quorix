@@ -113,6 +113,43 @@ public sealed class RolloutTests
     }
 
     [Fact]
+    public async Task GivenAResetInProgressWhoseClearingMakesEvidenceReadsFail_WhenTheLearningPageIsRead_ThenItShowsUnverifiedWithoutExcerptsAndReadsNothingOfThem()
+    {
+        // Arrange: an adopted learning with evidence; a reset begins, and every evidence read now fails as the reads of a
+        // deleted table do.
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        string id = new NodeRef(NodeType.Learning, learningId).ToString();
+        Quorix.Application.Views.LearningView before = (await host.SendAsync(new Quorix.Application.Features.Views.GetLearningView(id))).Value;
+        await host.Readiness.BeginResetAsync(host.Time.GetUtcNow(), Ct);
+        host.LearningEvidence.ReadFault = new InvalidOperationException("The table is being deleted.");
+        int reads = host.LearningEvidence.Reads;
+
+        // Act
+        QxResult<Quorix.Application.Views.LearningView> during = await host.SendAsync(new Quorix.Application.Features.Views.GetLearningView(id));
+
+        // Assert
+        before.Cells.ShouldContain(c => c.Status == "adopted");
+        before.Evidence.SelectMany(e => e.Supporting.Items).ShouldNotBeEmpty();
+        during.IsSuccess.ShouldBeTrue(during.Error?.ToString());
+        during.Value.Cells.ShouldAllBe(c => c.Status == "unverified");
+        during.Value.Evidence.SelectMany(e => e.Supporting.Items.Concat(e.Contradicting.Items)).ShouldBeEmpty();
+        (host.LearningEvidence.Reads - reads).ShouldBe(0, "nothing of the aggregates is read while a reset is in progress");
+    }
+
+    [Fact]
+    public async Task GivenNoResetInProgress_WhenAnEvidenceReadFails_ThenTheLearningPageFailsRatherThanShowingUnverified()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        host.LearningEvidence.ReadFault = new InvalidOperationException("The storage service failed.");
+
+        // Act and assert
+        await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(new Quorix.Application.Features.Views.GetLearningView(new NodeRef(NodeType.Learning, learningId).ToString())));
+    }
+
+    [Fact]
     public async Task GivenARetrospectiveLinkedBothWays_WhenTheLearningRebuildRuns_ThenItIsNotCountedTheStateIsKeptAndTheLearningAndFamilyStayUnverified()
     {
         // Arrange: a contradicting edge to a retrospective the learning was proposed from, written before reservations.

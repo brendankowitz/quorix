@@ -25,6 +25,12 @@ public interface IAggregateReadinessStore
     Task<long> GetEpochAsync(CancellationToken cancellationToken);
 
     /// <summary>
+    /// The reset epoch (<see cref="GetEpochAsync"/>) and whether a reset is in progress, read together: while one is,
+    /// the aggregates may be deleted at any moment (<see cref="ClearAggregatesAsync"/>), so readers read nothing of them.
+    /// </summary>
+    Task<AggregateResetState> GetResetStateAsync(CancellationToken cancellationToken);
+
+    /// <summary>
     /// The pass of <paramref name="job"/> in progress, or a new one started at <paramref name="at"/> when none is
     /// (insert-if-absent, so two runs starting together get the same pass). Null while a reset is in progress: no pass
     /// runs then. A pass begun before the last reset is ended and a new one begun.
@@ -65,3 +71,8 @@ public interface IAggregateReadinessStore
     /// <exception cref="InvalidOperationException">The reset in progress has not cleared the aggregates yet.</exception>
     Task EndResetAsync(CancellationToken cancellationToken);
 }
+
+/// <summary>What <see cref="IAggregateReadinessStore.GetResetStateAsync"/> read.</summary>
+/// <param name="Epoch">The reset epoch.</param>
+/// <param name="Resetting">True while a reset is in progress, from its beginning to its end.</param>
+public readonly record struct AggregateResetState(long Epoch, bool Resetting);

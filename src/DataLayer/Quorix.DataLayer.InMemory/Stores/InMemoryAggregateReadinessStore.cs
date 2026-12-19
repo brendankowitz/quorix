@@ -29,6 +29,14 @@ public sealed class InMemoryAggregateReadinessStore(InMemoryDatabase database) :
         }
     }
 
+    public Task<AggregateResetState> GetResetStateAsync(CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(new AggregateResetState(_db.ReadinessEpoch, _db.ResetStartedAt is not null));
+        }
+    }
+
     public Task<RebuildPass?> BeginPassAsync(string job, DateTimeOffset at, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(job);
@@ -115,10 +123,13 @@ public sealed class InMemoryAggregateReadinessStore(InMemoryDatabase database) :
                 throw new InvalidOperationException("The aggregates are cleared only during a reset.");
             }
 
-            _db.ClearAggregateRows();
+            // Cleared on the first call of a reset only, as the Azure adapter deletes the table once: a later call (an
+            // overlapping or repeated reset step) clears nothing, so rows recorded since, under the epoch moved on below,
+            // are never deleted behind a completeness mark that vouches for them. A mark written in the epoch read
+            // before the clearing vouches for nothing.
             if (!_db.ResetCleared)
             {
-                // As the Azure adapter's: a mark written in the epoch read before the clearing vouches for nothing.
+                _db.ClearAggregateRows();
                 _db.ReadinessEpoch++;
                 _db.ResetCleared = true;
             }

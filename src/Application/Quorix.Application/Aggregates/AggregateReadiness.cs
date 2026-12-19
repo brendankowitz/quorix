@@ -39,6 +39,12 @@ public sealed class AggregateReadiness(IAggregateReadinessStore store, TimeProvi
     /// </summary>
     public Task<long> GetCurrentEpochAsync(CancellationToken cancellationToken) => store.GetEpochAsync(cancellationToken);
 
+    /// <summary>
+    /// The reset epoch and whether a reset is in progress, as stored now, uncached: while one is, the aggregates may be
+    /// deleted at any moment, so a read that must not fail reads nothing of them.
+    /// </summary>
+    public Task<AggregateResetState> GetResetStateAsync(CancellationToken cancellationToken) => store.GetResetStateAsync(cancellationToken);
+
     private async Task<(IReadOnlySet<AggregateFamily> Ready, long Epoch)> ReadAsync(CancellationToken cancellationToken)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();

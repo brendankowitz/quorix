@@ -57,6 +57,12 @@ public sealed class AzureAggregateReadinessStore(StorageTables tables, TimeProvi
     public async Task<long> GetEpochAsync(CancellationToken cancellationToken) =>
         State(await _tables.Jobs.GetAsync(Partition, StateRow, cancellationToken)).Epoch;
 
+    public async Task<AggregateResetState> GetResetStateAsync(CancellationToken cancellationToken)
+    {
+        (long epoch, bool resetting) = State(await _tables.Jobs.GetAsync(Partition, StateRow, cancellationToken));
+        return new AggregateResetState(epoch, resetting);
+    }
+
     public async Task<RebuildPass?> BeginPassAsync(string job, DateTimeOffset at, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(job);
@@ -232,17 +238,27 @@ public sealed class AzureAggregateReadinessStore(StorageTables tables, TimeProvi
             }
         }
 
+        // Created, not "created if absent": that call answers a conflict with a response rather than an exception, so a
+        // table still being deleted would read as recreated. A conflict is either the table already back (done) or the
+        // old one still being deleted (it can take a minute or more: not done, the step runs again).
         try
         {
-            await _tables.Aggregates.CreateIfNotExistsAsync(cancellationToken);
+            await _tables.Aggregates.CreateAsync(cancellationToken);
             return true;
         }
-        catch (RequestFailedException exception) when (exception.Status == 409)
+        catch (RequestFailedException exception) when (exception.Status == 409 && exception.ErrorCode == TableAlreadyExists)
         {
-            // The service is still deleting the old table (it can take a minute or more).
+            return true;
+        }
+        catch (RequestFailedException exception) when (exception.Status == 409 && exception.ErrorCode == TableBeingDeleted)
+        {
             return false;
         }
     }
+
+    private const string TableAlreadyExists = "TableAlreadyExists";
+
+    private const string TableBeingDeleted = "TableBeingDeleted";
 
     public async Task EndResetAsync(CancellationToken cancellationToken)
     {

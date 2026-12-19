@@ -18,6 +18,15 @@ public sealed record LearningCheck(LearningAssessment? Assessment, LearningEvide
     /// <summary>True when no status was computed: the read shows the learning as unverified, without counts.</summary>
     public bool IsLimited => Assessment is null;
 
+    /// <summary>
+    /// True while an aggregates reset is in progress: the learning's evidence may be deleted at any moment, so the read
+    /// shows nothing of it, excerpts included.
+    /// </summary>
+    public bool EvidenceUnavailable { get; init; }
+
     /// <summary>A learning whose tally may be incomplete.</summary>
     public static LearningCheck Limited(DateTimeOffset asOf) => new(null, null, asOf);
+
+    /// <summary>A learning read while an aggregates reset is in progress (<see cref="EvidenceUnavailable"/>).</summary>
+    public static LearningCheck Unavailable(DateTimeOffset asOf) => new(null, null, asOf) { EvidenceUnavailable = true };
 }

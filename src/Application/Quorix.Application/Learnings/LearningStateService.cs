@@ -141,8 +141,50 @@ public sealed partial class LearningStateService(
     public async Task<bool> IsAuthoritativeAsync(Learning learning, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(learning);
-        return await evidence.GetMarkAsync(learning.Id, cancellationToken) is { Consistent: true } mark
-            && mark.Epoch == await readiness.GetCurrentEpochAsync(cancellationToken);
+        return await AuthorityAsync(learning, cancellationToken) == Authority.Authoritative;
+    }
+
+    // Whether the learning's tallies are authoritative, and whether they can be read at all: not while a reset is in
+    // progress, when the aggregates may be deleted at any moment. The reset state is read first, uncached, and the mark
+    // only when none is; a read of the mark that fails is taken as the reset's deletion only when a reset is in progress
+    // once it failed, so any other storage failure still propagates. Then the state again, for the epoch the mark must
+    // carry.
+    private async Task<Authority> AuthorityAsync(Learning learning, CancellationToken cancellationToken)
+    {
+        AggregateResetState state = await readiness.GetResetStateAsync(cancellationToken);
+        if (state.Resetting)
+        {
+            return Authority.Unavailable;
+        }
+
+        LearningMark? mark;
+        try
+        {
+            mark = await evidence.GetMarkAsync(learning.Id, cancellationToken);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            if ((await readiness.GetResetStateAsync(cancellationToken)).Resetting)
+            {
+                return Authority.Unavailable;
+            }
+
+            throw;
+        }
+
+        // The epoch read after the mark: a reset that began or cleared since the mark was written moved it on, so a mark
+        // it made stale never passes.
+        AggregateResetState after = await readiness.GetResetStateAsync(cancellationToken);
+        return after.Resetting ? Authority.Unavailable
+            : mark is { Consistent: true } && mark.Epoch == after.Epoch ? Authority.Authoritative
+            : Authority.Limited;
+    }
+
+    private enum Authority
+    {
+        Authoritative,
+        Limited,
+        Unavailable,
     }
 
     /// <summary>
@@ -216,12 +258,30 @@ public sealed partial class LearningStateService(
         ArgumentNullException.ThrowIfNull(learning);
         ArgumentNullException.ThrowIfNull(context);
         DateTimeOffset asOf = timeProvider.GetUtcNow();
-        if (!await IsAuthoritativeAsync(learning, cancellationToken))
+        switch (await AuthorityAsync(learning, cancellationToken))
         {
-            return LearningCheck.Limited(asOf);
+            case Authority.Unavailable:
+                return LearningCheck.Unavailable(asOf);
+            case Authority.Limited:
+                return LearningCheck.Limited(asOf);
         }
 
-        LearningEvidenceTally tally = await evidence.GetTallyAsync(learning.Id, context.Hash, asOf, cancellationToken) ?? LearningEvidenceTally.Empty;
+        LearningEvidenceTally tally;
+        try
+        {
+            tally = await evidence.GetTallyAsync(learning.Id, context.Hash, asOf, cancellationToken) ?? LearningEvidenceTally.Empty;
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // A reset that began after the mark was read may have deleted the tally meanwhile.
+            if ((await readiness.GetResetStateAsync(cancellationToken)).Resetting)
+            {
+                return LearningCheck.Unavailable(asOf);
+            }
+
+            throw;
+        }
+
         return new LearningCheck(LearningLifecycle.Evaluate(learning.Direction, tally, asOf), tally, asOf);
     }
 
