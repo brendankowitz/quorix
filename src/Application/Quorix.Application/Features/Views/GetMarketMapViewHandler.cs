@@ -131,14 +131,17 @@ public sealed class GetMarketMapViewHandler(
                 }
 
                 bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Learning, learning.Id), proposer, cancellationToken);
-                IReadOnlyList<LearningEvidence> found = await evidence.ReadAsync(learning.Id, cancellationToken);
+                // Owners come from the complete assessed evidence; over the bound, from the flagged sample.
+                int owners = check.IsLimited
+                    ? (await evidence.SampleAsync(learning.Id, cancellationToken)).Where(e => e.Retrospective.Context.Hash == state.Context.Hash).Select(e => e.Retrospective.OwnerId).Distinct().Count()
+                    : check.Evidence.Select(e => e.OwnerId).Distinct().Count();
                 summaries.Add(new LearningSummary(
                     new NodeRef(NodeType.Learning, learning.Id).ToString(),
                     quarantined ? string.Empty : learning.Condition,
                     ViewNames.Agent(proposer, quarantined),
                     ViewNames.LearningStatus(check.Assessment?.Status ?? state.Status),
                     ContextLabels.Describe(state.Context),
-                    found.Where(e => e.Retrospective.Context.Hash == state.Context.Hash).Select(e => e.Retrospective.OwnerId).Distinct().Count(),
+                    owners,
                     check.Assessment is { } now ? now.SupportingRetrospectives + now.ContradictingRetrospectives : state.SupportingCount + state.ContradictingCount,
                     HasPage: true,
                     AssessmentLimited: check.IsLimited));

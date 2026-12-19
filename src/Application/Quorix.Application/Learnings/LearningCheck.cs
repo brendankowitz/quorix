@@ -12,9 +12,10 @@ namespace Quorix.Application.Learnings;
 /// </summary>
 public sealed record LearningCheck
 {
-    private LearningCheck(LearningAssessment? assessment, bool isLimited)
+    private LearningCheck(LearningAssessment? assessment, IReadOnlyList<RetroEvidence> evidence, bool isLimited)
     {
         Assessment = assessment;
+        Evidence = evidence;
         IsLimited = isLimited;
     }
 
@@ -22,20 +23,27 @@ public sealed record LearningCheck
     /// The learning has more than <see cref="LearningStateService.MaxAssessedEdges"/> evidence links, so no
     /// current status was computed. A read may show the stored status, labelled as such.
     /// </summary>
-    public static LearningCheck Limited { get; } = new(null, isLimited: true);
+    public static LearningCheck Limited { get; } = new(null, [], isLimited: true);
 
     /// <summary>The stored evidence disagrees with itself; operators have been alerted and no status can be given.</summary>
-    public static LearningCheck Inconsistent { get; } = new(null, isLimited: false);
+    public static LearningCheck Inconsistent { get; } = new(null, [], isLimited: false);
 
     /// <summary>The assessment on current evidence; null unless the learning was assessed.</summary>
     public LearningAssessment? Assessment { get; }
 
+    /// <summary>
+    /// Every retrospective the assessment counted in the context, each once, so figures shown beside the
+    /// status (distinct owners, excerpt totals) come from the same complete evidence; empty unless assessed.
+    /// </summary>
+    public IReadOnlyList<RetroEvidence> Evidence { get; }
+
     /// <summary>True when the evidence was over the read bound and was not assessed.</summary>
     public bool IsLimited { get; }
 
-    public static LearningCheck Of(LearningAssessment assessment)
+    public static LearningCheck Of(LearningAssessment assessment, IReadOnlyList<RetroEvidence> evidence)
     {
         ArgumentNullException.ThrowIfNull(assessment);
-        return new LearningCheck(assessment, isLimited: false);
+        ArgumentNullException.ThrowIfNull(evidence);
+        return new LearningCheck(assessment, [.. evidence.DistinctBy(e => e.RetrospectiveId)], isLimited: false);
     }
 }

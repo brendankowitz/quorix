@@ -641,6 +641,47 @@ public sealed class ViewTests
     }
 
     [Fact]
+    public async Task GivenMoreSupportingLinksThanTheExcerptSampleFromDistinctOwners_WhenTheLearningIsShown_ThenOwnersAndTotalsCountEveryLinkAndTheExcerptsAreTheNewest()
+    {
+        // Arrange: an adopted learning (three owners) gains supporting links, each from a different owner and
+        // each newer than the last, until one stance has more links than the sample reads, within the bound.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learningId, _) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
+        NodeRef learning = new(NodeType.Learning, learningId);
+        Retrospective template = host.Content.Retrospectives.First();
+        const int Added = LearningEvidenceReader.MaxRetrospectives + 50;
+        List<QxId> added = [];
+        for (int i = 0; i < Added; i++)
+        {
+            host.Time.Advance(TimeSpan.FromMinutes(1));
+            Retrospective copy = template with { Id = TestHost.NewId(), OwnerId = TestHost.NewId(), Body = $"Excerpt {i}.", PublishedAt = host.Time.GetUtcNow() };
+            await host.Content.PublishRetrospectiveAsync(copy, ContentHash.Of("{}"u8), ct);
+            await host.Edges.AddAsync(new Edge(EdgeType.DerivedFrom, learning, new NodeRef(NodeType.Retrospective, copy.Id), host.Time.GetUtcNow(), null), ct);
+            added.Add(copy.Id);
+        }
+
+        const int Owners = Added + 3;
+
+        // Act
+        LearningView page = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+
+        // Assert
+        page.AssessmentLimited.ShouldBeFalse();
+        LearningContextCell cell = page.Cells.ShouldHaveSingleItem();
+        cell.Supporting.ShouldBe(Owners);
+        cell.Owners.ShouldBe(Owners);
+        page.Adopted.ShouldNotBeNull().Owners.ShouldBe(Owners);
+        ContextEvidence here = page.Evidence.ShouldHaveSingleItem();
+        here.Supporting.Total.ShouldBe(Owners);
+        here.Supporting.Items.Select(e => e.RetrospectiveId).ShouldBe([.. added.TakeLast(GetLearningViewHandler.ExcerptsPerSide).Reverse().Select(id => new NodeRef(NodeType.Retrospective, id).ToString())]);
+        LearningSummary summary = map.Learnings.ShouldHaveSingleItem();
+        summary.AssessmentLimited.ShouldBeFalse();
+        summary.Owners.ShouldBe(Owners);
+    }
+
+    [Fact]
     public async Task GivenEvidenceWithHostileReferences_WhenTheThesisPageIsRead_ThenEachChipIsLabelledWithItsKindAndPlatformIdOnly()
     {
         // Arrange

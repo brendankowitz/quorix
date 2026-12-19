@@ -115,8 +115,9 @@ public sealed partial class LearningStateService(
             return LearningCheck.Limited;
         }
 
-        return Evaluate(learning, context, [.. all.Where(e => e.ContextHash == context.Hash).Select(e => e.Evidence)], timeProvider.GetUtcNow()) is { } assessment
-            ? LearningCheck.Of(assessment)
+        RetroEvidence[] here = [.. all.Where(e => e.ContextHash == context.Hash).Select(e => e.Evidence)];
+        return Evaluate(learning, context, here, timeProvider.GetUtcNow()) is { } assessment
+            ? LearningCheck.Of(assessment, here)
             : LearningCheck.Inconsistent;
     }
 

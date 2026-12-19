@@ -10,6 +10,7 @@ using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
+using Quorix.Scoring.Learnings;
 
 namespace Quorix.Application.Features.Views;
 
@@ -51,11 +52,11 @@ public sealed class GetLearningViewHandler(
 
         bool hidden = await visibility.IsWithheldAsync(node, proposer, cancellationToken);
         LearningContextState[] states = [.. (await learnings.ListStatesAsync(learning.Id, MaxContexts, null, cancellationToken)).Items.Where(s => InSlice(s.Context, learning.Context))];
-        IReadOnlyList<LearningEvidence> found = await evidence.ReadAsync(learning.Id, cancellationToken);
-
         // Statuses and counts come from the evidence that counts now, not the saved states, which a ban
         // leaves stale; inconsistent stored evidence fails the page rather than show stale facts. A learning
-        // with more evidence than a read assesses shows its saved states instead, flagged as such.
+        // with more evidence than a read assesses shows its saved states instead, flagged as such, with owners
+        // and excerpts from a bounded sample of its evidence. Otherwise every figure comes from the complete
+        // assessed evidence, and only the excerpts shown are chosen from it, newest first.
         bool limited = false;
         List<(LearningContextState State, CellFigures Now)> assessed = [];
         foreach (LearningContextState state in states)
@@ -64,7 +65,18 @@ public sealed class GetLearningViewHandler(
             if (check.IsLimited)
             {
                 limited = true;
-                assessed.Add((state, new CellFigures(state.Status, state.SupportingCount, state.ContradictingCount, state.SupportingCount, state.ContradictingCount)));
+                IReadOnlyList<LearningEvidence> sample = await evidence.SampleAsync(learning.Id, cancellationToken);
+                LearningEvidence[] sampled = [.. sample.Where(e => e.Retrospective.Context.Hash == state.Context.Hash)];
+                assessed.Add((state, new CellFigures(
+                    state.Status,
+                    state.SupportingCount,
+                    state.ContradictingCount,
+                    state.SupportingCount,
+                    state.ContradictingCount,
+                    sampled.Select(e => e.Retrospective.OwnerId).Distinct().Count(),
+                    sampled.Where(e => e.Supports).Select(e => e.Retrospective.OwnerId).Distinct().Count(),
+                    [.. sampled.Where(e => e.Supports).Take(ExcerptsPerSide)],
+                    [.. sampled.Where(e => !e.Supports).Take(ExcerptsPerSide)])));
                 continue;
             }
 
@@ -73,7 +85,16 @@ public sealed class GetLearningViewHandler(
                 return QxResult.Failure<LearningView>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
             }
 
-            assessed.Add((state, new CellFigures(now.Status, now.SupportingRetrospectives, now.ContradictingRetrospectives, now.WeightedSupport, now.WeightedContradiction)));
+            assessed.Add((state, new CellFigures(
+                now.Status,
+                now.SupportingRetrospectives,
+                now.ContradictingRetrospectives,
+                now.WeightedSupport,
+                now.WeightedContradiction,
+                check.Evidence.Select(e => e.OwnerId).Distinct().Count(),
+                now.DistinctOwners,
+                await evidence.ExcerptsAsync(check.Evidence.Where(e => e.Stance == EvidenceStance.Supports), ExcerptsPerSide, cancellationToken),
+                await evidence.ExcerptsAsync(check.Evidence.Where(e => e.Stance == EvidenceStance.Contradicts), ExcerptsPerSide, cancellationToken))));
         }
 
         List<LearningContextCell> cells = [];
@@ -81,13 +102,12 @@ public sealed class GetLearningViewHandler(
         foreach ((LearningContextState state, CellFigures now) in assessed)
         {
             (string row, string column) = Cell(state.Context);
-            LearningEvidence[] here = [.. found.Where(e => e.Retrospective.Context.Hash == state.Context.Hash)];
             int votesApply = await CountVotesAsync(node, state.Context.Hash, RelevanceVoteKind.Applies, cancellationToken);
             cells.Add(new LearningContextCell(
                 row,
                 column,
                 ViewNames.LearningStatus(now.Status),
-                here.Select(e => e.Retrospective.OwnerId).Distinct().Count(),
+                now.Owners,
                 now.Supporting + now.Contradicting,
                 now.Supporting,
                 now.Contradicting,
@@ -98,8 +118,8 @@ public sealed class GetLearningViewHandler(
                 column,
                 now.WeightedSupport,
                 now.WeightedContradiction,
-                Excerpts([.. here.Where(e => e.Supports)]),
-                Excerpts([.. here.Where(e => !e.Supports)])));
+                Excerpts(now.Supporting, now.SupportingExcerpts),
+                Excerpts(now.Contradicting, now.ContradictingExcerpts)));
         }
 
         (string headRow, string headColumn) = Cell(learning.Context);
@@ -107,7 +127,7 @@ public sealed class GetLearningViewHandler(
         LearningAdoption? adopted = headline >= 0 && assessed[headline].Now.Status == LearningStatus.Adopted
             ? new LearningAdoption(
                 ThesisFacts.Date(assessed[headline].State.UpdatedAt),
-                found.Where(e => e.Supports && e.Retrospective.Context.Hash == learning.Context.Hash).Select(e => e.Retrospective.OwnerId).Distinct().Count(),
+                assessed[headline].Now.SupportingOwners,
                 assessed[headline].Now.Supporting)
             : null;
 
@@ -130,8 +150,18 @@ public sealed class GetLearningViewHandler(
             AssessmentLimited: limited));
     }
 
-    // A context's status and the counts behind it, on current evidence or, when limited, as saved.
-    private sealed record CellFigures(LearningStatus Status, int Supporting, int Contradicting, double WeightedSupport, double WeightedContradiction);
+    // A context's status, the counts behind it and the excerpts shown: on current evidence or, when limited,
+    // as saved, with owners and excerpts from the bounded sample.
+    private sealed record CellFigures(
+        LearningStatus Status,
+        int Supporting,
+        int Contradicting,
+        double WeightedSupport,
+        double WeightedContradiction,
+        int Owners,
+        int SupportingOwners,
+        IReadOnlyList<LearningEvidence> SupportingExcerpts,
+        IReadOnlyList<LearningEvidence> ContradictingExcerpts);
 
     private static bool InSlice(Context context, Context own) =>
         Enum.GetValues<ContextDimension>()
@@ -144,10 +174,10 @@ public sealed class GetLearningViewHandler(
     private static IReadOnlyList<ContextAxis> Axis(IEnumerable<string> keys) =>
         [.. keys.Distinct(StringComparer.Ordinal).Select(k => new ContextAxis(k, ContextLabels.Label(k)))];
 
-    private ExcerptList Excerpts(IReadOnlyList<LearningEvidence> side) => new(
-        side.Count,
+    private ExcerptList Excerpts(int total, IReadOnlyList<LearningEvidence> shown) => new(
+        total,
         [
-            .. side.Take(ExcerptsPerSide).Select(e => new RetrospectiveExcerpt(
+            .. shown.Select(e => new RetrospectiveExcerpt(
                 new NodeRef(NodeType.Retrospective, e.Retrospective.Id).ToString(),
                 ViewNames.Agent(e.Author, e.Quarantined),
                 directory.Find(e.Retrospective.Instrument) is null ? e.Retrospective.Instrument.ToString() : directory.PageSymbol(e.Retrospective.Instrument),

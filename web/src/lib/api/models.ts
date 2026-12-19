@@ -148,7 +148,7 @@ export interface LearningSummary {
   readonly owners: number;
   readonly retrospectives: number;
   readonly hasPage: boolean;
-  /** True when the learning has more evidence than a read re-checks: `status` and `retrospectives` are as last computed, not recomputed on current evidence. */
+  /** True when the learning has more evidence than a read re-checks: `status` and `retrospectives` are as last computed, not recomputed on current evidence, and `owners` comes from a bounded sample. Otherwise every figure counts all the evidence that counts now. */
   readonly assessmentLimited: boolean;
 }
 
@@ -561,6 +561,6 @@ export interface LearningView {
   readonly relevanceVotes: RelevanceVotes | null;
   readonly adoptedBy: readonly Adoption[];
   readonly impact: { readonly peerScoreAfter: number; readonly peerScoreBefore: number; readonly n: number } | null;
-  /** True when the learning has more evidence than a read re-checks: every status, count and weight, and `adopted`, is as last computed, not recomputed on current evidence. */
+  /** True when the learning has more evidence than a read re-checks: every status, count and weight, and `adopted`, is as last computed, not recomputed on current evidence, and owners and excerpts come from a bounded sample. Otherwise every figure counts all the evidence that counts now, and the excerpts are the newest. */
   readonly assessmentLimited: boolean;
 }
