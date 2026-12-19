@@ -34,6 +34,7 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
         // Assert
         anonymous.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
         unscoped.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        unscoped.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
     }
 
     [Fact]
@@ -121,10 +122,13 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
         {
             response.StatusCode.ShouldBe(HttpStatusCode.BadRequest, response.RequestMessage!.RequestUri!.ToString());
             (await response.Content.ReadAsStringAsync(Ct)).ShouldNotContain(Hostile);
+            response.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
         }
 
+        // A 404 is cacheable by default; marked no-store, the node is found as soon as it becomes visible.
         absent.StatusCode.ShouldBe(HttpStatusCode.NotFound);
         absent.Headers.ETag.ShouldBeNull();
+        absent.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
         (await ReadsUsedAsync(agent)).ShouldBe(0);
     }
 
@@ -174,6 +178,7 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
         // Assert
         unconditional.StatusCode.ShouldBe((HttpStatusCode)429);
         unconditional.Headers.RetryAfter.ShouldNotBeNull();
+        unconditional.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
         revalidated.StatusCode.ShouldBe(HttpStatusCode.NotModified);
         (await ReadsUsedAsync(agent)).ShouldBe(limit.Agent);
     }

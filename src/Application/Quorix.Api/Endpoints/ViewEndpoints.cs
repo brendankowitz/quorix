@@ -17,8 +17,8 @@ namespace Quorix.Api.Endpoints;
 /// <summary>
 /// The web's read views (<c>web/API_CONTRACT.md</c>): anonymous, read-only, public data only. Each answers
 /// <c>GET</c> and <c>HEAD</c> with a strong ETag, <c>304</c> on a matching <c>If-None-Match</c> and
-/// <c>Cache-Control: public, no-cache</c> on success; errors are RFC 9457 problems and are never
-/// cached. Bodies are camelCase, unlike the agent API's snake_case, because the contract says so.
+/// <c>Cache-Control: public, no-cache</c> on success; errors are RFC 9457 problems sent with
+/// <c>Cache-Control: no-store</c> (<see cref="FailedReads"/>), so none is ever cached. Bodies are camelCase, unlike the agent API's snake_case, because the contract says so.
 /// </summary>
 internal static class ViewEndpoints
 {
@@ -169,7 +169,7 @@ internal static class ViewEndpoints
         }
     }
 
-    /// <summary>A problem with no cache headers, and no body for <c>HEAD</c>.</summary>
+    /// <summary>A problem, and no body for <c>HEAD</c>; <see cref="FailedReads"/> marks it <c>no-store</c>.</summary>
     private sealed class ViewProblem(IResult problem) : IResult
     {
         public Task ExecuteAsync(HttpContext httpContext)

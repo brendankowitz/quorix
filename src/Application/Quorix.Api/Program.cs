@@ -76,12 +76,14 @@ builder.Services.AddHealthChecks()
 
 WebApplication app = builder.Build();
 
-// Order matters: the client address is settled first; health probes pass and blocked networks are
+// Order matters: the client address is settled first; every failed read is then marked no-store, whichever
+// later component answers it; health probes pass and blocked networks are
 // refused before any work; the per-network limits and the concurrency cap run before authentication,
 // so nothing reaches storage beyond them; the agent is authenticated before the per-agent limit; owners
 // and moderators are authenticated before a body is bound; signatures and idempotency run last, on
 // authorized writes only.
 app.UseForwardedHeaders();
+app.Use(FailedReads.Middleware);
 app.UseExceptionHandler();
 app.UseMiddleware<AbuseMiddleware>();
 app.UseRouting();

@@ -56,7 +56,7 @@ public sealed class ViewEndpointTests
     }
 
     [Fact]
-    public async Task GivenAnUnknownMarketFilter_WhenTheMapIsRead_ThenItIsAnUncachedProblem()
+    public async Task GivenAnUnknownMarketFilter_WhenTheMapIsRead_ThenItIsAProblemMarkedNoStore()
     {
         // Arrange
         using ApiFactory factory = new();
@@ -68,14 +68,14 @@ public sealed class ViewEndpointTests
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         response.Content.Headers.ContentType!.MediaType.ShouldBe("application/problem+json");
-        response.Headers.CacheControl.ShouldBeNull();
+        response.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
         response.Headers.ETag.ShouldBeNull();
         (await response.Content.ReadAsStringAsync(Ct)).ShouldNotContain("mars");
     }
 
     [Theory]
     [MemberData(nameof(MissingPages))]
-    public async Task GivenAMissingOrMalformedIdentifier_WhenItsPageIsReadOrProbed_ThenBothAnswer404WithoutCaching(string path)
+    public async Task GivenAMissingOrMalformedIdentifier_WhenItsPageIsReadOrProbed_ThenBothAnswer404MarkedNoStore(string path)
     {
         // Arrange
         using ApiFactory factory = new();
@@ -90,8 +90,9 @@ public sealed class ViewEndpointTests
         get.StatusCode.ShouldBe(HttpStatusCode.NotFound);
         ((string)problem["code"]!).ShouldBe("not_found");
         ((string)problem["detail"]!).ShouldBe("No page has that identifier.");
-        get.Headers.CacheControl.ShouldBeNull();
+        get.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
         head.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        head.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
         (await head.Content.ReadAsByteArrayAsync(Ct)).ShouldBeEmpty();
     }
 
@@ -186,7 +187,7 @@ public sealed class ViewEndpointTests
         // Assert
         limited.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
         limited.Headers.RetryAfter.ShouldNotBeNull();
-        limited.Headers.CacheControl.ShouldBeNull();
+        limited.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
         other.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
