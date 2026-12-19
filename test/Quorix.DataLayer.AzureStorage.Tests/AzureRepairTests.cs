@@ -17,6 +17,7 @@ using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
 
 namespace Quorix.DataLayer.AzureStorage.Tests;
 
@@ -488,6 +489,63 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
 
         RequestFailedException error = await Should.ThrowAsync<RequestFailedException>(() => new AzureEndorsementStore(missing).TryAddAsync(Samples.Endorsement(target), Ct));
         error.Status.ShouldBe(404);
+    }
+
+    [Fact]
+    public async Task GivenTalliesThatDisagreeWithTheirContributionRows_WhenRecounted_ThenTheyAreRebuiltFromTheRows()
+    {
+        // Arrange: two agents' contributions on one instrument, then the agent's total, one agent's row there and the
+        // instrument's total overwritten with wrong figures, as a lost or damaged write would leave them.
+        AzureTrackRecordStore store = new(fixture.Tables);
+        InstrumentRef instrument = InstrumentRef.Create("NYSE", "R" + Samples.Unique(4).ToUpperInvariant());
+        QxId agent = Samples.NewId();
+        QxId other = Samples.NewId();
+        ClaimContribution hit = ClaimContribution.Full(Verdict.Supported, new Probability(7_000));
+        ClaimContribution weighted = new(Verdict.Rejected, new Probability(4_000), 700);
+        VersionRef thesis = new(Samples.NewId(), 1);
+        await store.ApplyToAgentAsync(agent, thesis, Samples.NewId(), hit, Ct);
+        await store.ApplyToAgentAsync(agent, thesis, Samples.NewId(), weighted, Ct);
+        await store.ApplyToInstrumentAsync(instrument, agent, thesis, Samples.NewId(), hit, false, 1, Ct);
+        await store.ApplyToInstrumentAsync(instrument, other, new VersionRef(Samples.NewId(), 1), Samples.NewId(), weighted, false, 1, Ct);
+        ResolutionTally agentTally = await store.GetAgentAsync(agent, Ct);
+        ResolutionTally instrumentTally = await store.GetInstrumentAsync(instrument, Ct);
+        string instrumentPartition = $"tr:i:{StorageKeys.InstrumentPartition(instrument)}";
+        await Overwrite($"tr:a:{agent}", "total");
+        await Overwrite(instrumentPartition, $"ag:{agent}", ("h", false), ("g", 1L));
+        await Overwrite(instrumentPartition, "total");
+        (await store.GetAgentAsync(agent, Ct)).ShouldNotBe(agentTally);
+
+        // Act
+        AggregateWrite agentRecount = await store.RecountAgentAsync(agent, Ct);
+        AggregateWrite instrumentRecount = await store.RecountInstrumentAsync(instrument, Ct);
+
+        // Assert
+        agentRecount.ShouldBe(AggregateWrite.Applied);
+        instrumentRecount.ShouldBe(AggregateWrite.Applied);
+        (await store.GetAgentAsync(agent, Ct)).ShouldBe(agentTally);
+        (await store.GetInstrumentAsync(instrument, Ct)).ShouldBe(instrumentTally);
+        (await store.RecountAgentAsync(agent, Ct)).ShouldBe(AggregateWrite.Unchanged);
+        (await store.RecountInstrumentAsync(instrument, Ct)).ShouldBe(AggregateWrite.Unchanged);
+    }
+
+    private static readonly string[] TallyColumnNames =
+        ["s", "r", "i", .. Enumerable.Range(0, ResolutionTally.BinCount).SelectMany(n => new[] { $"d{n}", $"s{n}", $"p{n}" })];
+
+    // Replaces a tally row with an empty tally (and the given extra columns).
+    private async Task Overwrite(string partition, string row, params (string Name, object Value)[] extra)
+    {
+        TableEntity entity = new(partition, row);
+        foreach (string column in TallyColumnNames)
+        {
+            entity[column] = 0L;
+        }
+
+        foreach ((string name, object value) in extra)
+        {
+            entity[name] = value;
+        }
+
+        await fixture.Tables.Aggregates.UpsertEntityAsync(entity, TableUpdateMode.Replace, Ct);
     }
 
     private static IEnumerable<string> Partitions(Context context) =>

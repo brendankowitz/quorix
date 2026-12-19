@@ -3,39 +3,37 @@
 
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
-using Quorix.Domain.Resolution;
-using Quorix.Domain.Units;
 
 namespace Quorix.Domain.Storage;
 
 /// <summary>
-/// Cumulative track records: the final verdicts of every claim of every version of an agent's theses, per agent and
-/// per agent and instrument, and per instrument over the agents readers may see. A projection, maintained as each
-/// claim resolves and rebuilt by re-applying stored verdicts (each is applied at most once).
-/// Storage contract: one partition per agent (its tally and one application marker per verdict) and one per
-/// instrument (its tally, one row per agent with that agent's tally there and whether readers may see it, and one
-/// marker per verdict); every change is one transaction in its partition, conditional on the rows it read.
+/// Cumulative track records: the weighted final verdicts of every claim of every version of an agent's theses, per
+/// agent and per agent and instrument, and per instrument over the agents readers may see. A projection, maintained
+/// as each claim resolves and rebuilt from the stored verdicts and from its own contribution rows.
+/// Storage contract: one partition per agent (its tally and one contribution row per claim) and one per instrument
+/// (its tally, one row per agent with that agent's tally there and whether readers may see it, and one contribution
+/// row per claim). Applying a contribution reads the claim's stored one, writes the new one and adds the difference
+/// to the tallies in one transaction in that partition, conditional on every row it read, so the contribution rows
+/// and the tallies never diverge, a replay changes nothing (the difference is zero), and a changed contribution (a
+/// later verdict of another weight or outcome) replaces the old one exactly.
 /// </summary>
 public interface ITrackRecordStore
 {
     /// <summary>
-    /// Adds a final verdict to the agent's tally, exactly once per claim: the marker and the tally change together,
-    /// so a replay, a duplicate delivery or a rebuild adds nothing. Returns true when added now.
+    /// Sets the contribution of claim <paramref name="claimId"/> of <paramref name="thesis"/> to the agent's tally,
+    /// replacing any it had. Returns true when the tally changed.
     /// </summary>
-    /// <exception cref="ArgumentException">The verdict is pending.</exception>
-    /// <exception cref="InvalidOperationException">The claim was applied before with a different verdict or probability.</exception>
-    Task<bool> ApplyToAgentAsync(QxId agentId, ClaimResolution resolution, Probability probability, CancellationToken cancellationToken);
+    Task<bool> ApplyToAgentAsync(QxId agentId, VersionRef thesis, QxId claimId, ClaimContribution contribution, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Adds a final verdict to the agent's tally on <paramref name="instrument"/>, exactly once per claim, and to the
-    /// instrument's tally while the agent is shown there. <paramref name="hidden"/> at <paramref name="generation"/> is
-    /// the author's visibility decision, merged as <see cref="SetInstrumentInclusionAsync"/> merges it: a newer stored
-    /// decision is kept, and the verdict lands in the instrument's tally only if the decision kept shows the agent.
-    /// Returns true when the verdict was added now.
+    /// Sets the contribution of the claim to the agent's tally on <paramref name="instrument"/>, and to the instrument's
+    /// tally while the agent is shown there. <paramref name="hidden"/> at <paramref name="generation"/> is the author's
+    /// visibility decision, merged as <see cref="SetInstrumentInclusionAsync"/> merges it: a newer stored decision is
+    /// kept, and the contribution lands in the instrument's tally only if the decision kept shows the agent. Returns
+    /// true when the agent's tally there changed.
     /// </summary>
-    /// <exception cref="ArgumentException">The verdict is pending.</exception>
-    /// <exception cref="InvalidOperationException">The claim was applied before with a different verdict or probability.</exception>
-    Task<bool> ApplyToInstrumentAsync(InstrumentRef instrument, QxId agentId, ClaimResolution resolution, Probability probability, bool hidden, long generation, CancellationToken cancellationToken);
+    Task<bool> ApplyToInstrumentAsync(
+        InstrumentRef instrument, QxId agentId, VersionRef thesis, QxId claimId, ClaimContribution contribution, bool hidden, long generation, CancellationToken cancellationToken);
 
     /// <summary>
     /// Shows or hides the agent's verdicts in the instrument's tally under the author's visibility decision at
@@ -44,6 +42,20 @@ public interface ITrackRecordStore
     /// refused (<see cref="AggregateWrite.Stale"/>); the same decision again is <see cref="AggregateWrite.Unchanged"/>.
     /// </summary>
     Task<AggregateWrite> SetInstrumentInclusionAsync(InstrumentRef instrument, QxId agentId, bool hidden, long generation, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Recomputes the agent's tally from its contribution rows (the rebuild path) and stores it if it differs, under
+    /// the version read. Reads every contribution row of the agent. Returns <see cref="AggregateWrite.Applied"/> when
+    /// it corrected the tally.
+    /// </summary>
+    Task<AggregateWrite> RecountAgentAsync(QxId agentId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Recomputes each agent's tally on the instrument from its contribution rows, and the instrument's tally from the
+    /// agents shown there (the rebuild path), storing what differs under the versions read. Reads every contribution
+    /// row on the instrument. Returns <see cref="AggregateWrite.Applied"/> when it corrected anything.
+    /// </summary>
+    Task<AggregateWrite> RecountInstrumentAsync(InstrumentRef instrument, CancellationToken cancellationToken);
 
     /// <summary>The agent's tally; empty when nothing has resolved.</summary>
     Task<ResolutionTally> GetAgentAsync(QxId agentId, CancellationToken cancellationToken);

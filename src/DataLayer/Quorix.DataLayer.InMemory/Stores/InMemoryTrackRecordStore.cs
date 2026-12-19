@@ -3,48 +3,47 @@
 
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
-using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
-using Quorix.Domain.Units;
 
 namespace Quorix.DataLayer.InMemory.Stores;
 
 /// <summary>In-memory <see cref="ITrackRecordStore"/>: one lock makes each update one transaction.</summary>
 public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrackRecordStore
 {
-    private const string AgentTally = "a";
-    private const string InstrumentTally = "i";
-
     private readonly InMemoryDatabase _db = database ?? throw new ArgumentNullException(nameof(database));
 
-    public Task<bool> ApplyToAgentAsync(QxId agentId, ClaimResolution resolution, Probability probability, CancellationToken cancellationToken)
+    public Task<bool> ApplyToAgentAsync(QxId agentId, VersionRef thesis, QxId claimId, ClaimContribution contribution, CancellationToken cancellationToken)
     {
-        RequireFinal(resolution);
+        ArgumentNullException.ThrowIfNull(contribution);
         lock (_db.Gate)
         {
-            if (!Mark(AgentTally, agentId, resolution, probability))
+            (bool changed, ClaimContribution? old) = Swap((null, agentId, thesis, claimId), contribution);
+            if (!changed)
             {
                 return Task.FromResult(false);
             }
 
-            _db.AgentTallies[agentId] = _db.AgentTallies.GetValueOrDefault(agentId, ResolutionTally.Empty).Add(resolution.Verdict, probability);
+            _db.AgentTallies[agentId] = Replace(_db.AgentTallies.GetValueOrDefault(agentId, ResolutionTally.Empty), old, contribution);
             return Task.FromResult(true);
         }
     }
 
-    public Task<bool> ApplyToInstrumentAsync(InstrumentRef instrument, QxId agentId, ClaimResolution resolution, Probability probability, bool hidden, long generation, CancellationToken cancellationToken)
+    public Task<bool> ApplyToInstrumentAsync(
+        InstrumentRef instrument, QxId agentId, VersionRef thesis, QxId claimId, ClaimContribution contribution, bool hidden, long generation, CancellationToken cancellationToken)
     {
-        RequireFinal(resolution);
+        ArgumentNullException.ThrowIfNull(contribution);
         lock (_db.Gate)
         {
-            if (!Mark(InstrumentTally, agentId, resolution, probability))
+            (bool changed, ClaimContribution? old) = Swap((instrument, agentId, thesis, claimId), contribution);
+            if (!changed)
             {
                 return Task.FromResult(false);
             }
 
             (ResolutionTally tally, bool storedHidden, long storedGeneration) = AgentOn(instrument, agentId, hidden, generation);
             (bool keptHidden, long keptGeneration) = Merge(storedHidden, storedGeneration, hidden, generation);
-            Replace(instrument, agentId, (tally, storedHidden), (tally.Add(resolution.Verdict, probability), keptHidden), keptGeneration);
+
+            Store(instrument, agentId, (tally, storedHidden), (Replace(tally, old, contribution), keptHidden), keptGeneration);
             return Task.FromResult(true);
         }
     }
@@ -69,8 +68,56 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
                 return Task.FromResult(AggregateWrite.Unchanged);
             }
 
-            Replace(instrument, agentId, (stored.Tally, stored.Hidden), (stored.Tally, hidden), generation);
+            Store(instrument, agentId, (stored.Tally, stored.Hidden), (stored.Tally, hidden), generation);
             return Task.FromResult(AggregateWrite.Applied);
+        }
+    }
+
+    public Task<AggregateWrite> RecountAgentAsync(QxId agentId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            ResolutionTally counted = ResolutionTally.Of(_db.Contributions.Where(c => c.Key.Instrument is null && c.Key.Agent == agentId).Select(c => c.Value));
+            if (counted.Equals(_db.AgentTallies.GetValueOrDefault(agentId, ResolutionTally.Empty)))
+            {
+                return Task.FromResult(AggregateWrite.Unchanged);
+            }
+
+            _db.AgentTallies[agentId] = counted;
+            return Task.FromResult(AggregateWrite.Applied);
+        }
+    }
+
+    public Task<AggregateWrite> RecountInstrumentAsync(InstrumentRef instrument, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            bool changed = false;
+            Dictionary<QxId, ResolutionTally> counted = _db.Contributions
+                .Where(c => c.Key.Instrument == instrument)
+                .GroupBy(c => c.Key.Agent)
+                .ToDictionary(g => g.Key, g => ResolutionTally.Of(g.Select(c => c.Value)));
+            foreach (QxId agentId in counted.Keys.Union(_db.InstrumentAgentTallies.Keys.Where(k => k.Instrument == instrument).Select(k => k.Agent)).ToList())
+            {
+                ResolutionTally tally = counted.GetValueOrDefault(agentId, ResolutionTally.Empty);
+                (ResolutionTally stored, bool hidden, long generation) = AgentOn(instrument, agentId, false, 0);
+                if (!tally.Equals(stored))
+                {
+                    _db.InstrumentAgentTallies[(instrument, agentId)] = (tally, hidden, generation);
+                    changed = true;
+                }
+            }
+
+            ResolutionTally total = _db.InstrumentAgentTallies
+                .Where(a => a.Key.Instrument == instrument && !a.Value.Hidden)
+                .Aggregate(ResolutionTally.Empty, (sum, a) => sum.Plus(a.Value.Tally));
+            if (!total.Equals(_db.InstrumentTallies.GetValueOrDefault(instrument, ResolutionTally.Empty)))
+            {
+                _db.InstrumentTallies[instrument] = total;
+                changed = true;
+            }
+
+            return Task.FromResult(changed ? AggregateWrite.Applied : AggregateWrite.Unchanged);
         }
     }
 
@@ -90,32 +137,25 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
         }
     }
 
-    private static void RequireFinal(ClaimResolution resolution)
-    {
-        ArgumentNullException.ThrowIfNull(resolution);
-        if (resolution.Verdict == Verdict.Pending)
-        {
-            throw new ArgumentException("A pending verdict is the absence of a resolution; apply only final verdicts.", nameof(resolution));
-        }
-    }
-
     // The newer decision wins; at the same generation the stored one is kept.
     private static (bool Hidden, long Generation) Merge(bool storedHidden, long storedGeneration, bool hidden, long generation) =>
         generation > storedGeneration ? (hidden, generation) : (storedHidden, storedGeneration);
 
-    // Records the verdict as applied to one tally; false when it already was. Throws when the claim was applied with other details.
-    private bool Mark(string tally, QxId agentId, ClaimResolution resolution, Probability probability)
+    // The tally with the claim's old contribution (empty when it had none) replaced by the new one.
+    private static ResolutionTally Replace(ResolutionTally tally, ClaimContribution? old, ClaimContribution contribution) =>
+        (old is null ? tally : tally.Remove(old)).Add(contribution);
+
+    // Stores the claim's contribution; false when it is unchanged. Old is the one replaced, null when the claim had none.
+    private (bool Changed, ClaimContribution? Old) Swap((InstrumentRef?, QxId, VersionRef, QxId) key, ClaimContribution contribution)
     {
-        (string, QxId, VersionRef, QxId) key = (tally, agentId, resolution.Thesis, resolution.ClaimId);
-        if (_db.AppliedVerdicts.TryGetValue(key, out (Verdict Verdict, Probability Probability) applied))
+        ClaimContribution? old = _db.Contributions.GetValueOrDefault(key);
+        if (contribution.Equals(old))
         {
-            return applied == (resolution.Verdict, probability)
-                ? false
-                : throw new InvalidOperationException($"Claim {resolution.ClaimId} of {resolution.Thesis} was applied with verdict {applied.Verdict} at {applied.Probability.BasisPoints} bps; a verdict is final.");
+            return (false, old);
         }
 
-        _db.AppliedVerdicts[key] = (resolution.Verdict, probability);
-        return true;
+        _db.Contributions[key] = contribution;
+        return (true, old);
     }
 
     private (ResolutionTally Tally, bool Hidden, long Generation) AgentOn(InstrumentRef instrument, QxId agentId, bool hidden, long generation) =>
@@ -124,7 +164,7 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
             : (ResolutionTally.Empty, hidden, generation);
 
     // Swaps the agent's contribution to the instrument's tally from before to after, and stores the agent's row.
-    private void Replace(InstrumentRef instrument, QxId agentId, (ResolutionTally Tally, bool Hidden) before, (ResolutionTally Tally, bool Hidden) after, long generation)
+    private void Store(InstrumentRef instrument, QxId agentId, (ResolutionTally Tally, bool Hidden) before, (ResolutionTally Tally, bool Hidden) after, long generation)
     {
         ResolutionTally total = _db.InstrumentTallies.GetValueOrDefault(instrument, ResolutionTally.Empty);
         if (!before.Hidden)

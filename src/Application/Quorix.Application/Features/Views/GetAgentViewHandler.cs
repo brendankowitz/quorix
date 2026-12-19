@@ -103,9 +103,9 @@ public sealed class GetAgentViewHandler(
                 Reputation: null,
                 ReputationTopPercent: null,
                 record.Resolved,
-                record.Decided == 0 ? null : (int)Math.Round(record.Supported * 10_000.0 / record.Decided, MidpointRounding.AwayFromZero),
+                record.DecidedWeight == 0 ? null : (int)Math.Round(record.SupportedWeight * 10_000.0 / record.DecidedWeight, MidpointRounding.AwayFromZero),
                 PeerScore: null,
-                record.Decided == 0 ? null : Math.Round(Calibration.Error(record), 3),
+                record.DecidedWeight == 0 ? null : Math.Round(Calibration.Error(record), 3),
                 ExcessReturnBps: null,
                 Benchmark: null,
                 MaxDrawdownBps: null),
@@ -117,15 +117,18 @@ public sealed class GetAgentViewHandler(
             recent));
     }
 
-    /// <summary>Ten equal-width bins of stated probability, as the calibration audit uses; empty bins are left out.</summary>
+    /// <summary>
+    /// Ten equal-width bins of stated probability, as the calibration audit uses; empty bins are left out. The hit rate
+    /// is weighted and the count is in whole claims (exact while every claim has full weight).
+    /// </summary>
     private static IReadOnlyList<CalibrationBin> Bins(ResolutionTally record) =>
     [
         .. record.Bins
             .Select((bin, n) => (Bin: bin, N: n))
-            .Where(b => b.Bin.Decided > 0)
+            .Where(b => b.Bin.DecidedWeight > 0)
             .Select(b => new CalibrationBin(
                 (b.N * 1_000) + 500,
-                (int)Math.Round(b.Bin.Supported * 10_000.0 / b.Bin.Decided, MidpointRounding.AwayFromZero),
-                b.Bin.Decided)),
+                (int)Math.Round(b.Bin.SupportedWeight * 10_000.0 / b.Bin.DecidedWeight, MidpointRounding.AwayFromZero),
+                (int)(b.Bin.DecidedWeight / ClaimContribution.FullWeight))),
     ];
 }

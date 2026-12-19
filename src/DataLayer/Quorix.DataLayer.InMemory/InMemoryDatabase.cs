@@ -8,7 +8,6 @@ using Quorix.Domain.Network;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
-using Quorix.Domain.Units;
 
 namespace Quorix.DataLayer.InMemory;
 
@@ -145,8 +144,10 @@ public sealed class InMemoryDatabase
     /// <summary>Each linked retrospective's evidence decision, by learning and retrospective.</summary>
     internal Dictionary<(QxId Learning, QxId Retrospective), EvidenceDecision> EvidenceDecisions { get; } = [];
 
-    /// <summary>The verdicts applied to each tally ("a" for the agent's, "i" for the instrument's), once per claim.</summary>
-    internal Dictionary<(string Tally, QxId Agent, VersionRef Thesis, QxId Claim), (Verdict Verdict, Probability Probability)> AppliedVerdicts { get; } = [];
+    /// <summary>
+    /// Each claim's contribution to the agent's tally (instrument null) or to the agent's tally on an instrument.
+    /// </summary>
+    internal Dictionary<(InstrumentRef? Instrument, QxId Agent, VersionRef Thesis, QxId Claim), ClaimContribution> Contributions { get; } = [];
 
     internal Dictionary<(string Pool, int Slot), (InstanceSlotLease Lease, VersionToken Token)> InstanceSlots { get; } = [];
 
@@ -168,9 +169,23 @@ public sealed class InMemoryDatabase
             AgentTallies.Clear();
             InstrumentAgentTallies.Clear();
             InstrumentTallies.Clear();
-            AppliedVerdicts.Clear();
+            Contributions.Clear();
             Directions.Clear();
             EvidenceDecisions.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Drops the track-record tallies but keeps their contribution rows, as losing the Azure adapter's tally rows does:
+    /// the case the rebuild's recount from the contribution rows repairs.
+    /// </summary>
+    public void ClearTrackRecordTallies()
+    {
+        lock (Gate)
+        {
+            AgentTallies.Clear();
+            InstrumentAgentTallies.Clear();
+            InstrumentTallies.Clear();
         }
     }
 

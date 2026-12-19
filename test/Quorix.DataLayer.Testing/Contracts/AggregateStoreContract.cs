@@ -19,7 +19,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
     private static readonly InstrumentRef Ko = InstrumentRef.Create("NYSE", "KO");
 
     [Fact]
-    public async Task GivenAVerdictDeliveredTwice_WhenAppliedToTheAgent_ThenItIsCountedOnce()
+    public async Task GivenAContributionDeliveredTwice_WhenAppliedToTheAgent_ThenTheReplayIsANoOp()
     {
         // Arrange
         QxId agent = Samples.NewId();
@@ -28,40 +28,55 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         ClaimResolution unclear = Resolution(Verdict.Inconclusive);
 
         // Act
-        bool first = await Storage.TrackRecords.ApplyToAgentAsync(agent, hit, new Probability(7_200), Ct);
-        bool again = await Storage.TrackRecords.ApplyToAgentAsync(agent, hit, new Probability(7_200), Ct);
-        await Storage.TrackRecords.ApplyToAgentAsync(agent, miss, new Probability(3_000), Ct);
-        await Storage.TrackRecords.ApplyToAgentAsync(agent, unclear, new Probability(5_000), Ct);
+        bool first = await ApplyAsync(agent, hit, 7_200);
+        ResolutionTally afterFirst = await Storage.TrackRecords.GetAgentAsync(agent, Ct);
+        bool again = await ApplyAsync(agent, hit, 7_200);
+        ResolutionTally afterReplay = await Storage.TrackRecords.GetAgentAsync(agent, Ct);
+        await ApplyAsync(agent, miss, 3_000);
+        await ApplyAsync(agent, unclear, 5_000);
 
         // Assert
         first.ShouldBeTrue();
         again.ShouldBeFalse();
-        (await Storage.TrackRecords.GetAgentAsync(agent, Ct)).ShouldBe(ResolutionTally.Empty
-            .Add(Verdict.Supported, new Probability(7_200))
-            .Add(Verdict.Rejected, new Probability(3_000))
-            .Add(Verdict.Inconclusive, new Probability(5_000)));
+        afterReplay.ShouldBe(afterFirst);
+        ResolutionTally tally = await Storage.TrackRecords.GetAgentAsync(agent, Ct);
+        tally.ShouldBe(ResolutionTally.Of([Full(Verdict.Supported, 7_200), Full(Verdict.Rejected, 3_000), Full(Verdict.Inconclusive, 5_000)]));
+        (tally.SupportedWeight, tally.RejectedWeight, tally.InconclusiveWeight).ShouldBe((1_000L, 1_000L, 1_000L));
+        (tally.Supported, tally.Decided, tally.Resolved).ShouldBe((1, 2, 3));
         (await Storage.TrackRecords.GetAgentAsync(Samples.NewId(), Ct)).ShouldBe(ResolutionTally.Empty);
+        Should.Throw<ArgumentException>(() => new ClaimContribution(Verdict.Pending, Probability.Half, ClaimContribution.FullWeight));
     }
 
     [Fact]
-    public async Task GivenAClaimAppliedWithOneVerdict_WhenAppliedWithAnother_ThenItIsRefusedAndNothingChanges()
+    public async Task GivenAWeightedContribution_WhenALaterOneOverridesItsVerdictAndWeight_ThenTheTalliesEqualASinglePassOverTheFinalContributions()
     {
-        // Arrange
+        // Arrange: a claim counted as supported at 0.7 weight, then overridden as rejected at full weight and another
+        // stated probability, beside a second claim that keeps its contribution.
         QxId agent = Samples.NewId();
-        ClaimResolution hit = Resolution(Verdict.Supported);
-        await Storage.TrackRecords.ApplyToAgentAsync(agent, hit, new Probability(7_200), Ct);
-        await Storage.TrackRecords.ApplyToInstrumentAsync(Ko, agent, hit, new Probability(7_200), false, 1, Ct);
+        InstrumentRef instrument = InstrumentRef.Create("NYSE", "K" + Samples.Unique(4).ToUpperInvariant());
+        ClaimResolution overridden = Resolution(Verdict.Supported);
+        ClaimResolution kept = Resolution(Verdict.Supported);
+        ClaimContribution verified = new(Verdict.Supported, new Probability(7_200), 700);
+        ClaimContribution official = new(Verdict.Rejected, new Probability(6_500), ClaimContribution.FullWeight);
+        ClaimContribution other = new(Verdict.Supported, new Probability(8_100), 700);
 
         // Act
-        Func<Task> agentRewrite = () => Storage.TrackRecords.ApplyToAgentAsync(agent, hit with { Verdict = Verdict.Rejected }, new Probability(7_200), Ct);
-        Func<Task> instrumentRewrite = () => Storage.TrackRecords.ApplyToInstrumentAsync(Ko, agent, hit, new Probability(6_000), false, 1, Ct);
-        Func<Task> pending = () => Storage.TrackRecords.ApplyToAgentAsync(agent, Resolution(Verdict.Pending), Probability.Half, Ct);
+        foreach ((ClaimResolution claim, ClaimContribution contribution) in new[] { (overridden, verified), (kept, other), (overridden, official) })
+        {
+            await Storage.TrackRecords.ApplyToAgentAsync(agent, claim.Thesis, claim.ClaimId, contribution, Ct);
+            await Storage.TrackRecords.ApplyToInstrumentAsync(instrument, agent, claim.Thesis, claim.ClaimId, contribution, false, 1, Ct);
+        }
+
+        bool replayed = await Storage.TrackRecords.ApplyToAgentAsync(agent, overridden.Thesis, overridden.ClaimId, official, Ct);
 
         // Assert
-        await agentRewrite.ShouldThrowAsync<InvalidOperationException>();
-        await instrumentRewrite.ShouldThrowAsync<InvalidOperationException>();
-        await pending.ShouldThrowAsync<ArgumentException>();
-        (await Storage.TrackRecords.GetAgentAsync(agent, Ct)).Supported.ShouldBe(1);
+        ResolutionTally expected = ResolutionTally.Of([official, other]);
+        (await Storage.TrackRecords.GetAgentAsync(agent, Ct)).ShouldBe(expected);
+        (await Storage.TrackRecords.GetInstrumentAsync(instrument, Ct)).ShouldBe(expected);
+        (expected.SupportedWeight, expected.RejectedWeight).ShouldBe((700L, 1_000L));
+        replayed.ShouldBeFalse();
+        (await Storage.TrackRecords.RecountAgentAsync(agent, Ct)).ShouldBe(AggregateWrite.Unchanged);
+        (await Storage.TrackRecords.RecountInstrumentAsync(instrument, Ct)).ShouldBe(AggregateWrite.Unchanged);
     }
 
     [Fact]
@@ -76,12 +91,12 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         ClaimResolution bannedMiss = Resolution(Verdict.Rejected);
 
         // Act
-        await Storage.TrackRecords.ApplyToInstrumentAsync(instrument, shown, shownHit, new Probability(8_000), false, 4, Ct);
-        await Storage.TrackRecords.ApplyToInstrumentAsync(instrument, shown, shownHit, new Probability(8_000), false, 4, Ct);
-        await Storage.TrackRecords.ApplyToInstrumentAsync(instrument, banned, bannedHit, new Probability(6_000), true, 6, Ct);
+        await ApplyOnAsync(instrument, shown, shownHit, 8_000, false, 4);
+        await ApplyOnAsync(instrument, shown, shownHit, 8_000, false, 4);
+        await ApplyOnAsync(instrument, banned, bannedHit, 6_000, true, 6);
 
         // A verdict arriving with an older decision keeps the newer one stored: the agent stays hidden.
-        await Storage.TrackRecords.ApplyToInstrumentAsync(instrument, banned, bannedMiss, new Probability(6_000), false, 4, Ct);
+        await ApplyOnAsync(instrument, banned, bannedMiss, 6_000, false, 4);
         ResolutionTally whileBanned = await Storage.TrackRecords.GetInstrumentAsync(instrument, Ct);
         AggregateWrite older = await Storage.TrackRecords.SetInstrumentInclusionAsync(instrument, banned, false, 5, Ct);
         AggregateWrite conflicting = await Storage.TrackRecords.SetInstrumentInclusionAsync(instrument, banned, false, 6, Ct);
@@ -90,10 +105,11 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         ResolutionTally afterOverturn = await Storage.TrackRecords.GetInstrumentAsync(instrument, Ct);
         AggregateWrite bannedAgain = await Storage.TrackRecords.SetInstrumentInclusionAsync(instrument, shown, true, 6, Ct);
         ResolutionTally afterBan = await Storage.TrackRecords.GetInstrumentAsync(instrument, Ct);
+        AggregateWrite recounted = await Storage.TrackRecords.RecountInstrumentAsync(instrument, Ct);
 
         // Assert
-        ResolutionTally shownTally = ResolutionTally.Empty.Add(Verdict.Supported, new Probability(8_000));
-        ResolutionTally bannedTally = ResolutionTally.Empty.Add(Verdict.Supported, new Probability(6_000)).Add(Verdict.Rejected, new Probability(6_000));
+        ResolutionTally shownTally = ResolutionTally.Of([Full(Verdict.Supported, 8_000)]);
+        ResolutionTally bannedTally = ResolutionTally.Of([Full(Verdict.Supported, 6_000), Full(Verdict.Rejected, 6_000)]);
         whileBanned.ShouldBe(shownTally);
         older.ShouldBe(AggregateWrite.Stale);
         conflicting.ShouldBe(AggregateWrite.Stale);
@@ -102,6 +118,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         afterOverturn.ShouldBe(shownTally.Plus(bannedTally));
         bannedAgain.ShouldBe(AggregateWrite.Applied);
         afterBan.ShouldBe(bannedTally);
+        recounted.ShouldBe(AggregateWrite.Unchanged);
     }
 
     [Fact]
@@ -113,7 +130,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         (await Storage.TrackRecords.SetInstrumentInclusionAsync(instrument, agent, true, 6, Ct)).ShouldBe(AggregateWrite.Applied);
 
         // Act
-        await Storage.TrackRecords.ApplyToInstrumentAsync(instrument, agent, Resolution(Verdict.Supported), Probability.Half, false, 2, Ct);
+        await ApplyOnAsync(instrument, agent, Resolution(Verdict.Supported), 5_000, false, 2);
 
         // Assert
         (await Storage.TrackRecords.GetInstrumentAsync(instrument, Ct)).ShouldBe(ResolutionTally.Empty);
@@ -270,6 +287,14 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         // Assert
         (await Storage.LearningEvidence.GetTallyAsync(learning, "CTX", Ct)).ShouldBe(LearningEvidenceTally.Empty);
     }
+
+    private static ClaimContribution Full(Verdict verdict, int bps) => ClaimContribution.Full(verdict, new Probability(bps));
+
+    private Task<bool> ApplyAsync(QxId agent, ClaimResolution resolution, int bps) =>
+        Storage.TrackRecords.ApplyToAgentAsync(agent, resolution.Thesis, resolution.ClaimId, Full(resolution.Verdict, bps), Ct);
+
+    private Task<bool> ApplyOnAsync(InstrumentRef instrument, QxId agent, ClaimResolution resolution, int bps, bool hidden, long generation) =>
+        Storage.TrackRecords.ApplyToInstrumentAsync(instrument, agent, resolution.Thesis, resolution.ClaimId, Full(resolution.Verdict, bps), hidden, generation, Ct);
 
     private static ClaimResolution Resolution(Verdict verdict) =>
         new(Samples.NewId(), new VersionRef(Samples.NewId(), 1), verdict, Samples.Now, null, null);

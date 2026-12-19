@@ -7,43 +7,46 @@ using Quorix.DataLayer.AzureStorage.Mapping;
 using Quorix.DataLayer.AzureStorage.Tables;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
-using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
-using Quorix.Domain.Units;
 
 namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
 /// <see cref="ITrackRecordStore"/> over the <c>Aggregates</c> table. An agent's partition (<c>tr:a:{agent}</c>) holds its
-/// <c>total</c> and one marker per applied claim (<c>m:{thesis}:{version}:{claim}</c>); an instrument's
+/// <c>total</c> and one contribution row per claim (<c>m:{thesis}:{version}:{claim}</c>); an instrument's
 /// (<c>tr:i:{instrument}</c>) holds its <c>total</c> over the agents shown there, one <c>ag:{agent}</c> row per agent with
-/// the agent's tally there and the visibility decision applied to it, and one marker per applied claim. Each update is
-/// one transaction in one partition, conditional on the rows it read, so the marker and the counts change together:
-/// a duplicate delivery finds the marker and adds nothing.
+/// the agent's tally there and the visibility decision applied to it, and one contribution row per claim
+/// (<c>m:{agent}:{thesis}:{version}:{claim}</c>). Applying a contribution writes the contribution row and the tallies it
+/// changes in one entity group transaction, conditional on every row read (If-Match, or insert for a row that was
+/// absent), so the two never diverge: a retry after a conflict reads them again, and a replay finds the same
+/// contribution stored and writes nothing.
 /// </summary>
 public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordStore
 {
     private const int MaxAttempts = 8;
     private const string Total = "total";
+    private const string ContributionPrefix = "m:";
 
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
 
-    public async Task<bool> ApplyToAgentAsync(QxId agentId, ClaimResolution resolution, Probability probability, CancellationToken cancellationToken)
+    public async Task<bool> ApplyToAgentAsync(QxId agentId, VersionRef thesis, QxId claimId, ClaimContribution contribution, CancellationToken cancellationToken)
     {
-        RequireFinal(resolution);
+        ArgumentNullException.ThrowIfNull(contribution);
         string partition = AgentPartition(agentId);
-        string marker = Marker(resolution);
+        string row = ContributionRow(thesis, claimId);
         for (int attempt = 1; ; attempt++)
         {
-            if (await _tables.Aggregates.GetAsync(partition, marker, cancellationToken) is { } applied)
+            TableEntity? stored = await _tables.Aggregates.GetAsync(partition, row, cancellationToken);
+            ClaimContribution? old = stored is null ? null : TallyColumns.ReadContribution(stored);
+            if (contribution.Equals(old))
             {
-                return Applied(applied, resolution, probability);
+                return false;
             }
 
             TableEntity? total = await _tables.Aggregates.GetAsync(partition, Total, cancellationToken);
             TableEntity updated = new(partition, Total);
-            TallyColumns.Write(updated, TallyColumns.Read(total).Add(resolution.Verdict, probability));
-            if (await _tables.Aggregates.TrySubmitAsync([MarkerAction(partition, marker, resolution, probability), Save(updated, total)], cancellationToken))
+            TallyColumns.Write(updated, Replace(TallyColumns.Read(total), old, contribution));
+            if (await _tables.Aggregates.TrySubmitAsync([ContributionAction(partition, row, stored, contribution), Save(updated, total)], cancellationToken))
             {
                 return true;
             }
@@ -52,16 +55,19 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
         }
     }
 
-    public async Task<bool> ApplyToInstrumentAsync(InstrumentRef instrument, QxId agentId, ClaimResolution resolution, Probability probability, bool hidden, long generation, CancellationToken cancellationToken)
+    public async Task<bool> ApplyToInstrumentAsync(
+        InstrumentRef instrument, QxId agentId, VersionRef thesis, QxId claimId, ClaimContribution contribution, bool hidden, long generation, CancellationToken cancellationToken)
     {
-        RequireFinal(resolution);
+        ArgumentNullException.ThrowIfNull(contribution);
         string partition = InstrumentPartition(instrument);
-        string marker = $"m:{agentId}:{Marker(resolution)[2..]}";
+        string row = $"m:{agentId}:{ContributionRow(thesis, claimId)[ContributionPrefix.Length..]}";
         for (int attempt = 1; ; attempt++)
         {
-            if (await _tables.Aggregates.GetAsync(partition, marker, cancellationToken) is { } applied)
+            TableEntity? stored = await _tables.Aggregates.GetAsync(partition, row, cancellationToken);
+            ClaimContribution? old = stored is null ? null : TallyColumns.ReadContribution(stored);
+            if (contribution.Equals(old))
             {
-                return Applied(applied, resolution, probability);
+                return false;
             }
 
             TableEntity? agent = await _tables.Aggregates.GetAsync(partition, AgentRow(agentId), cancellationToken);
@@ -69,8 +75,8 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
             (bool storedHidden, long storedGeneration) = agent is null ? (hidden, generation) : Decision(agent);
             (bool keptHidden, long keptGeneration) = generation > storedGeneration ? (hidden, generation) : (storedHidden, storedGeneration);
             ResolutionTally before = TallyColumns.Read(agent);
-            List<TableTransactionAction> actions = [MarkerAction(partition, marker, resolution, probability)];
-            actions.AddRange(Swap(partition, agentId, agent, total, (before, storedHidden), (before.Add(resolution.Verdict, probability), keptHidden), keptGeneration));
+            List<TableTransactionAction> actions = [ContributionAction(partition, row, stored, contribution)];
+            actions.AddRange(Swap(partition, agentId, agent, total, (before, storedHidden), (Replace(before, old, contribution), keptHidden), keptGeneration));
             if (await _tables.Aggregates.TrySubmitAsync(actions, cancellationToken))
             {
                 return true;
@@ -120,6 +126,95 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
         }
     }
 
+    public async Task<AggregateWrite> RecountAgentAsync(QxId agentId, CancellationToken cancellationToken)
+    {
+        string partition = AgentPartition(agentId);
+        for (int attempt = 1; ; attempt++)
+        {
+            // The total first: every apply rewrites it, so a contribution landing after this read fails the write below.
+            TableEntity? total = await _tables.Aggregates.GetAsync(partition, Total, cancellationToken);
+            ResolutionTally counted = await SumAsync(partition, ContributionPrefix, cancellationToken);
+            if (counted.Equals(TallyColumns.Read(total)))
+            {
+                return AggregateWrite.Unchanged;
+            }
+
+            TableEntity updated = new(partition, Total);
+            TallyColumns.Write(updated, counted);
+            if (await _tables.Aggregates.TrySubmitAsync([Save(updated, total)], cancellationToken))
+            {
+                return AggregateWrite.Applied;
+            }
+
+            ThrowIfExhausted(attempt, partition);
+        }
+    }
+
+    public async Task<AggregateWrite> RecountInstrumentAsync(InstrumentRef instrument, CancellationToken cancellationToken)
+    {
+        string partition = InstrumentPartition(instrument);
+        bool changed = false;
+
+        // Each agent's row from its contribution rows, with the total moved by the same difference while it is shown.
+        foreach (TableEntity listed in await _tables.Aggregates.QueryPrefixAsync(partition, "ag:", cancellationToken))
+        {
+            QxId agentId = QxId.Parse(listed.RowKey["ag:".Length..]);
+            for (int attempt = 1; ; attempt++)
+            {
+                // The agent's row first: every apply for the agent rewrites it, so one landing after this read fails the write.
+                if (await _tables.Aggregates.GetAsync(partition, AgentRow(agentId), cancellationToken) is not { } agent)
+                {
+                    break;
+                }
+
+                ResolutionTally counted = await SumAsync(partition, $"m:{agentId}:", cancellationToken);
+                ResolutionTally stored = TallyColumns.Read(agent);
+                if (counted.Equals(stored))
+                {
+                    break;
+                }
+
+                (bool hidden, long generation) = Decision(agent);
+                TableEntity? total = hidden ? null : await _tables.Aggregates.GetAsync(partition, Total, cancellationToken);
+                if (await _tables.Aggregates.TrySubmitAsync([.. Swap(partition, agentId, agent, total, (stored, hidden), (counted, hidden), generation)], cancellationToken))
+                {
+                    changed = true;
+                    break;
+                }
+
+                ThrowIfExhausted(attempt, partition);
+            }
+        }
+
+        // Then the total from the agents shown.
+        for (int attempt = 1; ; attempt++)
+        {
+            TableEntity? total = await _tables.Aggregates.GetAsync(partition, Total, cancellationToken);
+            ResolutionTally shown = ResolutionTally.Empty;
+            foreach (TableEntity agent in await _tables.Aggregates.QueryPrefixAsync(partition, "ag:", cancellationToken))
+            {
+                if (!Decision(agent).Hidden)
+                {
+                    shown = shown.Plus(TallyColumns.Read(agent));
+                }
+            }
+
+            if (shown.Equals(TallyColumns.Read(total)))
+            {
+                return changed ? AggregateWrite.Applied : AggregateWrite.Unchanged;
+            }
+
+            TableEntity updated = new(partition, Total);
+            TallyColumns.Write(updated, shown);
+            if (await _tables.Aggregates.TrySubmitAsync([Save(updated, total)], cancellationToken))
+            {
+                return AggregateWrite.Applied;
+            }
+
+            ThrowIfExhausted(attempt, partition);
+        }
+    }
+
     public async Task<ResolutionTally> GetAgentAsync(QxId agentId, CancellationToken cancellationToken) =>
         TallyColumns.Read(await _tables.Aggregates.GetAsync(AgentPartition(agentId), Total, cancellationToken));
 
@@ -132,27 +227,33 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
 
     private static string AgentRow(QxId agentId) => $"ag:{agentId}";
 
-    private static string Marker(ClaimResolution resolution) =>
-        string.Create(CultureInfo.InvariantCulture, $"m:{resolution.Thesis.Id}:{resolution.Thesis.Version:D6}:{resolution.ClaimId}");
+    private static string ContributionRow(VersionRef thesis, QxId claimId) =>
+        string.Create(CultureInfo.InvariantCulture, $"{ContributionPrefix}{thesis.Id}:{thesis.Version:D6}:{claimId}");
 
     private static (bool Hidden, long Generation) Decision(TableEntity agent) => (agent.GetBoolean("h") == true, agent.GetInt64("g") ?? 0);
 
-    private static void RequireFinal(ClaimResolution resolution)
+    // The tally with the claim's old contribution (none when null) replaced by the new one.
+    private static ResolutionTally Replace(ResolutionTally tally, ClaimContribution? old, ClaimContribution contribution) =>
+        (old is null ? tally : tally.Remove(old)).Add(contribution);
+
+    // The sum of the contribution rows under one prefix.
+    private async Task<ResolutionTally> SumAsync(string partition, string prefix, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(resolution);
-        if (resolution.Verdict == Verdict.Pending)
+        ResolutionTally sum = ResolutionTally.Empty;
+        foreach (TableEntity row in await _tables.Aggregates.QueryPrefixAsync(partition, prefix, cancellationToken))
         {
-            throw new ArgumentException("A pending verdict is the absence of a resolution; apply only final verdicts.", nameof(resolution));
+            sum = sum.Add(TallyColumns.ReadContribution(row));
         }
+
+        return sum;
     }
 
-    private static bool Applied(TableEntity marker, ClaimResolution resolution, Probability probability) =>
-        marker.GetInt32("v") == (int)resolution.Verdict && marker.GetInt32("p") == probability.BasisPoints
-            ? false
-            : throw new InvalidOperationException($"Claim {resolution.ClaimId} of {resolution.Thesis} was applied with another verdict or probability; a verdict is final.");
-
-    private static TableTransactionAction MarkerAction(string partition, string marker, ClaimResolution resolution, Probability probability) =>
-        new(TableTransactionActionType.Add, new TableEntity(partition, marker) { ["v"] = (int)resolution.Verdict, ["p"] = probability.BasisPoints });
+    private static TableTransactionAction ContributionAction(string partition, string row, TableEntity? stored, ClaimContribution contribution)
+    {
+        TableEntity entity = new(partition, row);
+        TallyColumns.Write(entity, contribution);
+        return Save(entity, stored);
+    }
 
     private static TableTransactionAction Save(TableEntity updated, TableEntity? read) =>
         read is null

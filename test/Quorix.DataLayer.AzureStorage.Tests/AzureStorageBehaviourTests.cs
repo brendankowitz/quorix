@@ -12,7 +12,6 @@ using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Network;
 using Quorix.Domain.Nodes;
-using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
 namespace Quorix.DataLayer.AzureStorage.Tests;
@@ -101,9 +100,9 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
 
         await storage.JobCheckpoints.SaveAsync("job-" + Samples.Unique(8), "position", null, Ct);
         await storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Agent, agent.Id), null, true, Samples.Now, Ct);
-        ClaimResolution verdict = new(thesis.Claims[0].Id, new VersionRef(thesis.Id, 1), Verdict.Supported, Samples.Now, null, null);
-        await storage.TrackRecords.ApplyToAgentAsync(agent.Id, verdict, thesis.Claims[0].Probability, Ct);
-        await storage.TrackRecords.ApplyToInstrumentAsync(thesis.Instrument, agent.Id, verdict, thesis.Claims[0].Probability, false, 0, Ct);
+        ClaimContribution verdict = ClaimContribution.Full(Verdict.Supported, thesis.Claims[0].Probability);
+        await storage.TrackRecords.ApplyToAgentAsync(agent.Id, new VersionRef(thesis.Id, 1), thesis.Claims[0].Id, verdict, Ct);
+        await storage.TrackRecords.ApplyToInstrumentAsync(thesis.Instrument, agent.Id, new VersionRef(thesis.Id, 1), thesis.Claims[0].Id, verdict, false, 0, Ct);
         await storage.Directions.ApplyAsync(new DirectionEntry(thesis.Instrument, thesis.Id, 1, owner.Id, MarketSide.Bull, thesis.ExpiresAt, false, false, 0), Ct);
         await storage.LearningEvidence.ApplyAsync(
             new EvidenceDecision(learning.Id, context.Hash, Samples.NewId(), EdgeType.DerivedFrom, owner.Id, thesis.Instrument, 8_105, Samples.Now, true, 0), Ct);

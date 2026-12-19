@@ -15,6 +15,7 @@ namespace Quorix.Application.Features.Jobs;
 
 public sealed partial class RebuildThesisAggregatesHandler(
     IThesisStore theses,
+    ITrackRecordStore trackRecords,
     ResolutionRecorder recorder,
     ListingReconciler listings,
     IJobCheckpointStore checkpoints,
@@ -40,18 +41,36 @@ public sealed partial class RebuildThesisAggregatesHandler(
             do
             {
                 Page<QxId> page = await theses.ListThesisIdsAsync(PageSize, token, cancellationToken);
+                HashSet<QxId> agents = [];
+                HashSet<InstrumentRef> instruments = [];
                 foreach (QxId thesisId in page.Items)
                 {
                     examined++;
                     try
                     {
-                        await RebuildAsync(thesisId, cancellationToken);
+                        if (await RebuildAsync(thesisId, cancellationToken) is { } rebuiltThesis)
+                        {
+                            agents.Add(rebuiltThesis.AgentId);
+                            instruments.Add(rebuiltThesis.Instrument);
+                        }
+
                         rebuilt++;
                     }
                     catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
                     {
                         LogThesisFailed(logger, thesisId, exception);
                     }
+                }
+
+                // Then the counters of the agents and instruments the page touched, from their contribution rows.
+                foreach (QxId agentId in agents)
+                {
+                    await RecountAsync(() => trackRecords.RecountAgentAsync(agentId, cancellationToken), agentId.ToString(), cancellationToken);
+                }
+
+                foreach (InstrumentRef instrument in instruments)
+                {
+                    await RecountAsync(() => trackRecords.RecountInstrumentAsync(instrument, cancellationToken), instrument.ToString(), cancellationToken);
                 }
 
                 token = page.ContinuationToken;
@@ -69,11 +88,12 @@ public sealed partial class RebuildThesisAggregatesHandler(
         return QxResult.Success(new JobRun(rebuilt, token is null && result.Status == ConditionalWriteStatus.Updated));
     }
 
-    private async Task RebuildAsync(QxId thesisId, CancellationToken cancellationToken)
+    // The thesis's latest version once rebuilt; null when it is not stored.
+    private async Task<Thesis?> RebuildAsync(QxId thesisId, CancellationToken cancellationToken)
     {
         if (await theses.GetAsync(thesisId, null, cancellationToken) is not { } latest)
         {
-            return;
+            return null;
         }
 
         foreach (Listed<ClaimResolution> verdict in await theses.GetResolutionsFromAsync(thesisId, 1, cancellationToken))
@@ -86,7 +106,30 @@ public sealed partial class RebuildThesisAggregatesHandler(
         {
             await theses.RepairRetrospectiveIndexAsync(new VersionRef(thesisId, version), cancellationToken);
         }
+
+        return latest;
     }
+
+    private async Task RecountAsync(Func<Task<AggregateWrite>> recount, string subject, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await recount() == AggregateWrite.Applied)
+            {
+                LogRecounted(logger, subject);
+            }
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            LogRecountFailed(logger, subject, exception);
+        }
+    }
+
+    [LoggerMessage(EventId = 3025, Level = LogLevel.Warning, Message = "Thesis aggregates rebuild: the track record of {Subject} disagreed with its contribution rows and was recounted.")]
+    private static partial void LogRecounted(ILogger logger, string subject);
+
+    [LoggerMessage(EventId = 3026, Level = LogLevel.Error, Message = "Thesis aggregates rebuild: recounting the track record of {Subject} failed on its own data; skipped, the rebuild goes on.")]
+    private static partial void LogRecountFailed(ILogger logger, string subject, Exception exception);
 
     [LoggerMessage(EventId = 3023, Level = LogLevel.Error, Message = "Thesis aggregates rebuild: thesis {ThesisId} failed on its own data; skipped, the rebuild goes on.")]
     private static partial void LogThesisFailed(ILogger logger, QxId thesisId, Exception exception);

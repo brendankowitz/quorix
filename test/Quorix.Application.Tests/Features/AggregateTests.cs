@@ -262,6 +262,26 @@ public sealed class AggregateTests
     }
 
     [Fact]
+    public async Task GivenTalliesLostWhileTheirContributionRowsRemain_WhenTheThesisRebuildRuns_ThenItRecountsThemFromTheRows()
+    {
+        // Arrange: a contribution already stored adds nothing when re-applied, so only the recount restores the tallies.
+        using TestHost host = CatalogHost();
+        (QxId agentId, Thesis thesis) = await PublishAsync(host);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        ResolutionTally agent = await host.TrackRecords.GetAgentAsync(agentId, Ct);
+        ResolutionTally instrument = await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct);
+        host.Database.ClearTrackRecordTallies();
+
+        // Act
+        await RunUntilFinishedAsync(host, new RebuildThesisAggregates());
+
+        // Assert
+        agent.Decided.ShouldBe(1);
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(agent);
+        (await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct)).ShouldBe(instrument);
+    }
+
+    [Fact]
     public async Task GivenMoreThesesThanOneRunLooksAt_WhenTheThesisRebuildRunsRepeatedly_ThenItResumesAndThenReportsFinished()
     {
         // Arrange

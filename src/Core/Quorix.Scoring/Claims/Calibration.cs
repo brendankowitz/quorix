@@ -56,23 +56,24 @@ public static class Calibration
 
     /// <summary>
     /// The same expected calibration error from a maintained <see cref="ResolutionTally"/>, whose bins are the ten
-    /// used here and keep each bin's count, hits and summed stated probability: equal to
-    /// <see cref="Error(IEnumerable{ValueTuple{Probability, bool}})"/> over the supported and rejected claims it counts.
+    /// used here and keep each bin's decided and supported weight and weighted stated probability: equal to
+    /// <see cref="Error(IEnumerable{ValueTuple{Probability, bool}})"/> over the supported and rejected claims it counts
+    /// when every claim has full weight, and the weighted error otherwise.
     /// </summary>
     public static double Error(ResolutionTally tally)
     {
         ArgumentNullException.ThrowIfNull(tally);
-        int total = tally.Decided;
+        long total = tally.DecidedWeight;
         if (total == 0)
         {
             return 0;
         }
 
         double error = 0;
-        foreach (ResolutionTallyBin bin in tally.Bins.Where(b => b.Decided > 0))
+        foreach (ResolutionTallyBin bin in tally.Bins.Where(b => b.DecidedWeight > 0))
         {
-            double meanStated = bin.ProbabilitySumBps / (double)Probability.MaxBasisPoints / bin.Decided;
-            error += bin.Decided / (double)total * Math.Abs(meanStated - (bin.Supported / (double)bin.Decided));
+            double meanStated = bin.ProbabilityWeightBps / (double)Probability.MaxBasisPoints / bin.DecidedWeight;
+            error += bin.DecidedWeight / (double)total * Math.Abs(meanStated - (bin.SupportedWeight / (double)bin.DecidedWeight));
         }
 
         return error;

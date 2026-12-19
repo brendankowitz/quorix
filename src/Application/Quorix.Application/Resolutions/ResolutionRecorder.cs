@@ -15,7 +15,8 @@ namespace Quorix.Application.Resolutions;
 /// author's record on the instrument (and the instrument's, while the author is shown), and the thesis's direction
 /// entry (a supported kill criterion closes the thesis). Every step is idempotent, so the resolver's at-least-once
 /// delivery, a replay after a crash part way, or the rebuild job (<see cref="ApplyAsync"/>) counts each verdict exactly
-/// once: the stores keep a marker per applied claim in the same transaction as the counts.
+/// once: the stores keep one contribution row per claim in the same transaction as the counts, and apply only the
+/// difference from the contribution stored.
 /// </summary>
 public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore trackRecords, ListingReconciler listings, StandingReader standing)
 {
@@ -69,7 +70,10 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
             ?? throw new ArgumentException($"Thesis version {kept.Thesis} is not stored.", nameof(kept));
         Claim claim = version.Claims.FirstOrDefault(c => c.Id == kept.ClaimId)
             ?? throw new ArgumentException($"Claim {kept.ClaimId} is not part of {kept.Thesis}.", nameof(kept));
-        await trackRecords.ApplyToAgentAsync(version.AgentId, kept, claim.Probability, cancellationToken);
+        // Every verdict is a whole claim today; a later verification level that overrides it with another verdict or
+        // weight is applied the same way, and the store replaces the old contribution exactly.
+        ClaimContribution contribution = ClaimContribution.Full(kept.Verdict, claim.Probability);
+        await trackRecords.ApplyToAgentAsync(version.AgentId, kept.Thesis, kept.ClaimId, contribution, cancellationToken);
 
         // The verdict lands in the instrument's tally under the author's visibility decision as read now; the store keeps
         // a newer decision already applied, and the reconciliation that follows (ApplyAsync's, or the rebuild job's)
@@ -77,6 +81,6 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
         standing.Invalidate(version.AgentId);
         AgentStanding? author = await standing.GetAsync(version.AgentId, cancellationToken);
         await trackRecords.ApplyToInstrumentAsync(
-            version.Instrument, version.AgentId, kept, claim.Probability, ReadVisibility.IsHiddenAuthor(author), author?.Generation ?? 0, cancellationToken);
+            version.Instrument, version.AgentId, kept.Thesis, kept.ClaimId, contribution, ReadVisibility.IsHiddenAuthor(author), author?.Generation ?? 0, cancellationToken);
     }
 }

@@ -62,7 +62,7 @@ public sealed class TallyEquivalenceTests
         Gen.Select(Gen.Int[0, Probability.MaxBasisPoints], Gen.Bool).Array[0, 60].Sample(resolutions =>
         {
             // Arrange
-            ResolutionTally tally = resolutions.Aggregate(ResolutionTally.Empty, (t, r) => t.Add(r.Item2 ? Verdict.Supported : Verdict.Rejected, new Probability(r.Item1)));
+            ResolutionTally tally = ResolutionTally.Of(resolutions.Select(r => ClaimContribution.Full(r.Item2 ? Verdict.Supported : Verdict.Rejected, new Probability(r.Item1))));
 
             // Act
             double fromTally = Calibration.Error(tally);
@@ -70,6 +70,33 @@ public sealed class TallyEquivalenceTests
 
             // Assert
             return Math.Abs(fromTally - full) < 1e-9;
+        });
+    }
+
+    [Fact]
+    public void GivenAnySequenceOfContributionsAndOverrides_WhenEachReplacesTheClaimsLast_ThenTheTallyEqualsASinglePassOverTheFinalOnes()
+    {
+        Gen.Select(Gen.Int[0, 5], Gen.Int[1, 3], Gen.Int[0, Probability.MaxBasisPoints], Gen.Int[0, ClaimContribution.FullWeight]).Array[0, 40].Sample(steps =>
+        {
+            // Arrange: each step sets one of six claims' contribution, as a store applies it (take back, then add).
+            Dictionary<int, ClaimContribution> final = [];
+            ResolutionTally tally = ResolutionTally.Empty;
+
+            // Act
+            foreach ((int claim, int verdict, int bps, int weight) in steps)
+            {
+                ClaimContribution contribution = new((Verdict)verdict, new Probability(bps), weight);
+                if (final.TryGetValue(claim, out ClaimContribution? old))
+                {
+                    tally = tally.Remove(old);
+                }
+
+                tally = tally.Add(contribution);
+                final[claim] = contribution;
+            }
+
+            // Assert
+            return tally.Equals(ResolutionTally.Of(final.Values));
         });
     }
 }
