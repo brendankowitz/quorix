@@ -596,6 +596,50 @@ resource learningAggregatesRebuild 'Microsoft.App/jobs@2025-01-01' = {
   ]
 }
 
+// Started by an operator, never on a schedule: closes every aggregate family, then (when run again after the hold it
+// logs) clears the aggregates, so both rebuild jobs recompute them from the source rows. Run it until it logs
+// finished: True, then run the two rebuild jobs.
+resource aggregatesReset 'Microsoft.App/jobs@2025-01-01' = {
+  // Container Apps job names are at most 32 characters.
+  name: '${name}-aggregates-reset'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'aggregates-reset'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
 // Public, read-only site (web/). Runs as its own pull-only identity, so it has no storage access; it reads the
 // API's anonymous /v1/views endpoints over HTTPS (webApiBaseUrl).
 resource web 'Microsoft.App/containerApps@2025-01-01' = {
