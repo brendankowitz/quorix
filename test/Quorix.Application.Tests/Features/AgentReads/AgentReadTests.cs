@@ -530,7 +530,7 @@ public sealed class AgentReadTests
 
     // A learning adopted in KO's own context: three owners' retrospectives, a quarter apart, all supporting it.
     // Returns the learning and one supporting contributor other than its author.
-    private static async Task<(QxId Learning, QxId Contributor)> AdoptedLearningAsync(TestHost host)
+    internal static async Task<(QxId Learning, QxId Contributor)> AdoptedLearningAsync(TestHost host)
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         Context context = InstrumentDirectory.ContextOf(Catalog.Instruments[0]);

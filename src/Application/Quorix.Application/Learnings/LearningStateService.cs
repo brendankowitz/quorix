@@ -43,6 +43,8 @@ public sealed partial class LearningStateService(
 {
     public const int MaxSaveAttempts = 5;
 
+    private readonly Dictionary<QxId, IReadOnlyList<(string ContextHash, RetroEvidence Evidence)>> _readEvidence = [];
+
     /// <summary>The saved state, or <see cref="QxErrorCodes.DataIntegrity"/> when the stored evidence is inconsistent.</summary>
     /// <remarks>
     /// Each attempt reads the stored state's token before it reads the evidence, and a failed conditional
@@ -75,16 +77,23 @@ public sealed partial class LearningStateService(
     }
 
     /// <summary>
-    /// The status the learning has in <paramref name="context"/> on the evidence that counts now, computed
+    /// The learning's assessment in <paramref name="context"/> on the evidence that counts now, computed
     /// exactly as <see cref="RefreshAsync"/> computes it but not saved; null when the stored evidence is
-    /// inconsistent. Reads use it to recheck a saved status, which can be stale: a ban does not yet refresh
-    /// the learnings its contributor supplied evidence to.
+    /// inconsistent (operators are alerted). Reads use it instead of the saved state, which can be stale:
+    /// a ban does not yet refresh the learnings its contributor supplied evidence to. The evidence is read
+    /// once per learning and kept for the rest of the scope, so assessing several contexts costs one read.
     /// </summary>
-    public async Task<LearningStatus?> AssessAsync(Learning learning, Context context, CancellationToken cancellationToken)
+    public async Task<LearningAssessment?> AssessAsync(Learning learning, Context context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(learning);
         ArgumentNullException.ThrowIfNull(context);
-        return (await EvaluateAsync(learning, context, timeProvider.GetUtcNow(), cancellationToken))?.Status;
+        if (!_readEvidence.TryGetValue(learning.Id, out IReadOnlyList<(string ContextHash, RetroEvidence Evidence)>? all))
+        {
+            all = await ReadAllEvidenceAsync(learning, cancellationToken);
+            _readEvidence[learning.Id] = all;
+        }
+
+        return Evaluate(learning, context, [.. all.Where(e => e.ContextHash == context.Hash).Select(e => e.Evidence)], timeProvider.GetUtcNow());
     }
 
     /// <summary>
@@ -121,9 +130,11 @@ public sealed partial class LearningStateService(
         return QxResult.Success(saved.ToImmutable());
     }
 
-    private async Task<LearningAssessment?> EvaluateAsync(Learning learning, Context context, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task<LearningAssessment?> EvaluateAsync(Learning learning, Context context, DateTimeOffset now, CancellationToken cancellationToken) =>
+        Evaluate(learning, context, [.. (await ReadAllEvidenceAsync(learning, cancellationToken)).Where(e => e.ContextHash == context.Hash).Select(e => e.Evidence)], now);
+
+    private LearningAssessment? Evaluate(Learning learning, Context context, IReadOnlyList<RetroEvidence> evidence, DateTimeOffset now)
     {
-        IReadOnlyList<RetroEvidence> evidence = await ReadEvidenceAsync(learning, context, cancellationToken);
         try
         {
             return LearningLifecycle.Evaluate(learning.Direction, evidence, now);
@@ -138,9 +149,10 @@ public sealed partial class LearningStateService(
         }
     }
 
-    private async Task<IReadOnlyList<RetroEvidence>> ReadEvidenceAsync(Learning learning, Context context, CancellationToken cancellationToken)
+    // Every counted retrospective linked to the learning, in any context, with its context's hash.
+    private async Task<IReadOnlyList<(string ContextHash, RetroEvidence Evidence)>> ReadAllEvidenceAsync(Learning learning, CancellationToken cancellationToken)
     {
-        List<RetroEvidence> evidence = [];
+        List<(string, RetroEvidence)> evidence = [];
         NodeRef node = new(NodeType.Learning, learning.Id);
         foreach ((EdgeType type, EvidenceStance stance) in new[] { (EdgeType.DerivedFrom, EvidenceStance.Supports), (EdgeType.ContradictedBy, EvidenceStance.Contradicts) })
         {
@@ -151,9 +163,9 @@ public sealed partial class LearningStateService(
                 foreach (Edge edge in page.Items)
                 {
                     Retrospective? retrospective = await content.GetRetrospectiveAsync(edge.To.Id, cancellationToken);
-                    if (retrospective is not null && retrospective.Context.Hash == context.Hash && !await IsBannedContributorAsync(retrospective, cancellationToken))
+                    if (retrospective is not null && !await IsBannedContributorAsync(retrospective, cancellationToken))
                     {
-                        evidence.Add(new RetroEvidence(retrospective.Id, retrospective.OwnerId, retrospective.Instrument, stance, 1.0, retrospective.PublishedAt));
+                        evidence.Add((retrospective.Context.Hash, new RetroEvidence(retrospective.Id, retrospective.OwnerId, retrospective.Instrument, stance, 1.0, retrospective.PublishedAt)));
                     }
                 }
 

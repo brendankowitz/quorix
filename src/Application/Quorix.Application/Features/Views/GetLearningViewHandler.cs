@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
@@ -9,6 +10,7 @@ using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
+using Quorix.Scoring.Learnings;
 
 namespace Quorix.Application.Features.Views;
 
@@ -26,6 +28,7 @@ public sealed class GetLearningViewHandler(
     IStrategyStore strategies,
     LearningEvidenceReader evidence,
     ReadVisibility visibility,
+    LearningStateService learningStates,
     InstrumentDirectory directory) : IRequestHandler<GetLearningView, QxResult<LearningView>>
 {
     /// <summary>Excerpts shown per side and context.</summary>
@@ -51,9 +54,22 @@ public sealed class GetLearningViewHandler(
         LearningContextState[] states = [.. (await learnings.ListStatesAsync(learning.Id, MaxContexts, null, cancellationToken)).Items.Where(s => InSlice(s.Context, learning.Context))];
         IReadOnlyList<LearningEvidence> found = await evidence.ReadAsync(learning.Id, cancellationToken);
 
+        // Statuses and counts come from the evidence that counts now, not the saved states, which a ban
+        // leaves stale; inconsistent stored evidence fails the page rather than show stale facts.
+        List<(LearningContextState State, LearningAssessment Now)> assessed = [];
+        foreach (LearningContextState state in states)
+        {
+            if (await learningStates.AssessAsync(learning, state.Context, cancellationToken) is not { } now)
+            {
+                return QxResult.Failure<LearningView>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
+            }
+
+            assessed.Add((state, now));
+        }
+
         List<LearningContextCell> cells = [];
         List<ContextEvidence> contextEvidence = [];
-        foreach (LearningContextState state in states)
+        foreach ((LearningContextState state, LearningAssessment now) in assessed)
         {
             (string row, string column) = Cell(state.Context);
             LearningEvidence[] here = [.. found.Where(e => e.Retrospective.Context.Hash == state.Context.Hash)];
@@ -61,29 +77,29 @@ public sealed class GetLearningViewHandler(
             cells.Add(new LearningContextCell(
                 row,
                 column,
-                ViewNames.LearningStatus(state.Status),
+                ViewNames.LearningStatus(now.Status),
                 here.Select(e => e.Retrospective.OwnerId).Distinct().Count(),
-                state.SupportingCount + state.ContradictingCount,
-                state.SupportingCount,
-                state.ContradictingCount,
+                now.SupportingRetrospectives + now.ContradictingRetrospectives,
+                now.SupportingRetrospectives,
+                now.ContradictingRetrospectives,
                 votesApply,
                 AssumedToTransfer: false));
             contextEvidence.Add(new ContextEvidence(
                 row,
                 column,
-                state.SupportingCount,
-                state.ContradictingCount,
+                now.WeightedSupport,
+                now.WeightedContradiction,
                 Excerpts([.. here.Where(e => e.Supports)]),
                 Excerpts([.. here.Where(e => !e.Supports)])));
         }
 
         (string headRow, string headColumn) = Cell(learning.Context);
-        LearningContextState? headline = states.FirstOrDefault(s => s.Context.Hash == learning.Context.Hash);
-        LearningAdoption? adopted = headline is { Status: LearningStatus.Adopted }
+        int headline = assessed.FindIndex(a => a.State.Context.Hash == learning.Context.Hash);
+        LearningAdoption? adopted = headline >= 0 && assessed[headline].Now.Status == LearningStatus.Adopted
             ? new LearningAdoption(
-                ThesisFacts.Date(headline.UpdatedAt),
-                found.Where(e => e.Supports && e.Retrospective.Context.Hash == headline.Context.Hash).Select(e => e.Retrospective.OwnerId).Distinct().Count(),
-                headline.SupportingCount)
+                ThesisFacts.Date(assessed[headline].State.UpdatedAt),
+                found.Where(e => e.Supports && e.Retrospective.Context.Hash == learning.Context.Hash).Select(e => e.Retrospective.OwnerId).Distinct().Count(),
+                assessed[headline].Now.SupportingRetrospectives)
             : null;
 
         return QxResult.Success(new LearningView(

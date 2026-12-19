@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Medino;
+using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
@@ -25,6 +26,7 @@ public sealed class GetThesisViewHandler(
     IThesisStore thesisStore,
     IStrategyStore strategies,
     ILearningStore learnings,
+    LearningStateService learningStates,
     ITransparencyLog log,
     InstrumentDirectory directory,
     MarketPrices prices,
@@ -194,12 +196,12 @@ public sealed class GetThesisViewHandler(
         foreach (NodeRef reason in strategy.BecauseOf.Where(r => r.Type == NodeType.Learning))
         {
             if (await learnings.GetAsync(reason.Id, cancellationToken) is { } learning
-                && await visibility.AuthorAsync(learning.AgentId, cancellationToken) is { } proposer)
+                && await visibility.AuthorAsync(learning.AgentId, cancellationToken) is { } proposer
+                && await learningStates.AssessAsync(learning, learning.Context, cancellationToken) is { } now)
             {
+                // The status on the evidence that counts now; a failed assessment leaves the item out.
                 bool learningHidden = await visibility.IsWithheldAsync(reason, proposer, cancellationToken);
-                string status = (await learnings.GetStateAsync(learning.Id, learning.Context.Hash, cancellationToken))?.Value.Status is { } s
-                    ? ViewNames.LearningStatus(s)
-                    : "untested";
+                string status = ViewNames.LearningStatus(now.Status);
                 items.Add(new BuiltOnItem("learning", reason.ToString(), learningHidden ? string.Empty : learning.Condition, ViewNames.Agent(proposer, learningHidden), $"Learning · {status} in {ContextLabels.Describe(learning.Context)}", HasPage: true));
             }
         }

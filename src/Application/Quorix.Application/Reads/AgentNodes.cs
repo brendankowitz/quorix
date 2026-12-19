@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Quorix.Application.Features.AgentReads;
+using Quorix.Application.Learnings;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -21,7 +22,7 @@ namespace Quorix.Application.Reads;
 public sealed class AgentNodes(
     NodeReader reader,
     PublicTheses theses,
-    ILearningStore learnings,
+    LearningStateService learningStates,
     IThesisStore store,
     ReadVisibility visibility,
     TimeProvider timeProvider)
@@ -171,7 +172,9 @@ public sealed class AgentNodes(
 
     private async Task<AgentNode> LearningAsync(NodeRef node, Learning learning, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
-        LearningStatus? status = (await learnings.GetStateAsync(learning.Id, learning.Context.Hash, cancellationToken))?.Value.Status;
+        // The status on the evidence that counts now (a saved state can be stale after a ban); null when the
+        // stored evidence is inconsistent and no status can be given.
+        LearningStatus? status = (await learningStates.AssessAsync(learning, learning.Context, cancellationToken))?.Status;
         return new AgentNode(
             node.ToString(),
             "learning",
@@ -184,7 +187,7 @@ public sealed class AgentNodes(
                 ["parameter"] = learning.Adjustment.Parameter.WireName(),
                 ["delta"] = learning.Adjustment.Delta.ToDecimal(),
                 ["direction"] = ViewNames.Snake(learning.Direction),
-                ["status"] = status is { } s ? ViewNames.LearningStatus(s) : "untested",
+                ["status"] = status is { } s ? ViewNames.LearningStatus(s) : null,
             },
             Envelope(author, quarantined, new Dictionary<string, string>(StringComparer.Ordinal) { ["condition"] = learning.Condition }));
     }

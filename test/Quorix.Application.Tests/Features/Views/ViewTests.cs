@@ -468,7 +468,7 @@ public sealed class ViewTests
         view.Cells.Count.ShouldBe(2);
         view.Cells.Select(c => (c.Row, c.Column)).Distinct().Count().ShouldBe(2);
         view.Cells.Single(c => c.Column == "any").Status.ShouldBe("hypothesis");
-        view.Cells.Single(c => c.Column == "US").Status.ShouldBe("retired");
+        view.Cells.Single(c => c.Column == "US").Status.ShouldBe("untested", "no evidence counts in that context, whatever the saved state says");
         view.Evidence.Count.ShouldBe(2);
     }
 
@@ -525,6 +525,36 @@ public sealed class ViewTests
         instrument.Record.ResolvedClaims.ShouldBe(19);
         baseRateDecided.ShouldBe(19);
         scorecardReads.ShouldBeLessThanOrEqualTo(PublicTheses.MaxHistoryVersions - 1);
+    }
+
+    [Fact]
+    public async Task GivenAnAdoptedLearningWhoseContributorIsThenBanned_WhenItIsShown_ThenEveryReadShowsItsCurrentStatusNotTheSavedOne()
+    {
+        // Arrange: the saved state still says adopted, from three owners; a ban leaves two.
+        using TestHost host = CatalogHost();
+        (QxId learningId, QxId contributor) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
+        NodeRef banned = new(NodeType.Agent, contributor);
+        await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+        NodeRef learning = new(NodeType.Learning, learningId);
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        LearningView page = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+        Quorix.Application.Features.AgentReads.AgentNode node = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetNodes(reader, [learning.ToString()]))).Value.Nodes.ShouldHaveSingleItem();
+
+        // Assert
+        host.Learnings.States.Single(s => s.LearningId == learningId).Status.ShouldBe(LearningStatus.Adopted);
+        page.Adopted.ShouldBeNull();
+        LearningContextCell cell = page.Cells.ShouldHaveSingleItem();
+        cell.Status.ShouldBe("hypothesis");
+        cell.Supporting.ShouldBe(2);
+        cell.Retrospectives.ShouldBe(2);
+        page.Evidence.ShouldHaveSingleItem().WeightedSupport.ShouldBe(2);
+        LearningSummary summary = map.Learnings.ShouldHaveSingleItem();
+        summary.Status.ShouldBe("hypothesis");
+        summary.Retrospectives.ShouldBe(2);
+        node.Facts["status"].ShouldBe("hypothesis");
     }
 
     /// <summary>Rejects version 1's claim, then stores version 2 with a new claim, as a revision does.</summary>

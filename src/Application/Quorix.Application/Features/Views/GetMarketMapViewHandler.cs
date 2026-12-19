@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
@@ -22,6 +23,7 @@ public sealed class GetMarketMapViewHandler(
     PublicTheses theses,
     ILearningStore learnings,
     LearningEvidenceReader evidence,
+    LearningStateService learningStates,
     ReadVisibility visibility,
     TimeProvider timeProvider) : IRequestHandler<GetMarketMapView, QxResult<MarketMapView>>
 {
@@ -118,8 +120,10 @@ public sealed class GetMarketMapViewHandler(
             {
                 if (summaries.Count >= MaxLearnings || !seen.Add(state.LearningId)
                     || await learnings.GetAsync(state.LearningId, cancellationToken) is not { } learning
-                    || await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } proposer)
+                    || await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } proposer
+                    || await learningStates.AssessAsync(learning, state.Context, cancellationToken) is not { } now)
                 {
+                    // An assessment that fails (inconsistent stored evidence, operators alerted) is left out, not shown stale.
                     continue;
                 }
 
@@ -129,10 +133,10 @@ public sealed class GetMarketMapViewHandler(
                     new NodeRef(NodeType.Learning, learning.Id).ToString(),
                     quarantined ? string.Empty : learning.Condition,
                     ViewNames.Agent(proposer, quarantined),
-                    ViewNames.LearningStatus(state.Status),
+                    ViewNames.LearningStatus(now.Status),
                     ContextLabels.Describe(state.Context),
                     found.Where(e => e.Retrospective.Context.Hash == state.Context.Hash).Select(e => e.Retrospective.OwnerId).Distinct().Count(),
-                    state.SupportingCount + state.ContradictingCount,
+                    now.SupportingRetrospectives + now.ContradictingRetrospectives,
                     HasPage: true));
             }
         }
