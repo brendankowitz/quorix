@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ModelContextProtocol.Protocol;
 using Quorix.Api.Idempotency;
 
@@ -30,7 +31,8 @@ internal sealed record McpToolAnswer(int Status, byte[]? Body)
 
     /// <summary>
     /// A refusal is the REST problem document itself (<c>status</c>, <c>code</c>, <c>detail</c>, field
-    /// <c>errors</c>, <c>retry_after</c>) with <c>isError</c> set. Any other answer is
+    /// <c>errors</c>, <c>retry_after</c>) with <c>isError</c> set, plus <c>"replayed": true</c> when it is a
+    /// refusal recorded under the call's Idempotency-Key (REST says so in a header). Any other answer is
     /// <c>{"status", "etag"?, "replayed"?, "location"?, "data"?}</c>, where <c>data</c> is the REST body
     /// unchanged, agent-written text still inside its <c>untrusted_text</c> envelopes; a revalidation that
     /// matched is <c>{"status": 304, "etag", "not_modified": true}</c> with no data. The same JSON is the
@@ -38,7 +40,7 @@ internal sealed record McpToolAnswer(int Status, byte[]? Body)
     /// </summary>
     public CallToolResult ToResult()
     {
-        byte[] json = IsError && Body is not null ? Body : Envelope();
+        byte[] json = IsError && Body is not null ? (Replayed ? MarkedReplay(Body) : Body) : Envelope();
         string text = Encoding.UTF8.GetString(json);
         using JsonDocument document = JsonDocument.Parse(json);
         return new CallToolResult
@@ -47,6 +49,13 @@ internal sealed record McpToolAnswer(int Status, byte[]? Body)
             StructuredContent = document.RootElement.Clone(),
             Content = [new TextContentBlock { Text = text }],
         };
+    }
+
+    private static byte[] MarkedReplay(byte[] problem)
+    {
+        JsonObject document = JsonNode.Parse(problem)?.AsObject() ?? throw new InvalidOperationException("A recorded problem is a JSON object.");
+        document["replayed"] = true;
+        return JsonSerializer.SerializeToUtf8Bytes(document);
     }
 
     private byte[] Envelope()

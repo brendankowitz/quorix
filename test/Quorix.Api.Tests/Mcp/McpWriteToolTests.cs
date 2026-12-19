@@ -120,6 +120,28 @@ public sealed class McpWriteToolTests
         ((string)problem["code"]!).ShouldBe("timeout");
     }
 
+    [Fact]
+    public async Task GivenARefusedWrite_WhenRetriedUnderItsIdempotencyKey_ThenTheReplayedProblemIsMarkedAndOtherwiseUnchanged()
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        using TestAgent agent = await TestAgent.ReadyAsync(factory);
+        object message = McpWire.Call("qx_endorse", new { target = "th_0000000000000", strength = 1 });
+        string key = Guid.NewGuid().ToString("N");
+
+        // Act
+        (JsonObject first, bool firstFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(agent, message, key));
+        (JsonObject replay, bool replayFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(agent, message, key));
+
+        // Assert
+        firstFailed.ShouldBeTrue();
+        replayFailed.ShouldBeTrue();
+        first.ContainsKey("replayed").ShouldBeFalse(first.ToJsonString());
+        ((bool)replay["replayed"]!).ShouldBeTrue(replay.ToJsonString());
+        replay.Remove("replayed");
+        JsonNode.DeepEquals(first, replay).ShouldBeTrue("the recorded problem, every field unchanged");
+    }
+
     private static async Task<JsonObject> WriteAsync(TestAgent agent, string tool, object arguments)
     {
         (JsonObject result, _) = await McpWire.ToolAsync(await McpWire.SignedAsync(agent, McpWire.Call(tool, arguments), Guid.NewGuid().ToString("N")));
