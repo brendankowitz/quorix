@@ -19,7 +19,7 @@ namespace Quorix.Api.Hosting;
 /// every hosted service, the web server included, has stopped. Only then is the slot released, waiting at
 /// most <see cref="ReleaseWait"/>.
 /// </remarks>
-public sealed class InstanceSlotService(ILifetimeScope scope, StorageStartup storage, IHostApplicationLifetime lifetime) : IHostedService, IHealthCheck, IDisposable
+public sealed class InstanceSlotService(ILifetimeScope scope, StorageStartup storage, IHostApplicationLifetime lifetime, TimeProvider timeProvider) : IHostedService, IHealthCheck, IDisposable
 {
     /// <summary>The longest shutdown waits for the release to reach storage.</summary>
     public static readonly TimeSpan ReleaseWait = TimeSpan.FromSeconds(10);
@@ -32,7 +32,7 @@ public sealed class InstanceSlotService(ILifetimeScope scope, StorageStartup sto
         // A fixed Api:InstanceId registers options rather than a source; it is always held.
         int instance = -1;
         bool held = scope.TryResolve(out IInstanceIdSource? source)
-            ? source.TryGetInstance(out instance)
+            ? source.TryGetInstance(timeProvider.GetUtcNow(), out instance)
             : scope.TryResolve(out QxIdGeneratorOptions? options) && (instance = options.InstanceId) >= 0;
         return Task.FromResult(held
             ? HealthCheckResult.Healthy($"ID instance {instance}.")
@@ -80,7 +80,7 @@ public sealed class InstanceSlotService(ILifetimeScope scope, StorageStartup sto
 /// <summary>The instance source of a process that has neither a configured instance nor storage: none, ever.</summary>
 internal sealed class NoInstance : IInstanceIdSource
 {
-    public bool TryGetInstance(out int instance)
+    public bool TryGetInstance(DateTimeOffset at, out int instance)
     {
         instance = -1;
         return false;

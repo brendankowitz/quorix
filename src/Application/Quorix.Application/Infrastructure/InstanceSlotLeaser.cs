@@ -40,11 +40,15 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
     /// <summary>True while this process may mint IDs.</summary>
     public bool IsHolding => TryGetInstance(out _);
 
-    public bool TryGetInstance(out int instance)
+    /// <summary>The instance this process may stamp on IDs minted now.</summary>
+    public bool TryGetInstance(out int instance) => TryGetInstance(timeProvider.GetUtcNow(), out instance);
+
+    /// <summary>The instance for IDs stamped at <paramref name="at"/>: held, and <paramref name="at"/> at least <see cref="SafetyMargin"/> before the lease's expiry.</summary>
+    public bool TryGetInstance(DateTimeOffset at, out int instance)
     {
         lock (_gate)
         {
-            if (_held is { } held && timeProvider.GetUtcNow() < held.Value.ExpiresAt - SafetyMargin)
+            if (_held is { } held && at < held.Value.ExpiresAt - SafetyMargin)
             {
                 instance = held.Value.Slot;
                 return true;

@@ -48,39 +48,35 @@ public sealed class QxIdGenerator : IQxIdGenerator
         _instances = instances;
     }
 
-    /// <exception cref="InstanceUnavailableException">The process holds no instance now.</exception>
+    /// <exception cref="InstanceUnavailableException">The process holds no instance for the ID's millisecond.</exception>
+    /// <remarks>
+    /// The timestamp is read and the ID's millisecond chosen under the lock before the instance is asked
+    /// for, and the instance must cover that millisecond. A process that stalls anywhere in here therefore
+    /// mints with a timestamp inside the lease it checked, never with a later one in a successor's range;
+    /// a refused ID leaves the sequence untouched.
+    /// </remarks>
     public QxId NewId()
     {
-        if (!_instances.TryGetInstance(out int instance))
-        {
-            throw new InstanceUnavailableException();
-        }
-
-        long now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         lock (_gate)
         {
-            if (now > _lastMilliseconds)
+            long now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+            (long milliseconds, int sequence) =
+                now > _lastMilliseconds ? (now, Random.Shared.Next(RandomSequenceCeiling))
+                : _lastSequence < QxId.MaxSequence ? (_lastMilliseconds, _lastSequence + 1)
+                : (_lastMilliseconds + 1, 0);
+            if (!_instances.TryGetInstance(DateTimeOffset.FromUnixTimeMilliseconds(milliseconds), out int instance))
             {
-                _lastMilliseconds = now;
-                _lastSequence = Random.Shared.Next(RandomSequenceCeiling);
-            }
-            else if (_lastSequence < QxId.MaxSequence)
-            {
-                _lastSequence++;
-            }
-            else
-            {
-                _lastMilliseconds++;
-                _lastSequence = 0;
+                throw new InstanceUnavailableException();
             }
 
-            return QxId.Create(_lastMilliseconds, instance, _lastSequence);
+            (_lastMilliseconds, _lastSequence) = (milliseconds, sequence);
+            return QxId.Create(milliseconds, instance, sequence);
         }
     }
 
     private sealed class FixedInstance(int instance) : IInstanceIdSource
     {
-        public bool TryGetInstance(out int value)
+        public bool TryGetInstance(DateTimeOffset at, out int value)
         {
             value = instance;
             return true;
