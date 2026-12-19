@@ -64,6 +64,7 @@ builder.Services.AddQuorixRequestTimeouts();
 builder.Services.AddQuorixSecurity(builder.Configuration);
 builder.Services.AddScoped<IdempotencyJournal>();
 builder.Services.AddScoped<IWriteJournal>(sp => sp.GetRequiredService<IdempotencyJournal>());
+builder.Services.AddSingleton<MarketMapCache>();
 builder.Services.AddSingleton<StorageStartup>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageStartup>());
 builder.Services.AddSingleton<InstanceSlotService>();

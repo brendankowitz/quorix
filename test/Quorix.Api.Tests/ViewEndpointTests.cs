@@ -213,6 +213,32 @@ public sealed class ViewEndpointTests
         thesis.ShouldNotContainKey("horizon_months");
     }
 
+    [Fact]
+    public async Task GivenTheMarketMapWasJustBuilt_WhenItIsReadAgain_ThenTheBuiltViewIsReusedForAFewSecondsAndRebuiltAfter()
+    {
+        // Arrange
+        using ApiFactory factory = CatalogFactory();
+        using HttpClient client = factory.Client();
+        using HttpResponseMessage before = await client.GetAsync(new Uri("/v1/views/market-map?market=all", UriKind.Relative), Ct);
+        using TestAgent agent = await TestAgent.ReadyAsync(factory);
+        await PublishThesisAsync(factory, agent);
+
+        // Act
+        using HttpResponseMessage cached = await client.GetAsync(new Uri("/v1/views/market-map", UriKind.Relative), Ct);
+        using HttpResponseMessage otherFilter = await client.GetAsync(new Uri("/v1/views/market-map?market=us", UriKind.Relative), Ct);
+        factory.Clock.Advance(Quorix.Api.Endpoints.MarketMapCache.Lifetime);
+        using HttpResponseMessage rebuilt = await client.GetAsync(new Uri("/v1/views/market-map?market=all", UriKind.Relative), Ct);
+        JsonNode body = JsonNode.Parse(await rebuilt.Content.ReadAsStringAsync(Ct))!;
+
+        // Assert: within the lifetime the map is served from the last build, so a burst of anonymous
+        // requests builds it once per filter; after it, the new thesis appears.
+        cached.Headers.ETag.ShouldBe(before.Headers.ETag);
+        (await cached.Content.ReadAsStringAsync(Ct)).ShouldBe(await before.Content.ReadAsStringAsync(Ct));
+        JsonNode.Parse(await otherFilter.Content.ReadAsStringAsync(Ct))!["tiles"]!.AsArray().Count.ShouldBe(1);
+        rebuilt.Headers.ETag.ShouldNotBe(before.Headers.ETag);
+        body["tiles"]!.AsArray().Count.ShouldBe(1);
+    }
+
     private static ApiFactory CatalogFactory() => new()
     {
         TestServices = services => services.AddSingleton(new MarketCatalog

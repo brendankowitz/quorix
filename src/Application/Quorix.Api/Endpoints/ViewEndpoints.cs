@@ -8,6 +8,7 @@ using Medino;
 using Microsoft.Net.Http.Headers;
 using Quorix.Api.Errors;
 using Quorix.Application.Features.Views;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
 
@@ -71,8 +72,25 @@ internal static class ViewEndpoints
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
-    private static Task<IResult> MarketMapAsync(string? market, IMediator mediator, CancellationToken cancellationToken) =>
-        SendAsync(mediator, new GetMarketMapView(string.IsNullOrEmpty(market) ? "all" : market), cancellationToken);
+    private static Task<IResult> MarketMapAsync(string? market, IMediator mediator, MarketMapCache cache, IServiceScopeFactory scopes, CancellationToken cancellationToken)
+    {
+        string filter = string.IsNullOrEmpty(market) ? "all" : market;
+        if (!InstrumentDirectory.Filters.Contains(filter))
+        {
+            // Unknown filters are refused by the query and never become cache keys.
+            return SendAsync(mediator, new GetMarketMapView(filter), cancellationToken);
+        }
+
+        return cache.GetAsync(
+            filter,
+            async token =>
+            {
+                await using AsyncServiceScope scope = scopes.CreateAsyncScope();
+                return await SendAsync(scope.ServiceProvider.GetRequiredService<IMediator>(), new GetMarketMapView(filter), token);
+            },
+            result => result is ViewResult,
+            cancellationToken);
+    }
 
     // Kestrel leaves an encoded slash (EUR%2FUSD) encoded in the route value; it is the one escape a
     // symbol needs. Nothing else is unescaped, so a double-encoded value stays invalid.
