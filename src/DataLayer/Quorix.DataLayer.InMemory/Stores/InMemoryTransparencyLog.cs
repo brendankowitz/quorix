@@ -40,4 +40,13 @@ public sealed class InMemoryTransparencyLog(InMemoryDatabase database) : ITransp
             return Task.FromResult<IReadOnlyList<TransparencyLogEntry>>(entries);
         }
     }
+
+    public Task<IReadOnlyList<TransparencyLogEntry>> FindAsync(NodeRef node, int? version, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult<IReadOnlyList<TransparencyLogEntry>>(
+                [.. _db.LogLeaves.Values.Where(e => e.Node == node && e.Version == version).OrderBy(e => e.Index)]);
+        }
+    }
 }

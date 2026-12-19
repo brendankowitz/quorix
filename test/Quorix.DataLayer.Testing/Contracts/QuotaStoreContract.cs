@@ -116,6 +116,26 @@ public abstract class QuotaStoreContract(IStorageFactory factory) : StorageContr
         (await Consume(Samples.NewId(), owner, agentLimit: 5, ownerLimit: 7)).RefusedBy.ShouldBe(QuotaSubject.Owner);
     }
 
+    [Fact]
+    public async Task GivenConsumedUnits_WhenUsageIsRead_ThenEachSubjectAndWindowReportsItsOwnCountAndReadingConsumesNothing()
+    {
+        // Arrange
+        QxId owner = Samples.NewId();
+        QxId agent = Samples.NewId();
+        await Consume(agent, owner, agentLimit: 5, ownerLimit: 5);
+        await Consume(agent, owner, agentLimit: 5, ownerLimit: null);
+
+        // Act
+        int agentUsed = await Store.GetUsedAsync(QuotaSubject.Agent, agent, QuotaKind.Theses, WindowStart, Ct);
+        int ownerUsed = await Store.GetUsedAsync(QuotaSubject.Owner, owner, QuotaKind.Theses, WindowStart, Ct);
+        int otherKind = await Store.GetUsedAsync(QuotaSubject.Agent, agent, QuotaKind.Reads, WindowStart, Ct);
+        int otherWindow = await Store.GetUsedAsync(QuotaSubject.Agent, agent, QuotaKind.Theses, WindowEnd, Ct);
+        int again = await Store.GetUsedAsync(QuotaSubject.Agent, agent, QuotaKind.Theses, WindowStart, Ct);
+
+        // Assert
+        (agentUsed, ownerUsed, otherKind, otherWindow, again).ShouldBe((2, 1, 0, 0, 2));
+    }
+
     private Task<QuotaDecision> Consume(QxId agent, QxId owner, int agentLimit, int? ownerLimit) =>
         Store.TryConsumeAsync(agent, owner, QuotaKind.Theses, WindowStart, WindowEnd, agentLimit, ownerLimit, Ct);
 

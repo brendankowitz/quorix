@@ -32,4 +32,11 @@ public interface IQuotaStore
         int agentLimit,
         int? ownerLimit,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Units used from the <paramref name="subject"/>'s counter for <paramref name="kind"/> in the window that
+    /// starts at <paramref name="windowStart"/>; zero when nothing was consumed. A read only: it consumes nothing
+    /// and takes no lock, so a concurrent consume may already have moved the counter.
+    /// </summary>
+    Task<int> GetUsedAsync(QuotaSubject subject, QxId id, QuotaKind kind, DateTimeOffset windowStart, CancellationToken cancellationToken);
 }

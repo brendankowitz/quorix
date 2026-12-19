@@ -170,8 +170,11 @@ public static class StorageKeys
     public const string SuccessorRow = "successor";
 
     /// <summary><c>LogLeaves</c>: one leaf of a node (<c>-</c> for an unversioned node).</summary>
-    public static string LogLeafRow(int? version, ContentHash hash) =>
-        $"{(version is { } v ? v.ToString("D6", CultureInfo.InvariantCulture) : "-")}:{hash}";
+    public static string LogLeafRow(int? version, ContentHash hash) => LogLeafPrefix(version) + hash;
+
+    /// <summary><c>LogLeaves</c>: the row-key prefix shared by every leaf of one version of a node.</summary>
+    public static string LogLeafPrefix(int? version) =>
+        $"{(version is { } v ? v.ToString("D6", CultureInfo.InvariantCulture) : "-")}:";
 
     /// <summary>Reverse-time key of an ID: sorts newer IDs first (fixed width).</summary>
     public static string ReverseTime(QxId id) => OrderKeys.ReverseTime(id);

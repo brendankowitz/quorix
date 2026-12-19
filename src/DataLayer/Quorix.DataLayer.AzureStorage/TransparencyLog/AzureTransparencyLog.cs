@@ -266,6 +266,19 @@ public sealed class AzureTransparencyLog : ITransparencyLog
             ? segment + 1
             : throw new InvalidOperationException($"The transparency log used all {MaxSegmentsPerHour} segments of this hour.");
 
+    public async Task<IReadOnlyList<TransparencyLogEntry>> FindAsync(NodeRef node, int? version, CancellationToken cancellationToken)
+    {
+        string prefix = StorageKeys.LogLeafPrefix(version);
+        List<TableEntity> rows = await _leaves.QueryPrefixAsync(StorageKeys.NodePartition(node), prefix, cancellationToken);
+        return
+        [
+            .. rows.Select(row => ContentHash.TryParse(row.RowKey[prefix.Length..], out ContentHash hash)
+                    ? ToEntry(row, new TransparencyLogLeaf(node, version, hash))
+                    : throw new InvalidOperationException($"Log leaf {row.PartitionKey}/{row.RowKey} has a malformed hash."))
+                .OrderBy(e => e.Index),
+        ];
+    }
+
     /// <summary>Records the leaf's index; when another writer recorded the leaf first, returns theirs.</summary>
     private async Task<TransparencyLogEntry> RecordAsync(Slot slot, long index, DateTimeOffset at, CancellationToken cancellationToken)
     {

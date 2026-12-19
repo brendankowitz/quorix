@@ -91,6 +91,14 @@ internal sealed class FakeTransparencyLog : ITransparencyLog
         }
     }
 
+    public Task<IReadOnlyList<TransparencyLogEntry>> FindAsync(NodeRef node, int? version, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<TransparencyLogEntry>>([.. _entries.Where(e => e.Node == node && e.Version == version)]);
+        }
+    }
+
     private TransparencyLogEntry AppendLocked(TransparencyLogLeaf leaf, DateTimeOffset appendedAt)
     {
         TransparencyLogEntry? existing = _entries.FirstOrDefault(e => e.Node == leaf.Node && e.Version == leaf.Version && e.Hash == leaf.Hash);
