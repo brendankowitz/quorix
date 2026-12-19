@@ -178,7 +178,7 @@ public sealed partial class LearningStateService(
             {
                 AdoptedSince = assessment.Status != LearningStatus.Adopted ? null : current?.Value switch
                 {
-                    { Status: LearningStatus.Adopted, AdoptedSince: { } since, SupportLapsesAt: { } lapses } when lapses > now => since,
+                    { } saved when saved.AdoptedRunSince(now) is { } since => since,
 
                     // Adopted before adoption dates were kept: dated once from the stored evidence, never as newly adopted.
                     { Status: LearningStatus.Adopted, AdoptedSince: null } legacy => await SeedAdoptedSinceAsync(learning, context.Hash, legacy, now, cancellationToken),

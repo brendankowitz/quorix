@@ -739,6 +739,37 @@ public sealed class ViewTests
         page.Adopted.ShouldBeNull("the hypothesis's save time is not when the adoption began");
     }
 
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(1, true)]
+    public async Task GivenASavedAdoptedStateWhoseSupportLapseHasOrHasNotPassed_WhenThePageReadsItAdopted_ThenTheDateIsShownOnlyWithinTheSavedRun(int lapseInHours, bool dated)
+    {
+        // Arrange: the saved state is adopted with a date, and its saved support lapses an hour before or after now,
+        // while the tally read now still finds the learning adopted (support dated later has become eligible).
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learningId, _) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
+        LearningContextState state = (await host.Learnings.ListStatesAsync(learningId, 10, null, ct)).Items.Single();
+        Versioned<LearningContextState> saved = (await host.Learnings.GetStateAsync(learningId, state.Context.Hash, ct))!;
+        DateTimeOffset since = host.Time.GetUtcNow().AddDays(-30);
+        (await host.Learnings.SaveStateAsync(
+            saved.Value with { AdoptedSince = since, SupportLapsesAt = host.Time.GetUtcNow().AddHours(lapseInHours) }, saved.Version, ct)).Status.ShouldBe(ConditionalWriteStatus.Updated);
+
+        // Act
+        LearningView page = (await host.SendAsync(new GetLearningView(new NodeRef(NodeType.Learning, learningId).ToString()))).Value;
+
+        // Assert
+        page.Cells.ShouldHaveSingleItem().Status.ShouldBe("adopted");
+        if (dated)
+        {
+            page.Adopted.ShouldNotBeNull().On.ShouldBe(ThesisFacts.Date(since));
+        }
+        else
+        {
+            page.Adopted.ShouldBeNull("the saved run ended at its support's lapse; only a refresh dates the new one");
+        }
+    }
+
     [Fact]
     public async Task GivenALearningWithManyEvidenceLinksAndABannedContributor_WhenTheWalkHasRunAndItIsShown_ThenEveryReadShowsTheCurrentStatusFromTheMaintainedTally()
     {

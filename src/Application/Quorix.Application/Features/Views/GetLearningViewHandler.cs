@@ -75,9 +75,9 @@ public sealed class GetLearningViewHandler(
             limited |= check.IsLimited;
             assessed.Add((state, new CellFigures(
                 now?.Status,
-                // A saved date belongs to the saved state's own run of "adopted": one saved as anything else (adopted
-                // since by evidence that has become eligible) has no date until a refresh establishes it.
-                now?.Status == LearningStatus.Adopted && state.Status == LearningStatus.Adopted ? state.AdoptedSince ?? state.UpdatedAt : null,
+                // A saved date is shown only for the run of "adopted" it was saved for (AdoptedRunSince): a state saved
+                // as anything else, or whose saved support has lapsed since, has no date until a refresh dates the run.
+                now?.Status == LearningStatus.Adopted ? state.AdoptedRunSince(check.AsOf) : null,
                 now?.SupportingRetrospectives,
                 now?.ContradictingRetrospectives,
                 now?.WeightedSupport,

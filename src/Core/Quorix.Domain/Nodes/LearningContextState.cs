@@ -35,4 +35,14 @@ public sealed record LearningContextState(
 
     /// <summary>When the newest support counted at this refresh lapses; null when none counts.</summary>
     public DateTimeOffset? SupportLapsesAt { get; init; }
+
+    /// <summary>
+    /// The saved adoption date, while it still belongs to the run of <see cref="LearningStatus.Adopted"/> it was saved
+    /// for: the state was saved adopted with a date, and the support counted then has not lapsed by
+    /// <paramref name="asOf"/>. Null otherwise (saved as anything else, saved without a date, or past the lapse, after
+    /// which any adoption is a new run, even when evidence dated later makes it adopted again without a refresh): only a
+    /// refresh can date that run.
+    /// </summary>
+    public DateTimeOffset? AdoptedRunSince(DateTimeOffset asOf) =>
+        Status == LearningStatus.Adopted && AdoptedSince is { } since && SupportLapsesAt is { } lapses && lapses > asOf ? since : null;
 }
