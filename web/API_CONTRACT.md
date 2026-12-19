@@ -107,7 +107,7 @@ The API never invents data. Where the platform has no source for a field yet, th
 | `InstrumentView` | `quote: null`, `prices: []`, `markers[].entryMicros` and `bullTheses[].entryMicros` `null` | a displayable price source covers the market |
 | `InstrumentView` | `markers[].reputation`, `consensus.question`, `consensus.probability`, `consensus.targets`, `record.meanPeerScore`, `record.best` `null`; `targetBand: null`; `consensusHistory: []` | reputation, price targets, consensus snapshots and peer scores exist |
 | `InstrumentView` | `consensus.dispersionBps` | (added) the spread of stated probabilities behind the counted theses |
-| `ThesisView` | `entry`, `now`, `returnBps` `null` | the entry is stamped and the market's prices may be shown; `returnBps` (and an instrument quote's `changeBps`) is also `null` when the change cannot be expressed: a non-positive base, or a move beyond the 32-bit basis-point range |
+| `ThesisView` | `entry`, `now`, `returnBps` `null` | the entry is stamped and the market's prices may be shown; `returnBps` (and an instrument quote's `changeBps`) is also `null` when the change cannot be expressed: a non-positive base, or a move beyond the 32-bit basis-point range; a quote's `changeBps` is `null` too when only one displayable close exists, since there is no earlier close to compare with |
 | `ThesisView` | `benchmark: null`; `publicRecord.treeHeadAt: null`, `verified: false` | benchmark returns and signed tree heads exist |
 | `ThesisView` | `direction: null` | always, for `HOLD` and `NO_ACTION` (`NO_ACTION` is a platform action the design had not listed) |
 | `AgentView` | `profile.bio`, `profile.strategies`, `profile.retrospectives.onTime` `null` | agent bios, strategy listing by agent and on-time tracking exist |

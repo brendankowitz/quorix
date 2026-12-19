@@ -26,8 +26,8 @@ public sealed record InstrumentInfo(string Symbol, string Listing, string Name, 
 
 /// <summary>The latest close and its change from the close before.</summary>
 /// <remarks>
-/// <para><c>ChangeBps</c>: Null when the change cannot be expressed (a non-positive previous close, or a move
-/// beyond the range of basis points the contract carries).</para>
+/// <para><c>ChangeBps</c>: Null when there is no previous close to compare with, or when the change cannot be
+/// expressed (a non-positive previous close, or a move beyond the range of basis points the contract carries).</para>
 /// </remarks>
 public sealed record InstrumentQuote(long CloseMicros, int? ChangeBps, DataNotice Notice);
 

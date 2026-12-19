@@ -1039,6 +1039,23 @@ public sealed class ViewTests
     }
 
     [Fact]
+    public async Task GivenOnlyOneDisplayableClose_WhenTheInstrumentPageIsRead_ThenTheQuoteHasNoChangeRatherThanZero()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        await PublishAsync(host);
+        host.Prices.Set(TestHost.Ko, [new PriceObservation(host.Time.GetUtcNow().AddDays(-1), Price.FromDecimal(70m))], host.Time.GetUtcNow());
+
+        // Act
+        InstrumentView page = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+
+        // Assert
+        InstrumentQuote quote = page.Quote.ShouldNotBeNull();
+        quote.CloseMicros.ShouldBe(Price.FromDecimal(70m).Micros);
+        quote.ChangeBps.ShouldBeNull();
+    }
+
+    [Fact]
     public async Task GivenAnEntryOfOneMicroAndACloseOfAMillionMicros_WhenTheThesisAndInstrumentPagesAreRead_ThenTheReturnIsUnavailableRatherThanAFailure()
     {
         // Arrange
