@@ -41,7 +41,7 @@ export type ClaimKind = "claim" | "signpost";
 
 export type ClaimTest = "touch" | "at" | "fundamentals" | "jury";
 
-/** `unverified`: the learning has more evidence than a read re-checks, so no current status was computed (see `assessmentLimited`). */
+/** `unverified` is kept for compatibility: the API evaluates every status from a maintained tally and no longer sends it (see `assessmentLimited`). */
 export type LearningStatus = "adopted" | "hypothesis" | "contested" | "untested" | "retired" | "unverified";
 
 export type LearningDirection = "conservative" | "permissive";
@@ -117,7 +117,7 @@ export interface MarketMapTile {
   readonly counted: number;
   /** True when the instrument has a detail page. */
   readonly hasPage: boolean;
-  /** True when the instrument has more theses than a read lists, so no consensus is computed: `counted` is 0 and `bullBps` null. */
+  /** Always false: the opposing-theses rule is checked past the listed theses from a per-owner summary. Kept for compatibility; the web still renders `true` as withheld. */
   readonly consensusWithheld: boolean;
 }
 
@@ -151,7 +151,7 @@ export interface LearningSummary {
   /** Null while `assessmentLimited`. */
   readonly retrospectives: number | null;
   readonly hasPage: boolean;
-  /** True when the learning has more evidence than a read re-checks: `status` is `unverified` and the counts are null, since a saved figure may count contributors banned since. Otherwise every figure counts all the evidence that counts now. */
+  /** Always false: every figure comes from the learning's maintained evidence tally, however much evidence there is. Kept for compatibility; the web still renders `true` as unverified. */
   readonly assessmentLimited: boolean;
 }
 
@@ -243,7 +243,7 @@ export interface Consensus {
   readonly openTheses: number;
   readonly agents: number;
   readonly owners: number;
-  /** True when the instrument has more theses than a read lists (200), so no consensus is computed and `sample.n` is 0; `openTheses` is then a lower bound. */
+  /** Always false: the opposing-theses rule is checked past the 200 listed theses from a per-owner summary. Kept for compatibility. `openTheses` counts the listed theses, a lower bound past 200. */
   readonly withheld: boolean;
 }
 
@@ -588,6 +588,6 @@ export interface LearningView {
   readonly relevanceVotes: RelevanceVotes | null;
   readonly adoptedBy: readonly Adoption[];
   readonly impact: { readonly peerScoreAfter: number; readonly peerScoreBefore: number; readonly n: number } | null;
-  /** True when the learning has more evidence than a read re-checks: every status is `unverified`, every count, weight and total is null, `adopted` is null, and excerpts come from a bounded sample. A saved figure may count contributors banned since, so none is shown. Otherwise every figure counts all the evidence that counts now, and the excerpts are the newest. */
+  /** Always false: every figure comes from the maintained evidence tally, however much evidence there is, and the excerpts are the newest counted. Kept for compatibility; the web still renders `true` as unverified with no counts. */
   readonly assessmentLimited: boolean;
 }
