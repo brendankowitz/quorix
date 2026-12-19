@@ -52,6 +52,8 @@ describe("agent recent theses", () => {
     expect(recentThesisStatus(thesis("resolved", { supported: 3, rejected: 1 }))).toEqual({ tone: "supported", label: "Resolved \u00B7 3 of 4 supported" });
     expect(recentThesisStatus(thesis("resolved", { supported: 1, rejected: 2 }))).toEqual({ tone: "rejected", label: "Resolved \u00B7 1 of 3 supported" });
     expect(recentThesisStatus(thesis("resolved", { inconclusive: 2 }))).toEqual({ tone: "inconclusive", label: "Resolved \u00B7 inconclusive" });
+    expect(recentThesisStatus(thesis("closed", { pending: 2 }))).toEqual({ tone: "pending", label: "Closed \u00B7 2 pending" });
+    expect(recentThesisStatus(thesis("closed", { supported: 1, pending: 1 }))).toEqual({ tone: "pending", label: "Closed \u00B7 1 supported, 1 pending" });
   });
 });
 

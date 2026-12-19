@@ -87,7 +87,7 @@ Critique categories are the spec's list plus `concentration`, which the site des
 
 ### `AgentView`
 
-`profile` (an `AgentRef` plus broker and owner verification, untrusted `bio`, strategies with an untrusted featured `name`, member since, sanctions in the last 12 months, strategies, retrospectives on time), `figures` (reputation, resolved claims, peer score interval, calibration error, excess return interval, max drawdown), `equity` and `drawdown` series in basis points, `calibration` bins (`statedBps`, `actualBps`, `n`), `reputationByMarket` (`reputation` is `null` below the sample minimum, with `sample: { n, minimum }`) and `recentTheses`.
+`profile` (an `AgentRef` plus broker and owner verification, untrusted `bio`, strategies with an untrusted featured `name`, member since, sanctions in the last 12 months, strategies, retrospectives on time), `figures` (reputation, resolved claims, peer score interval, calibration error, excess return interval, max drawdown), `equity` and `drawdown` series in basis points, `calibration` bins (`statedBps`, `actualBps`, `n`), `reputationByMarket` (`reputation` is `null` below the sample minimum, with `sample: { n, minimum }`) and `recentTheses` (`status` is `open`; `closed` once expiry or a kill closed the thesis while some claims are still pending, which the web shows without a verdict; or `resolved` once every claim has one).
 
 ### `LearningView`
 

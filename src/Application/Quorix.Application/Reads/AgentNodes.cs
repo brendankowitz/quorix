@@ -150,7 +150,7 @@ public sealed class AgentNodes(
                 ["context"] = directory.InVocabulary(thesis.Context).Canonical,
                 ["speculative"] = thesis.Speculative,
                 ["expires_at"] = thesis.ExpiresAt,
-                ["status"] = ThesisFacts.IsOpen(thesis, verdicts, timeProvider.GetUtcNow()) ? "open" : "resolved",
+                ["status"] = ThesisFacts.ListStatus(thesis, verdicts, timeProvider.GetUtcNow()),
                 ["strategy"] = $"{new NodeRef(NodeType.Strategy, thesis.Strategy.Id)}@{thesis.Strategy.Version}",
                 ["claims"] = thesis.Claims.Select(c => new Dictionary<string, object?>(StringComparer.Ordinal)
                 {

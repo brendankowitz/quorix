@@ -73,7 +73,7 @@ public sealed class GetAgentViewHandler(
                     directory.Find(shown.Thesis.Instrument) is null ? shown.Thesis.Instrument.ToString() : directory.PageSymbol(shown.Thesis.Instrument),
                     ViewNames.Action(shown.Thesis.Action),
                     ThesisFacts.HorizonMonths(shown.Thesis),
-                    ThesisFacts.IsOpen(shown.Thesis, verdicts, now) ? "open" : "resolved",
+                    ThesisFacts.ListStatus(shown.Thesis, verdicts, now),
                     new VerdictCounts(
                         all.Count(v => v == Verdict.Supported),
                         all.Count(v => v == Verdict.Rejected),

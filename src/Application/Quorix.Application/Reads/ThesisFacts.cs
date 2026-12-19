@@ -54,6 +54,19 @@ public static class ThesisFacts
     public static bool IsOpen(Thesis thesis, IReadOnlyList<ClaimResolution> resolutions, DateTimeOffset now) =>
         now < thesis.ExpiresAt && !IsKilled(thesis, resolutions);
 
+    /// <summary>
+    /// The thesis's state for lists: <c>open</c> before expiry or a kill; then <c>resolved</c> once every
+    /// claim has a verdict, and <c>closed</c> while any is still pending (expiry or a kill closes a thesis
+    /// without deciding its claims). Kill criteria are not claims and never hold a thesis open.
+    /// </summary>
+    public static string ListStatus(Thesis thesis, IReadOnlyList<ClaimResolution> resolutions, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        return IsOpen(thesis, resolutions, now) ? "open"
+            : thesis.Claims.Any(c => c.Kind != ClaimKind.Kill && VerdictOf(c, resolutions) == Verdict.Pending) ? "closed"
+            : "resolved";
+    }
+
     /// <summary>The verdict recorded for a claim, pending when none is.</summary>
     public static Verdict VerdictOf(Claim claim, IReadOnlyList<ClaimResolution> resolutions) =>
         resolutions.FirstOrDefault(r => r.ClaimId == claim.Id)?.Verdict ?? Verdict.Pending;

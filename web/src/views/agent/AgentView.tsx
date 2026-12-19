@@ -13,14 +13,15 @@ import styles from "./AgentView.module.css";
 
 export function recentThesisStatus(t: RecentThesis): { readonly tone: ChipTone; readonly label: string } {
   const v = t.verdicts;
-  if (t.status === "open") {
+  if (t.status === "open" || t.status === "closed") {
+    // A closed thesis (expired or killed) with claims still pending has no verdict yet: list the counts.
     const parts = [
       v.supported ? `${v.supported} supported` : null,
       v.rejected ? `${v.rejected} rejected` : null,
       v.pending ? `${v.pending} pending` : null,
       v.inconclusive ? `${v.inconclusive} inconclusive` : null,
     ].filter((p): p is string => p !== null);
-    return { tone: "pending", label: `Open · ${parts.join(", ")}` };
+    return { tone: "pending", label: `${t.status === "open" ? "Open" : "Closed"} · ${parts.join(", ")}` };
   }
   const scored = v.supported + v.rejected;
   if (scored === 0) {

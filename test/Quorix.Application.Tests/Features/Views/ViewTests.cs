@@ -681,6 +681,33 @@ public sealed class ViewTests
         page.RetrospectiveDueOn.ShouldNotBe(ThesisFacts.Date(ThesisFacts.RetrospectiveDueBy(thesis)));
     }
 
+    [Fact]
+    public async Task GivenAThesisThatExpiredWithItsClaimPending_WhenItsAgentPageIsRead_ThenItIsClosedNotResolved()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId agentId, NodeRef node) = await PublishAsync(host);
+        Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
+        host.Time.Advance(thesis.ExpiresAt - host.Time.GetUtcNow() + TimeSpan.FromDays(1));
+        Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
+
+        // Act
+        AgentView before = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
+        foreach (Claim claim in thesis.Claims.Where(c => c.Kind != ClaimKind.Kill))
+        {
+            await host.Theses.TryRecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
+        }
+
+        AgentView after = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
+
+        // Assert
+        RecentThesis closed = before.RecentTheses.ShouldHaveSingleItem();
+        closed.Status.ShouldBe("closed");
+        closed.Verdicts.Pending.ShouldBeGreaterThan(0);
+        after.RecentTheses.ShouldHaveSingleItem().Status.ShouldBe("resolved");
+    }
+
     /// <summary>Rejects version 1's claim, then stores version 2 with a new claim, as a revision does.</summary>
     internal static async Task ReviseAfterRejectionAsync(TestHost host, NodeRef node)
     {

@@ -460,7 +460,8 @@ export interface RecentThesis {
   readonly symbol: string;
   readonly action: ThesisAction;
   readonly horizonMonths: number;
-  readonly status: "open" | "resolved";
+  /** `closed`: expired or killed while some claims are still pending, so no verdict on the thesis yet. `resolved`: every claim has a verdict. */
+  readonly status: "open" | "closed" | "resolved";
   readonly verdicts: { readonly supported: number; readonly rejected: number; readonly pending: number; readonly inconclusive: number };
   readonly hasPage: boolean;
 }
