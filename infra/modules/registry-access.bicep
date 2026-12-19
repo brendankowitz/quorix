@@ -6,8 +6,8 @@ param registryName string
 @description('Region of the registry; its tasks must be created there.')
 param registryLocation string
 
-@description('Principal that pulls images (the container apps identity).')
-param pullPrincipalId string
+@description('Principals that pull images (the container app identities).')
+param pullPrincipalIds array
 
 @description('Principal that pushes images (the GitHub deployment identity).')
 param pushPrincipalId string
@@ -19,15 +19,15 @@ resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing =
   name: registryName
 }
 
-resource pull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(registry.id, pullPrincipalId, acrPull)
+resource pull 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for principalId in pullPrincipalIds: {
+  name: guid(registry.id, principalId, acrPull)
   scope: registry
   properties: {
-    principalId: pullPrincipalId
+    principalId: principalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', acrPull)
   }
-}
+}]
 
 resource push 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(registry.id, pushPrincipalId, acrPush)

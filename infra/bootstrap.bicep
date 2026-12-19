@@ -1,8 +1,12 @@
 // One-time setup, run by a person with Owner rights on the `quorix` and `shared` resource groups.
-// Creates the identities and the access that the CI deployment (main.bicep) relies on. CI itself never
-// runs this file, so it never needs rights to grant access outside the `quorix` resource group.
+// Creates the identities (in `shared`) and the access that the CI deployment (main.bicep) relies on. CI itself
+// never runs this file, so it never needs rights to grant access outside the `quorix` resource group.
 //
 //   az deployment group create -g quorix -f infra/bootstrap.bicep
+//
+// Also create the GitHub environment named by githubEnvironment, allow it to deploy from `main` only, and set
+// its secrets AZURE_CLIENT_ID (the deployClientId output), AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID. The
+// federated credential trusts that environment, so the branch rule is what keeps other branches out.
 //
 // Re-running it is safe: every resource and role assignment has a deterministic name.
 
@@ -10,6 +14,9 @@ targetScope = 'resourceGroup'
 
 @description('Azure region for the identities. Defaults to the resource group region.')
 param location string = resourceGroup().location
+
+@description('Resource group for the identities. The deployment identity must have no rights there.')
+param identityResourceGroup string = 'shared'
 
 @description('GitHub repository, as owner/name, allowed to deploy through OIDC.')
 param githubRepository string = 'brendankowitz/quorix'
@@ -34,35 +41,21 @@ var roles = {
   storageTableDataContributor: '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3'
 }
 
-// Runtime identity of the API and worker container apps: pulls images and reads and writes storage.
-resource appsIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
-  name: 'id-quorix-apps'
-  location: location
-}
-
-// Identity GitHub Actions signs in as (OIDC, no stored secret) to push images and deploy main.bicep.
-resource deployIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
-  name: 'id-quorix-deploy'
-  location: location
-}
-
-resource githubFederation 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = {
-  parent: deployIdentity
-  name: 'github-${githubEnvironment}'
-  properties: {
-    issuer: 'https://token.actions.githubusercontent.com'
-    subject: 'repo:${githubRepository}:environment:${githubEnvironment}'
-    audiences: [
-      'api://AzureADTokenExchange'
-    ]
+module identities 'modules/identities.bicep' = {
+  name: 'quorix-identities'
+  scope: resourceGroup(identityResourceGroup)
+  params: {
+    location: location
+    githubRepository: githubRepository
+    githubEnvironment: githubEnvironment
   }
 }
 
 // The deployment creates and updates every resource in this group.
 resource deployContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(resourceGroup().id, deployIdentity.id, roles.contributor)
+  name: guid(resourceGroup().id, identityResourceGroup, 'id-quorix-deploy', roles.contributor)
   properties: {
-    principalId: deployIdentity.properties.principalId
+    principalId: identities.outputs.deployPrincipalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.contributor)
   }
@@ -73,9 +66,9 @@ resource deployContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' 
 var assignableRoles = '${roles.storageBlobDataContributor}, ${roles.storageQueueDataContributor}, ${roles.storageTableDataContributor}'
 
 resource deployRbacAdministrator 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(resourceGroup().id, deployIdentity.id, roles.rbacAdministrator)
+  name: guid(resourceGroup().id, identityResourceGroup, 'id-quorix-deploy', roles.rbacAdministrator)
   properties: {
-    principalId: deployIdentity.properties.principalId
+    principalId: identities.outputs.deployPrincipalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.rbacAdministrator)
     conditionVersion: '2.0'
@@ -89,12 +82,14 @@ module registryAccess 'modules/registry-access.bicep' = {
   params: {
     registryName: registryName
     registryLocation: registryLocation
-    pullPrincipalId: appsIdentity.properties.principalId
-    pushPrincipalId: deployIdentity.properties.principalId
+    pullPrincipalIds: [
+      identities.outputs.appsPrincipalId
+      identities.outputs.webPrincipalId
+    ]
+    pushPrincipalId: identities.outputs.deployPrincipalId
   }
 }
 
-output appsIdentityName string = appsIdentity.name
-output deployClientId string = deployIdentity.properties.clientId
+output deployClientId string = identities.outputs.deployClientId
 output tenantId string = tenant().tenantId
 output subscriptionId string = subscription().subscriptionId

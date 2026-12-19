@@ -28,8 +28,14 @@ param webApiUrl string = ''
 @description('Login server of the registry the images come from.')
 param registryServer string = 'brendankowitz.azurecr.io'
 
-@description('User-assigned identity created by bootstrap.bicep that the apps run as.')
+@description('Resource group holding the identities created by bootstrap.bicep.')
+param identityResourceGroup string = 'shared'
+
+@description('Identity the API and workers run as (storage and registry access).')
 param appsIdentityName string = 'id-quorix-apps'
+
+@description('Identity the web site runs as (registry access only).')
+param webIdentityName string = 'id-quorix-web'
 
 @description('Most API replicas. The minimum is zero: the API sleeps when idle.')
 @minValue(1)
@@ -61,6 +67,12 @@ var storageRoles = [
 
 resource appsIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
   name: appsIdentityName
+  scope: resourceGroup(identityResourceGroup)
+}
+
+resource webIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
+  name: webIdentityName
+  scope: resourceGroup(identityResourceGroup)
 }
 
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
@@ -274,16 +286,27 @@ resource workers 'Microsoft.App/containerApps@2025-01-01' = {
   ]
 }
 
-// Public, read-only site (web/). Needs no storage access; it reads the API over HTTPS when webApiUrl is set.
+// Public, read-only site (web/). Runs as its own pull-only identity, so it has no storage access; it reads the
+// API over HTTPS when webApiUrl is set.
 resource web 'Microsoft.App/containerApps@2025-01-01' = {
   name: '${name}-web'
   location: location
-  identity: identity
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${webIdentity.id}': {}
+    }
+  }
   properties: {
     managedEnvironmentId: environment.id
     configuration: {
       activeRevisionsMode: 'Single'
-      registries: registries
+      registries: [
+        {
+          server: registryServer
+          identity: webIdentity.id
+        }
+      ]
       ingress: {
         external: true
         targetPort: 3000
