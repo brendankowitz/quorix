@@ -100,5 +100,56 @@ public sealed class AzureListingRaceTests(AzuriteFixture fixture)
         (await deciding.SetInstrumentListingVisibilityAsync(thesis, false, 2, Ct)).ShouldBe(ListingVisibilityResult.Unchanged);
     }
 
+    [Fact]
+    public async Task GivenAnAlreadyListedThesisWhoseReplayReinsertsItAfterAHide_WhenARestoreLandsBeforeTheReplaysCleanup_ThenTheEntryKeepsItsFirstListingTime()
+    {
+        // Arrange: listed, then replayed; the replay read no hidden state, its insert is held while a hide removes the
+        // entry (recording its first time), so the insert writes a new entry at a later time; its entry read is held
+        // while the overturn's restore lands.
+        Thesis thesis = NewThesis();
+        AzureThesisStore deciding = new(fixture.Tables);
+        await deciding.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        DateTimeOffset first = (await deciding.ListByInstrumentAsync(thesis.Instrument, 10, null, Ct)).Items.Single().ListedAt;
+        await Task.Delay(TimeSpan.FromMilliseconds(1100), Ct); // The table service's timestamps; make the later one differ.
+        NthRequestGate insert = new(ByInstrument, ProjectionInsert);
+        NthRequestGate entryRead = new(ByInstrument, ProjectionEntryRead);
+        AzureThesisStore replaying = new(new StorageTables(NthRequestGate.Client(fixture.ConnectionString, insert, entryRead), fixture.Prefix));
+
+        // Act
+        Task replay = replaying.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        await insert.Reached.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await deciding.SetInstrumentListingVisibilityAsync(thesis, true, 1, Ct);
+        insert.Release();
+        await entryRead.Reached.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        ListingVisibilityResult restored = await deciding.SetInstrumentListingVisibilityAsync(thesis, false, 2, Ct);
+        entryRead.Release();
+        await replay;
+        await replaying.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+
+        // Assert
+        restored.ShouldBe(ListingVisibilityResult.Applied);
+        (await deciding.ListByInstrumentAsync(thesis.Instrument, 10, null, Ct)).Items.ShouldHaveSingleItem().ListedAt.ShouldBe(first);
+    }
+
+    [Fact]
+    public async Task GivenARestoredThesisWhoseEntryWasLost_WhenItsPublishIsReplayed_ThenTheEntryIsWrittenWithTheFirstListingTimeFromTheState()
+    {
+        // Arrange: listed, hidden and restored, so the state row holds the first listing time; then the entry is lost.
+        Thesis thesis = NewThesis();
+        AzureThesisStore store = new(fixture.Tables);
+        await store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        DateTimeOffset first = (await store.ListByInstrumentAsync(thesis.Instrument, 10, null, Ct)).Items.Single().ListedAt;
+        await store.SetInstrumentListingVisibilityAsync(thesis, true, 1, Ct);
+        await store.SetInstrumentListingVisibilityAsync(thesis, false, 2, Ct);
+        await fixture.Tables.ByInstrument.DeleteEntityAsync(StorageKeys.InstrumentPartition(thesis.Instrument), StorageKeys.ThesisListRow(thesis.Id), Azure.ETag.All, Ct);
+        await Task.Delay(TimeSpan.FromMilliseconds(1100), Ct);
+
+        // Act
+        await store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+
+        // Assert
+        (await store.ListByInstrumentAsync(thesis.Instrument, 10, null, Ct)).Items.ShouldHaveSingleItem().ListedAt.ShouldBe(first);
+    }
+
     private static Thesis NewThesis() => Samples.Thesis(instrument: InstrumentRef.Create(Samples.NewMarket(), "KO"));
 }

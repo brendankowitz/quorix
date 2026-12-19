@@ -122,7 +122,7 @@ public abstract class InstrumentListingContract(IStorageFactory factory) : Stora
     }
 
     [Fact]
-    public async Task GivenThesisNeverHidden_WhenRestored_ThenNothingIsWrittenAndItsEntryIsUnchanged()
+    public async Task GivenThesisNeverHidden_WhenAVisibleDecisionArrivesTwice_ThenTheFirstRecordsItsGenerationWithoutMovingTheEntryAndTheSecondChangesNothing()
     {
         // Arrange
         Thesis thesis = Samples.Thesis(instrument: NewInstrument());
@@ -130,11 +130,29 @@ public abstract class InstrumentListingContract(IStorageFactory factory) : Stora
         DateTimeOffset listed = (await ListedEntriesAsync(thesis.Instrument)).Single().ListedAt;
 
         // Act
-        ListingVisibilityResult result = await Restore(thesis, 1);
+        ListingVisibilityResult first = await Restore(thesis, 1);
+        ListingVisibilityResult again = await Restore(thesis, 1);
 
         // Assert
-        result.ShouldBe(ListingVisibilityResult.Unchanged);
+        (first, again).ShouldBe((ListingVisibilityResult.Applied, ListingVisibilityResult.Unchanged));
         (await ListedEntriesAsync(thesis.Instrument)).Single().ListedAt.ShouldBe(listed);
+    }
+
+    [Fact]
+    public async Task GivenAnInitiallyVisibleThesisWhoseOverturnDecisionLandedAtGenerationTwo_WhenADelayedHideOfGenerationOneArrives_ThenItIsRefusedAndTheThesisStaysListed()
+    {
+        // Arrange: the ban's walk was slow; the overturn's walk recorded "visible" at generation 2 on a thesis
+        // that had never been hidden.
+        Thesis thesis = Samples.Thesis(instrument: NewInstrument());
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        await Restore(thesis, 2);
+
+        // Act
+        ListingVisibilityResult late = await Hide(thesis, 1);
+
+        // Assert
+        late.ShouldBe(ListingVisibilityResult.Stale);
+        (await ListedAsync(thesis.Instrument)).ShouldBe([thesis.Id]);
     }
 
     [Fact]
@@ -157,7 +175,7 @@ public abstract class InstrumentListingContract(IStorageFactory factory) : Stora
     }
 
     [Fact]
-    public async Task GivenAHideAtSomeGeneration_WhenTheSameDecisionArrivesAtALaterOne_ThenItIsRecordedAndAnyOlderDecisionIsRefused()
+    public async Task GivenAHideAtSomeGeneration_WhenTheSameDecisionArrivesAtALaterOne_ThenItIsRecordedAndOlderOrConflictingDecisionsAreRefused()
     {
         // Arrange
         Thesis thesis = Samples.Thesis(instrument: NewInstrument());
@@ -167,13 +185,38 @@ public abstract class InstrumentListingContract(IStorageFactory factory) : Stora
         // Act
         ListingVisibilityResult later = await Hide(thesis, 3);
         ListingVisibilityResult older = await Restore(thesis, 2);
-        ListingVisibilityResult equal = await Restore(thesis, 3);
+        ListingVisibilityResult conflicting = await Restore(thesis, 3);
+        ListingVisibilityResult same = await Hide(thesis, 3);
+        ListingVisibilityResult newer = await Restore(thesis, 4);
 
-        // Assert: a decision at the applied generation is applied (it was computed from the same history).
+        // Assert: one generation means one decision; the other one, read from a mixed snapshot, is refused.
         later.ShouldBe(ListingVisibilityResult.Applied);
         older.ShouldBe(ListingVisibilityResult.Stale);
-        equal.ShouldBe(ListingVisibilityResult.Applied);
+        conflicting.ShouldBe(ListingVisibilityResult.Stale);
+        same.ShouldBe(ListingVisibilityResult.Unchanged);
+        newer.ShouldBe(ListingVisibilityResult.Applied);
         (await ListedAsync(thesis.Instrument)).ShouldBe([thesis.Id]);
+    }
+
+    [Fact]
+    public async Task GivenAThesisHiddenAndRestored_WhenItsPublishIsReplayedAndHiddenAndRestoredAgain_ThenItKeepsItsFirstListingTime()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis(instrument: NewInstrument());
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        DateTimeOffset listed = (await ListedEntriesAsync(thesis.Instrument)).Single().ListedAt;
+        await Hide(thesis, 1);
+        await Restore(thesis, 2);
+        await Task.Delay(TimeSpan.FromMilliseconds(50), Ct);
+
+        // Act: an already-listed thesis's replay, then another ban and overturn.
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        await Hide(thesis, 3);
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        await Restore(thesis, 4);
+
+        // Assert
+        (await ListedEntriesAsync(thesis.Instrument)).Single().ListedAt.ShouldBe(listed);
     }
 
     [Fact]

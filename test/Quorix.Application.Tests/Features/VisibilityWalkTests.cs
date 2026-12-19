@@ -151,6 +151,24 @@ public sealed class VisibilityWalkTests
     }
 
     [Fact]
+    public async Task GivenAnInitiallyVisibleThesisWithAVisibleDecisionAtGenerationTwo_WhenADelayedHideOfGenerationOneArrives_ThenTheFakeStoreRefusesItAsTheStoresDo()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        QxId id = (await PublishManyAsync(host, agent, owner, 1)).Single();
+        Thesis thesis = (await host.Theses.GetAsync(id, null, Ct))!;
+        await host.Theses.SetInstrumentListingVisibilityAsync(thesis, false, long.MaxValue - 1, Ct);
+
+        // Act
+        ListingVisibilityResult late = await host.Theses.SetInstrumentListingVisibilityAsync(thesis, true, long.MaxValue - 2, Ct);
+
+        // Assert
+        late.ShouldBe(ListingVisibilityResult.Stale);
+        (await ListedOnInstrumentAsync(host)).ShouldBe([id]);
+    }
+
+    [Fact]
     public async Task GivenABanThatLandsBetweenTheReplaysStandingReadAndItsDecision_WhenTheReplayFinishes_ThenTheReplayHidesTheThesisItselfBeforeAnyWalk()
     {
         // Arrange: the replay reads the author in good standing; the ban lands before its decision is written.

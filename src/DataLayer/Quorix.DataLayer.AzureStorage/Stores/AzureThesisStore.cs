@@ -279,26 +279,35 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         {
             TableEntity? state = await _tables.ByInstrument.GetAsync(partition, stateKey, cancellationToken);
             TableEntity? listing = await _tables.ByInstrument.GetAsync(partition, listingKey, cancellationToken);
-            long applied = state?.GetInt64("g") ?? long.MinValue;
-            if (generation < applied)
+            if (state is not null)
             {
-                return ListingVisibilityResult.Stale;
+                long applied = state.GetInt64("g") ?? long.MinValue;
+                if (generation < applied || (generation == applied && state.GetBoolean("h") != hidden))
+                {
+                    // Older, or the same generation read differently (agent and owner histories read at different
+                    // moments): the reconciliation that sent it reads the standing again and sends a newer one.
+                    return ListingVisibilityResult.Stale;
+                }
             }
 
-            // No state row means visible: a thesis never touched by a decision is listed by its projection.
-            bool consistent = hidden ? listing is null : listing is not null || state is null;
-            if (consistent && (state is null ? !hidden : state.GetBoolean("h") == hidden && applied == generation))
+            // Once recorded, the first listing time on the state row is the thesis's listing time: an entry a
+            // late projection inserted at a later time is rewritten with it, so a restore never moves the thesis.
+            DateTimeOffset? listedAt = (state is null ? null : Values.OptionalTime(state, "lt")) ?? (listing is null ? null : Values.ListedAt(listing));
+            bool entryRight = hidden
+                ? listing is null
+                : listing is not null && (listedAt is not { } first || Values.ListedAt(listing) == first);
+            if (state is not null && entryRight && state.GetInt64("g") == generation)
             {
                 return ListingVisibilityResult.Unchanged;
             }
 
             // The state row and the entry change together, conditional on both as read, so a concurrent decision
-            // or projection makes the transaction fail and this loop decides again from what is stored.
+            // or projection makes the transaction fail and this loop decides again from what is stored. Every
+            // decision records its generation, a visible one included, so an older hide arriving later is refused.
             TableEntity next = new(partition, stateKey) { ["i"] = thesis.Id.ToString(), ["h"] = hidden, ["g"] = generation };
-            DateTimeOffset? listedAt = listing is not null ? Values.ListedAt(listing) : state is null ? null : Values.OptionalTime(state, "lt");
-            if (listedAt is { } first)
+            if (listedAt is { } kept)
             {
-                next["lt"] = Values.Ticks(first);
+                next["lt"] = Values.Ticks(kept);
             }
 
             List<TableTransactionAction> swap =
@@ -307,19 +316,19 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
                     ? new(TableTransactionActionType.Add, next)
                     : new(TableTransactionActionType.UpdateReplace, next, state.ETag),
             ];
-            if (hidden && listing is not null)
+            if (!entryRight)
             {
-                swap.Add(new(TableTransactionActionType.Delete, listing, listing.ETag));
-            }
-            else if (!hidden && listing is null)
-            {
-                TableEntity restored = InstrumentListing(thesis);
+                TableEntity entry = InstrumentListing(thesis);
                 if (listedAt is { } original)
                 {
-                    restored["lt"] = Values.Ticks(original);
+                    entry["lt"] = Values.Ticks(original);
                 }
 
-                swap.Add(new(TableTransactionActionType.Add, restored));
+                swap.Add(hidden
+                    ? new(TableTransactionActionType.Delete, listing!, listing!.ETag)
+                    : listing is null
+                        ? new(TableTransactionActionType.Add, entry)
+                        : new(TableTransactionActionType.UpdateReplace, entry, listing.ETag));
             }
 
             if (!await TrySubmitAsync(_tables.ByInstrument, swap, cancellationToken))
@@ -351,9 +360,16 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
     {
         string partition = instrumentRow.PartitionKey;
         string stateKey = StorageKeys.ListingStateRow(thesis.Id);
-        if (IsHidden(await _tables.ByInstrument.GetAsync(partition, stateKey, cancellationToken)))
+        TableEntity? before = await _tables.ByInstrument.GetAsync(partition, stateKey, cancellationToken);
+        if (IsHidden(before))
         {
             return;
+        }
+
+        // A thesis listed before (a replay after a hide and a restore) keeps its first listing time.
+        if (before is not null && Values.OptionalTime(before, "lt") is { } first)
+        {
+            instrumentRow["lt"] = Values.Ticks(first);
         }
 
         await _tables.ByInstrument.TryAddAsync(instrumentRow, cancellationToken);

@@ -82,10 +82,12 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         ArgumentNullException.ThrowIfNull(thesis);
         lock (_db.Gate)
         {
-            // No state means listed (or listed once projected), as in the Azure store; a restore keeps ListedAt.
+            // As the Azure store: every decision records its generation; an older one, or one of the same generation
+            // that decided differently, is refused. ListedAt is kept from the first publish, so a restore keeps it.
             bool known = _db.ListingVisibility.TryGetValue(thesis.Id, out (bool Hidden, long Generation) applied);
-            ListingVisibilityResult result = known && generation < applied.Generation ? ListingVisibilityResult.Stale
-                : (known ? applied == (hidden, generation) : !hidden) ? ListingVisibilityResult.Unchanged
+            ListingVisibilityResult result = known && (generation < applied.Generation || (generation == applied.Generation && hidden != applied.Hidden))
+                ? ListingVisibilityResult.Stale
+                : known && applied == (hidden, generation) ? ListingVisibilityResult.Unchanged
                 : ListingVisibilityResult.Applied;
             if (result == ListingVisibilityResult.Applied)
             {

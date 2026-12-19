@@ -188,15 +188,16 @@ internal sealed class FakeThesisStore : IThesisStore
 
         lock (_gate)
         {
-            // As the stores do: no state means listed, and a decision older than the applied one is refused.
+            // As the stores do: every decision records its generation, and one older than the applied decision, or
+            // of the same generation but deciding differently, is refused.
             bool known = _listingVisibility.TryGetValue(thesis.Id, out (bool Hidden, long Generation) applied);
-            if (known && generation < applied.Generation)
+            if (known && (generation < applied.Generation || (generation == applied.Generation && hidden != applied.Hidden)))
             {
                 StaleListingDecisions++;
                 return ListingVisibilityResult.Stale;
             }
 
-            if (known ? applied == (hidden, generation) : !hidden)
+            if (known && applied == (hidden, generation))
             {
                 return ListingVisibilityResult.Unchanged;
             }

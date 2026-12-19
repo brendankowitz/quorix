@@ -16,9 +16,19 @@ namespace Quorix.Application.Standing;
 public sealed record AgentStanding(Agent Agent, VersionToken Version, TrustTier EffectiveTier, ImmutableArray<EnforcementAction> InForce)
 {
     /// <summary>
-    /// The agent's visibility generation: how many enforcement actions its own and its owner's histories hold.
-    /// Histories are append-only and every ban and every appeal decision appends one, so it only grows; a
-    /// decision about what readers may see is ordered by it (<see cref="IThesisStore.SetInstrumentListingVisibilityAsync"/>).
+    /// The agent's visibility generation, which orders decisions about what readers may see
+    /// (<see cref="IThesisStore.SetInstrumentListingVisibilityAsync"/>). It encodes every input of
+    /// <see cref="Reads.ReadVisibility.IsHiddenAuthor"/> so that it only grows and one generation read in one
+    /// snapshot means one decision: <c>4 × actions + 2 × bound + settled</c>, where <c>actions</c> counts the
+    /// agent's and its owner's enforcement histories (append-only; every ban and appeal decision appends one),
+    /// <c>bound</c> is 1 once an owner has claimed the agent (claims never come undone), and <c>settled</c> is 1
+    /// when the stored tier agrees with the bans in force (it is 0 while a ban's tier change or an overturn's tier
+    /// restore is still owed). Bans have no end time, so time does not change the decision. Within one action it
+    /// goes from unsettled to settled; the one way back is a ban's late tier write after an overturn, which that
+    /// write itself corrects, and a decision read meanwhile is refused as older than the settled one already
+    /// applied. Two reads whose agent and owner histories were taken at different moments can reach the same total
+    /// with different decisions; the store applies the first and refuses the other, and each reconciliation reads
+    /// the standing again after its write, which then gives a higher generation.
     /// </summary>
     public long Generation { get; init; }
 
