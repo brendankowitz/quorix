@@ -192,7 +192,14 @@ public sealed partial class RebuildThesisAggregatesHandler(
             at = at with { Step = Reconcile, Sub = null };
         }
 
-        await listings.ReconcileAsync(latest, cancellationToken);
+        if (!await listings.ReconcileAsync(latest, cancellationToken))
+        {
+            // The author's standing kept changing, so the projections may not follow it yet (a walk was marked to settle
+            // them): the pass cannot vouch for this thesis, so it proves nothing and the next one tries again.
+            LogReconcileUnsettled(logger, thesisId, pass.Id);
+            await readiness.RecordPassFailureAsync(Job, pass, cancellationToken);
+        }
+
         return at with { Step = Reconcile + 1, Sub = null };
     }
 
@@ -214,6 +221,9 @@ public sealed partial class RebuildThesisAggregatesHandler(
 
     [LoggerMessage(EventId = 3029, Level = LogLevel.Warning, Message = "Thesis aggregates rebuild: pass {Pass} completed but proved nothing (an item failed in it, or a reset began); its families stay closed and the next run starts a new pass.")]
     private static partial void LogPassNotProved(ILogger logger, string pass);
+
+    [LoggerMessage(EventId = 3034, Level = LogLevel.Warning, Message = "Thesis aggregates rebuild: the standing of the author of thesis {ThesisId} kept changing while it was reconciled; a walk will settle it, and pass {Pass} proves nothing.")]
+    private static partial void LogReconcileUnsettled(ILogger logger, QxId thesisId, string pass);
 
     [LoggerMessage(EventId = 3025, Level = LogLevel.Warning, Message = "Thesis aggregates rebuild: the track record of {Subject} disagreed with its contribution rows and was recounted.")]
     private static partial void LogRecounted(ILogger logger, string subject);

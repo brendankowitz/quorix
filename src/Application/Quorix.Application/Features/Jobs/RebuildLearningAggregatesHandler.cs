@@ -194,8 +194,11 @@ public sealed partial class RebuildLearningAggregatesHandler(
             if (at.Conflicted)
             {
                 // Stored evidence disagrees with itself: leave the saved states as they are, and keep the learning
-                // unverified until operators resolve it (the alert was raised for each conflicting retrospective).
+                // unverified until operators resolve it (the alert was raised for each conflicting retrospective). The
+                // pass could not verify it, so it proves nothing: the family opens only once a pass verifies every
+                // learning, after the conflict is resolved.
                 await evidence.MarkInconsistentAsync(learning.Id, timeProvider.GetUtcNow(), cancellationToken);
+                await readiness.RecordPassFailureAsync(Job, pass, cancellationToken);
                 return at with { Step = Done, Sub = null };
             }
 

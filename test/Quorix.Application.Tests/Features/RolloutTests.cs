@@ -113,7 +113,7 @@ public sealed class RolloutTests
     }
 
     [Fact]
-    public async Task GivenARetrospectiveLinkedBothWays_WhenTheLearningRebuildRuns_ThenItIsNotCountedTheStateIsKeptAndTheLearningStaysUnverified()
+    public async Task GivenARetrospectiveLinkedBothWays_WhenTheLearningRebuildRuns_ThenItIsNotCountedTheStateIsKeptAndTheLearningAndFamilyStayUnverified()
     {
         // Arrange: a contradicting edge to a retrospective the learning was proposed from, written before reservations.
         using TestHost host = CatalogHost();
@@ -135,6 +135,7 @@ public sealed class RolloutTests
         (await host.LearningEvidence.GetDecisionAsync(learningId, proposedFrom, Ct)).ShouldBeNull("conflicting evidence is not recorded either way");
         host.Learnings.States.Single(s => s.LearningId == learningId).ShouldBe(saved);
         check.IsLimited.ShouldBeTrue();
+        (await host.Readiness.GetReadyAsync(Ct)).ShouldNotContain(AggregateFamily.LearningEvidence, "a pass that could not verify a learning proves nothing");
     }
 
     [Fact]

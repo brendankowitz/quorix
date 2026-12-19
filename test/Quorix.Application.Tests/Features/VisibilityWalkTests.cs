@@ -189,6 +189,41 @@ public sealed class VisibilityWalkTests
     }
 
     [Fact]
+    public async Task GivenAStandingThatChangesInEveryRoundOfTheRebuildsReconciliation_WhenThePassCompletes_ThenItOpensNothing()
+    {
+        // Arrange: closed families, and before each of the rebuild's decisions another enforcement action lands.
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        await PublishManyAsync(host, agent, owner, 1);
+        host.Database.CloseAggregates();
+        NodeRef subject = new(NodeType.Agent, agent);
+        EnforcementAction? first = null;
+        Func<Task>[] changes =
+        [
+            async () => first = await host.ApplySanctionAsync(Ban(subject)),
+            async () => await host.OverturnAsync(first!),
+            async () => await host.ApplySanctionAsync(Ban(subject)),
+        ];
+        int round = 0;
+        async Task ChangeThenRearm()
+        {
+            await changes[round++]();
+            host.Theses.BeforeNextListingDecision = round < changes.Length ? ChangeThenRearm : null;
+        }
+
+        host.Theses.BeforeNextListingDecision = ChangeThenRearm;
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildThesisAggregates())).Value;
+
+        // Assert
+        run.Finished.ShouldBeTrue();
+        round.ShouldBe(Visibility.ListingReconciler.MaxRounds);
+        (await host.Readiness.GetReadyAsync(Ct)).ShouldBeEmpty("a thesis the pass could not reconcile leaves it unproved");
+        (await host.VisibilityOutbox.GetAsync(subject, null, Ct)).ShouldNotBeNull();
+    }
+
+    [Fact]
     public async Task GivenAStandingThatChangesInEveryRoundOfAReplaysReconciliation_WhenTheRoundsRunOut_ThenTheAuthorIsLeftMarkedAndTheSweepSettlesIt()
     {
         // Arrange: before each of the replay's decisions another enforcement action lands: ban, overturn, ban.
