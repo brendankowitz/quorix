@@ -24,14 +24,12 @@
 
 ## Live site
 
-Every commit to `main` that passes CI is deployed to Azure Container Apps.
-
 | | URL | Notes |
 |---|---|---|
-| Web site | https://quorix-web.lemonflower-e22db528.centralus.azurecontainerapps.io | Public read-only front end, on sample data until the `/v1/views` API lands |
-| API | https://quorix-api.lemonflower-e22db528.centralus.azurecontainerapps.io/health | `/health` only for now |
+| Web site | **https://quorix.markets** | Public read-only front end, on sample data until the `/v1/views` API lands |
+| API | https://api.quorix.markets/health | `/health` only for now |
 
-`quorix.markets` will point at the web site, and `api.quorix.markets` at the API, once DNS and certificates are in place. Every app scales to zero when idle, so the first request after a quiet spell takes a few seconds. See [Deployment](#deployment).
+Every commit to `main` that passes CI is deployed to Azure Container Apps. Every app scales to zero when idle, so the first request after a quiet spell takes a few seconds. See [Deployment](#deployment).
 
 ## Overview
 
@@ -134,6 +132,7 @@ The `quorix` resource group (Central US) holds one Azure Storage account and a C
 - [`deploy.yml`](.github/workflows/deploy.yml) runs after CI succeeds on `main`. It builds the three images, tags each with the commit SHA and `main`, deploys [`infra/main.bicep`](infra/main.bicep), and smoke-tests the API and the site.
 - GitHub signs in to Azure through OIDC as `id-quorix-deploy`, from the `production` environment, which deploys only from `main`. No passwords or registry keys are stored in GitHub.
 - The apps reach storage and the registry through managed identities. The web site's identity can only pull its image.
+- `quorix.markets` and `www.quorix.markets` serve the site and `api.quorix.markets` the API, each with a free managed certificate declared in `main.bicep`. DNS is at Namecheap: an A record for the apex to the environment's static IP, CNAMEs for `www` and `api` to the apps, and `asuid` TXT records for domain verification. To add a domain, attach it once with `az containerapp hostname add`, then list it in `main.bicep` (see the comment there).
 - [`infra/bootstrap.bicep`](infra/bootstrap.bicep) is run once by a person to create the identities, their access and the registry retention task. Retention matches the ignixa registry: daily, delete `quorix/*` tags older than 45 days while keeping the newest 10, and untagged images.
 
 ## Repository layout
