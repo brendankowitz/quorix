@@ -62,9 +62,13 @@ public sealed class GetPriorArtHandler(
             context = strategy.Context;
         }
 
+        // A strategy's context is its author's; only its vocabulary tags are echoed as the platform's.
+        Context shownContext = request.Strategy is null ? context : directory.InVocabulary(context);
+
         if (context == Context.Any && instrument is not null)
         {
             context = InstrumentDirectory.ContextOf(instrument);
+            shownContext = context;
         }
 
         IReadOnlyList<AgentNode> adopted = await AdoptedLearningsAsync(context, request.MaxItems, cancellationToken);
@@ -130,7 +134,7 @@ public sealed class GetPriorArtHandler(
             }
         }
 
-        return QxResult.Success(new PriorArtResult(instrument?.Ref.ToString(), context.ToString(), adopted, prior, baseRate, challenges));
+        return QxResult.Success(new PriorArtResult(instrument?.Ref.ToString(), shownContext.ToString(), adopted, prior, baseRate, challenges));
     }
 
     private async Task<IReadOnlyList<AgentNode>> AdoptedLearningsAsync(Context context, int maxItems, CancellationToken cancellationToken)

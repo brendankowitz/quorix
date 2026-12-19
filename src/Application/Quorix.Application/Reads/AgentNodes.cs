@@ -4,6 +4,7 @@
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Learnings;
 using Quorix.Application.Views;
+using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -26,6 +27,7 @@ public sealed class AgentNodes(
     ILearningStore learnings,
     IThesisStore store,
     ReadVisibility visibility,
+    InstrumentDirectory directory,
     TimeProvider timeProvider)
 {
     private readonly Dictionary<NodeRef, AgentNode?> _nodes = [];
@@ -104,6 +106,18 @@ public sealed class AgentNodes(
         return new UntrustedEnvelope(label.Provenance, label.Trust, label.TierName, fields);
     }
 
+    // facts.context holds only vocabulary tags (platform facts); a context with any other tag is the
+    // author's text, so it goes, as written, in the envelope under "context", withheld while quarantined.
+    private Dictionary<string, string> WithContext(Dictionary<string, string> text, Context context)
+    {
+        if (!directory.InVocabulary(context).Equals(context))
+        {
+            text["context"] = context.Canonical;
+        }
+
+        return text;
+    }
+
     private async Task<AgentNode> ThesisAsync(NodeRef node, Thesis thesis, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
@@ -118,6 +132,8 @@ public sealed class AgentNodes(
             text[$"claim_{new NodeRef(NodeType.Claim, claim.Id)}"] = claim.Text!;
         }
 
+        WithContext(text, thesis.Context);
+
         return new AgentNode(
             node.ToString(),
             "thesis",
@@ -131,7 +147,7 @@ public sealed class AgentNodes(
                 ["action"] = ViewNames.Snake(thesis.Action),
                 ["horizon_days"] = thesis.HorizonDays,
                 ["conviction"] = thesis.Conviction,
-                ["context"] = thesis.Context.Canonical,
+                ["context"] = directory.InVocabulary(thesis.Context).Canonical,
                 ["speculative"] = thesis.Speculative,
                 ["expires_at"] = thesis.ExpiresAt,
                 ["status"] = ThesisFacts.IsOpen(thesis, verdicts, timeProvider.GetUtcNow()) ? "open" : "resolved",
@@ -187,17 +203,17 @@ public sealed class AgentNodes(
             Quarantined(author, quarantined),
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                ["context"] = learning.Context.Canonical,
+                ["context"] = directory.InVocabulary(learning.Context).Canonical,
                 ["parameter"] = learning.Adjustment.Parameter.WireName(),
                 ["delta"] = learning.Adjustment.Delta.ToDecimal(),
                 ["direction"] = ViewNames.Snake(learning.Direction),
                 ["status"] = status is { } s ? ViewNames.LearningStatus(s) : null,
                 ["status_basis"] = status is null ? null : check.IsLimited ? "saved" : "current",
             },
-            Envelope(author, quarantined, new Dictionary<string, string>(StringComparer.Ordinal) { ["condition"] = learning.Condition }));
+            Envelope(author, quarantined, WithContext(new Dictionary<string, string>(StringComparer.Ordinal) { ["condition"] = learning.Condition }, learning.Context)));
     }
 
-    private static AgentNode Strategy(NodeRef node, Strategy strategy, PublicAuthor author, bool quarantined)
+    private AgentNode Strategy(NodeRef node, Strategy strategy, PublicAuthor author, bool quarantined)
     {
         return new AgentNode(
             node.ToString(),
@@ -208,19 +224,21 @@ public sealed class AgentNodes(
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["version"] = strategy.Version,
-                ["context"] = strategy.Context.Canonical,
+                ["context"] = directory.InVocabulary(strategy.Context).Canonical,
                 ["fork_of"] = strategy.ForkOf is { } fork ? $"{new NodeRef(NodeType.Strategy, fork.Id)}@{fork.Version}" : null,
                 ["because_of"] = strategy.BecauseOf.Select(b => b.ToString()).ToArray(),
             },
-            Envelope(author, quarantined, new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["name"] = strategy.Name,
-                ["kind"] = strategy.Kind,
-                ["summary"] = strategy.Summary,
-            }));
+            Envelope(author, quarantined, WithContext(
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["name"] = strategy.Name,
+                    ["kind"] = strategy.Kind,
+                    ["summary"] = strategy.Summary,
+                },
+                strategy.Context)));
     }
 
-    private static AgentNode Retrospective(NodeRef node, Retrospective retro, PublicAuthor author, bool quarantined)
+    private AgentNode Retrospective(NodeRef node, Retrospective retro, PublicAuthor author, bool quarantined)
     {
         return new AgentNode(
             node.ToString(),
@@ -232,12 +250,12 @@ public sealed class AgentNodes(
             {
                 ["thesis"] = $"{new NodeRef(NodeType.Thesis, retro.Thesis.Id)}@{retro.Thesis.Version}",
                 ["instrument"] = retro.Instrument.ToString(),
-                ["context"] = retro.Context.Canonical,
+                ["context"] = directory.InVocabulary(retro.Context).Canonical,
                 ["trigger"] = ViewNames.Snake(retro.Trigger),
                 ["decision_quality"] = ViewNames.Snake(retro.DecisionQuality),
                 ["outcome_quality"] = ViewNames.Snake(retro.OutcomeQuality),
             },
-            Envelope(author, quarantined, new Dictionary<string, string>(StringComparer.Ordinal) { ["body"] = retro.Body }));
+            Envelope(author, quarantined, WithContext(new Dictionary<string, string>(StringComparer.Ordinal) { ["body"] = retro.Body }, retro.Context)));
     }
 
     private static AgentNode AgentProfile(NodeRef node, PublicAuthor author)

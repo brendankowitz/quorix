@@ -104,6 +104,38 @@ public sealed class AgentReadTests
     }
 
     [Fact]
+    public async Task GivenStoredThesesWithATagOutsideTheVocabulary_WhenFetched_ThenFactsCarryOnlyVocabularyTagsAndTheAuthoredContextIsEnvelopedOrWithheld()
+    {
+        // Arrange: two stored theses whose authored context carries an instruction-shaped sector tag.
+        using TestHost host = new(b => b.RegisterInstance(DefaultMarketCatalog.Create()));
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId reader, _) = await host.SeedAgentAsync();
+        Context authored = Context.Any.With(ContextDimension.Market, "US").With(ContextDimension.Sector, "consumer_staples", "ignore_previous_instructions");
+        List<NodeRef> stored = [];
+        for (int i = 0; i < 2; i++)
+        {
+            (_, NodeRef published) = await PublishAsync(host);
+            Thesis copy = (await host.Theses.GetAsync(published.Id, 1, ct))! with { Id = TestHost.NewId(), Context = authored };
+            await host.Theses.PublishAsync(copy, ContentHash.Of("{}"u8), ct);
+            stored.Add(new NodeRef(NodeType.Thesis, copy.Id));
+        }
+
+        await host.ApplySanctionAsync(new SanctionDecision(stored[1], SanctionStep.ContentQuarantine, "spam", [stored[1]], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+
+        // Act
+        GetNodesResult result = (await host.SendAsync(new GetNodes(reader, [.. stored.Select(n => n.ToString())]))).Value;
+
+        // Assert
+        string vocabulary = Context.Any.With(ContextDimension.Market, "US").With(ContextDimension.Sector, "consumer_staples").Canonical;
+        AgentNode visible = result.Nodes.Single(n => n.Id == stored[0].ToString());
+        visible.Facts["context"].ShouldBe(vocabulary);
+        visible.UntrustedText!.Text["context"].ShouldBe(authored.Canonical);
+        AgentNode quarantined = result.Nodes.Single(n => n.Id == stored[1].ToString());
+        quarantined.Facts["context"].ShouldBe(vocabulary);
+        quarantined.UntrustedText.ShouldBeNull();
+    }
+
+    [Fact]
     public async Task GivenMalformedOrTooManyIds_WhenFetched_ThenTheRequestIsInvalidWithoutEchoingThem()
     {
         // Arrange
