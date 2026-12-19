@@ -77,18 +77,27 @@ internal static class AgentReadEndpoints
 
     private static Task<IResult> MarketsAsync(string? market, string? dimension, HttpContext context, CancellationToken cancellationToken)
     {
+        (GetMarkets? query, QxError? invalid) = MarketsQuery(Agent(context), market, dimension);
+        return invalid is not null
+            ? Task.FromResult<IResult>(Problems.From(invalid))
+            : AnswerAsync(context, query!, new ChargeRead(Agent(context)), cancellationToken);
+    }
+
+    /// <summary>The markets query for the given parameter names, or the refusal of an unknown <paramref name="dimension"/>.</summary>
+    internal static (GetMarkets? Query, QxError? Invalid) MarketsQuery(QxId agent, string? market, string? dimension)
+    {
         ContextDimensionFilter? filter = null;
         if (dimension is not null)
         {
             if (!Dimensions.TryGetValue(dimension, out ContextDimensionFilter found))
             {
-                return Invalid("dimension", DimensionHelp);
+                return (null, QxError.Invalid("dimension", DimensionHelp));
             }
 
             filter = found;
         }
 
-        return AnswerAsync(context, new GetMarkets(Agent(context), market, filter), new ChargeRead(Agent(context)), cancellationToken);
+        return (new GetMarkets(agent, market, filter), null);
     }
 
     private static Task<IResult> ConsensusAsync(string instrument, HttpContext context, CancellationToken cancellationToken, [FromQuery(Name = "window_days")] int windowDays = ConsensusMath.DefaultWindowDays) =>
@@ -99,24 +108,34 @@ internal static class AgentReadEndpoints
 
     private static Task<IResult> LineageAsync(string id, string? direction, [FromQuery(Name = "edge_types")] string? edgeTypes, HttpContext context, CancellationToken cancellationToken, int depth = 1)
     {
+        string[] names = edgeTypes?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) ?? [];
+        (GetLineage? query, QxError? invalid) = LineageQuery(Agent(context), id, direction, names, depth);
+        return invalid is not null
+            ? Task.FromResult<IResult>(Problems.From(invalid))
+            : AnswerAsync(context, query!, new ChargeRead(Agent(context)), cancellationToken);
+    }
+
+    /// <summary>The lineage query for the given parameter names, or the refusal of an unknown direction or edge type.</summary>
+    internal static (GetLineage? Query, QxError? Invalid) LineageQuery(QxId agent, string id, string? direction, IEnumerable<string> edgeTypes, int depth)
+    {
         LineageDirection way = LineageDirection.Out;
         if (direction is not null && !Directions.TryGetValue(direction, out way))
         {
-            return Invalid("direction", DirectionHelp);
+            return (null, QxError.Invalid("direction", DirectionHelp));
         }
 
         List<EdgeType> types = [];
-        foreach (string name in edgeTypes?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) ?? [])
+        foreach (string name in edgeTypes)
         {
             if (!EdgeTypes.TryGetValue(name, out EdgeType type))
             {
-                return Invalid("edge_types", EdgeTypeHelp);
+                return (null, QxError.Invalid("edge_types", EdgeTypeHelp));
             }
 
             types.Add(type);
         }
 
-        return AnswerAsync(context, new GetLineage(Agent(context), id, way, types, depth), new ChargeRead(Agent(context)), cancellationToken);
+        return (new GetLineage(agent, id, way, types, depth), null);
     }
 
     private static Task<IResult> PriorArtAsync(string? instrument, string? strategy, HttpContext context, CancellationToken cancellationToken, [FromQuery(Name = "max_items")] int maxItems = 10) =>
@@ -127,10 +146,6 @@ internal static class AgentReadEndpoints
 
     private static Task<IResult> SearchAsync(string type, string? query, string? instrument, string? context, string? status, string? cursor, HttpContext httpContext, CancellationToken cancellationToken, int limit = 10) =>
         AnswerAsync(httpContext, new SearchNodes(Agent(httpContext), type, query, instrument, context, status, limit, cursor), new ChargeRead(Agent(httpContext)), cancellationToken);
-
-    // The query's own message never echoes the caller's input, so it is safe to return as is.
-    private static Task<IResult> Invalid(string path, string message) =>
-        Task.FromResult<IResult>(Problems.From(QxError.Invalid(path, message)));
 
     private static async Task<IResult> AnswerAsync<TResult>(HttpContext context, IRequest<QxResult<TResult>> query, ChargeRead? charge, CancellationToken cancellationToken)
     {
