@@ -19,9 +19,9 @@ public sealed class GetDebateHandler(AgentNodes nodes, PublicTheses theses) : IR
     public async Task<QxResult<DebateResult>> HandleAsync(GetDebate request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.Depth is < 0 or > GetDebate.MaxDepth)
+        if (request.Validate(default) is { } invalid)
         {
-            return QxResult.Failure<DebateResult>(QxError.Invalid("depth", $"Use a depth of 0 to {GetDebate.MaxDepth}; 0 lists critiques without replies."));
+            return QxResult.Failure<DebateResult>(invalid);
         }
 
         if (!NodeRef.TryParse(request.TargetId, out NodeRef target) || await nodes.GetAsync(target, cancellationToken) is not { } shown)

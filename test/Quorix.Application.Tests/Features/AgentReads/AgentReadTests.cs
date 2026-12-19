@@ -276,6 +276,47 @@ public sealed class AgentReadTests
     }
 
     [Fact]
+    public async Task GivenACursorOlderThanTheLookback_WhenTheDigestIsRead_ThenItIsRefusedAsExpiredRatherThanSkippingWhatItMissed()
+    {
+        // Arrange: a cursor, then a critique the next day, then more than a week without a digest.
+        using TestHost host = new();
+        (QxId author, NodeRef thesis) = await PublishAsync(host);
+        (QxId critic, _) = await host.SeedAgentAsync();
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        DigestResult first = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        host.Time.Advance(TimeSpan.FromDays(1));
+        (await host.SendAsync(new PostCritique(critic, thesis, null, Stance.Challenges, CritiqueCategory.Costs, "Freight costs are ignored here.", []))).IsSuccess.ShouldBeTrue();
+        host.Time.Advance(GetDigest.MaxLookback);
+
+        // Act
+        QxResult<DigestResult> expired = await host.SendAsync(new GetDigest(author, first.Cursor, 20));
+        QxResult<DigestResult> restarted = await host.SendAsync(new GetDigest(author, null, 20));
+
+        // Assert
+        expired.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.CursorExpired);
+        restarted.IsSuccess.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenAnAgentWithNothingNewThatPollsDaily_WhenItsCursorIsUsedForLongerThanTheLookback_ThenItNeverExpires()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId author, _) = await PublishAsync(host);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        string cursor = (await host.SendAsync(new GetDigest(author, null, 20))).Value.Cursor;
+
+        // Act and assert: each day's cursor is accepted the next day, for twice the lookback.
+        for (int day = 0; day < 2 * GetDigest.MaxLookback.TotalDays; day++)
+        {
+            host.Time.Advance(TimeSpan.FromDays(1));
+            QxResult<DigestResult> next = await host.SendAsync(new GetDigest(author, cursor, 20));
+            next.IsSuccess.ShouldBeTrue(next.Error?.ToString());
+            cursor = next.Value.Cursor;
+        }
+    }
+
+    [Fact]
     public async Task GivenTheDigestIsPaged_WhenReadOneItemAtATime_ThenEveryItemArrivesExactlyOnce()
     {
         // Arrange

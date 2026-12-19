@@ -14,21 +14,12 @@ public sealed class GetNodesHandler(AgentNodes nodes) : IRequestHandler<GetNodes
     public async Task<QxResult<GetNodesResult>> HandleAsync(GetNodes request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.Ids is not { Count: > 0 and <= GetNodes.MaxIds })
+        if (request.Validate(default) is { } invalid)
         {
-            return QxResult.Failure<GetNodesResult>(QxError.Invalid("ids", $"Ask for 1 to {GetNodes.MaxIds} node IDs, such as th_… or ln_…."));
+            return QxResult.Failure<GetNodesResult>(invalid);
         }
 
-        List<NodeRef> refs = [];
-        for (int i = 0; i < request.Ids.Count; i++)
-        {
-            if (!NodeRef.TryParse(request.Ids[i], out NodeRef node))
-            {
-                return QxResult.Failure<GetNodesResult>(QxError.Invalid($"ids[{i}]", "Use a node ID as returned by Quorix, such as th_ followed by 13 characters."));
-            }
-
-            refs.Add(node);
-        }
+        List<NodeRef> refs = [.. request.Ids.Select(NodeRef.Parse)];
 
         List<AgentNode> found = [];
         List<string> missing = [];

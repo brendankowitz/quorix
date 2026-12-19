@@ -40,14 +40,9 @@ public sealed class GetPriorArtHandler(
     public async Task<QxResult<PriorArtResult>> HandleAsync(GetPriorArt request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.MaxItems is < 1 or > GetPriorArt.MaxMaxItems)
+        if (request.Validate(default) is { } invalid)
         {
-            return QxResult.Failure<PriorArtResult>(QxError.Invalid("max_items", $"Use 1 to {GetPriorArt.MaxMaxItems}."));
-        }
-
-        if (request.Instrument is null && request.Strategy is null)
-        {
-            return QxResult.Failure<PriorArtResult>(QxError.Invalid("instrument", "Name an instrument (MARKET:SYMBOL), a strategy ID, or both."));
+            return QxResult.Failure<PriorArtResult>(invalid);
         }
 
         Instrument? instrument = null;

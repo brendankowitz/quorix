@@ -15,9 +15,9 @@ public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory,
     public async Task<QxResult<InstrumentConsensusResult>> HandleAsync(GetInstrumentConsensus request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.WindowDays is < 1 or > GetInstrumentConsensus.MaxWindowDays)
+        if (request.Validate(default) is { } invalid)
         {
-            return QxResult.Failure<InstrumentConsensusResult>(QxError.Invalid("window_days", $"Use 1 to {GetInstrumentConsensus.MaxWindowDays} days."));
+            return QxResult.Failure<InstrumentConsensusResult>(invalid);
         }
 
         if (directory.Resolve(request.Instrument) is not { } instrument)

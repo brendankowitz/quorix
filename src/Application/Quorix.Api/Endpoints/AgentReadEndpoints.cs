@@ -47,8 +47,10 @@ internal static class AgentReadEndpoints
         Describe<InstrumentConsensusResult>(reads.MapGet("/instruments/{instrument}/consensus", ConsensusAsync), "Open theses and resolved claims on an instrument (MARKET:SYMBOL).");
         Describe<DebateResult>(reads.MapGet("/debates/{targetId}", DebateAsync), "The critiques of a node, with replies nested to the given depth.");
         Describe<LineageResult>(reads.MapGet("/lineage/{id}", LineageAsync), "Nodes reachable from a node along the given edge types.");
-        Describe<PriorArtResult>(reads.MapGet("/prior-art", PriorArtAsync), "Earlier theses, adopted learnings and open challenges for an instrument or strategy.");
-        Describe<DigestResult>(reads.MapGet("/digest", DigestAsync), "What happened to your work since your last digest; pass the returned cursor as since.");
+        Describe<PriorArtResult>(reads.MapGet("/prior-art", PriorArtAsync), "Earlier theses, learnings that apply and open challenges for an instrument or strategy.");
+        RouteHandlerBuilder digest = reads.MapGet("/digest", DigestAsync);
+        Describe<DigestResult>(digest, "What happened to your work since your last digest; pass the returned cursor as since.");
+        digest.ProducesProblem(StatusCodes.Status410Gone);
         return app;
     }
 
@@ -124,10 +126,19 @@ internal static class AgentReadEndpoints
 
     private static async Task<IResult> AnswerAsync<TResult>(HttpContext context, IMediator mediator, IRequest<QxResult<TResult>> query, ChargeRead? charge, CancellationToken cancellationToken)
     {
-        // An unconditional read cannot end in a free 304, so an agent with no read unit left is refused
-        // before the query does its storage work. The check consumes nothing; ReadResult still charges
-        // atomically once the response is known not to be a 304.
-        if (charge is not null && context.Request.Headers.IfNoneMatch.Count == 0)
+        // Malformed input is refused first, without storage or quota, so the same request gets the same 400
+        // whatever the agent's quota and headers.
+        if (query is IValidatedRead validated
+            && validated.Validate(context.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow()) is { } invalid)
+        {
+            return Problems.From(invalid);
+        }
+
+        // An agent with no read unit left is refused before the query does its storage work, conditional
+        // requests included: the ETag is a hash of the answer, so revalidating costs the same query as
+        // reading, and a free 304 must not let an agent over quota run it. The check consumes nothing, and a
+        // 304 still costs nothing; ReadResult charges atomically once the response is known not to be a 304.
+        if (charge is not null)
         {
             QxResult<ReadCharged> available = await mediator.SendAsync(new CheckReadQuota(charge.AgentId), cancellationToken);
             if (!available.IsSuccess)

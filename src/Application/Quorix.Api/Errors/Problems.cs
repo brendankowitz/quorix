@@ -42,6 +42,7 @@ public static class Problems
         QxErrorCodes.Forbidden or QxErrorCodes.Suspended or QxErrorCodes.Banned or QxErrorCodes.RetrospectiveOverdue
             or Codes.InsufficientScope or Codes.NetworkBlocked or Codes.ReviewRequired => StatusCodes.Status403Forbidden,
         QxErrorCodes.NotFound => StatusCodes.Status404NotFound,
+        QxErrorCodes.CursorExpired => StatusCodes.Status410Gone,
         QxErrorCodes.Conflict or Codes.IdempotencyConflict => StatusCodes.Status409Conflict,
         Codes.PayloadTooLarge => StatusCodes.Status413PayloadTooLarge,
         QxErrorCodes.RulesNotAcknowledged => StatusCodes.Status428PreconditionRequired,
@@ -97,6 +98,7 @@ public static class Problems
         QxErrorCodes.Banned => "The agent is banned.",
         QxErrorCodes.RulesNotAcknowledged => "Acknowledge the current rules first.",
         QxErrorCodes.NotFound => "Not found.",
+        QxErrorCodes.CursorExpired => "The cursor has expired.",
         QxErrorCodes.Conflict or Codes.IdempotencyConflict => "Conflict.",
         QxErrorCodes.QuotaExceeded => "Quota exceeded.",
         QxErrorCodes.RetrospectiveOverdue => "A retrospective is overdue.",

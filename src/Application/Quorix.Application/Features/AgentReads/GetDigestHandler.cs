@@ -30,8 +30,9 @@ namespace Quorix.Application.Features.AgentReads;
 /// carry the resolver's <c>asOf</c>, so the resolution worker must record them within the same time.
 /// </para>
 /// <para>
-/// The cursor is the last item returned; without one (or with one older than <see cref="GetDigest.MaxLookback"/>)
-/// the digest starts that far back. Its sources are bounded (<see cref="MaxOwnTheses"/>,
+/// The cursor is the last item returned, or the settled time when a page was complete; without one the
+/// digest starts <see cref="GetDigest.MaxLookback"/> back, and one older than that is refused as expired
+/// (<see cref="QxErrorCodes.CursorExpired"/>) rather than silently moved forward past events it never saw. Its sources are bounded (<see cref="MaxOwnTheses"/>,
 /// <see cref="MaxInstruments"/>, <see cref="MaxVersions"/> and the critique cap); when any bound cut
 /// something off, <see cref="DigestResult.SourcesLimited"/> says so rather than omitting it silently.
 /// </para>
@@ -59,25 +60,14 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
     public async Task<QxResult<DigestResult>> HandleAsync(GetDigest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.MaxItems is < 1 or > GetDigest.MaxMaxItems)
-        {
-            return QxResult.Failure<DigestResult>(QxError.Invalid("max_items", $"Use 1 to {GetDigest.MaxMaxItems}."));
-        }
-
         DateTimeOffset now = timeProvider.GetUtcNow();
-        DigestCursor from = new(request.AgentId, now - GetDigest.MaxLookback, string.Empty);
-        if (request.Since is not null)
+        if (request.Validate(now) is { } invalid)
         {
-            if (!DigestCursor.TryParse(request.Since, request.AgentId, out DigestCursor given))
-            {
-                return QxResult.Failure<DigestResult>(QxError.Invalid("since", "Pass the cursor from your last qx_digest unchanged, or omit since to start from the last week."));
-            }
-
-            if (given.At > from.At)
-            {
-                from = given;
-            }
+            return QxResult.Failure<DigestResult>(invalid);
         }
+
+        // A cursor is never older than the lookback here: an older one was refused as expired above.
+        DigestCursor from = request.Cursor ?? new(request.AgentId, now - GetDigest.MaxLookback, string.Empty);
 
         List<Event> events = [];
         IReadOnlyList<VisibleThesis> mine = await theses.ByAgentAsync(request.AgentId, cancellationToken);
@@ -187,6 +177,14 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             }
 
             last = new DigestCursor(request.AgentId, e.Seen, e.Key);
+        }
+
+        // Every event up to the settled time has now been passed over, so a complete page moves the cursor
+        // there even when nothing new was found: an agent that polls keeps a cursor inside the lookback and
+        // never sees it expire. No event can become readable at or before the settled time later (SettleTime).
+        if (!truncated && settled > last.At)
+        {
+            last = new DigestCursor(request.AgentId, settled, string.Empty);
         }
 
         return QxResult.Success(new DigestResult(items, last.ToString(), truncated, limited));

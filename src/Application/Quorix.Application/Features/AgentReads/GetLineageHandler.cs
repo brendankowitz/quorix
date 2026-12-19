@@ -29,9 +29,9 @@ public sealed class GetLineageHandler(AgentNodes nodes, IEdgeStore edges) : IReq
     public async Task<QxResult<LineageResult>> HandleAsync(GetLineage request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.Depth is < 1 or > GetLineage.MaxDepth)
+        if (request.Validate(default) is { } invalid)
         {
-            return QxResult.Failure<LineageResult>(QxError.Invalid("depth", $"Use a depth of 1 to {GetLineage.MaxDepth}."));
+            return QxResult.Failure<LineageResult>(invalid);
         }
 
         if (!NodeRef.TryParse(request.Id, out NodeRef root) || await nodes.GetAsync(root, cancellationToken) is not { } rootNode)

@@ -157,7 +157,7 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task GivenAnAgentWhoseReadQuotaIsUsedUp_WhenItReads_ThenAnUnconditionalReadIsRefusedBeforeTheQueryRunsAndARevalidationStaysFree()
+    public async Task GivenAnAgentWhoseReadQuotaIsUsedUp_WhenItReads_ThenEveryWellFormedReadIsRefusedBeforeTheQueryRunsConditionalOrNotAndMalformedOnesAreStillInvalid()
     {
         // Arrange: one read to learn an ETag, then the rest of the window's units used up.
         using TestAgent agent = await TestAgent.ReadyAsync(_factory);
@@ -173,14 +173,46 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
 
         // Act: the missing node would answer 404 if the query ran.
         using HttpResponseMessage unconditional = await GetAsync(agent, "/v1/debates/th_0000000000000");
+        using HttpResponseMessage wildcard = await GetAsync(agent, "/v1/debates/th_0000000000000", EntityTagHeaderValue.Any);
         using HttpResponseMessage revalidated = await GetAsync(agent, "/v1/markets", first.Headers.ETag);
+        using HttpResponseMessage badIds = await GetAsync(agent, "/v1/nodes?ids=bad");
+        using HttpResponseMessage badMax = await GetAsync(agent, "/v1/digest?max_items=0");
+        using HttpResponseMessage badMaxConditional = await GetAsync(agent, "/v1/digest?max_items=0", EntityTagHeaderValue.Any);
 
         // Assert
-        unconditional.StatusCode.ShouldBe((HttpStatusCode)429);
-        unconditional.Headers.RetryAfter.ShouldNotBeNull();
-        unconditional.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
-        revalidated.StatusCode.ShouldBe(HttpStatusCode.NotModified);
+        foreach (HttpResponseMessage refused in new[] { unconditional, wildcard, revalidated })
+        {
+            refused.StatusCode.ShouldBe((HttpStatusCode)429);
+            refused.Headers.RetryAfter.ShouldNotBeNull();
+            refused.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
+        }
+
+        foreach (HttpResponseMessage invalid in new[] { badIds, badMax, badMaxConditional })
+        {
+            invalid.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        }
+
         (await ReadsUsedAsync(agent)).ShouldBe(limit.Agent);
+    }
+
+    [Fact]
+    public async Task GivenADigestCursorOlderThanTheLookback_WhenTheDigestIsRead_ThenItIsGoneWithItsOwnCodeAndNotCounted()
+    {
+        // Arrange: the agent's own cursor, dated just past the seven-day lookback.
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        QxId agentId = NodeRef.Parse(agent.AgentId).Id;
+        DateTimeOffset old = _factory.Clock.GetUtcNow() - Quorix.Application.Features.AgentReads.GetDigest.MaxLookback - TimeSpan.FromMinutes(1);
+        string cursor = new Quorix.Application.Features.AgentReads.DigestCursor(agentId, old, string.Empty).ToString();
+
+        // Act
+        using HttpResponseMessage expired = await GetAsync(agent, $"/v1/digest?since={cursor}");
+        JsonObject problem = await TestAgent.Json(expired);
+
+        // Assert
+        expired.StatusCode.ShouldBe(HttpStatusCode.Gone);
+        ((string)problem["code"]!).ShouldBe("cursor_expired");
+        expired.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
+        (await ReadsUsedAsync(agent)).ShouldBe(0);
     }
 
     [Fact]
