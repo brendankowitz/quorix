@@ -5,7 +5,10 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using NSec.Cryptography;
+using Quorix.Api.Security;
 using Quorix.Api.Tests.Infrastructure;
 
 namespace Quorix.Api.Tests;
@@ -102,6 +105,45 @@ public sealed class RequestSignatureTests : IClassFixture<ApiFactory>
 
         // Assert
         (await ShouldBeSignatureFailureAsync(response)).ShouldContain("nonce");
+    }
+
+    [Theory]
+    [InlineData(ApiFactory.BaseUrl + "/v1/theses")]
+    [InlineData(ApiFactory.BaseUrl + "/v1/strategies?x=1")]
+    [InlineData("https://other.test/v1/strategies")]
+    [InlineData("http://api.test/v1/strategies")]
+    public async Task GivenASignatureOverAnotherTarget_WhenSentToThisOne_ThenItDoesNotVerify(string signedTarget)
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+
+        // Act
+        using HttpResponseMessage response = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", Strategy, signedTarget: signedTarget);
+
+        // Assert
+        await ShouldBeSignatureFailureAsync(response);
+    }
+
+    [Fact]
+    public async Task GivenAnEndpointThatRequiresASignature_WhenNoAgentWasAuthenticated_ThenTheMiddlewareRefusesWith401()
+    {
+        // Arrange
+        bool reached = false;
+        RequestSignatureMiddleware middleware = new(_ => { reached = true; return Task.CompletedTask; });
+        using ServiceProvider services = new ServiceCollection().AddLogging().AddProblemDetails().BuildServiceProvider();
+        DefaultHttpContext context = new() { RequestServices = services };
+        context.Request.Method = "POST";
+        context.Request.Path = "/v1/strategies";
+        context.Response.Body = new MemoryStream();
+        context.SetEndpoint(new Endpoint(_ => Task.CompletedTask, new EndpointMetadataCollection(new RequireSignatureAttribute()), "write"));
+
+        // Act
+        await middleware.InvokeAsync(context);
+
+        // Assert
+        reached.ShouldBeFalse();
+        context.Response.StatusCode.ShouldBe(StatusCodes.Status401Unauthorized);
+        context.Response.Headers.WWWAuthenticate.ToString().ShouldStartWith("Bearer");
     }
 
     private static async Task<string> ShouldBeSignatureFailureAsync(HttpResponseMessage response)

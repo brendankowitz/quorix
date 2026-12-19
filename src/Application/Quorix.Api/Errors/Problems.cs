@@ -31,6 +31,8 @@ public static class Problems
         public const string PayloadTooLarge = "payload_too_large";
         public const string ServerError = "server_error";
         public const string ChallengeFailed = "challenge_failed";
+        public const string Timeout = "timeout";
+        public const string Unavailable = "unavailable";
     }
 
     public static int StatusOf(string code) => code switch
@@ -44,7 +46,8 @@ public static class Problems
         Codes.PayloadTooLarge => StatusCodes.Status413PayloadTooLarge,
         QxErrorCodes.RulesNotAcknowledged => StatusCodes.Status428PreconditionRequired,
         QxErrorCodes.QuotaExceeded or Codes.RateLimited => StatusCodes.Status429TooManyRequests,
-        Codes.NotConfigured => StatusCodes.Status503ServiceUnavailable,
+        Codes.NotConfigured or Codes.Unavailable => StatusCodes.Status503ServiceUnavailable,
+        Codes.Timeout => StatusCodes.Status504GatewayTimeout,
         _ => StatusCodes.Status500InternalServerError,
     };
 
@@ -104,6 +107,8 @@ public static class Problems
         Codes.NotConfigured => "This service is not available on this deployment.",
         Codes.PayloadTooLarge => "The request body is too large.",
         Codes.ChallengeFailed => "The registration challenge failed.",
+        Codes.Timeout => "The request timed out.",
+        Codes.Unavailable => "The service is not ready.",
         _ => "The server failed.",
     };
 }

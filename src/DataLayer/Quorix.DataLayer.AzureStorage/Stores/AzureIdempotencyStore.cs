@@ -13,7 +13,8 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// <summary>
 /// <see cref="IIdempotencyStore"/> in <c>Idempotency</c>: partition the agent ID, row the SHA-256 of the
 /// caller's key. Properties: <c>r</c> request hash, <c>t</c> started and <c>x</c> expiry ticks, and once
-/// complete <c>c</c> status, <c>ct</c> content type and <c>b</c> body (binary, at most 32 KiB).
+/// complete <c>c</c> status, <c>ct</c> content type, <c>b</c> body (binary, at most 32 KiB), <c>l</c>
+/// Location and <c>ra</c> Retry-After.
 /// </summary>
 public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencyStore
 {
@@ -95,6 +96,8 @@ public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencySt
             entity["c"] = response.StatusCode;
             entity["ct"] = response.ContentType;
             entity["b"] = response.Body.ToArray();
+            entity["l"] = response.Location;
+            entity["ra"] = response.RetryAfter;
         }
 
         return entity.Pruned();
@@ -109,7 +112,7 @@ public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencySt
             Values.Time(row, "x"))
         {
             Response = row.GetInt32("c") is { } status
-                ? new IdempotentResponse(status, row.GetString("ct"), [.. row.GetBinary("b") ?? []])
+                ? new IdempotentResponse(status, row.GetString("ct"), [.. row.GetBinary("b") ?? []]) { Location = row.GetString("l"), RetryAfter = row.GetString("ra") }
                 : null,
         };
 }

@@ -2,24 +2,36 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Net;
+using System.Threading.RateLimiting;
 using Quorix.Api.Errors;
+using Quorix.Api.Security;
 using Quorix.Domain.Network;
+using Quorix.ServiceDefaults;
 
 namespace Quorix.Api.Abuse;
 
 /// <summary>
-/// Runs before authentication: refuses blocked networks (403) and marks throttled ones (a moderator
-/// throttle or the automatic one) so the rate limiter gives them a strict partition. After the request it
-/// counts failure responses towards the automatic throttle.
+/// Runs before authentication and before any storage access. Health probes pass untouched, so an overload
+/// or a sanction never makes the platform restart a healthy replica. Otherwise: refuses blocked networks
+/// (403); takes a permit from <see cref="NetworkLimiter"/> (429 when there is none), throttling the
+/// network's class when a moderator throttle is in force, or, for requests without credentials, when the
+/// automatic throttle is; and after the request counts a failure response against the agent when one was
+/// authenticated, or against the network otherwise.
 /// </summary>
-public sealed class AbuseMiddleware(RequestDelegate next, NetworkSanctionCache sanctions, AutoThrottle autoThrottle)
+public sealed class AbuseMiddleware(RequestDelegate next, NetworkSanctionCache sanctions, AutoThrottle autoThrottle, NetworkLimiter limiter)
 {
-    /// <summary>The <see cref="HttpContext.Items"/> key set on throttled requests.</summary>
-    public const string ThrottledItem = "qx.throttled";
+    /// <summary>Paths that bypass every abuse control: the liveness and readiness probes.</summary>
+    public static readonly IReadOnlyList<PathString> ProbePaths = ["/health", ServiceDefaultsExtensions.AlivePath, ServiceDefaultsExtensions.ReadyPath];
 
     public async Task InvokeAsync(HttpContext context, TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (ProbePaths.Any(path => context.Request.Path.Equals(path, StringComparison.OrdinalIgnoreCase)))
+        {
+            await next(context);
+            return;
+        }
+
         IPAddress? address = ClientNetwork.Address(context);
         NetworkSanction? sanction = sanctions.Match(address);
         if (sanction?.Action == NetworkSanctionAction.Block)
@@ -28,16 +40,32 @@ public sealed class AbuseMiddleware(RequestDelegate next, NetworkSanctionCache s
             return;
         }
 
-        if (sanction?.Action == NetworkSanctionAction.Throttle || autoThrottle.IsThrottled(address))
+        bool credentialed = context.Request.Headers.Authorization.Count > 0;
+        NetworkLimiter.NetworkClass networkClass =
+            sanction?.Action == NetworkSanctionAction.Throttle || (!credentialed && autoThrottle.IsThrottled(address)) ? NetworkLimiter.NetworkClass.Throttled
+            : credentialed ? NetworkLimiter.NetworkClass.Credentialed
+            : NetworkLimiter.NetworkClass.Anonymous;
+        using RateLimitLease lease = limiter.Acquire(ClientNetwork.Key(context), networkClass);
+        if (!lease.IsAcquired)
         {
-            context.Items[ThrottledItem] = true;
+            TimeSpan wait = lease.TryGetMetadata(MetadataName.RetryAfter, out TimeSpan retryAfter) ? retryAfter : TimeSpan.FromSeconds(1);
+            await Problems.WriteAsync(context, Problems.Codes.RateLimited, "Too many requests from this network; wait for Retry-After seconds and slow down.", wait);
+            autoThrottle.RecordFailure(address);
+            return;
         }
 
         await next(context);
 
         if (IsFailure(context.Response.StatusCode))
         {
-            autoThrottle.RecordFailure(address);
+            if (context.Features.Get<AuthenticatedAgent>() is { } agent)
+            {
+                autoThrottle.RecordFailure(agent.Agent.Id);
+            }
+            else
+            {
+                autoThrottle.RecordFailure(address);
+            }
         }
     }
 

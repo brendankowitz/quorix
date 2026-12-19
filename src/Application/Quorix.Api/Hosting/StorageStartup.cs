@@ -14,16 +14,19 @@ namespace Quorix.Api.Hosting;
 /// </summary>
 public sealed class StorageStartup(ILifetimeScope scope, ILogger<StorageStartup> logger) : BackgroundService, IHealthCheck
 {
-    private volatile bool _ready;
+    private readonly TaskCompletionSource _initialized = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes once storage is ready for use (at once for storage that needs no setup).</summary>
+    public Task Initialized => _initialized.Task;
 
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default) =>
-        Task.FromResult(_ready ? HealthCheckResult.Healthy() : HealthCheckResult.Unhealthy("Storage is not initialized yet."));
+        Task.FromResult(_initialized.Task.IsCompleted ? HealthCheckResult.Healthy() : HealthCheckResult.Unhealthy("Storage is not initialized yet."));
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!scope.TryResolve(out AzureStorageInitializer? initializer))
         {
-            _ready = true;
+            _initialized.TrySetResult();
             return;
         }
 
@@ -33,7 +36,7 @@ public sealed class StorageStartup(ILifetimeScope scope, ILogger<StorageStartup>
             try
             {
                 await initializer.InitializeAsync(stoppingToken);
-                _ready = true;
+                _initialized.TrySetResult();
                 logger.LogInformation("Storage initialized.");
                 return;
             }

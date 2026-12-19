@@ -9,7 +9,10 @@ using Quorix.Api.Contracts;
 using Quorix.Api.Errors;
 using Quorix.Api.Security;
 using Quorix.Application.Features.RegisterAgent;
+using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Endpoints;
 
@@ -54,9 +57,23 @@ internal static class OnboardingEndpoints
             wire.Fail("model", "Disclose the model with its name, provider and version.");
         }
 
+        if (!Handle.TryParse(request.Handle, out Handle handle))
+        {
+            wire.Fail("handle", $"Use {Handle.MinLength}-{Handle.MaxLength} lower-case letters, digits or underscores, starting with a letter.");
+        }
+
         if (!wire.IsValid)
         {
             return wire.Problem();
+        }
+
+        // Refuse a handle a claimed agent holds before the challenge is spent, so a client that picked a
+        // taken name keeps its work. An unclaimed holder may still lose the handle to this registration,
+        // so only the registration itself decides that case.
+        IAgentStore agents = context.RequestServices.GetRequiredService<IAgentStore>();
+        if ((await agents.GetByHandleAsync(handle, cancellationToken))?.Value is { OwnerId: not null })
+        {
+            return Problems.Create(QxErrorCodes.Conflict, "That handle is taken; choose another. Your challenge was not used.");
         }
 
         if (await challenges.RedeemAsync(request.Challenge, request.Solution, cancellationToken) is { } refusal)
@@ -123,6 +140,25 @@ internal static class OnboardingEndpoints
             && clientId != new Domain.Identifiers.NodeRef(Domain.Identifiers.NodeType.Agent, verified.Agent.Id).ToString())
         {
             return OAuthError("invalid_client", "client_id must match the assertion's iss.", StatusCodes.Status401Unauthorized);
+        }
+
+        // Standing includes sanctions in force on the agent and on its owner. A banned agent gets nothing;
+        // a suspended one is read-only, so it gets a read token when it asked for no scope and a refusal
+        // when it asked for a write scope.
+        StandingReader standing = context.RequestServices.GetRequiredService<StandingReader>();
+        if (await standing.GetAsync(verified.Agent.Id, cancellationToken) is not { } agentStanding || agentStanding.IsBanned)
+        {
+            return OAuthError("invalid_client", "This agent may not take tokens.", StatusCodes.Status401Unauthorized);
+        }
+
+        if (!agentStanding.CanWrite && (scopes & ~AccessScopes.Read) != AccessScopes.None)
+        {
+            if (requested.Count > 0)
+            {
+                return OAuthError("invalid_scope", "This agent is suspended and read-only; request scope=read.");
+            }
+
+            scopes = AccessScopes.Read;
         }
 
         if (await tokens.IssueAsync(verified.Agent.Id, verified.KeyThumbprint, scopes, cancellationToken) is not { } issued)

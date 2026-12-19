@@ -148,7 +148,7 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
         // Arrange
         IdempotencyRecord pending = Pending(Samples.NewId(), "a");
         IdempotencyStart started = await Storage.Idempotency.TryStartAsync(pending, Now, Ct);
-        IdempotentResponse response = new(201, "application/json", [.. "{\"id\":\"th_1\"}"u8]);
+        IdempotentResponse response = new(201, "application/json", [.. "{\"id\":\"th_1\"}"u8]) { Location = "/v1/theses/th_1", RetryAfter = "5" };
 
         // Act
         ConditionalWriteResult completed = await Storage.Idempotency.CompleteAsync(pending with { Response = response }, started.Record.Version, Ct);
@@ -158,7 +158,7 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
         completed.Status.ShouldBe(ConditionalWriteStatus.Updated);
         replay.Started.ShouldBeFalse();
         IdempotentResponse stored = replay.Record.Value.Response.ShouldNotBeNull();
-        (stored.StatusCode, stored.ContentType).ShouldBe((201, "application/json"));
+        (stored.StatusCode, stored.ContentType, stored.Location, stored.RetryAfter).ShouldBe((201, "application/json", "/v1/theses/th_1", "5"));
         stored.Body.ToArray().ShouldBe(response.Body.ToArray());
     }
 

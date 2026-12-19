@@ -30,6 +30,8 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
 
     private static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(30);
 
+    private static readonly object Unknown = new();
+
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 100_000 });
 
     /// <summary>Mints and stores a token; null when the agent already holds <see cref="MaxActivePerAgent"/>.</summary>
@@ -57,12 +59,23 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
         }
 
         ContentHash hash = Hash(token);
-        if (!_cache.TryGetValue(hash, out AccessTokenRecord? record))
+        AccessTokenRecord? record;
+        if (_cache.TryGetValue(hash, out object? cached))
+        {
+            record = cached as AccessTokenRecord;
+        }
+        else
         {
             record = await store.GetAsync(agentId, hash, cancellationToken);
-            if (record is not null)
+            DateTimeOffset now = timeProvider.GetUtcNow();
+
+            // Unknown hashes are remembered too, so a forged token repeated in a flood costs one read.
+            // A token is stored before it is returned, so an unknown hash cannot become valid later.
+            // The cache runs on the system clock, so the lifetime is relative rather than a TimeProvider instant.
+            TimeSpan cacheFor = record is null ? CacheFor : Min(record.ExpiresAt - now, CacheFor);
+            if (cacheFor > TimeSpan.Zero)
             {
-                _cache.Set(hash, record, new MemoryCacheEntryOptions { AbsoluteExpiration = Min(record.ExpiresAt, timeProvider.GetUtcNow() + CacheFor), Size = 1 });
+                _cache.Set<object>(hash, (object?)record ?? Unknown, new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = cacheFor, Size = 1 });
             }
         }
 
@@ -84,5 +97,5 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
         return QxId.TryParse(token.AsSpan(Prefix.Length, 13), out agentId) && Base64Url.IsValid(token.AsSpan(Prefix.Length + 14));
     }
 
-    private static DateTimeOffset Min(DateTimeOffset a, DateTimeOffset b) => a < b ? a : b;
+    private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
 }

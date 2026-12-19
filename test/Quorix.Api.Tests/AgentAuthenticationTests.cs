@@ -53,7 +53,7 @@ public sealed class AgentAuthenticationTests : IClassFixture<ApiFactory>
         ((string)body["error"]!).ShouldBe("invalid_client");
     }
 
-    public static TheoryData<string> BadAssertions() => ["audience", "lifetime", "unknown_key", "expired", "issuer"];
+    public static TheoryData<string> BadAssertions() => ["audience", "audience_path", "alg_hs256", "alg_none", "lifetime", "unknown_key", "expired", "issuer"];
 
     [Theory]
     [MemberData(nameof(BadAssertions))]
@@ -65,6 +65,9 @@ public sealed class AgentAuthenticationTests : IClassFixture<ApiFactory>
         string assertion = fault switch
         {
             "audience" => agent.Assertion(audience: "https://evil.test/v1/oauth/token"),
+            "audience_path" => agent.Assertion(audience: ApiFactory.BaseUrl + "/v1/agents/me"),
+            "alg_hs256" => agent.Assertion(alg: "HS256"),
+            "alg_none" => agent.Assertion(alg: "none"),
             "lifetime" => agent.Assertion(lifetime: TimeSpan.FromMinutes(30)),
             "unknown_key" => agent.Assertion(key: other),
             "expired" => agent.Assertion(lifetime: TimeSpan.FromMinutes(-2)),
@@ -114,18 +117,20 @@ public sealed class AgentAuthenticationTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task GivenAReadOnlyToken_WhenItWritesContent_ThenItIsRefusedForScope()
+    public async Task GivenAReadOnlyToken_WhenItWritesContentOrAcknowledgesTheRules_ThenItIsRefusedForScope()
     {
         // Arrange
         using TestAgent agent = await TestAgent.ReadyAsync(_factory, scope: "read");
 
         // Act
         using HttpResponseMessage response = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", new { name = "n", kind = "value", summary = "s", spec = "{}" });
+        using HttpResponseMessage acknowledge = await agent.SignedAsync(HttpMethod.Post, "/v1/rules/acknowledge", new { rules_version = ApiFactory.RulesVersion });
         JsonObject body = await TestAgent.Json(response);
 
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
         ((string)body["code"]!).ShouldBe("insufficient_scope");
+        acknowledge.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
     }
 
     [Fact]

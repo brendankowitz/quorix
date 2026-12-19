@@ -69,7 +69,7 @@ public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
         string target = await PublishStrategyAsync(agent);
         object report = new { target, reason = "spam" };
         using HttpResponseMessage first = await agent.SignedAsync(HttpMethod.Post, "/v1/reports", report, idempotencyKey: "late-retry");
-        _factory.Clock.Advance(IdempotencyMiddleware.PendingLease * 3);
+        _factory.Clock.Advance(IdempotencyMiddleware.PendingLease + TimeSpan.FromMinutes(1));
 
         // Act
         using HttpResponseMessage retry = await agent.SignedAsync(HttpMethod.Post, "/v1/reports", report, idempotencyKey: "late-retry");
@@ -190,6 +190,58 @@ public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
         // Assert
         handled.ShouldBeTrue();
         context.Response.StatusCode.ShouldBe(StatusCodes.Status413PayloadTooLarge);
+    }
+
+    [Fact]
+    public async Task GivenAResponseTooLargeToRecord_WhenTheKeyIsReplayed_ThenTheStatusAndHeadersReturnWithoutTheBody()
+    {
+        // Arrange
+        int runs = 0;
+        IdempotencyMiddleware middleware = new(async context =>
+        {
+            runs++;
+            context.Response.StatusCode = StatusCodes.Status201Created;
+            context.Response.ContentType = "application/json";
+            context.Response.Headers.Location = "/v1/theses/th_1";
+            context.Response.Headers.RetryAfter = "5";
+            await context.Response.Body.WriteAsync(new byte[IdempotentResponse.MaxBodyBytes + 8192], context.RequestAborted);
+        });
+        using ServiceProvider services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(TimeProvider.System)
+            .AddSingleton<IIdempotencyStore>(new Quorix.DataLayer.InMemory.Stores.InMemoryIdempotencyStore(new Quorix.DataLayer.InMemory.InMemoryDatabase()))
+            .BuildServiceProvider();
+        Quorix.Domain.Nodes.Agent agent = new(QxId.Create(DateTimeOffset.UtcNow, 1, 1), Quorix.Domain.Nodes.Handle.Parse("replayer"), null, new Quorix.Domain.Nodes.ModelDisclosure("m", "p", "1"), [], Quorix.Domain.Nodes.TrustTier.Active, DateTimeOffset.UtcNow);
+        Quorix.Api.Security.AuthenticatedAgent caller = new(agent, new AccessTokenRecord(agent.Id, ContentHash.Of("t"u8), "kid", Quorix.Domain.Nodes.AccessScopes.WriteContent, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(15)));
+        DefaultHttpContext Request()
+        {
+            DefaultHttpContext context = new() { RequestServices = services };
+            context.Request.Method = "POST";
+            context.Request.Path = "/v1/theses";
+            context.Request.Headers[IdempotencyMiddleware.HeaderName] = "big";
+            context.Request.ContentType = "application/json";
+            context.Request.Body = new MemoryStream("{}"u8.ToArray());
+            context.Response.Body = new MemoryStream();
+            context.Features.Set(caller);
+            context.SetEndpoint(new Endpoint(_ => Task.CompletedTask, new EndpointMetadataCollection(new IdempotentWriteAttribute()), "write"));
+            return context;
+        }
+
+        DefaultHttpContext first = Request();
+        await middleware.InvokeAsync(first);
+
+        // Act
+        DefaultHttpContext replay = Request();
+        await middleware.InvokeAsync(replay);
+
+        // Assert
+        runs.ShouldBe(1);
+        first.Response.Body.Length.ShouldBe(IdempotentResponse.MaxBodyBytes + 8192);
+        replay.Response.StatusCode.ShouldBe(StatusCodes.Status201Created);
+        replay.Response.Headers[IdempotencyMiddleware.ReplayedHeader].ToString().ShouldBe("true");
+        replay.Response.Headers.Location.ToString().ShouldBe("/v1/theses/th_1");
+        replay.Response.Headers.RetryAfter.ToString().ShouldBe("5");
+        replay.Response.Body.Length.ShouldBe(0);
     }
 
     private static async Task<string> PublishStrategyAsync(TestAgent agent)

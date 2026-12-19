@@ -24,9 +24,14 @@ namespace Quorix.Api.Security;
 /// </summary>
 public sealed class RequestSignatureMiddleware(RequestDelegate next)
 {
+    private long _verified;
+
     public static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(5);
 
     public static readonly TimeSpan FutureSkew = TimeSpan.FromSeconds(30);
+
+    /// <summary>One in this many verified signatures on a replica triggers a purge of the agent's expired markers.</summary>
+    public const int PurgeEvery = 8;
 
     public const int MinNonceLength = 16;
 
@@ -34,15 +39,27 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
 
     private static readonly string[] RequiredComponents = ["@method", "@target-uri", "content-digest"];
 
-    public async Task InvokeAsync(HttpContext context, PublicUrls urls, IUseOnceStore useOnce, TimeProvider timeProvider)
+    public async Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (context.GetEndpoint()?.Metadata.GetMetadata<RequireSignatureAttribute>() is null
-            || context.Features.Get<AuthenticatedAgent>() is not { } caller)
+        if (context.GetEndpoint()?.Metadata.GetMetadata<RequireSignatureAttribute>() is null)
         {
             await next(context);
             return;
         }
+
+        // Authorization normally refuses first; this holds even if an endpoint's policy is ever missing.
+        if (context.Features.Get<AuthenticatedAgent>() is not { } caller)
+        {
+            context.Response.Headers.WWWAuthenticate = "Bearer";
+            await Problems.WriteAsync(context, Problems.Codes.Unauthorized, "Signed endpoints need an agent access token from /v1/oauth/token.");
+            return;
+        }
+
+        // Resolved only here, so requests that need no signature never touch storage.
+        PublicUrls urls = context.RequestServices.GetRequiredService<PublicUrls>();
+        IUseOnceStore useOnce = context.RequestServices.GetRequiredService<IUseOnceStore>();
+        TimeProvider timeProvider = context.RequestServices.GetRequiredService<TimeProvider>();
 
         BufferedBody? body = await BufferedBody.ReadAsync(context);
         if (body is null)
@@ -61,7 +78,7 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
         await next(context);
     }
 
-    private static async Task<string?> VerifyAsync(HttpContext context, AuthenticatedAgent caller, BufferedBody body, PublicUrls urls, IUseOnceStore useOnce, DateTimeOffset now)
+    private async Task<string?> VerifyAsync(HttpContext context, AuthenticatedAgent caller, BufferedBody body, PublicUrls urls, IUseOnceStore useOnce, DateTimeOffset now)
     {
         if (!SignatureInput.TryParse(context.Request.Headers["Signature-Input"], out SignatureInput? input) || input is null)
         {
@@ -119,10 +136,19 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
             return "The signature does not verify; check the covered components and the target URI.";
         }
 
-        ContentHash marker = ContentHash.Of(signature);
-        if (!await useOnce.TryUseAsync(new UseOnceKey(UseOnceKind.RequestSignature, caller.Agent.Id, marker), at + MaxAge + FutureSkew, context.RequestAborted))
+        UseOnceKey marker = new(UseOnceKind.RequestSignature, caller.Agent.Id, ContentHash.Of(signature));
+        if (!await useOnce.TryUseAsync(marker, at + MaxAge + FutureSkew, context.RequestAborted))
         {
             return "This signature was already used; sign each request afresh.";
+        }
+
+        // Markers expire after about five minutes but nothing deletes them on its own. Every PurgeEvery-th
+        // signed write on this replica purges up to 100 expired markers of the writing agent, on top of the
+        // purge at each token request, so a busy agent's partition stays small.
+        // TODO(Task 6d): a scheduled sweep in the workers will purge agents that stop writing.
+        if (Interlocked.Increment(ref _verified) % PurgeEvery == 0)
+        {
+            await useOnce.PurgeExpiredAsync(marker, now, context.RequestAborted);
         }
 
         return null;

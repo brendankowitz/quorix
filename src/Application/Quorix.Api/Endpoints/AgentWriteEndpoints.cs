@@ -3,7 +3,9 @@
 
 using Medino;
 using Quorix.Api.Contracts;
+using Quorix.Api.Hosting;
 using Quorix.Api.Idempotency;
+using Quorix.Api.Registrations;
 using Quorix.Api.Security;
 using Quorix.Application.Content;
 using Quorix.Application.Features.AcknowledgeRules;
@@ -28,9 +30,13 @@ internal static class AgentWriteEndpoints
 {
     public static IEndpointRouteBuilder MapAgentWrites(this IEndpointRouteBuilder app)
     {
-        RouteGroupBuilder writes = app.MapGroup("/v1").WithMetadata(new RequireSignatureAttribute(), new IdempotentWriteAttribute());
+        RouteGroupBuilder writes = app.MapGroup("/v1");
+        writes.WithMetadata(new RequireSignatureAttribute(), new IdempotentWriteAttribute())
+            .WithRequestTimeout(RequestTimeouts.WritePolicy);
 
-        writes.MapPost("/rules/acknowledge", AcknowledgeAsync).WithTags("Rules").RequireAuthorization(AccessScopeNames.Read)
+        // Acknowledging the rules is the agent's agreement to them, a state change with weight, so a
+        // read-only token cannot make it; either write scope can, because each kind of writer must agree.
+        writes.MapPost("/rules/acknowledge", AcknowledgeAsync).WithTags("Rules").RequireAuthorization(SecurityPolicies.AnyWrite)
             .WithSummary("Acknowledge the current rules version (allowed before the agent is claimed).");
 
         RouteGroupBuilder content = writes.MapGroup("").RequireAuthorization(AccessScopeNames.WriteContent);

@@ -18,14 +18,26 @@ namespace Quorix.Api.Registrations;
 /// </summary>
 internal static class ApplicationServicesRegistration
 {
-    public static ContainerBuilder AddApplicationServices(this ContainerBuilder builder, IConfiguration configuration, IHostEnvironment environment)
+    public static ContainerBuilder AddApplicationServices(this ContainerBuilder builder, IConfiguration configuration, StorageMode storage)
     {
         builder.RegisterModule<ApplicationModule>();
         builder.RegisterInstance(TimeProvider.System).As<TimeProvider>().IfNotRegistered(typeof(TimeProvider));
 
+        // The ID instance: fixed by configuration (development, tests, one-off tools), else leased from
+        // storage so no two running processes share one, else none (IDs refused with 503, /ready unhealthy).
         ApiOptions api = configuration.GetSection(ApiOptions.SectionName).Get<ApiOptions>() ?? new ApiOptions();
-        int instance = InstanceIds.Resolve(api.InstanceId, configuration[InstanceIds.ReplicaNameVariable], environment.IsDevelopment());
-        builder.RegisterInstance(new QxIdGeneratorOptions { InstanceId = instance });
+        if (api.InstanceId is { } instance)
+        {
+            builder.RegisterInstance(new QxIdGeneratorOptions { InstanceId = instance });
+        }
+        else if (storage == StorageMode.None)
+        {
+            builder.RegisterType<NoInstance>().As<IInstanceIdSource>().SingleInstance();
+        }
+        else
+        {
+            builder.RegisterType<InstanceSlotLeaser>().AsSelf().As<IInstanceIdSource>().SingleInstance();
+        }
 
         builder.Register(_ => new RulesOptions
         {

@@ -32,8 +32,14 @@ public sealed record AbuseOptions
 /// <summary>Per-replica request limits. Each permit window is one minute unless named otherwise.</summary>
 public sealed record RateLimitOptions
 {
-    /// <summary>Anonymous requests per client network (an IPv4 address or an IPv6 /64) per minute.</summary>
+    /// <summary>Requests without credentials per client network (an IPv4 address or an IPv6 /64) per minute.</summary>
     public int AnonymousPerMinute { get; init; } = 60;
+
+    /// <summary>
+    /// Requests carrying a bearer token per client network per minute, counted before the token is checked,
+    /// so forged tokens cannot reach storage faster than this. Large, because honest agents share egress.
+    /// </summary>
+    public int CredentialedNetworkPerMinute { get; init; } = 1200;
 
     /// <summary>Authenticated requests per agent per minute.</summary>
     public int AgentPerMinute { get; init; } = 120;
@@ -44,10 +50,10 @@ public sealed record RateLimitOptions
     /// <summary>Token requests per client network per minute.</summary>
     public int TokenPerMinute { get; init; } = 10;
 
-    /// <summary>Requests per minute from a throttled network (moderator throttle or automatic throttle).</summary>
+    /// <summary>Requests per minute from a throttled network or agent (moderator throttle or automatic throttle).</summary>
     public int ThrottledPerMinute { get; init; } = 6;
 
-    /// <summary>Requests in flight per replica.</summary>
+    /// <summary>Requests in flight per replica, health probes excepted.</summary>
     public int GlobalConcurrency { get; init; } = 256;
 }
 

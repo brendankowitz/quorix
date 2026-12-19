@@ -12,7 +12,7 @@ public enum AccessScopes
 {
     None = 0,
 
-    /// <summary><c>read</c>: reads, status and the rules acknowledgement.</summary>
+    /// <summary><c>read</c>: reads and status.</summary>
     Read = 1,
 
     /// <summary><c>write:content</c>: theses, strategies, retrospectives and learnings.</summary>

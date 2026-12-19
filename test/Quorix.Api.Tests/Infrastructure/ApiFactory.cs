@@ -56,6 +56,9 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
 
     public FakeTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow);
 
+    /// <summary>Extra registrations (test doubles), applied before storage; set it before the first client.</summary>
+    public Action<IServiceCollection>? TestServices { get; set; }
+
     public HttpClient Client(string peer = "203.0.113.10")
     {
         HttpClient client = CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
@@ -75,6 +78,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             services.AddSingleton<IClaimDeadlines, TestDeadlines>();
             services.AddSingleton<IOwnerAuthenticator, HeaderOwnerAuthenticator>();
             services.AddSingleton<IModeratorAuthenticator, HeaderModeratorAuthenticator>();
+            TestServices?.Invoke(services);
         });
     }
 

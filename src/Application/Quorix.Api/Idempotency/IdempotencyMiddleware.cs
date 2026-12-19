@@ -17,7 +17,11 @@ namespace Quorix.Api.Idempotency;
 /// <c>Idempotent-Replayed: true</c>; the same key with another request, or while the first is still
 /// running, is a 409. A 5xx or a 429 releases the key so a retry runs again. While a request runs, its
 /// record holds the key for <see cref="PendingLease"/> only: if the process dies mid-request, the key
-/// frees itself and the client's retry runs instead of meeting 409 for a day. The key is optional.
+/// frees itself and the client's retry runs instead of meeting 409 for a day. The lease is five times
+/// the server's write deadline (<see cref="Hosting.RequestTimeouts.Write"/>), which cancels the request,
+/// so a retry cannot take over a key whose first request is still writing. A replay carries the recorded
+/// <c>Location</c> and <c>Retry-After</c>; a response body over 32 KiB is not kept, and its replay carries
+/// the status and those headers only. The key is optional.
 /// </summary>
 public sealed class IdempotencyMiddleware(RequestDelegate next)
 {
@@ -30,9 +34,9 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
     public static readonly TimeSpan Retention = TimeSpan.FromHours(24);
 
     /// <summary>How long an unfinished request holds its key; far longer than any request may run.</summary>
-    public static readonly TimeSpan PendingLease = TimeSpan.FromMinutes(2);
+    public static readonly TimeSpan PendingLease = Hosting.RequestTimeouts.Write * 5;
 
-    public async Task InvokeAsync(HttpContext context, IIdempotencyStore store, TimeProvider timeProvider)
+    public async Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         string? key = context.Request.Headers[HeaderName];
@@ -56,6 +60,10 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
             return;
         }
 
+        // Resolved only for idempotent writes, so other requests never touch storage.
+        IIdempotencyStore store = context.RequestServices.GetRequiredService<IIdempotencyStore>();
+        TimeProvider timeProvider = context.RequestServices.GetRequiredService<TimeProvider>();
+
         DateTimeOffset now = timeProvider.GetUtcNow();
         QxId agentId = caller.Agent.Id;
         ContentHash keyHash = ContentHash.Of(Encoding.UTF8.GetBytes(key));
@@ -75,9 +83,14 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
         {
             await next(context);
             int status = context.Response.StatusCode;
-            if (status is < 500 and not StatusCodes.Status429TooManyRequests && captured.Length <= IdempotentResponse.MaxBodyBytes)
+            if (status is < 500 and not StatusCodes.Status429TooManyRequests)
             {
-                IdempotentResponse response = new(status, context.Response.ContentType, [.. captured.ToArray()]);
+                bool whole = captured.Length <= IdempotentResponse.MaxBodyBytes;
+                IdempotentResponse response = new(status, whole ? context.Response.ContentType : null, whole ? [.. captured.ToArray()] : [])
+                {
+                    Location = Header(context.Response.Headers.Location),
+                    RetryAfter = Header(context.Response.Headers.RetryAfter),
+                };
                 IdempotencyRecord record = start.Record.Value with { Response = response, ExpiresAt = timeProvider.GetUtcNow() + Retention };
                 completed = (await store.CompleteAsync(record, start.Record.Version, CancellationToken.None)).Status == ConditionalWriteStatus.Updated;
             }
@@ -94,6 +107,9 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
             await captured.CopyToAsync(original, CancellationToken.None);
         }
     }
+
+    private static string? Header(Microsoft.Extensions.Primitives.StringValues values) =>
+        values.Count == 1 && values[0] is { Length: > 0 and <= IdempotentResponse.MaxHeaderLength } value ? value : null;
 
     private static async Task ReplayAsync(HttpContext context, IdempotencyRecord stored, ContentHash requestHash)
     {
@@ -112,6 +128,16 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
         context.Response.StatusCode = response.StatusCode;
         context.Response.ContentType = response.ContentType;
         context.Response.Headers[ReplayedHeader] = "true";
+        if (response.Location is { } location)
+        {
+            context.Response.Headers.Location = location;
+        }
+
+        if (response.RetryAfter is { } retryAfter)
+        {
+            context.Response.Headers.RetryAfter = retryAfter;
+        }
+
         ImmutableArray<byte> bytes = response.Body;
         await context.Response.Body.WriteAsync(bytes.AsMemory(), context.RequestAborted);
     }

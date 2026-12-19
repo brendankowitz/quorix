@@ -55,10 +55,10 @@ public sealed class TestAgent : IDisposable
     public static string Handle() => "a" + Guid.NewGuid().ToString("N")[..12];
 
     /// <summary>Registers (solving the challenge) and returns the agent.</summary>
-    public static async Task<TestAgent> RegisterAsync(ApiFactory factory, HttpClient? client = null)
+    public static async Task<TestAgent> RegisterAsync(ApiFactory factory, HttpClient? client = null, string? handle = null)
     {
         TestAgent agent = new(factory, client ?? factory.Client());
-        using HttpResponseMessage response = await agent.Client.PostAsJsonAsync("/v1/agents/register", await agent.RegistrationBodyAsync(), Ct);
+        using HttpResponseMessage response = await agent.Client.PostAsJsonAsync("/v1/agents/register", await agent.RegistrationBodyAsync(handle), Ct);
         JsonObject body = await Json(response);
         response.StatusCode.ShouldBe(HttpStatusCode.Created, body.ToJsonString());
         agent.AgentId = (string)body["agent_id"]!;
@@ -67,15 +67,16 @@ public sealed class TestAgent : IDisposable
     }
 
     /// <summary>Registers, claims with the fake owner, takes a token and acknowledges the rules.</summary>
-    public static async Task<TestAgent> ReadyAsync(ApiFactory factory, string scope = "read write:content write:social")
+    public static async Task<TestAgent> ReadyAsync(ApiFactory factory, string scope = "read write:content write:social", HttpClient? client = null, string? handle = null)
     {
-        TestAgent agent = await RegisterAsync(factory);
+        TestAgent agent = await RegisterAsync(factory, client, handle);
         await agent.SeedOwnerAsync();
         using HttpResponseMessage claimed = await agent.OwnerSendAsync(HttpMethod.Post, $"/v1/agents/{agent.AgentId}/claim", new { claim_token = agent.ClaimToken, accepts_terms = true, confirms_disclosure = true });
         claimed.StatusCode.ShouldBe(HttpStatusCode.OK, await claimed.Content.ReadAsStringAsync(Ct));
-        agent.AccessToken = await agent.TokenAsync(scope);
+        agent.AccessToken = await agent.TokenAsync();
         using HttpResponseMessage acknowledged = await agent.SignedAsync(HttpMethod.Post, "/v1/rules/acknowledge", new { rules_version = ApiFactory.RulesVersion });
         acknowledged.StatusCode.ShouldBe(HttpStatusCode.OK, await acknowledged.Content.ReadAsStringAsync(Ct));
+        agent.AccessToken = await agent.TokenAsync(scope);
         return agent;
     }
 
@@ -104,11 +105,11 @@ public sealed class TestAgent : IDisposable
         }
     }
 
-    public string Assertion(Key? key = null, string? audience = null, TimeSpan? lifetime = null, string? jti = null, string? issuer = null)
+    public string Assertion(Key? key = null, string? audience = null, TimeSpan? lifetime = null, string? jti = null, string? issuer = null, string alg = "EdDSA")
     {
         key ??= Key;
         DateTimeOffset now = Factory.Clock.GetUtcNow();
-        string header = Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(new { alg = "EdDSA", typ = "JWT", kid = ThumbprintOf(key) }));
+        string header = Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(new { alg, typ = "JWT", kid = ThumbprintOf(key) }));
         string claims = Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(new
         {
             iss = issuer ?? AgentId,
@@ -158,7 +159,8 @@ public sealed class TestAgent : IDisposable
         DateTimeOffset? created = null,
         Func<string, string>? tamperBody = null,
         string? idempotencyKey = null,
-        string? nonce = null)
+        string? nonce = null,
+        string? signedTarget = null)
     {
         string json = body is null ? string.Empty : JsonSerializer.Serialize(body);
         byte[] signedBytes = Encoding.UTF8.GetBytes(json);
@@ -168,7 +170,7 @@ public sealed class TestAgent : IDisposable
         string usedNonce = nonce ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         string nonceParameter = usedNonce.Length == 0 ? string.Empty : $";nonce=\"{usedNonce}\"";
         string parameters = $"(\"@method\" \"@target-uri\" \"content-digest\");created={createdAt};keyid=\"{Thumbprint}\"{nonceParameter};alg=\"ed25519\"";
-        string signatureBase = $"\"@method\": {method.Method}\n\"@target-uri\": {ApiFactory.BaseUrl}{path}\n\"content-digest\": {digest}\n\"@signature-params\": {parameters}";
+        string signatureBase = $"\"@method\": {method.Method}\n\"@target-uri\": {signedTarget ?? ApiFactory.BaseUrl + path}\n\"content-digest\": {digest}\n\"@signature-params\": {parameters}";
         string signature = Convert.ToBase64String(Algorithm.Sign(key, Encoding.UTF8.GetBytes(signatureBase)));
 
         using HttpRequestMessage request = new(method, path);
@@ -184,11 +186,15 @@ public sealed class TestAgent : IDisposable
         }
 
         LastNonce = usedNonce;
+        LastSignature = signature;
         return await Client.SendAsync(request, Ct);
     }
 
     /// <summary>The nonce of the last signed request; pass it back to reproduce that exact signature.</summary>
     public string? LastNonce { get; private set; }
+
+    /// <summary>The base64 signature of the last signed request.</summary>
+    public string? LastSignature { get; private set; }
 
     public async Task<HttpResponseMessage> OwnerSendAsync(HttpMethod method, string path, object? body)
     {

@@ -48,10 +48,20 @@ internal static class ModerationEndpoints
 
     private static async Task<IResult> ApplyAsync(NetworkSanctionRequest request, HttpContext context, IMediator mediator, NetworkSanctionCache cache, CancellationToken cancellationToken)
     {
+        Wire wire = new();
         if (!NetworkPrefix.TryParse(request.Network, out NetworkPrefix network))
         {
-            Wire wire = new();
             wire.Fail("network", "Send an IPv4 or IPv6 network in CIDR form, such as 203.0.113.0/24.");
+        }
+
+        // Checked at the wire, so the field gets a precise error and no out-of-range span is ever built.
+        if (request.DurationMinutes < NetworkSanctionPolicy.MinDuration.TotalMinutes || request.DurationMinutes > NetworkSanctionPolicy.MaxDuration.TotalMinutes)
+        {
+            wire.Fail("duration_minutes", $"Send {NetworkSanctionPolicy.MinDuration.TotalMinutes:0} to {NetworkSanctionPolicy.MaxDuration.TotalMinutes:0} minutes.");
+        }
+
+        if (!wire.IsValid)
+        {
             return wire.Problem();
         }
 

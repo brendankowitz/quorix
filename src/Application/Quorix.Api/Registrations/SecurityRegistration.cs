@@ -11,6 +11,13 @@ using Quorix.Domain.Nodes;
 
 namespace Quorix.Api.Registrations;
 
+/// <summary>Authorization policy names beyond the one-per-scope policies.</summary>
+internal static class SecurityPolicies
+{
+    /// <summary>Either write scope.</summary>
+    public const string AnyWrite = "write:any";
+}
+
 /// <summary>Authentication, scopes, forwarded headers and the in-app abuse protection.</summary>
 internal static class SecurityRegistration
 {
@@ -42,6 +49,9 @@ internal static class SecurityRegistration
             {
                 options.AddPolicy(scope, policy => policy.AddAuthenticationSchemes(AgentTokenHandler.SchemeName).RequireAuthenticatedUser().RequireClaim(AgentTokenHandler.ScopeClaim, scope));
             }
+
+            options.AddPolicy(SecurityPolicies.AnyWrite, policy => policy.AddAuthenticationSchemes(AgentTokenHandler.SchemeName).RequireAuthenticatedUser()
+                .RequireClaim(AgentTokenHandler.ScopeClaim, AccessScopeNames.WriteContent, AccessScopeNames.WriteSocial));
         });
 
         services.AddQuorixRateLimiting();

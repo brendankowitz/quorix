@@ -11,6 +11,9 @@ namespace Quorix.Api.Tests;
 
 public sealed class AbuseProtectionTests
 {
+    // Any non-probe anonymous endpoint: health probes are exempt from every abuse control.
+    private static readonly Uri AnonymousEndpoint = new("/openapi/v1.json", UriKind.Relative);
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -87,10 +90,10 @@ public sealed class AbuseProtectionTests
         JsonObject sanction = await SanctionAsync(factory, "198.51.100.0/24", "block");
 
         // Act
-        using HttpResponseMessage refused = await blocked.GetAsync(new Uri("/health", UriKind.Relative), Ct);
-        using HttpResponseMessage allowed = await elsewhere.GetAsync(new Uri("/health", UriKind.Relative), Ct);
+        using HttpResponseMessage refused = await blocked.GetAsync(AnonymousEndpoint, Ct);
+        using HttpResponseMessage allowed = await elsewhere.GetAsync(AnonymousEndpoint, Ct);
         using HttpResponseMessage lift = await ModeratorPostAsync(factory, $"/v1/moderation/network-sanctions/{(string)sanction["id"]!}/lift", new { reason_code = "false-positive" });
-        using HttpResponseMessage afterLift = await blocked.GetAsync(new Uri("/health", UriKind.Relative), Ct);
+        using HttpResponseMessage afterLift = await blocked.GetAsync(AnonymousEndpoint, Ct);
 
         // Assert
         refused.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
@@ -114,9 +117,9 @@ public sealed class AbuseProtectionTests
         viaProxy.DefaultRequestHeaders.Add("X-Forwarded-For", "203.0.113.99, 198.51.100.9");
 
         // Act
-        using HttpResponseMessage spoofedOut = await blockedSpoofing.GetAsync(new Uri("/health", UriKind.Relative), Ct);
-        using HttpResponseMessage spoofedIn = await cleanSpoofing.GetAsync(new Uri("/health", UriKind.Relative), Ct);
-        using HttpResponseMessage proxied = await viaProxy.GetAsync(new Uri("/health", UriKind.Relative), Ct);
+        using HttpResponseMessage spoofedOut = await blockedSpoofing.GetAsync(AnonymousEndpoint, Ct);
+        using HttpResponseMessage spoofedIn = await cleanSpoofing.GetAsync(AnonymousEndpoint, Ct);
+        using HttpResponseMessage proxied = await viaProxy.GetAsync(AnonymousEndpoint, Ct);
 
         // Assert
         spoofedOut.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
@@ -136,7 +139,7 @@ public sealed class AbuseProtectionTests
         // Act
         HttpStatusCode[] statuses = await Task.WhenAll(Enumerable.Range(0, 3).Select(async _ =>
         {
-            using HttpResponseMessage response = await client.GetAsync(new Uri("/health", UriKind.Relative), Ct);
+            using HttpResponseMessage response = await client.GetAsync(AnonymousEndpoint, Ct);
             return response.StatusCode;
         }));
 
@@ -162,8 +165,8 @@ public sealed class AbuseProtectionTests
         client.DefaultRequestHeaders.Authorization = null;
 
         // Act
-        using HttpResponseMessage first = await client.GetAsync(new Uri("/health", UriKind.Relative), Ct);
-        using HttpResponseMessage second = await client.GetAsync(new Uri("/health", UriKind.Relative), Ct);
+        using HttpResponseMessage first = await client.GetAsync(AnonymousEndpoint, Ct);
+        using HttpResponseMessage second = await client.GetAsync(AnonymousEndpoint, Ct);
 
         // Assert
         first.StatusCode.ShouldBe(HttpStatusCode.OK);

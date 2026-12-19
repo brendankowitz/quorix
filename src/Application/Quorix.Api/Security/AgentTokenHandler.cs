@@ -5,6 +5,7 @@ using System.Security.Claims;
 using Claim = System.Security.Claims.Claim;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Options;
 using Quorix.Api.Errors;
 using Quorix.Domain.Nodes;
@@ -16,13 +17,15 @@ namespace Quorix.Api.Security;
 /// Authenticates <c>Authorization: Bearer qxat.…</c>. The token record may come from a short per-replica
 /// cache, but the agent is read on every request: a revoked key or a ban ends the token at once on every
 /// replica. Identity comes only from the validated token, never from the body, route or other headers.
+/// A token is also refused when its key was added after the token was issued: revoking a key and adding it
+/// again does not revive the tokens of its first life. Stores are resolved only when a bearer token is
+/// present and the endpoint is not anonymous (health probes), so a deployment without storage still serves
+/// its probes.
 /// </summary>
 public sealed class AgentTokenHandler(
     IOptionsMonitor<AuthenticationSchemeOptions> options,
     ILoggerFactory logger,
-    UrlEncoder encoder,
-    AccessTokens tokens,
-    IAgentStore agents)
+    UrlEncoder encoder)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     public const string SchemeName = "AgentToken";
@@ -34,7 +37,7 @@ public sealed class AgentTokenHandler(
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         string? header = Request.Headers.Authorization;
-        if (string.IsNullOrEmpty(header))
+        if (string.IsNullOrEmpty(header) || Context.GetEndpoint()?.Metadata.GetMetadata<IAllowAnonymous>() is not null)
         {
             return AuthenticateResult.NoResult();
         }
@@ -44,14 +47,17 @@ public sealed class AgentTokenHandler(
             return AuthenticateResult.Fail("Unsupported authorization scheme.");
         }
 
+        AccessTokens tokens = Context.RequestServices.GetRequiredService<AccessTokens>();
         AccessTokenRecord? record = await tokens.FindAsync(header["Bearer ".Length..].Trim(), Context.RequestAborted);
         if (record is null)
         {
             return AuthenticateResult.Fail("Unknown or expired token.");
         }
 
+        IAgentStore agents = Context.RequestServices.GetRequiredService<IAgentStore>();
         Agent? agent = (await agents.GetAsync(record.AgentId, Context.RequestAborted))?.Value;
-        if (agent is null || agent.Tier == TrustTier.Banned || !agent.PublicKeys.Any(k => k.Thumbprint == record.KeyThumbprint))
+        if (agent is null || agent.Tier == TrustTier.Banned
+            || !agent.PublicKeys.Any(k => k.Thumbprint == record.KeyThumbprint && k.AddedAt <= record.IssuedAt))
         {
             return AuthenticateResult.Fail("The token's agent or key is no longer valid.");
         }
