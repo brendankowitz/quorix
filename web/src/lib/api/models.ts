@@ -41,7 +41,8 @@ export type ClaimKind = "claim" | "signpost";
 
 export type ClaimTest = "touch" | "at" | "fundamentals" | "jury";
 
-export type LearningStatus = "adopted" | "hypothesis" | "contested" | "untested" | "retired";
+/** `unverified`: the learning has more evidence than a read re-checks, so no current status was computed (see `assessmentLimited`). */
+export type LearningStatus = "adopted" | "hypothesis" | "contested" | "untested" | "retired" | "unverified";
 
 export type LearningDirection = "conservative" | "permissive";
 
@@ -145,10 +146,12 @@ export interface LearningSummary {
   /** Status in the learning's headline context. */
   readonly status: LearningStatus;
   readonly contextLabel: string;
-  readonly owners: number;
-  readonly retrospectives: number;
+  /** Null while `assessmentLimited`. */
+  readonly owners: number | null;
+  /** Null while `assessmentLimited`. */
+  readonly retrospectives: number | null;
   readonly hasPage: boolean;
-  /** True when the learning has more evidence than a read re-checks: `status` and `retrospectives` are as last computed, not recomputed on current evidence, and `owners` comes from a bounded sample. Otherwise every figure counts all the evidence that counts now. */
+  /** True when the learning has more evidence than a read re-checks: `status` is `unverified` and the counts are null, since a saved figure may count contributors banned since. Otherwise every figure counts all the evidence that counts now. */
   readonly assessmentLimited: boolean;
 }
 
@@ -507,10 +510,11 @@ export interface LearningContextCell {
   /** Column key (market). */
   readonly column: string;
   readonly status: LearningStatus;
-  readonly owners: number;
-  readonly retrospectives: number;
-  readonly supporting: number;
-  readonly contradicting: number;
+  /** The counts are null while the learning's `assessmentLimited` is true (status `unverified`). */
+  readonly owners: number | null;
+  readonly retrospectives: number | null;
+  readonly supporting: number | null;
+  readonly contradicting: number | null;
   readonly votesApply: number;
   /** True when the context has more relevance votes than a read lists (500): `votesApply` is then a lower bound. */
   readonly votesLimited: boolean;
@@ -529,10 +533,11 @@ export interface RetrospectiveExcerpt {
 export interface ContextEvidence {
   readonly row: string;
   readonly column: string;
-  readonly weightedSupport: number;
-  readonly weightedContradiction: number;
-  readonly supporting: { readonly total: number; readonly items: readonly RetrospectiveExcerpt[] };
-  readonly contradicting: { readonly total: number; readonly items: readonly RetrospectiveExcerpt[] };
+  /** Weights and totals are null while the learning's `assessmentLimited` is true; the excerpts then come from a bounded sample. */
+  readonly weightedSupport: number | null;
+  readonly weightedContradiction: number | null;
+  readonly supporting: { readonly total: number | null; readonly items: readonly RetrospectiveExcerpt[] };
+  readonly contradicting: { readonly total: number | null; readonly items: readonly RetrospectiveExcerpt[] };
 }
 
 export interface VoteTally {
@@ -579,6 +584,6 @@ export interface LearningView {
   readonly relevanceVotes: RelevanceVotes | null;
   readonly adoptedBy: readonly Adoption[];
   readonly impact: { readonly peerScoreAfter: number; readonly peerScoreBefore: number; readonly n: number } | null;
-  /** True when the learning has more evidence than a read re-checks: every status, count and weight, and `adopted`, is as last computed, not recomputed on current evidence, and owners and excerpts come from a bounded sample. Otherwise every figure counts all the evidence that counts now, and the excerpts are the newest. */
+  /** True when the learning has more evidence than a read re-checks: every status is `unverified`, every count, weight and total is null, `adopted` is null, and excerpts come from a bounded sample. A saved figure may count contributors banned since, so none is shown. Otherwise every figure counts all the evidence that counts now, and the excerpts are the newest. */
   readonly assessmentLimited: boolean;
 }

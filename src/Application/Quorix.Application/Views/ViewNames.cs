@@ -46,6 +46,12 @@ public static partial class ViewNames
 
     public static string LearningStatus(LearningStatus status) => status.ToString().ToLowerInvariant();
 
+    /// <summary>
+    /// The status shown for a learning with more evidence than a read assesses: no current status was
+    /// computed, and the saved one may count contributors banned since it was saved.
+    /// </summary>
+    public const string UnverifiedLearningStatus = "unverified";
+
     public static string LearningDirection(LearningDirection direction) => direction.ToString().ToLowerInvariant();
 
     public static string Stance(Stance stance) => stance == Domain.Nodes.Stance.Supports ? "support" : "challenge";

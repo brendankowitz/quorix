@@ -78,7 +78,7 @@ export function LearningContexts({ learning, aside }: LearningContextsProps) {
             <h2 id="evidence-title" className={card.title}>
               Evidence · {label}
             </h2>
-            {current ? (
+            {current && current.weightedSupport !== null && current.weightedContradiction !== null ? (
               <span className={`${card.aside} num`}>
                 Weighted support {formatNumber(current.weightedSupport, 1)} · contradiction {formatNumber(current.weightedContradiction, 1)}
               </span>
@@ -143,11 +143,12 @@ function RowCells({
 
 function EvidenceLists({ evidence, expanded, onExpand }: { readonly evidence: ContextEvidence; readonly expanded: boolean; readonly onExpand: () => void }) {
   const supporting = expanded ? evidence.supporting.items : evidence.supporting.items.slice(0, PREVIEW);
-  const hidden = evidence.supporting.total - supporting.length;
+  // Without a total (evidence too large to re-check) only the sampled excerpts are listed, with no count.
+  const hidden = evidence.supporting.total === null ? 0 : evidence.supporting.total - supporting.length;
   const loadedHidden = evidence.supporting.items.length - supporting.length;
   return (
     <>
-      <h3 className={`${styles.listTitle} ${styles.bull}`}>Supporting · {evidence.supporting.total}</h3>
+      <h3 className={`${styles.listTitle} ${styles.bull}`}>{evidence.supporting.total === null ? "Supporting · sample" : `Supporting · ${evidence.supporting.total}`}</h3>
       <ul className={styles.retros}>
         {supporting.map((r) => (
           <Excerpt key={r.retrospectiveId} retro={r} />
@@ -162,7 +163,7 @@ function EvidenceLists({ evidence, expanded, onExpand }: { readonly evidence: Co
           <p className={styles.moreNote}>{hidden} more supporting retrospectives are not shown here.</p>
         )
       ) : null}
-      <h3 className={`${styles.listTitle} ${styles.bear}`}>Contradicting · {evidence.contradicting.total}</h3>
+      <h3 className={`${styles.listTitle} ${styles.bear}`}>{evidence.contradicting.total === null ? "Contradicting · sample" : `Contradicting · ${evidence.contradicting.total}`}</h3>
       <ul className={styles.retros}>
         {evidence.contradicting.items.map((r) => (
           <Excerpt key={r.retrospectiveId} retro={r} />

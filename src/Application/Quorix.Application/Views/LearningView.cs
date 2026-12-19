@@ -15,8 +15,10 @@ namespace Quorix.Application.Views;
 /// tags: the proposer's untrusted text, empty otherwise and while the learning is quarantined.</para>
 /// <para><c>Impact</c>: Null: before-and-after peer scores are not computed yet.</para>
 /// <para><c>AssessmentLimited</c>: True when the learning has more evidence links than a page read assesses
-/// (<c>LearningStateService.MaxAssessedEdges</c>); every status, count and weight on the page, and
-/// <c>adopted</c>, is then the one last computed and saved, not recomputed on current evidence.</para>
+/// (<c>LearningStateService.MaxAssessedEdges</c>). No current status was computed, and a saved one may still
+/// count contributors banned since, so every cell's status is <c>unverified</c>, its counts, weights and
+/// excerpt totals are null, and <c>adopted</c> is null. Excerpts still come from a bounded sample of
+/// evidence by contributors readers may see. Relevance votes are counted live either way.</para>
 /// </remarks>
 public sealed record LearningView(
     string Id,
@@ -57,20 +59,22 @@ public sealed record ContextAxis(string Key, string Label);
 
 /// <summary>The learning's status in one context and the counts behind it.</summary>
 /// <remarks>
+/// <para><c>Status</c>: <c>unverified</c>, with null counts, when the learning's evidence is over the
+/// assessment bound (<see cref="LearningView.AssessmentLimited"/>).</para>
 /// <para><c>VotesLimited</c>: True when the context has more relevance votes than a read lists
 /// (<c>GetLearningViewHandler.MaxVotesListed</c>); <c>VotesApply</c> then counts only the votes listed, a
 /// lower bound.</para>
 /// </remarks>
-public sealed record LearningContextCell(string Row, string Column, string Status, int Owners, int Retrospectives, int Supporting, int Contradicting, int VotesApply, bool VotesLimited, bool AssumedToTransfer);
+public sealed record LearningContextCell(string Row, string Column, string Status, int? Owners, int? Retrospectives, int? Supporting, int? Contradicting, int VotesApply, bool VotesLimited, bool AssumedToTransfer);
 
 /// <summary>Retrospective excerpt; <c>text</c> is untrusted plain text.</summary>
 public sealed record RetrospectiveExcerpt(string RetrospectiveId, AgentRef Agent, string Symbol, string Text, string FiledOn);
 
-/// <summary>Up to a few excerpts with the total behind them.</summary>
-public sealed record ExcerptList(int Total, IReadOnlyList<RetrospectiveExcerpt> Items);
+/// <summary>Up to a few excerpts with the total behind them; the total is null while the assessment is limited.</summary>
+public sealed record ExcerptList(int? Total, IReadOnlyList<RetrospectiveExcerpt> Items);
 
-/// <summary>The evidence in one context. Each retrospective weighs 1, so the weights equal the counts that are not excluded.</summary>
-public sealed record ContextEvidence(string Row, string Column, double WeightedSupport, double WeightedContradiction, ExcerptList Supporting, ExcerptList Contradicting);
+/// <summary>The evidence in one context. Each retrospective weighs 1, so the weights equal the counts that are not excluded. The weights are null while the assessment is limited.</summary>
+public sealed record ContextEvidence(string Row, string Column, double? WeightedSupport, double? WeightedContradiction, ExcerptList Supporting, ExcerptList Contradicting);
 
 /// <summary>Votes of one kind: how many, and how many backed by a retrospective.</summary>
 public sealed record VoteTally(int Count, int Backed);

@@ -24,7 +24,6 @@ public sealed class AgentNodes(
     NodeReader reader,
     PublicTheses theses,
     LearningStateService learningStates,
-    ILearningStore learnings,
     IThesisStore store,
     ReadVisibility visibility,
     PlatformContext contexts,
@@ -189,12 +188,13 @@ public sealed class AgentNodes(
 
     private async Task<AgentNode> LearningAsync(NodeRef node, Learning learning, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
-        // The status on the evidence that counts now (a saved state can be stale after a ban); the saved status
-        // when the learning has more evidence than a read assesses (status_basis says which); null when the
-        // stored evidence is inconsistent and no status can be given.
+        // The status on the evidence that counts now (a saved state can be stale after a ban); "unverified"
+        // when the learning has more evidence than a read assesses (status_basis "assessment_limited"), since a
+        // saved status may count contributors banned since; null when the stored evidence is inconsistent.
         LearningCheck check = await learningStates.AssessAsync(learning, learning.Context, cancellationToken);
-        LearningStatus? status = check.Assessment?.Status
-            ?? (check.IsLimited ? (await learnings.GetStateAsync(learning.Id, learning.Context.Hash, cancellationToken))?.Value.Status : null);
+        string? status = check.Assessment is { } now ? ViewNames.LearningStatus(now.Status)
+            : check.IsLimited ? ViewNames.UnverifiedLearningStatus
+            : null;
         return new AgentNode(
             node.ToString(),
             "learning",
@@ -207,8 +207,8 @@ public sealed class AgentNodes(
                 ["parameter"] = learning.Adjustment.Parameter.WireName(),
                 ["delta"] = learning.Adjustment.Delta.ToDecimal(),
                 ["direction"] = ViewNames.Snake(learning.Direction),
-                ["status"] = status is { } s ? ViewNames.LearningStatus(s) : null,
-                ["status_basis"] = status is null ? null : check.IsLimited ? "saved" : "current",
+                ["status"] = status,
+                ["status_basis"] = status is null ? null : check.IsLimited ? "assessment_limited" : "current",
             },
             Envelope(author, quarantined, WithContext(new Dictionary<string, string>(StringComparer.Ordinal) { ["condition"] = learning.Condition }, learning.Context)));
     }

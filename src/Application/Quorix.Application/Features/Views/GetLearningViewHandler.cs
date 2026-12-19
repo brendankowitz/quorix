@@ -65,9 +65,10 @@ public sealed class GetLearningViewHandler(
         LearningContextState[] states = [.. (await learnings.ListStatesAsync(learning.Id, MaxContexts, null, cancellationToken)).Items.Where(s => InSlice(s.Context, learning.Context))];
         // Statuses and counts come from the evidence that counts now, not the saved states, which a ban
         // leaves stale; inconsistent stored evidence fails the page rather than show stale facts. A learning
-        // with more evidence than a read assesses shows its saved states instead, flagged as such, with owners
-        // and excerpts from a bounded sample of its evidence. Otherwise every figure comes from the complete
-        // assessed evidence, and only the excerpts shown are chosen from it, newest first.
+        // with more evidence than a read assesses shows no status or counts, only "unverified" and excerpts
+        // from a bounded sample of visible evidence: its saved figures may count contributors banned since.
+        // Otherwise every figure comes from the complete assessed evidence, and only the excerpts shown are
+        // chosen from it, newest first.
         bool limited = false;
         List<(LearningContextState State, CellFigures Now)> assessed = [];
         foreach (LearningContextState state in states)
@@ -78,14 +79,7 @@ public sealed class GetLearningViewHandler(
                 limited = true;
                 IReadOnlyList<LearningEvidence> sample = await evidence.SampleAsync(learning.Id, cancellationToken);
                 LearningEvidence[] sampled = [.. sample.Where(e => e.Retrospective.Context.Hash == state.Context.Hash)];
-                assessed.Add((state, new CellFigures(
-                    state.Status,
-                    state.SupportingCount,
-                    state.ContradictingCount,
-                    state.SupportingCount,
-                    state.ContradictingCount,
-                    sampled.Select(e => e.Retrospective.OwnerId).Distinct().Count(),
-                    sampled.Where(e => e.Supports).Select(e => e.Retrospective.OwnerId).Distinct().Count(),
+                assessed.Add((state, CellFigures.Unverified(
                     [.. sampled.Where(e => e.Supports).Take(ExcerptsPerSide)],
                     [.. sampled.Where(e => !e.Supports).Take(ExcerptsPerSide)])));
                 continue;
@@ -98,6 +92,7 @@ public sealed class GetLearningViewHandler(
 
             assessed.Add((state, new CellFigures(
                 now.Status,
+                LearningLifecycle.AdoptedSince(learning.Direction, check.Evidence, check.AsOf),
                 now.SupportingRetrospectives,
                 now.ContradictingRetrospectives,
                 now.WeightedSupport,
@@ -118,7 +113,7 @@ public sealed class GetLearningViewHandler(
             cells.Add(new LearningContextCell(
                 row,
                 column,
-                ViewNames.LearningStatus(now.Status),
+                now.Status is { } status ? ViewNames.LearningStatus(status) : ViewNames.UnverifiedLearningStatus,
                 now.Owners,
                 now.Supporting + now.Contradicting,
                 now.Supporting,
@@ -137,11 +132,10 @@ public sealed class GetLearningViewHandler(
 
         (string headRow, string headColumn) = Cell(learning.Context);
         int headline = assessed.FindIndex(a => a.State.Context.Hash == learning.Context.Hash);
-        LearningAdoption? adopted = headline >= 0 && assessed[headline].Now.Status == LearningStatus.Adopted
-            ? new LearningAdoption(
-                ThesisFacts.Date(assessed[headline].State.UpdatedAt),
-                assessed[headline].Now.SupportingOwners,
-                assessed[headline].Now.Supporting)
+        // The adoption date is when the current run of "adopted" began on the evidence counted now, not when
+        // the saved state was last written.
+        LearningAdoption? adopted = headline >= 0 && assessed[headline].Now is { Status: LearningStatus.Adopted, AdoptedSince: { } since, SupportingOwners: { } owners, Supporting: { } supporting }
+            ? new LearningAdoption(ThesisFacts.Date(since), owners, supporting)
             : null;
 
         return QxResult.Success(new LearningView(
@@ -165,17 +159,22 @@ public sealed class GetLearningViewHandler(
     }
 
     // A context's status, the counts behind it and the excerpts shown: on current evidence or, when limited,
-    // as saved, with owners and excerpts from the bounded sample.
+    // no status or counts (unverified), with excerpts from the bounded sample.
     private sealed record CellFigures(
-        LearningStatus Status,
-        int Supporting,
-        int Contradicting,
-        double WeightedSupport,
-        double WeightedContradiction,
-        int Owners,
-        int SupportingOwners,
+        LearningStatus? Status,
+        DateTimeOffset? AdoptedSince,
+        int? Supporting,
+        int? Contradicting,
+        double? WeightedSupport,
+        double? WeightedContradiction,
+        int? Owners,
+        int? SupportingOwners,
         IReadOnlyList<LearningEvidence> SupportingExcerpts,
-        IReadOnlyList<LearningEvidence> ContradictingExcerpts);
+        IReadOnlyList<LearningEvidence> ContradictingExcerpts)
+    {
+        public static CellFigures Unverified(IReadOnlyList<LearningEvidence> supporting, IReadOnlyList<LearningEvidence> contradicting) =>
+            new(null, null, null, null, null, null, null, null, supporting, contradicting);
+    }
 
     private static bool InSlice(Context context, Context own) =>
         Enum.GetValues<ContextDimension>()
@@ -188,7 +187,7 @@ public sealed class GetLearningViewHandler(
     private static IReadOnlyList<ContextAxis> Axis(IEnumerable<string> keys) =>
         [.. keys.Distinct(StringComparer.Ordinal).Select(k => new ContextAxis(k, PlatformContext.Label(k)))];
 
-    private ExcerptList Excerpts(int total, IReadOnlyList<LearningEvidence> shown) => new(
+    private ExcerptList Excerpts(int? total, IReadOnlyList<LearningEvidence> shown) => new(
         total,
         [
             .. shown.Select(e => new RetrospectiveExcerpt(

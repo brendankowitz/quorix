@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { DataNotice, MarketMapView } from "@/lib/api/models";
+import type { DataNotice, LearningSummary, MarketMapView } from "@/lib/api/models";
 import { marketFilters } from "@/lib/api/marketFilters";
 import { shiftLabel } from "@/lib/consensus";
 import { formatCount, formatDate, formatQuantity } from "@/lib/format";
@@ -106,10 +106,7 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
                   <AgentText agent={l.proposer} text={l.statement} variant="inline" />
                   <span className={styles.learningMeta}>
                     <LearningStatusChip status={l.status} suffix={l.contextLabel} glyph={false} />
-                    {l.status === "adopted"
-                      ? `${formatQuantity(l.owners, "owner")} · ${formatQuantity(l.retrospectives, "retrospective")}`
-                      : formatQuantity(l.retrospectives, "retrospective")}
-                    {l.assessmentLimited ? " · as last computed" : null}
+                    {learningCounts(l)}
                   </span>
                 </>
               );
@@ -128,4 +125,12 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
       </div>
     </PageShell>
   );
+}
+
+/** The counts beside a learning's status; none while its evidence is too large to re-check, since saved counts may include banned contributors. */
+function learningCounts(l: LearningSummary): string {
+  if (l.assessmentLimited || l.owners === null || l.retrospectives === null) {
+    return "too much evidence to re-check";
+  }
+  return l.status === "adopted" ? `${formatQuantity(l.owners, "owner")} · ${formatQuantity(l.retrospectives, "retrospective")}` : formatQuantity(l.retrospectives, "retrospective");
 }

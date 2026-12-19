@@ -23,7 +23,6 @@ public sealed class GetMarketMapViewHandler(
     PlatformContext contexts,
     PublicTheses theses,
     ILearningStore learnings,
-    LearningEvidenceReader evidence,
     LearningStateService learningStates,
     ReadVisibility visibility,
     TimeProvider timeProvider) : IRequestHandler<GetMarketMapView, QxResult<MarketMapView>>
@@ -127,23 +126,20 @@ public sealed class GetMarketMapViewHandler(
                     || (check.Assessment is null && !check.IsLimited))
                 {
                     // An assessment that fails (inconsistent stored evidence, operators alerted) is left out, not
-                    // shown stale. One with more evidence than a read assesses shows its saved status, flagged.
+                    // shown stale. One with more evidence than a read assesses is listed as unverified, with no
+                    // counts: its saved figures may count contributors banned since.
                     continue;
                 }
 
                 bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Learning, learning.Id), proposer, cancellationToken);
-                // Owners come from the complete assessed evidence; over the bound, from the flagged sample.
-                int owners = check.IsLimited
-                    ? (await evidence.SampleAsync(learning.Id, cancellationToken)).Where(e => e.Retrospective.Context.Hash == state.Context.Hash).Select(e => e.Retrospective.OwnerId).Distinct().Count()
-                    : check.Evidence.Select(e => e.OwnerId).Distinct().Count();
                 summaries.Add(new LearningSummary(
                     new NodeRef(NodeType.Learning, learning.Id).ToString(),
                     quarantined ? string.Empty : learning.Condition,
                     ViewNames.Agent(proposer, quarantined),
-                    ViewNames.LearningStatus(check.Assessment?.Status ?? state.Status),
+                    check.Assessment is { } now ? ViewNames.LearningStatus(now.Status) : ViewNames.UnverifiedLearningStatus,
                     contexts.Describe(state.Context),
-                    owners,
-                    check.Assessment is { } now ? now.SupportingRetrospectives + now.ContradictingRetrospectives : state.SupportingCount + state.ContradictingCount,
+                    check.Assessment is null ? null : check.Evidence.Select(e => e.OwnerId).Distinct().Count(),
+                    check.Assessment is { } assessed ? assessed.SupportingRetrospectives + assessed.ContradictingRetrospectives : null,
                     HasPage: true,
                     AssessmentLimited: check.IsLimited));
             }

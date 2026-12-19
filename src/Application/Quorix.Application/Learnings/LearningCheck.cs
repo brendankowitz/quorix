@@ -12,21 +12,23 @@ namespace Quorix.Application.Learnings;
 /// </summary>
 public sealed record LearningCheck
 {
-    private LearningCheck(LearningAssessment? assessment, IReadOnlyList<RetroEvidence> evidence, bool isLimited)
+    private LearningCheck(LearningAssessment? assessment, IReadOnlyList<RetroEvidence> evidence, DateTimeOffset asOf, bool isLimited)
     {
         Assessment = assessment;
+        AsOf = asOf;
         Evidence = evidence;
         IsLimited = isLimited;
     }
 
     /// <summary>
     /// The learning has more than <see cref="LearningStateService.MaxAssessedEdges"/> evidence links, so no
-    /// current status was computed. A read may show the stored status, labelled as such.
+    /// current status was computed. A read shows no status or counts for it, only that it is unverified: a
+    /// stored status may still count contributors banned since it was saved.
     /// </summary>
-    public static LearningCheck Limited { get; } = new(null, [], isLimited: true);
+    public static LearningCheck Limited { get; } = new(null, [], default, isLimited: true);
 
     /// <summary>The stored evidence disagrees with itself; operators have been alerted and no status can be given.</summary>
-    public static LearningCheck Inconsistent { get; } = new(null, [], isLimited: false);
+    public static LearningCheck Inconsistent { get; } = new(null, [], default, isLimited: false);
 
     /// <summary>The assessment on current evidence; null unless the learning was assessed.</summary>
     public LearningAssessment? Assessment { get; }
@@ -38,13 +40,16 @@ public sealed record LearningCheck
     /// </summary>
     public IReadOnlyList<RetroEvidence> Evidence { get; }
 
+    /// <summary>The instant the assessment was made as of; default unless assessed.</summary>
+    public DateTimeOffset AsOf { get; }
+
     /// <summary>True when the evidence was over the read bound and was not assessed.</summary>
     public bool IsLimited { get; }
 
-    public static LearningCheck Of(LearningAssessment assessment, IReadOnlyList<RetroEvidence> evidence)
+    public static LearningCheck Of(LearningAssessment assessment, IReadOnlyList<RetroEvidence> evidence, DateTimeOffset asOf)
     {
         ArgumentNullException.ThrowIfNull(assessment);
         ArgumentNullException.ThrowIfNull(evidence);
-        return new LearningCheck(assessment, evidence, isLimited: false);
+        return new LearningCheck(assessment, evidence, asOf, isLimited: false);
     }
 }

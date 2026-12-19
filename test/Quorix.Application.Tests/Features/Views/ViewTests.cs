@@ -695,14 +695,21 @@ public sealed class ViewTests
     [Theory]
     [InlineData(LearningStateService.MaxAssessedEdges, false)]
     [InlineData(LearningStateService.MaxAssessedEdges + 1, true)]
-    public async Task GivenALearningWithManyEvidenceLinksAndABannedContributor_WhenItIsShown_ThenOverTheCapEveryReadShowsTheSavedStatusFlaggedAndAssessesNoLink(int links, bool limited)
+    public async Task GivenALearningWithManyEvidenceLinksAndABannedContributor_WhenItIsShown_ThenOverTheCapEveryReadWithholdsTheSavedStatusAndCountsAndAssessesNoLink(int links, bool limited)
     {
         // Arrange: the saved state says adopted from three owners; a ban leaves two, so the current status is a
-        // hypothesis. Links past the three real ones point at retrospectives that do not exist.
+        // hypothesis. Links past the three real ones point at retrospectives that do not exist. A strategy built
+        // on the learning backs a thesis whose page lists it.
         using TestHost host = CatalogHost();
         CancellationToken ct = TestContext.Current.CancellationToken;
         (QxId learningId, QxId contributor) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
         NodeRef learning = new(NodeType.Learning, learningId);
+        (QxId builder, _) = await host.SeedAgentAsync();
+        QxResult<Quorix.Application.Writes.WriteReceipt> adopting = await host.SendAsync(new Quorix.Application.Features.PublishStrategy.PublishStrategy(
+            builder, "Staples after a miss", "value", "Buy bottlers after a volume miss.", "{\"lookback\":5}", Context.Any, null, [learning], null));
+        adopting.IsSuccess.ShouldBeTrue(adopting.Error?.ToString());
+        QxResult<Quorix.Application.Writes.WriteReceipt> built = await host.SendAsync(new PublishThesis(builder, TestHost.Ko, host.Thesis(new VersionRef(adopting.Value.Node.Id, 1))));
+        built.IsSuccess.ShouldBeTrue(built.Error?.ToString());
         for (int i = 3; i < links; i++)
         {
             await host.Edges.AddAsync(new Edge(EdgeType.DerivedFrom, learning, new NodeRef(NodeType.Retrospective, TestHost.NewId()), host.Time.GetUtcNow(), null), ct);
@@ -721,6 +728,7 @@ public sealed class ViewTests
         MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
         Quorix.Application.Features.AgentReads.AgentNode node = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetNodes(reader, [learning.ToString()]))).Value.Nodes.ShouldHaveSingleItem();
         Quorix.Application.Features.AgentReads.PriorArtResult prior = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetPriorArt(reader, "KO", null, 10))).Value;
+        string builtOn = (await host.SendAsync(new GetThesisView(built.Value.Node.ToString()))).Value.BuiltOn.Single(b => b.Kind == "learning").Detail;
 
         // Assert
         page.AssessmentLimited.ShouldBe(limited);
@@ -730,12 +738,23 @@ public sealed class ViewTests
         prior.Learnings.ShouldBeEmpty("prior art lists only adoptions confirmed on current evidence");
         if (limited)
         {
-            cell.Status.ShouldBe("adopted");
-            cell.Supporting.ShouldBe(3);
-            page.Adopted.ShouldNotBeNull();
-            summary.Status.ShouldBe("adopted");
-            node.Facts["status"].ShouldBe("adopted");
-            node.Facts["status_basis"].ShouldBe("saved");
+            // Nothing saved is shown: the saved "adopted" still counts the banned contributor.
+            cell.Status.ShouldBe("unverified");
+            cell.Owners.ShouldBeNull();
+            cell.Retrospectives.ShouldBeNull();
+            cell.Supporting.ShouldBeNull();
+            cell.Contradicting.ShouldBeNull();
+            ContextEvidence here = page.Evidence.ShouldHaveSingleItem();
+            here.WeightedSupport.ShouldBeNull();
+            here.Supporting.Total.ShouldBeNull();
+            here.Supporting.Items.Count.ShouldBe(2, "excerpts come from the sample of visible evidence");
+            page.Adopted.ShouldBeNull();
+            summary.Status.ShouldBe("unverified");
+            summary.Owners.ShouldBeNull();
+            summary.Retrospectives.ShouldBeNull();
+            node.Facts["status"].ShouldBe("unverified");
+            node.Facts["status_basis"].ShouldBe("assessment_limited");
+            builtOn.ShouldStartWith("Learning · unverified in ");
 
             // The page's only retrospective reads are its bounded excerpts; the assessment lists one link past
             // the cap and reads none of them.
@@ -748,10 +767,42 @@ public sealed class ViewTests
             cell.Supporting.ShouldBe(2);
             page.Adopted.ShouldBeNull();
             summary.Status.ShouldBe("hypothesis");
+            summary.Owners.ShouldBe(2);
+            builtOn.ShouldStartWith("Learning · hypothesis in ");
             node.Facts["status"].ShouldBe("hypothesis");
             node.Facts["status_basis"].ShouldBe("current");
             retrospectivesRead.ShouldBeGreaterThanOrEqualTo(LearningStateService.MaxAssessedEdges);
         }
+    }
+
+    [Fact]
+    public async Task GivenAnAdoptionThatABanBrokeAndALaterRetrospectiveRestored_WhenTheLearningPageIsRead_ThenItIsAdoptedSinceThatRetrospective()
+    {
+        // Arrange: adopted by three owners; a fourth owner's retrospective a quarter later, then a ban on one of
+        // the first three a week after that. On current evidence the adoption began with the fourth retrospective.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learningId, QxId contributor) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
+        NodeRef learning = new(NodeType.Learning, learningId);
+        DateTimeOffset saved = host.Learnings.States.Single(s => s.LearningId == learningId).UpdatedAt;
+        host.Time.Advance(TimeSpan.FromDays(92));
+        Retrospective fourth = host.Content.Retrospectives.First() with { Id = TestHost.NewId(), OwnerId = TestHost.NewId(), PublishedAt = host.Time.GetUtcNow() };
+        await host.Content.PublishRetrospectiveAsync(fourth, ContentHash.Of("{}"u8), ct);
+        await host.Edges.AddAsync(new Edge(EdgeType.DerivedFrom, learning, new NodeRef(NodeType.Retrospective, fourth.Id), host.Time.GetUtcNow(), null), ct);
+        host.Time.Advance(TimeSpan.FromDays(7));
+        NodeRef banned = new(NodeType.Agent, contributor);
+        await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+        host.Time.Advance(TimeSpan.FromDays(7));
+
+        // Act
+        LearningView page = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
+
+        // Assert
+        LearningAdoption adopted = page.Adopted.ShouldNotBeNull();
+        adopted.On.ShouldBe(ThesisFacts.Date(fourth.PublishedAt));
+        adopted.On.ShouldNotBe(ThesisFacts.Date(saved));
+        adopted.Owners.ShouldBe(3);
+        adopted.Retrospectives.ShouldBe(3);
     }
 
     [Fact]

@@ -267,4 +267,75 @@ public sealed class LearningLifecycleTests
             withVotes.Prominence.ShouldBeInRange(0, 1);
         });
     }
+
+    [Fact]
+    public void GivenAnyEvidence_WhenTheAdoptionStartIsFound_ThenTheLearningIsAdoptedFromItToAsOfAndNotJustBefore()
+    {
+        int adopted = 0;
+        Gen.Select(Evidence, Gen.Enum<LearningDirection>()).Sample((evidence, direction) =>
+        {
+            // Act
+            DateTimeOffset? since = LearningLifecycle.AdoptedSince(direction, evidence, AsOf);
+
+            // Assert
+            bool adoptedNow = LearningLifecycle.Evaluate(direction, evidence, AsOf).Status == LearningStatus.Adopted;
+            since.HasValue.ShouldBe(adoptedNow);
+            if (since is not { } start)
+            {
+                return;
+            }
+
+            Interlocked.Increment(ref adopted);
+            start.ShouldBeLessThanOrEqualTo(AsOf);
+            LearningLifecycle.Evaluate(direction, evidence, start.AddTicks(-1)).Status.ShouldNotBe(LearningStatus.Adopted);
+            for (DateTimeOffset t = start; t <= AsOf; t = t.AddHours(12))
+            {
+                LearningLifecycle.Evaluate(direction, evidence, t).Status.ShouldBe(LearningStatus.Adopted);
+            }
+        });
+
+        adopted.ShouldBeGreaterThan(0);
+    }
+
+    [Fact]
+    public void GivenSupportThatLapsedBeforeNewSupportArrived_WhenTheAdoptionStartIsFound_ThenItIsTheFirstNewRetrospective()
+    {
+        // Arrange: three owners 30 months ago (lapsed: retired), then one owner's support a month ago.
+        RetroEvidence[] evidence =
+        [
+            Support(1, 0, monthsAgo: 30),
+            Support(2, 1, monthsAgo: 30),
+            Support(3, 2, monthsAgo: 30),
+            Support(4, 3, monthsAgo: 1),
+        ];
+
+        // Act
+        DateTimeOffset? since = LearningLifecycle.AdoptedSince(LearningDirection.Conservative, evidence, AsOf);
+
+        // Assert
+        since.ShouldBe(AsOf.AddMonths(-1));
+    }
+
+    [Fact]
+    public void GivenSupportFiledOnALeapDay_WhenTheAdoptionStartIsFound_ThenTheSupportLapsesOnTheFirstOfMarchNotOnTheClampedDate()
+    {
+        // Arrange: support on 29 February 2024 still counts on 28 February 2026 (24 months before is the 28th)
+        // and lapses on 1 March; new support arrives that morning, after the lapse.
+        DateTimeOffset leapDay = new(2024, 2, 29, 0, 0, 0, TimeSpan.Zero);
+        DateTimeOffset renewed = new(2026, 3, 1, 6, 0, 0, TimeSpan.Zero);
+        RetroEvidence[] evidence =
+        [
+            Support(1, 0) with { At = leapDay },
+            Support(2, 1) with { At = leapDay },
+            Support(3, 2) with { At = leapDay },
+            Support(4, 3) with { At = renewed },
+        ];
+
+        // Act
+        DateTimeOffset? since = LearningLifecycle.AdoptedSince(LearningDirection.Conservative, evidence, new DateTimeOffset(2026, 6, 30, 0, 0, 0, TimeSpan.Zero));
+
+        // Assert
+        LearningLifecycle.Evaluate(LearningDirection.Conservative, evidence, new DateTimeOffset(2026, 2, 28, 12, 0, 0, TimeSpan.Zero)).Status.ShouldBe(LearningStatus.Adopted);
+        since.ShouldBe(renewed);
+    }
 }

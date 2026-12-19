@@ -128,6 +128,57 @@ public static class LearningLifecycle
     }
 
     /// <summary>
+    /// When the learning's current run of <see cref="LearningStatus.Adopted"/> began, on the same evidence
+    /// <see cref="Evaluate"/> counts as of <paramref name="asOf"/>; null when it is not adopted then. The
+    /// status can change only when a retrospective starts to count or when a supporting one lapses, so the
+    /// run is found by evaluating at those instants, newest first, until one is not adopted.
+    /// </summary>
+    /// <exception cref="ArgumentException">One retrospective ID appears with different details.</exception>
+    public static DateTimeOffset? AdoptedSince(LearningDirection direction, IEnumerable<RetroEvidence> evidence, DateTimeOffset asOf)
+    {
+        IReadOnlyList<RetroEvidence> counted = Counted(evidence, asOf);
+        if (Evaluate(direction, counted, asOf).Status != LearningStatus.Adopted)
+        {
+            return null;
+        }
+
+        DateTimeOffset[] changes =
+        [
+            .. counted.Select(e => e.At)
+                .Concat(counted.Where(e => e.Stance == EvidenceStance.Supports).Select(e => LapsesAt(e.At)))
+                .Where(t => t <= asOf)
+                .Distinct()
+                .OrderDescending(),
+        ];
+        DateTimeOffset since = asOf;
+        foreach (DateTimeOffset change in changes)
+        {
+            if (Evaluate(direction, counted, change).Status != LearningStatus.Adopted)
+            {
+                break;
+            }
+
+            since = change;
+        }
+
+        return since;
+    }
+
+    // The first instant at which support dated at may no longer count: Evaluate keeps support dated after
+    // asOf minus SupportLapseMonths, and month arithmetic clamps month ends, so step a day at a time from the
+    // nominal date (at most three days at a month end).
+    private static DateTimeOffset LapsesAt(DateTimeOffset at)
+    {
+        DateTimeOffset lapse = at.AddMonths(SupportLapseMonths);
+        while (lapse.AddMonths(-SupportLapseMonths) < at)
+        {
+            lapse = lapse.AddDays(1);
+        }
+
+        return lapse;
+    }
+
+    /// <summary>
     /// Evaluates status and prominence together. The status is exactly <see cref="Evaluate"/>'s: the votes
     /// change only the prominence.
     /// </summary>

@@ -120,7 +120,7 @@ public sealed partial class LearningStateService(
         RetroEvidence[] here = [.. all.Where(e => e.ContextHash == context.Hash).Select(e => e.Evidence)];
         DateTimeOffset asOf = timeProvider.GetUtcNow();
         return Evaluate(learning, context, here, asOf) is { } assessment
-            ? LearningCheck.Of(assessment, LearningLifecycle.Counted(here, asOf))
+            ? LearningCheck.Of(assessment, LearningLifecycle.Counted(here, asOf), asOf)
             : LearningCheck.Inconsistent;
     }
 

@@ -19,6 +19,7 @@ const learningStatuses: Record<LearningStatus, { readonly tone: ChipTone; readon
   contested: { tone: "contested", glyph: "!", label: "Contested" },
   untested: { tone: "untested", glyph: "\u2013", label: "Untested" },
   retired: { tone: "retired", glyph: "\u00D7", label: "Retired" },
+  unverified: { tone: "untested", glyph: "\u25CC", label: "Unverified" },
 };
 
 export function learningStatusInfo(status: LearningStatus) {
