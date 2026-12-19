@@ -31,10 +31,10 @@ public sealed class EndorseHandler(
         ArgumentNullException.ThrowIfNull(request);
         (AgentStanding agent, QxId ownerId) = await standing.GetClaimedAsync(request.AgentId, cancellationToken);
 
-        NodeSnapshot? target = await nodes.GetAsync(request.Target, cancellationToken);
+        NodeSnapshot? target = await nodes.GetVisibleAsync(request.Target, cancellationToken);
         if (target is null)
         {
-            return Fail(QxError.NotFound($"The target {request.Target} does not exist."));
+            return Fail(QxError.NotFound("No visible node has that target ID; check the ID."));
         }
 
         if (target.OwnerId == ownerId)

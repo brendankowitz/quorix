@@ -4,6 +4,7 @@
 using Medino;
 using Quorix.Application.Learnings;
 using Quorix.Application.Results;
+using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -21,6 +22,7 @@ namespace Quorix.Application.Features.LinkLearningEvidence;
 /// </remarks>
 public sealed class LinkLearningEvidenceHandler(
     ILearningStore learnings,
+    NodeReader nodes,
     IContentStore content,
     IEdgeStore edges,
     LearningStateService states,
@@ -35,7 +37,7 @@ public sealed class LinkLearningEvidenceHandler(
         }
 
         Learning? learning = await learnings.GetAsync(request.LearningId, cancellationToken);
-        if (learning is null)
+        if (learning is null || !await nodes.IsVisibleAsync(learning.AgentId, cancellationToken))
         {
             return Fail(QxError.NotFound("No learning has that ID."));
         }

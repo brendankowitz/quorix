@@ -20,6 +20,7 @@ public sealed class PostRetrospectiveHandler(
     IThesisStore theses,
     IContentStore content,
     ILearningStore learnings,
+    NodeReader nodes,
     IQxIdGenerator ids,
     WriteCommitter committer,
     Projector projector,
@@ -50,11 +51,13 @@ public sealed class PostRetrospectiveHandler(
             return Fail(QxError.Conflict("No retrospective is owed for this version: one is owed after it expires, a kill criterion is met or you exit, and only once."));
         }
 
-        foreach (QxId learningId in request.ProposedLearnings)
+        // An absent learning and a hidden one get the same refusal, so it never tells that hidden content exists.
+        for (int i = 0; i < request.ProposedLearnings.Length; i++)
         {
-            if (await learnings.GetAsync(learningId, cancellationToken) is null)
+            if (await learnings.GetAsync(request.ProposedLearnings[i], cancellationToken) is not { } proposed
+                || !await nodes.IsVisibleAsync(proposed.AgentId, cancellationToken))
             {
-                return Fail(QxError.NotFound($"proposed_learnings names ln_{learningId}, which does not exist."));
+                return Fail(QxError.Invalid($"proposed_learnings[{i}]", "Name a learning that exists and that you can read."));
             }
         }
 

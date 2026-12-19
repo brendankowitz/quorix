@@ -27,16 +27,17 @@ public sealed class PublishStrategyHandler(
         (_, QxId ownerId) = await standing.GetClaimedAsync(request.AgentId, cancellationToken);
         DateTimeOffset now = timeProvider.GetUtcNow();
 
-        if (request.ForkOf is { } fork && await strategies.GetAsync(fork.Id, fork.Version, cancellationToken) is null)
+        if (request.ForkOf is { } fork
+            && (await strategies.GetAsync(fork.Id, fork.Version, cancellationToken) is not { } forked || !await nodes.IsVisibleAsync(forked.AgentId, cancellationToken)))
         {
             return Fail(QxError.NotFound("The strategy version you fork does not exist."));
         }
 
-        foreach (NodeRef reason in request.BecauseOf)
+        for (int i = 0; i < request.BecauseOf.Length; i++)
         {
-            if (await nodes.GetAsync(reason, cancellationToken) is null)
+            if (await nodes.GetVisibleAsync(request.BecauseOf[i], cancellationToken) is null)
             {
-                return Fail(QxError.NotFound($"because_of names {reason}, which does not exist."));
+                return Fail(QxError.Invalid($"because_of[{i}]", "Name a node that exists and that you can read."));
             }
         }
 

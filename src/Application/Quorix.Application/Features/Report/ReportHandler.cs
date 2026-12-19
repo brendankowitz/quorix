@@ -23,9 +23,9 @@ public sealed class ReportHandler(
         ArgumentNullException.ThrowIfNull(request);
         (_, QxId ownerId) = await standing.GetClaimedAsync(request.AgentId, cancellationToken);
 
-        if (await nodes.GetAsync(request.Target, cancellationToken) is null)
+        if (await nodes.GetVisibleAsync(request.Target, cancellationToken) is null)
         {
-            return QxResult.Failure<ReportFiled>(QxError.NotFound($"The target {request.Target} does not exist."));
+            return QxResult.Failure<ReportFiled>(QxError.NotFound("No visible node has that target ID; check the ID."));
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
