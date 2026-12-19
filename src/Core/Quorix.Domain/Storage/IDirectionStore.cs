@@ -18,14 +18,18 @@ namespace Quorix.Domain.Storage;
 public interface IDirectionStore
 {
     /// <summary>
-    /// Merges <paramref name="entry"/> into the thesis's stored entry: the version part (owner, side, expiry, kill)
-    /// from the later version, a kill of the same version kept once recorded; the hidden decision from the later
-    /// generation. Returns <see cref="AggregateWrite.Stale"/> when the hidden decision was refused (an older
+    /// Merges <paramref name="entry"/> into the thesis's stored entry by <see cref="DirectionMerge"/>: an authoritative
+    /// entry's version part (owner, side, expiry, kill) from the later version, a kill of the same version kept once
+    /// recorded, and a pending side of that version or an earlier one cleared; a provisional entry only records a pending
+    /// side for a later version, beside the committed one; the hidden decision from the later generation. Returns <see cref="AggregateWrite.Stale"/> when the hidden decision was refused (an older
     /// generation, or the same generation deciding the other way) even if the version part was applied, so the
     /// caller reads the standing again.
     /// </summary>
     Task<AggregateWrite> ApplyAsync(DirectionEntry entry, CancellationToken cancellationToken);
 
-    /// <summary>The owner's open sides on the instrument; <see cref="OwnerDirections.None"/> when it has none.</summary>
+    /// <summary>
+    /// The owner's open sides on the instrument, over the committed sides of its contributing theses and their pending
+    /// sides (until each lapses); <see cref="OwnerDirections.None"/> when it has none.
+    /// </summary>
     Task<OwnerDirections> GetOwnerAsync(InstrumentRef instrument, QxId ownerId, CancellationToken cancellationToken);
 }

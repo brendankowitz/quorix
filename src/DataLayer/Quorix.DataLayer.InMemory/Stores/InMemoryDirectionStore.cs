@@ -18,13 +18,7 @@ public sealed class InMemoryDirectionStore(InMemoryDatabase database) : IDirecti
         lock (_db.Gate)
         {
             (InstrumentRef, QxId) key = (entry.Instrument, entry.ThesisId);
-            if (!_db.Directions.TryGetValue(key, out DirectionEntry? stored))
-            {
-                _db.Directions[key] = entry;
-                return Task.FromResult(AggregateWrite.Applied);
-            }
-
-            (DirectionEntry merged, AggregateWrite result) = DirectionMerge.Merge(stored, entry);
+            (DirectionEntry merged, AggregateWrite result) = DirectionMerge.Merge(_db.Directions.GetValueOrDefault(key), entry);
             _db.Directions[key] = merged;
             return Task.FromResult(result);
         }
@@ -34,11 +28,20 @@ public sealed class InMemoryDirectionStore(InMemoryDatabase database) : IDirecti
     {
         lock (_db.Gate)
         {
-            DirectionEntry[] contributing = [.. _db.Directions.Values.Where(e => e.Instrument == instrument && e.OwnerId == ownerId && e.Contributes)];
-            return Task.FromResult(new OwnerDirections(Latest(contributing, MarketSide.Bull), Latest(contributing, MarketSide.Bear)));
+            // Each entry's committed side while it contributes, and its pending side until it lapses.
+            (MarketSide Side, DateTimeOffset Until)[] sides =
+            [
+                .. _db.Directions.Values
+                    .Where(e => e.Instrument == instrument && e.OwnerId == ownerId && e.Contributes)
+                    .Select(e => (e.Side, e.ExpiresAt)),
+                .. _db.Directions.Values
+                    .Where(e => e.Instrument == instrument && e.PendingContributes && e.Pending!.OwnerId == ownerId)
+                    .Select(e => (e.Pending!.Side, e.Pending.Until)),
+            ];
+            return Task.FromResult(new OwnerDirections(Latest(sides, MarketSide.Bull), Latest(sides, MarketSide.Bear)));
         }
     }
 
-    private static DateTimeOffset? Latest(DirectionEntry[] entries, MarketSide side) =>
-        entries.Where(e => e.Side == side).Select(e => (DateTimeOffset?)e.ExpiresAt).Max();
+    private static DateTimeOffset? Latest((MarketSide Side, DateTimeOffset Until)[] sides, MarketSide side) =>
+        sides.Where(s => s.Side == side).Select(s => (DateTimeOffset?)s.Until).Max();
 }

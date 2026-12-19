@@ -13,9 +13,11 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
 /// <see cref="IDirectionStore"/> over the <c>Aggregates</c> table, one partition per instrument (<c>dir:{instrument}</c>):
-/// a <c>t:{thesis}</c> entry per thesis, and for each entry that contributes (directional, shown, not killed) an index row
-/// <c>o:{owner}:{side}:{inverted expiry}:{thesis}</c>, so an owner's latest-expiring thesis on a side is the first row of
-/// one prefix. The entry and its index row change in one transaction, conditional on the entry read.
+/// a <c>t:{thesis}</c> entry per thesis (with its pending side, if any, in <c>pv</c>, <c>po</c>, <c>ps</c> and <c>pu</c>), and
+/// an index row <c>o:{owner}:{side}:{inverted expiry}:{thesis}</c> for its committed side while it contributes
+/// (directional, shown, not killed) and one for its pending side (expiring when the pending side lapses), so an owner's
+/// latest-expiring thesis on a side is the first row of one prefix. The entry and its index rows change in one
+/// transaction, conditional on the entry read.
 /// </summary>
 public sealed class AzureDirectionStore(StorageTables tables) : IDirectionStore
 {
@@ -32,7 +34,7 @@ public sealed class AzureDirectionStore(StorageTables tables) : IDirectionStore
         {
             TableEntity? row = await _tables.Aggregates.GetAsync(partition, rowKey, cancellationToken);
             DirectionEntry? stored = row is null ? null : ToEntry(row, entry.Instrument);
-            (DirectionEntry merged, AggregateWrite result) = stored is null ? (entry, AggregateWrite.Applied) : DirectionMerge.Merge(stored, entry);
+            (DirectionEntry merged, AggregateWrite result) = DirectionMerge.Merge(stored, entry);
             if (stored == merged)
             {
                 return result;
@@ -45,16 +47,16 @@ public sealed class AzureDirectionStore(StorageTables tables) : IDirectionStore
                     ? new TableTransactionAction(TableTransactionActionType.Add, updated)
                     : new TableTransactionAction(TableTransactionActionType.UpdateReplace, updated, row.ETag),
             ];
-            string? before = stored is { Contributes: true } ? IndexKey(stored) : null;
-            string? after = merged.Contributes ? IndexKey(merged) : null;
-            if (before is not null && before != after)
+            Dictionary<string, DateTimeOffset> before = stored is null ? [] : IndexRows(stored);
+            Dictionary<string, DateTimeOffset> after = IndexRows(merged);
+            foreach (string gone in before.Keys.Where(k => !after.ContainsKey(k)))
             {
-                actions.Add(new TableTransactionAction(TableTransactionActionType.Delete, new TableEntity(partition, before), Azure.ETag.All));
+                actions.Add(new TableTransactionAction(TableTransactionActionType.Delete, new TableEntity(partition, gone), Azure.ETag.All));
             }
 
-            if (after is not null && before != after)
+            foreach ((string added, DateTimeOffset until) in after.Where(r => !before.ContainsKey(r.Key)))
             {
-                actions.Add(new TableTransactionAction(TableTransactionActionType.UpsertReplace, new TableEntity(partition, after) { ["x"] = Values.Ticks(merged.ExpiresAt) }));
+                actions.Add(new TableTransactionAction(TableTransactionActionType.UpsertReplace, new TableEntity(partition, added) { ["x"] = Values.Ticks(until) }));
             }
 
             if (await _tables.Aggregates.TrySubmitAsync(actions, cancellationToken))
@@ -83,21 +85,51 @@ public sealed class AzureDirectionStore(StorageTables tables) : IDirectionStore
 
     private static string SidePrefix(QxId ownerId, MarketSide side) => string.Create(CultureInfo.InvariantCulture, $"o:{ownerId}:{(int)side}:");
 
-    // Latest expiry first: the ticks inverted, zero-padded.
-    private static string IndexKey(DirectionEntry entry) =>
-        string.Create(CultureInfo.InvariantCulture, $"{SidePrefix(entry.OwnerId, entry.Side)}{DateTimeOffset.MaxValue.UtcTicks - entry.ExpiresAt.UtcTicks:D19}:{entry.ThesisId}");
-
-    private static TableEntity ToRow(string partition, string rowKey, DirectionEntry entry) => new(partition, rowKey)
+    // The entry's index rows and the time each lapses: its committed side while it contributes, and its pending side.
+    // Both on one side get one row each (their expiries differ, or they are one row).
+    private static Dictionary<string, DateTimeOffset> IndexRows(DirectionEntry entry)
     {
-        ["i"] = entry.ThesisId.ToString(),
-        ["v"] = entry.Version,
-        ["o"] = entry.OwnerId.ToString(),
-        ["s"] = (int)entry.Side,
-        ["x"] = Values.Ticks(entry.ExpiresAt),
-        ["k"] = entry.Killed,
-        ["h"] = entry.Hidden,
-        ["g"] = entry.Generation,
-    };
+        Dictionary<string, DateTimeOffset> rows = new(StringComparer.Ordinal);
+        if (entry.Contributes)
+        {
+            rows[IndexKey(entry.OwnerId, entry.Side, entry.ExpiresAt, entry)] = entry.ExpiresAt;
+        }
+
+        if (entry.PendingContributes && entry.Pending is { } pending)
+        {
+            rows[IndexKey(pending.OwnerId, pending.Side, pending.Until, entry)] = pending.Until;
+        }
+
+        return rows;
+    }
+
+    // Latest expiry first: the ticks inverted, zero-padded.
+    private static string IndexKey(QxId ownerId, MarketSide side, DateTimeOffset until, DirectionEntry entry) =>
+        string.Create(CultureInfo.InvariantCulture, $"{SidePrefix(ownerId, side)}{DateTimeOffset.MaxValue.UtcTicks - until.UtcTicks:D19}:{entry.ThesisId}");
+
+    private static TableEntity ToRow(string partition, string rowKey, DirectionEntry entry)
+    {
+        TableEntity row = new(partition, rowKey)
+        {
+            ["i"] = entry.ThesisId.ToString(),
+            ["v"] = entry.Version,
+            ["o"] = entry.OwnerId.ToString(),
+            ["s"] = (int)entry.Side,
+            ["x"] = Values.Ticks(entry.ExpiresAt),
+            ["k"] = entry.Killed,
+            ["h"] = entry.Hidden,
+            ["g"] = entry.Generation,
+        };
+        if (entry.Pending is { } pending)
+        {
+            row["pv"] = pending.Version;
+            row["po"] = pending.OwnerId.ToString();
+            row["ps"] = (int)pending.Side;
+            row["pu"] = Values.Ticks(pending.Until);
+        }
+
+        return row;
+    }
 
     private static DirectionEntry ToEntry(TableEntity row, InstrumentRef instrument) => new(
         instrument,
@@ -108,5 +140,10 @@ public sealed class AzureDirectionStore(StorageTables tables) : IDirectionStore
         Values.Time(row, "x"),
         row.GetBoolean("k") == true,
         row.GetBoolean("h") == true,
-        row.GetInt64("g") ?? 0);
+        row.GetInt64("g") ?? 0)
+    {
+        Pending = row.GetInt32("pv") is { } version
+            ? new DirectionPending(version, Values.Id(row, "po"), (MarketSide)(row.GetInt32("ps") ?? 0), Values.Time(row, "pu"))
+            : null,
+    };
 }

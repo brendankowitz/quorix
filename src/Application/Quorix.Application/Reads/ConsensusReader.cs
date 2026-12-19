@@ -35,8 +35,9 @@ public sealed class ConsensusReader(PublicTheses theses, IDirectionStore directi
         {
             foreach (QxId owner in ConsensusMath.CandidateOwners(inputs, aboveLiquidityFloor, now, windowDays))
             {
-                // The summary's sides, joined with the listed ones: a thesis whose direction entry has not landed yet
-                // (its projection is still running) is judged from the listing, as before.
+                // The summary's sides, joined with the listed ones, decide only whether the owner is excluded: the
+                // summary includes sides announced for versions still being stored (DirectionEntry.Pending), which may
+                // exclude an owner but never count one, since only listed theses are counted.
                 OwnerDirections summary = await directions.GetOwnerAsync(instrument, owner, cancellationToken);
                 HashSet<Direction> sides = [.. inputs.Where(t => t.Open && t.Thesis.OwnerId == owner)
                     .Select(t => ThesisFacts.DirectionOf(t.Thesis.Action)).OfType<Direction>()];

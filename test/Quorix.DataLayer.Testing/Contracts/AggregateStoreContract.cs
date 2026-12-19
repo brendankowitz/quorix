@@ -203,6 +203,58 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
     }
 
     [Fact]
+    public async Task GivenACommittedBullVersion_WhenABearRevisionIsAnnouncedAndThenReconciledAsBull_ThenTheSummaryShowsOnlyBull()
+    {
+        // Arrange: version 4 is committed bullish; version 5 is announced bearish before its home write.
+        InstrumentRef instrument = InstrumentRef.Create("NYSE", "P" + Samples.Unique(4).ToUpperInvariant());
+        QxId owner = Samples.NewId();
+        DirectionEntry v4 = Entry(instrument, owner, MarketSide.Bull, Samples.Now.AddDays(90)) with { Version = 4 };
+        await Storage.Directions.ApplyAsync(v4, Ct);
+        DirectionEntry announced = v4 with { Version = 5, Side = MarketSide.Bear, ExpiresAt = Samples.Now.AddMinutes(30), Provisional = true };
+
+        // Act
+        await Storage.Directions.ApplyAsync(announced, Ct);
+        OwnerDirections whilePending = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        await Storage.Directions.ApplyAsync(v4 with { Version = 5 }, Ct);
+        OwnerDirections reconciled = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        AggregateWrite lateAnnouncement = await Storage.Directions.ApplyAsync(announced, Ct);
+
+        // Assert: the announcement adds a side beside the committed one, and the stored version replaces it.
+        whilePending.ShouldBe(new OwnerDirections(v4.ExpiresAt, announced.ExpiresAt));
+        reconciled.ShouldBe(new OwnerDirections(v4.ExpiresAt, null));
+        lateAnnouncement.ShouldBe(AggregateWrite.Unchanged, "an announcement of a version already reconciled changes nothing");
+        (await Storage.Directions.GetOwnerAsync(instrument, owner, Ct)).ShouldBe(reconciled);
+    }
+
+    [Fact]
+    public async Task GivenAnAnnouncementForANewThesis_WhenItIsAbandonedOrReconciled_ThenItOnlyEverAddsASideUntilItLapsesOrIsReplaced()
+    {
+        // Arrange
+        InstrumentRef instrument = InstrumentRef.Create("NYSE", "Q" + Samples.Unique(4).ToUpperInvariant());
+        QxId owner = Samples.NewId();
+        DateTimeOffset lapse = Samples.Now.AddMinutes(30);
+        DirectionEntry abandoned = Entry(instrument, owner, MarketSide.Bear, lapse) with { Provisional = true };
+        DirectionEntry published = Entry(instrument, owner, MarketSide.Bull, lapse) with { Provisional = true };
+        DirectionEntry stale = published with { Version = 0, Provisional = false, Side = MarketSide.Bear };
+
+        // Act
+        await Storage.Directions.ApplyAsync(abandoned, Ct);
+        await Storage.Directions.ApplyAsync(published, Ct);
+        OwnerDirections announced = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        await Storage.Directions.ApplyAsync(stale, Ct);
+        OwnerDirections afterOlder = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+        await Storage.Directions.ApplyAsync(published with { Provisional = false, ExpiresAt = Samples.Now.AddDays(60) }, Ct);
+        OwnerDirections committed = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
+
+        // Assert: an announcement lasts no longer than its lapse time, an older reconcile keeps it, the version's
+        // reconcile replaces it.
+        announced.ShouldBe(new OwnerDirections(lapse, lapse));
+        announced.BothSidesAt(lapse).ShouldBeFalse("an abandoned announcement stops counting once it lapses");
+        afterOlder.ShouldBe(announced);
+        committed.ShouldBe(new OwnerDirections(Samples.Now.AddDays(60), lapse));
+    }
+
+    [Fact]
     public async Task GivenAHiddenDecision_WhenAnOlderOrConflictingOneArrives_ThenItIsStaleAndTheNewerOneStands()
     {
         // Arrange

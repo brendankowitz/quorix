@@ -64,12 +64,21 @@ public sealed class ListingReconciler(
     }
 
     /// <summary>
-    /// Writes the direction entry of a version that is about to be stored, before its home write, when the version takes
-    /// a side: the summary then never lacks a side a stored version takes, even while its projection is still running,
-    /// so a consensus read over a cut listing cannot count an owner whose unlisted thesis was just revised to the
-    /// opposite side. Only a side is announced, never its removal (a revision to HOLD lands with the projection), so
-    /// the summary errs towards an extra side: a write that is then refused or abandoned leaves the owner excluded
-    /// rather than counted, until that thesis's next version or its expiry.
+    /// How long an announced side is kept when its version is never reconciled (the write was refused or abandoned):
+    /// <see cref="Features.ReplayAcceptedWrite.ReplayAcceptedWriteHandler.AbandonAfter"/>, by when an accepted write is
+    /// stored and its projection (which reconciles it) has run, or it never will be.
+    /// </summary>
+    public static readonly TimeSpan PendingFor = Features.ReplayAcceptedWrite.ReplayAcceptedWriteHandler.AbandonAfter;
+
+    /// <summary>
+    /// Announces the side of a version that is about to be stored, before its home write, when the version takes a side:
+    /// a provisional entry (<see cref="DirectionEntry.Provisional"/>) that adds the side to the owner's summary beside
+    /// the side the thesis's stored version takes, never in place of it. So while the projection runs, a consensus read
+    /// over a cut listing that cannot see the new version excludes an owner whose unlisted thesis is being revised to
+    /// the opposite side of a listed one, and still excludes one revising away from an opposing side, since that side
+    /// stays until the new version is reconciled. A pending side only ever excludes an owner, never counts one: consensus
+    /// counts only listed theses. Reconciling the stored version replaces it; one whose write is refused or abandoned
+    /// lapses after <see cref="PendingFor"/>.
     /// </summary>
     public async Task AnnounceAsync(Thesis thesis, CancellationToken cancellationToken)
     {
@@ -79,9 +88,13 @@ public sealed class ListingReconciler(
             return;
         }
 
+        DateTimeOffset lapses = timeProvider.GetUtcNow() + PendingFor;
         (bool Hidden, long Generation) decision = await DecideAsync(thesis.AgentId, cancellationToken);
         await directions.ApplyAsync(
-            new DirectionEntry(thesis.Instrument, thesis.Id, thesis.Version, thesis.OwnerId, SideOf(thesis), thesis.ExpiresAt, Killed: false, decision.Hidden, decision.Generation),
+            new DirectionEntry(thesis.Instrument, thesis.Id, thesis.Version, thesis.OwnerId, SideOf(thesis), thesis.ExpiresAt < lapses ? thesis.ExpiresAt : lapses, Killed: false, decision.Hidden, decision.Generation)
+            {
+                Provisional = true,
+            },
             cancellationToken);
     }
 
