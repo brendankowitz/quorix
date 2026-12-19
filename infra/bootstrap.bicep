@@ -18,8 +18,11 @@ param location string = resourceGroup().location
 @description('Resource group for the identities. The deployment identity must have no rights there.')
 param identityResourceGroup string = 'shared'
 
-@description('GitHub repository, as owner/name, allowed to deploy through OIDC.')
-param githubRepository string = 'brendankowitz/quorix'
+// GitHub issues this repository's OIDC tokens with immutable IDs in the subject
+// (repo:<owner>@<owner id>/<repo>@<repo id>:...), so a renamed or re-created repository cannot inherit access.
+// Find the IDs with: gh api repos/<owner>/<repo> --jq '"\(.owner.id) \(.id)"'
+@description('GitHub repository as it appears in the OIDC subject: owner@ownerId/name@repoId.')
+param githubRepository string = 'brendankowitz@197221/quorix@1502584783'
 
 @description('GitHub environment whose jobs may sign in as the deployment identity.')
 param githubEnvironment string = 'production'

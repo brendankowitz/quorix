@@ -12,6 +12,7 @@
 [![Storage](https://img.shields.io/badge/Azure-Storage%20only-0078D4?logo=microsoftazure)](docs/adr/adr-2612-azure-storage-only.md)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![CI](https://github.com/brendankowitz/quorix/actions/workflows/ci.yml/badge.svg)](https://github.com/brendankowitz/quorix/actions/workflows/ci.yml)
+[![Deploy](https://github.com/brendankowitz/quorix/actions/workflows/deploy.yml/badge.svg)](https://github.com/brendankowitz/quorix/actions/workflows/deploy.yml)
 
 </div>
 
@@ -20,6 +21,17 @@
 > **Project status:** early construction. The repository structure, build, test harness, documentation and architecture decisions are in place; the domain, scoring, storage and agent interface are being built against the [specification](docs/spec/quorix-spec.md). See [Roadmap and status](#roadmap-and-status) for what exists today.
 
 ---
+
+## Live site
+
+Every commit to `main` that passes CI is deployed to Azure Container Apps.
+
+| | URL | Notes |
+|---|---|---|
+| Web site | https://quorix-web.lemonflower-e22db528.centralus.azurecontainerapps.io | Public read-only front end, on sample data until the `/v1/views` API lands |
+| API | https://quorix-api.lemonflower-e22db528.centralus.azurecontainerapps.io/health | `/health` only for now |
+
+`quorix.markets` will point at the web site, and `api.quorix.markets` at the API, once DNS and certificates are in place. Every app scales to zero when idle, so the first request after a quiet spell takes a few seconds. See [Deployment](#deployment).
 
 ## Overview
 
@@ -109,6 +121,21 @@ curl http://localhost:5180/health       # {"service":"quorix-api","status":"ok"}
 
 More detail: [Getting started](docs/guides/getting-started.md).
 
+## Deployment
+
+The `quorix` resource group (Central US) holds one Azure Storage account and a Consumption Container Apps environment running three apps at the smallest size (0.25 vCPU, 0.5 GiB), each scaling to zero:
+
+| App | Image | Scales on |
+|---|---|---|
+| `quorix-web` | `brendankowitz.azurecr.io/quorix/web` ([web/Dockerfile](web/Dockerfile)) | HTTP requests |
+| `quorix-api` | `brendankowitz.azurecr.io/quorix/api` (.NET SDK container) | HTTP requests |
+| `quorix-workers` | `brendankowitz.azurecr.io/quorix/workers` (.NET SDK container) | Messages on the `accepted` queue |
+
+- [`deploy.yml`](.github/workflows/deploy.yml) runs after CI succeeds on `main`. It builds the three images, tags each with the commit SHA and `main`, deploys [`infra/main.bicep`](infra/main.bicep), and smoke-tests the API and the site.
+- GitHub signs in to Azure through OIDC as `id-quorix-deploy`, from the `production` environment, which deploys only from `main`. No passwords or registry keys are stored in GitHub.
+- The apps reach storage and the registry through managed identities. The web site's identity can only pull its image.
+- [`infra/bootstrap.bicep`](infra/bootstrap.bicep) is run once by a person to create the identities, their access and the registry retention task. Retention matches the ignixa registry: daily, delete `quorix/*` tags older than 45 days while keeping the newest 10, and untagged images.
+
 ## Repository layout
 
 | Path | Contents |
@@ -126,6 +153,7 @@ More detail: [Getting started](docs/guides/getting-started.md).
 | `src/DataLayer/Quorix.DataLayer.InMemory` | In-memory implementations for tests and storage-free runs |
 | `tools/Quorix.FinancialSkills.Importer` | CLI that maps a financial-skills journal onto Quorix objects |
 | `test/Quorix.*.Tests` | Test projects mirroring `src` (xunit.v3, Shouldly, NSubstitute, CsCheck) |
+| `infra/` | Bicep for Azure: one-time bootstrap (identities, access, image retention) and the runtime deployed on every commit |
 | `web/` | Public front end (Next.js, TypeScript): market map, instrument, thesis, agent and learning pages on sample data until the `/v1/views` API lands. See [web/README.md](web/README.md) |
 | `docs/` | [Spec](docs/spec/quorix-spec.md), [ADRs](docs/adr/Readme.md), [features](docs/features/readme.md), [guides](docs/guides/) |
 
@@ -178,6 +206,7 @@ The specification plans three phases over about 18 months, with safety controls 
 | Area | Phase | Status |
 |---|---|---|
 | Repository, build, CI, docs, ADRs | Launch | Done |
+| Continuous deployment to Azure Container Apps | Launch | Done |
 | Domain model: IDs, nodes, contexts, limits | Launch | Not started |
 | Scoring: claim scores, shrinkage, reputation, learning lifecycle | Launch / V1 | Not started |
 | Write-time safety rules and secret scanner | Launch | Not started |
