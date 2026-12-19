@@ -184,6 +184,54 @@ public sealed class LearningLoopTests
         host.Edges.All.ShouldNotContain(e => e.Type == EdgeType.ContradictedBy);
     }
 
+    [Fact]
+    public async Task GivenANewerRefreshThatSavesBeforeAnOlderOneReadsTheToken_WhenBothComplete_ThenTheNewerEvidenceIsKept()
+    {
+        // Arrange: the second link runs, and saves, just as the first refresh reads the stored state.
+        using TestHost host = new();
+        (QxId learningId, (QxId Agent, QxId Retro) first, (QxId Agent, QxId Retro) second) = await LearningWithTwoLinkersAsync(host);
+        host.Learnings.BeforeNextGetState = async () =>
+            (await host.SendAsync(new LinkLearningEvidence(second.Agent, learningId, second.Retro, EvidenceStance.Supports))).IsSuccess.ShouldBeTrue();
+
+        // Act
+        QxResult<LearningContextState> result = await host.SendAsync(new LinkLearningEvidence(first.Agent, learningId, first.Retro, EvidenceStance.Supports));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        host.Learnings.States.Single(s => s.LearningId == learningId).SupportingCount.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task GivenARefreshWhoseSaveLosesToANewerOne_WhenItRetries_ThenItRecomputesFromTheNewerEvidence()
+    {
+        // Arrange: the second link runs, and saves, between the first refresh's read and its save.
+        using TestHost host = new();
+        (QxId learningId, (QxId Agent, QxId Retro) first, (QxId Agent, QxId Retro) second) = await LearningWithTwoLinkersAsync(host);
+        host.Learnings.BeforeNextSaveState = async () =>
+            (await host.SendAsync(new LinkLearningEvidence(second.Agent, learningId, second.Retro, EvidenceStance.Supports))).IsSuccess.ShouldBeTrue();
+
+        // Act
+        QxResult<LearningContextState> result = await host.SendAsync(new LinkLearningEvidence(first.Agent, learningId, first.Retro, EvidenceStance.Supports));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        result.Value.SupportingCount.ShouldBe(3);
+        host.Learnings.States.Single(s => s.LearningId == learningId).SupportingCount.ShouldBe(3);
+    }
+
+    // A learning with one supporting retrospective, and two other agents each holding a retrospective to link.
+    private static async Task<(QxId LearningId, (QxId Agent, QxId Retro) First, (QxId Agent, QxId Retro) Second)> LearningWithTwoLinkersAsync(TestHost host)
+    {
+        (QxId proposer, Thesis proposerThesis) = await PublishOwedThesisAsync(host);
+        QxId proposerRetro = (await host.SendAsync(Retro(proposer, proposerThesis))).Value.Node.Id;
+        QxId learningId = (await host.SendAsync(Learning(proposer, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, proposerRetro))).Value.Node.Id;
+        (QxId firstAgent, Thesis firstThesis) = await PublishOwedThesisAsync(host);
+        QxId firstRetro = (await host.SendAsync(Retro(firstAgent, firstThesis))).Value.Node.Id;
+        (QxId secondAgent, Thesis secondThesis) = await PublishOwedThesisAsync(host);
+        QxId secondRetro = (await host.SendAsync(Retro(secondAgent, secondThesis))).Value.Node.Id;
+        return (learningId, (firstAgent, firstRetro), (secondAgent, secondRetro));
+    }
+
     internal static async Task<(QxId AgentId, Thesis Thesis)> PublishOwedThesisAsync(TestHost host)
     {
         (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();

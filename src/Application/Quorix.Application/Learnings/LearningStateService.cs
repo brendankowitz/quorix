@@ -30,12 +30,49 @@ public sealed partial class LearningStateService(
     public const int MaxSaveAttempts = 5;
 
     /// <summary>The saved state, or <see cref="QxErrorCodes.DataIntegrity"/> when the stored evidence is inconsistent.</summary>
+    /// <remarks>
+    /// Each attempt reads the stored state's token before it reads the evidence, and a failed conditional
+    /// save starts a new attempt that reads both again. A state computed from evidence older than the
+    /// token it is saved against therefore never replaces a state computed from newer evidence.
+    /// </remarks>
     public async Task<QxResult<LearningContextState>> RefreshAsync(Learning learning, Context context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(learning);
         ArgumentNullException.ThrowIfNull(context);
-        DateTimeOffset now = timeProvider.GetUtcNow();
 
+        for (int attempt = 0; attempt < MaxSaveAttempts; attempt++)
+        {
+            Versioned<LearningContextState>? current = await learnings.GetStateAsync(learning.Id, context.Hash, cancellationToken);
+            DateTimeOffset now = timeProvider.GetUtcNow();
+            IReadOnlyList<RetroEvidence> evidence = await ReadEvidenceAsync(learning, context, cancellationToken);
+
+            LearningAssessment assessment;
+            try
+            {
+                assessment = LearningLifecycle.Evaluate(learning.Direction, evidence, now);
+            }
+            catch (ArgumentException exception)
+            {
+                // The lifecycle refuses a retrospective linked twice with different details. Agents cannot
+                // cause this through the API (the link handler reserves one stance per retrospective), so it
+                // means stored data disagrees with itself: alert operators instead of computing a status from it.
+                LogIntegrityAlert(logger, learning.Id, context.Hash, exception);
+                return QxResult.Failure<LearningContextState>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
+            }
+
+            LearningContextState state = new(learning.Id, context, assessment.Status, assessment.SupportingRetrospectives, assessment.ContradictingRetrospectives, assessment.Reason, now);
+            ConditionalWriteResult result = await learnings.SaveStateAsync(state, current?.Version, cancellationToken);
+            if (result.Status == ConditionalWriteStatus.Updated)
+            {
+                return QxResult.Success(state);
+            }
+        }
+
+        return QxResult.Failure<LearningContextState>(QxError.Conflict("The learning's status changed at the same time; send the request again."));
+    }
+
+    private async Task<IReadOnlyList<RetroEvidence>> ReadEvidenceAsync(Learning learning, Context context, CancellationToken cancellationToken)
+    {
         List<RetroEvidence> evidence = [];
         NodeRef node = new(NodeType.Learning, learning.Id);
         foreach ((EdgeType type, EvidenceStance stance) in new[] { (EdgeType.DerivedFrom, EvidenceStance.Supports), (EdgeType.ContradictedBy, EvidenceStance.Contradicts) })
@@ -58,32 +95,7 @@ public sealed partial class LearningStateService(
             while (token is not null);
         }
 
-        LearningAssessment assessment;
-        try
-        {
-            assessment = LearningLifecycle.Evaluate(learning.Direction, evidence, now);
-        }
-        catch (ArgumentException exception)
-        {
-            // The lifecycle refuses a retrospective linked twice with different details. Agents cannot
-            // cause this through the API (the link handler refuses opposite stances), so it means stored
-            // data disagrees with itself: alert operators instead of computing a status from it.
-            LogIntegrityAlert(logger, learning.Id, context.Hash, exception);
-            return QxResult.Failure<LearningContextState>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
-        }
-
-        LearningContextState state = new(learning.Id, context, assessment.Status, assessment.SupportingRetrospectives, assessment.ContradictingRetrospectives, assessment.Reason, now);
-        for (int attempt = 0; attempt < MaxSaveAttempts; attempt++)
-        {
-            Versioned<LearningContextState>? current = await learnings.GetStateAsync(learning.Id, context.Hash, cancellationToken);
-            ConditionalWriteResult result = await learnings.SaveStateAsync(state, current?.Version, cancellationToken);
-            if (result.Status == ConditionalWriteStatus.Updated)
-            {
-                return QxResult.Success(state);
-            }
-        }
-
-        return QxResult.Failure<LearningContextState>(QxError.Conflict("The learning's status changed at the same time; send the request again."));
+        return evidence;
     }
 
     [LoggerMessage(EventId = 3001, Level = LogLevel.Error, Message = "Data integrity alert: learning {LearningId} has inconsistent evidence in context {ContextHash}.")]

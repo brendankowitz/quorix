@@ -39,31 +39,50 @@ internal sealed class FakeLearningStore : ILearningStore
         }
     }
 
-    public Task<Versioned<LearningContextState>?> GetStateAsync(QxId learningId, string contextHash, CancellationToken cancellationToken)
+    /// <summary>When set, runs once before the next <see cref="GetStateAsync"/> reads, to interleave another request.</summary>
+    public Func<Task>? BeforeNextGetState { get => _beforeNextGetState; set => _beforeNextGetState = value; }
+
+    /// <summary>When set, runs once before the next <see cref="SaveStateAsync"/> writes, to interleave another request.</summary>
+    public Func<Task>? BeforeNextSaveState { get => _beforeNextSaveState; set => _beforeNextSaveState = value; }
+
+    private Func<Task>? _beforeNextGetState;
+    private Func<Task>? _beforeNextSaveState;
+
+    public async Task<Versioned<LearningContextState>?> GetStateAsync(QxId learningId, string contextHash, CancellationToken cancellationToken)
     {
+        if (Interlocked.Exchange(ref _beforeNextGetState, null) is { } before)
+        {
+            await before();
+        }
+
         lock (_gate)
         {
-            return Task.FromResult(_states.GetValueOrDefault((learningId, contextHash)));
+            return _states.GetValueOrDefault((learningId, contextHash));
         }
     }
 
     public Task<Page<LearningContextState>> ListStatesAsync(QxId learningId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         Task.FromResult(new Page<LearningContextState>([.. States.Where(s => s.LearningId == learningId)], null));
 
-    public Task<ConditionalWriteResult> SaveStateAsync(LearningContextState state, VersionToken? expected, CancellationToken cancellationToken)
+    public async Task<ConditionalWriteResult> SaveStateAsync(LearningContextState state, VersionToken? expected, CancellationToken cancellationToken)
     {
+        if (Interlocked.Exchange(ref _beforeNextSaveState, null) is { } before)
+        {
+            await before();
+        }
+
         lock (_gate)
         {
             (QxId, string) key = (state.LearningId, state.Context.Hash);
             bool exists = _states.TryGetValue(key, out Versioned<LearningContextState>? current);
             if ((expected is null && exists) || (expected is { } token && (!exists || current!.Version != token)))
             {
-                return Task.FromResult(exists ? ConditionalWriteResult.PreconditionFailed : ConditionalWriteResult.NotFound);
+                return exists ? ConditionalWriteResult.PreconditionFailed : ConditionalWriteResult.NotFound;
             }
 
             VersionToken next = VersionCounter.Next();
             _states[key] = new Versioned<LearningContextState>(state, next);
-            return Task.FromResult(ConditionalWriteResult.Updated(next));
+            return ConditionalWriteResult.Updated(next);
         }
     }
 
