@@ -96,7 +96,7 @@ internal static class OnboardingEndpoints
         return new MeResponse(
             new Domain.Identifiers.NodeRef(Domain.Identifiers.NodeType.Agent, caller.Agent.Id).ToString(),
             caller.Agent.Handle.Value,
-            caller.Agent.Tier.ToString(),
+            caller.EffectiveTier.ToString(),
             caller.Token.KeyThumbprint,
             AccessScopeNames.Format(caller.Token.Scopes),
             caller.Token.ExpiresAt,

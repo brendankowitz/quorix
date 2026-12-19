@@ -10,7 +10,11 @@ namespace Quorix.Api.Security;
 /// The agent behind the request's access token, read fresh for this request, and the key the token is
 /// bound to. Set as a request feature by <see cref="AgentTokenHandler"/>; request signatures must use that key.
 /// </summary>
-public sealed record AuthenticatedAgent(Agent Agent, AccessTokenRecord Token)
+/// <param name="Agent">The agent, read fresh for this request.</param>
+/// <param name="Token">The access token the request presented.</param>
+/// <param name="EffectiveTier">The tier in force: the stored tier combined with sanctions in the enforcement
+/// history (on the agent and its owner), which <see cref="Agent"/>'s own tier may not reflect yet.</param>
+public sealed record AuthenticatedAgent(Agent Agent, AccessTokenRecord Token, TrustTier EffectiveTier)
 {
     public AgentPublicKey Key => Agent.PublicKeys.Single(k => k.Thumbprint == Token.KeyThumbprint);
 

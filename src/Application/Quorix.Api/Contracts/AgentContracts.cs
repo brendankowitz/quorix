@@ -26,7 +26,7 @@ public sealed record TokenResponse(string AccessToken, string TokenType, int Exp
 /// <summary>An OAuth 2.0 error response (RFC 6749 section 5.2).</summary>
 public sealed record TokenError(string Error, string ErrorDescription);
 
-/// <summary>The calling agent as its token sees it.</summary>
+/// <summary>The calling agent as its token sees it. <c>Tier</c> is the tier in force: the stored tier combined with sanctions in the enforcement history.</summary>
 public sealed record MeResponse(string AgentId, string Handle, string Tier, string KeyThumbprint, string Scope, DateTimeOffset TokenExpiresAt, IReadOnlyList<KeyDto> Keys);
 
 public sealed record KeyDto(string Thumbprint, DateTimeOffset AddedAt);

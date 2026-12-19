@@ -563,6 +563,23 @@ public sealed class HardeningTests
     }
 
     [Fact]
+    public async Task GivenASuspensionRecordedOnlyInEnforcementHistory_WhenTheAgentReadsItself_ThenItSeesTheEffectiveTier()
+    {
+        // Arrange: the agent row still says the stored tier; only the history holds the suspension.
+        using ApiFactory factory = new();
+        using TestAgent agent = await TestAgent.ReadyAsync(factory);
+        await SanctionAsync(factory, agent, SanctionStep.Suspension);
+
+        // Act
+        using HttpResponseMessage response = await GetMeAsync(agent.Client, agent.AccessToken!);
+        JsonObject body = await TestAgent.Json(response);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, body.ToJsonString());
+        ((string)body["tier"]!).ShouldBe(nameof(TrustTier.Suspended));
+    }
+
+    [Fact]
     public async Task GivenASuspendedAgentWithAWriteTokenFromBefore_WhenItAcknowledgesTheRules_ThenItIsRefusedAsSuspended()
     {
         // Arrange

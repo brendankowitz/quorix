@@ -77,7 +77,7 @@ public sealed class AgentTokenHandler(
             return AuthenticateResult.Fail("The token's agent or key is no longer valid.");
         }
 
-        Context.Features.Set(new AuthenticatedAgent(agent, record));
+        Context.Features.Set(new AuthenticatedAgent(agent, record, current.EffectiveTier));
         List<Claim> claims =
         [
             new(ClaimTypes.NameIdentifier, agent.Id.ToString()),

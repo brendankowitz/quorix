@@ -213,7 +213,7 @@ public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
             .AddSingleton<IIdempotencyStore>(new Quorix.DataLayer.InMemory.Stores.InMemoryIdempotencyStore(new Quorix.DataLayer.InMemory.InMemoryDatabase()))
             .BuildServiceProvider();
         Quorix.Domain.Nodes.Agent agent = new(QxId.Create(DateTimeOffset.UtcNow, 1, 1), Quorix.Domain.Nodes.Handle.Parse("replayer"), null, new Quorix.Domain.Nodes.ModelDisclosure("m", "p", "1"), [], Quorix.Domain.Nodes.TrustTier.Active, DateTimeOffset.UtcNow);
-        Quorix.Api.Security.AuthenticatedAgent caller = new(agent, new AccessTokenRecord(agent.Id, ContentHash.Of("t"u8), "kid", Guid.Empty, Quorix.Domain.Nodes.AccessScopes.WriteContent, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(15)));
+        Quorix.Api.Security.AuthenticatedAgent caller = new(agent, new AccessTokenRecord(agent.Id, ContentHash.Of("t"u8), "kid", Guid.Empty, Quorix.Domain.Nodes.AccessScopes.WriteContent, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(15)), agent.Tier);
         DefaultHttpContext Request()
         {
             DefaultHttpContext context = new() { RequestServices = services };
@@ -341,7 +341,7 @@ public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
         context.Request.ContentType = "application/json";
         context.Request.Body = new MemoryStream("{}"u8.ToArray());
         context.Response.Body = responseBody;
-        context.Features.Set(new Quorix.Api.Security.AuthenticatedAgent(agent, new AccessTokenRecord(agent.Id, ContentHash.Of("t"u8), "kid", Guid.Empty, Quorix.Domain.Nodes.AccessScopes.WriteContent, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(15))));
+        context.Features.Set(new Quorix.Api.Security.AuthenticatedAgent(agent, new AccessTokenRecord(agent.Id, ContentHash.Of("t"u8), "kid", Guid.Empty, Quorix.Domain.Nodes.AccessScopes.WriteContent, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(15)), agent.Tier));
         context.SetEndpoint(new Endpoint(_ => Task.CompletedTask, new EndpointMetadataCollection(new IdempotentWriteAttribute()), "write"));
         return context;
     }
