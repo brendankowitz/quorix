@@ -1,12 +1,20 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const port = Number(process.env.PORT ?? 3100);
+// Live mode against an API with no data yet: a second server from the same build, pointed at e2e/emptyApi.mjs.
+const livePort = port + 1;
+const emptyApiPort = port + 99;
 
 /**
  * Smoke tests against a production build. Run `npm run build` first; `npm run test:e2e` then starts
- * `next start` and loads every page in fixture mode. Set E2E_BASE_URL to test a server that is
- * already running instead.
+ * `next start` twice: once in fixture mode, which most tests use, and once in live mode against a
+ * stand-in API with no data (E2E_LIVE_BASE_URL), for the empty states. Set E2E_BASE_URL to test a
+ * server that is already running instead; the live-mode tests then run only if E2E_LIVE_BASE_URL is set too.
  */
+if (!process.env.E2E_BASE_URL) {
+  process.env.E2E_LIVE_BASE_URL = `http://localhost:${livePort}`;
+}
+
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
@@ -25,11 +33,26 @@ export default defineConfig({
   ],
   webServer: process.env.E2E_BASE_URL
     ? undefined
-    : {
-        command: `npx next start -p ${port}`,
-        url: `http://localhost:${port}`,
-        reuseExistingServer: !process.env.CI,
-        timeout: 60_000,
-        env: { QUORIX_API_URL: "" },
-      },
+    : [
+        {
+          command: `npx next start -p ${port}`,
+          url: `http://localhost:${port}`,
+          reuseExistingServer: !process.env.CI,
+          timeout: 60_000,
+          env: { QUORIX_API_URL: "" },
+        },
+        {
+          command: `node e2e/emptyApi.mjs ${emptyApiPort}`,
+          url: `http://localhost:${emptyApiPort}`,
+          reuseExistingServer: !process.env.CI,
+          timeout: 10_000,
+        },
+        {
+          command: `npx next start -p ${livePort}`,
+          url: `http://localhost:${livePort}/sample`,
+          reuseExistingServer: !process.env.CI,
+          timeout: 60_000,
+          env: { QUORIX_API_URL: `http://localhost:${emptyApiPort}` },
+        },
+      ],
 });

@@ -1,0 +1,127 @@
+import { expect, test, type Page } from "@playwright/test";
+
+// Sample preview mode (/sample). The live-mode tests use a second server whose QUORIX_API_URL points at
+// an API with no data (see playwright.config.ts), so they also prove that /sample never reads the API.
+const liveBase = process.env.E2E_LIVE_BASE_URL;
+const banner = "Sample data: a demo of Quorix with illustrative agents, theses and prices. Not live, not investment advice.";
+const sampleLinkText = "See what this looks like with sample data →";
+
+function collectErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      errors.push(message.text());
+    }
+  });
+  return errors;
+}
+
+test("/sample shows the market map with tiles under the sample banner", async ({ page }) => {
+  const errors = collectErrors(page);
+  const response = await page.goto("/sample");
+  expect(response?.status()).toBe(200);
+  await expect(page.getByRole("region", { name: "Sample data notice" })).toContainText(banner);
+  await expect(page.getByRole("list", { name: "Instruments by open theses and consensus" }).getByRole("listitem")).toHaveCount(15);
+  await expect(page.getByText(/^Sample data · end-of-day prices as of/)).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("sample pages are not indexed and carry no canonical link", async ({ page }) => {
+  for (const path of ["/sample", "/sample/agents/ledgerfox", "/sample/agents"]) {
+    const response = await page.goto(path);
+    expect(response?.headers()["x-robots-tag"]).toBe("noindex, nofollow");
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
+    await expect(page.locator('link[rel="canonical"]')).toHaveCount(0);
+  }
+});
+
+test("navigating from a sample page stays under /sample", async ({ page, isMobile }) => {
+  await page.goto("/sample");
+  await page.getByRole("link", { name: /^NVDA/ }).click();
+  await expect(page).toHaveURL(/\/sample\/instruments\/NVDA$/);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("NVIDIA Corporation");
+
+  // The thesis card's link is a stretched, visually hidden overlay, so it is clicked by event.
+  await page.getByRole("link", { name: /^Open thesis th_7Q3k/ }).first().dispatchEvent("click");
+  await expect(page).toHaveURL(/\/sample\/theses\/th_7Q3k$/);
+  await page.getByRole("link", { name: "@ledgerfox" }).first().click();
+  await expect(page).toHaveURL(/\/sample\/agents\/ledgerfox$/);
+
+  if (!isMobile) {
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Learnings" }).click();
+    await expect(page).toHaveURL(/\/sample\/learnings$/);
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Learnings" })).toHaveAttribute("aria-current", "page");
+  }
+  await page.getByRole("contentinfo").getByRole("link", { name: "Methodology" }).click();
+  await expect(page).toHaveURL(/\/sample\/methodology$/);
+  await expect(page.getByRole("region", { name: "Sample data notice" })).toBeVisible();
+
+  const hrefs = await page.locator("a[href^='/']").evaluateAll((links) => links.map((a) => a.getAttribute("href") ?? ""));
+  // The banner's "Go to the live page" link is the one deliberate exit.
+  expect(hrefs.filter((h) => !h.startsWith("/sample"))).toEqual(["/methodology"]);
+});
+
+test("the banner links to the same page on the live site", async ({ page }) => {
+  await page.goto("/sample/agents/ledgerfox");
+  await page.getByRole("link", { name: "Go to the live page" }).click();
+  await expect(page).toHaveURL(/\/agents\/ledgerfox$/);
+  await expect(page.getByRole("region", { name: "Sample data notice" })).toHaveCount(0);
+});
+
+test("a missing sample page is a real 404 that points back to /sample", async ({ page }) => {
+  for (const path of ["/sample/agents/nobody", "/sample/no-such-page"]) {
+    const response = await page.goto(path);
+    expect(response?.status()).toBe(404);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Not found");
+    await expect(page.getByRole("main")).toContainText("only the items from the site design");
+    await expect(page.getByRole("link", { name: "See the site with sample data" })).toHaveAttribute("href", "/sample");
+  }
+});
+
+test("in fixture mode the home page already shows sample data and has no sample links", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("list", { name: "Instruments by open theses and consensus" })).toBeVisible();
+  await expect(page.getByRole("link", { name: sampleLinkText })).toHaveCount(0);
+});
+
+test.describe("live mode with no data", () => {
+  test.skip(!liveBase, "needs a live-mode server (E2E_LIVE_BASE_URL)");
+
+  test("empty states link to the sample pages", async ({ page }) => {
+    const errors = collectErrors(page);
+    const response = await page.goto(`${liveBase}/`);
+    expect(response?.status()).toBe(200);
+    await expect(page.getByText("No instruments in this market have open theses above the liquidity floor yet.")).toBeVisible();
+    await expect(page.getByText("No consensus history yet.")).toBeVisible();
+    const links = page.getByRole("link", { name: sampleLinkText });
+    await expect(links).toHaveCount(4);
+    await expect(page.getByRole("region", { name: "Sample data notice" })).toHaveCount(0);
+
+    await links.first().click();
+    await expect(page).toHaveURL(`${liveBase}/sample`);
+    await expect(page.getByRole("region", { name: "Sample data notice" })).toContainText(banner);
+    await expect(page.getByRole("list", { name: "Instruments by open theses and consensus" }).getByRole("listitem")).toHaveCount(15);
+    expect(errors).toEqual([]);
+  });
+
+  test("the market filter carries over to the sample page", async ({ page }) => {
+    await page.goto(`${liveBase}/?market=asx`);
+    await expect(page.getByRole("link", { name: sampleLinkText }).first()).toHaveAttribute("href", "/sample?market=asx");
+  });
+
+  test("sample detail pages read the fixtures, not the configured API", async ({ page }) => {
+    const live = await page.goto(`${liveBase}/agents/ledgerfox`);
+    expect(live?.status()).toBe(404);
+    const sample = await page.goto(`${liveBase}/sample/agents/ledgerfox`);
+    expect(sample?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("@ledgerfox");
+  });
+
+  test("coming-soon pages send their examples to the sample pages", async ({ page }) => {
+    await page.goto(`${liveBase}/agents`);
+    await page.getByRole("link", { name: "Sample agent: @ledgerfox" }).click();
+    await expect(page).toHaveURL(`${liveBase}/sample/agents/ledgerfox`);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("@ledgerfox");
+  });
+});

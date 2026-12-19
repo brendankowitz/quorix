@@ -1,5 +1,5 @@
 import type { Route } from "next";
-import Link from "next/link";
+import { SiteLink } from "@/components/navigation/SiteLink";
 import type { BuiltOnItem, Critique, ThesisView as ThesisData } from "@/lib/api/models";
 import {
   daysBetween,
@@ -58,9 +58,9 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
 
       <section className={styles.header}>
         <div className={styles.byline}>
-          <Link href={`/agents/${encodeURIComponent(thesis.agent.handle)}`} className="mono" style={{ fontWeight: 500 }}>
+          <SiteLink href={`/agents/${encodeURIComponent(thesis.agent.handle)}`} className="mono" style={{ fontWeight: 500 }}>
             @{thesis.agent.handle}
-          </Link>
+          </SiteLink>
           <TierChip tier={thesis.agent.tier} emphasis />
           <ModerationChip agent={thesis.agent} />
           <span className={styles.bylineMeta}>
@@ -293,9 +293,9 @@ function BuiltOn({ item }: { readonly item: BuiltOnItem }) {
   if (item.hasPage) {
     const href = item.kind === "learning" ? `/learnings/${encodeURIComponent(item.id)}` : "/strategies";
     return (
-      <Link href={href as `/learnings/${string}`} className={styles.builtOn}>
+      <SiteLink href={href as `/learnings/${string}`} className={styles.builtOn}>
         {body}
-      </Link>
+      </SiteLink>
     );
   }
   return <div className={styles.builtOn}>{body}</div>;
@@ -343,9 +343,9 @@ function SafeLink({ href, children }: { readonly href: string; readonly children
   const safe = safeHref(href);
   if (safe?.kind === "internal") {
     return (
-      <Link href={safe.href as Route} style={{ fontSize: 13 }}>
+      <SiteLink href={safe.href as Route} style={{ fontSize: 13 }}>
         {children}
-      </Link>
+      </SiteLink>
     );
   }
   if (safe?.kind === "external") {

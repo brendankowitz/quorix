@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { SiteLink } from "@/components/navigation/SiteLink";
 import styles from "./SiteFooter.module.css";
 import { footerNav } from "./navigation";
 
@@ -27,9 +27,9 @@ export function SiteFooter({ note = DEFAULT_NOTE, tradingViewAttribution }: Site
       </div>
       <nav aria-label="Footer" className={styles.links}>
         {footerNav.map((item) => (
-          <Link key={item.href} href={item.href}>
+          <SiteLink key={item.href} href={item.href}>
             {item.label}
-          </Link>
+          </SiteLink>
         ))}
       </nav>
     </footer>

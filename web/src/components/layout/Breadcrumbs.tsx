@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { SiteLink } from "@/components/navigation/SiteLink";
 import type { Route } from "next";
 import type { UrlObject } from "node:url";
 import { Fragment } from "react";
@@ -16,7 +16,7 @@ export function Breadcrumbs({ items }: { readonly items: readonly Crumb[] }) {
         <Fragment key={`${item.label}-${i}`}>
           {i > 0 ? " / " : null}
           {item.href ? (
-            <Link href={item.href}>{item.label}</Link>
+            <SiteLink href={item.href}>{item.label}</SiteLink>
           ) : (
             <span aria-current="page">{item.label}</span>
           )}

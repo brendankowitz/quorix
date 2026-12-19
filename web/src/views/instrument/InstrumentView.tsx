@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { SiteLink } from "@/components/navigation/SiteLink";
 import type { Consensus, InstrumentView as InstrumentData, ThesisCard as ThesisCardData, ThesisMarker } from "@/lib/api/models";
 import { formatCount, formatAtLeast, formatDate, formatMonthYear, formatPercent, formatPrice, formatProbability, formatQuantity, formatSigned, formatSpread, microsToNumber } from "@/lib/format";
 import { targetScale } from "@/lib/consensus";
@@ -139,9 +139,9 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
                 m.reputation === null ? "Not computed" : formatCount(m.reputation),
                 m.counted ? "Yes" : "No",
                 m.hasPage ? (
-                  <Link key={m.thesisId} href={`/theses/${encodeURIComponent(m.thesisId)}`} className="mono">
+                  <SiteLink key={m.thesisId} href={`/theses/${encodeURIComponent(m.thesisId)}`} className="mono">
                     {m.thesisId}
-                  </Link>
+                  </SiteLink>
                 ) : (
                   <span key={m.thesisId} className="mono">
                     {m.thesisId}
@@ -387,11 +387,11 @@ function ThesisColumn({
             {t.entryMicros === null ? null : ` · entry ${formatPrice(t.entryMicros, currency)}`}
           </div>
           {t.hasPage ? (
-            <Link href={`/theses/${encodeURIComponent(t.id)}`} className={styles.stretched}>
+            <SiteLink href={`/theses/${encodeURIComponent(t.id)}`} className={styles.stretched}>
               <span className="visually-hidden">
                 Open thesis {t.id} by @{t.agent.handle}: {t.action} {t.horizonMonths} months
               </span>
-            </Link>
+            </SiteLink>
           ) : null}
         </article>
       ))}

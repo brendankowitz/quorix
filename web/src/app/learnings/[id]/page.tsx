@@ -1,26 +1,13 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
-import { loadLearning } from "@/lib/api/loaders";
-import { safeDecode } from "@/lib/routeParams";
-import { LearningView } from "@/views/learning/LearningView";
+import { learningMetadata, renderLearningPage } from "@/app/_routes/detailPages";
 
 // Rendered per request (params are runtime data and nothing is fetched at build); data is cached in the loader.
 export const instant = false;
 
 export async function generateMetadata({ params }: PageProps<"/learnings/[id]">): Promise<Metadata> {
-  const id = safeDecode((await params).id);
-  const learning = id === null ? null : await loadLearning(id);
-  return { title: learning ? `Learning ${learning.id}` : "Learning not found" };
+  return learningMetadata("configured", (await params).id);
 }
 
-export default async function LearningPage({ params }: PageProps<"/learnings/[id]">) {
-  const id = safeDecode((await params).id);
-  if (id === null) {
-    notFound();
-  }
-  const learning = await loadLearning(id);
-  if (!learning) {
-    notFound();
-  }
-  return <LearningView learning={learning} />;
+export default async function Page({ params }: PageProps<"/learnings/[id]">) {
+  return renderLearningPage("configured", (await params).id);
 }

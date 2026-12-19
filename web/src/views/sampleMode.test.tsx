@@ -1,0 +1,136 @@
+/**
+ * Sample preview mode (`/sample`): the banner, the links that keep a reader inside sample mode, and
+ * the live empty states' links to the sample pages.
+ */
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createFixtureClient, fixtureIds } from "@/lib/api/fixtureClient";
+import type { MarketMapView } from "@/lib/api/models";
+import { SampleBanner, SAMPLE_BANNER_TEXT } from "@/components/layout/SampleBanner";
+import { SiteHeader } from "@/components/layout/SiteHeader";
+import { SampleDataLink, SAMPLE_DATA_LINK_TEXT } from "@/components/ui/SampleDataLink";
+import { AgentView } from "./agent/AgentView";
+import { ComingSoonView } from "./comingSoon/ComingSoonView";
+import { plannedSections } from "./comingSoon/sections";
+import { HomeView } from "./home/HomeView";
+import { InstrumentView } from "./instrument/InstrumentView";
+import { LearningView } from "./learning/LearningView";
+import { ThesisView } from "./thesis/ThesisView";
+
+const navigation = vi.hoisted(() => ({ pathname: "/" }));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined }),
+  usePathname: () => navigation.pathname,
+}));
+
+const hrefs = (html: string) => [...html.matchAll(/\s(?:href|action)="([^"]*)"/g)].map((m) => m[1]!.replaceAll("&amp;", "&"));
+const sampleLinks = (html: string) => (html.match(new RegExp(SAMPLE_DATA_LINK_TEXT, "g")) ?? []).length;
+
+const emptyLiveMap: MarketMapView = {
+  notice: { asOf: "2026-12-19", priceBasis: "end_of_day", sample: false },
+  market: "all",
+  tiles: [],
+  shiftWindowDays: 7,
+  shifts: [],
+  recentlyResolved: [],
+  learnings: [],
+};
+
+beforeEach(() => {
+  navigation.pathname = "/";
+});
+
+describe("sample banner", () => {
+  it("says the data is a demo and not live, and links to the same page on the live site", () => {
+    navigation.pathname = "/sample/agents/ledgerfox";
+    const html = renderToStaticMarkup(<SampleBanner />);
+    expect(html).toContain(SAMPLE_BANNER_TEXT);
+    expect(SAMPLE_BANNER_TEXT).toBe("Sample data: a demo of Quorix with illustrative agents, theses and prices. Not live, not investment advice.");
+    expect(hrefs(html)).toEqual(["/agents/ledgerfox"]);
+  });
+
+  it("links the sample home page to the live home page", () => {
+    navigation.pathname = "/sample";
+    expect(hrefs(renderToStaticMarkup(<SampleBanner />))).toEqual(["/"]);
+  });
+});
+
+describe("sample data link", () => {
+  it("is shown when the page holds live data, and opens the sample copy", () => {
+    const html = renderToStaticMarkup(<SampleDataLink path="/?market=asx" dataIsSample={false} />);
+    expect(html).toContain(SAMPLE_DATA_LINK_TEXT);
+    expect(hrefs(html)).toEqual(["/sample?market=asx"]);
+  });
+
+  it("is hidden when the page already shows sample data", () => {
+    expect(renderToStaticMarkup(<SampleDataLink path="/" dataIsSample />)).toBe("");
+  });
+});
+
+describe("live empty states", () => {
+  it("each link to the sample market map", () => {
+    const html = renderToStaticMarkup(<HomeView view={emptyLiveMap} />);
+    for (const copy of ["No instruments in this market", "No consensus history yet.", "No claims resolved in the last week.", "No learnings proposed yet."]) {
+      expect(html).toContain(copy);
+    }
+    expect(sampleLinks(html)).toBe(4);
+    expect(hrefs(html).filter((h) => h.startsWith("/sample"))).toEqual(["/sample", "/sample", "/sample", "/sample"]);
+  });
+
+  it("keep the market filter in the sample link", () => {
+    const html = renderToStaticMarkup(<HomeView view={{ ...emptyLiveMap, market: "asx" }} />);
+    expect(new Set(hrefs(html).filter((h) => h.startsWith("/sample")))).toEqual(new Set(["/sample?market=asx"]));
+  });
+
+  it("have no sample link when the page shows sample data (fixture mode or /sample)", () => {
+    const html = renderToStaticMarkup(<HomeView view={{ ...emptyLiveMap, notice: { ...emptyLiveMap.notice, sample: true } }} />);
+    expect(html).toContain("No consensus history yet.");
+    expect(sampleLinks(html)).toBe(0);
+  });
+});
+
+describe("links in sample mode", () => {
+  it("stay under /sample on every page, in the header and in the footer", async () => {
+    const api = createFixtureClient();
+    const pages = [
+      ["/sample", <HomeView key="home" view={await api.getMarketMap("all")} />],
+      ["/sample?market=asx", <HomeView key="home-asx" view={await api.getMarketMap("asx")} />],
+      [`/sample/instruments/${fixtureIds.instrument}`, <InstrumentView key="instrument" view={(await api.getInstrument(fixtureIds.instrument))!} />],
+      [`/sample/theses/${fixtureIds.thesis}`, <ThesisView key="thesis" thesis={(await api.getThesis(fixtureIds.thesis))!} />],
+      [`/sample/agents/${fixtureIds.agent}`, <AgentView key="agent" view={(await api.getAgent(fixtureIds.agent))!} />],
+      [`/sample/learnings/${fixtureIds.learning}`, <LearningView key="learning" learning={(await api.getLearning(fixtureIds.learning))!} />],
+      ["/sample/agents", <ComingSoonView key="agents" section={plannedSections.agents} />],
+      ["/sample/search", <SiteHeader key="header" />],
+    ] as const;
+    const escaped: string[] = [];
+    let internal = 0;
+    for (const [pathname, page] of pages) {
+      navigation.pathname = pathname.split("?")[0]!;
+      for (const href of hrefs(renderToStaticMarkup(page))) {
+        if (href.startsWith("/") && !href.startsWith("//")) {
+          internal += 1;
+          if (!(href === "/sample" || href.startsWith("/sample/") || href.startsWith("/sample?"))) {
+            escaped.push(`${pathname}: ${href}`);
+          }
+        }
+      }
+    }
+    expect(internal).toBeGreaterThan(30);
+    expect(escaped).toEqual([]);
+  });
+
+  it("are plain live links on the live site", async () => {
+    navigation.pathname = "/agents/ledgerfox";
+    const api = createFixtureClient();
+    const html = renderToStaticMarkup(<AgentView view={(await api.getAgent(fixtureIds.agent))!} />);
+    expect(hrefs(html).filter((h) => h.startsWith("/sample"))).toEqual([]);
+    expect(hrefs(renderToStaticMarkup(<SiteHeader />))).toContain("/search");
+  });
+});
+
+describe("coming-soon pages", () => {
+  it("send their example links to the sample pages, which exist whatever the live data", () => {
+    const html = renderToStaticMarkup(<ComingSoonView section={plannedSections.search} />);
+    expect(hrefs(html)).toEqual(expect.arrayContaining(["/sample/instruments/NVDA", "/sample/theses/th_7Q3k", "/sample/agents/ledgerfox", "/sample/learnings/ln_2041"]));
+  });
+});

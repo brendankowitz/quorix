@@ -6,8 +6,8 @@ describe("fixture client", () => {
   const api = createFixtureClient();
 
   it("is chosen when QUORIX_API_URL is unset or blank", () => {
-    expect(getQuorixApi({}).mode).toBe("fixtures");
-    expect(getQuorixApi({ QUORIX_API_URL: "  " }).mode).toBe("fixtures");
+    expect(getQuorixApi("configured", {}).mode).toBe("fixtures");
+    expect(getQuorixApi("configured", { QUORIX_API_URL: "  " }).mode).toBe("fixtures");
   });
 
   it("reproduces the design's market map totals", async () => {

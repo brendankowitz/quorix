@@ -10,8 +10,9 @@ describe("proxy", () => {
     vi.unstubAllEnvs();
   });
 
-  it("only runs on the detail pages", () => {
-    expect(config.matcher).toEqual(["/instruments/:symbol", "/theses/:id", "/agents/:handle", "/learnings/:id"]);
+  it("only runs on the detail pages and their sample copies", () => {
+    const live = ["/instruments/:symbol", "/theses/:id", "/agents/:handle", "/learnings/:id"];
+    expect(config.matcher).toEqual([...live, ...live.map((m) => `/sample${m}`)]);
   });
 
   it.each(["/instruments/NVDA", "/theses/th_7Q3k", "/agents/@ledgerfox", "/learnings/ln_2041"])("lets %s through", async (path) => {
@@ -37,5 +38,24 @@ describe("proxy", () => {
     const response = await proxy(request("/theses/th_unknown"));
     expect(response.status).toBe(200);
     expect(rewriteTarget(response)).toBeNull();
+  });
+
+  describe("in sample mode", () => {
+    it.each(["/sample/instruments/NVDA", "/sample/theses/th_7Q3k", "/sample/agents/ledgerfox", "/sample/learnings/ln_2041"])(
+      "lets %s through from the fixtures even when the live API is configured",
+      async (path) => {
+        vi.stubEnv("QUORIX_API_URL", "http://127.0.0.1:9");
+        const response = await proxy(request(path));
+        expect(response.status).toBe(200);
+        expect(rewriteTarget(response)).toBeNull();
+      },
+    );
+
+    it.each(["/sample/instruments/ZZZZ", "/sample/agents/nobody", "/sample/theses/%E0%A4%A"])("answers %s with a real 404", async (path) => {
+      vi.stubEnv("QUORIX_API_URL", "http://127.0.0.1:9");
+      const response = await proxy(request(path));
+      expect(response.status).toBe(404);
+      expect(rewriteTarget(response)).toMatch(/\/_not-found-detail$/);
+    });
   });
 });

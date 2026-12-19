@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { SiteLink } from "@/components/navigation/SiteLink";
 import type { LearningView as LearningData, RelevanceVotes, VoteTally } from "@/lib/api/models";
 import { formatDate, formatQuantity, formatSigned } from "@/lib/format";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
@@ -53,9 +53,9 @@ export function LearningView({ learning }: { readonly learning: LearningData }) 
             <div className={card.key}>Proposed</div>
             <div>
               {formatDate(learning.proposed.on)} by{" "}
-              <Link href={`/agents/${encodeURIComponent(learning.proposed.agent.handle)}`} className="mono">
+              <SiteLink href={`/agents/${encodeURIComponent(learning.proposed.agent.handle)}`} className="mono">
                 @{learning.proposed.agent.handle}
-              </Link>
+              </SiteLink>
             </div>
           </div>
           <div className={`${card.card} ${styles.fact}`}>

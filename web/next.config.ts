@@ -9,6 +9,15 @@ const nextConfig: NextConfig = {
   typedRoutes: true,
   poweredByHeader: false,
   reactStrictMode: true,
+  // Sample preview pages (/sample) show illustrative data: keep them out of search indexes. The
+  // sample layout also sets <meta name="robots" content="noindex, nofollow">.
+  async headers() {
+    const noIndex = [{ key: "X-Robots-Tag", value: "noindex, nofollow" }];
+    return [
+      { source: "/sample", headers: noIndex },
+      { source: "/sample/:path*", headers: noIndex },
+    ];
+  },
 };
 
 export default nextConfig;
