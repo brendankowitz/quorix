@@ -78,6 +78,50 @@ public sealed class InstanceSlotLeaserTests
     }
 
     [Fact]
+    public async Task GivenATimestampPickedUnderTheLostSlot_WhenAnotherSlotIsClaimedMeanwhile_ThenTheOldTimestampIsRefused()
+    {
+        // Arrange: a minter picks its millisecond while slot A is held, then stalls.
+        FakeTimeProvider clock = new(Start);
+        FakeInstanceSlotStore store = new();
+        InstanceSlotLeaser leaser = Leaser(store, clock);
+        await leaser.TickAsync(Ct);
+        leaser.TryGetInstance(out int first).ShouldBeTrue();
+        DateTimeOffset picked = clock.GetUtcNow().AddSeconds(1);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        store.Steal(InstanceSlotLeaser.Pool, first, Start.AddHours(1));
+
+        // Act: meanwhile slot A is lost and slot B is claimed; B's previous holder may have used that millisecond.
+        clock.Advance(InstanceSlotLeaser.RenewEvery);
+        await leaser.TickAsync(Ct);
+        bool stale = leaser.TryGetInstance(picked, out _);
+        bool fresh = leaser.TryGetInstance(clock.GetUtcNow(), out int second);
+
+        // Assert
+        stale.ShouldBeFalse();
+        fresh.ShouldBeTrue();
+        second.ShouldNotBe(first);
+    }
+
+    [Fact]
+    public async Task GivenRenewals_WhenATimestampFromBeforeTheRenewalIsChecked_ThenItIsStillAccepted()
+    {
+        // Arrange
+        FakeTimeProvider clock = new(Start);
+        FakeInstanceSlotStore store = new();
+        InstanceSlotLeaser leaser = Leaser(store, clock);
+        await leaser.TickAsync(Ct);
+        DateTimeOffset picked = clock.GetUtcNow();
+
+        // Act
+        clock.Advance(InstanceSlotLeaser.RenewEvery);
+        await leaser.TickAsync(Ct);
+
+        // Assert: a renewal keeps the acquisition's valid-from.
+        leaser.TryGetInstance(picked, out _).ShouldBeTrue();
+        leaser.TryGetInstance(picked.AddMilliseconds(-1), out _).ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task GivenHealthyRenewals_WhenTimePasses_ThenTheInstanceIsKept()
     {
         // Arrange

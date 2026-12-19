@@ -19,6 +19,9 @@ namespace Quorix.Application.Infrastructure;
 /// between them up to the margin; and because IDs carry their millisecond, the two never overlap.</item>
 /// <item>A renewal refused because the row changed means the slot was lost: minting stops at once and the
 /// next tick claims a free slot. With all 16 slots held, the process holds none and stays unready.</item>
+/// <item>Each acquisition records the time it was claimed, kept across renewals, and timestamps before it
+/// are refused: a minter that picked its millisecond under an earlier slot and stalled while the slot
+/// changed must not stamp that millisecond with the new slot, which its previous holder may have used.</item>
 /// </list>
 /// Host it with <see cref="RunAsync"/> (a hosted service) and report readiness from <see cref="IsHolding"/>.
 /// </summary>
@@ -36,6 +39,7 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
     private readonly string _holder = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
     private readonly Lock _gate = new();
     private Versioned<InstanceSlotLease>? _held;
+    private DateTimeOffset _validFrom;
 
     /// <summary>True while this process may mint IDs.</summary>
     public bool IsHolding => TryGetInstance(out _);
@@ -43,12 +47,15 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
     /// <summary>The instance this process may stamp on IDs minted now.</summary>
     public bool TryGetInstance(out int instance) => TryGetInstance(timeProvider.GetUtcNow(), out instance);
 
-    /// <summary>The instance for IDs stamped at <paramref name="at"/>: held, and <paramref name="at"/> at least <see cref="SafetyMargin"/> before the lease's expiry.</summary>
+    /// <summary>
+    /// The instance for IDs stamped at <paramref name="at"/>: held, <paramref name="at"/> no earlier than
+    /// the acquisition that is held now, and at least <see cref="SafetyMargin"/> before the lease's expiry.
+    /// </summary>
     public bool TryGetInstance(DateTimeOffset at, out int instance)
     {
         lock (_gate)
         {
-            if (_held is { } held && at < held.Value.ExpiresAt - SafetyMargin)
+            if (_held is { } held && at >= _validFrom && at < held.Value.ExpiresAt - SafetyMargin)
             {
                 instance = held.Value.Slot;
                 return true;
@@ -74,25 +81,23 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
             if (held is not null && now < held.Value.ExpiresAt)
             {
                 Versioned<InstanceSlotLease>? renewed = await store.TryRenewAsync(held.Value with { ExpiresAt = now + LeaseDuration }, held.Version, cancellationToken);
-                Set(renewed);
-                if (renewed is null)
+                if (renewed is not null)
                 {
-                    LogLost(logger, held.Value.Slot);
-                }
-                else
-                {
+                    Renew(held, renewed);
                     return;
                 }
+
+                LogLost(logger, held.Value.Slot);
             }
 
-            Set(null);
+            Drop();
             int start = RandomNumberGenerator.GetInt32(QxId.MaxInstance + 1);
             for (int i = 0; i <= QxId.MaxInstance; i++)
             {
                 int slot = (start + i) % (QxId.MaxInstance + 1);
                 if (await store.TryClaimAsync(new InstanceSlotLease(Pool, slot, _holder, now + LeaseDuration), now, cancellationToken) is { } claimed)
                 {
-                    Set(claimed);
+                    Acquire(claimed, now);
                     LogClaimed(logger, slot);
                     return;
                 }
@@ -152,11 +157,31 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
         }
     }
 
-    private void Set(Versioned<InstanceSlotLease>? held)
+    private void Acquire(Versioned<InstanceSlotLease> claimed, DateTimeOffset validFrom)
     {
         lock (_gate)
         {
-            _held = held;
+            (_held, _validFrom) = (claimed, validFrom);
+        }
+    }
+
+    /// <summary>Keeps the acquisition's valid-from; only the lease that was renewed is replaced.</summary>
+    private void Renew(Versioned<InstanceSlotLease> previous, Versioned<InstanceSlotLease> renewed)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_held, previous))
+            {
+                _held = renewed;
+            }
+        }
+    }
+
+    private void Drop()
+    {
+        lock (_gate)
+        {
+            _held = null;
         }
     }
 
