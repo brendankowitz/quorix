@@ -106,8 +106,7 @@ public static class LearningLifecycle
                 return (LearningStatus.Retired, "Contradicting evidence outweighs supporting evidence in this context.");
             }
 
-            DateTimeOffset lapse = asOf.AddMonths(-SupportLapseMonths);
-            if (!supporting.Any(e => e.At > lapse))
+            if (supporting.All(e => HasLapsed(e.At, asOf)))
             {
                 return (LearningStatus.Retired, $"No supporting evidence in this context for {SupportLapseMonths} months.");
             }
@@ -164,18 +163,31 @@ public static class LearningLifecycle
         return since;
     }
 
-    // The first instant at which support dated at may no longer count: Evaluate keeps support dated after
-    // asOf minus SupportLapseMonths, and month arithmetic clamps month ends, so step a day at a time from the
-    // nominal date (at most three days at a month end).
+    // Whether support dated at no longer counts as of asOf: the one lapse rule, used by Evaluate and LapsesAt.
+    private static bool HasLapsed(DateTimeOffset at, DateTimeOffset asOf) => asOf.AddMonths(-SupportLapseMonths) >= at;
+
+    // The first instant at which HasLapsed holds for support dated at. Month arithmetic clamps month ends, so
+    // the instant is not simply at plus SupportLapseMonths (support dated 29 February at noon lapses at the
+    // next 1 March's midnight). asOf.AddMonths(-n) never decreases as asOf grows, so HasLapsed is false and
+    // then true, and a binary search over ticks finds the exact switch using the rule itself.
     private static DateTimeOffset LapsesAt(DateTimeOffset at)
     {
-        DateTimeOffset lapse = at.AddMonths(SupportLapseMonths);
-        while (lapse.AddMonths(-SupportLapseMonths) < at)
+        long notYet = at.UtcTicks;
+        long lapsed = at.AddMonths(SupportLapseMonths + 1).UtcTicks;
+        while (lapsed - notYet > 1)
         {
-            lapse = lapse.AddDays(1);
+            long middle = notYet + ((lapsed - notYet) / 2);
+            if (HasLapsed(at, new DateTimeOffset(middle, TimeSpan.Zero)))
+            {
+                lapsed = middle;
+            }
+            else
+            {
+                notYet = middle;
+            }
         }
 
-        return lapse;
+        return new DateTimeOffset(lapsed, TimeSpan.Zero);
     }
 
     /// <summary>

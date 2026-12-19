@@ -338,4 +338,29 @@ public sealed class LearningLifecycleTests
         LearningLifecycle.Evaluate(LearningDirection.Conservative, evidence, new DateTimeOffset(2026, 2, 28, 12, 0, 0, TimeSpan.Zero)).Status.ShouldBe(LearningStatus.Adopted);
         since.ShouldBe(renewed);
     }
+
+    [Fact]
+    public void GivenLeapDaySupportFiledAtNoon_WhenTheAdoptionStartIsFound_ThenTheSupportLapsesAtTheMidnightEvaluateRetiresIt()
+    {
+        // Arrange: support at noon on 29 February 2024 is retired from 1 March 2026 00:00 (24 months before is
+        // 1 March 2024 00:00, past the noon), not from 1 March noon; new support arrives at 06:00 that day.
+        DateTimeOffset leapNoon = new(2024, 2, 29, 12, 0, 0, TimeSpan.Zero);
+        DateTimeOffset midnight = new(2026, 3, 1, 0, 0, 0, TimeSpan.Zero);
+        DateTimeOffset renewed = midnight.AddHours(6);
+        RetroEvidence[] old =
+        [
+            Support(1, 0) with { At = leapNoon },
+            Support(2, 1) with { At = leapNoon },
+            Support(3, 2) with { At = leapNoon },
+        ];
+        RetroEvidence[] evidence = [.. old, Support(4, 3) with { At = renewed }];
+
+        // Act
+        DateTimeOffset? since = LearningLifecycle.AdoptedSince(LearningDirection.Conservative, evidence, new DateTimeOffset(2026, 6, 30, 0, 0, 0, TimeSpan.Zero));
+
+        // Assert: the lapse instant is the one Evaluate uses, so the retired interval before 06:00 is seen.
+        LearningLifecycle.Evaluate(LearningDirection.Conservative, old, midnight.AddTicks(-1)).Status.ShouldBe(LearningStatus.Adopted);
+        LearningLifecycle.Evaluate(LearningDirection.Conservative, old, midnight).Status.ShouldBe(LearningStatus.Retired);
+        since.ShouldBe(renewed);
+    }
 }
