@@ -12,7 +12,9 @@ using Quorix.Domain.Storage;
 namespace Quorix.Api.Security;
 
 /// <summary>
-/// Verifies RFC 9421 HTTP Message Signatures on endpoints marked <see cref="RequireSignatureAttribute"/>.
+/// Verifies RFC 9421 HTTP Message Signatures on endpoints marked <see cref="RequireSignatureAttribute"/>, and
+/// on MCP requests that call a write tool (<see cref="Mcp.McpCallGate"/>), so a write needs the same
+/// signature whichever surface carries it.
 /// Profile (a subset of the Web Bot Auth draft): exactly one signature; Ed25519 (<c>alg="ed25519"</c>,
 /// optional); <c>keyid</c> = the thumbprint of the key the access token is bound to; covered components
 /// include <c>@method</c>, <c>@target-uri</c> (under the configured public origin), <c>content-digest</c>
@@ -52,7 +54,8 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
     public async Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (context.GetEndpoint()?.Metadata.GetMetadata<RequireSignatureAttribute>() is null)
+        if (context.GetEndpoint()?.Metadata.GetMetadata<RequireSignatureAttribute>() is null
+            && context.Features.Get<Mcp.McpGatedCall>() is not { Tool.Writes: true })
         {
             await next(context);
             return;

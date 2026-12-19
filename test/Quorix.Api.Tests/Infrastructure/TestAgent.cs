@@ -174,7 +174,8 @@ public sealed class TestAgent : IDisposable
         string? sendWithToken = null,
         bool coverAuthorization = true,
         string? sendIdempotencyKey = null,
-        bool coverIdempotencyKey = true)
+        bool coverIdempotencyKey = true,
+        Action<HttpRequestMessage>? prepare = null)
     {
         string json = body is null ? string.Empty : JsonSerializer.Serialize(body);
         byte[] signedBytes = Encoding.UTF8.GetBytes(json);
@@ -207,9 +208,28 @@ public sealed class TestAgent : IDisposable
             request.Headers.Add("Idempotency-Key", sentKey);
         }
 
+        prepare?.Invoke(request);
         LastNonce = usedNonce;
         LastSignature = signature;
         return await (via ?? Client).SendAsync(request, Ct);
+    }
+
+    /// <summary>
+    /// Signs <paramref name="request"/> (whose body is <paramref name="body"/>) with the profile every write needs,
+    /// covering <c>idempotency-key</c> when the request carries one: for clients that build their own requests.
+    /// </summary>
+    public void Sign(HttpRequestMessage request, byte[] body)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        string digest = "sha-256=:" + Convert.ToBase64String(SHA256.HashData(body)) + ":";
+        string? key = request.Headers.TryGetValues("Idempotency-Key", out IEnumerable<string>? keys) ? keys.Single() : null;
+        string covered = "\"@method\" \"@target-uri\" \"content-digest\" \"authorization\"" + (key is null ? string.Empty : " \"idempotency-key\"");
+        string parameters = $"({covered});created={Factory.Clock.GetUtcNow().ToUnixTimeSeconds()};keyid=\"{Thumbprint}\";nonce=\"{Convert.ToHexString(RandomNumberGenerator.GetBytes(16))}\";alg=\"ed25519\"";
+        string signatureBase = $"\"@method\": {request.Method.Method}\n\"@target-uri\": {ApiFactory.BaseUrl + request.RequestUri!.AbsolutePath}\n\"content-digest\": {digest}\n\"authorization\": Bearer {AccessToken}"
+            + (key is null ? string.Empty : $"\n\"idempotency-key\": {key}") + $"\n\"@signature-params\": {parameters}";
+        request.Headers.Add("Content-Digest", digest);
+        request.Headers.Add("Signature-Input", "sig1=" + parameters);
+        request.Headers.Add("Signature", "sig1=:" + Convert.ToBase64String(Algorithm.Sign(Key, Encoding.UTF8.GetBytes(signatureBase))) + ":");
     }
 
     /// <summary>The nonce of the last signed request; pass it back to reproduce that exact signature.</summary>

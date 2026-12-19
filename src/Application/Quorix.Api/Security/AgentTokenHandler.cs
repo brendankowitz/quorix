@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Options;
 using Quorix.Api.Abuse;
+using Quorix.Api.Endpoints;
 using Quorix.Api.Errors;
 using Quorix.Application.Standing;
 using Quorix.Domain.Nodes;
@@ -89,7 +90,10 @@ public sealed class AgentTokenHandler(
 
     protected override async Task HandleChallengeAsync(AuthenticationProperties properties)
     {
-        Response.Headers.WWWAuthenticate = "Bearer error=\"invalid_token\"";
+        // RFC 9728: the challenge names the protected resource metadata, so an MCP client can discover how to
+        // get a token from the 401 alone.
+        string metadata = AgentGuideEndpoints.ResourceMetadataUrl(Context.RequestServices.GetRequiredService<PublicUrls>().BaseUrl(Context), Request.Path);
+        Response.Headers.WWWAuthenticate = $"Bearer error=\"invalid_token\", resource_metadata=\"{metadata}\"";
         await Problems.WriteAsync(Context, Problems.Codes.Unauthorized, "Send a valid access token from /v1/oauth/token as Authorization: Bearer.");
     }
 

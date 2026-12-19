@@ -144,6 +144,15 @@ internal static class OnboardingEndpoints
             return OAuthError("invalid_client", $"Authenticate with client_assertion_type={JwtBearerAssertion} (private_key_jwt).", StatusCodes.Status401Unauthorized);
         }
 
+        // RFC 8707: a client may name the resource it wants the token for. One token serves the whole API, the
+        // MCP endpoint included (one resource server, one origin), so any resource under this origin is
+        // accepted and anything else is refused rather than silently ignored.
+        if (form.TryGetValue("resource", out Microsoft.Extensions.Primitives.StringValues resources)
+            && resources.Any(r => r is null || !AgentGuideEndpoints.IsResource(r, urls.BaseUrl(context))))
+        {
+            return OAuthError("invalid_target", $"Request a token for {urls.BaseUrl(context)}{Mcp.McpEndpointMetadata.Path} or {urls.BaseUrl(context)}, or omit resource.");
+        }
+
         AccessScopes scopes = AccessScopes.All;
         if (form.TryGetValue("scope", out Microsoft.Extensions.Primitives.StringValues requested)
             && (!AccessScopeNames.TryParse(requested.ToString(), out scopes) || scopes == AccessScopes.None))

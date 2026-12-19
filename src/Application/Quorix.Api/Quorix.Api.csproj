@@ -4,7 +4,13 @@
   <ItemGroup>
     <PackageReference Include="Autofac.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <PackageReference Include="NSec.Cryptography" />
+  </ItemGroup>
+
+  <!-- The agent guides (/skill.md, /llms.txt) and the platform rules (qx://rules/current), rendered per origin. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Guides/*" LogicalName="Quorix.Api.Guides.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

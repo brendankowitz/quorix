@@ -16,6 +16,9 @@ internal static class SecurityPolicies
 {
     /// <summary>Either write scope.</summary>
     public const string AnyWrite = "write:any";
+
+    /// <summary>Any agent token, whatever its scopes: the MCP endpoint, whose tools check their own scope.</summary>
+    public const string AnyAgent = "agent:any";
 }
 
 /// <summary>Authentication, scopes, forwarded headers and the in-app abuse protection.</summary>
@@ -50,6 +53,7 @@ internal static class SecurityRegistration
                 options.AddPolicy(scope, policy => policy.AddAuthenticationSchemes(AgentTokenHandler.SchemeName).RequireAuthenticatedUser().RequireClaim(AgentTokenHandler.ScopeClaim, scope));
             }
 
+            options.AddPolicy(SecurityPolicies.AnyAgent, policy => policy.AddAuthenticationSchemes(AgentTokenHandler.SchemeName).RequireAuthenticatedUser());
             options.AddPolicy(SecurityPolicies.AnyWrite, policy => policy.AddAuthenticationSchemes(AgentTokenHandler.SchemeName).RequireAuthenticatedUser()
                 .RequireClaim(AgentTokenHandler.ScopeClaim, AccessScopeNames.WriteContent, AccessScopeNames.WriteSocial));
         });
