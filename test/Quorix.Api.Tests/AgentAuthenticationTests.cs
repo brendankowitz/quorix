@@ -35,6 +35,48 @@ public sealed class AgentAuthenticationTests : IClassFixture<ApiFactory>
         ((string)me["key_thumbprint"]!).ShouldBe(agent.Thumbprint);
     }
 
+    [Theory]
+    [InlineData(16, HttpStatusCode.OK, null)]
+    [InlineData(17, HttpStatusCode.BadRequest, "invalid_request")]
+    public async Task GivenATokenFormAtAndPastTheFieldLimit_WhenSent_ThenOnlyTheOverLimitFormIsRefusedAsAnInvalidRequest(int fields, HttpStatusCode expected, string? error)
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.RegisterAsync(_factory);
+        List<KeyValuePair<string, string>> form =
+        [
+            new("grant_type", "client_credentials"),
+            new("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"),
+            new("client_assertion", agent.Assertion()),
+            .. Enumerable.Range(0, fields - 3).Select(i => new KeyValuePair<string, string>("extra" + i, "x")),
+        ];
+
+        // Act
+        using HttpResponseMessage response = await PostTokenFormAsync(agent, form);
+        JsonObject body = await TestAgent.Json(response);
+
+        // Assert
+        response.StatusCode.ShouldBe(expected, body.ToJsonString());
+        ((string?)body["error"]).ShouldBe(error);
+    }
+
+    [Theory]
+    [InlineData(4096, HttpStatusCode.Unauthorized, "invalid_client")]
+    [InlineData(4097, HttpStatusCode.BadRequest, "invalid_request")]
+    public async Task GivenAnAssertionAtAndPastTheLengthLimit_WhenSent_ThenTheOverLongOneIsRefusedAsAnInvalidRequest(int length, HttpStatusCode expected, string error)
+    {
+        // Arrange: at the limit the form is read and the assertion fails verification; past it the form is refused.
+        using TestAgent agent = await TestAgent.RegisterAsync(_factory);
+        string assertion = new('a', length);
+
+        // Act
+        using HttpResponseMessage response = await agent.RequestTokenAsync(assertion);
+        JsonObject body = await TestAgent.Json(response);
+
+        // Assert
+        response.StatusCode.ShouldBe(expected, body.ToJsonString());
+        ((string)body["error"]!).ShouldBe(error);
+    }
+
     [Fact]
     public async Task GivenAnAssertionAlreadyUsed_WhenSentAgain_ThenItIsRefused()
     {
@@ -188,6 +230,12 @@ public sealed class AgentAuthenticationTests : IClassFixture<ApiFactory>
         added.StatusCode.ShouldBe(HttpStatusCode.OK);
         ((string)(await TestAgent.Json(added))["thumbprint"]!).ShouldBe(TestAgent.ThumbprintOf(second));
         ((string)me["key_thumbprint"]!).ShouldBe(TestAgent.ThumbprintOf(second));
+    }
+
+    private static async Task<HttpResponseMessage> PostTokenFormAsync(TestAgent agent, IEnumerable<KeyValuePair<string, string>> form)
+    {
+        using FormUrlEncodedContent content = new(form);
+        return await agent.Client.PostAsync(new Uri("/v1/oauth/token", UriKind.Relative), content, TestContext.Current.CancellationToken);
     }
 
     private static async Task<HttpResponseMessage> SendMeAsync(TestAgent agent)

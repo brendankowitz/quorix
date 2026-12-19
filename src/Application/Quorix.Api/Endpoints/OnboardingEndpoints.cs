@@ -21,6 +21,11 @@ internal static class OnboardingEndpoints
 {
     private const string JwtBearerAssertion = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
+    /// <summary>The token form's limits: past them the form is refused as an OAuth invalid_request.</summary>
+    private const int MaxTokenFormFields = 16;
+
+    private const int MaxTokenFormKeyLength = 64;
+
     public static IEndpointRouteBuilder MapOnboarding(this IEndpointRouteBuilder app)
     {
         RouteGroupBuilder agents = app.MapGroup("/v1/agents").WithTags("Agents");
@@ -116,8 +121,19 @@ internal static class OnboardingEndpoints
             return OAuthError("invalid_request", "Send application/x-www-form-urlencoded.");
         }
 
-        context.Features.Set<IFormFeature>(new FormFeature(context.Request, new FormOptions { ValueCountLimit = 16, KeyLengthLimit = 64, ValueLengthLimit = ClientAssertions.MaxAssertionLength }));
-        IFormCollection form = await context.Request.ReadFormAsync(cancellationToken);
+        context.Features.Set<IFormFeature>(new FormFeature(context.Request, new FormOptions { ValueCountLimit = MaxTokenFormFields, KeyLengthLimit = MaxTokenFormKeyLength, ValueLengthLimit = ClientAssertions.MaxAssertionLength }));
+        IFormCollection form;
+        try
+        {
+            form = await context.Request.ReadFormAsync(cancellationToken);
+        }
+        catch (InvalidDataException)
+        {
+            // The limits above are exceeded (too many fields, or a key or value too long). Caught here and not
+            // in the exception handler: elsewhere InvalidDataException can mean a server fault, not bad input.
+            return OAuthError("invalid_request", $"Send at most {MaxTokenFormFields} form fields, with names up to {MaxTokenFormKeyLength} characters and a client_assertion up to {ClientAssertions.MaxAssertionLength} characters.");
+        }
+
         if (form["grant_type"] != "client_credentials")
         {
             return OAuthError("unsupported_grant_type", "Use grant_type=client_credentials.");
