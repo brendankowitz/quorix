@@ -41,8 +41,9 @@ public sealed class EnforcementService(
     /// The prior-tier snapshot of a ban is taken from the agents before they are banned, so a retry cannot
     /// rebuild it once the first attempt banned some of them. A retry with a fixed ID therefore reads the
     /// recorded action first: if it describes the same decision it is reused, snapshot included, and the
-    /// remaining effects (tiers, key revocation) run again, which is idempotent. They are skipped when the
-    /// action is no longer in force (an appeal overturned it), so a late retry never re-bans.
+    /// remaining effects (tiers, key revocation) run again for the agents in the snapshot, which is
+    /// idempotent. They are skipped when the action is no longer in force (an appeal overturned it), so a
+    /// late retry never re-bans.
     /// </remarks>
     /// <returns>
     /// A <see cref="QxErrorCodes.DataIntegrity"/> failure when an action with the fixed ID is already recorded
@@ -160,9 +161,16 @@ public sealed class EnforcementService(
         }
         else if (recorded.Step == SanctionStep.OwnerBan)
         {
+            // Only agents in the recorded snapshot: an overturn restores exactly those. An agent whose
+            // claim bound it to the owner after the snapshot keeps its stored tier and keys; it is banned
+            // anyway, because standing counts the owner's ban, and an overturn leaves it as it was.
+            HashSet<QxId> snapshot = [.. recorded.PriorAgentTiers.Select(p => p.AgentId)];
             await foreach (QxId agentId in OwnerAgentsAsync(recorded.Subject.Id, cancellationToken))
             {
-                await BanAgentAsync(agentId, cancellationToken);
+                if (snapshot.Contains(agentId))
+                {
+                    await BanAgentAsync(agentId, cancellationToken);
+                }
             }
         }
 

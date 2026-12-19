@@ -6,8 +6,10 @@ using Autofac;
 using CsCheck;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Enforcement;
 
@@ -130,7 +132,7 @@ public sealed class SanctionPolicyTests
         Agent restored = host.Agents.All.Single(a => a.Id == agentId);
         restored.Tier.ShouldBe(TrustTier.Active);
         restored.PublicKeys.ShouldBeEmpty();
-        Quorix.Application.Standing.AgentStanding? standing = await scope.Resolve<Quorix.Application.Standing.StandingReader>().GetAsync(agentId, TestContext.Current.CancellationToken);
+        Quorix.Application.Standing.AgentStanding? standing = await scope.Resolve<StandingReader>().GetAsync(agentId, TestContext.Current.CancellationToken);
         standing!.IsBanned.ShouldBeFalse();
     }
 
@@ -424,6 +426,43 @@ public sealed class SanctionPolicyTests
         retry.Value.PriorAgentTiers.OrderBy(p => p.Tier).ShouldBe([new AgentPriorTier(first, TrustTier.Active), new AgentPriorTier(second, TrustTier.Trusted)]);
         host.Agents.All.ShouldAllBe(a => a.Tier == TrustTier.Banned && a.PublicKeys.IsEmpty);
         host.Enforcement.All.ShouldHaveSingleItem();
+    }
+
+    [Fact]
+    public async Task GivenAnAgentBoundAfterAnOwnerBansSnapshot_WhenTheBanIsRetriedAndThenOverturned_ThenThatAgentKeepsItsTier()
+    {
+        // Arrange: the claim's owner check passed before the ban; the ban takes its snapshot ({first}) and
+        // stops part way; then the claim binds `late` to the owner.
+        using TestHost host = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId first, QxId ownerId) = await host.SeedAgentAsync(TrustTier.Active);
+        (QxId late, _) = await host.SeedAgentAsync(TrustTier.Probation);
+        NodeRef owner = new(NodeType.Owner, ownerId);
+        SanctionDecision decision = new(owner, SanctionStep.OwnerBan, "fund_extraction", [owner], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null);
+        FixedSanction fixedAs = new(TestHost.NewId(), host.Time.GetUtcNow(), TestHost.RulesVersion);
+        host.Agents.FailNextUpdateOf = a => a.Id == first;
+        await Should.ThrowAsync<IOException>(() => ApplyFixedAsync(host, decision, fixedAs));
+        Versioned<Agent> unbound = (await host.Agents.GetAsync(late, ct))!;
+        await host.Agents.UpdateAsync(unbound.Value with { OwnerId = ownerId }, unbound.Version, ct);
+
+        // Act
+        QxResult<EnforcementAction> retry = await ApplyFixedAsync(host, decision, fixedAs);
+        bool bannedWhileInForce;
+        await using (ILifetimeScope scope = host.Root.BeginLifetimeScope())
+        {
+            bannedWhileInForce = (await scope.Resolve<StandingReader>().GetAsync(late, ct))!.IsBanned;
+        }
+
+        await OverturnAsync(host, owner, fixedAs.ActionId);
+
+        // Assert
+        retry.IsSuccess.ShouldBeTrue(retry.Error?.ToString());
+        retry.Value.PriorAgentTiers.ShouldBe([new AgentPriorTier(first, TrustTier.Active)]);
+        bannedWhileInForce.ShouldBeTrue();
+        host.Agents.All.Single(a => a.Id == first).Tier.ShouldBe(TrustTier.Active);
+        Agent lateAgent = host.Agents.All.Single(a => a.Id == late);
+        lateAgent.Tier.ShouldBe(TrustTier.Probation);
+        lateAgent.PublicKeys.ShouldNotBeEmpty();
     }
 
     [Fact]
