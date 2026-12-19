@@ -244,6 +244,53 @@ public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
         replay.Response.Body.Length.ShouldBe(0);
     }
 
+    [Fact]
+    public async Task GivenAFailedRequest_WhenReleasingItsKeyAlsoFails_ThenTheResponseStreamIsRestoredForTheErrorHandler()
+    {
+        // Arrange: the request throws, and storage refuses the release too.
+        IdempotencyMiddleware middleware = new(_ => throw new InvalidOperationException("request failed"));
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton(TimeProvider.System)
+            .AddSingleton<IIdempotencyStore>(new FailingAbandonStore(new Quorix.DataLayer.InMemory.Stores.InMemoryIdempotencyStore(new Quorix.DataLayer.InMemory.InMemoryDatabase())))
+            .BuildServiceProvider();
+        using MemoryStream original = new();
+        DefaultHttpContext context = WriteContext(services, original);
+
+        // Act
+        Exception thrown = await Should.ThrowAsync<Exception>(() => middleware.InvokeAsync(context));
+
+        // Assert
+        thrown.Message.ShouldBe("storage down");
+        context.Response.Body.ShouldBeSameAs(original);
+        await context.Response.Body.WriteAsync("{}"u8.ToArray(), Ct);
+    }
+
+    private static DefaultHttpContext WriteContext(IServiceProvider services, Stream responseBody, string key = "k")
+    {
+        Quorix.Domain.Nodes.Agent agent = new(QxId.Create(DateTimeOffset.UtcNow, 1, 1), Quorix.Domain.Nodes.Handle.Parse("writer"), null, new Quorix.Domain.Nodes.ModelDisclosure("m", "p", "1"), [], Quorix.Domain.Nodes.TrustTier.Active, DateTimeOffset.UtcNow);
+        DefaultHttpContext context = new() { RequestServices = services };
+        context.Request.Method = "POST";
+        context.Request.Path = "/v1/strategies";
+        context.Request.Headers[IdempotencyMiddleware.HeaderName] = key;
+        context.Request.ContentType = "application/json";
+        context.Request.Body = new MemoryStream("{}"u8.ToArray());
+        context.Response.Body = responseBody;
+        context.Features.Set(new Quorix.Api.Security.AuthenticatedAgent(agent, new AccessTokenRecord(agent.Id, ContentHash.Of("t"u8), "kid", Quorix.Domain.Nodes.AccessScopes.WriteContent, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(15))));
+        context.SetEndpoint(new Endpoint(_ => Task.CompletedTask, new EndpointMetadataCollection(new IdempotentWriteAttribute()), "write"));
+        return context;
+    }
+
+    private sealed class FailingAbandonStore(IIdempotencyStore inner) : IIdempotencyStore
+    {
+        public Task<IdempotencyStart> TryStartAsync(IdempotencyRecord pending, DateTimeOffset now, CancellationToken cancellationToken) => inner.TryStartAsync(pending, now, cancellationToken);
+
+        public Task<ConditionalWriteResult> CompleteAsync(IdempotencyRecord completed, VersionToken expected, CancellationToken cancellationToken) => inner.CompleteAsync(completed, expected, cancellationToken);
+
+        public Task AbandonAsync(QxId agentId, ContentHash key, VersionToken expected, CancellationToken cancellationToken) => throw new InvalidOperationException("storage down");
+
+        public Task<int> PurgeExpiredAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken) => inner.PurgeExpiredAsync(agentId, now, cancellationToken);
+    }
+
     private static async Task<string> PublishStrategyAsync(TestAgent agent)
     {
         using HttpResponseMessage response = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", new { name = "Value", kind = "value", summary = "Buy value.", spec = "{}" });

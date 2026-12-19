@@ -81,31 +81,39 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
         bool completed = false;
         try
         {
-            await next(context);
-            int status = context.Response.StatusCode;
-            if (status is < 500 and not StatusCodes.Status429TooManyRequests)
+            try
             {
-                bool whole = captured.Length <= IdempotentResponse.MaxBodyBytes;
-                IdempotentResponse response = new(status, whole ? context.Response.ContentType : null, whole ? [.. captured.ToArray()] : [])
+                await next(context);
+                int status = context.Response.StatusCode;
+                if (status is < 500 and not StatusCodes.Status429TooManyRequests)
                 {
-                    Location = Header(context.Response.Headers.Location),
-                    RetryAfter = Header(context.Response.Headers.RetryAfter),
-                };
-                IdempotencyRecord record = start.Record.Value with { Response = response, ExpiresAt = timeProvider.GetUtcNow() + Retention };
-                completed = (await store.CompleteAsync(record, start.Record.Version, CancellationToken.None)).Status == ConditionalWriteStatus.Updated;
+                    bool whole = captured.Length <= IdempotentResponse.MaxBodyBytes;
+                    IdempotentResponse response = new(status, whole ? context.Response.ContentType : null, whole ? [.. captured.ToArray()] : [])
+                    {
+                        Location = Header(context.Response.Headers.Location),
+                        RetryAfter = Header(context.Response.Headers.RetryAfter),
+                    };
+                    IdempotencyRecord record = start.Record.Value with { Response = response, ExpiresAt = timeProvider.GetUtcNow() + Retention };
+                    completed = (await store.CompleteAsync(record, start.Record.Version, CancellationToken.None)).Status == ConditionalWriteStatus.Updated;
+                }
+            }
+            finally
+            {
+                if (!completed)
+                {
+                    await store.AbandonAsync(agentId, keyHash, start.Record.Version, CancellationToken.None);
+                }
             }
         }
         finally
         {
-            if (!completed)
-            {
-                await store.AbandonAsync(agentId, keyHash, start.Record.Version, CancellationToken.None);
-            }
-
+            // Restored whatever happened above, so the exception handler can write its own response.
             context.Response.Body = original;
-            captured.Position = 0;
-            await captured.CopyToAsync(original, CancellationToken.None);
         }
+
+        // Only a request that returned normally sends what it wrote; after an exception the handler answers.
+        captured.Position = 0;
+        await captured.CopyToAsync(original, CancellationToken.None);
     }
 
     private static string? Header(Microsoft.Extensions.Primitives.StringValues values) =>
