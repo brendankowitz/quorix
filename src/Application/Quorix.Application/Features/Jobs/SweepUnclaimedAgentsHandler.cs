@@ -32,7 +32,9 @@ namespace Quorix.Application.Features.Jobs;
 /// agent's): never by a run that lost the handle release, and never while the handle is still held and the agent
 /// unbound, since another run may be about to release it. A run that stops part way leaves the obligation, and
 /// each run starts by finishing the ones left (releasing the slot once the handle is no longer the agent's and the
-/// agent is still unbound). A claim that confirms the handle first changes the row and the release fails; a claim
+/// agent is still unbound): at most <see cref="MaxObligationsPerRun"/> of them, from a position saved under its own
+/// checkpoint (<see cref="ObligationScan"/>) that wraps at the end, so obligations that stay pending (a handle
+/// still held, a malformed row) cannot keep a later one from being reached. A claim that confirms the handle first changes the row and the release fails; a claim
 /// that reserves its slot first then fails to confirm the released handle and gives the slot back itself.
 /// The position is saved under the token read, so of two overlapping runs the second does not move it back.
 /// A reservation or obligation that fails on its own data (<see cref="JobFailures"/>) is logged and left for a
@@ -51,6 +53,15 @@ public sealed partial class SweepUnclaimedAgentsHandler(
 
     /// <summary>The most reservations one run looks at.</summary>
     public const int MaxPerRun = 500;
+
+    /// <summary>The checkpoint's job name for the scan of the job's obligations, saved apart from the listing's.</summary>
+    public const string ObligationScan = "unclaimed-agents-obligations";
+
+    /// <summary>
+    /// The most obligations one run looks at, counted apart from <see cref="MaxPerRun"/> so obligations that stay
+    /// pending do not take the listing's share. A full pass over N obligations takes ceil(N / this) runs.
+    /// </summary>
+    public const int MaxObligationsPerRun = 100;
 
     /// <summary>
     /// How long after its reservation expired a redeemed agent is held for its owner to complete the claim. The
@@ -73,7 +84,8 @@ public sealed partial class SweepUnclaimedAgentsHandler(
 
         // A store token is bound to the cutoff it was listed with, so the position carries both.
         (DateTimeOffset cutoff, string? token) = saved?.Value is { } position ? Parse(position) : (now, null);
-        int processed = await FinishObligationsAsync(cancellationToken);
+        (int finished, bool obligationsWrapped) = await FinishObligationsAsync(cancellationToken);
+        int processed = 0;
         int pages = 0;
         try
         {
@@ -99,7 +111,7 @@ public sealed partial class SweepUnclaimedAgentsHandler(
         }
 
         ConditionalWriteResult result = await checkpoints.SaveAsync(Job, Position(cutoff, token), saved?.Version, cancellationToken);
-        return QxResult.Success(new JobRun(processed, token is null && result.Status == ConditionalWriteStatus.Updated));
+        return QxResult.Success(new JobRun(finished + processed, token is null && obligationsWrapped && result.Status == ConditionalWriteStatus.Updated));
     }
 
     private async Task SweepAsync(ProvisionalHandle reservation, DateTimeOffset now, CancellationToken cancellationToken)
@@ -129,25 +141,39 @@ public sealed partial class SweepUnclaimedAgentsHandler(
         await checkpoints.SettleObligationAsync(Job, obligation.Key, recorded, cancellationToken);
     }
 
-    // Slot releases a stopped run left owed, at most MaxPerRun of them; returns how many were looked at.
-    private async Task<int> FinishObligationsAsync(CancellationToken cancellationToken)
+    // Slot releases a stopped run left owed: at most MaxObligationsPerRun from the scan's saved position. Returns
+    // how many were looked at, and whether the scan reached the end (it starts again next run) and saved that.
+    private async Task<(int Done, bool Wrapped)> FinishObligationsAsync(CancellationToken cancellationToken)
     {
+        Versioned<string?>? saved = await checkpoints.GetAsync(ObligationScan, cancellationToken);
+        string? token = saved?.Value;
         int done = 0;
-        string? token = null;
-        do
+        int pages = 0;
+        try
         {
-            Page<Versioned<JobObligation>> page = await checkpoints.ListObligationsAsync(Job, PageSize, token, cancellationToken);
-            foreach (Versioned<JobObligation> obligation in page.Items)
+            do
             {
-                await TryAsync(obligation.Value.Key, () => FinishAsync(obligation, cancellationToken), cancellationToken);
-                done++;
+                pages++;
+                Page<Versioned<JobObligation>> page = await checkpoints.ListObligationsAsync(Job, PageSize, token, cancellationToken);
+                foreach (Versioned<JobObligation> obligation in page.Items)
+                {
+                    await TryAsync(obligation.Value.Key, () => FinishAsync(obligation, cancellationToken), cancellationToken);
+                    done++;
+                }
+
+                token = page.ContinuationToken;
             }
-
-            token = page.ContinuationToken;
+            while (token is not null && done < MaxObligationsPerRun && pages < MaxPagesPerRun);
         }
-        while (token is not null && done < MaxPerRun);
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Keep what the run got through: the page it stopped on is read again next time.
+            await JobFailures.TrySaveProgressAsync(checkpoints, ObligationScan, token, saved?.Version, cancellationToken);
+            throw;
+        }
 
-        return done;
+        ConditionalWriteResult result = await checkpoints.SaveAsync(ObligationScan, token, saved?.Version, cancellationToken);
+        return (done, token is null && result.Status == ConditionalWriteStatus.Updated);
     }
 
     private async Task FinishAsync(Versioned<JobObligation> versioned, CancellationToken cancellationToken)

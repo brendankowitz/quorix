@@ -239,6 +239,42 @@ public sealed class UnclaimedAgentsSweepTests
     }
 
     [Fact]
+    public async Task GivenFiveHundredObligationsThatStayPendingAheadOfARecoverableOne_WhenTheSweepRunsRepeatedly_ThenTheRecoverableOneIsFinishedWithinOnePassAndTheScanWraps()
+    {
+        // Arrange: "0..." sorts before any agent ID, so the retained rows are all read before the recoverable one.
+        using TestHost host = new();
+        const int retained = 500;
+        for (int i = 0; i < retained; i++)
+        {
+            await host.Checkpoints.RecordObligationAsync(SweepUnclaimedAgentsHandler.Job, new JobObligation($"0-retained-{i:D4}", "garbage"), Ct);
+        }
+
+        QxId owner = TestHost.NewId();
+        QxId agent = await RegisterAsync(host, "lost", host.Time.GetUtcNow().AddHours(1), redeemedBy: owner);
+        ProvisionalHandle reservation = (await host.Agents.ListProvisionalHandlesAsync(DateTimeOffset.MaxValue, 100, null, Ct)).Items.Single(h => h.AgentId == agent);
+        await host.Checkpoints.RecordObligationAsync(SweepUnclaimedAgentsHandler.Job, new JobObligation(agent.ToString(), $"{owner}|lost"), Ct);
+        await host.Agents.ReleaseHandleAsync(reservation, Ct);
+        int onePass = ((retained + 1 + SweepUnclaimedAgentsHandler.MaxObligationsPerRun - 1) / SweepUnclaimedAgentsHandler.MaxObligationsPerRun);
+
+        // Act
+        List<JobRun> runs = [];
+        for (int i = 0; i < onePass && host.Owners.SlotRows(owner) > 0; i++)
+        {
+            runs.Add((await host.SendAsync(new SweepUnclaimedAgents())).Value);
+        }
+
+        string? scanAfterPass = (await host.Checkpoints.GetAsync(SweepUnclaimedAgentsHandler.ObligationScan, Ct))?.Value;
+
+        // Assert
+        host.Owners.SlotRows(owner).ShouldBe(0, "the recoverable obligation is reached within one pass over the scan");
+        runs.Count.ShouldBe(onePass);
+        runs.Take(onePass - 1).ShouldAllBe(r => !r.Finished, "a run part way through the obligations is not finished");
+        runs[^1].Finished.ShouldBeTrue("the pass reached the end of the obligations");
+        scanAfterPass.ShouldBeNull("the scan wraps to the start");
+        (await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, retained + 10, null, Ct)).Items.Count.ShouldBe(retained);
+    }
+
+    [Fact]
     public async Task GivenAnObligationRecordedBeforeAHandleReleaseThatNeverRan_WhenLaterRunsFinishIt_ThenItStaysPendingWhileTheHandleIsHeldAndIsSettledByTheRelease()
     {
         // Arrange: the run stopped after recording the obligation, so the agent still holds its handle.
