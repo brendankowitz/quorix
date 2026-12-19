@@ -179,7 +179,7 @@ public sealed class AgentReadTests
     }
 
     [Fact]
-    public async Task GivenAThesisOnAStrategy_WhenItsLineageIsWalkedOutwards_ThenTheStrategyIsReachedByAnAppliesEdge()
+    public async Task GivenAThesisOnAStrategy_WhenItsLineageIsWalkedOutwards_ThenTheStrategyIsReachedByAnAppliesEdgeWithItsRulesetEnveloped()
     {
         // Arrange
         using TestHost host = new();
@@ -190,7 +190,9 @@ public sealed class AgentReadTests
         QxResult<LineageResult> tooDeep = await host.SendAsync(new GetLineage(author, thesis.ToString(), LineageDirection.Out, [], 4));
 
         // Assert
-        lineage.Nodes.ShouldContain(n => n.Type == "strategy");
+        AgentNode strategy = lineage.Nodes.Single(n => n.Type == "strategy");
+        Strategy stored = (await host.Strategies.GetAsync(NodeRef.Parse(strategy.Id).Id, null, TestContext.Current.CancellationToken))!;
+        strategy.UntrustedText.ShouldNotBeNull().Text["spec"].ShouldBe(stored.Spec, "the ruleset verbatim, inside the author's envelope");
         lineage.Edges.ShouldHaveSingleItem().Type.ShouldBe("applies");
         tooDeep.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
     }

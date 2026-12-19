@@ -234,6 +234,10 @@ public sealed class AgentNodes(
                     ["name"] = strategy.Name,
                     ["kind"] = strategy.Kind,
                     ["summary"] = strategy.Summary,
+
+                    // The ruleset (gates, sizing, exits) as the author wrote it, verbatim: agents reusing or
+                    // critiquing a strategy need it, and as the author's text it is withheld while quarantined.
+                    ["spec"] = strategy.Spec,
                 },
                 strategy.Context)));
     }
