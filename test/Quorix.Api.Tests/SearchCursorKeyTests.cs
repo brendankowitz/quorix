@@ -12,7 +12,7 @@ using Quorix.Domain.Identifiers;
 
 namespace Quorix.Api.Tests;
 
-/// <summary>The key search cursors are sealed under: shared by replicas, separate from the secret it comes from.</summary>
+/// <summary>The keys search cursors are sealed and validated under: shared by replicas, separate from the secret they come from.</summary>
 public sealed class SearchCursorKeyTests
 {
     private static readonly string ChallengeKey = Convert.ToBase64String([.. Enumerable.Range(0, 32).Select(i => (byte)(i * 7))]);
@@ -21,56 +21,63 @@ public sealed class SearchCursorKeyTests
     public void GivenTwoReplicasWithTheSameChallengeKey_WhenEachDerivesTheCursorKey_ThenACursorOneSealsTheOtherOpens()
     {
         // Arrange
-        CursorProtector first = new(ApplicationServicesRegistration.CursorKey(ChallengeKey, new Host(Environments.Production)));
-        CursorProtector second = new(ApplicationServicesRegistration.CursorKey(ChallengeKey, new Host(Environments.Production)));
+        CursorProtector first = ApplicationServicesRegistration.CursorProtector(ChallengeKey, new Host(Environments.Production));
+        CursorProtector second = ApplicationServicesRegistration.CursorProtector(ChallengeKey, new Host(Environments.Production));
         byte[] bound = Encoding.UTF8.GetBytes("bound");
 
         // Act
         string sealedCursor = first.Seal("position"u8, bound);
-        bool opened = second.TryOpen(sealedCursor, bound, out byte[] plaintext);
+        CursorOpening opened = second.TryOpen(sealedCursor, bound, out byte[] plaintext);
 
         // Assert
-        opened.ShouldBeTrue();
+        opened.ShouldBe(CursorOpening.Opened);
         Encoding.UTF8.GetString(plaintext).ShouldBe("position");
+        second.Validator("position"u8, bound).ShouldBe(first.Validator("position"u8, bound));
     }
 
     [Fact]
-    public void GivenTheChallengeKey_WhenTheCursorKeyIsDerived_ThenItIsNeitherTheSecretNorAnUnlabelledDerivation()
+    public void GivenTheChallengeKey_WhenTheCursorKeysAreDerived_ThenEachIsLabelledAndTheyDiffer()
     {
         // Act
-        byte[] key = ApplicationServicesRegistration.CursorKey(ChallengeKey, new Host(Environments.Production));
+        byte[] seal = ApplicationServicesRegistration.CursorKey(ChallengeKey, new Host(Environments.Production), ApplicationServicesRegistration.CursorKeyPurpose);
+        byte[] validator = ApplicationServicesRegistration.CursorKey(ChallengeKey, new Host(Environments.Production), ApplicationServicesRegistration.CursorValidatorKeyPurpose);
         byte[] unlabelled = HKDF.DeriveKey(HashAlgorithmName.SHA256, Convert.FromBase64String(ChallengeKey), CursorProtector.KeyLength);
 
         // Assert
-        key.ShouldNotBe(Convert.FromBase64String(ChallengeKey));
-        key.ShouldNotBe(unlabelled);
+        seal.ShouldNotBe(Convert.FromBase64String(ChallengeKey));
+        seal.ShouldNotBe(unlabelled);
+        validator.ShouldNotBe(unlabelled);
+        validator.ShouldNotBe(seal);
     }
 
     [Fact]
     public void GivenNoChallengeKey_WhenTheCursorKeyIsNeededOutsideDevelopment_ThenTheServiceIsNotConfigured()
     {
         // Act / Assert
-        Should.Throw<ServiceNotConfiguredException>(() => ApplicationServicesRegistration.CursorKey(null, new Host(Environments.Production)));
-        ApplicationServicesRegistration.CursorKey(null, new Host(Environments.Development)).Length.ShouldBe(CursorProtector.KeyLength);
+        Should.Throw<ServiceNotConfiguredException>(() => ApplicationServicesRegistration.CursorProtector(null, new Host(Environments.Production)));
+        ApplicationServicesRegistration.CursorProtector(null, new Host(Environments.Development)).ShouldNotBeNull();
     }
 
     [Fact]
-    public void GivenASealedCursor_WhenOpenedWithOtherAssociatedDataOrAlteredOrUnderAnotherKey_ThenItDoesNotOpen()
+    public void GivenASealedCursor_WhenOpenedWithOtherAssociatedDataOrAlteredOrUnderAnotherKey_ThenItIsNotAuthenticAndAnotherShapeIsMalformed()
     {
         // Arrange
-        CursorProtector protector = new(ApplicationServicesRegistration.CursorKey(ChallengeKey, new Host(Environments.Production)));
-        CursorProtector other = new(RandomNumberGenerator.GetBytes(CursorProtector.KeyLength));
+        CursorProtector protector = ApplicationServicesRegistration.CursorProtector(ChallengeKey, new Host(Environments.Production));
+        CursorProtector other = new(RandomNumberGenerator.GetBytes(CursorProtector.KeyLength), RandomNumberGenerator.GetBytes(CursorProtector.KeyLength));
         string agent = QxId.Create(DateTimeOffset.UnixEpoch, 1, 1).ToString();
         string sealedCursor = protector.Seal("position"u8, Encoding.UTF8.GetBytes(agent));
         char[] altered = sealedCursor.ToCharArray();
         altered[^3] = altered[^3] == 'A' ? 'B' : 'A';
 
         // Act / Assert
-        protector.TryOpen(sealedCursor, "someone else"u8, out _).ShouldBeFalse();
-        protector.TryOpen(new string(altered), Encoding.UTF8.GetBytes(agent), out _).ShouldBeFalse();
-        other.TryOpen(sealedCursor, Encoding.UTF8.GetBytes(agent), out _).ShouldBeFalse();
-        protector.TryOpen("!!", Encoding.UTF8.GetBytes(agent), out _).ShouldBeFalse();
-        protector.TryOpen(sealedCursor, Encoding.UTF8.GetBytes(agent), out _).ShouldBeTrue();
+        protector.TryOpen(sealedCursor, "someone else"u8, out _).ShouldBe(CursorOpening.NotAuthentic);
+        protector.TryOpen(new string(altered), Encoding.UTF8.GetBytes(agent), out _).ShouldBe(CursorOpening.NotAuthentic);
+        other.TryOpen(sealedCursor, Encoding.UTF8.GetBytes(agent), out _).ShouldBe(CursorOpening.NotAuthentic);
+        protector.TryOpen("!!", Encoding.UTF8.GetBytes(agent), out _).ShouldBe(CursorOpening.Malformed);
+        protector.TryOpen("AQID", Encoding.UTF8.GetBytes(agent), out _).ShouldBe(CursorOpening.Malformed);
+        protector.TryOpen(sealedCursor, Encoding.UTF8.GetBytes(agent), out _).ShouldBe(CursorOpening.Opened);
+        protector.Validator("position"u8, Encoding.UTF8.GetBytes(agent)).ShouldNotBe(other.Validator("position"u8, Encoding.UTF8.GetBytes(agent)));
+        protector.Validator("position"u8, Encoding.UTF8.GetBytes(agent)).ShouldNotBe(protector.Validator("position2"u8, Encoding.UTF8.GetBytes(agent)));
     }
 
     private sealed class Host(string name) : IHostEnvironment

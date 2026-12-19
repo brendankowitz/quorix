@@ -40,7 +40,7 @@ param webIdentityName string = 'id-quorix-web'
 @description('Public base URL of the API (scheme and host, no trailing slash), as agents sign it in tokens and request signatures. Empty uses the first entry of apiDomains, or the API\'s Container Apps address when there is none.')
 param apiPublicBaseUrl string = ''
 
-@description('HMAC key (base64, at least 32 bytes) for registration challenges. The default is new on every deployment, which only invalidates challenges issued in the 10 minutes before it; pass a value to keep one across deployments.')
+@description('Server secret (base64, at least 32 bytes): the HMAC key of registration challenges, and the root the search cursor keys are derived from. The default is new on every deployment, which invalidates challenges issued in the 10 minutes before it and every outstanding search cursor (answered 410 cursor_expired; the agent searches again without one); pass a value to keep one across deployments.')
 @secure()
 param registrationChallengeKey string = base64('${newGuid()}${newGuid()}')
 

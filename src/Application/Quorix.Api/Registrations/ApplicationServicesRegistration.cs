@@ -58,7 +58,7 @@ internal static class ApplicationServicesRegistration
 
         // Search cursors are sealed under a key every replica derives from the registration challenge key, a
         // secret they already share; a purpose label of its own keeps the two uses apart.
-        builder.Register(c => new CursorProtector(CursorKey(c.Resolve<IOptions<AbuseOptions>>().Value.Registration.ChallengeKey, c.Resolve<IHostEnvironment>())))
+        builder.Register(c => CursorProtector(c.Resolve<IOptions<AbuseOptions>>().Value.Registration.ChallengeKey, c.Resolve<IHostEnvironment>()))
             .SingleInstance();
 
         // The built-in markets, unscored until a price source licensed for derived use is wired in: theses
@@ -75,15 +75,22 @@ internal static class ApplicationServicesRegistration
     }
 
     /// <summary>
-    /// HKDF-SHA256 of the challenge key under the label <see cref="CursorKeyPurpose"/>. Without that secret,
-    /// Development uses a random per-process key and elsewhere searches that need a cursor are refused (503).
+    /// The cursor protector, its seal key HKDF-SHA256 of the challenge key under <see cref="CursorKeyPurpose"/>
+    /// and its validator key under <see cref="CursorValidatorKeyPurpose"/>. Without that secret, Development
+    /// uses random per-process keys and elsewhere searches that need a cursor are refused (503). Every
+    /// deployment that changes the challenge key (infra/main.bicep generates one unless it is passed) makes
+    /// outstanding cursors answer 410 <c>cursor_expired</c>.
     /// </summary>
-    internal static byte[] CursorKey(string? challengeKey, IHostEnvironment environment)
+    internal static CursorProtector CursorProtector(string? challengeKey, IHostEnvironment environment) =>
+        new(CursorKey(challengeKey, environment, CursorKeyPurpose), CursorKey(challengeKey, environment, CursorValidatorKeyPurpose));
+
+    /// <summary>HKDF-SHA256 of the challenge key under <paramref name="purpose"/>; random in Development without it.</summary>
+    internal static byte[] CursorKey(string? challengeKey, IHostEnvironment environment, string purpose)
     {
         if (string.IsNullOrWhiteSpace(challengeKey))
         {
             return environment.IsDevelopment()
-                ? RandomNumberGenerator.GetBytes(CursorProtector.KeyLength)
+                ? RandomNumberGenerator.GetBytes(Application.Reads.CursorProtector.KeyLength)
                 : throw new ServiceNotConfiguredException("Abuse:Registration:ChallengeKey is not configured; search cursors are sealed with a key derived from it.");
         }
 
@@ -93,9 +100,12 @@ internal static class ApplicationServicesRegistration
             throw new InvalidOperationException("Abuse:Registration:ChallengeKey must be at least 32 bytes (base64).");
         }
 
-        return HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, CursorProtector.KeyLength, salt: [], info: Encoding.ASCII.GetBytes(CursorKeyPurpose));
+        return HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, Application.Reads.CursorProtector.KeyLength, salt: [], info: Encoding.ASCII.GetBytes(purpose));
     }
 
-    /// <summary>The HKDF purpose label of the search cursor key; never reused for another key.</summary>
+    /// <summary>The HKDF purpose label of the search cursor seal key; never reused for another key.</summary>
     internal const string CursorKeyPurpose = "quorix/search-cursor/v1";
+
+    /// <summary>The HKDF purpose label of the search cursor validator (ETag) key; never reused for another key.</summary>
+    internal const string CursorValidatorKeyPurpose = "quorix/search-cursor-validator/v1";
 }

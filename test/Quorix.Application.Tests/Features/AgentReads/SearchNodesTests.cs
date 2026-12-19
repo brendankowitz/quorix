@@ -92,7 +92,7 @@ public sealed class SearchNodesTests
     }
 
     [Fact]
-    public async Task GivenACursor_WhenSentByAnotherAgentWithOtherFiltersOrAltered_ThenItIsRefusedAsTheCursorField()
+    public async Task GivenACursor_WhenSentByAnotherAgentWithOtherFiltersOrAltered_ThenItIsAnsweredAsExpiredAndAMalformedOneAsTheCursorField()
     {
         // Arrange
         using TestHost host = NewHost();
@@ -106,15 +106,31 @@ public sealed class SearchNodesTests
         string cursor = (await host.SendAsync(Search(reader, limit: 1))).Value.Cursor!;
         char[] altered = cursor.ToCharArray();
         altered[cursor.Length / 2] = altered[cursor.Length / 2] == 'A' ? 'B' : 'A';
+        byte[] bytes = Base64Url.DecodeFromChars(cursor);
+        bytes[0] = (byte)(CursorProtector.FormatVersion + 1);
+        string otherVersion = Base64Url.EncodeToString(bytes);
+        string[] malformed = ["!!not-base64", new string('A', SearchCursor.MaxLength + 1), otherVersion, "AQID"];
 
         // Act
         QxResult<SearchResult> stolen = await host.SendAsync(Search(other, limit: 1, cursor: cursor));
         QxResult<SearchResult> refiltered = await host.SendAsync(Search(reader, query: "bottler", limit: 1, cursor: cursor));
         QxResult<SearchResult> tampered = await host.SendAsync(Search(reader, limit: 1, cursor: new string(altered)));
+        List<QxResult<SearchResult>> malformedResults = [];
+        foreach (string value in malformed)
+        {
+            malformedResults.Add(await host.SendAsync(Search(reader, limit: 1, cursor: value)));
+        }
+
         QxResult<SearchResult> own = await host.SendAsync(Search(reader, limit: 1, cursor: cursor));
 
-        // Assert
+        // Assert: one that has the form but does not open is expired, as after a key rotation.
         foreach (QxResult<SearchResult> refused in new[] { stolen, refiltered, tampered })
+        {
+            refused.Error.ShouldBe(SearchNodes.ExpiredCursor);
+            refused.Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
+        }
+
+        foreach (QxResult<SearchResult> refused in malformedResults)
         {
             refused.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
             refused.Error.Details.ShouldHaveSingleItem().Path.ShouldBe("cursor");
@@ -168,20 +184,22 @@ public sealed class SearchNodesTests
     }
 
     [Fact]
-    public async Task GivenAListingFault_WhenNoCursorWasSent_ThenItPropagatesAndOnlyTheCallersOwnPageTokenIsRefusedAsTheCursor()
+    public async Task GivenAListingFault_WhenNoCursorWasSent_ThenItPropagatesAndOnlyTheCallersOwnPageTokenIsAnsweredAsAnExpiredCursor()
     {
         // Arrange: a known key, so the test can seal a cursor whose page token the store refuses.
-        byte[] key = [.. Enumerable.Range(1, CursorProtector.KeyLength).Select(i => (byte)i)];
+        CursorProtector protector = new(
+            [.. Enumerable.Range(1, CursorProtector.KeyLength).Select(i => (byte)i)],
+            [.. Enumerable.Range(2, CursorProtector.KeyLength).Select(i => (byte)i)]);
         using TestHost host = new(b =>
         {
             b.RegisterInstance(DefaultMarketCatalog.Create());
-            b.RegisterInstance(new CursorProtector(key));
+            b.RegisterInstance(protector);
         });
         (QxId reader, _) = await host.SeedAgentAsync();
         await PublishAsync(host, "Bottler thesis.");
         host.Theses.ListingFault = new ArgumentException("A stored row is malformed.");
         SearchNodes first = Search(reader, limit: 1);
-        string foreignToken = new SearchCursor("999", null).Seal(new CursorProtector(key), reader, first.FilterHash);
+        string foreignToken = new SearchCursor("999", null).Seal(protector, reader, first.FilterHash);
 
         // Act
         Func<Task> withoutCursor = () => host.SendAsync(first);
@@ -189,7 +207,32 @@ public sealed class SearchNodesTests
 
         // Assert
         await withoutCursor.ShouldThrowAsync<ArgumentException>();
-        withCursor.Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("cursor");
+        withCursor.Error.ShouldBe(SearchNodes.ExpiredCursor);
+    }
+
+    [Fact]
+    public async Task GivenTheSamePageTwiceAndTheNextPage_WhenSearched_ThenTheSealedCursorsDifferButTheValidatorFollowsOnlyThePosition()
+    {
+        // Arrange
+        using TestHost host = NewHost();
+        (QxId reader, _) = await host.SeedAgentAsync();
+        for (int i = 0; i < 3; i++)
+        {
+            await PublishAsync(host, "Bottler thesis.");
+        }
+
+        // Act
+        SearchResult first = (await host.SendAsync(Search(reader, limit: 1))).Value;
+        SearchResult again = (await host.SendAsync(Search(reader, limit: 1))).Value;
+        SearchResult next = (await host.SendAsync(Search(reader, limit: 1, cursor: first.Cursor))).Value;
+
+        // Assert
+        first.Cursor.ShouldNotBe(again.Cursor, "sealing is randomized");
+        first.CursorValidator.ShouldNotBeNull();
+        first.CursorValidator.ShouldBe(again.CursorValidator);
+        next.CursorValidator.ShouldNotBe(first.CursorValidator);
+        first.CursorValidator.ShouldNotBe(first.Cursor);
+        ((SearchResult)first.ValidatorForm).Cursor.ShouldBe(first.CursorValidator);
     }
 
     [Fact]

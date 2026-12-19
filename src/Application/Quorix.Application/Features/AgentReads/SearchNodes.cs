@@ -5,8 +5,10 @@ using System.Buffers.Text;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using Medino;
 using Quorix.Application.Infrastructure.Pipeline;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -101,9 +103,16 @@ public sealed record SearchNodes(QxId AgentId, string Type, string? Query, strin
             : null;
     }
 
-    /// <summary>The refusal for a cursor that is malformed, altered, another caller's or another search's.</summary>
+    /// <summary>The refusal for a cursor that is not a search cursor at all: not base64url, too long, too short or of another format.</summary>
     public static QxError InvalidCursor { get; } =
         QxError.Invalid("cursor", "Pass the cursor from the previous page of this same search unchanged, with the same type, query and filters, or omit it to start again.");
+
+    /// <summary>
+    /// The refusal for a cursor of the right form that no longer opens: sealed under a key a deployment has
+    /// since replaced, or sent by another caller, with other filters, or altered. Not counted as a failure.
+    /// </summary>
+    public static QxError ExpiredCursor { get; } =
+        QxError.CursorExpired("This cursor no longer opens: a deployment may have replaced the cursor key, or it was issued for another search. Search again without a cursor, with the same filters.");
 
     private static (ContextDimension, string)? ParseContext(string? value)
     {
@@ -132,7 +141,16 @@ public sealed record SearchNodes(QxId AgentId, string Type, string? Query, strin
 /// Pass as <c>cursor</c>, with the same type, query and filters, for the next page; null at the end of the
 /// listing. Sealed: it says nothing about the entries behind it.
 /// </param>
-public sealed record SearchResult(string Type, IReadOnlyList<AgentNode> Items, string? Cursor);
+public sealed record SearchResult(string Type, IReadOnlyList<AgentNode> Items, string? Cursor) : IHasSealedCursor
+{
+    /// <summary>The keyed, deterministic stand-in for <see cref="Cursor"/> (null when it is null); never sent.</summary>
+    [JsonIgnore]
+    public string? CursorValidator { get; init; }
+
+    /// <inheritdoc/>
+    [JsonIgnore]
+    public object ValidatorForm => this with { Cursor = CursorValidator };
+}
 
 /// <summary>How search splits text into words: lower-case runs of letters and digits.</summary>
 public static class SearchText

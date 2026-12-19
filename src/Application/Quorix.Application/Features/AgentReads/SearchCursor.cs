@@ -23,29 +23,49 @@ public readonly record struct SearchCursor(string? PageToken, string? LastExamin
     public string Seal(CursorProtector protector, QxId agentId, string filterHash)
     {
         ArgumentNullException.ThrowIfNull(protector);
-        return protector.Seal(Encoding.UTF8.GetBytes(PageToken + "\n" + LastExamined), Bound(agentId, filterHash));
+        return protector.Seal(Plaintext, Bound(agentId, filterHash));
     }
 
-    /// <summary>Opens a cursor sealed for <paramref name="agentId"/> and the search with <paramref name="filterHash"/>; false for anything else.</summary>
-    public static bool TryOpen(CursorProtector protector, string value, QxId agentId, string filterHash, out SearchCursor cursor)
+    /// <summary>The keyed, deterministic stand-in for <see cref="Seal"/>'s cursor, for the answer's ETag.</summary>
+    public string Validator(CursorProtector protector, QxId agentId, string filterHash)
+    {
+        ArgumentNullException.ThrowIfNull(protector);
+        return protector.Validator(Plaintext, Bound(agentId, filterHash));
+    }
+
+    /// <summary>
+    /// Opens a cursor sealed for <paramref name="agentId"/> and the search with <paramref name="filterHash"/>.
+    /// Longer than <see cref="MaxLength"/> or not of the sealed format is <see cref="CursorOpening.Malformed"/>;
+    /// of the format but not opening (another key, caller or search) is <see cref="CursorOpening.NotAuthentic"/>.
+    /// </summary>
+    public static CursorOpening TryOpen(CursorProtector protector, string value, QxId agentId, string filterHash, out SearchCursor cursor)
     {
         ArgumentNullException.ThrowIfNull(protector);
         ArgumentNullException.ThrowIfNull(value);
         cursor = default;
-        if (value.Length > MaxLength || !protector.TryOpen(value, Bound(agentId, filterHash), out byte[] plaintext))
+        if (value.Length > MaxLength)
         {
-            return false;
+            return CursorOpening.Malformed;
         }
 
-        // Page tokens are base64url, or base64url with a dot, so they never hold a line break.
+        CursorOpening opening = protector.TryOpen(value, Bound(agentId, filterHash), out byte[] plaintext);
+        if (opening != CursorOpening.Opened)
+        {
+            return opening;
+        }
+
+        // Page tokens are base64url, or base64url with a dot, so they never hold a line break. A cursor that
+        // opened was sealed by this server, so a plaintext of another shape is one this version cannot use.
         if (Encoding.UTF8.GetString(plaintext).Split('\n') is not [string token, string last] || (token.Length == 0 && last.Length == 0))
         {
-            return false;
+            return CursorOpening.NotAuthentic;
         }
 
         cursor = new SearchCursor(token.Length == 0 ? null : token, last.Length == 0 ? null : last);
-        return true;
+        return CursorOpening.Opened;
     }
+
+    private byte[] Plaintext => Encoding.UTF8.GetBytes(PageToken + "\n" + LastExamined);
 
     private static byte[] Bound(QxId agentId, string filterHash) => Encoding.UTF8.GetBytes(string.Join('|', Version, agentId, filterHash));
 }

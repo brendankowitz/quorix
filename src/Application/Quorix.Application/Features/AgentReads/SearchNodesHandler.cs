@@ -53,9 +53,12 @@ public sealed class SearchNodesHandler(
         SearchCursor? cursor = null;
         if (request.Cursor is not null)
         {
-            if (!SearchCursor.TryOpen(cursors, request.Cursor, request.AgentId, request.FilterHash, out SearchCursor opened))
+            switch (SearchCursor.TryOpen(cursors, request.Cursor, request.AgentId, request.FilterHash, out SearchCursor opened))
             {
-                return QxResult.Failure<SearchResult>(SearchNodes.InvalidCursor);
+                case CursorOpening.Malformed:
+                    return QxResult.Failure<SearchResult>(SearchNodes.InvalidCursor);
+                case CursorOpening.NotAuthentic:
+                    return QxResult.Failure<SearchResult>(SearchNodes.ExpiredCursor);
             }
 
             cursor = opened;
@@ -81,9 +84,10 @@ public sealed class SearchNodesHandler(
             }
             catch (ArgumentException) when (pages == 0 && cursor?.PageToken is not null)
             {
-                // The stores refuse a page token that is not from this listing. Only the caller's own token can
-                // be that; any other fault is the server's and propagates.
-                return QxResult.Failure<SearchResult>(SearchNodes.InvalidCursor);
+                // The stores refuse a page token that is not from this listing. The cursor opened, so this server
+                // sealed the token: a store that no longer takes it has changed since, and the caller starts
+                // again. Any other fault is the server's and propagates.
+                return QxResult.Failure<SearchResult>(SearchNodes.ExpiredCursor);
             }
 
             // Resume after the entry examined last. If it is no longer on this page (new entries pushed it on),
@@ -116,11 +120,19 @@ public sealed class SearchNodesHandler(
         }
     }
 
-    private QxResult<SearchResult> Done(SearchNodes request, List<AgentNode> items, string? token, string? last) =>
-        QxResult.Success(new SearchResult(
-            request.Type,
-            items,
-            token is null && last is null ? null : new SearchCursor(token, last).Seal(cursors, request.AgentId, request.FilterHash)));
+    private QxResult<SearchResult> Done(SearchNodes request, List<AgentNode> items, string? token, string? last)
+    {
+        if (token is null && last is null)
+        {
+            return QxResult.Success(new SearchResult(request.Type, items, null));
+        }
+
+        SearchCursor position = new(token, last);
+        return QxResult.Success(new SearchResult(request.Type, items, position.Seal(cursors, request.AgentId, request.FilterHash))
+        {
+            CursorValidator = position.Validator(cursors, request.AgentId, request.FilterHash),
+        });
+    }
 
     private static int IndexAfter(IReadOnlyList<Listed<Thesis>> entries, string id)
     {
