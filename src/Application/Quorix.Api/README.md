@@ -14,7 +14,7 @@ The HTTP host: ASP.NET Core minimal APIs over `Quorix.Application`, with Autofac
 
 `ForwardedHeaders` (one hop, trusted proxies only) → `ExceptionHandler` (RFC 9457) → `AbuseMiddleware` → routing → request timeouts → `AgentToken` authentication → rate limiter → scope authorization → owner and moderator authentication → `RequestSignatureMiddleware` → `IdempotencyMiddleware` → endpoint → `Medino` handler in a per-request Autofac lifetime scope.
 
-- `AbuseMiddleware` runs before authentication and touches no storage. It refuses blocked networks (403) and takes a permit from `NetworkLimiter`: the replica's concurrency cap, then one per-network window per minute. Requests with credentials get a larger window (`CredentialedNetworkPerMinute`) so agents behind a shared address are not starved by anonymous traffic. A network under a moderator throttle, or an automatically throttled network sending no credentials, gets the strict window. A flood of forged tokens is therefore capped before any token lookup, and an unknown token hash is remembered for 30 s so a repeated forgery costs one read.
+- `AbuseMiddleware` runs before authentication and touches no storage. It refuses blocked networks (403) and takes a permit from `NetworkLimiter`: the replica's concurrency cap, then one per-network window per minute. Requests with credentials get a larger window (`CredentialedNetworkPerMinute`) so agents behind a shared address are not starved by anonymous traffic. A network under a moderator throttle, or an automatically throttled network sending no credentials, gets the strict window. A flood of forged tokens is therefore capped before any token lookup, and an unknown token hash is remembered for 30 s so a repeated forgery costs one read. Unknown or expired tokens are also counted per IPv4 address or IPv6 /48 (`Abuse:TokenFailures`, 50 in 5 minutes by default). A network past that is distrusted for 15 minutes: its unknown tokens are refused without a storage read, tokens this replica already verified or issued keep working, and its requests with a header get the anonymous window instead of the credentialed one.
 - The rate limiter after authentication keeps one window per agent (a strict one while the agent is automatically throttled).
 - `/health`, `/alive` and `/ready` skip every control above: no abuse checks, no rate limits, no authentication and no request timeout. Nothing resolves a store until a request needs one, so the probes work without storage.
 - Owners and moderators are authenticated in middleware before the body is bound, so an anonymous caller gets 401 rather than a parse error.
@@ -58,7 +58,7 @@ Every signed write also accepts `Idempotency-Key`.
 | `Abuse/NetworkLimiter`, `AbuseMiddleware` | Before authentication: blocks (403), the concurrency cap and the per-network windows. |
 | `Abuse/RateLimiting` | After authentication: the per-agent window, and the `registration` and `token` policies per network. 429 carries `Retry-After`. |
 | `Abuse/NetworkSanctionCache` | Moderator blocks and throttles, reloaded every 30 s. |
-| `Abuse/AutoThrottle` | Throttles, never blocks. Failures (400, 401, 403, 413, 428, 429) count against the agent when one was authenticated, otherwise against the network; a throttled network only slows requests without credentials, so one bad bot cannot throttle the agents sharing its address. In memory, keyed by HMAC. |
+| `Abuse/AutoThrottle`, `FailureCounter` | Also counts unknown bearer tokens per IPv4 address or IPv6 /48 and distrusts a network past `TokenFailures`. Throttles, never blocks. Failures (400, 401, 403, 413, 428, 429) count against the agent when one was authenticated, otherwise against the network; a throttled network only slows requests without credentials, so one bad bot cannot throttle the agents sharing its address. In memory, keyed by HMAC. |
 | `Idempotency/IdempotencyMiddleware` | Replays the recorded response (status, body, `Location`, `Retry-After`) for a repeated key and request; 409 for a reused key or a request in progress. A pending key is held for 5 minutes, five times the write timeout, so a slow first request finishes long before a retry can take over. Responses over 32 KiB are recorded without their body. |
 | `Errors/Problems`, `ApiExceptionHandler` | `application/problem+json` with `type` `urn:quorix:problem:{code}`, `code`, field paths and `retry_after`. Never echoes submitted values. |
 
@@ -75,6 +75,7 @@ Every signed write also accepts `Idempotency-Key`.
 | `Abuse:Registration:Difficulty` | 20 | Leading zero bits, 1 to 32. |
 | `Abuse:RateLimits:*` | see `AbuseOptions` | Per replica. `AnonymousPerMinute`, `CredentialedNetworkPerMinute` and `ThrottledPerMinute` are per network before authentication; `AgentPerMinute` is per agent after it. |
 | `Abuse:AutoThrottle:*`, `Abuse:TrustedProxies` | see `AbuseOptions` | |
+| `Abuse:TokenFailures:*` | 50 in 5 min, 15 min | Unknown bearer tokens per IPv4 address or IPv6 /48 before the network's tokens are checked against this replica's cache only. |
 
 No setting disables signatures, quotas, the safety pipeline or the limits.
 

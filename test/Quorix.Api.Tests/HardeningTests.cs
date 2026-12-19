@@ -146,6 +146,90 @@ public sealed class HardeningTests
     }
 
     [Fact]
+    public async Task GivenANetworkSendingForgedTokens_WhenItPassesTheLimit_ThenTheyStopReachingStorageAndAVerifiedTokenStillWorks()
+    {
+        // Arrange
+        CountingAccessTokenStore store = new(new InMemoryAccessTokenStore(new InMemoryDatabase()));
+        using ApiFactory factory = new();
+        factory.Settings["Abuse:TokenFailures:Threshold"] = "5";
+        factory.TestServices = services => services.AddSingleton<IAccessTokenStore>(store);
+        using TestAgent agent = await TestAgent.ReadyAsync(factory);
+        using HttpResponseMessage verified = await GetMeAsync(agent.Client, agent.AccessToken!);
+        int readsBefore = store.Reads;
+
+        // Act
+        List<HttpStatusCode> forged = [];
+        for (int i = 0; i < 20; i++)
+        {
+            using HttpResponseMessage response = await GetMeAsync(agent.Client, ForgedToken());
+            forged.Add(response.StatusCode);
+        }
+
+        int forgedReads = store.Reads - readsBefore;
+        using HttpResponseMessage valid = await GetMeAsync(agent.Client, agent.AccessToken!);
+
+        // Assert
+        verified.StatusCode.ShouldBe(HttpStatusCode.OK);
+        forged.ShouldAllBe(s => s == HttpStatusCode.Unauthorized);
+        forgedReads.ShouldBe(5);
+        valid.StatusCode.ShouldBe(HttpStatusCode.OK, await valid.Content.ReadAsStringAsync(Ct));
+    }
+
+    [Fact]
+    public async Task GivenForgedTokensSpreadOverIPv6Subnets_WhenTheyShareA48_ThenTheyCountTogether()
+    {
+        // Arrange
+        CountingAccessTokenStore store = new(new InMemoryAccessTokenStore(new InMemoryDatabase()));
+        using ApiFactory factory = new();
+        factory.Settings["Abuse:TokenFailures:Threshold"] = "5";
+        factory.TestServices = services => services.AddSingleton<IAccessTokenStore>(store);
+
+        // Act: one forged token from each of 12 /64s inside 2001:db8:7::/48.
+        for (int subnet = 1; subnet <= 12; subnet++)
+        {
+            using HttpClient client = factory.Client($"2001:db8:7:{subnet:x}::1");
+            using HttpResponseMessage response = await GetMeAsync(client, ForgedToken());
+            response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        }
+
+        int sameReads = store.Reads;
+        using HttpClient neighbour = factory.Client("2001:db8:8::1");
+        using HttpResponseMessage other = await GetMeAsync(neighbour, ForgedToken());
+
+        // Assert
+        sameReads.ShouldBe(5);
+        other.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        store.Reads.ShouldBe(6);
+    }
+
+    [Fact]
+    public async Task GivenANetworkDistrustedForForgedTokens_WhenItSendsMoreWithAHeader_ThenItGetsTheAnonymousBudget()
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        factory.Settings["Abuse:TokenFailures:Threshold"] = "2";
+        factory.Settings["Abuse:RateLimits:AnonymousPerMinute"] = "3";
+        using HttpClient client = factory.Client("198.51.100.40");
+        for (int i = 0; i < 2; i++)
+        {
+            using HttpResponseMessage tripping = await GetMeAsync(client, ForgedToken());
+            tripping.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        }
+
+        // Act
+        List<HttpStatusCode> after = [];
+        for (int i = 0; i < 5; i++)
+        {
+            using HttpResponseMessage response = await GetMeAsync(client, ForgedToken());
+            after.Add(response.StatusCode);
+        }
+
+        // Assert
+        after.Take(3).ShouldAllBe(s => s == HttpStatusCode.Unauthorized);
+        after.Skip(3).ShouldAllBe(s => s == HttpStatusCode.TooManyRequests);
+    }
+
+    [Fact]
     public async Task GivenANetworkTrippedByAnonymousFailures_WhenAValidAgentOnItCalls_ThenItIsServedUpToTheAgentLimit()
     {
         // Arrange

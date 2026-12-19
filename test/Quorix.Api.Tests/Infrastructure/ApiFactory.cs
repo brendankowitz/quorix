@@ -48,6 +48,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             ["Abuse:RateLimits:RegistrationPerHour"] = "10000",
             ["Abuse:RateLimits:TokenPerMinute"] = "10000",
             ["Abuse:AutoThrottle:Threshold"] = "10000",
+            ["Abuse:TokenFailures:Threshold"] = "10000",
         };
     }
 

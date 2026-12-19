@@ -17,6 +17,8 @@ public sealed record AbuseOptions
 
     public AutoThrottleOptions AutoThrottle { get; init; } = new();
 
+    public TokenFailureOptions TokenFailures { get; init; } = new();
+
     /// <summary>
     /// Networks whose peers may set <c>X-Forwarded-For</c>/<c>-Proto</c> (one hop only). Defaults to the
     /// private and loopback ranges the Container Apps ingress connects from; a client's own header is
@@ -80,6 +82,25 @@ public sealed record AutoThrottleOptions
 {
     /// <summary>Failures within <see cref="Window"/> that trigger the throttle.</summary>
     public int Threshold { get; init; } = 40;
+
+    public TimeSpan Window { get; init; } = TimeSpan.FromMinutes(5);
+
+    public TimeSpan Duration { get; init; } = TimeSpan.FromMinutes(15);
+}
+
+/// <summary>
+/// Bearer tokens that match no live token, counted per IPv4 address or IPv6 /48. A network that reaches
+/// <see cref="Threshold"/> in one <see cref="Window"/> is distrusted for <see cref="Duration"/>: its unknown
+/// tokens are refused without a storage read (tokens this replica already verified keep working), and its
+/// requests get the anonymous budget instead of the credentialed one.
+/// </summary>
+public sealed record TokenFailureOptions
+{
+    /// <summary>
+    /// Unknown or expired tokens within <see cref="Window"/> that distrust the network. Honest agents send
+    /// one expired token per refresh at most, so this leaves room for many agents behind one address.
+    /// </summary>
+    public int Threshold { get; init; } = 50;
 
     public TimeSpan Window { get; init; } = TimeSpan.FromMinutes(5);
 

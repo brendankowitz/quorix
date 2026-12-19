@@ -45,13 +45,21 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
 
         string token = Prefix + agentId + "." + Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
         AccessTokenRecord record = new(agentId, Hash(token), keyThumbprint, scopes, now, now + Lifetime);
-        return await store.AddAsync(record, cancellationToken) == WriteOutcome.Created
-            ? (token, record)
-            : throw new InvalidOperationException("A fresh access token collided with a stored one; the random source is broken.");
+        if (await store.AddAsync(record, cancellationToken) != WriteOutcome.Created)
+        {
+            throw new InvalidOperationException("A fresh access token collided with a stored one; the random source is broken.");
+        }
+
+        // Known on this replica from the start, so it works here even while its network is distrusted.
+        Remember(record.TokenHash, record, CacheFor);
+        return (token, record);
     }
 
-    /// <summary>The unexpired record of a well-formed token, or null.</summary>
-    public async Task<AccessTokenRecord?> FindAsync(string token, CancellationToken cancellationToken)
+    /// <summary>
+    /// The unexpired record of a well-formed token, or null. With <paramref name="readStore"/> false only
+    /// this replica's cache is consulted: a token it has not seen recently is null without a storage read.
+    /// </summary>
+    public async Task<AccessTokenRecord?> FindAsync(string token, CancellationToken cancellationToken, bool readStore = true)
     {
         if (!TryParse(token, out QxId agentId))
         {
@@ -64,6 +72,10 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
         {
             record = cached as AccessTokenRecord;
         }
+        else if (!readStore)
+        {
+            return null;
+        }
         else
         {
             record = await store.GetAsync(agentId, hash, cancellationToken);
@@ -72,17 +84,21 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
             // Unknown hashes are remembered too, so a forged token repeated in a flood costs one read.
             // A token is stored before it is returned, so an unknown hash cannot become valid later.
             // The cache runs on the system clock, so the lifetime is relative rather than a TimeProvider instant.
-            TimeSpan cacheFor = record is null ? CacheFor : Min(record.ExpiresAt - now, CacheFor);
-            if (cacheFor > TimeSpan.Zero)
-            {
-                _cache.Set<object>(hash, (object?)record ?? Unknown, new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = cacheFor, Size = 1 });
-            }
+            Remember(hash, record, record is null ? CacheFor : Min(record.ExpiresAt - now, CacheFor));
         }
 
         return record is not null && record.AgentId == agentId && record.ExpiresAt > timeProvider.GetUtcNow() ? record : null;
     }
 
     public void Dispose() => _cache.Dispose();
+
+    private void Remember(ContentHash hash, AccessTokenRecord? record, TimeSpan cacheFor)
+    {
+        if (cacheFor > TimeSpan.Zero)
+        {
+            _cache.Set<object>(hash, (object?)record ?? Unknown, new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = cacheFor, Size = 1 });
+        }
+    }
 
     public static ContentHash Hash(string token) => ContentHash.Of(Encoding.UTF8.GetBytes(token));
 

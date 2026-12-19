@@ -1,12 +1,14 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Net;
 using System.Security.Claims;
 using Claim = System.Security.Claims.Claim;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Options;
+using Quorix.Api.Abuse;
 using Quorix.Api.Errors;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -18,7 +20,8 @@ namespace Quorix.Api.Security;
 /// cache, but the agent is read on every request: a revoked key or a ban ends the token at once on every
 /// replica. Identity comes only from the validated token, never from the body, route or other headers.
 /// A token is also refused when its key was added after the token was issued: revoking a key and adding it
-/// again does not revive the tokens of its first life. Stores are resolved only when a bearer token is
+/// again does not revive the tokens of its first life. Unknown tokens are counted per network
+/// (<see cref="AutoThrottle.RecordTokenFailure"/>); a network past the limit gets cache-only lookups. Stores are resolved only when a bearer token is
 /// present and the endpoint is not anonymous (health probes), so a deployment without storage still serves
 /// its probes.
 /// </summary>
@@ -47,11 +50,17 @@ public sealed class AgentTokenHandler(
             return AuthenticateResult.Fail("Unsupported authorization scheme.");
         }
 
+        // A network that keeps sending unknown tokens gets no more storage reads for them: only tokens this
+        // replica has already verified (or issued) are accepted from it until the distrust lapses.
+        AutoThrottle autoThrottle = Context.RequestServices.GetRequiredService<AutoThrottle>();
+        IPAddress? address = ClientNetwork.Address(Context);
+        bool distrusted = autoThrottle.AreTokensDistrusted(address);
         AccessTokens tokens = Context.RequestServices.GetRequiredService<AccessTokens>();
-        AccessTokenRecord? record = await tokens.FindAsync(header["Bearer ".Length..].Trim(), Context.RequestAborted);
+        AccessTokenRecord? record = await tokens.FindAsync(header["Bearer ".Length..].Trim(), Context.RequestAborted, readStore: !distrusted);
         if (record is null)
         {
-            return AuthenticateResult.Fail("Unknown or expired token.");
+            autoThrottle.RecordTokenFailure(address);
+            return AuthenticateResult.Fail(distrusted ? "Unknown token from a network that sent too many." : "Unknown or expired token.");
         }
 
         IAgentStore agents = Context.RequestServices.GetRequiredService<IAgentStore>();

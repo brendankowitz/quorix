@@ -15,7 +15,8 @@ namespace Quorix.Api.Abuse;
 /// or a sanction never makes the platform restart a healthy replica. Otherwise: refuses blocked networks
 /// (403); takes a permit from <see cref="NetworkLimiter"/> (429 when there is none), throttling the
 /// network's class when a moderator throttle is in force, or, for requests without credentials, when the
-/// automatic throttle is; and after the request counts a failure response against the agent when one was
+/// automatic throttle is, and giving requests with credentials the larger budget only while the network's
+/// tokens are trusted (<see cref="AutoThrottle.AreTokensDistrusted"/>); and after the request counts a failure response against the agent when one was
 /// authenticated, or against the network otherwise.
 /// </summary>
 public sealed class AbuseMiddleware(RequestDelegate next, NetworkSanctionCache sanctions, AutoThrottle autoThrottle, NetworkLimiter limiter)
@@ -40,10 +41,13 @@ public sealed class AbuseMiddleware(RequestDelegate next, NetworkSanctionCache s
             return;
         }
 
-        bool credentialed = context.Request.Headers.Authorization.Count > 0;
+        // A header alone buys the credentialed budget only while the network's tokens are trusted; a network
+        // that sent too many unknown tokens falls back to the anonymous budget, header or not. The automatic
+        // throttle still spares requests with a header, so one bad bot cannot throttle its neighbours' agents.
+        bool hasCredentials = context.Request.Headers.Authorization.Count > 0;
         NetworkLimiter.NetworkClass networkClass =
-            sanction?.Action == NetworkSanctionAction.Throttle || (!credentialed && autoThrottle.IsThrottled(address)) ? NetworkLimiter.NetworkClass.Throttled
-            : credentialed ? NetworkLimiter.NetworkClass.Credentialed
+            sanction?.Action == NetworkSanctionAction.Throttle || (!hasCredentials && autoThrottle.IsThrottled(address)) ? NetworkLimiter.NetworkClass.Throttled
+            : hasCredentials && !autoThrottle.AreTokensDistrusted(address) ? NetworkLimiter.NetworkClass.Credentialed
             : NetworkLimiter.NetworkClass.Anonymous;
         using RateLimitLease lease = limiter.Acquire(ClientNetwork.Key(context), networkClass);
         if (!lease.IsAcquired)
