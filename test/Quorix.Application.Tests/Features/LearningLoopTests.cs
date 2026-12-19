@@ -4,6 +4,7 @@
 using System.Collections.Immutable;
 using Autofac;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Enforcement;
 using Quorix.Application.Features.LinkLearningEvidence;
 using Quorix.Application.Features.PostRetrospective;
 using Quorix.Application.Features.ProposeLearning;
@@ -168,6 +169,50 @@ public sealed class LearningLoopTests
         state.LearningId.ShouldBe(message.Node.Id);
         state.Context.Hash.ShouldBe(thesis.Context.Hash);
         state.SupportingCount.ShouldBe(1);
+    }
+
+    public enum ContributorBan
+    {
+        AgentBan,
+        OwnerBan,
+        FilingOwnerBanAfterTheAgentMoved,
+    }
+
+    [Theory]
+    [InlineData(ContributorBan.AgentBan)]
+    [InlineData(ContributorBan.OwnerBan)]
+    [InlineData(ContributorBan.FilingOwnerBanAfterTheAgentMoved)]
+    public async Task GivenALinkedContributorWhoIsThenBanned_WhenTheLearningIsRefreshed_ThenTheirRetrospectiveNoLongerCounts(ContributorBan ban)
+    {
+        // Arrange: proposer, first and second each support the learning; first (or its owner) is then banned.
+        using TestHost host = new();
+        (QxId learningId, (QxId Agent, QxId Retro) first, (QxId Agent, QxId Retro) second) = await LearningWithTwoLinkersAsync(host);
+        (await host.SendAsync(new LinkLearningEvidence(first.Agent, learningId, first.Retro, EvidenceStance.Supports))).IsSuccess.ShouldBeTrue();
+        Agent agent = host.Agents.All.Single(a => a.Id == first.Agent);
+        NodeRef owner = new(NodeType.Owner, agent.OwnerId!.Value);
+        switch (ban)
+        {
+            case ContributorBan.AgentBan:
+                await host.ApplySanctionAsync(new SanctionDecision(new NodeRef(NodeType.Agent, first.Agent), SanctionStep.AgentBan, "fund_extraction", [new NodeRef(NodeType.Retrospective, first.Retro)], DecisionMaker.Human, [TestHost.NewId()], null));
+                break;
+            case ContributorBan.OwnerBan:
+                await host.ApplySanctionAsync(new SanctionDecision(owner, SanctionStep.OwnerBan, "fund_extraction", [new NodeRef(NodeType.Retrospective, first.Retro)], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+                break;
+            default:
+                // The agent now belongs to someone else; only the owner who filed the retrospective is banned.
+                Versioned<Agent> stored = (await host.Agents.GetAsync(first.Agent, TestContext.Current.CancellationToken))!;
+                await host.Agents.UpdateAsync(stored.Value with { OwnerId = TestHost.NewId() }, stored.Version, TestContext.Current.CancellationToken);
+                await host.Enforcement.AppendAsync(new EnforcementAction(TestHost.NewId(), owner, SanctionStep.OwnerBan, "fund_extraction", [], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], host.Time.GetUtcNow(), null, AppealState.None, null), TestContext.Current.CancellationToken);
+                break;
+        }
+
+        // Act
+        QxResult<LearningContextState> result = await host.SendAsync(new LinkLearningEvidence(second.Agent, learningId, second.Retro, EvidenceStance.Supports));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        result.Value.SupportingCount.ShouldBe(2);
+        host.Learnings.States.Single(s => s.LearningId == learningId).SupportingCount.ShouldBe(2);
     }
 
     [Fact]

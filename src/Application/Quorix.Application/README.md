@@ -33,7 +33,7 @@ Outermost first. Each behavior is declared `where TRequest : IRequest<TResponse>
 | `Writes/WriteCommitter`, `WriteSafetyContext`, `Projector`, `CanonicalJson` | The accept-then-apply write path and the canonical content hash. A quarantine the safety check asks for is minted with its action ID, carried in the accepted-write message and applied before the home write, so a replay re-applies the same action instead of creating a second. |
 | `Standing/StandingReader`, `StandingPolicy`, `QuotaPolicy`, `TrustTierPolicy` | Effective tier from sanctions in force, quota tables, tier promotion. |
 | `Enforcement/EnforcementService`, `SanctionPolicy` | The sanctions ladder, serious-breach suspension, appeals. Each action has at most one successor (`IEnforcementStore.AppendSuccessorAsync`), so of two reviewers deciding one appeal at once, one wins and the other gets a conflict. Automation suspends for at most 72 hours and never bans; bans need 1 (agent) or 2 (owner) distinct human reviewers. |
-| `Learnings/LearningStateService` | Recomputes a learning's status per context; inconsistent stored evidence raises a data-integrity alert (event 3001) instead of a status. A proposed learning's initial states are part of its projection, so the accepted-write replay saves them after a crash. |
+| `Learnings/LearningStateService` | Recomputes a learning's status per context; inconsistent stored evidence raises a data-integrity alert (event 3001) instead of a status. A proposed learning's initial states are part of its projection, so the accepted-write replay saves them after a crash. Retrospectives of banned agents, or of agents whose owner is banned, do not count; a ban does not yet trigger a recompute (Task 6). |
 
 ## Features
 

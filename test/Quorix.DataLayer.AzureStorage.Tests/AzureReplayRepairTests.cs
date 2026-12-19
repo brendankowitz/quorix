@@ -10,6 +10,7 @@ using Quorix.Application.Enforcement;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Learnings;
 using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Application.Writes;
 using Quorix.DataLayer.AzureStorage.Stores;
 using Quorix.DataLayer.AzureStorage.Tables;
@@ -85,7 +86,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Content,
             storage.Learnings,
             new Projector(storage.Edges, storage.Due),
-            new LearningStateService(storage.Learnings, storage.Edges, storage.Content, clock, NullLogger<LearningStateService>.Instance),
+            new LearningStateService(storage.Learnings, storage.Edges, storage.Content, new StandingReader(storage.Agents, storage.Enforcement, clock), storage.Enforcement, clock, NullLogger<LearningStateService>.Instance),
             storage.Log,
             storage.Accepted,
             enforcement,

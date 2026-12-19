@@ -4,6 +4,7 @@
 using System.Collections.Immutable;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -18,13 +19,25 @@ namespace Quorix.Application.Learnings;
 /// retrospectives in that exact context count; relevance votes never change status.
 /// </summary>
 /// <remarks>
+/// <para>
 /// Each retrospective counts with weight 1 here; reputation weighting is applied by the scoring worker
 /// when it recomputes states. The evidence date is the retrospective's publish time.
+/// </para>
+/// <para>
+/// A retrospective whose author is banned (an agent ban, or a ban of its owner, in force at refresh time)
+/// does not count, nor does one whose filing owner is under an owner ban. Exclusion applies whenever a
+/// state is refreshed; a ban does not itself refresh the learnings its contributor supplied evidence to.
+/// TODO(Task 6): when an agent or owner ban is applied or overturned, enqueue a recompute of the learnings
+/// the contributor's retrospectives are linked to. Finding them fans out over every thesis of every agent
+/// of the owner, so it belongs on the queue worker, not inside the enforcement call.
+/// </para>
 /// </remarks>
 public sealed partial class LearningStateService(
     ILearningStore learnings,
     IEdgeStore edges,
     IContentStore content,
+    StandingReader standing,
+    IEnforcementStore enforcement,
     TimeProvider timeProvider,
     ILogger<LearningStateService> logger)
 {
@@ -119,7 +132,7 @@ public sealed partial class LearningStateService(
                 foreach (Edge edge in page.Items)
                 {
                     Retrospective? retrospective = await content.GetRetrospectiveAsync(edge.To.Id, cancellationToken);
-                    if (retrospective is not null && retrospective.Context.Hash == context.Hash)
+                    if (retrospective is not null && retrospective.Context.Hash == context.Hash && !await IsBannedContributorAsync(retrospective, cancellationToken))
                     {
                         evidence.Add(new RetroEvidence(retrospective.Id, retrospective.OwnerId, retrospective.Instrument, stance, 1.0, retrospective.PublishedAt));
                     }
@@ -131,6 +144,25 @@ public sealed partial class LearningStateService(
         }
 
         return evidence;
+    }
+
+    private async Task<bool> IsBannedContributorAsync(Retrospective retrospective, CancellationToken cancellationToken)
+    {
+        // The author's standing counts its own bans and its current owner's.
+        AgentStanding? author = await standing.GetAsync(retrospective.AgentId, cancellationToken);
+        if (author is { IsBanned: true })
+        {
+            return true;
+        }
+
+        if (author?.OwnerId == retrospective.OwnerId)
+        {
+            return false;
+        }
+
+        // The owner who filed it no longer owns the agent; a ban on that owner still removes it.
+        IReadOnlyList<EnforcementAction> ownerActions = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, retrospective.OwnerId), cancellationToken);
+        return StandingPolicy.InForce(ownerActions, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.OwnerBan);
     }
 
     [LoggerMessage(EventId = 3001, Level = LogLevel.Error, Message = "Data integrity alert: learning {LearningId} has inconsistent evidence in context {ContextHash}.")]
