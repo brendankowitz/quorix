@@ -49,8 +49,12 @@ Outermost first. Each behavior is declared `where TRequest : IRequest<TResponse>
 - Overturning a ban restores the tier recorded on the ban (`PriorTier`); an owner-ban overturn puts each agent on probation. Revoked keys stay revoked, and an agent with no key is refused until its owner registers a new one.
 - A replay whose home write lost a version race is discarded with warning 3002; a fresh-ID node whose stored hash differs raises `data_integrity`. A corrupted stored version of a thesis or strategy looks the same as a lost race from the replay worker (nothing maps a stored hash back to its accepted write), so it is also a warning; the transparency log records the winner's hash for an operator to confirm.
 - A quarantine whose write did not land (a lost version race, or a write that never reached storage) is withdrawn by a superseding link that ends it, so it never hides the winner's content.
+- A replay that finds no home row re-enqueues the message (`ReplayOutcome.Deferred`) until 30 minutes after acceptance (`ReplayAcceptedWriteHandler.AbandonAfter`), and only then discards it. The API never starts a home write more than 5 minutes after acceptance (`WriteCommitter.HomeWriteDeadline`), so a write still absent by then cannot land later.
+- A replay whose home row matches re-runs the store's idempotent publish before the edges, which rewrites listings and the retrospective's reviewed marker that a crash after the home write left out.
 - A canary echo records one notice per agent, canary and UTC day (reason `canary_hit_<canary>`); the canary is searched in the raw text and in the normalised skeleton.
 - An owner ban records each agent's tier before the ban (`PriorAgentTiers`); overturning it restores each one, except an agent under its own ban in force. Overturning an agent ban leaves the agent banned while its owner's ban is in force.
+- The overturn is recorded before tiers are restored. If restoring fails part way, the same reviewer sends the same decision again; that returns the recorded outcome and restores the remaining tiers.
+- Standing, the owner claim gate, trust-tier reviews and appeals read a subject's whole enforcement history (`EnforcementHistory`), up to 1,000 actions; past that the read throws rather than decide on part of it.
 - A claim retried after it redeemed the ticket completes even once the URL expired (`ClaimRedemption.AlreadyMine`); a ticket nobody redeemed before expiry is refused.
 
 ## Host requirements

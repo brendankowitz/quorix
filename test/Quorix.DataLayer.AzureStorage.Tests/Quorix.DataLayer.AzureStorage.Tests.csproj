@@ -5,6 +5,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The replay repair tests run the application's replay handler over the Azure stores. -->
+    <ProjectReference Include="../../src/Application/Quorix.Application/Quorix.Application.csproj" />
     <ProjectReference Include="../../src/DataLayer/Quorix.DataLayer.AzureStorage/Quorix.DataLayer.AzureStorage.csproj" />
     <ProjectReference Include="../Quorix.DataLayer.Testing/Quorix.DataLayer.Testing.csproj" />
   </ItemGroup>

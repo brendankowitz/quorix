@@ -113,20 +113,70 @@ public sealed class WriteReplayTests
     }
 
     [Fact]
-    public async Task GivenAMessageForAWriteThatNeverLanded_WhenReplayed_ThenItIsDiscarded()
+    public async Task GivenAMessageWhoseHomeWriteIsAbsentWithinTheAbandonWindow_WhenReplayed_ThenItIsDeferredAndItsQuarantineKept()
+    {
+        // Arrange: the API's home write may still be in flight after the 30-second invisibility.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = "The rumour is the numbers leaked early." }));
+        AcceptedWrite inFlight = host.Accepted.Enqueued.Single().Message with { Version = 2 };
+        host.Time.Advance(TimeSpan.FromMinutes(10));
+
+        // Act
+        QxResult<ReplayOutcome> result = await host.SendAsync(new ReplayAcceptedWrite(inFlight));
+
+        // Assert
+        result.Value.ShouldBe(ReplayOutcome.Deferred);
+        (AcceptedWrite requeued, TimeSpan? delay) = host.Accepted.Enqueued[^1];
+        requeued.ShouldBe(inFlight);
+        delay.ShouldBe(ReplayAcceptedWriteHandler.AbandonAfter - TimeSpan.FromMinutes(10));
+        Quorix.Application.Standing.StandingPolicy.InForce(host.Enforcement.All, host.Time.GetUtcNow()).ShouldHaveSingleItem();
+    }
+
+    [Fact]
+    public async Task GivenAMessageWhoseHomeWriteIsStillAbsentAfterTheAbandonWindow_WhenReplayed_ThenItIsDiscarded()
     {
         // Arrange
         using TestHost host = new();
         (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
         VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
         AcceptedWrite landed = await PublishAndMessageAsync(host, agentId, strategy);
+        int enqueued = host.Accepted.Enqueued.Count;
+        host.Time.Advance(ReplayAcceptedWriteHandler.AbandonAfter);
 
         // Act
         QxResult<ReplayOutcome> discarded = await host.SendAsync(new ReplayAcceptedWrite(landed with { Node = new NodeRef(NodeType.Thesis, TestHost.NewId()) }));
 
         // Assert
         discarded.Value.ShouldBe(ReplayOutcome.Discarded);
+        host.Accepted.Enqueued.Count.ShouldBe(enqueued);
     }
+
+    [Fact]
+    public async Task GivenAWriteThatReachesItsHomeStepAfterTheDeadline_WhenCommitted_ThenTheHomeWriteIsNeverStarted()
+    {
+        // Arrange
+        using TestHost host = new();
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        WriteCommitter committer = scope.Resolve<WriteCommitter>();
+        bool written = false;
+        PendingWrite write = new(
+            new NodeRef(NodeType.Critique, TestHost.NewId()),
+            null,
+            ContentHash.Of("{}"u8),
+            host.Time.GetUtcNow() - WriteCommitter.HomeWriteDeadline - TimeSpan.FromSeconds(1),
+            _ => { written = true; return Task.FromResult(WriteOutcome.Created); },
+            _ => Task.CompletedTask);
+
+        // Act / Assert
+        await Should.ThrowAsync<TimeoutException>(() => committer.CommitAsync(write, TestContext.Current.CancellationToken));
+        written.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GivenTheReplayBounds_WhenCompared_ThenTheAbandonWindowOutlastsTheHomeWriteDeadlinePlusAStorageCall() =>
+        ReplayAcceptedWriteHandler.AbandonAfter.ShouldBeGreaterThan(WriteCommitter.HomeWriteDeadline + TimeSpan.FromMinutes(10));
 
     [Fact]
     public async Task GivenAVersionAnotherWriterStoredFirst_WhenTheLosersMessageIsReplayed_ThenItIsDiscardedNotAnIntegrityError()
@@ -306,6 +356,7 @@ public sealed class WriteReplayTests
         await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = "The rumour is the numbers leaked early." }));
         AcceptedWrite message = host.Accepted.Enqueued.Single().Message;
         AcceptedWrite discarded = lostRace ? message with { Hash = ContentHash.Of("{\"other\":1}"u8) } : message with { Version = 2 };
+        host.Time.Advance(ReplayAcceptedWriteHandler.AbandonAfter);
 
         // Act
         QxResult<ReplayOutcome> result = await host.SendAsync(new ReplayAcceptedWrite(discarded));

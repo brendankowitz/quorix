@@ -18,7 +18,9 @@ namespace Quorix.Application.Writes;
 /// <remarks>
 /// If the process dies after the enqueue, the message reappears and a worker replays it
 /// (<c>ReplayAcceptedWrite</c>): it finishes the projections when the home write landed, and discards
-/// the message when it did not. <see cref="IWorkQueue{T}.EnqueueAsync"/> returns no receipt, so the
+/// the message when it did not and can no longer land. A home write is never started later than
+/// <see cref="HomeWriteDeadline"/> after acceptance, which is what lets the replay tell an abandoned
+/// write from one still in flight. <see cref="IWorkQueue{T}.EnqueueAsync"/> returns no receipt, so the
 /// API cannot delete its own message after success; the worker's replay is then a no-op.
 /// </remarks>
 public sealed class WriteCommitter(
@@ -27,10 +29,18 @@ public sealed class WriteCommitter(
     WriteSafetyContext safety,
     EnforcementService enforcement,
     IQxIdGenerator ids,
-    RulesOptions rules)
+    RulesOptions rules,
+    TimeProvider timeProvider)
 {
     /// <summary>How long the accepted message stays invisible, giving the API time to finish first.</summary>
     public static readonly TimeSpan AcceptedInvisibility = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The latest time after acceptance at which the home write may start. Past it the request fails and the
+    /// replay, once its abandonment window has passed, discards the message; see
+    /// <c>ReplayAcceptedWriteHandler.AbandonAfter</c>, which must exceed this plus one storage call.
+    /// </summary>
+    public static readonly TimeSpan HomeWriteDeadline = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Commits <paramref name="write"/>. A different object already stored under the same key is a conflict,
@@ -53,6 +63,11 @@ public sealed class WriteCommitter(
             {
                 return QxResult.Failure<WriteReceipt>(applied.Error!);
             }
+        }
+
+        if (timeProvider.GetUtcNow() - write.AcceptedAt > HomeWriteDeadline)
+        {
+            throw new TimeoutException($"The write of {write.Node} did not reach its home partition within {HomeWriteDeadline} of acceptance and was abandoned; send the request again.");
         }
 
         WriteOutcome outcome = await write.WriteHome(cancellationToken);
