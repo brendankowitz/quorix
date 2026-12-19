@@ -104,9 +104,9 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
         }
     }
 
-    public async Task<bool?> GetRebuiltAsync(QxId learningId, CancellationToken cancellationToken) =>
+    public async Task<LearningMark?> GetMarkAsync(QxId learningId, CancellationToken cancellationToken) =>
         await _tables.Aggregates.GetAsync(Partition(learningId), RebuiltRow, cancellationToken) is { } row
-            ? row.GetBoolean("ok") != false
+            ? new LearningMark(row.GetBoolean("ok") == true, row.GetInt64("e") ?? 0)
             : null;
 
     public async Task MarkInconsistentAsync(QxId learningId, DateTimeOffset at, CancellationToken cancellationToken)
@@ -129,7 +129,7 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
         }
     }
 
-    public async Task<bool> MarkConsistentAsync(QxId learningId, DateTimeOffset verifiedSince, CancellationToken cancellationToken)
+    public async Task<bool> MarkConsistentAsync(QxId learningId, DateTimeOffset verifiedSince, long epoch, CancellationToken cancellationToken)
     {
         string partition = Partition(learningId);
         for (int attempt = 1; ; attempt++)
@@ -140,8 +140,8 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
                 return false;
             }
 
-            if (row?.GetBoolean("ok") == true
-                || await _tables.Aggregates.TrySubmitAsync([Save(new TableEntity(partition, RebuiltRow) { ["ok"] = true }, row)], cancellationToken))
+            if ((row?.GetBoolean("ok") == true && row.GetInt64("e") == epoch)
+                || await _tables.Aggregates.TrySubmitAsync([Save(new TableEntity(partition, RebuiltRow) { ["ok"] = true, ["e"] = epoch }, row)], cancellationToken))
             {
                 return true;
             }

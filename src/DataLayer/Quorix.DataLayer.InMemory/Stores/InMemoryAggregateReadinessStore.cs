@@ -21,6 +21,14 @@ public sealed class InMemoryAggregateReadinessStore(InMemoryDatabase database) :
         }
     }
 
+    public Task<long> GetEpochAsync(CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.ReadinessEpoch);
+        }
+    }
+
     public Task<RebuildPass?> BeginPassAsync(string job, DateTimeOffset at, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(job);
@@ -33,7 +41,7 @@ public sealed class InMemoryAggregateReadinessStore(InMemoryDatabase database) :
 
             if (!_db.RebuildPasses.TryGetValue(job, out (RebuildPass Pass, long Epoch) current) || current.Epoch != _db.ReadinessEpoch)
             {
-                current = (new RebuildPass(Guid.NewGuid().ToString("N"), at), _db.ReadinessEpoch);
+                current = (new RebuildPass(Guid.NewGuid().ToString("N"), at) { Epoch = _db.ReadinessEpoch }, _db.ReadinessEpoch);
                 _db.RebuildPasses[job] = current;
             }
 
@@ -88,6 +96,7 @@ public sealed class InMemoryAggregateReadinessStore(InMemoryDatabase database) :
             {
                 started = at;
                 _db.ResetStartedAt = at;
+                _db.ResetCleared = false;
                 _db.ReadinessEpoch++;
                 _db.ReadyFamilies.Clear();
                 _db.RebuildPasses.Clear();
@@ -107,6 +116,13 @@ public sealed class InMemoryAggregateReadinessStore(InMemoryDatabase database) :
             }
 
             _db.ClearAggregateRows();
+            if (!_db.ResetCleared)
+            {
+                // As the Azure adapter's: a mark written in the epoch read before the clearing vouches for nothing.
+                _db.ReadinessEpoch++;
+                _db.ResetCleared = true;
+            }
+
             return Task.FromResult(true);
         }
     }
@@ -115,7 +131,18 @@ public sealed class InMemoryAggregateReadinessStore(InMemoryDatabase database) :
     {
         lock (_db.Gate)
         {
+            if (_db.ResetStartedAt is null)
+            {
+                return Task.CompletedTask;
+            }
+
+            if (!_db.ResetCleared)
+            {
+                throw new InvalidOperationException("The reset has not cleared the aggregates yet; it ends only once ClearAggregatesAsync returned true.");
+            }
+
             _db.ResetStartedAt = null;
+            _db.ResetCleared = false;
             return Task.CompletedTask;
         }
     }

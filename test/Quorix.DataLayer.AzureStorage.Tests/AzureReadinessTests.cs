@@ -1,7 +1,9 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Azure;
 using Azure.Data.Tables;
+using Microsoft.Extensions.Time.Testing;
 using Quorix.DataLayer.AzureStorage.Stores;
 using Quorix.DataLayer.AzureStorage.Tables;
 using Quorix.DataLayer.Testing;
@@ -92,6 +94,49 @@ public sealed class AzureReadinessTests(AzuriteFixture fixture) : IAsyncDisposab
         (await store.GetReadyAsync(Ct)).ShouldBeEmpty();
         after.Id.ShouldNotBe(before.Id);
         (await store.FinishPassAsync(Job, after, Families, Ct)).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenALiveDeletionClaim_WhenAnotherExecutionClears_ThenItDeletesNothingUntilTheLeaseLapsesAndTheEpochMovesOnOnce()
+    {
+        // Arrange: a reset whose deletion another execution claimed just now, and an aggregate row.
+        StorageTables tables = await OwnTablesAsync();
+        FakeTimeProvider clock = new(Samples.Now);
+        AzureAggregateReadinessStore store = new(tables, clock);
+        await tables.Aggregates.AddEntityAsync(new TableEntity("p", "r"), Ct);
+        await store.BeginResetAsync(Samples.Now, Ct);
+        long began = await store.GetEpochAsync(Ct);
+        await tables.Jobs.UpdateEntityAsync(
+            new TableEntity("readiness", "state") { ["d"] = "other", ["dt"] = Samples.Now.UtcTicks }, ETag.All, TableUpdateMode.Merge, Ct);
+
+        // Act
+        bool whileClaimed = await store.ClearAggregatesAsync(Ct);
+        bool kept = (await tables.Aggregates.GetEntityIfExistsAsync<TableEntity>("p", "r", cancellationToken: Ct)).HasValue;
+        InvalidOperationException early = await Should.ThrowAsync<InvalidOperationException>(() => store.EndResetAsync(Ct));
+        clock.Advance(AzureAggregateReadinessStore.ClaimLease);
+        bool cleared = false;
+        for (int attempt = 0; attempt < 30 && !cleared; attempt++)
+        {
+            cleared = await store.ClearAggregatesAsync(Ct);
+            if (!cleared)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+            }
+        }
+
+        long afterClear = await store.GetEpochAsync(Ct);
+        bool again = await store.ClearAggregatesAsync(Ct);
+        await store.EndResetAsync(Ct);
+
+        // Assert
+        whileClaimed.ShouldBeFalse("only the execution holding a live claim deletes");
+        kept.ShouldBeTrue();
+        early.Message.ShouldContain("not cleared");
+        cleared.ShouldBeTrue("a claim older than the lease is taken over");
+        (await tables.Aggregates.GetEntityIfExistsAsync<TableEntity>("p", "r", cancellationToken: Ct)).HasValue.ShouldBeFalse();
+        afterClear.ShouldBe(began + 1, "the deletion moves the epoch on, so a mark read before it vouches for nothing");
+        again.ShouldBeTrue();
+        (await store.GetEpochAsync(Ct)).ShouldBe(afterClear, "a repeated clear deletes nothing and moves nothing on");
     }
 
     // The Jobs and Aggregates tables under a prefix of the test's own.

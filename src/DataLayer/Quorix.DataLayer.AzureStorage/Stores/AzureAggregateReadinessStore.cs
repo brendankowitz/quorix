@@ -12,16 +12,26 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
 /// <see cref="IAggregateReadinessStore"/> in the <c>Jobs</c> table's <c>readiness</c> partition, apart from the
-/// <c>Aggregates</c> table it describes: a <c>state</c> row (<c>e</c> the reset epoch, <c>r</c> true while a reset is in
-/// progress, <c>t</c> when it began, <c>x</c> true once it deleted the <c>Aggregates</c> table), a <c>ready:{family}</c>
+/// <c>Aggregates</c> table it describes: a <c>state</c> row (<c>e</c> the reset epoch, moved on when a reset begins and
+/// again when it deletes the table, <c>r</c> true while a reset is in
+/// progress, <c>t</c> when it began, <c>d</c> and <c>dt</c> the execution that claimed the table's deletion and when,
+/// <c>x</c> true once that execution deleted the <c>Aggregates</c> table), a <c>ready:{family}</c>
 /// row per authoritative family, and a <c>pass:{job}</c> row per rebuild pass in progress (<c>i</c> the pass ID, <c>t</c>
 /// its start, <c>e</c> the epoch it began in, <c>f</c> true once an item failed). Every change that opens or closes a
 /// family is one transaction conditional on the <c>state</c> row read, so a pass begun before a reset can never open a
 /// family after it. A reset clears the aggregates by deleting the <c>Aggregates</c> table and creating it again: a write
 /// racing it either lands before the deletion and is cleared, fails, or lands in the new, empty table.
 /// </summary>
-public sealed class AzureAggregateReadinessStore(StorageTables tables) : IAggregateReadinessStore
+public sealed class AzureAggregateReadinessStore(StorageTables tables, TimeProvider? timeProvider = null) : IAggregateReadinessStore
 {
+    /// <summary>
+    /// How long one execution's claim on the deletion stands before another may take it over: far longer than deleting a
+    /// table takes, so only a stopped execution loses its claim.
+    /// </summary>
+    public static readonly TimeSpan ClaimLease = TimeSpan.FromMinutes(5);
+
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+
     private const string Partition = "readiness";
     private const string StateRow = "state";
     private const string ReadyPrefix = "ready:";
@@ -43,6 +53,9 @@ public sealed class AzureAggregateReadinessStore(StorageTables tables) : IAggreg
 
         return ready;
     }
+
+    public async Task<long> GetEpochAsync(CancellationToken cancellationToken) =>
+        State(await _tables.Jobs.GetAsync(Partition, StateRow, cancellationToken)).Epoch;
 
     public async Task<RebuildPass?> BeginPassAsync(string job, DateTimeOffset at, CancellationToken cancellationToken)
     {
@@ -67,7 +80,7 @@ public sealed class AzureAggregateReadinessStore(StorageTables tables) : IAggreg
             }
             else
             {
-                RebuildPass started = new(Guid.NewGuid().ToString("N"), at);
+                RebuildPass started = new(Guid.NewGuid().ToString("N"), at) { Epoch = epoch };
                 if (await _tables.Jobs.TryAddAsync(new TableEntity(Partition, PassRow(job)) { ["i"] = started.Id, ["t"] = Values.Ticks(at), ["e"] = epoch }, cancellationToken) is not null)
                 {
                     return started;
@@ -170,11 +183,35 @@ public sealed class AzureAggregateReadinessStore(StorageTables tables) : IAggreg
 
     public async Task<bool> ClearAggregatesAsync(CancellationToken cancellationToken)
     {
-        TableEntity state = await _tables.Jobs.GetAsync(Partition, StateRow, cancellationToken) is { } row && row.GetBoolean("r") == true
-            ? row
-            : throw new InvalidOperationException("The aggregates are cleared only during a reset.");
+        TableEntity state = await ResettingStateAsync(cancellationToken);
         if (state.GetBoolean("x") != true)
         {
+            // One execution owns the deletion: it claims the state row (d, under the ETag it read), checks again under
+            // that claim that the reset it claimed is still the one in progress, deletes, and records the deletion
+            // conditional on its claim. Another execution waits while the claim is live; it takes over only a claim
+            // older than ClaimLease (an execution that stopped), after which the stopped one's re-check fails.
+            DateTimeOffset now = _time.GetUtcNow();
+            string? owner = state.GetString("d");
+            if (owner is not null && now - (Values.OptionalTime(state, "dt") ?? DateTimeOffset.MinValue) < ClaimLease)
+            {
+                return false;
+            }
+
+            long epoch = state.GetInt64("e") ?? 0;
+            string claim = Guid.NewGuid().ToString("N");
+            if (!await _tables.Jobs.TrySubmitAsync(
+                [new TableTransactionAction(TableTransactionActionType.UpdateMerge, new TableEntity(Partition, StateRow) { ["d"] = claim, ["dt"] = Values.Ticks(now) }, state.ETag)],
+                cancellationToken))
+            {
+                return false;
+            }
+
+            TableEntity claimed = await ResettingStateAsync(cancellationToken);
+            if (claimed.GetString("d") != claim || (claimed.GetInt64("e") ?? 0) != epoch || claimed.GetBoolean("x") == true)
+            {
+                return false;
+            }
+
             try
             {
                 await _tables.Aggregates.DeleteAsync(cancellationToken);
@@ -184,8 +221,15 @@ public sealed class AzureAggregateReadinessStore(StorageTables tables) : IAggreg
                 // Already deleted.
             }
 
-            // Deleted once per reset: a later call only waits for the table to come back.
-            await _tables.Jobs.UpdateEntityAsync(new TableEntity(Partition, StateRow) { ["x"] = true }, state.ETag, TableUpdateMode.Merge, cancellationToken);
+            // Recorded only under the claim: a takeover since means the taker deletes and records it itself. The epoch
+            // moves on again with it, so a completeness mark written by a write that read the epoch before the deletion
+            // (whose earlier rows it took) vouches for nothing.
+            if (!await _tables.Jobs.TrySubmitAsync(
+                [new TableTransactionAction(TableTransactionActionType.UpdateMerge, new TableEntity(Partition, StateRow) { ["x"] = true, ["e"] = epoch + 1 }, claimed.ETag)],
+                cancellationToken))
+            {
+                return false;
+            }
         }
 
         try
@@ -209,6 +253,12 @@ public sealed class AzureAggregateReadinessStore(StorageTables tables) : IAggreg
                 return;
             }
 
+            if (state.GetBoolean("x") != true)
+            {
+                throw new InvalidOperationException("The reset has not cleared the aggregates yet; it ends only once ClearAggregatesAsync returned true.");
+            }
+
+            // Replaces the row: the claim and the deletion flag go with the reset.
             if (await _tables.Jobs.TrySubmitAsync(
                 [new TableTransactionAction(TableTransactionActionType.UpdateReplace, new TableEntity(Partition, StateRow) { ["e"] = state.GetInt64("e") ?? 0, ["r"] = false }, state.ETag)],
                 cancellationToken))
@@ -220,6 +270,11 @@ public sealed class AzureAggregateReadinessStore(StorageTables tables) : IAggreg
         }
     }
 
+    private async Task<TableEntity> ResettingStateAsync(CancellationToken cancellationToken) =>
+        await _tables.Jobs.GetAsync(Partition, StateRow, cancellationToken) is { } row && row.GetBoolean("r") == true
+            ? row
+            : throw new InvalidOperationException("The aggregates are cleared only during a reset.");
+
     private static (long Epoch, bool Resetting) State(TableEntity? state) => (state?.GetInt64("e") ?? 0, state?.GetBoolean("r") == true);
 
     private static string PassRow(string job) => $"pass:{job}";
@@ -227,7 +282,10 @@ public sealed class AzureAggregateReadinessStore(StorageTables tables) : IAggreg
     private static string ReadyRow(AggregateFamily family) => string.Create(CultureInfo.InvariantCulture, $"{ReadyPrefix}{(int)family}");
 
     private static RebuildPass ToPass(TableEntity row) =>
-        new(row.GetString("i") ?? throw new InvalidDataException("A rebuild pass row has no ID."), Values.Time(row, "t"), row.GetBoolean("f") == true);
+        new(row.GetString("i") ?? throw new InvalidDataException("A rebuild pass row has no ID."), Values.Time(row, "t"), row.GetBoolean("f") == true)
+        {
+            Epoch = row.GetInt64("e") ?? 0,
+        };
 
     private static void ThrowIfExhausted(int attempt)
     {

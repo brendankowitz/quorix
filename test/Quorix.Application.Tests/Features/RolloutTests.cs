@@ -131,7 +131,7 @@ public sealed class RolloutTests
         LearningCheck check = await AssessAsync(host, learning);
 
         // Assert
-        (await host.LearningEvidence.GetRebuiltAsync(learningId, Ct)).ShouldBe(false);
+        ((await host.LearningEvidence.GetMarkAsync(learningId, Ct))?.Consistent).ShouldBe(false);
         (await host.LearningEvidence.GetDecisionAsync(learningId, proposedFrom, Ct)).ShouldBeNull("conflicting evidence is not recorded either way");
         host.Learnings.States.Single(s => s.LearningId == learningId).ShouldBe(saved);
         check.IsLimited.ShouldBeTrue();
@@ -335,12 +335,12 @@ public sealed class RolloutTests
         using TestHost host = CatalogHost();
         (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
         host.Database.CloseAggregates();
-        await host.LearningEvidence.MarkConsistentAsync(learningId, DateTimeOffset.MinValue, Ct);
+        await host.LearningEvidence.MarkConsistentAsync(learningId, DateTimeOffset.MinValue, await host.Readiness.GetEpochAsync(Ct), Ct);
         host.Learnings.BeforeNextGetState = () => throw new InvalidOperationException("The state could not be read.");
 
         // Act
         JobRun failed = (await host.SendAsync(new RebuildLearningAggregates())).Value;
-        bool? markAfterFailure = await host.LearningEvidence.GetRebuiltAsync(learningId, Ct);
+        bool? markAfterFailure = (await host.LearningEvidence.GetMarkAsync(learningId, Ct))?.Consistent;
         IReadOnlySet<AggregateFamily> afterFailure = await host.Readiness.GetReadyAsync(Ct);
         host.Time.Advance(2 * RebuildLearningAggregatesHandler.ClockMargin);
         await RunUntilFinishedAsync(host, new RebuildLearningAggregates());
@@ -349,7 +349,7 @@ public sealed class RolloutTests
         failed.Finished.ShouldBeTrue();
         markAfterFailure.ShouldBe(false, "what the failed pass recorded proves nothing, whatever was proved before");
         afterFailure.ShouldNotContain(AggregateFamily.LearningEvidence);
-        (await host.LearningEvidence.GetRebuiltAsync(learningId, Ct)).ShouldBe(true);
+        ((await host.LearningEvidence.GetMarkAsync(learningId, Ct))?.Consistent).ShouldBe(true);
         (await host.Readiness.GetReadyAsync(Ct)).ShouldContain(AggregateFamily.LearningEvidence);
     }
 
@@ -369,8 +369,84 @@ public sealed class RolloutTests
         await RunUntilFinishedAsync(host, new RebuildLearningAggregates());
 
         // Assert
-        (await host.LearningEvidence.GetRebuiltAsync(old, Ct)).ShouldBe(true, "the pass began after the doubt and verified the learning");
-        (await host.LearningEvidence.GetRebuiltAsync(recent, Ct)).ShouldBe(false, "the pass may not have seen what raised the doubt");
+        ((await host.LearningEvidence.GetMarkAsync(old, Ct))?.Consistent).ShouldBe(true, "the pass began after the doubt and verified the learning");
+        ((await host.LearningEvidence.GetMarkAsync(recent, Ct))?.Consistent).ShouldBe(false, "the pass may not have seen what raised the doubt");
+        (await host.Readiness.GetReadyAsync(Ct)).ShouldNotContain(AggregateFamily.LearningEvidence, "a learning the pass could not verify fails the pass");
+    }
+
+    [Fact]
+    public async Task GivenADoubtThePassCouldNotClear_WhenALaterPassBeginsPastTheMargin_ThenItVerifiesTheLearningAndOpensTheFamily()
+    {
+        // Arrange: a doubt raised within the margin of the first pass, which then fails.
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        host.Database.CloseAggregates();
+        await host.LearningEvidence.MarkInconsistentAsync(learningId, host.Time.GetUtcNow(), Ct);
+        await RunUntilFinishedAsync(host, new RebuildLearningAggregates());
+        IReadOnlySet<AggregateFamily> afterRefused = await host.Readiness.GetReadyAsync(Ct);
+
+        // Act
+        host.Time.Advance(2 * RebuildLearningAggregatesHandler.ClockMargin);
+        await RunUntilFinishedAsync(host, new RebuildLearningAggregates());
+
+        // Assert
+        afterRefused.ShouldNotContain(AggregateFamily.LearningEvidence);
+        ((await host.LearningEvidence.GetMarkAsync(learningId, Ct))?.Consistent).ShouldBe(true);
+        (await host.Readiness.GetReadyAsync(Ct)).ShouldContain(AggregateFamily.LearningEvidence);
+    }
+
+    [Fact]
+    public async Task GivenAResetThatLandsBetweenEvidenceAndTheMark_WhenThePassMarksTheLearning_ThenTheMarkVouchesForNothingAndThePassOpensNothing()
+    {
+        // Arrange: the pass records the proposal's evidence, then a whole reset clears it before the pass marks the
+        // learning complete.
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
+        host.Database.CloseAggregates();
+        host.Time.Advance(AggregateReadiness.CacheFor);
+        host.Edges.BeforeNextListOutgoing = (EdgeType.ContradictedBy, async () =>
+        {
+            await host.SendAsync(new ResetAggregates());
+            host.Time.Advance(ResetAggregatesHandler.Hold);
+            (await host.SendAsync(new ResetAggregates())).Value.Finished.ShouldBeTrue();
+        });
+
+        // Act
+        await RunUntilFinishedAsync(host, new RebuildLearningAggregates());
+        LearningMark? stale = await host.LearningEvidence.GetMarkAsync(learningId, Ct);
+        LearningCheck afterStalePass = await AssessAsync(host, learning);
+        IReadOnlySet<AggregateFamily> readyAfterStalePass = await host.Readiness.GetReadyAsync(Ct);
+        await RunUntilFinishedAsync(host, new RebuildLearningAggregates());
+
+        // Assert
+        stale.ShouldNotBeNull().Epoch.ShouldBeLessThan(await host.Readiness.GetEpochAsync(Ct), "the pass marks in the epoch it began in");
+        afterStalePass.IsLimited.ShouldBeTrue("the tallies the stale pass vouched for were cleared under it");
+        readyAfterStalePass.ShouldNotContain(AggregateFamily.LearningEvidence);
+        (await AssessAsync(host, learning)).IsLimited.ShouldBeFalse("a pass begun after the reset verifies it again");
+        (await host.Readiness.GetReadyAsync(Ct)).ShouldContain(AggregateFamily.LearningEvidence);
+    }
+
+    [Fact]
+    public async Task GivenALearningWithNoMark_WhenTheFamilyIsReady_ThenItIsNotAuthoritativeUntilMarked()
+    {
+        // Arrange: the learning's mark is lost while the family stays ready.
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
+        bool proposedAuthoritative = !(await AssessAsync(host, learning)).IsLimited;
+        host.Database.ForgetLearningMarks();
+
+        // Act
+        LearningCheck unmarked = await AssessAsync(host, learning);
+        await RefreshProposedAsync(host, learning, created: false);
+        LearningCheck replayed = await AssessAsync(host, learning);
+
+        // Assert
+        proposedAuthoritative.ShouldBeTrue("a proposal marks its learning complete");
+        (await host.Readiness.GetReadyAsync(Ct)).ShouldContain(AggregateFamily.LearningEvidence);
+        unmarked.IsLimited.ShouldBeTrue("a missing mark is never read as complete");
+        replayed.IsLimited.ShouldBeFalse("a replay while the family is ready records the last links and marks it");
     }
 
     [Fact]
@@ -383,6 +459,7 @@ public sealed class RolloutTests
         (QxId unmarkedId, _) = await AgentReadTests.AdoptedLearningAsync(host);
         Learning unmarked = (await host.Learnings.GetAsync(unmarkedId, Ct))!;
         host.Database.CloseAggregates();
+        host.Time.Advance(AggregateReadiness.CacheFor);
         await host.LearningEvidence.MarkInconsistentAsync(learningId, host.Time.GetUtcNow(), Ct);
 
         // Act
@@ -390,8 +467,8 @@ public sealed class RolloutTests
         await RefreshProposedAsync(host, unmarked, created: false);
 
         // Assert
-        (await host.LearningEvidence.GetRebuiltAsync(learningId, Ct)).ShouldBe(false);
-        (await host.LearningEvidence.GetRebuiltAsync(unmarkedId, Ct)).ShouldBeNull("a replay re-records only the proposal's own evidence, not the learning's other links");
+        ((await host.LearningEvidence.GetMarkAsync(learningId, Ct))?.Consistent).ShouldBe(false);
+        (await host.LearningEvidence.GetMarkAsync(unmarkedId, Ct)).ShouldBeNull("a replay re-records only the proposal's own evidence, not the learning's other links");
     }
 
     [Fact]
@@ -510,7 +587,7 @@ public sealed class RolloutTests
             new EvidenceDecision(learningId, retrospective.Context.Hash, retrospective.Id, EdgeType.ContradictedBy, retrospective.OwnerId, retrospective.Instrument,
                 RetroEvidence.PeriodOf(retrospective.PublishedAt), retrospective.PublishedAt, true, 0),
             Ct);
-        await host.LearningEvidence.MarkConsistentAsync(learningId, DateTimeOffset.MinValue, Ct);
+        await host.LearningEvidence.MarkConsistentAsync(learningId, DateTimeOffset.MinValue, await host.Readiness.GetEpochAsync(Ct), Ct);
 
         // Act
         QxResult<Quorix.Domain.Contexts.Context> recorded;
@@ -521,8 +598,89 @@ public sealed class RolloutTests
 
         // Assert
         recorded.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.DataIntegrity);
-        (await host.LearningEvidence.GetRebuiltAsync(learningId, Ct)).ShouldBe(false);
+        ((await host.LearningEvidence.GetMarkAsync(learningId, Ct))?.Consistent).ShouldBe(false);
         (await AssessAsync(host, learning)).IsLimited.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenMoreOwedVersionsThanOneReadListsBeforeTheIndexIsReady_WhenTheyAreRead_ThenTheLegacyListIsReadOnceAndTheRestIsReported()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        host.Database.CloseAggregates();
+        (QxId agentId, Thesis template) = await PublishAsync(host);
+        for (int i = 0; i < OwedRetrospectives.MaxListed + 5; i++)
+        {
+            Thesis owed = template with { Id = TestHost.NewId() };
+            await host.Theses.PublishAsync(owed, ContentHash.Of("{}"u8), Ct);
+            host.Theses.Owed.Add(new RetrospectiveDue(owed.Ref, RetroTrigger.Expiry, owed.ExpiresAt.AddMinutes(i)));
+        }
+
+        int before = host.Theses.UnindexedReads;
+
+        // Act
+        (IReadOnlyList<RetrospectiveDue> listed, bool more) = await ReadOwedAsync(host, agentId, template.ExpiresAt.AddDays(10));
+
+        // Assert
+        listed.Count.ShouldBe(OwedRetrospectives.MaxListed);
+        more.ShouldBeTrue();
+        (host.Theses.UnindexedReads - before).ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(50)]
+    public async Task GivenTheLogReturnsEmptyPagesBeforeAnEntry_WhenTheDigestIsPolled_ThenTheEntryIsDeliveredAndNeverPassedOver(int emptyPages)
+    {
+        // Arrange: an owed version in the log, and a log that first answers with empty pages that carry a token.
+        using TestHost host = CatalogHost();
+        (QxId agentId, Thesis thesis) = await PublishAsync(host);
+        DateTimeOffset killed = host.Time.GetUtcNow().AddHours(1);
+        host.Theses.Triggers.Add(new RetrospectiveTrigger(thesis.Ref, RetroTrigger.KillCriterionMet, killed, killed));
+        host.Time.Advance(TimeSpan.FromDays(1));
+        host.Theses.EmptyLogPages = emptyPages;
+
+        // Act
+        List<DigestItem> delivered = [];
+        string? cursor = null;
+        for (int call = 0; call < 20; call++)
+        {
+            DigestResult page = (await host.SendAsync(new GetDigest(agentId, cursor, 20))).Value;
+            delivered.AddRange(page.Items.Where(i => i.Kind == "retrospective_owed"));
+            cursor = page.Cursor;
+            if (!page.Truncated)
+            {
+                break;
+            }
+        }
+
+        // Assert
+        delivered.ShouldHaveSingleItem().At.ShouldBe(killed);
+    }
+
+    [Fact]
+    public async Task GivenAReviewTheIndexHasNotBackfilledOnAThesisOutsideTheOwnRead_WhenTheDigestIsPolledBeforeTheRebuild_ThenTheTriggerIsDelivered()
+    {
+        // Arrange: the oldest of more theses than the digest looks at owed a retrospective that was filed before the
+        // review index existed, so neither the owed list nor the review index names it.
+        using TestHost host = CatalogHost();
+        host.Database.CloseAggregates();
+        (QxId agentId, Thesis oldest) = await PublishAsync(host);
+        for (int i = 0; i < GetDigestHandler.MaxOwnTheses + 5; i++)
+        {
+            host.Time.Advance(TimeSpan.FromMinutes(1));
+            await host.Theses.PublishAsync(oldest with { Id = TestHost.NewId(), PublishedAt = host.Time.GetUtcNow() }, ContentHash.Of("{}"u8), Ct);
+        }
+
+        DateTimeOffset killed = host.Time.GetUtcNow().AddMinutes(1);
+        host.Theses.Triggers.Add(new RetrospectiveTrigger(oldest.Ref, RetroTrigger.KillCriterionMet, killed, killed));
+        host.Time.Advance(TimeSpan.FromDays(1));
+
+        // Act
+        DigestResult page = (await host.SendAsync(new GetDigest(agentId, null, 20))).Value;
+
+        // Assert
+        page.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem().Node.Id.ShouldBe(new NodeRef(NodeType.Thesis, oldest.Id).ToString());
     }
 
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
@@ -570,6 +728,12 @@ public sealed class RolloutTests
     {
         await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
         await scope.Resolve<LearningStateService>().RefreshProposedAsync(learning, created, Ct);
+    }
+
+    private static async Task<(IReadOnlyList<RetrospectiveDue> Owed, bool More)> ReadOwedAsync(TestHost host, QxId agentId, DateTimeOffset asOf)
+    {
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        return await scope.Resolve<OwedRetrospectives>().ReadAsync(agentId, asOf, OwedRetrospectives.MaxListed, null, Ct);
     }
 
     private static async Task RunUntilFinishedAsync(TestHost host, Medino.IRequest<QxResult<JobRun>> job)

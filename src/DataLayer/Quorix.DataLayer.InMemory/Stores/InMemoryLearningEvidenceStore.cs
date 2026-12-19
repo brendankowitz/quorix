@@ -55,11 +55,13 @@ public sealed class InMemoryLearningEvidenceStore(InMemoryDatabase database) : I
         }
     }
 
-    public Task<bool?> GetRebuiltAsync(QxId learningId, CancellationToken cancellationToken)
+    public Task<LearningMark?> GetMarkAsync(QxId learningId, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
-            return Task.FromResult(_db.RebuiltLearnings.TryGetValue(learningId, out (bool Consistent, DateTimeOffset At) mark) ? mark.Consistent : (bool?)null);
+            return Task.FromResult(_db.RebuiltLearnings.TryGetValue(learningId, out (bool Consistent, DateTimeOffset At, long Epoch) mark)
+                ? new LearningMark(mark.Consistent, mark.Epoch)
+                : null);
         }
     }
 
@@ -67,21 +69,22 @@ public sealed class InMemoryLearningEvidenceStore(InMemoryDatabase database) : I
     {
         lock (_db.Gate)
         {
-            _db.RebuiltLearnings[learningId] = (false, _db.RebuiltLearnings.TryGetValue(learningId, out (bool Consistent, DateTimeOffset At) mark) && !mark.Consistent && mark.At > at ? mark.At : at);
+            DateTimeOffset raised = _db.RebuiltLearnings.TryGetValue(learningId, out (bool Consistent, DateTimeOffset At, long Epoch) mark) && !mark.Consistent && mark.At > at ? mark.At : at;
+            _db.RebuiltLearnings[learningId] = (false, raised, 0);
             return Task.CompletedTask;
         }
     }
 
-    public Task<bool> MarkConsistentAsync(QxId learningId, DateTimeOffset verifiedSince, CancellationToken cancellationToken)
+    public Task<bool> MarkConsistentAsync(QxId learningId, DateTimeOffset verifiedSince, long epoch, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
-            if (_db.RebuiltLearnings.TryGetValue(learningId, out (bool Consistent, DateTimeOffset At) mark) && !mark.Consistent && mark.At >= verifiedSince)
+            if (_db.RebuiltLearnings.TryGetValue(learningId, out (bool Consistent, DateTimeOffset At, long Epoch) mark) && !mark.Consistent && mark.At >= verifiedSince)
             {
                 return Task.FromResult(false);
             }
 
-            _db.RebuiltLearnings[learningId] = (true, DateTimeOffset.MinValue);
+            _db.RebuiltLearnings[learningId] = (true, DateTimeOffset.MinValue, epoch);
             return Task.FromResult(true);
         }
     }

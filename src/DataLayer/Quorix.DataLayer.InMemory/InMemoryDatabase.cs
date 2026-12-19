@@ -162,14 +162,17 @@ public sealed class InMemoryDatabase
     /// <summary>When the reset in progress began; null when none is.</summary>
     internal DateTimeOffset? ResetStartedAt { get; set; }
 
+    /// <summary>True once the reset in progress cleared the aggregates; it may end only then.</summary>
+    internal bool ResetCleared { get; set; }
+
     /// <summary>The rebuild pass that last recounted each track-record tally (<c>a:{agent}</c>, <c>i:{instrument}</c>), kept with the tallies.</summary>
     internal Dictionary<string, string> RecountPasses { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Each learning's completeness mark (<see cref="ILearningEvidenceStore.GetRebuiltAsync"/>): whether its tallies are
-    /// verified complete, and when the mark was written.
+    /// Each learning's completeness mark (<see cref="ILearningEvidenceStore.GetMarkAsync"/>): whether its tallies are
+    /// verified complete, when a doubt was raised, and the reset epoch a consistent mark was written in.
     /// </summary>
-    internal Dictionary<QxId, (bool Consistent, DateTimeOffset At)> RebuiltLearnings { get; } = [];
+    internal Dictionary<QxId, (bool Consistent, DateTimeOffset At, long Epoch)> RebuiltLearnings { get; } = [];
 
     /// <summary>Each rebuild job's pass in progress, with the reset epoch it began in.</summary>
     internal Dictionary<string, (RebuildPass Pass, long Epoch)> RebuildPasses { get; } = new(StringComparer.Ordinal);
@@ -209,6 +212,15 @@ public sealed class InMemoryDatabase
             RebuildPasses.Clear();
             RebuiltLearnings.Clear();
             ReadinessEpoch++;
+        }
+    }
+
+    /// <summary>Drops every learning's completeness mark and nothing else, as a mark that was never written leaves it.</summary>
+    public void ForgetLearningMarks()
+    {
+        lock (Gate)
+        {
+            RebuiltLearnings.Clear();
         }
     }
 

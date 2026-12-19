@@ -393,6 +393,35 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
     }
 
     [Fact]
+    public async Task GivenALearningMark_WhenDoubtedAndVerifiedAcrossEpochs_ThenItCarriesTheEpochOfTheLastVerificationAndKeepsARecentDoubt()
+    {
+        // Arrange
+        QxId learning = Samples.NewId();
+        LearningMark? none = await Storage.LearningEvidence.GetMarkAsync(learning, Ct);
+
+        // Act
+        bool first = await Storage.LearningEvidence.MarkConsistentAsync(learning, DateTimeOffset.MinValue, 3, Ct);
+        LearningMark? marked = await Storage.LearningEvidence.GetMarkAsync(learning, Ct);
+        bool later = await Storage.LearningEvidence.MarkConsistentAsync(learning, DateTimeOffset.MinValue, 4, Ct);
+        LearningMark? moved = await Storage.LearningEvidence.GetMarkAsync(learning, Ct);
+        await Storage.LearningEvidence.MarkInconsistentAsync(learning, Samples.Now, Ct);
+        bool refused = await Storage.LearningEvidence.MarkConsistentAsync(learning, Samples.Now, 5, Ct);
+        LearningMark? doubted = await Storage.LearningEvidence.GetMarkAsync(learning, Ct);
+        bool cleared = await Storage.LearningEvidence.MarkConsistentAsync(learning, Samples.Now.AddSeconds(1), 5, Ct);
+
+        // Assert
+        none.ShouldBeNull("nothing vouches for a learning never marked");
+        first.ShouldBeTrue();
+        marked.ShouldBe(new LearningMark(true, 3));
+        later.ShouldBeTrue();
+        moved.ShouldBe(new LearningMark(true, 4), "a verification in a later epoch replaces the earlier epoch's mark");
+        refused.ShouldBeFalse("a doubt raised at or after the verification began is kept");
+        doubted.ShouldNotBeNull().Consistent.ShouldBeFalse();
+        cleared.ShouldBeTrue();
+        (await Storage.LearningEvidence.GetMarkAsync(learning, Ct)).ShouldBe(new LearningMark(true, 5));
+    }
+
+    [Fact]
     public async Task GivenOnlyUncountedEvidence_WhenTheTallyIsRead_ThenItIsEmptyNotAbsent()
     {
         // Arrange

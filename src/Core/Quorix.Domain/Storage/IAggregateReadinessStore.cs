@@ -17,6 +17,14 @@ public interface IAggregateReadinessStore
     Task<IReadOnlySet<AggregateFamily>> GetReadyAsync(CancellationToken cancellationToken);
 
     /// <summary>
+    /// The reset epoch: moved on by every reset as it begins (<see cref="BeginResetAsync"/>) and again, once, when it
+    /// clears the aggregates (<see cref="ClearAggregatesAsync"/>). Anything vouched for in an earlier epoch (a pass, a
+    /// learning's completeness mark, including one written over tallies the clearing took) is void, whatever table it
+    /// landed in.
+    /// </summary>
+    Task<long> GetEpochAsync(CancellationToken cancellationToken);
+
+    /// <summary>
     /// The pass of <paramref name="job"/> in progress, or a new one started at <paramref name="at"/> when none is
     /// (insert-if-absent, so two runs starting together get the same pass). Null while a reset is in progress: no pass
     /// runs then. A pass begun before the last reset is ended and a new one begun.
@@ -46,11 +54,14 @@ public interface IAggregateReadinessStore
     /// <summary>
     /// Deletes every maintained aggregate (track-record tallies and contribution rows, direction entries, learning
     /// evidence decisions, tallies and marks); only during a reset. Returns false when the clearing is still under way
-    /// (the storage service is still deleting): call again later. Idempotent.
+    /// (the storage service is still deleting, or another execution holds the clearing): call again later. One execution
+    /// at a time clears, and only after checking under its ownership that the reset is still the one in progress; the
+    /// clearing moves the epoch on once. Idempotent.
     /// </summary>
     /// <exception cref="InvalidOperationException">No reset is in progress.</exception>
     Task<bool> ClearAggregatesAsync(CancellationToken cancellationToken);
 
     /// <summary>Ends the reset in progress, if any: rebuild passes may begin again. The families stay closed until they complete.</summary>
+    /// <exception cref="InvalidOperationException">The reset in progress has not cleared the aggregates yet.</exception>
     Task EndResetAsync(CancellationToken cancellationToken);
 }

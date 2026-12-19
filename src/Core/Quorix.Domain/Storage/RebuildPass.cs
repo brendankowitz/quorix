@@ -15,4 +15,11 @@ namespace Quorix.Domain.Storage;
 /// kept with the pass across runs, so the pass that finishes does not make its families ready, and the next pass tries
 /// every item again.
 /// </param>
-public sealed record RebuildPass(string Id, DateTimeOffset StartedAt, bool Failed = false);
+public sealed record RebuildPass(string Id, DateTimeOffset StartedAt, bool Failed = false)
+{
+    /// <summary>
+    /// The reset epoch the pass began in (<see cref="IAggregateReadinessStore.GetEpochAsync"/>). Whatever the pass vouches
+    /// for (a learning's completeness mark) carries it, so a pass that outlived a reset vouches for nothing.
+    /// </summary>
+    public long Epoch { get; init; }
+}

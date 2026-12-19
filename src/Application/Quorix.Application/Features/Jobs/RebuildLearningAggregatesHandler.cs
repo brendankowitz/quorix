@@ -203,9 +203,13 @@ public sealed partial class RebuildLearningAggregatesHandler(
             // own context's state, and a link's decision is recorded before it reads the mark: so a link that read the
             // learning as incomplete recorded its tally before the mark, and the listing below, read after it, finds
             // that context. Marked again on every resumption, so a doubt raised since (by a link found conflicting
-            // while this pass ran, which this pass may not have seen) stops the refresh and is kept.
-            if (!await evidence.MarkConsistentAsync(learning.Id, pass.StartedAt - ClockMargin, cancellationToken))
+            // while this pass ran, which this pass may not have seen) stops the refresh and is kept, and fails the pass:
+            // the learning is not verified, so the pass proves nothing and the next one tries it again. Marked in the
+            // epoch the pass began in, so a reset that cleared the tallies since leaves the mark vouching for nothing.
+            if (!await evidence.MarkConsistentAsync(learning.Id, pass.StartedAt - ClockMargin, pass.Epoch, cancellationToken))
             {
+                LogVerificationRefused(logger, learning.Id, pass.Id);
+                await readiness.RecordPassFailureAsync(Job, pass, cancellationToken);
                 return at with { Step = Done, Sub = null };
             }
 
@@ -302,6 +306,9 @@ public sealed partial class RebuildLearningAggregatesHandler(
 
     [LoggerMessage(EventId = 3030, Level = LogLevel.Warning, Message = "Learning aggregates rebuild: pass {Pass} completed but proved nothing (an item failed in it, or a reset began); its families stay closed and the next run starts a new pass.")]
     private static partial void LogPassNotProved(ILogger logger, string pass);
+
+    [LoggerMessage(EventId = 3033, Level = LogLevel.Warning, Message = "Learning aggregates rebuild: learning {LearningId} was found in doubt since pass {Pass} began, so the pass could not verify it; the pass proves nothing and the next one tries it again.")]
+    private static partial void LogVerificationRefused(ILogger logger, QxId learningId, string pass);
 
     [LoggerMessage(EventId = 3024, Level = LogLevel.Error, Message = "Learning aggregates rebuild: learning {LearningId} failed on its own data; skipped, the rebuild goes on.")]
     private static partial void LogLearningFailed(ILogger logger, QxId learningId, Exception exception);

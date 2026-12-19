@@ -126,21 +126,20 @@ public sealed partial class LearningStateService(
     }
 
     /// <summary>
-    /// True when the learning's tallies are complete: the rebuild has recorded every link of this learning, or it has
-    /// not reached the learning and the learning aggregates are ready (a learning proposed since is marked at its
-    /// proposal). Never while its tallies are in doubt: conflicting links found by the rebuild or a link, or a rebuild
-    /// that failed on it, until a later rebuild verifies it. Until then its saved states are not rewritten from a tally
-    /// that may count only part of its evidence, and reads show it as unverified.
+    /// True only when the learning's tallies carry an explicit completeness mark written in the current reset epoch: the
+    /// rebuild recorded every link of this learning, or the learning was proposed (or its proposal replayed while the
+    /// learning aggregates were ready) with every link recorded as it was made. Never without a mark, whatever the
+    /// family's readiness, never for a mark of an earlier epoch (a reset cleared what it vouched for, so a stale pass or
+    /// a write that straddled the clearing cannot vouch for the new tallies), and never while its tallies are in doubt
+    /// (conflicting links found by the rebuild or a link, or a rebuild that failed on it) until a later rebuild verifies
+    /// it. Until then its saved states are not rewritten from a tally that may count only part of its evidence, and
+    /// reads show it as unverified. The epoch is read uncached, so a mark is refused as soon as a reset clears.
     /// </summary>
     public async Task<bool> IsAuthoritativeAsync(Learning learning, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(learning);
-        return await evidence.GetRebuiltAsync(learning.Id, cancellationToken) switch
-        {
-            true => true,
-            false => false,
-            null => await readiness.IsReadyAsync(AggregateFamily.LearningEvidence, cancellationToken),
-        };
+        return await evidence.GetMarkAsync(learning.Id, cancellationToken) is { Consistent: true } mark
+            && mark.Epoch == await readiness.GetCurrentEpochAsync(cancellationToken);
     }
 
     /// <summary>
@@ -273,15 +272,21 @@ public sealed partial class LearningStateService(
     /// <param name="learning">The learning.</param>
     /// <param name="created">
     /// True only from the commit that just created the learning: every link to it was made since, and recorded as it
-    /// was, so its tallies are complete and are marked so (never replacing a doubt). The replay passes false: the
-    /// learning may predate the tallies, so it stays unverified until the rebuild reaches it, unless the learning
-    /// aggregates are ready.
+    /// was, so its tallies are complete and are marked so (never replacing a doubt), in the epoch read before anything
+    /// was recorded. The replay passes false: the learning may predate the tallies, so it is marked only when the
+    /// learning aggregates were ready before it recorded anything (every other link was then recorded as it was made);
+    /// otherwise it has no mark and stays unverified until the rebuild reaches it.
     /// </param>
     /// <param name="cancellationToken">Cancels the refresh.</param>
     /// <returns>The states (saved when the learning's tallies are complete), or the first failure.</returns>
     public async Task<QxResult<ImmutableArray<LearningContextState>>> RefreshProposedAsync(Learning learning, bool created, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(learning);
+
+        // Read before anything is recorded: a reset that clears after this read moves the epoch on, so a mark written
+        // with it, over tallies the clearing took, vouches for nothing.
+        long epoch = await readiness.GetEpochAsync(cancellationToken);
+        bool complete = created || await readiness.IsReadyAsync(AggregateFamily.LearningEvidence, cancellationToken);
         List<Context> contexts = [learning.Context];
         foreach (QxId id in learning.DerivedFrom.Distinct())
         {
@@ -297,9 +302,9 @@ public sealed partial class LearningStateService(
             }
         }
 
-        if (created)
+        if (complete)
         {
-            await evidence.MarkConsistentAsync(learning.Id, DateTimeOffset.MinValue, cancellationToken);
+            await evidence.MarkConsistentAsync(learning.Id, DateTimeOffset.MinValue, epoch, cancellationToken);
         }
 
         ImmutableArray<LearningContextState>.Builder saved = ImmutableArray.CreateBuilder<LearningContextState>();
