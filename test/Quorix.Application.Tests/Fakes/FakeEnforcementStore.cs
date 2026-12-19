@@ -36,6 +36,13 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         }
     }
 
-    public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<EnforcementAction>([.. All.Where(a => a.Subject == subject).Reverse()], null));
+    /// <summary>Newest first, paged like the real stores: the token is the offset of the next item.</summary>
+    public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        EnforcementAction[] matching = [.. All.Where(a => a.Subject == subject).Reverse()];
+        int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+        EnforcementAction[] items = [.. matching.Skip(offset).Take(limit)];
+        int next = offset + items.Length;
+        return Task.FromResult(new Page<EnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
+    }
 }

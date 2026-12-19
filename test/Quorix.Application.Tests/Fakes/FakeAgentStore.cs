@@ -57,6 +57,9 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     /// <summary>When set, the next <see cref="UpdateAsync"/> throws, simulating a crash mid-request.</summary>
     public bool FailNextUpdate { get; set; }
 
+    /// <summary>When set, the next <see cref="UpdateAsync"/> of an agent it matches throws, then it clears.</summary>
+    public Func<Agent, bool>? FailNextUpdateOf { get; set; }
+
     /// <summary>Called with (agent, previous owner, new owner) whenever a write changes an agent's owner.</summary>
     public Action<QxId, QxId?, QxId?>? OwnerChanged { get; set; }
 
@@ -112,6 +115,12 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
             if (FailNextUpdate)
             {
                 FailNextUpdate = false;
+                throw new IOException("Simulated crash before the agent update.");
+            }
+
+            if (FailNextUpdateOf is { } failWhen && failWhen(agent))
+            {
+                FailNextUpdateOf = null;
                 throw new IOException("Simulated crash before the agent update.");
             }
 

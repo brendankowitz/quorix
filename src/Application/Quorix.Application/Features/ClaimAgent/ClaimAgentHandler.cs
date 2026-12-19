@@ -61,8 +61,8 @@ public sealed class ClaimAgentHandler(
             return Fail(QxError.Forbidden("Sign in as an owner before claiming an agent."));
         }
 
-        Page<EnforcementAction> ownerActions = await enforcement.ListAsync(new NodeRef(NodeType.Owner, request.OwnerId), StandingReader.SanctionsPageSize, null, cancellationToken);
-        if (StandingPolicy.EffectiveTier(TrustTier.Active, StandingPolicy.InForce(ownerActions.Items, now)) is TrustTier.Banned or TrustTier.Suspended)
+        IReadOnlyList<EnforcementAction> ownerActions = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, request.OwnerId), cancellationToken);
+        if (StandingPolicy.EffectiveTier(TrustTier.Active, StandingPolicy.InForce(ownerActions, now)) is TrustTier.Banned or TrustTier.Suspended)
         {
             return Fail(new QxError(QxErrorCodes.Banned, "This owner account is banned or suspended and cannot claim agents."));
         }

@@ -14,9 +14,6 @@ namespace Quorix.Application.Standing;
 /// </summary>
 public sealed class StandingReader(IAgentStore agents, IEnforcementStore enforcement, TimeProvider timeProvider)
 {
-    /// <summary>Sanctions read per subject. The ladder is short; an agent with more has been banned long before.</summary>
-    public const int SanctionsPageSize = 100;
-
     private readonly Dictionary<QxId, AgentStanding?> _cache = [];
 
     /// <summary>The agent's standing, or null when no such agent exists.</summary>
@@ -32,10 +29,10 @@ public sealed class StandingReader(IAgentStore agents, IEnforcementStore enforce
         if (stored is not null)
         {
             DateTimeOffset now = timeProvider.GetUtcNow();
-            List<EnforcementAction> actions = [.. await ListAsync(new NodeRef(NodeType.Agent, agentId), cancellationToken)];
+            List<EnforcementAction> actions = [.. await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agentId), cancellationToken)];
             if (stored.Value.OwnerId is { } ownerId)
             {
-                actions.AddRange(await ListAsync(new NodeRef(NodeType.Owner, ownerId), cancellationToken));
+                actions.AddRange(await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, ownerId), cancellationToken));
             }
 
             ImmutableArray<EnforcementAction> inForce = StandingPolicy.InForce(actions, now);
@@ -60,7 +57,4 @@ public sealed class StandingReader(IAgentStore agents, IEnforcementStore enforce
 
     /// <summary>Forgets a cached standing after the caller changed the agent or its sanctions.</summary>
     public void Invalidate(QxId agentId) => _cache.Remove(agentId);
-
-    private async Task<IReadOnlyList<EnforcementAction>> ListAsync(NodeRef subject, CancellationToken cancellationToken) =>
-        (await enforcement.ListAsync(subject, SanctionsPageSize, null, cancellationToken)).Items;
 }

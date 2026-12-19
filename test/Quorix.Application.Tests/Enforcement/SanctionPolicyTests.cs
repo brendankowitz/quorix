@@ -192,6 +192,121 @@ public sealed class SanctionPolicyTests
         host.Agents.All.Single().Tier.ShouldBe(TrustTier.Banned);
     }
 
+    [Fact]
+    public async Task GivenAnOverturnRecordedButTheTierNotRestored_WhenTheSameReviewerRetries_ThenTheTierIsRestoredAndTheRecordedOutcomeReturned()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync(TrustTier.Active);
+        NodeRef agent = new(NodeType.Agent, agentId);
+        EnforcementAction ban = await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.AgentBan, "fund_extraction", [agent], DecisionMaker.Human, [TestHost.NewId()], null));
+        QxId appealId = await RequestAppealAsync(host, agent, ban.Id);
+        QxId reviewer = TestHost.NewId();
+        host.Agents.FailNextUpdateOf = a => a.Id == agentId;
+        await Should.ThrowAsync<IOException>(() => DecideAsync(host, agent, appealId, reviewer, overturn: true));
+        host.Agents.All.Single().Tier.ShouldBe(TrustTier.Banned);
+        EnforcementAction recorded = host.Enforcement.All.Single(a => a.Appeal == AppealState.Overturned);
+
+        // Act
+        QxResult<EnforcementAction> retry = await DecideAsync(host, agent, appealId, reviewer, overturn: true);
+
+        // Assert
+        retry.IsSuccess.ShouldBeTrue(retry.Error?.ToString());
+        retry.Value.Id.ShouldBe(recorded.Id);
+        host.Agents.All.Single().Tier.ShouldBe(TrustTier.Active);
+        host.Enforcement.All.Count(a => a.Appeal == AppealState.Overturned).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenAnOwnerBanOverturnThatRestoredOnlySomeAgents_WhenTheSameReviewerRetries_ThenEveryAgentIsRestored()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId trusted, QxId ownerId) = await host.SeedAgentAsync(TrustTier.Trusted);
+        await host.SeedAgentAsync(TrustTier.Probation, ownerId);
+        NodeRef owner = new(NodeType.Owner, ownerId);
+        EnforcementAction ban = await host.ApplySanctionAsync(new SanctionDecision(owner, SanctionStep.OwnerBan, "fund_extraction", [owner], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+        QxId appealId = await RequestAppealAsync(host, owner, ban.Id);
+        QxId reviewer = TestHost.NewId();
+        QxId second = ban.PriorAgentTiers[1].AgentId;
+        host.Agents.FailNextUpdateOf = a => a.Id == second;
+        await Should.ThrowAsync<IOException>(() => DecideAsync(host, owner, appealId, reviewer, overturn: true));
+        host.Agents.All.Single(a => a.Id == ban.PriorAgentTiers[0].AgentId).Tier.ShouldBe(ban.PriorAgentTiers[0].Tier);
+        host.Agents.All.Single(a => a.Id == second).Tier.ShouldBe(TrustTier.Banned);
+
+        // Act
+        QxResult<EnforcementAction> retry = await DecideAsync(host, owner, appealId, reviewer, overturn: true);
+
+        // Assert
+        retry.IsSuccess.ShouldBeTrue(retry.Error?.ToString());
+        foreach (AgentPriorTier prior in ban.PriorAgentTiers)
+        {
+            host.Agents.All.Single(a => a.Id == prior.AgentId).Tier.ShouldBe(prior.Tier);
+        }
+
+        host.Agents.All.Single(a => a.Id == trusted).Tier.ShouldBe(TrustTier.Trusted);
+    }
+
+    [Fact]
+    public async Task GivenADecidedAppeal_WhenAnotherReviewerOrTheOppositeDecisionIsSent_ThenItIsRefused()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync(TrustTier.Active);
+        NodeRef agent = new(NodeType.Agent, agentId);
+        EnforcementAction ban = await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.AgentBan, "fund_extraction", [agent], DecisionMaker.Human, [TestHost.NewId()], null));
+        QxId appealId = await RequestAppealAsync(host, agent, ban.Id);
+        QxId reviewer = TestHost.NewId();
+        (await DecideAsync(host, agent, appealId, reviewer, overturn: false)).IsSuccess.ShouldBeTrue();
+
+        // Act
+        QxResult<EnforcementAction> otherReviewer = await DecideAsync(host, agent, appealId, TestHost.NewId(), overturn: false);
+        QxResult<EnforcementAction> opposite = await DecideAsync(host, agent, appealId, reviewer, overturn: true);
+        QxResult<EnforcementAction> repeat = await DecideAsync(host, agent, appealId, reviewer, overturn: false);
+
+        // Assert
+        otherReviewer.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        opposite.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        repeat.IsSuccess.ShouldBeTrue(repeat.Error?.ToString());
+        host.Agents.All.Single().Tier.ShouldBe(TrustTier.Banned);
+    }
+
+    [Fact]
+    public async Task GivenAnOverturnRetriedAfterANewBan_WhenTheRetryCompletes_ThenTheNewBanKeepsTheAgentBanned()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync(TrustTier.Active);
+        NodeRef agent = new(NodeType.Agent, agentId);
+        EnforcementAction ban = await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.AgentBan, "fund_extraction", [agent], DecisionMaker.Human, [TestHost.NewId()], null));
+        QxId appealId = await RequestAppealAsync(host, agent, ban.Id);
+        QxId reviewer = TestHost.NewId();
+        host.Agents.FailNextUpdateOf = a => a.Id == agentId;
+        await Should.ThrowAsync<IOException>(() => DecideAsync(host, agent, appealId, reviewer, overturn: true));
+        await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.AgentBan, "credential_extraction", [agent], DecisionMaker.Human, [TestHost.NewId()], null));
+
+        // Act
+        QxResult<EnforcementAction> retry = await DecideAsync(host, agent, appealId, reviewer, overturn: true);
+
+        // Assert
+        retry.IsSuccess.ShouldBeTrue(retry.Error?.ToString());
+        host.Agents.All.Single().Tier.ShouldBe(TrustTier.Banned);
+    }
+
+    private static async Task<QxId> RequestAppealAsync(TestHost host, NodeRef subject, QxId actionId)
+    {
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        QxResult<EnforcementAction> appeal = await scope.Resolve<EnforcementService>().RequestAppealAsync(subject, actionId, TestContext.Current.CancellationToken);
+        appeal.IsSuccess.ShouldBeTrue(appeal.Error?.ToString());
+        return appeal.Value.Id;
+    }
+
+    private static async Task<QxResult<EnforcementAction>> DecideAsync(TestHost host, NodeRef subject, QxId actionId, QxId reviewer, bool overturn)
+    {
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        return await scope.Resolve<EnforcementService>().DecideAppealAsync(subject, actionId, reviewer, overturn, TestContext.Current.CancellationToken);
+    }
+
     private static async Task OverturnAsync(TestHost host, NodeRef subject, QxId actionId)
     {
         await using ILifetimeScope scope = host.Root.BeginLifetimeScope();

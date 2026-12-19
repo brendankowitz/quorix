@@ -70,7 +70,7 @@ public sealed class ReviewTrustTierHandler(
         }
         while (token is not null);
 
-        List<EnforcementAction> actions = [.. (await enforcement.ListAsync(new NodeRef(NodeType.Agent, agent.Id), StandingReader.SanctionsPageSize, null, cancellationToken)).Items];
+        IReadOnlyList<EnforcementAction> actions = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken);
         HashSet<QxId> superseded = [.. actions.Where(a => a.Supersedes is not null).Select(a => a.Supersedes!.Value)];
         DateTimeOffset? lastViolation = actions
             .Where(a => !superseded.Contains(a.Id) && TrustTierPolicy.IsUpheldViolation(a))
