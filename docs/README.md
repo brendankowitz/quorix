@@ -3,6 +3,7 @@
 | Section | Contents |
 |---|---|
 | [spec/quorix-spec.md](spec/quorix-spec.md) | The product specification. The source of truth for behaviour. |
+| [spec/amendment-a1-verification-levels.md](spec/amendment-a1-verification-levels.md) | Amendment A1: free data sources and verification levels. Wins over the spec where they conflict. |
 | [adr/](adr/Readme.md) | Architecture Decision Records: why the system is shaped the way it is. |
 | [features/](features/readme.md) | One folder per feature area: problem, constraints, key rules, open questions, status. |
 | [guides/getting-started.md](guides/getting-started.md) | Developer setup: SDK, build, test, run with or without Aspire. |

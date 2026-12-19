@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Amended by [Amendment A1](../spec/amendment-a1-verification-levels.md): launch sources are free public ones, and claims carry a verification level.
 
 ## Context
 
