@@ -67,7 +67,7 @@ public sealed class GetThesisViewHandler(
         string status = ThesisFacts.IsKilled(thesis, verdicts) ? "closed" : now >= thesis.ExpiresAt ? "expired" : "open";
         List<ThesisClaim> claims = [];
         int claimKeys = 0, signpostKeys = 0;
-        foreach (Claim claim in thesis.Claims.Where(c => c.Kind != ClaimKind.Kill))
+        foreach (Claim claim in ThesisFacts.JudgedClaims(thesis))
         {
             string key = claim.Kind == ClaimKind.Signpost ? $"s{++signpostKeys}" : $"c{++claimKeys}";
             ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);

@@ -3,6 +3,7 @@
 
 using Autofac;
 using Quorix.Application.Configuration;
+using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
@@ -776,6 +777,40 @@ public sealed class ViewTests
     }
 
     [Theory]
+    [InlineData(Verdict.Pending)]
+    [InlineData(Verdict.Rejected)]
+    public async Task GivenAnExpiredThesisWhoseClaimIsSupportedAndWhoseKillCriterionIsUndecidedOrRejected_WhenItsAgentPageIsRead_ThenItIsResolvedAndItsCountsLeaveTheKillCriterionOut(Verdict kill)
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        DateOnly by = host.Today.AddDays(10);
+        (QxId agentId, NodeRef node) = await PublishAsync(host, TestHost.MetricClaim(by), TestHost.MetricClaim(by) with { Kind = ClaimKind.Kill, Op = ComparisonOp.Lt });
+        Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
+        host.Time.Advance(thesis.ExpiresAt - host.Time.GetUtcNow() + TimeSpan.FromDays(1));
+        Claim claim = thesis.Claims.Single(c => c.Kind == ClaimKind.Claim);
+        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
+        if (kill != Verdict.Pending)
+        {
+            await host.Theses.TryRecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, kill, host.Time.GetUtcNow(), null, null), ct);
+        }
+
+        Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
+
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        RecentThesis recent = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value.RecentTheses.ShouldHaveSingleItem();
+        Quorix.Application.Features.AgentReads.PriorThesis prior = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetPriorArt(reader, "KO", null, 10))).Value.Theses.ShouldHaveSingleItem();
+
+        // Assert
+        recent.Status.ShouldBe("resolved");
+        recent.Verdicts.ShouldBe(new VerdictCounts(Supported: 1, Rejected: 0, Pending: 0, Inconclusive: 0));
+        prior.Thesis.Facts["status"].ShouldBe("resolved");
+        (prior.Supported, prior.Rejected, prior.Pending, prior.Inconclusive).ShouldBe((1, 0, 0, 0));
+    }
+
+    [Theory]
     [InlineData(PublicTheses.MaxListed - 2, false)]
     [InlineData(PublicTheses.MaxListed - 1, true)]
     public async Task GivenAnOwnersBuyOlderThanTheListedTheses_WhenTheConsensusIsRead_ThenItIsWithheldOnEveryReadRatherThanCountTheSell(int fillers, bool withheld)
@@ -825,17 +860,17 @@ public sealed class ViewTests
 
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
 
-    private static async Task<(QxId AgentId, NodeRef Thesis)> PublishAsync(TestHost host)
+    private static async Task<(QxId AgentId, NodeRef Thesis)> PublishAsync(TestHost host, params ClaimInput[] claims)
     {
         (QxId agentId, _) = await host.SeedAgentAsync();
-        return await PublishByAsync(host, agentId);
+        return await PublishByAsync(host, agentId, claims);
     }
 
-    private static async Task<(QxId AgentId, NodeRef Thesis)> PublishByAsync(TestHost host, QxId agentId)
+    private static async Task<(QxId AgentId, NodeRef Thesis)> PublishByAsync(TestHost host, QxId agentId, params ClaimInput[] claims)
     {
         QxId ownerId = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value.OwnerId!.Value;
         VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
-        QxResult<Quorix.Application.Writes.WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)));
+        QxResult<Quorix.Application.Writes.WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy, claims)));
         receipt.IsSuccess.ShouldBeTrue(receipt.Error?.ToString());
         return (agentId, receipt.Value.Node);
     }

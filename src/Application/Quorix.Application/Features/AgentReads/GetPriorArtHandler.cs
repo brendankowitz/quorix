@@ -100,7 +100,7 @@ public sealed class GetPriorArtHandler(
             {
                 if (await nodes.GetAsync(new NodeRef(NodeType.Thesis, shown.Thesis.Id), cancellationToken) is { } node)
                 {
-                    Verdict[] outcomes = [.. shown.Thesis.Claims.Select(c => ThesisFacts.VerdictOf(c, verdicts))];
+                    Verdict[] outcomes = [.. ThesisFacts.JudgedClaims(shown.Thesis).Select(c => ThesisFacts.VerdictOf(c, verdicts))];
                     prior.Add(new PriorThesis(
                         node,
                         outcomes.Count(v => v == Verdict.Supported),

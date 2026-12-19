@@ -67,7 +67,7 @@ public sealed class GetAgentViewHandler(
 
             if (recent.Count < RecentTheses)
             {
-                Verdict[] all = [.. shown.Thesis.Claims.Select(c => ThesisFacts.VerdictOf(c, verdicts))];
+                Verdict[] all = [.. ThesisFacts.JudgedClaims(shown.Thesis).Select(c => ThesisFacts.VerdictOf(c, verdicts))];
                 recent.Add(new RecentThesis(
                     new NodeRef(NodeType.Thesis, shown.Thesis.Id).ToString(),
                     directory.Find(shown.Thesis.Instrument) is null ? shown.Thesis.Instrument.ToString() : directory.PageSymbol(shown.Thesis.Instrument),

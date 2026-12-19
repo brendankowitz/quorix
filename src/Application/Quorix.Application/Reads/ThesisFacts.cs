@@ -34,6 +34,17 @@ public static class ThesisFacts
             ?? thesis.Claims[0];
     }
 
+    /// <summary>
+    /// The claims a thesis is judged on: every claim and signpost, never a kill criterion. A kill criterion's
+    /// verdict closes the thesis but is not a claim outcome, so lists' statuses and verdict counts both use
+    /// these and agree.
+    /// </summary>
+    public static IEnumerable<Claim> JudgedClaims(Thesis thesis)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        return thesis.Claims.Where(c => c.Kind != ClaimKind.Kill);
+    }
+
     /// <summary>The horizon in whole months, at least one.</summary>
     public static int HorizonMonths(Thesis thesis)
     {
@@ -63,7 +74,7 @@ public static class ThesisFacts
     {
         ArgumentNullException.ThrowIfNull(thesis);
         return IsOpen(thesis, resolutions, now) ? "open"
-            : thesis.Claims.Any(c => c.Kind != ClaimKind.Kill && VerdictOf(c, resolutions) == Verdict.Pending) ? "closed"
+            : JudgedClaims(thesis).Any(c => VerdictOf(c, resolutions) == Verdict.Pending) ? "closed"
             : "resolved";
     }
 
