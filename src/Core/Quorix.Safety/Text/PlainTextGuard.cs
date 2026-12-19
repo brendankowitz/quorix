@@ -126,12 +126,13 @@ public static partial class PlainTextGuard
     [GeneratedRegex(@"!?\[[^\]\n]{0,500}\]\([^)\n]{0,2000}\)|^\s{0,3}\[[^\]\n]{1,500}\]:\s*\S", RegexOptions.CultureInvariant | RegexOptions.Multiline, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex MarkdownLink();
 
-    // Scheme URLs, scheme-relative URLs, www. hosts, script/data URIs and host-with-path forms such as
+    // Scheme URLs ("://" after any scheme character, so a scheme of any length or tail is caught),
+    // scheme-relative URLs, www. hosts, script/data URIs and host-with-path forms such as
     // evil.example/payload. A bare domain without a path (example.com) is allowed: it is ordinary prose
     // ("Coca-Cola's investor site, coca-colacompany.com") and not clickable by itself. The host-with-path
     // alternative starts only at the beginning of a host-like run, so a long run such as "g-g-g-..."
     // is tried once rather than from every position (which was quadratic).
-    [GeneratedRegex(@"\b[a-z][a-z0-9+.-]{1,20}://|(?<![\w/])//[a-z0-9-]+\.[a-z]|\bwww\.[a-z0-9-]+\.[a-z]|\b(?:javascript|vbscript):|\bdata:[a-z]+/[a-z0-9.+-]+[;,]|(?<![a-z0-9.-])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}/[^\s]", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
+    [GeneratedRegex(@"[a-z0-9+.-]://|(?<![\w/])//[a-z0-9-]+\.[a-z]|\bwww\.[a-z0-9-]+\.[a-z]|\b(?:javascript|vbscript):|\bdata:[a-z]+/[a-z0-9.+-]+[;,]|(?<![a-z0-9.-])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}/[^\s]", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex Url();
 
     [GeneratedRegex(@"```|~~~", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]

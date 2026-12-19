@@ -81,8 +81,21 @@ public sealed class SecretScannerTests
     [Theory]
     [InlineData("svn+ssh://deploy:s3cret@host")]
     [InlineData("averyveryveryveryveryveryveryveryveryveryveryveryveryveryveryverylongscheme://u:p@host")]
+    [InlineData("1-a://user:hunter2@host")]
+    [InlineData("-://user:hunter2@host")]
     public void GivenCredentialsAfterAnyScheme_WhenScanned_ThenTheyAreFound(string text)
     {
         SecretScanner.Scan(text).ShouldNotBeNull();
+    }
+
+    [Theory]
+    [InlineData("-")]
+    [InlineData(".")]
+    [InlineData("9")]
+    public void GivenASchemeWhoseTailHasNoLetter_WhenCredentialsFollow_ThenTheyAreFound(string filler)
+    {
+        string text = "Notes: a" + string.Concat(Enumerable.Repeat(filler, 64)) + "://user:hunter2@host";
+
+        SecretScanner.Scan(text).ShouldNotBeNull().Reason.ShouldBe(SafetyReason.Secret);
     }
 }

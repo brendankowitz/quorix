@@ -171,11 +171,11 @@ public static partial class SecretScanner
     [GeneratedRegex(@"\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex BearerToken();
 
-    // user:password@ after a scheme. The scheme is bounded and unanchored: an unbounded scheme run tried from
-    // every word boundary was quadratic on text such as "a.a.a.a..." (each start scanned to the end looking
-    // for "://"). A longer scheme still matches through its last 32 characters, and the userinfo runs stop
-    // at the next "/", which every later "://" contains, so the whole pattern is linear.
-    [GeneratedRegex(@"[a-z][a-z0-9+.-]{0,31}://[^\s/:@]+:[^\s/@]+@", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
+    // user:password@ after "://" and any scheme character. Only the last scheme character is required, so
+    // no scheme, however long or whatever its tail, escapes; and nothing scans a scheme run, which tried
+    // from every word boundary was quadratic on text such as "a.a.a.a...". The userinfo runs stop at the
+    // next "/", which every later "://" contains, so the whole pattern is linear.
+    [GeneratedRegex(@"[a-z0-9+.-]://[^\s/:@]+:[^\s/@]+@", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex UrlCredentials();
 
     [GeneratedRegex(
