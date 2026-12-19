@@ -11,12 +11,13 @@ namespace Quorix.Api.Endpoints;
 /// body must be rebuilt to hash) would repeat that scan. Keys are the contract's few filters, so the
 /// cache is bounded. Concurrent misses share one build (single flight), which runs in its own scope so
 /// that no caller's cancellation or disposal ends it; each caller still stops waiting on its own token.
-/// Only successful views are kept. A moderation change reaches the map within <see cref="Lifetime"/>
-/// plus one build. Thread-safe; one per process.
+/// Only successful views are kept. A build still running is joined however old it is, and the lifetime
+/// counts from its completion, so builds never overlap. A moderation change reaches the map within
+/// <see cref="Lifetime"/> plus one build. Thread-safe; one per process.
 /// </summary>
 internal sealed class MarketMapCache(TimeProvider timeProvider)
 {
-    /// <summary>How long a built map is served. Also the longest a moderation change can lag on the map.</summary>
+    /// <summary>How long a built map is served after its build finished.</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(5);
 
     /// <summary>The longest one build may take before it is abandoned.</summary>
@@ -34,12 +35,16 @@ internal sealed class MarketMapCache(TimeProvider timeProvider)
         while (true)
         {
             DateTimeOffset now = timeProvider.GetUtcNow();
-            Entry current = _entries.GetOrAdd(filter, _ => Start(build, now));
-            if (now - current.StartedAt >= Lifetime || current.Build.IsFaulted || current.Build.IsCanceled
-                || (current.Build.IsCompletedSuccessfully && !isView(current.Build.Result)))
+            Entry current = _entries.GetOrAdd(filter, _ => Start(build));
+
+            // An unfinished build is always joined, however long it runs (BuildTimeout bounds it), so slow
+            // builds never overlap; the lifetime counts from completion.
+            Task<Built> task = current.Build;
+            if (task.IsFaulted || task.IsCanceled
+                || (task.IsCompletedSuccessfully && (now - task.Result.At >= Lifetime || !isView(task.Result.Result))))
             {
                 // Replace only the entry we looked at, so two callers do not both start a build.
-                Entry next = Start(build, now);
+                Entry next = Start(build);
                 if (!_entries.TryUpdate(filter, next, current))
                 {
                     continue;
@@ -48,22 +53,24 @@ internal sealed class MarketMapCache(TimeProvider timeProvider)
                 current = next;
             }
 
-            return await current.Build.WaitAsync(cancellationToken);
+            return (await current.Build.WaitAsync(cancellationToken)).Result;
         }
     }
 
-    private static Entry Start(Func<CancellationToken, Task<IResult>> build, DateTimeOffset now) =>
-        new(now, new Lazy<Task<IResult>>(() => Task.Run(async () =>
+    private Entry Start(Func<CancellationToken, Task<IResult>> build) =>
+        new(new Lazy<Task<Built>>(() => Task.Run(async () =>
         {
             using CancellationTokenSource timeout = new(BuildTimeout);
-            return await build(timeout.Token);
+            IResult result = await build(timeout.Token);
+            return new Built(result, timeProvider.GetUtcNow());
         })));
 
-    /// <summary>A build and when it started; the build starts the first time it is awaited.</summary>
-    private sealed class Entry(DateTimeOffset startedAt, Lazy<Task<IResult>> build)
-    {
-        public DateTimeOffset StartedAt { get; } = startedAt;
+    /// <summary>A finished build and when it finished.</summary>
+    private sealed record Built(IResult Result, DateTimeOffset At);
 
-        public Task<IResult> Build => build.Value;
+    /// <summary>A build; it starts the first time it is awaited.</summary>
+    private sealed class Entry(Lazy<Task<Built>> build)
+    {
+        public Task<Built> Build => build.Value;
     }
 }
