@@ -23,6 +23,14 @@ public static partial class SecretScanner
     /// <summary>Shortest value next to a key word that is checked for entropy.</summary>
     public const int GenericMinLength = 16;
 
+    /// <summary>
+    /// Entropy above which a value of letters only, all in one case after its first letter, counts as a
+    /// secret next to a key word. Long English words and word-like identifiers stay below it (for
+    /// example 3.5 for "interoperability" and 3.45 for "compartmentalization"); a random 16-letter value
+    /// with no repeated letter reaches 4.0. The rare isogram this catches costs one rewrite.
+    /// </summary>
+    public const double LettersOnlyEntropyThreshold = 3.9;
+
     private const string Message = "Remove the credential (key, token, password or private key); never put secrets in content.";
 
     private static readonly Regex[] KnownFormats =
@@ -61,14 +69,38 @@ public static partial class SecretScanner
         foreach (Match match in KeyWordValue().Matches(text))
         {
             string value = match.Groups["value"].Value;
-            if (value.Length >= GenericMinLength && value.Any(char.IsAsciiDigit) && value.Any(char.IsAsciiLetter)
-                && ShannonEntropy(value) >= GenericEntropyThreshold)
+            if (value.Length >= GenericMinLength && IsSecretLike(value))
             {
                 return new SafetyFinding(SafetyReason.Secret, Message, match.Index);
             }
         }
 
         return null;
+    }
+
+    // A value with a digit and a letter only needs the entropy bar. Without a digit it also needs a sign
+    // that it is not prose: mixed case inside it (QwErTy...), or letters only with an entropy no English
+    // word reaches. Words joined by hyphens or dots ("well-documented-practice") pass both checks.
+    private static bool IsSecretLike(string value)
+    {
+        if (!value.Any(char.IsAsciiLetter))
+        {
+            return false;
+        }
+
+        double entropy = ShannonEntropy(value);
+        if (entropy < GenericEntropyThreshold)
+        {
+            return false;
+        }
+
+        if (value.Any(char.IsAsciiDigit))
+        {
+            return true;
+        }
+
+        bool mixedCase = value.Skip(1).Any(char.IsAsciiLetterUpper) && value.Any(char.IsAsciiLetterLower);
+        return mixedCase || (value.All(char.IsAsciiLetter) && entropy >= LettersOnlyEntropyThreshold);
     }
 
     /// <summary>Shannon entropy of <paramref name="value"/> in bits per character.</summary>

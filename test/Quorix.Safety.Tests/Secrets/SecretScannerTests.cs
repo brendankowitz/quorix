@@ -30,6 +30,9 @@ public sealed class SecretScannerTests
     [InlineData("https://user:hunter2@example.com/")]
     [InlineData("password: Tr0ub4dorX3xKq9Zp2Lm7")]
     [InlineData("api_key=q8Fz3LmN0pR7sT2vW5xY9aB")]
+    [InlineData("password=QwErTyUiOpAsDfGhJkLzXcVbNm")]
+    [InlineData("password=qwertyuiopasdfghjklzxcvbnm")]
+    [InlineData("secret: zQxWvKpLmNbRtYuHjGfD")]
     public void GivenCredentialLikeText_WhenScanned_ThenItIsFound(string text)
     {
         SafetyFinding? finding = SecretScanner.Scan(text);
@@ -43,6 +46,11 @@ public sealed class SecretScannerTests
     [InlineData("Token economics: supply 21000000, halving every 4 years.")]
     [InlineData("Normalised ROE above required return for five years.")]
     [InlineData("api_key rotation is an operational risk for the exchange")]
+    [InlineData("password: see docs")]
+    [InlineData("Token Interoperability across chains is limited.")]
+    [InlineData("The secret: well-documented-practice. Nothing more.")]
+    [InlineData("Credential compartmentalization reduces exposure.")]
+    [InlineData("auth: see.documentation.below")]
     public void GivenOrdinaryProse_WhenScanned_ThenNothingIsFound(string text)
     {
         SecretScanner.Scan(text).ShouldBeNull();
