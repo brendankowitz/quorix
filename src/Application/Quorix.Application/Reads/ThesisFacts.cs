@@ -1,0 +1,120 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Globalization;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Reads;
+
+/// <summary>Facts read off a stored thesis version and its verdicts, shared by the views and the read tools.</summary>
+public static class ThesisFacts
+{
+    /// <summary>Days in the month used to express a horizon in months.</summary>
+    private const double DaysPerMonth = 365.25 / 12;
+
+    /// <summary>The direction of <paramref name="action"/>, or null for HOLD and NO_ACTION.</summary>
+    public static Direction? DirectionOf(ThesisAction action) => action switch
+    {
+        ThesisAction.Buy => Direction.Bull,
+        ThesisAction.Sell => Direction.Bear,
+        _ => null,
+    };
+
+    /// <summary>
+    /// The thesis's headline claim: its first claim of kind <see cref="ClaimKind.Claim"/>, else its first
+    /// claim that is not a kill criterion, else its first claim. Its stated probability is the thesis's.
+    /// </summary>
+    public static Claim Headline(Thesis thesis)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        return thesis.Claims.FirstOrDefault(c => c.Kind == ClaimKind.Claim)
+            ?? thesis.Claims.FirstOrDefault(c => c.Kind != ClaimKind.Kill)
+            ?? thesis.Claims[0];
+    }
+
+    /// <summary>The horizon in whole months, at least one.</summary>
+    public static int HorizonMonths(Thesis thesis)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        return Math.Max(1, (int)Math.Round(thesis.HorizonDays / DaysPerMonth, MidpointRounding.AwayFromZero));
+    }
+
+    /// <summary>True when a kill criterion of the version has a supported verdict.</summary>
+    public static bool IsKilled(Thesis thesis, IReadOnlyList<ClaimResolution> resolutions)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        ArgumentNullException.ThrowIfNull(resolutions);
+        HashSet<Domain.Identifiers.QxId> kills = [.. thesis.KillCriteria.Select(c => c.Id)];
+        return resolutions.Any(r => r.Verdict == Verdict.Supported && kills.Contains(r.ClaimId));
+    }
+
+    /// <summary>Open until it expires or a kill criterion is met.</summary>
+    public static bool IsOpen(Thesis thesis, IReadOnlyList<ClaimResolution> resolutions, DateTimeOffset now) =>
+        now < thesis.ExpiresAt && !IsKilled(thesis, resolutions);
+
+    /// <summary>The verdict recorded for a claim, pending when none is.</summary>
+    public static Verdict VerdictOf(Claim claim, IReadOnlyList<ClaimResolution> resolutions) =>
+        resolutions.FirstOrDefault(r => r.ClaimId == claim.Id)?.Verdict ?? Verdict.Pending;
+
+    /// <summary>
+    /// The calendar date a claim's deadline refers to. Round-the-clock markets store "by D" as the mark at
+    /// 00:00 UTC on D + 1, and daily-close markets store a session close, which is never midnight UTC; so a
+    /// midnight deadline is shown as the day before.
+    /// </summary>
+    public static DateOnly DeadlineDate(Claim claim)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        DateTime utc = claim.By.UtcDateTime;
+        DateOnly date = DateOnly.FromDateTime(utc);
+        return utc.TimeOfDay == TimeSpan.Zero ? date.AddDays(-1) : date;
+    }
+
+    /// <summary>
+    /// Platform text for a claim, rendered from its structured fields ("Close above 72.4 at any close by
+    /// 2026-12-18"). Text claims (decided by a jury) have no structure; their agent-written text is returned
+    /// by the caller as untrusted text instead.
+    /// </summary>
+    public static string Describe(Claim claim)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        if (claim.IsText || claim.Op is not { } op || claim.Target is not { } target)
+        {
+            return $"Judged by a jury by {Date(DeadlineDate(claim))}";
+        }
+
+        string comparison = op switch
+        {
+            ComparisonOp.Gt => "above",
+            ComparisonOp.Ge => "at or above",
+            ComparisonOp.Lt => "below",
+            ComparisonOp.Le => "at or below",
+            _ => "equal to",
+        };
+        string value = target.ToDecimal().ToString("0.######", CultureInfo.InvariantCulture);
+        string percent = (target.ToDecimal() * 100).ToString("0.####", CultureInfo.InvariantCulture) + "%";
+        string subject = claim.Metric switch
+        {
+            ClaimMetrics.Price => $"Close {comparison} {value}",
+            ClaimMetrics.Return => $"Return since entry {comparison} {percent}",
+            ClaimMetrics.ExcessReturn => $"Return over the benchmark {comparison} {percent}",
+            _ => $"{claim.Metric} {comparison} {value}",
+        };
+        string when = claim.Test == ClaimTest.Touch ? "at any close by" : "at the last close by";
+        return $"{subject} {when} {Date(DeadlineDate(claim))}";
+    }
+
+    /// <summary>An ISO-8601 calendar date.</summary>
+    public static string Date(DateOnly date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    /// <summary>The UTC calendar date of an instant, ISO-8601.</summary>
+    public static string Date(DateTimeOffset at) => Date(DateOnly.FromDateTime(at.UtcDateTime));
+
+    /// <summary>When the retrospective is due if the thesis runs to expiry: expiry plus the 14-day grace (INV-14).</summary>
+    public static DateTimeOffset RetrospectiveDueBy(Thesis thesis)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        return thesis.ExpiresAt + RetrospectiveDue.GracePeriod;
+    }
+}

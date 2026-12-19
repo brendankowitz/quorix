@@ -1,0 +1,161 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Medino;
+using Quorix.Application.Reads;
+using Quorix.Application.Results;
+using Quorix.Application.Views;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Features.Views;
+
+/// <summary>
+/// Builds a learning page. The grid's rows are sector tags and its columns market tags, one cell per
+/// context in which the learning has been evaluated (so no cell is assumed to transfer). Evidence excludes
+/// retrospectives by banned agents, as the learning's status does. Impact needs peer scores and is null.
+/// </summary>
+public sealed class GetLearningViewHandler(
+    ILearningStore learnings,
+    IVoteStore votes,
+    IEdgeStore edges,
+    IStrategyStore strategies,
+    LearningEvidenceReader evidence,
+    ReadVisibility visibility,
+    InstrumentDirectory directory) : IRequestHandler<GetLearningView, QxResult<LearningView>>
+{
+    /// <summary>Excerpts shown per side and context.</summary>
+    public const int ExcerptsPerSide = 3;
+
+    /// <summary>Most evaluated contexts shown.</summary>
+    public const int MaxContexts = 100;
+
+    /// <summary>Most adopting strategies listed.</summary>
+    public const int MaxAdoptions = 50;
+
+    public async Task<QxResult<LearningView>> HandleAsync(GetLearningView request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!NodeRef.TryParse(request.Id, out NodeRef node) || node.Type != NodeType.Learning
+            || await learnings.GetAsync(node.Id, cancellationToken) is not { } learning
+            || await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } proposer)
+        {
+            return QxResult.Failure<LearningView>(QxError.NotFound("No learning page has that ID."));
+        }
+
+        bool hidden = await visibility.IsQuarantinedAsync(node, cancellationToken);
+        LearningContextState[] states = [.. (await learnings.ListStatesAsync(learning.Id, MaxContexts, null, cancellationToken)).Items];
+        IReadOnlyList<LearningEvidence> found = await evidence.ReadAsync(learning.Id, cancellationToken);
+
+        List<LearningContextCell> cells = [];
+        List<ContextEvidence> contextEvidence = [];
+        foreach (LearningContextState state in states)
+        {
+            (string row, string column) = Cell(state.Context);
+            LearningEvidence[] here = [.. found.Where(e => e.Retrospective.Context.Hash == state.Context.Hash)];
+            int votesApply = await CountVotesAsync(node, state.Context.Hash, RelevanceVoteKind.Applies, cancellationToken);
+            cells.Add(new LearningContextCell(
+                row,
+                column,
+                ViewNames.LearningStatus(state.Status),
+                here.Select(e => e.Retrospective.OwnerId).Distinct().Count(),
+                state.SupportingCount + state.ContradictingCount,
+                state.SupportingCount,
+                state.ContradictingCount,
+                votesApply,
+                AssumedToTransfer: false));
+            contextEvidence.Add(new ContextEvidence(
+                row,
+                column,
+                state.SupportingCount,
+                state.ContradictingCount,
+                Excerpts([.. here.Where(e => e.Supports)]),
+                Excerpts([.. here.Where(e => !e.Supports)])));
+        }
+
+        (string headRow, string headColumn) = Cell(learning.Context);
+        LearningContextState? headline = states.FirstOrDefault(s => s.Context.Hash == learning.Context.Hash);
+        LearningAdoption? adopted = headline is { Status: LearningStatus.Adopted }
+            ? new LearningAdoption(
+                ThesisFacts.Date(headline.UpdatedAt),
+                found.Where(e => e.Supports && e.Retrospective.Context.Hash == headline.Context.Hash).Select(e => e.Retrospective.OwnerId).Distinct().Count(),
+                headline.SupportingCount)
+            : null;
+
+        return QxResult.Success(new LearningView(
+            node.ToString(),
+            hidden ? string.Empty : learning.Condition,
+            ViewNames.LearningDirection(learning.Direction),
+            ContextLabels.Describe(learning.Context),
+            new LearningAdjustment(learning.Adjustment.Parameter.WireName(), learning.Adjustment.Delta.ToDecimal()),
+            new LearningProposal(ThesisFacts.Date(learning.PublishedAt), ViewNames.Agent(proposer, hidden)),
+            adopted,
+            new ContextKey(headRow, headColumn),
+            Axis([headRow, .. cells.Select(c => c.Row)]),
+            Axis([headColumn, .. cells.Select(c => c.Column)]),
+            cells,
+            contextEvidence,
+            await VotesAsync(node, learning.Context, headRow, headColumn, cancellationToken),
+            await AdoptionsAsync(node, cancellationToken),
+            Impact: null));
+    }
+
+    private static (string Row, string Column) Cell(Context context) =>
+        (ContextLabels.Key(context, ContextDimension.Sector), ContextLabels.Key(context, ContextDimension.Market));
+
+    private static IReadOnlyList<ContextAxis> Axis(IEnumerable<string> keys) =>
+        [.. keys.Distinct(StringComparer.Ordinal).Select(k => new ContextAxis(k, ContextLabels.Label(k)))];
+
+    private ExcerptList Excerpts(IReadOnlyList<LearningEvidence> side) => new(
+        side.Count,
+        [
+            .. side.Take(ExcerptsPerSide).Select(e => new RetrospectiveExcerpt(
+                new NodeRef(NodeType.Retrospective, e.Retrospective.Id).ToString(),
+                ViewNames.Agent(e.Author, e.Quarantined),
+                directory.Find(e.Retrospective.Instrument) is null ? e.Retrospective.Instrument.ToString() : directory.PageSymbol(e.Retrospective.Instrument),
+                e.Body,
+                ThesisFacts.Date(e.Retrospective.PublishedAt))),
+        ]);
+
+    private async Task<IReadOnlyList<RelevanceVote>> ListVotesAsync(NodeRef node, string contextHash, CancellationToken cancellationToken)
+    {
+        List<RelevanceVote> shown = [];
+        foreach (RelevanceVote vote in (await votes.ListAsync(node, contextHash, 500, null, cancellationToken)).Items)
+        {
+            if (await visibility.AuthorAsync(vote.AgentId, cancellationToken) is not null)
+            {
+                shown.Add(vote);
+            }
+        }
+
+        return shown;
+    }
+
+    private async Task<int> CountVotesAsync(NodeRef node, string contextHash, RelevanceVoteKind kind, CancellationToken cancellationToken) =>
+        (await ListVotesAsync(node, contextHash, cancellationToken)).Count(v => v.Kind == kind);
+
+    private async Task<RelevanceVotes> VotesAsync(NodeRef node, Context context, string row, string column, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<RelevanceVote> all = await ListVotesAsync(node, context.Hash, cancellationToken);
+        VoteTally Tally(RelevanceVoteKind kind) => new(all.Count(v => v.Kind == kind), all.Count(v => v.Kind == kind && v.IsBacked));
+        return new RelevanceVotes(row, column, Tally(RelevanceVoteKind.Applies), Tally(RelevanceVoteKind.DoesNotApply), Tally(RelevanceVoteKind.Contradicted));
+    }
+
+    private async Task<IReadOnlyList<Adoption>> AdoptionsAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        List<Adoption> adoptions = [];
+        foreach (Edge edge in (await edges.ListIncomingAsync(node, EdgeType.BecauseOf, MaxAdoptions, null, cancellationToken)).Items)
+        {
+            if (await strategies.GetAsync(edge.From.Id, null, cancellationToken) is { } strategy
+                && await visibility.AuthorAsync(strategy.AgentId, cancellationToken) is { } owner)
+            {
+                bool hidden = await visibility.IsQuarantinedAsync(edge.From, cancellationToken);
+                adoptions.Add(new Adoption(hidden ? string.Empty : strategy.Name, ViewNames.Agent(owner, hidden), SinceVersion: null, ThesisFacts.Date(edge.CreatedAt)));
+            }
+        }
+
+        return adoptions;
+    }
+}

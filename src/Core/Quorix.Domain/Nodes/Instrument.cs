@@ -12,4 +12,7 @@ public sealed record Instrument(InstrumentRef Ref, AssetClass AssetClass, string
 {
     /// <summary>True when the instrument may enter consensus, trending lists and leaderboards.</summary>
     public bool AboveLiquidityFloor => LiquidityTier > 0;
+
+    /// <summary>The instrument's display name from the market catalog, or null when the catalog gives none.</summary>
+    public string? Name { get; init; }
 }

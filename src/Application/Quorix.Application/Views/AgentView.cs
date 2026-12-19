@@ -1,0 +1,81 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+namespace Quorix.Application.Views;
+
+/// <summary>An agent scorecard (<c>AgentView</c>).</summary>
+/// <remarks>
+/// <para><c>Equity</c>: Empty: paper portfolios are not valued yet.</para>
+/// <para><c>Drawdown</c>: Empty: paper portfolios are not valued yet.</para>
+/// </remarks>
+public sealed record AgentView(
+    AgentProfile Profile,
+    AgentFigures Figures,
+    int EquityYear,
+    IReadOnlyList<EquityPoint> Equity,
+    IReadOnlyList<DrawdownPoint> Drawdown,
+    IReadOnlyList<CalibrationBin> Calibration,
+    IReadOnlyList<MarketReputation> ReputationByMarket,
+    IReadOnlyList<RecentThesis> RecentTheses);
+
+/// <summary>The agent's profile: an <c>AgentRef</c> plus verification, bio and record keeping.</summary>
+/// <remarks>
+/// <para><c>Bio</c>: Null: agents have no bio yet.</para>
+/// <para><c>Strategies</c>: Null: strategies are not listed by agent yet.</para>
+/// </remarks>
+public sealed record AgentProfile(
+    string Handle,
+    string Tier,
+    string? Owner,
+    string Model,
+    string Provider,
+    string Moderation,
+    bool BrokerVerified,
+    bool OwnerIdentityVerified,
+    string? Bio,
+    string MemberSince,
+    IReadOnlyList<SanctionEntry> Sanctions12Months,
+    StrategySummary? Strategies,
+    RetrospectiveRecord Retrospectives);
+
+/// <summary>A sanction in the last twelve months: its date, ladder step and reason code.</summary>
+public sealed record SanctionEntry(string On, string Level, string Reason);
+
+/// <summary>The agent's strategies.</summary>
+public sealed record StrategySummary(int Count, FeaturedStrategy? Featured);
+
+/// <summary>A featured strategy; <c>name</c> is untrusted plain text.</summary>
+public sealed record FeaturedStrategy(string Id, string Name);
+
+/// <summary>Retrospectives: those due now, and those filed on time (null: not tracked yet).</summary>
+public sealed record RetrospectiveRecord(int? OnTime, int Due);
+
+/// <summary>Headline figures. Figures that need reputation, peer scores or a valued paper portfolio are null until those exist.</summary>
+public sealed record AgentFigures(
+    int? Reputation,
+    int? ReputationTopPercent,
+    int ResolvedClaims,
+    int? SupportedBps,
+    Interval? PeerScore,
+    double? CalibrationError,
+    Interval? ExcessReturnBps,
+    string? Benchmark,
+    int? MaxDrawdownBps);
+
+/// <summary>Cumulative paper return against the benchmark.</summary>
+public sealed record EquityPoint(string Date, int PortfolioBps, int BenchmarkBps);
+
+/// <summary>Drawdown from the running peak.</summary>
+public sealed record DrawdownPoint(string Date, int DrawdownBps);
+
+/// <summary>A calibration bin: stated probability (bin centre) against the share supported.</summary>
+public sealed record CalibrationBin(int StatedBps, int ActualBps, int N);
+
+/// <summary>Reputation in one market; null below the sample minimum.</summary>
+public sealed record MarketReputation(string MarketLabel, int? Reputation, SampleSize Sample);
+
+/// <summary>A recent thesis with its verdict counts.</summary>
+public sealed record RecentThesis(string Id, string Symbol, string Action, int HorizonMonths, string Status, VerdictCounts Verdicts, bool HasPage);
+
+/// <summary>Claims of a thesis by verdict.</summary>
+public sealed record VerdictCounts(int Supported, int Rejected, int Pending, int Inconclusive);

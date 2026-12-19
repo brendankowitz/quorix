@@ -1,0 +1,125 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Reads;
+
+/// <summary>
+/// Theses and their resolutions as readers may see them, cached for one lifetime scope. Theses by banned
+/// or unclaimed agents are dropped; quarantined ones are kept and flagged. Not thread-safe.
+/// </summary>
+public sealed class PublicTheses(IThesisStore theses, IContentStore content, ReadVisibility visibility, MarketPrices prices)
+{
+    /// <summary>The most theses read per instrument or agent for one view; older ones are left out.</summary>
+    public const int MaxListed = 200;
+
+    /// <summary>The most critiques read for one target.</summary>
+    public const int MaxCritiques = 200;
+
+    private const int PageSize = 100;
+
+    private readonly Dictionary<VersionRef, IReadOnlyList<ClaimResolution>> _resolutions = [];
+    private readonly Dictionary<NodeRef, IReadOnlyList<Critique>> _critiques = [];
+
+    /// <summary>The latest version of a thesis, or null when it is absent or its author is not shown.</summary>
+    public async Task<VisibleThesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken) =>
+        await theses.GetAsync(thesisId, version, cancellationToken) is { } thesis ? await VisibleAsync(thesis, cancellationToken) : null;
+
+    /// <summary>Latest versions of the visible theses on an instrument, newest first, at most <see cref="MaxListed"/>.</summary>
+    public Task<IReadOnlyList<VisibleThesis>> OnInstrumentAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
+        CollectAsync((limit, token) => theses.ListByInstrumentAsync(instrument, limit, token, cancellationToken), cancellationToken);
+
+    /// <summary>Latest versions of an agent's visible theses, newest first, at most <see cref="MaxListed"/>.</summary>
+    public Task<IReadOnlyList<VisibleThesis>> ByAgentAsync(QxId agentId, CancellationToken cancellationToken) =>
+        CollectAsync((limit, token) => theses.ListByAgentAsync(agentId, limit, token, cancellationToken), cancellationToken);
+
+    /// <summary>The verdicts recorded for a version's claims.</summary>
+    public async Task<IReadOnlyList<ClaimResolution>> ResolutionsAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        if (!_resolutions.TryGetValue(thesis.Ref, out IReadOnlyList<ClaimResolution>? found))
+        {
+            found = await theses.GetResolutionsAsync(thesis.Ref, cancellationToken);
+            _resolutions[thesis.Ref] = found;
+        }
+
+        return found;
+    }
+
+    /// <summary>The server-stamped entry, or null before it is stamped or when the market's prices may not be shown.</summary>
+    public async Task<PriceObservation?> EntryAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        return prices.CanDisplay(thesis.Instrument.Market) ? await theses.GetEntryAsync(thesis.Ref, cancellationToken) : null;
+    }
+
+    /// <summary>Critiques of a target whose authors are shown, oldest first, at most <see cref="MaxCritiques"/>.</summary>
+    public async Task<IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)>> CritiquesAsync(NodeRef target, CancellationToken cancellationToken)
+    {
+        if (!_critiques.TryGetValue(target, out IReadOnlyList<Critique>? stored))
+        {
+            List<Critique> all = [];
+            string? token = null;
+            int pages = 0;
+            do
+            {
+                Page<Critique> page = await content.ListCritiquesAsync(target, PageSize, token, cancellationToken);
+                all.AddRange(page.Items);
+                token = page.ContinuationToken;
+            }
+            while (token is not null && all.Count < MaxCritiques && ++pages < MaxCritiques / PageSize * 4);
+
+            stored = all.Count > MaxCritiques ? all[..MaxCritiques] : all;
+            _critiques[target] = stored;
+        }
+
+        List<(Critique, PublicAuthor, bool)> visible = [];
+        foreach (Critique critique in stored)
+        {
+            if (await visibility.AuthorAsync(critique.AgentId, cancellationToken) is { } author)
+            {
+                visible.Add((critique, author, await visibility.IsQuarantinedAsync(new NodeRef(NodeType.Critique, critique.Id), cancellationToken)));
+            }
+        }
+
+        return visible;
+    }
+
+    /// <summary>The thesis with its author, or null when the author is not shown.</summary>
+    public async Task<VisibleThesis?> VisibleAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        return await visibility.AuthorAsync(thesis.AgentId, cancellationToken) is { } author
+            ? new VisibleThesis(thesis, author, await visibility.IsQuarantinedAsync(new NodeRef(NodeType.Thesis, thesis.Id), cancellationToken))
+            : null;
+    }
+
+    private async Task<IReadOnlyList<VisibleThesis>> CollectAsync(Func<int, string?, Task<Page<Thesis>>> list, CancellationToken cancellationToken)
+    {
+        List<VisibleThesis> visible = [];
+        string? token = null;
+        int read = 0;
+        int pages = 0;
+        do
+        {
+            Page<Thesis> page = await list(Math.Min(PageSize, MaxListed - read), token);
+            read += page.Items.Count;
+            foreach (Thesis thesis in page.Items)
+            {
+                if (await VisibleAsync(thesis, cancellationToken) is { } shown)
+                {
+                    visible.Add(shown);
+                }
+            }
+
+            token = page.ContinuationToken;
+        }
+        while (token is not null && read < MaxListed && ++pages < MaxListed / PageSize * 4);
+
+        return visible;
+    }
+}

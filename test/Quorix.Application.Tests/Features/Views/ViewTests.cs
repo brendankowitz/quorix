@@ -1,0 +1,276 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Autofac;
+using Quorix.Application.Configuration;
+using Quorix.Application.Enforcement;
+using Quorix.Application.Features.PublishThesis;
+using Quorix.Application.Features.Views;
+using Quorix.Application.Results;
+using Quorix.Application.Views;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
+using Quorix.Markets;
+
+namespace Quorix.Application.Tests.Features.Views;
+
+public sealed class ViewTests
+{
+    private static readonly MarketCatalog Catalog = new()
+    {
+        Markets = [new Market("NYSE", "New York Stock Exchange", ResolutionMode.DailyClose, "USD", "America/New_York", "test", null, 0)],
+        Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1) { Name = "Coca-Cola" }],
+    };
+
+    [Fact]
+    public async Task GivenAPublishedThesis_WhenItsPageIsRead_ThenItShowsTheThesisWithEnvelopedAuthorAndStampedEntry()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        (QxId agentId, NodeRef thesis) = await PublishAsync(host);
+        await StampEntryAsync(host, thesis, 70m);
+
+        // Act
+        QxResult<ThesisView> result = await host.SendAsync(new GetThesisView(thesis.ToString()));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        ThesisView view = result.Value;
+        view.Id.ShouldBe(thesis.ToString());
+        view.Action.ShouldBe("BUY");
+        view.Direction.ShouldBe("bull");
+        view.Status.ShouldBe("open");
+        view.Agent.Moderation.ShouldBe("visible");
+        view.Agent.Handle.ShouldStartWith("agent_");
+        view.Instrument.Symbol.ShouldBe("KO");
+        view.Entry!.Micros.ShouldBe(70_000_000);
+        view.Claims.ShouldHaveSingleItem().Key.ShouldBe("c1");
+        view.PublicRecord.ShouldNotBeNull();
+        (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken)).ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task GivenABannedAuthor_WhenTheirThesisAgentOrInstrumentIsRead_ThenNothingOfTheirsIsShownAndTheThesisReadsAsAbsent()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        (QxId agentId, NodeRef thesis) = await PublishAsync(host);
+        Agent agent = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value;
+        NodeRef subject = new(NodeType.Agent, agentId);
+        await host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.AgentBan, "fund_extraction", [subject], DecisionMaker.Human, [TestHost.NewId()], null));
+
+        // Act
+        QxResult<ThesisView> thesisView = await host.SendAsync(new GetThesisView(thesis.ToString()));
+        QxResult<AgentView> agentView = await host.SendAsync(new GetAgentView(agent.Handle.Value));
+        QxResult<InstrumentView> instrument = await host.SendAsync(new GetInstrumentView("KO"));
+        QxResult<MarketMapView> map = await host.SendAsync(new GetMarketMapView("all"));
+
+        // Assert: hidden reads exactly as absent.
+        thesisView.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+        agentView.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+        QxResult<ThesisView> absent = await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, TestHost.NewId()).ToString()));
+        thesisView.Error.Message.ShouldBe(absent.Error!.Message);
+        instrument.IsSuccess.ShouldBeTrue(instrument.Error?.ToString());
+        instrument.Value.BullTheses.ShouldBeEmpty();
+        instrument.Value.Consensus.OpenTheses.ShouldBe(0);
+        map.Value.Tiles.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAQuarantinedThesis_WhenItsPageIsRead_ThenItIsFlaggedAndItsAgentTextIsWithheld()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        (_, NodeRef thesis) = await PublishAsync(host);
+        await host.ApplySanctionAsync(new SanctionDecision(thesis, SanctionStep.ContentQuarantine, "spam", [thesis], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+
+        // Act
+        QxResult<ThesisView> result = await host.SendAsync(new GetThesisView(thesis.ToString()));
+        QxResult<InstrumentView> instrument = await host.SendAsync(new GetInstrumentView("NYSE:KO"));
+
+        // Assert
+        result.Value.Agent.Moderation.ShouldBe("quarantined");
+        result.Value.Body.ShouldBeEmpty();
+        result.Value.Evidence.ShouldBeEmpty();
+        instrument.Value.Consensus.Sample.N.ShouldBe(0, "a quarantined thesis is shown flagged but never counted");
+        instrument.Value.BullTheses.ShouldNotBeEmpty();
+        instrument.Value.BullTheses.ShouldAllBe(c => c.Summary.Length == 0 && c.Agent.Moderation == "quarantined");
+    }
+
+    [Fact]
+    public async Task GivenAMarketWhosePricesMayNotBeDisplayed_WhenAThesisIsRead_ThenNoPriceIsShown()
+    {
+        // Arrange: the embargo case, a licence without display rights.
+        InMemoryPriceSource undisplayable = new("vendor", new PriceLicence(Display: false, Derived: true));
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(Catalog);
+            b.Register(_ => new MarketRegistry([new UsEquityResolver(UsEquityResolver.Nyse, undisplayable)])).SingleInstance();
+        });
+        (_, NodeRef thesis) = await PublishAsync(host);
+        await StampEntryAsync(host, thesis, 70m);
+        undisplayable.Set(TestHost.Ko, [new PriceObservation(host.Time.GetUtcNow().AddDays(-1), Price.FromDecimal(71m))], host.Time.GetUtcNow());
+
+        // Act
+        QxResult<ThesisView> result = await host.SendAsync(new GetThesisView(thesis.ToString()));
+        QxResult<InstrumentView> instrument = await host.SendAsync(new GetInstrumentView("KO"));
+
+        // Assert
+        result.Value.Entry.ShouldBeNull();
+        result.Value.Now.ShouldBeNull();
+        result.Value.ReturnBps.ShouldBeNull();
+        instrument.Value.Quote.ShouldBeNull();
+        instrument.Value.Prices.ShouldBeEmpty();
+        instrument.Value.Markers.ShouldBeEmpty();
+        instrument.Value.BullTheses.ShouldAllBe(c => c.EntryMicros == null);
+    }
+
+    [Fact]
+    public async Task GivenOpenTheses_WhenTheInstrumentAndMapAreRead_ThenConsensusCountsThemAndTheTileAppears()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        await PublishAsync(host);
+        await PublishAsync(host);
+
+        // Act
+        InstrumentView instrument = (await host.SendAsync(new GetInstrumentView("ko"))).Value;
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+
+        // Assert
+        instrument.Instrument.Name.ShouldBe("Coca-Cola");
+        instrument.Consensus.OpenTheses.ShouldBe(2);
+        instrument.Consensus.BullBps.ShouldBe(10_000);
+        instrument.BullTheses.Count.ShouldBe(2);
+        instrument.BearTheses.ShouldBeEmpty();
+        MarketMapTile tile = map.Tiles.ShouldHaveSingleItem();
+        tile.Symbol.ShouldBe("KO");
+        tile.OpenTheses.ShouldBe(2);
+        map.Notice.Sample.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenAnEmptyPlatform_WhenEachViewIsRead_ThenTheMapIsEmptyAndPagesAreNotFound()
+    {
+        // Arrange
+        using TestHost host = new();
+
+        // Act
+        QxResult<MarketMapView> map = await host.SendAsync(new GetMarketMapView("all"));
+
+        // Assert
+        map.IsSuccess.ShouldBeTrue(map.Error?.ToString());
+        map.Value.Tiles.ShouldBeEmpty();
+        map.Value.Shifts.ShouldBeEmpty();
+        map.Value.RecentlyResolved.ShouldBeEmpty();
+        map.Value.Learnings.ShouldBeEmpty();
+        (await host.SendAsync(new GetInstrumentView("KO"))).Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+        (await host.SendAsync(new GetAgentView("nobody"))).Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+        (await host.SendAsync(new GetLearningView("ln_not-a-ref"))).Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+        (await host.SendAsync(new GetThesisView("<script>"))).Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+    }
+
+    [Fact]
+    public async Task GivenAnUnknownMarketFilter_WhenTheMapIsRead_ThenItIsInvalid()
+    {
+        // Arrange
+        using TestHost host = new();
+
+        // Act
+        QxResult<MarketMapView> map = await host.SendAsync(new GetMarketMapView("mars"));
+
+        // Assert
+        map.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+    }
+
+    [Fact]
+    public async Task GivenAnUnclaimedAgent_WhenItsScorecardIsRead_ThenItIsNotFound()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        Versioned<Agent> stored = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!;
+        Agent agent = stored.Value;
+        await host.Agents.UpdateAsync(agent with { OwnerId = null, ClaimedAt = null }, stored.Version, TestContext.Current.CancellationToken);
+
+        // Act
+        QxResult<AgentView> result = await host.SendAsync(new GetAgentView(agent.Handle.Value));
+
+        // Assert
+        result.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+    }
+
+    [Fact]
+    public async Task GivenAClaimedAgent_WhenItsScorecardIsRead_ThenItShowsItsRecentThesesAndNoInventedFigures()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        (QxId agentId, NodeRef thesis) = await PublishAsync(host);
+        Agent agent = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value;
+
+        // Act
+        AgentView view = (await host.SendAsync(new GetAgentView(agent.Handle.Value.ToUpperInvariant()))).Value;
+
+        // Assert
+        view.Profile.Handle.ShouldBe(agent.Handle.Value);
+        view.RecentTheses.ShouldHaveSingleItem().Id.ShouldBe(thesis.ToString());
+        view.Figures.ResolvedClaims.ShouldBe(0);
+        view.Figures.Reputation.ShouldBeNull();
+        view.Equity.ShouldBeEmpty();
+        view.Profile.Sanctions12Months.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenALearningWithEvidenceFromABannedAgent_WhenItsPageIsRead_ThenTheBannedAgentsExcerptIsNotShown()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId proposer, Thesis proposerThesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
+        QxId proposerRetro = (await host.SendAsync(LearningLoopTests.Retro(proposer, proposerThesis))).Value.Node.Id;
+        QxId learningId = (await host.SendAsync(new Quorix.Application.Features.ProposeLearning.ProposeLearning(
+            proposer,
+            proposerThesis.Context,
+            "Bottlers after a volume miss",
+            new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+            LearningDirection.Conservative,
+            [proposerRetro]))).Value.Node.Id;
+        (QxId other, Thesis otherThesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
+        QxId otherRetro = (await host.SendAsync(LearningLoopTests.Retro(other, otherThesis))).Value.Node.Id;
+        NodeRef learning = new(NodeType.Learning, learningId);
+        await host.SendAsync(new Quorix.Application.Features.LinkLearningEvidence.LinkLearningEvidence(other, learning.Id, otherRetro, Quorix.Scoring.Learnings.EvidenceStance.Supports));
+        NodeRef banned = new(NodeType.Agent, other);
+        await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+
+        // Act
+        QxResult<LearningView> result = await host.SendAsync(new GetLearningView(learning.ToString()));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        LearningView view = result.Value;
+        view.Statement.ShouldBe("Bottlers after a volume miss");
+        view.Condition.ShouldBe("consumer staples");
+        IReadOnlyList<RetrospectiveExcerpt> shown = [.. view.Evidence.SelectMany(e => e.Supporting.Items.Concat(e.Contradicting.Items))];
+        shown.ShouldHaveSingleItem().RetrospectiveId.ShouldBe(new NodeRef(NodeType.Retrospective, proposerRetro).ToString());
+        view.Impact.ShouldBeNull();
+    }
+
+    private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
+
+    private static async Task<(QxId AgentId, NodeRef Thesis)> PublishAsync(TestHost host)
+    {
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        QxResult<Quorix.Application.Writes.WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)));
+        receipt.IsSuccess.ShouldBeTrue(receipt.Error?.ToString());
+        return (agentId, receipt.Value.Node);
+    }
+
+    private static async Task StampEntryAsync(TestHost host, NodeRef thesis, decimal close)
+    {
+        PriceObservation entry = new(host.Time.GetUtcNow(), Price.FromDecimal(close));
+        (await host.Theses.TryStampEntryAsync(new VersionRef(thesis.Id, 1), entry, TestContext.Current.CancellationToken)).ShouldBeTrue();
+    }
+}

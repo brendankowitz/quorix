@@ -17,6 +17,7 @@ using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 using Quorix.Domain.Units;
+using Quorix.Markets;
 
 namespace Quorix.Application.Tests;
 
@@ -46,6 +47,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(new OnboardingOptions { ClaimPage = new Uri("https://quorix.example/claim") });
         builder.RegisterInstance(new MarketCatalog());
         builder.RegisterInstance(Deadlines).As<IClaimDeadlines>();
+        builder.Register(_ => new MarketRegistry([new UsEquityResolver(UsEquityResolver.Nyse, Prices), new CryptoSpotResolver(Prices)])).SingleInstance();
         builder.RegisterInstance(Agents).As<IAgentStore>();
         builder.RegisterInstance(ClaimTickets).As<IAgentClaimStore>();
         builder.RegisterInstance(Owners).As<IOwnerStore>();
@@ -72,6 +74,9 @@ internal sealed class TestHost : IDisposable
     public FakeTimeProvider Time { get; } = new(Start);
 
     public FakeClaimDeadlines Deadlines { get; } = new();
+
+    /// <summary>Closes for NYSE and CRYPTO instruments, licensed for display unless a test registers otherwise.</summary>
+    public InMemoryPriceSource Prices { get; } = new("test", new PriceLicence(Display: true, Derived: true));
 
     public FakeAgentStore Agents { get; }
 
