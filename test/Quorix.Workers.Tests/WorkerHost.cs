@@ -57,8 +57,8 @@ internal sealed class WorkerHost : IDisposable
     public T Resolve<T>()
         where T : notnull => _container.Resolve<T>();
 
-    public AcceptedWriteWorker AcceptedWorker() =>
-        new(Resolve<Domain.Storage.IAcceptedQueue>(), Resolve<ScopedMessageDispatcher>(), Settings, Readiness(), Time, Resolve<ILogger<AcceptedWriteWorker>>());
+    public AcceptedWriteWorker AcceptedWorker(Domain.Storage.IAcceptedQueue? queue = null) =>
+        new(queue ?? Resolve<Domain.Storage.IAcceptedQueue>(), Resolve<ScopedMessageDispatcher>(), Settings, Readiness(), Time, Resolve<ILogger<AcceptedWriteWorker>>());
 
     public VisibilityWorker VisibilityWorker() =>
         new(Resolve<Domain.Storage.IVisibilityQueue>(), Resolve<ScopedMessageDispatcher>(), Settings, Readiness(), Time, Resolve<ILogger<VisibilityWorker>>());

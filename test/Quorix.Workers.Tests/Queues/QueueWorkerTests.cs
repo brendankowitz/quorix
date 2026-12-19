@@ -86,5 +86,57 @@ public sealed class QueueWorkerTests
         host.Logs.Entries.ShouldContain(e => e.EventId == 4010 && e.Message.Contains("settled", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task GivenAnAcknowledgementThatHangs_WhenTheMessageTimeoutElapses_ThenTheAcknowledgementIsCancelledAndTheMessageLeftForRedelivery()
+    {
+        // Arrange: a write past its window, so the handler completes it; the queue's delete never returns by itself.
+        using WorkerHost host = new();
+        HangingCompletionQueue queue = new(host.Resolve<InMemoryAcceptedQueue>());
+        AcceptedWrite write = new(new NodeRef(NodeType.Critique, NewId()), null, ContentHash.Of("{}"u8), host.Time.GetUtcNow() - ReplayAcceptedWriteHandler.AbandonAfter - TimeSpan.FromMinutes(1));
+        await queue.EnqueueAsync(write, null, Ct);
+        AcceptedWriteWorker worker = host.AcceptedWorker(queue);
+
+        // Act
+        Task<int> batch = worker.ProcessBatchAsync(Ct);
+        await queue.CompletionStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        host.Time.Advance(host.Settings.MessageTimeout);
+        int received = await batch.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        host.Time.Advance(host.Settings.VisibilityTimeout + TimeSpan.FromSeconds(1));
+
+        // Assert
+        received.ShouldBe(1);
+        queue.CompletionCancelled.ShouldBeTrue();
+        host.Logs.Entries.ShouldContain(e => e.EventId == 4012 && e.Message.Contains("timed out: True", StringComparison.Ordinal));
+        (await queue.ReceiveAsync(32, TimeSpan.Zero, Ct)).ShouldHaveSingleItem().Body.ShouldBe(write);
+    }
+
     private static QxId NewId() => new QxIdGenerator(TimeProvider.System, new QxIdGeneratorOptions { InstanceId = 9 }).NewId();
+
+    // Delegates to the in-memory queue, except that an acknowledgement waits until its token is cancelled.
+    private sealed class HangingCompletionQueue(InMemoryAcceptedQueue inner) : IAcceptedQueue
+    {
+        public TaskCompletionSource CompletionStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool CompletionCancelled { get; private set; }
+
+        public Task EnqueueAsync(AcceptedWrite message, TimeSpan? delay, CancellationToken cancellationToken) =>
+            inner.EnqueueAsync(message, delay, cancellationToken);
+
+        public Task<IReadOnlyList<QueueMessage<AcceptedWrite>>> ReceiveAsync(int maxMessages, TimeSpan visibilityTimeout, CancellationToken cancellationToken) =>
+            inner.ReceiveAsync(maxMessages, visibilityTimeout, cancellationToken);
+
+        public async Task CompleteAsync(QueueMessage<AcceptedWrite> message, CancellationToken cancellationToken)
+        {
+            CompletionStarted.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                CompletionCancelled = true;
+                throw;
+            }
+        }
+    }
 }

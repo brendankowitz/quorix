@@ -100,7 +100,9 @@ public abstract partial class QueueWorker<T>(
             MessageOutcome outcome = await ProcessAsync(message.Body, dispatcher, timeout.Token);
             if (outcome.Complete)
             {
-                await queue.CompleteAsync(message, CancellationToken.None);
+                // Under the same timeout: an acknowledgement that times out is left, and the redelivered message is
+                // processed again, which every handler allows.
+                await queue.CompleteAsync(message, timeout.Token);
                 completed = true;
                 LogCompleted(logger, QueueName, subject, outcome.Outcome, message.DequeueCount);
             }
