@@ -16,6 +16,7 @@ using Quorix.Api.Hosting;
 using Quorix.Api.Idempotency;
 using Quorix.Api.Registrations;
 using Quorix.Api.Security;
+using Quorix.Application.Writes;
 using Quorix.ServiceDefaults;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -61,6 +62,8 @@ builder.Services.AddExceptionHandler<ApiExceptionHandler>();
 builder.Services.AddOpenApi();
 builder.Services.AddQuorixRequestTimeouts();
 builder.Services.AddQuorixSecurity(builder.Configuration);
+builder.Services.AddScoped<IdempotencyJournal>();
+builder.Services.AddScoped<IWriteJournal>(sp => sp.GetRequiredService<IdempotencyJournal>());
 builder.Services.AddSingleton<StorageStartup>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageStartup>());
 builder.Services.AddSingleton<InstanceSlotService>();

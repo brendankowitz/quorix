@@ -34,7 +34,7 @@ public sealed class InMemoryStorageModule : Module
         builder.RegisterType<InMemoryDueClaimStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryEnforcementStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryQuotaStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
-        builder.RegisterType<InMemoryTransparencyLog>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<InMemoryTransparencyLog>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryAgentClaimStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryRulesAcknowledgementStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryReportStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();

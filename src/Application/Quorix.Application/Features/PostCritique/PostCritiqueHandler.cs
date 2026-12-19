@@ -39,17 +39,17 @@ public sealed class PostCritiqueHandler(
         DateTimeOffset now = timeProvider.GetUtcNow();
         Critique critique = request.Draft(ids.NewId(), [.. request.Evidence.Select(_ => ids.NewId())], ownerId, now);
         ContentHash hash = CanonicalJson.Hash(critique);
-        QxResult<WriteReceipt> result = await committer.CommitAsync(
+        return await committer.CommitAsync(
             new PendingWrite(
                 new NodeRef(NodeType.Critique, critique.Id),
                 null,
                 hash,
                 now,
                 ct => content.PublishCritiqueAsync(critique, hash, ct),
-                ct => projector.ProjectCritiqueAsync(critique, ct)),
+                ct => projector.ProjectCritiqueAsync(critique, ct))
+            {
+                Children = [.. critique.Evidence.Select(e => new NodeRef(NodeType.Evidence, e.Id))],
+            },
             cancellationToken);
-        return result.IsSuccess
-            ? QxResult.Success(result.Value with { Children = [.. critique.Evidence.Select(e => new NodeRef(NodeType.Evidence, e.Id))] })
-            : result;
     }
 }

@@ -16,7 +16,7 @@ public sealed class InMemoryIdempotencyStore(InMemoryDatabase database) : IIdemp
         lock (_db.Gate)
         {
             List<(QxId, ContentHash)> expired = [.. _db.Idempotency
-                .Where(e => e.Key.Item1 == agentId && e.Value.Record.ExpiresAt <= now)
+                .Where(e => e.Key.Item1 == agentId && IsPurgeable(e.Value.Record, now))
                 .Select(e => e.Key)
                 .Take(IIdempotencyStore.PurgeBatch)];
             foreach ((QxId, ContentHash) key in expired)
@@ -34,14 +34,16 @@ public sealed class InMemoryIdempotencyStore(InMemoryDatabase database) : IIdemp
         lock (_db.Gate)
         {
             (QxId, ContentHash) key = (pending.AgentId, pending.Key);
-            if (_db.Idempotency.TryGetValue(key, out (IdempotencyRecord Record, VersionToken Token) stored) && stored.Record.ExpiresAt > now)
+            if (_db.Idempotency.TryGetValue(key, out (IdempotencyRecord Record, VersionToken Token) stored) && !CanTakeOver(stored.Record, pending, now))
             {
                 return Task.FromResult(new IdempotencyStart(false, new Versioned<IdempotencyRecord>(stored.Record, stored.Token)));
             }
 
+            // A takeover keeps a noted write that never got a response, so the retry resumes it.
+            IdempotencyRecord started = stored.Record is { Write: { } write, Response: null } ? pending with { Write = write, StartedAt = stored.Record.StartedAt } : pending;
             VersionToken token = _db.NextToken();
-            _db.Idempotency[key] = (pending, token);
-            return Task.FromResult(new IdempotencyStart(true, new Versioned<IdempotencyRecord>(pending, token)));
+            _db.Idempotency[key] = (started, token);
+            return Task.FromResult(new IdempotencyStart(true, new Versioned<IdempotencyRecord>(started, token)));
         }
     }
 
@@ -66,6 +68,14 @@ public sealed class InMemoryIdempotencyStore(InMemoryDatabase database) : IIdemp
             return Task.FromResult(ConditionalWriteResult.Updated(token));
         }
     }
+
+    // An unexpired record holds its key. So does a noted write that never got a response, against any
+    // other request: only a retry of the same request may resume it.
+    internal static bool CanTakeOver(IdempotencyRecord stored, IdempotencyRecord pending, DateTimeOffset now) =>
+        stored.ExpiresAt <= now && (stored is not { Write: not null, Response: null } || stored.RequestHash == pending.RequestHash);
+
+    internal static bool IsPurgeable(IdempotencyRecord record, DateTimeOffset now) =>
+        record.ExpiresAt <= now && (record.Write is null || record.Response is not null || record.StartedAt + IdempotencyRecord.Retention <= now);
 
     public Task AbandonAsync(QxId agentId, ContentHash key, VersionToken expected, CancellationToken cancellationToken)
     {

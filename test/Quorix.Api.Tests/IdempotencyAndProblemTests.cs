@@ -209,6 +209,7 @@ public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
         using ServiceProvider services = new ServiceCollection()
             .AddLogging()
             .AddSingleton(TimeProvider.System)
+            .AddTransient<IdempotencyJournal>()
             .AddSingleton<IIdempotencyStore>(new Quorix.DataLayer.InMemory.Stores.InMemoryIdempotencyStore(new Quorix.DataLayer.InMemory.InMemoryDatabase()))
             .BuildServiceProvider();
         Quorix.Domain.Nodes.Agent agent = new(QxId.Create(DateTimeOffset.UtcNow, 1, 1), Quorix.Domain.Nodes.Handle.Parse("replayer"), null, new Quorix.Domain.Nodes.ModelDisclosure("m", "p", "1"), [], Quorix.Domain.Nodes.TrustTier.Active, DateTimeOffset.UtcNow);
@@ -251,6 +252,7 @@ public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
         IdempotencyMiddleware middleware = new(_ => throw new InvalidOperationException("request failed"));
         using ServiceProvider services = new ServiceCollection()
             .AddSingleton(TimeProvider.System)
+            .AddTransient<IdempotencyJournal>()
             .AddSingleton<IIdempotencyStore>(new FailingAbandonStore(new Quorix.DataLayer.InMemory.Stores.InMemoryIdempotencyStore(new Quorix.DataLayer.InMemory.InMemoryDatabase())))
             .BuildServiceProvider();
         using MemoryStream original = new();

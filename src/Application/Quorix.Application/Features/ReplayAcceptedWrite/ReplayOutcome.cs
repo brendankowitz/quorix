@@ -16,8 +16,9 @@ public enum ReplayOutcome
     Discarded = 2,
 
     /// <summary>
-    /// The home row is absent but the write may still be in flight: a copy of the message was enqueued to
-    /// reappear when <see cref="ReplayAcceptedWriteHandler.AbandonAfter"/> has passed, so this one is complete.
+    /// The home row is absent but the write may still be in flight. For the worker, a copy of the message
+    /// was enqueued to reappear when <see cref="ReplayAcceptedWriteHandler.AbandonAfter"/> has passed, so
+    /// this one is complete; an API retry (no requeue) must wait and ask again.
     /// </summary>
     Deferred = 3,
 }

@@ -57,6 +57,11 @@ public sealed partial class ReplayAcceptedWriteHandler(
         if (node is null)
         {
             TimeSpan age = timeProvider.GetUtcNow() - message.AcceptedAt;
+            if (age < AbandonAfter && !request.Requeue)
+            {
+                return QxResult.Success(ReplayOutcome.Deferred);
+            }
+
             if (age < AbandonAfter)
             {
                 // Clamped so a future acceptance time (clock skew) waits at most the whole window, and a

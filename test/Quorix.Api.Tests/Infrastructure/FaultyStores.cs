@@ -1,0 +1,78 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Api.Tests.Infrastructure;
+
+/// <summary>A strategy store that counts the strategies it created and can fail the next publishes, over a real InMemory store.</summary>
+public sealed class FaultyStrategyStore(IStrategyStore inner) : IStrategyStore
+{
+    private int _created;
+    private int _failures;
+
+    /// <summary>Strategies stored for the first time.</summary>
+    public int Created => Volatile.Read(ref _created);
+
+    /// <summary>Makes the next <paramref name="count"/> publishes throw before writing.</summary>
+    public void FailNext(int count) => Volatile.Write(ref _failures, count);
+
+    public async Task<WriteOutcome> PublishAsync(Strategy strategy, ContentHash hash, CancellationToken cancellationToken)
+    {
+        if (Interlocked.Decrement(ref _failures) >= 0)
+        {
+            throw new IOException("storage unavailable");
+        }
+
+        WriteOutcome outcome = await inner.PublishAsync(strategy, hash, cancellationToken);
+        if (outcome == WriteOutcome.Created)
+        {
+            Interlocked.Increment(ref _created);
+        }
+
+        return outcome;
+    }
+
+    public Task<Strategy?> GetAsync(QxId strategyId, int? version, CancellationToken cancellationToken) => inner.GetAsync(strategyId, version, cancellationToken);
+
+    public Task<Versioned<StrategyScorecard>?> GetScorecardAsync(QxId strategyId, string contextHash, CancellationToken cancellationToken) => inner.GetScorecardAsync(strategyId, contextHash, cancellationToken);
+
+    public Task<ConditionalWriteResult> SaveScorecardAsync(StrategyScorecard scorecard, VersionToken? expected, CancellationToken cancellationToken) => inner.SaveScorecardAsync(scorecard, expected, cancellationToken);
+
+    public Task<Page<StrategyScorecard>> ListByContextAsync(ContextDimension dimension, string tag, int limit, string? continuationToken, CancellationToken cancellationToken) => inner.ListByContextAsync(dimension, tag, limit, continuationToken, cancellationToken);
+}
+
+/// <summary>A transparency log that can fail its next single appends, over a real InMemory log.</summary>
+public sealed class FaultyTransparencyLog(ITransparencyLog inner) : ITransparencyLog
+{
+    private int _failures;
+
+    /// <summary>Makes the next <paramref name="count"/> single appends throw.</summary>
+    public void FailNext(int count) => Volatile.Write(ref _failures, count);
+
+    public Task<TransparencyLogEntry> AppendAsync(NodeRef node, int? version, ContentHash hash, DateTimeOffset appendedAt, CancellationToken cancellationToken) =>
+        Interlocked.Decrement(ref _failures) >= 0
+            ? throw new IOException("log unavailable")
+            : inner.AppendAsync(node, version, hash, appendedAt, cancellationToken);
+
+    public Task<IReadOnlyList<TransparencyLogEntry>> AppendAsync(IReadOnlyList<TransparencyLogLeaf> leaves, DateTimeOffset appendedAt, CancellationToken cancellationToken) =>
+        inner.AppendAsync(leaves, appendedAt, cancellationToken);
+}
+
+/// <summary>An idempotency store that drops lease releases, as a process that crashed before releasing would.</summary>
+public sealed class CrashingIdempotencyStore(IIdempotencyStore inner) : IIdempotencyStore
+{
+    public Task<IdempotencyStart> TryStartAsync(IdempotencyRecord pending, DateTimeOffset now, CancellationToken cancellationToken) => inner.TryStartAsync(pending, now, cancellationToken);
+
+    public Task<ConditionalWriteResult> CompleteAsync(IdempotencyRecord completed, VersionToken expected, CancellationToken cancellationToken) =>
+        completed.Response is null && completed.ExpiresAt - completed.StartedAt < TimeSpan.FromMinutes(1)
+            ? Task.FromResult(ConditionalWriteResult.PreconditionFailed)
+            : inner.CompleteAsync(completed, expected, cancellationToken);
+
+    public Task AbandonAsync(QxId agentId, ContentHash key, VersionToken expected, CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task<int> PurgeExpiredAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken) => inner.PurgeExpiredAsync(agentId, now, cancellationToken);
+}

@@ -110,6 +110,7 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<EnforcementService>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<WriteSafetyContext>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<WriteCommitter>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<NoWriteJournal>().As<IWriteJournal>().InstancePerLifetimeScope().PreserveExistingDefaults();
         builder.RegisterType<Projector>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<NodeReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<LearningStateService>().AsSelf().InstancePerLifetimeScope();

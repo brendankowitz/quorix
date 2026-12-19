@@ -257,6 +257,78 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
         otherAfter.Started.ShouldBeFalse();
     }
 
+    [Fact]
+    public async Task GivenANotedWriteWithoutAResponse_WhenTheSameRequestTakesTheKeyOver_ThenTheWriteAndStartTimeAreKept()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord pending = Pending(agent, "a") with { ExpiresAt = Now.AddMinutes(5) };
+        IdempotencyStart started = await Storage.Idempotency.TryStartAsync(pending, Now, Ct);
+        IdempotentWrite write = NotedWrite();
+        ConditionalWriteResult noted = await Storage.Idempotency.CompleteAsync(pending with { Write = write }, started.Record.Version, Ct);
+        DateTimeOffset later = Now.AddMinutes(6);
+
+        // Act
+        IdempotencyStart retry = await Storage.Idempotency.TryStartAsync(Pending(agent, "a", later) with { ExpiresAt = later.AddMinutes(5) }, later, Ct);
+
+        // Assert
+        noted.Status.ShouldBe(ConditionalWriteStatus.Updated);
+        retry.Started.ShouldBeTrue();
+        retry.Record.Value.StartedAt.ShouldBe(Now);
+        retry.Record.Value.ExpiresAt.ShouldBe(later.AddMinutes(5));
+        IdempotentWrite kept = retry.Record.Value.Write.ShouldNotBeNull();
+        kept.Accepted.ShouldBe(write.Accepted);
+        kept.Children.ShouldBe(write.Children);
+    }
+
+    [Fact]
+    public async Task GivenANotedWriteWithoutAResponse_WhenADifferentRequestReusesTheExpiredKey_ThenItIsRefused()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord pending = Pending(agent, "a") with { ExpiresAt = Now.AddMinutes(5) };
+        IdempotencyStart started = await Storage.Idempotency.TryStartAsync(pending, Now, Ct);
+        await Storage.Idempotency.CompleteAsync(pending with { Write = NotedWrite() }, started.Record.Version, Ct);
+        DateTimeOffset later = Now.AddMinutes(6);
+
+        // Act
+        IdempotencyStart other = await Storage.Idempotency.TryStartAsync(Pending(agent, "b", later), later, Ct);
+
+        // Assert
+        other.Started.ShouldBeFalse();
+        other.Record.Value.RequestHash.ShouldBe(pending.RequestHash);
+        other.Record.Value.Write.ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task GivenANotedWriteWhoseLeaseEnded_WhenPurged_ThenItIsKeptUntilTheRetentionPeriodHasPassed()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord pending = Pending(agent, "a") with { ExpiresAt = Now.AddMinutes(5) };
+        IdempotencyStart started = await Storage.Idempotency.TryStartAsync(pending, Now, Ct);
+        await Storage.Idempotency.CompleteAsync(pending with { Write = NotedWrite(), ExpiresAt = Now.AddSeconds(1) }, started.Record.Version, Ct);
+
+        // Act
+        int early = await Storage.Idempotency.PurgeExpiredAsync(agent, Now.AddHours(1), Ct);
+        IdempotencyStart afterEarly = await Storage.Idempotency.TryStartAsync(Pending(agent, "b", Now.AddHours(1)), Now.AddHours(1), Ct);
+        int late = await Storage.Idempotency.PurgeExpiredAsync(agent, Now + IdempotencyRecord.Retention + TimeSpan.FromSeconds(1), Ct);
+
+        // Assert
+        early.ShouldBe(0);
+        afterEarly.Started.ShouldBeFalse();
+        late.ShouldBe(1);
+    }
+
+    private static IdempotentWrite NotedWrite() =>
+        new(new AcceptedWrite(new NodeRef(NodeType.Thesis, Samples.NewId()), 2, Samples.Hash("node"), Now)
+        {
+            Quarantine = new AcceptedQuarantine(Samples.NewId(), "safety.uncertain", "rules-1"),
+        })
+        {
+            Children = [new NodeRef(NodeType.Claim, Samples.NewId()), new NodeRef(NodeType.Evidence, Samples.NewId())],
+        };
+
     private static IdempotencyRecord Pending(QxId agent, string request, DateTimeOffset? at = null) =>
         new(agent, Samples.Hash(agent + ":key"), Samples.Hash(request), at ?? Now, (at ?? Now).AddHours(24));
 }

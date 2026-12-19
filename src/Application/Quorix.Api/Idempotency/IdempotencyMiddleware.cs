@@ -3,8 +3,13 @@
 
 using System.Collections.Immutable;
 using System.Text;
+using Medino;
+using Quorix.Api.Contracts;
 using Quorix.Api.Errors;
 using Quorix.Api.Security;
+using Quorix.Application.Features.ReplayAcceptedWrite;
+using Quorix.Application.Results;
+using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 
@@ -31,7 +36,10 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
 
     public const int MaxKeyLength = 128;
 
-    public static readonly TimeSpan Retention = TimeSpan.FromHours(24);
+    public static readonly TimeSpan Retention = IdempotencyRecord.Retention;
+
+    /// <summary>How long a retry is asked to wait while the first attempt's write may still land.</summary>
+    public static readonly TimeSpan ReplayWait = TimeSpan.FromMinutes(1);
 
     /// <summary>How long an unfinished request holds its key; far longer than any request may run.</summary>
     public static readonly TimeSpan PendingLease = Hosting.RequestTimeouts.Write * 5;
@@ -75,6 +83,13 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
             return;
         }
 
+        IdempotencyJournal journal = context.RequestServices.GetRequiredService<IdempotencyJournal>();
+        journal.Begin(start.Record);
+        if (start.Record.Value.Write is { } earlier && await ResumeAsync(context, journal, earlier, timeProvider))
+        {
+            return;
+        }
+
         Stream original = context.Response.Body;
         using MemoryStream captured = new();
         context.Response.Body = captured;
@@ -93,15 +108,14 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
                         Location = Header(context.Response.Headers.Location),
                         RetryAfter = Header(context.Response.Headers.RetryAfter),
                     };
-                    IdempotencyRecord record = start.Record.Value with { Response = response, ExpiresAt = timeProvider.GetUtcNow() + Retention };
-                    completed = (await store.CompleteAsync(record, start.Record.Version, CancellationToken.None)).Status == ConditionalWriteStatus.Updated;
+                    completed = await CompleteAsync(journal, response, timeProvider);
                 }
             }
             finally
             {
                 if (!completed)
                 {
-                    await store.AbandonAsync(agentId, keyHash, start.Record.Version, CancellationToken.None);
+                    await ReleaseAsync(journal, store, timeProvider);
                 }
             }
         }
@@ -114,6 +128,96 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
         // Only a request that returned normally sends what it wrote; after an exception the handler answers.
         captured.Position = 0;
         await captured.CopyToAsync(original, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Resumes the write an earlier attempt under this key committed to, instead of running the request
+    /// again with new IDs: the replay finishes a write whose home row landed (publish, projections, log)
+    /// and the response is its receipt. True when this answered the request; false when the earlier write
+    /// can never land (abandoned or lost a version race), and the request should run afresh.
+    /// </summary>
+    private static async Task<bool> ResumeAsync(HttpContext context, IdempotencyJournal journal, IdempotentWrite earlier, TimeProvider timeProvider)
+    {
+        IMediator mediator = context.RequestServices.GetRequiredService<IMediator>();
+        IIdempotencyStore store = context.RequestServices.GetRequiredService<IIdempotencyStore>();
+        QxResult<ReplayOutcome> replay;
+        try
+        {
+            replay = await mediator.SendAsync(new ReplayAcceptedWrite(earlier.Accepted, Requeue: false), context.RequestAborted);
+        }
+        catch
+        {
+            await ReleaseAsync(journal, store, timeProvider);
+            throw;
+        }
+
+        if (!replay.IsSuccess)
+        {
+            await ReleaseAsync(journal, store, timeProvider);
+            await Problems.From(replay.Error!).ExecuteAsync(context);
+            return true;
+        }
+
+        switch (replay.Value)
+        {
+            case ReplayOutcome.Completed:
+                AcceptedWrite accepted = earlier.Accepted;
+                WriteReceipt receipt = new(accepted.Node, accepted.Version, accepted.Hash, accepted.AcceptedAt, Replayed: true) { Children = earlier.Children };
+                Stream original = context.Response.Body;
+                using (MemoryStream captured = new())
+                {
+                    context.Response.Body = captured;
+                    try
+                    {
+                        await TypedResults.Json(Wire.Response(receipt), statusCode: StatusCodes.Status201Created).ExecuteAsync(context);
+                    }
+                    finally
+                    {
+                        context.Response.Body = original;
+                    }
+
+                    await CompleteAsync(journal, new IdempotentResponse(StatusCodes.Status201Created, context.Response.ContentType, [.. captured.ToArray()]), timeProvider);
+                    captured.Position = 0;
+                    await captured.CopyToAsync(original, CancellationToken.None);
+                }
+
+                return true;
+
+            case ReplayOutcome.Deferred:
+                // The home row is absent but the first attempt's write may still land: answer only once it
+                // has, or once it no longer can. The worker's own replay settles it in the meantime.
+                await ReleaseAsync(journal, store, timeProvider);
+                await Problems.WriteAsync(context, Problems.Codes.IdempotencyConflict, "The first request with this Idempotency-Key is still settling its write; retry with the same key after Retry-After.", ReplayWait);
+                return true;
+
+            default:
+                // Discarded: the earlier write never landed and never will, so this request writes afresh.
+                if (!await journal.TryUpdateAsync(journal.Record!.Value with { Write = null }, CancellationToken.None))
+                {
+                    throw new IdempotencyKeyLostException();
+                }
+
+                return false;
+        }
+    }
+
+    // Records the response for the retention period; false when the key was taken over meanwhile.
+    private static Task<bool> CompleteAsync(IdempotencyJournal journal, IdempotentResponse response, TimeProvider timeProvider) =>
+        journal.TryUpdateAsync(journal.Record!.Value with { Response = response, ExpiresAt = timeProvider.GetUtcNow() + Retention }, CancellationToken.None);
+
+    // Frees the key for a retry: deletes the record, or, once a write was noted, ends its lease and keeps
+    // the write so the retry resumes it rather than writing again.
+    private static async Task ReleaseAsync(IdempotencyJournal journal, IIdempotencyStore store, TimeProvider timeProvider)
+    {
+        Versioned<IdempotencyRecord> current = journal.Record!;
+        if (current.Value.Write is null)
+        {
+            await store.AbandonAsync(current.Value.AgentId, current.Value.Key, current.Version, CancellationToken.None);
+        }
+        else
+        {
+            await journal.TryUpdateAsync(current.Value with { ExpiresAt = timeProvider.GetUtcNow() }, CancellationToken.None);
+        }
     }
 
     private static string? Header(Microsoft.Extensions.Primitives.StringValues values) =>

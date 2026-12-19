@@ -20,25 +20,21 @@ internal static class ThesisWrites
         CancellationToken cancellationToken)
     {
         ContentHash hash = CanonicalJson.Hash(thesis);
-        QxResult<WriteReceipt> result = await committer.CommitAsync(
+        return await committer.CommitAsync(
             new PendingWrite(
                 new NodeRef(NodeType.Thesis, thesis.Id),
                 thesis.Version,
                 hash,
                 thesis.PublishedAt,
                 ct => theses.PublishAsync(thesis, hash, ct),
-                ct => projector.ProjectThesisAsync(thesis, ct)),
-            cancellationToken);
-
-        return result.IsSuccess
-            ? QxResult.Success(result.Value with
+                ct => projector.ProjectThesisAsync(thesis, ct))
             {
                 Children =
                 [
                     .. thesis.Claims.Select(c => new NodeRef(NodeType.Claim, c.Id)),
                     .. thesis.Evidence.Select(e => new NodeRef(NodeType.Evidence, e.Id)),
                 ],
-            })
-            : result;
+            },
+            cancellationToken);
     }
 }

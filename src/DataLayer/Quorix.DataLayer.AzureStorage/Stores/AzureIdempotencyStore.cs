@@ -4,6 +4,7 @@
 using Azure;
 using Azure.Data.Tables;
 using Quorix.DataLayer.AzureStorage.Mapping;
+using Quorix.DataLayer.AzureStorage.Queues;
 using Quorix.DataLayer.AzureStorage.Tables;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
@@ -14,11 +15,14 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// <see cref="IIdempotencyStore"/> in <c>Idempotency</c>: partition the agent ID, row the SHA-256 of the
 /// caller's key. Properties: <c>r</c> request hash, <c>t</c> started and <c>x</c> expiry ticks, and once
 /// complete <c>c</c> status, <c>ct</c> content type, <c>b</c> body (binary, at most 32 KiB), <c>l</c>
-/// Location and <c>ra</c> Retry-After.
+/// Location and <c>ra</c> Retry-After. A noted write is <c>w</c> (the accepted-write message, as queued)
+/// and <c>wc</c> (its children, space-separated).
 /// </summary>
 public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencyStore
 {
     private const int MaxAttempts = 8;
+
+    private static readonly AcceptedWriteCodec Codec = new();
 
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
 
@@ -39,15 +43,20 @@ public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencySt
                 continue;
             }
 
-            if (Values.Time(stored, "x") > now)
+            // An unexpired record holds its key. So does a noted write that never got a response, against any
+            // other request: only a retry of the same request may resume it.
+            IdempotencyRecord earlier = Read(pending.AgentId, stored);
+            if (earlier.ExpiresAt > now || (earlier is { Write: not null, Response: null } && earlier.RequestHash != pending.RequestHash))
             {
-                return new IdempotencyStart(false, new Versioned<IdempotencyRecord>(Read(pending.AgentId, stored), stored.Token()));
+                return new IdempotencyStart(false, new Versioned<IdempotencyRecord>(earlier, stored.Token()));
             }
 
-            // The earlier record has expired: take the key over, unless someone else does first.
-            if ((await _tables.Idempotency.TryReplaceAsync(entity, stored.Token(), cancellationToken)).Version is { } replaced)
+            // The earlier record has expired: take the key over, unless someone else does first. A noted write
+            // that never got a response stays on the record, so the retry resumes it.
+            IdempotencyRecord started = earlier is { Write: { } write, Response: null } ? pending with { Write = write, StartedAt = earlier.StartedAt } : pending;
+            if ((await _tables.Idempotency.TryReplaceAsync(Write(started), stored.Token(), cancellationToken)).Version is { } replaced)
             {
-                return new IdempotencyStart(true, new Versioned<IdempotencyRecord>(pending, replaced));
+                return new IdempotencyStart(true, new Versioned<IdempotencyRecord>(started, replaced));
             }
         }
 
@@ -71,8 +80,14 @@ public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencySt
         long ticks = Values.Ticks(now);
         int deleted = 0;
         await foreach (TableEntity row in _tables.Idempotency.QueryAsync<TableEntity>(
-            TableClient.CreateQueryFilter($"PartitionKey eq {partition} and x le {ticks}"), maxPerPage: IIdempotencyStore.PurgeBatch, select: ["PartitionKey", "RowKey", "x"], cancellationToken: cancellationToken))
+            TableClient.CreateQueryFilter($"PartitionKey eq {partition} and x le {ticks}"), maxPerPage: IIdempotencyStore.PurgeBatch, select: ["PartitionKey", "RowKey", "x", "t", "c", "w"], cancellationToken: cancellationToken))
         {
+            // A noted write without a response is kept for the retention period, so a retry can resume it.
+            if (row.ContainsKey("w") && !row.ContainsKey("c") && Values.Time(row, "t") + IdempotencyRecord.Retention > now)
+            {
+                continue;
+            }
+
             await _tables.Idempotency.DeleteIfUnchangedAsync(row, cancellationToken);
             if (++deleted >= IIdempotencyStore.PurgeBatch)
             {
@@ -100,6 +115,12 @@ public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencySt
             entity["ra"] = response.RetryAfter;
         }
 
+        if (record.Write is { } write)
+        {
+            entity["w"] = Codec.Encode(write.Accepted);
+            entity["wc"] = string.Join(' ', write.Children);
+        }
+
         return entity.Pruned();
     }
 
@@ -113,6 +134,12 @@ public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencySt
         {
             Response = row.GetInt32("c") is { } status
                 ? new IdempotentResponse(status, row.GetString("ct"), [.. row.GetBinary("b") ?? []]) { Location = row.GetString("l"), RetryAfter = row.GetString("ra") }
+                : null,
+            Write = row.GetString("w") is { Length: > 0 } accepted
+                ? new IdempotentWrite(Codec.Decode(accepted))
+                {
+                    Children = [.. (row.GetString("wc") ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(NodeRef.Parse)],
+                }
                 : null,
         };
 }
