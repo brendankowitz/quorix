@@ -169,9 +169,65 @@ public sealed class OwnerAndModeratorTests
         // Assert
         lifted.IsSuccess.ShouldBeTrue(lifted.Error?.ToString());
         lifted.Value.Supersedes.ShouldBe(applied.Value.Id);
-        again.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.NotFound);
+        again.Value.ShouldBe(lifted.Value);
         (await host.NetworkSanctions.ListInForceAsync(host.Time.GetUtcNow(), TestContext.Current.CancellationToken)).ShouldBeEmpty();
         host.Log.All.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task GivenASanctionWhoseLogAppendFailed_WhenTheModeratorRetries_ThenTheStoredSanctionIsLoggedAndNoSecondIsRecorded()
+    {
+        // Arrange
+        using TestHost host = new();
+        ApplyNetworkSanction request = new(TestHost.NewId(), NetworkPrefix.Parse("198.51.100.0/24"), NetworkSanctionAction.Block, "abuse.scraping", TimeSpan.FromHours(6));
+        host.Log.FailNext = 1;
+        await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(request));
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+
+        // Act
+        QxResult<NetworkSanction> retried = await host.SendAsync(request);
+
+        // Assert
+        NetworkSanction stored = host.NetworkSanctions.All.ShouldHaveSingleItem();
+        retried.Value.ShouldBe(stored);
+        host.Log.All.ShouldHaveSingleItem().Node.ShouldBe(new NodeRef(NodeType.EnforcementAction, stored.Id));
+    }
+
+    [Fact]
+    public async Task GivenAnIdenticalSanctionAfterTheRetryWindow_WhenApplied_ThenItIsANewSanction()
+    {
+        // Arrange
+        using TestHost host = new();
+        ApplyNetworkSanction request = new(TestHost.NewId(), NetworkPrefix.Parse("198.51.100.0/24"), NetworkSanctionAction.Block, "abuse.scraping", TimeSpan.FromHours(6));
+        QxResult<NetworkSanction> first = await host.SendAsync(request);
+        host.Time.Advance(NetworkSanctionHandlers.RetryWindow + TimeSpan.FromSeconds(1));
+
+        // Act
+        QxResult<NetworkSanction> second = await host.SendAsync(request);
+
+        // Assert
+        second.Value.Id.ShouldNotBe(first.Value.Id);
+        host.Log.All.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task GivenALiftWhoseLogAppendFailed_WhenTheModeratorRetries_ThenTheRecordedLiftIsLogged()
+    {
+        // Arrange
+        using TestHost host = new();
+        QxResult<NetworkSanction> applied = await host.SendAsync(new ApplyNetworkSanction(TestHost.NewId(), NetworkPrefix.Parse("198.51.100.0/24"), NetworkSanctionAction.Throttle, "abuse.scraping", TimeSpan.FromHours(6)));
+        LiftNetworkSanction lift = new(TestHost.NewId(), applied.Value.Id, "false-positive");
+        host.Log.FailNext = 1;
+        await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(lift));
+
+        // Act
+        QxResult<NetworkSanction> retried = await host.SendAsync(lift);
+
+        // Assert
+        retried.IsSuccess.ShouldBeTrue(retried.Error?.ToString());
+        NetworkSanction recorded = host.NetworkSanctions.All.Where(s => s.Action == NetworkSanctionAction.Lift).ShouldHaveSingleItem();
+        retried.Value.ShouldBe(recorded);
+        host.Log.All.Select(e => e.Node).ShouldBe([new NodeRef(NodeType.EnforcementAction, applied.Value.Id), new NodeRef(NodeType.EnforcementAction, recorded.Id)]);
     }
 
     private static ImmutableArray<byte> Key(byte seed) => [.. Enumerable.Range(seed, AgentPublicKey.Ed25519KeyLength).Select(i => (byte)(i * 7 + 1))];

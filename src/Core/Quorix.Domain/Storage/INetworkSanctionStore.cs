@@ -15,11 +15,16 @@ namespace Quorix.Domain.Storage;
 public interface INetworkSanctionStore
 {
     /// <summary>
-    /// Appends a sanction (a lift removes the one it supersedes from the active set). Replaying the same
-    /// sanction is <see cref="WriteOutcome.AlreadyExists"/> and completes an append a crash interrupted; a
-    /// different sanction under the same ID is <see cref="WriteOutcome.Conflict"/>.
+    /// Appends a sanction (a lift removes the one it supersedes from the active set, and is recorded as
+    /// that sanction's one lift in the same atomic step). Replaying the same sanction is
+    /// <see cref="WriteOutcome.AlreadyExists"/> and completes an append a crash interrupted; a different
+    /// sanction under the same ID, or a lift of a sanction that another lift already ended, is
+    /// <see cref="WriteOutcome.Conflict"/>.
     /// </summary>
     Task<WriteOutcome> AppendAsync(NetworkSanction sanction, CancellationToken cancellationToken);
+
+    /// <summary>The lift that ended the sanction with this ID, or null when none was recorded.</summary>
+    Task<NetworkSanction?> GetLiftAsync(QxId liftedId, CancellationToken cancellationToken);
 
     /// <summary>The sanction with this ID, or null.</summary>
     Task<NetworkSanction?> GetAsync(QxId sanctionId, CancellationToken cancellationToken);

@@ -93,6 +93,9 @@ public sealed class InMemoryDatabase
     // Sanctions that may be in force: not lifted and not yet pruned after expiry.
     internal HashSet<QxId> ActiveNetworkSanctions { get; } = [];
 
+    /// <summary>Lifted sanction ID to the ID of the lift that ended it.</summary>
+    internal Dictionary<QxId, QxId> NetworkSanctionLifts { get; } = [];
+
     /// <summary>A new concurrency token. Call under <see cref="Gate"/>.</summary>
     internal VersionToken NextToken() => new((++_lastToken).ToString(CultureInfo.InvariantCulture));
 

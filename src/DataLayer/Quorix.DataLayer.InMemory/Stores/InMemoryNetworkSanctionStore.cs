@@ -28,12 +28,19 @@ public sealed class InMemoryNetworkSanctionStore(InMemoryDatabase database) : IN
                 outcome = WriteOutcome.AlreadyExists;
             }
 
+            if (sanction is { Action: NetworkSanctionAction.Lift, Supersedes: { } target }
+                && _db.NetworkSanctionLifts.TryGetValue(target, out QxId recordedLift) && recordedLift != sanction.Id)
+            {
+                return Task.FromResult(WriteOutcome.Conflict);
+            }
+
             _db.NetworkSanctions[sanction.Id] = sanction;
             if (sanction.Action == NetworkSanctionAction.Lift)
             {
                 if (sanction.Supersedes is { } lifted)
                 {
                     _db.ActiveNetworkSanctions.Remove(lifted);
+                    _db.NetworkSanctionLifts[lifted] = sanction.Id;
                 }
             }
             else if (outcome == WriteOutcome.Created)
@@ -50,6 +57,14 @@ public sealed class InMemoryNetworkSanctionStore(InMemoryDatabase database) : IN
         lock (_db.Gate)
         {
             return Task.FromResult(_db.NetworkSanctions.GetValueOrDefault(sanctionId));
+        }
+    }
+
+    public Task<NetworkSanction?> GetLiftAsync(QxId liftedId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.NetworkSanctionLifts.TryGetValue(liftedId, out QxId lift) ? _db.NetworkSanctions[lift] : null);
         }
     }
 

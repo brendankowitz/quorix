@@ -66,6 +66,44 @@ public abstract class NetworkSanctionStoreContract(IStorageFactory factory) : St
         inForce.ShouldNotContain(s => s.Id == block.Id || s.Id == lift.Id);
         (await Store.GetAsync(block.Id, Ct)).ShouldBe(block);
         (await Store.GetAsync(lift.Id, Ct)).ShouldBe(lift);
+        (await Store.GetLiftAsync(block.Id, Ct)).ShouldBe(lift);
+        (await Store.GetLiftAsync(lift.Id, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenALiftedSanction_WhenAnotherLiftOfItIsAppended_ThenItConflictsAndTheFirstLiftStands()
+    {
+        // Arrange
+        NetworkSanction throttle = Sanction("203.0.113.0/24", NetworkSanctionAction.Throttle);
+        await Store.AppendAsync(throttle, Ct);
+        NetworkSanction first = Sanction("203.0.113.0/24", NetworkSanctionAction.Lift) with { Supersedes = throttle.Id };
+        NetworkSanction second = Sanction("203.0.113.0/24", NetworkSanctionAction.Lift) with { Supersedes = throttle.Id };
+        (await Store.AppendAsync(first, Ct)).ShouldBe(WriteOutcome.Created);
+
+        // Act
+        WriteOutcome outcome = await Store.AppendAsync(second, Ct);
+
+        // Assert
+        outcome.ShouldBe(WriteOutcome.Conflict);
+        (await Store.GetAsync(second.Id, Ct)).ShouldBeNull();
+        (await Store.GetLiftAsync(throttle.Id, Ct)).ShouldBe(first);
+    }
+
+    [Fact]
+    public async Task GivenConcurrentLiftsOfOneSanction_WhenRaced_ThenExactlyOneIsRecorded()
+    {
+        // Arrange
+        NetworkSanction block = Sanction("192.0.2.0/24", NetworkSanctionAction.Block);
+        await Store.AppendAsync(block, Ct);
+        NetworkSanction[] lifts = [.. Enumerable.Range(0, 6).Select(_ => Sanction("192.0.2.0/24", NetworkSanctionAction.Lift) with { Supersedes = block.Id })];
+
+        // Act
+        WriteOutcome[] outcomes = await Task.WhenAll(lifts.Select(l => Store.AppendAsync(l, Ct)));
+
+        // Assert
+        outcomes.Count(o => o == WriteOutcome.Created).ShouldBe(1);
+        outcomes.Count(o => o == WriteOutcome.Conflict).ShouldBe(5);
+        (await Store.GetLiftAsync(block.Id, Ct)).ShouldBe(lifts[Array.IndexOf(outcomes, WriteOutcome.Created)]);
     }
 
     [Fact]

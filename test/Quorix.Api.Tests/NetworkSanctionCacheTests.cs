@@ -150,6 +150,8 @@ public sealed class NetworkSanctionCacheTests
 
         public Task<NetworkSanction?> GetAsync(QxId sanctionId, CancellationToken cancellationToken) => inner.GetAsync(sanctionId, cancellationToken);
 
+        public Task<NetworkSanction?> GetLiftAsync(QxId liftedId, CancellationToken cancellationToken) => inner.GetLiftAsync(liftedId, cancellationToken);
+
         public async Task<IReadOnlyList<NetworkSanction>> ListInForceAsync(DateTimeOffset now, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _calls);

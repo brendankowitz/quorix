@@ -12,9 +12,10 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
 /// <see cref="INetworkSanctionStore"/> in <c>NetworkSanctions</c>, one partition <c>s</c>: the append-only
-/// log under <c>log:{id}</c> and the active set under <c>active:{id}</c>. A block or throttle adds both rows
-/// in one transaction and a lift adds its log row and deletes the lifted active row in one transaction, so
-/// the active set never disagrees with the log. Moderator actions are rare, so one partition is enough.
+/// log under <c>log:{id}</c>, the active set under <c>active:{id}</c>, and <c>lifted:{id}</c> naming
+/// (<c>l</c>) the one lift that ended a sanction. A block or throttle adds its log and active rows in one
+/// transaction; a lift adds its log row and the <c>lifted:</c> row and deletes the lifted active row in one
+/// transaction, so the active set never disagrees with the log and a sanction is lifted at most once. Moderator actions are rare, so one partition is enough.
 /// Properties: <c>n</c> CIDR (a slash is not allowed in a key), <c>a</c> action, <c>rc</c> reason code,
 /// <c>rv</c> reviewer, <c>s</c>/<c>e</c> start and end ticks, <c>rl</c> rules version, <c>sp</c> superseded ID.
 /// </summary>
@@ -23,6 +24,7 @@ public sealed class AzureNetworkSanctionStore(StorageTables tables) : INetworkSa
     private const string Partition = "s";
     private const string LogPrefix = "log:";
     private const string ActivePrefix = "active:";
+    private const string LiftedPrefix = "lifted:";
     private const int MaxAttempts = 8;
 
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
@@ -43,10 +45,19 @@ public sealed class AzureNetworkSanctionStore(StorageTables tables) : INetworkSa
             {
                 actions.Add(new TableTransactionAction(TableTransactionActionType.Add, Write(ActivePrefix, sanction)));
             }
-            else if (sanction.Supersedes is { } lifted
-                && await table.GetAsync(Partition, ActivePrefix + lifted, cancellationToken) is { } active)
+            else if (sanction.Supersedes is { } lifted)
             {
-                actions.Add(new TableTransactionAction(TableTransactionActionType.Delete, active, active.ETag));
+                if (await table.GetAsync(Partition, LiftedPrefix + lifted, cancellationToken) is { } marker
+                    && Values.Id(marker, "l") != sanction.Id)
+                {
+                    return WriteOutcome.Conflict;
+                }
+
+                actions.Add(new TableTransactionAction(TableTransactionActionType.Add, new TableEntity(Partition, LiftedPrefix + lifted) { ["l"] = sanction.Id.ToString() }));
+                if (await table.GetAsync(Partition, ActivePrefix + lifted, cancellationToken) is { } active)
+                {
+                    actions.Add(new TableTransactionAction(TableTransactionActionType.Delete, active, active.ETag));
+                }
             }
 
             try
@@ -65,6 +76,11 @@ public sealed class AzureNetworkSanctionStore(StorageTables tables) : INetworkSa
 
     public async Task<NetworkSanction?> GetAsync(QxId sanctionId, CancellationToken cancellationToken) =>
         await _tables.NetworkSanctions.GetAsync(Partition, LogPrefix + sanctionId, cancellationToken) is { } row ? Read(row) : null;
+
+    public async Task<NetworkSanction?> GetLiftAsync(QxId liftedId, CancellationToken cancellationToken) =>
+        await _tables.NetworkSanctions.GetAsync(Partition, LiftedPrefix + liftedId, cancellationToken) is { } marker
+            ? await GetAsync(Values.Id(marker, "l"), cancellationToken)
+            : null;
 
     public async Task<IReadOnlyList<NetworkSanction>> ListInForceAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
