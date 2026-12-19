@@ -44,6 +44,22 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
     public async Task ApplyAsync(ClaimResolution kept, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(kept);
+        await ApplyCountsAsync(kept, cancellationToken);
+        if (kept.Verdict != Verdict.Pending && await theses.GetAsync(kept.Thesis.Id, null, cancellationToken) is { } latest)
+        {
+            await listings.ReconcileAsync(latest, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Applies a stored final verdict to the track records only, as <see cref="ApplyAsync"/> does, for callers that
+    /// apply every verdict of a thesis and reconcile it once (the rebuild job). Safe to repeat; a pending verdict is
+    /// ignored.
+    /// </summary>
+    /// <exception cref="ArgumentException">The thesis version or the claim is not stored.</exception>
+    public async Task ApplyCountsAsync(ClaimResolution kept, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(kept);
         if (kept.Verdict == Verdict.Pending)
         {
             return;
@@ -56,14 +72,11 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
         await trackRecords.ApplyToAgentAsync(version.AgentId, kept, claim.Probability, cancellationToken);
 
         // The verdict lands in the instrument's tally under the author's visibility decision as read now; the store keeps
-        // a newer decision already applied, and the reconciliation below re-reads the standing until it holds still.
+        // a newer decision already applied, and the reconciliation that follows (ApplyAsync's, or the rebuild job's)
+        // re-reads the standing until it holds still.
         standing.Invalidate(version.AgentId);
         AgentStanding? author = await standing.GetAsync(version.AgentId, cancellationToken);
         await trackRecords.ApplyToInstrumentAsync(
             version.Instrument, version.AgentId, kept, claim.Probability, ReadVisibility.IsHiddenAuthor(author), author?.Generation ?? 0, cancellationToken);
-        if (await theses.GetAsync(kept.Thesis.Id, null, cancellationToken) is { } latest)
-        {
-            await listings.ReconcileAsync(latest, cancellationToken);
-        }
     }
 }

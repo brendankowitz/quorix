@@ -62,6 +62,21 @@ public sealed partial class LearningStateService(
     {
         ArgumentNullException.ThrowIfNull(learning);
         ArgumentNullException.ThrowIfNull(retrospective);
+        QxResult<Context> recorded = await RecordDecisionAsync(learning, retrospective, stance, cancellationToken);
+        return recorded.IsSuccess
+            ? await RefreshAsync(learning, recorded.Value, cancellationToken)
+            : QxResult.Failure<LearningContextState>(recorded.Error!);
+    }
+
+    /// <summary>
+    /// Records the decision for <paramref name="retrospective"/> as <see cref="RecordEvidenceAsync"/> does, without
+    /// refreshing the state: for callers that record many decisions and refresh each context once (the rebuild job).
+    /// </summary>
+    /// <returns>The context whose tally the decision is in; <see cref="QxErrorCodes.DataIntegrity"/> when the stored decision disagrees with this one.</returns>
+    public async Task<QxResult<Context>> RecordDecisionAsync(Learning learning, Retrospective retrospective, EdgeType stance, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(learning);
+        ArgumentNullException.ThrowIfNull(retrospective);
         (bool Counted, long Generation) decision = await DecideAsync(retrospective, cancellationToken);
         bool settled = false;
         for (int round = 0; round < MaxDecisionRounds && !settled; round++)
@@ -84,7 +99,7 @@ public sealed partial class LearningStateService(
                 // The link handler reserves one stance per retrospective, so agents cannot cause this through the API:
                 // stored data disagrees with itself. Alert operators instead of computing a status from it.
                 LogIntegrityAlert(logger, learning.Id, retrospective.Context.Hash, retrospective.Id);
-                return QxResult.Failure<LearningContextState>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
+                return QxResult.Failure<Context>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
             }
 
             (bool Counted, long Generation) now = await DecideAsync(retrospective, cancellationToken);
@@ -97,7 +112,7 @@ public sealed partial class LearningStateService(
             await outbox.MarkAsync(new NodeRef(NodeType.Agent, retrospective.AgentId), null, true, timeProvider.GetUtcNow(), cancellationToken);
         }
 
-        return await RefreshAsync(learning, retrospective.Context, cancellationToken);
+        return QxResult.Success(retrospective.Context);
     }
 
     /// <summary>The saved state of <paramref name="context"/>, evaluated from its tally.</summary>

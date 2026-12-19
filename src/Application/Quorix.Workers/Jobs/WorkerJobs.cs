@@ -26,8 +26,15 @@ public static class WorkerJobs
     /// <summary>Marks one agent or owner (argument: its node reference, <c>ag_…</c> or <c>ow_…</c>) and queues its walk (operator).</summary>
     public const string VisibilityRecompute = "visibility-recompute";
 
+    /// <summary>Re-applies every thesis's verdicts and direction to the track records and direction summaries, and repairs its owed-retrospective index (operator).</summary>
+    public const string ThesisAggregatesRebuild = "thesis-aggregates-rebuild";
+
+    /// <summary>Re-records every learning's evidence decisions and refreshes its states (operator).</summary>
+    public const string LearningAggregatesRebuild = "learning-aggregates-rebuild";
+
     /// <summary>Every job name.</summary>
-    public static IReadOnlyList<string> Names { get; } = [VisibilityOutbox, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute];
+    public static IReadOnlyList<string> Names { get; } =
+        [VisibilityOutbox, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, ThesisAggregatesRebuild, LearningAggregatesRebuild];
 
     /// <summary>The request a job sends, or null with a usage message when the name or argument is not one of these.</summary>
     public static IRequest<QxResult<JobRun>>? Parse(string name, string? argument, out string? usage)
@@ -38,6 +45,8 @@ public static class WorkerJobs
             (VisibilityOutbox, null) => new SweepVisibilityOutbox(),
             (UnclaimedAgents, null) => new SweepUnclaimedAgents(),
             (VisibilityRebuild, null) => new RebuildVisibility(),
+            (ThesisAggregatesRebuild, null) => new RebuildThesisAggregates(),
+            (LearningAggregatesRebuild, null) => new RebuildLearningAggregates(),
             (VisibilityRecompute, { } subject) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),
             _ => null,

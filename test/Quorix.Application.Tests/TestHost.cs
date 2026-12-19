@@ -48,6 +48,7 @@ internal sealed class TestHost : IDisposable
     {
         Agents = new FakeAgentStore(ClaimTickets);
         InMemoryDatabase jobs = new(Time);
+        Database = jobs;
         VisibilityOutbox = new InMemoryVisibilityOutbox(jobs);
         Checkpoints = new InMemoryJobCheckpointStore(jobs);
         Visibility = new InMemoryVisibilityQueue(Time);
@@ -145,6 +146,9 @@ internal sealed class TestHost : IDisposable
     public InMemoryJobCheckpointStore Checkpoints { get; }
 
     public InMemoryVisibilityQueue Visibility { get; }
+
+    /// <summary>The in-memory database behind the adapter stores above.</summary>
+    public InMemoryDatabase Database { get; }
 
     /// <summary>The in-memory adapter's maintained aggregates: track-record tallies, direction summaries and learning evidence.</summary>
     public InMemoryTrackRecordStore TrackRecords { get; }

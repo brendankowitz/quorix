@@ -156,6 +156,24 @@ public sealed class InMemoryDatabase
     /// <summary>Lifted sanction ID to the ID of the lift that ended it.</summary>
     internal Dictionary<QxId, QxId> NetworkSanctionLifts { get; } = [];
 
+    /// <summary>
+    /// Drops every maintained aggregate (track-record tallies and their applied-verdict markers, direction entries and
+    /// learning evidence decisions), as deleting the Azure adapter's <c>Aggregates</c> table does: the starting point
+    /// of a from-scratch rebuild by the rebuild jobs.
+    /// </summary>
+    public void ClearAggregates()
+    {
+        lock (Gate)
+        {
+            AgentTallies.Clear();
+            InstrumentAgentTallies.Clear();
+            InstrumentTallies.Clear();
+            AppliedVerdicts.Clear();
+            Directions.Clear();
+            EvidenceDecisions.Clear();
+        }
+    }
+
     /// <summary>A new concurrency token. Call under <see cref="Gate"/>.</summary>
     internal VersionToken NextToken() => new((++_lastToken).ToString(CultureInfo.InvariantCulture));
 
