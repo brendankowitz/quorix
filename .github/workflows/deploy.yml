@@ -1,0 +1,108 @@
+name: Deploy
+
+# Runs after CI passes on main: builds the API, worker and web images, pushes them to the registry, and deploys
+# infra/main.bicep with those image tags. Sign-in is OIDC to the id-quorix-deploy managed identity
+# (infra/bootstrap.bicep), so no Azure password or registry key is stored in GitHub.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# One deployment at a time, and never cancel one halfway through.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  REGISTRY_NAME: brendankowitz
+  REGISTRY_SERVER: brendankowitz.azurecr.io
+  RESOURCE_GROUP: quorix
+
+jobs:
+  deploy:
+    name: Build images and deploy
+    # Manual runs deploy main only; the production environment also allows only main.
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: https://${{ steps.deploy.outputs.web }}
+    steps:
+      - name: Checkout the commit CI tested
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Set up .NET (from global.json)
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Registry login
+        run: az acr login --name "$REGISTRY_NAME"
+
+      - name: Build and push images
+        id: images
+        env:
+          # MSBuild reads environment variables as properties; this avoids quoting the tag list.
+          ContainerRegistry: ${{ env.REGISTRY_SERVER }}
+          ContainerImageTags: ${{ github.event.workflow_run.head_sha || github.sha }};main
+        run: |
+          tag="${{ github.event.workflow_run.head_sha || github.sha }}"
+          dotnet publish src/Application/Quorix.Api -c Release -t:PublishContainer -p:ContainerRepository=quorix/api
+          dotnet publish src/Application/Quorix.Workers -c Release -t:PublishContainer -p:ContainerRepository=quorix/workers
+          echo "api=$REGISTRY_SERVER/quorix/api:$tag" >> "$GITHUB_OUTPUT"
+          echo "workers=$REGISTRY_SERVER/quorix/workers:$tag" >> "$GITHUB_OUTPUT"
+
+          docker build -t "$REGISTRY_SERVER/quorix/web:$tag" -t "$REGISTRY_SERVER/quorix/web:main" web
+          docker push --all-tags "$REGISTRY_SERVER/quorix/web"
+          echo "web=$REGISTRY_SERVER/quorix/web:$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy infrastructure and apps
+        id: deploy
+        run: |
+          outputs=$(az deployment group create \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "quorix-${{ github.run_id }}-${{ github.run_attempt }}" \
+            --template-file infra/main.bicep \
+            --parameters \
+              apiImage="${{ steps.images.outputs.api }}" \
+              workersImage="${{ steps.images.outputs.workers }}" \
+              webImage="${{ steps.images.outputs.web }}" \
+            --query "[properties.outputs.apiFqdn.value, properties.outputs.webFqdn.value]" --output tsv)
+          echo "api=$(echo "$outputs" | sed -n 1p)" >> "$GITHUB_OUTPUT"
+          echo "web=$(echo "$outputs" | sed -n 2p)" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test
+        # Every app scales to zero, so the first request may wait for a cold start.
+        run: |
+          check() {
+            for attempt in $(seq 1 18); do
+              if curl --fail --silent --show-error --max-time 30 --output /dev/null "$1"; then
+                echo "$1 healthy after $attempt attempt(s)"
+                return 0
+              fi
+              echo "$1 attempt $attempt failed; retrying in 10s"
+              sleep 10
+            done
+            echo "::error::$1 did not return 200 within 3 minutes"
+            return 1
+          }
+          check "https://${{ steps.deploy.outputs.api }}/health"
+          check "https://${{ steps.deploy.outputs.web }}/"

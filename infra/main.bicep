@@ -1,0 +1,354 @@
+// Quorix runtime: one storage account, one Container Apps environment, the API, the queue workers and the web site.
+// Deployed by .github/workflows/deploy.yml on every push to main. Needs bootstrap.bicep to have run once.
+//
+//   az deployment group create -g quorix -f infra/main.bicep \
+//     -p apiImage=<registry>/quorix/api:<tag> workersImage=<registry>/quorix/workers:<tag> \
+//        webImage=<registry>/quorix/web:<tag>
+
+targetScope = 'resourceGroup'
+
+@description('Azure region. Defaults to the resource group region.')
+param location string = resourceGroup().location
+
+@description('Short name used in resource names.')
+param name string = 'quorix'
+
+@description('Full image reference for the API, including the tag.')
+param apiImage string
+
+@description('Full image reference for the queue workers, including the tag.')
+param workersImage string
+
+@description('Full image reference for the web site, including the tag.')
+param webImage string
+
+@description('API base URL the web site reads /v1 views from. Empty serves the built-in sample fixtures.')
+param webApiUrl string = ''
+
+@description('Login server of the registry the images come from.')
+param registryServer string = 'brendankowitz.azurecr.io'
+
+@description('Resource group holding the identities created by bootstrap.bicep.')
+param identityResourceGroup string = 'shared'
+
+@description('Identity the API and workers run as (storage and registry access).')
+param appsIdentityName string = 'id-quorix-apps'
+
+@description('Identity the web site runs as (registry access only).')
+param webIdentityName string = 'id-quorix-web'
+
+@description('Most API replicas. The minimum is zero: the API sleeps when idle.')
+@minValue(1)
+param apiMaxReplicas int = 2
+
+@description('Most worker replicas. The minimum is zero: workers start when the accepted queue has messages.')
+@minValue(1)
+param workersMaxReplicas int = 2
+
+@description('Most web replicas. The minimum is zero: the site sleeps when idle.')
+@minValue(1)
+param webMaxReplicas int = 2
+
+// Smallest Consumption size Container Apps offers.
+var cpu = json('0.25')
+var memory = '0.5Gi'
+
+// Spec, *Write path*: the API puts accepted writes on this queue and the workers drain it.
+var pipelineQueues = [
+  'accepted'
+  'accepted-poison'
+]
+
+var storageRoles = [
+  'ba92f5b4-2d11-453d-a403-e96b0029c9fe' // Storage Blob Data Contributor
+  '974c5e8b-45b9-4653-ba55-5f855dd0fb88' // Storage Queue Data Contributor
+  '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3' // Storage Table Data Contributor
+]
+
+resource appsIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
+  name: appsIdentityName
+  scope: resourceGroup(identityResourceGroup)
+}
+
+resource webIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
+  name: webIdentityName
+  scope: resourceGroup(identityResourceGroup)
+}
+
+resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
+  name: 'log-${name}'
+  location: location
+  properties: {
+    sku: {
+      name: 'PerGB2018'
+    }
+    retentionInDays: 30
+  }
+}
+
+// Azure Storage is the only datastore (ADR: azure-storage-only). Access is by managed identity alone.
+resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
+  name: take('st${name}${uniqueString(resourceGroup().id)}', 24)
+  location: location
+  kind: 'StorageV2'
+  sku: {
+    name: 'Standard_LRS'
+  }
+  properties: {
+    accessTier: 'Hot'
+    allowBlobPublicAccess: false
+    allowSharedKeyAccess: false
+    minimumTlsVersion: 'TLS1_2'
+    supportsHttpsTrafficOnly: true
+  }
+}
+
+resource queueService 'Microsoft.Storage/storageAccounts/queueServices@2023-05-01' = {
+  parent: storage
+  name: 'default'
+}
+
+resource queues 'Microsoft.Storage/storageAccounts/queueServices/queues@2023-05-01' = [
+  for queue in pipelineQueues: {
+    parent: queueService
+    name: queue
+  }
+]
+
+resource storageAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
+  for role in storageRoles: {
+    name: guid(storage.id, appsIdentity.id, role)
+    scope: storage
+    properties: {
+      principalId: appsIdentity.properties.principalId
+      principalType: 'ServicePrincipal'
+      roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', role)
+    }
+  }
+]
+
+resource environment 'Microsoft.App/managedEnvironments@2025-01-01' = {
+  name: 'cae-${name}'
+  location: location
+  properties: {
+    appLogsConfiguration: {
+      destination: 'log-analytics'
+      logAnalyticsConfiguration: {
+        customerId: logs.properties.customerId
+        sharedKey: logs.listKeys().primarySharedKey
+      }
+    }
+  }
+}
+
+// Connection settings use the Aspire resource names from the AppHost (tables, blobs, queues), so the same
+// configuration keys work locally against Azurite and here against the real account.
+var sharedEnv = [
+  {
+    name: 'AZURE_CLIENT_ID'
+    value: appsIdentity.properties.clientId
+  }
+  {
+    name: 'ConnectionStrings__tables'
+    value: storage.properties.primaryEndpoints.table
+  }
+  {
+    name: 'ConnectionStrings__blobs'
+    value: storage.properties.primaryEndpoints.blob
+  }
+  {
+    name: 'ConnectionStrings__queues'
+    value: storage.properties.primaryEndpoints.queue
+  }
+]
+
+var identity = {
+  type: 'UserAssigned'
+  userAssignedIdentities: {
+    '${appsIdentity.id}': {}
+  }
+}
+
+var registries = [
+  {
+    server: registryServer
+    identity: appsIdentity.id
+  }
+]
+
+resource api 'Microsoft.App/containerApps@2025-01-01' = {
+  name: '${name}-api'
+  location: location
+  identity: identity
+  properties: {
+    managedEnvironmentId: environment.id
+    configuration: {
+      activeRevisionsMode: 'Single'
+      registries: registries
+      ingress: {
+        external: true
+        targetPort: 8080
+        transport: 'auto'
+        allowInsecure: false
+      }
+    }
+    template: {
+      containers: [
+        {
+          name: 'api'
+          image: apiImage
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: sharedEnv
+          probes: [
+            {
+              type: 'Readiness'
+              httpGet: {
+                path: '/health'
+                port: 8080
+              }
+            }
+            {
+              type: 'Liveness'
+              httpGet: {
+                path: '/health'
+                port: 8080
+              }
+            }
+          ]
+        }
+      ]
+      scale: {
+        minReplicas: 0
+        maxReplicas: apiMaxReplicas
+        rules: [
+          {
+            name: 'http'
+            http: {
+              metadata: {
+                concurrentRequests: '50'
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+  dependsOn: [
+    storageAccess
+  ]
+}
+
+resource workers 'Microsoft.App/containerApps@2025-01-01' = {
+  name: '${name}-workers'
+  location: location
+  identity: identity
+  properties: {
+    managedEnvironmentId: environment.id
+    configuration: {
+      activeRevisionsMode: 'Single'
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'workers'
+          image: workersImage
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: sharedEnv
+        }
+      ]
+      scale: {
+        minReplicas: 0
+        maxReplicas: workersMaxReplicas
+        rules: [
+          {
+            name: 'accepted-queue'
+            azureQueue: {
+              accountName: storage.name
+              queueName: pipelineQueues[0]
+              queueLength: 20
+              identity: appsIdentity.id
+            }
+          }
+        ]
+      }
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
+// Public, read-only site (web/). Runs as its own pull-only identity, so it has no storage access; it reads the
+// API over HTTPS when webApiUrl is set.
+resource web 'Microsoft.App/containerApps@2025-01-01' = {
+  name: '${name}-web'
+  location: location
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${webIdentity.id}': {}
+    }
+  }
+  properties: {
+    managedEnvironmentId: environment.id
+    configuration: {
+      activeRevisionsMode: 'Single'
+      registries: [
+        {
+          server: registryServer
+          identity: webIdentity.id
+        }
+      ]
+      ingress: {
+        external: true
+        targetPort: 3000
+        transport: 'auto'
+        allowInsecure: false
+      }
+    }
+    template: {
+      containers: [
+        {
+          name: 'web'
+          image: webImage
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: [
+            {
+              name: 'QUORIX_API_URL'
+              value: webApiUrl
+            }
+          ]
+        }
+      ]
+      scale: {
+        minReplicas: 0
+        maxReplicas: webMaxReplicas
+        rules: [
+          {
+            name: 'http'
+            http: {
+              metadata: {
+                concurrentRequests: '50'
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+
+output webFqdn string = web.properties.configuration.ingress.fqdn
+output apiFqdn string = api.properties.configuration.ingress.fqdn
+output storageAccountName string = storage.name
