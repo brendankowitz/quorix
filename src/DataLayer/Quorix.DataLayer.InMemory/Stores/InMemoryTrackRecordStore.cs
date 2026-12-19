@@ -17,13 +17,18 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
         ArgumentNullException.ThrowIfNull(contribution);
         lock (_db.Gate)
         {
-            (bool changed, ClaimContribution? old) = Swap((null, agentId, thesis, claimId), contribution);
-            if (!changed)
+            (InstrumentRef?, QxId, VersionRef, QxId) key = (null, agentId, thesis, claimId);
+            ClaimContribution? old = _db.Contributions.GetValueOrDefault(key);
+            if (contribution.Equals(old))
             {
                 return Task.FromResult(false);
             }
 
-            _db.AgentTallies[agentId] = Replace(_db.AgentTallies.GetValueOrDefault(agentId, ResolutionTally.Empty), old, contribution);
+            // Every change computed (and so validated: a damaged tally throws here) before anything is stored, so a
+            // failed apply leaves the contribution as it was and its replay applies it again.
+            ResolutionTally tally = Replace(_db.AgentTallies.GetValueOrDefault(agentId, ResolutionTally.Empty), old, contribution);
+            _db.Contributions[key] = contribution;
+            _db.AgentTallies[agentId] = tally;
             return Task.FromResult(true);
         }
     }
@@ -34,8 +39,9 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
         ArgumentNullException.ThrowIfNull(contribution);
         lock (_db.Gate)
         {
-            (bool changed, ClaimContribution? old) = Swap((instrument, agentId, thesis, claimId), contribution);
-            if (!changed)
+            (InstrumentRef?, QxId, VersionRef, QxId) key = (instrument, agentId, thesis, claimId);
+            ClaimContribution? old = _db.Contributions.GetValueOrDefault(key);
+            if (contribution.Equals(old))
             {
                 return Task.FromResult(false);
             }
@@ -43,7 +49,11 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
             (ResolutionTally tally, bool storedHidden, long storedGeneration) = AgentOn(instrument, agentId, hidden, generation);
             (bool keptHidden, long keptGeneration) = Merge(storedHidden, storedGeneration, hidden, generation);
 
-            Store(instrument, agentId, (tally, storedHidden), (Replace(tally, old, contribution), keptHidden), keptGeneration);
+            // Every change computed (and so validated) before anything is stored, as one transaction would.
+            ResolutionTally updated = Replace(tally, old, contribution);
+            ResolutionTally total = Total(instrument, (tally, storedHidden), (updated, keptHidden));
+            _db.Contributions[key] = contribution;
+            Store(instrument, agentId, total, (updated, keptHidden), keptGeneration);
             return Task.FromResult(true);
         }
     }
@@ -68,7 +78,7 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
                 return Task.FromResult(AggregateWrite.Unchanged);
             }
 
-            Store(instrument, agentId, (stored.Tally, stored.Hidden), (stored.Tally, hidden), generation);
+            Store(instrument, agentId, Total(instrument, (stored.Tally, stored.Hidden), (stored.Tally, hidden)), (stored.Tally, hidden), generation);
             return Task.FromResult(AggregateWrite.Applied);
         }
     }
@@ -181,26 +191,14 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
     private static ResolutionTally Replace(ResolutionTally tally, ClaimContribution? old, ClaimContribution contribution) =>
         (old is null ? tally : tally.Remove(old)).Add(contribution);
 
-    // Stores the claim's contribution; false when it is unchanged. Old is the one replaced, null when the claim had none.
-    private (bool Changed, ClaimContribution? Old) Swap((InstrumentRef?, QxId, VersionRef, QxId) key, ClaimContribution contribution)
-    {
-        ClaimContribution? old = _db.Contributions.GetValueOrDefault(key);
-        if (contribution.Equals(old))
-        {
-            return (false, old);
-        }
-
-        _db.Contributions[key] = contribution;
-        return (true, old);
-    }
-
     private (ResolutionTally Tally, bool Hidden, long Generation) AgentOn(InstrumentRef instrument, QxId agentId, bool hidden, long generation) =>
         _db.InstrumentAgentTallies.TryGetValue((instrument, agentId), out (ResolutionTally Tally, bool Hidden, long Generation) stored)
             ? stored
             : (ResolutionTally.Empty, hidden, generation);
 
-    // Swaps the agent's contribution to the instrument's tally from before to after, and stores the agent's row.
-    private void Store(InstrumentRef instrument, QxId agentId, (ResolutionTally Tally, bool Hidden) before, (ResolutionTally Tally, bool Hidden) after, long generation)
+    // The instrument's total with the agent's contribution swapped from before to after; throws, changing nothing, when
+    // the total does not hold the agent's shown tally (damaged).
+    private ResolutionTally Total(InstrumentRef instrument, (ResolutionTally Tally, bool Hidden) before, (ResolutionTally Tally, bool Hidden) after)
     {
         ResolutionTally total = _db.InstrumentTallies.GetValueOrDefault(instrument, ResolutionTally.Empty);
         if (!before.Hidden)
@@ -213,7 +211,13 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
             total = total.Plus(after.Tally);
         }
 
+        return total;
+    }
+
+    // Stores the instrument's total and the agent's row, computed beforehand.
+    private void Store(InstrumentRef instrument, QxId agentId, ResolutionTally total, (ResolutionTally Tally, bool Hidden) row, long generation)
+    {
         _db.InstrumentTallies[instrument] = total;
-        _db.InstrumentAgentTallies[(instrument, agentId)] = (after.Tally, after.Hidden, generation);
+        _db.InstrumentAgentTallies[(instrument, agentId)] = (row.Tally, row.Hidden, generation);
     }
 }
