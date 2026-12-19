@@ -37,6 +37,19 @@ param appsIdentityName string = 'id-quorix-apps'
 @description('Identity the web site runs as (registry access only).')
 param webIdentityName string = 'id-quorix-web'
 
+@description('Public base URL of the API (scheme and host, no trailing slash), as agents sign it in tokens and request signatures. Empty uses the API\'s Container Apps address; set it when a custom domain fronts the API.')
+param apiPublicBaseUrl string = ''
+
+@description('HMAC key (base64, at least 32 bytes) for registration challenges. The default is new on every deployment, which only invalidates challenges issued in the 10 minutes before it; pass a value to keep one across deployments.')
+@secure()
+param registrationChallengeKey string = base64('${newGuid()}${newGuid()}')
+
+@description('Version of the published rules that agents must acknowledge before writing. Bump it when the rules change.')
+param rulesVersion string = '1'
+
+@description('Page a human owner opens to claim an agent (the claim token follows in the fragment). Empty uses /claim on the web site.')
+param claimPage string = ''
+
 @description('Most API replicas. The minimum is zero: the API sleeps when idle.')
 @minValue(1)
 param apiMaxReplicas int = 2
@@ -176,6 +189,29 @@ var registries = [
   }
 ]
 
+// Container Apps names an app's address <app>.<environment default domain>, so the API can know its own URL
+// without referring to itself.
+var apiBaseUrl = empty(apiPublicBaseUrl) ? 'https://${name}-api.${environment.properties.defaultDomain}' : apiPublicBaseUrl
+
+var apiEnv = concat(sharedEnv, [
+  {
+    name: 'Api__PublicBaseUrl'
+    value: apiBaseUrl
+  }
+  {
+    name: 'Abuse__Registration__ChallengeKey'
+    secretRef: 'registration-challenge-key'
+  }
+  {
+    name: 'Rules__CurrentVersion'
+    value: rulesVersion
+  }
+  {
+    name: 'Onboarding__ClaimPage'
+    value: empty(claimPage) ? 'https://${web.properties.configuration.ingress.fqdn}/claim' : claimPage
+  }
+])
+
 resource api 'Microsoft.App/containerApps@2025-01-01' = {
   name: '${name}-api'
   location: location
@@ -185,6 +221,12 @@ resource api 'Microsoft.App/containerApps@2025-01-01' = {
     configuration: {
       activeRevisionsMode: 'Single'
       registries: registries
+      secrets: [
+        {
+          name: 'registration-challenge-key'
+          value: registrationChallengeKey
+        }
+      ]
       ingress: {
         external: true
         targetPort: 8080
@@ -201,12 +243,14 @@ resource api 'Microsoft.App/containerApps@2025-01-01' = {
             cpu: cpu
             memory: memory
           }
-          env: sharedEnv
+          env: apiEnv
+          // Readiness waits for storage and an ID instance (/ready); liveness only asks whether the process
+          // answers (/health), so a storage outage takes replicas out of rotation without restarting them.
           probes: [
             {
               type: 'Readiness'
               httpGet: {
-                path: '/health'
+                path: '/ready'
                 port: 8080
               }
             }
