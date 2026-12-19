@@ -1,0 +1,97 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Azure;
+using Azure.Data.Tables;
+using Quorix.DataLayer.AzureStorage.Mapping;
+using Quorix.DataLayer.AzureStorage.Tables;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
+
+namespace Quorix.DataLayer.AzureStorage.Stores;
+
+/// <summary>
+/// <see cref="IIdempotencyStore"/> in <c>Idempotency</c>: partition the agent ID, row the SHA-256 of the
+/// caller's key. Properties: <c>r</c> request hash, <c>t</c> started and <c>x</c> expiry ticks, and once
+/// complete <c>c</c> status, <c>ct</c> content type and <c>b</c> body (binary, at most 32 KiB).
+/// </summary>
+public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencyStore
+{
+    private const int MaxAttempts = 8;
+
+    private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
+
+    public async Task<IdempotencyStart> TryStartAsync(IdempotencyRecord pending, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(pending);
+        TableEntity entity = Write(pending);
+        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            TableEntity? stored = await _tables.Idempotency.GetAsync(entity.PartitionKey, entity.RowKey, cancellationToken);
+            if (stored is null)
+            {
+                if (await _tables.Idempotency.TryAddAsync(entity, cancellationToken) is { } added)
+                {
+                    return new IdempotencyStart(true, new Versioned<IdempotencyRecord>(pending, added));
+                }
+
+                continue;
+            }
+
+            if (Values.Time(stored, "x") > now)
+            {
+                return new IdempotencyStart(false, new Versioned<IdempotencyRecord>(Read(pending.AgentId, stored), stored.Token()));
+            }
+
+            // The earlier record has expired: take the key over, unless someone else does first.
+            if ((await _tables.Idempotency.TryReplaceAsync(entity, stored.Token(), cancellationToken)).Version is { } replaced)
+            {
+                return new IdempotencyStart(true, new Versioned<IdempotencyRecord>(pending, replaced));
+            }
+        }
+
+        throw new InvalidOperationException("The idempotency key is too contended; retry the request.");
+    }
+
+    public Task<ConditionalWriteResult> CompleteAsync(IdempotencyRecord completed, VersionToken expected, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(completed);
+        return _tables.Idempotency.TryReplaceAsync(Write(completed), expected, cancellationToken);
+    }
+
+    public Task AbandonAsync(QxId agentId, ContentHash key, VersionToken expected, CancellationToken cancellationToken) =>
+        _tables.Idempotency.DeleteIfUnchangedAsync(
+            new TableEntity(StorageKeys.ObjectPartition(agentId), key.Value) { ETag = new ETag(expected.Value) },
+            cancellationToken);
+
+    private static TableEntity Write(IdempotencyRecord record)
+    {
+        TableEntity entity = new(StorageKeys.ObjectPartition(record.AgentId), record.Key.Value)
+        {
+            ["r"] = record.RequestHash.Value,
+            ["t"] = Values.Ticks(record.StartedAt),
+            ["x"] = Values.Ticks(record.ExpiresAt),
+        };
+        if (record.Response is { } response)
+        {
+            entity["c"] = response.StatusCode;
+            entity["ct"] = response.ContentType;
+            entity["b"] = response.Body.ToArray();
+        }
+
+        return entity.Pruned();
+    }
+
+    private static IdempotencyRecord Read(QxId agentId, TableEntity row) =>
+        new(
+            agentId,
+            ContentHash.TryParse(row.RowKey, out ContentHash key) ? key : throw new InvalidDataException($"Row key {row.RowKey} is not a key hash."),
+            Values.Hash(row, "r"),
+            Values.Time(row, "t"),
+            Values.Time(row, "x"))
+        {
+            Response = row.GetInt32("c") is { } status
+                ? new IdempotentResponse(status, row.GetString("ct"), [.. row.GetBinary("b") ?? []])
+                : null,
+        };
+}

@@ -1,0 +1,239 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.DataLayer.Testing.Contracts;
+
+/// <summary>
+/// The contracts of the request-path stores: <see cref="IAccessTokenStore"/>, <see cref="IUseOnceStore"/>
+/// and <see cref="IIdempotencyStore"/>.
+/// </summary>
+public abstract class AccessStoreContract(IStorageFactory factory) : StorageContract(factory)
+{
+    private static readonly DateTimeOffset Now = Samples.Now;
+
+    [Fact]
+    public async Task GivenStoredToken_WhenReadBack_ThenEveryFieldRoundTripsAndOnlyItsOwnAgentFindsIt()
+    {
+        // Arrange
+        AccessTokenRecord token = Token(Samples.NewId(), Now.AddMinutes(15));
+
+        // Act
+        WriteOutcome first = await Storage.AccessTokens.AddAsync(token, Ct);
+        WriteOutcome replay = await Storage.AccessTokens.AddAsync(token, Ct);
+        WriteOutcome clash = await Storage.AccessTokens.AddAsync(token with { Scopes = AccessScopes.All }, Ct);
+        AccessTokenRecord? read = await Storage.AccessTokens.GetAsync(token.AgentId, token.TokenHash, Ct);
+        AccessTokenRecord? foreign = await Storage.AccessTokens.GetAsync(Samples.NewId(), token.TokenHash, Ct);
+
+        // Assert
+        (first, replay, clash).ShouldBe((WriteOutcome.Created, WriteOutcome.AlreadyExists, WriteOutcome.Conflict));
+        read.ShouldBe(token);
+        foreign.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenExpiredAndLiveTokens_WhenPurged_ThenOnlyTheExpiredOnesGoAndTheLiveCountIsReturned()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        AccessTokenRecord expired = Token(agent, Now.AddMinutes(-1));
+        AccessTokenRecord atNow = Token(agent, Now);
+        AccessTokenRecord live = Token(agent, Now.AddMinutes(5));
+        AccessTokenRecord otherAgent = Token(Samples.NewId(), Now.AddMinutes(-1));
+        foreach (AccessTokenRecord token in new[] { expired, atNow, live, otherAgent })
+        {
+            await Storage.AccessTokens.AddAsync(token, Ct);
+        }
+
+        // Act
+        int remaining = await Storage.AccessTokens.PurgeExpiredAsync(agent, Now, Ct);
+
+        // Assert
+        remaining.ShouldBe(1);
+        (await Storage.AccessTokens.GetAsync(agent, expired.TokenHash, Ct)).ShouldBeNull();
+        (await Storage.AccessTokens.GetAsync(agent, atNow.TokenHash, Ct)).ShouldBeNull();
+        (await Storage.AccessTokens.GetAsync(agent, live.TokenHash, Ct)).ShouldBe(live);
+        (await Storage.AccessTokens.GetAsync(otherAgent.AgentId, otherAgent.TokenHash, Ct)).ShouldBe(otherAgent);
+    }
+
+    [Fact]
+    public async Task GivenConcurrentUsesOfOneKey_WhenRaced_ThenExactlyOneSucceeds()
+    {
+        // Arrange
+        UseOnceKey key = new(UseOnceKind.TokenAssertion, Samples.NewId(), Samples.Hash(Samples.Unique()));
+
+        // Act
+        bool[] results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Storage.UseOnce.TryUseAsync(key, Now.AddMinutes(5), Ct)));
+
+        // Assert
+        results.Count(r => r).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenOneValue_WhenUsedUnderAnotherKindOrAgent_ThenEachIsItsOwnMarker()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        ContentHash value = Samples.Hash(Samples.Unique());
+        await Storage.UseOnce.TryUseAsync(new UseOnceKey(UseOnceKind.TokenAssertion, agent, value), Now.AddMinutes(5), Ct);
+
+        // Act
+        bool otherKind = await Storage.UseOnce.TryUseAsync(new UseOnceKey(UseOnceKind.RequestSignature, agent, value), Now.AddMinutes(5), Ct);
+        bool otherAgent = await Storage.UseOnce.TryUseAsync(new UseOnceKey(UseOnceKind.TokenAssertion, Samples.NewId(), value), Now.AddMinutes(5), Ct);
+        bool anonymous = await Storage.UseOnce.TryUseAsync(new UseOnceKey(UseOnceKind.RegistrationChallenge, null, value), Now.AddMinutes(5), Ct);
+        bool again = await Storage.UseOnce.TryUseAsync(new UseOnceKey(UseOnceKind.TokenAssertion, agent, value), Now.AddMinutes(5), Ct);
+
+        // Assert
+        (otherKind, otherAgent, anonymous, again).ShouldBe((true, true, true, false));
+    }
+
+    [Fact]
+    public async Task GivenExpiredMarker_WhenPurgedAndUsedAgain_ThenItIsFreeWhileLiveMarkersStayUsed()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        UseOnceKey expired = new(UseOnceKind.RequestSignature, agent, Samples.Hash(Samples.Unique()));
+        UseOnceKey live = new(UseOnceKind.RequestSignature, agent, Samples.Hash(Samples.Unique()));
+        await Storage.UseOnce.TryUseAsync(expired, Now.AddMinutes(-1), Ct);
+        await Storage.UseOnce.TryUseAsync(live, Now.AddMinutes(1), Ct);
+
+        // Act
+        int deleted = await Storage.UseOnce.PurgeExpiredAsync(live, Now, Ct);
+
+        // Assert
+        deleted.ShouldBe(1);
+        (await Storage.UseOnce.TryUseAsync(expired, Now.AddMinutes(5), Ct)).ShouldBeTrue();
+        (await Storage.UseOnce.TryUseAsync(live, Now.AddMinutes(5), Ct)).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenExpiredAnonymousMarker_WhenPurgedThroughAKeyInItsBucket_ThenItIsDeleted()
+    {
+        // Arrange
+        string seed = Samples.Unique();
+        UseOnceKey expired = new(UseOnceKind.RegistrationChallenge, null, Samples.Hash(seed));
+        await Storage.UseOnce.TryUseAsync(expired, Now.AddMinutes(-1), Ct);
+
+        // Act
+        int deleted = await Storage.UseOnce.PurgeExpiredAsync(expired, Now, Ct);
+
+        // Assert
+        deleted.ShouldBeGreaterThanOrEqualTo(1);
+        (await Storage.UseOnce.TryUseAsync(expired, Now.AddMinutes(5), Ct)).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenStartedKey_WhenStartedAgain_ThenTheSecondCallSeesTheInProgressRecord()
+    {
+        // Arrange
+        IdempotencyRecord pending = Pending(Samples.NewId(), "a");
+        IdempotencyStart first = await Storage.Idempotency.TryStartAsync(pending, Now, Ct);
+
+        // Act
+        IdempotencyStart second = await Storage.Idempotency.TryStartAsync(pending with { RequestHash = Samples.Hash("b") }, Now, Ct);
+
+        // Assert
+        first.Started.ShouldBeTrue();
+        second.Started.ShouldBeFalse();
+        second.Record.Value.ShouldBe(pending);
+        second.Record.Value.Response.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenCompletedKey_WhenStartedAgain_ThenTheRecordedResponseIsReturnedByteForByte()
+    {
+        // Arrange
+        IdempotencyRecord pending = Pending(Samples.NewId(), "a");
+        IdempotencyStart started = await Storage.Idempotency.TryStartAsync(pending, Now, Ct);
+        IdempotentResponse response = new(201, "application/json", [.. "{\"id\":\"th_1\"}"u8]);
+
+        // Act
+        ConditionalWriteResult completed = await Storage.Idempotency.CompleteAsync(pending with { Response = response }, started.Record.Version, Ct);
+        IdempotencyStart replay = await Storage.Idempotency.TryStartAsync(pending, Now.AddMinutes(1), Ct);
+
+        // Assert
+        completed.Status.ShouldBe(ConditionalWriteStatus.Updated);
+        replay.Started.ShouldBeFalse();
+        IdempotentResponse stored = replay.Record.Value.Response.ShouldNotBeNull();
+        (stored.StatusCode, stored.ContentType).ShouldBe((201, "application/json"));
+        stored.Body.ToArray().ShouldBe(response.Body.ToArray());
+    }
+
+    [Fact]
+    public async Task GivenStaleVersion_WhenCompletedOrAbandoned_ThenTheNewerRecordIsKept()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord pending = Pending(agent, "a");
+        IdempotencyStart started = await Storage.Idempotency.TryStartAsync(pending, Now, Ct);
+        IdempotentResponse response = new(200, null, []);
+        ConditionalWriteResult completed = await Storage.Idempotency.CompleteAsync(pending with { Response = response }, started.Record.Version, Ct);
+
+        // Act
+        ConditionalWriteResult stale = await Storage.Idempotency.CompleteAsync(pending with { Response = new IdempotentResponse(500, null, []) }, started.Record.Version, Ct);
+        await Storage.Idempotency.AbandonAsync(agent, pending.Key, started.Record.Version, Ct);
+        IdempotencyStart after = await Storage.Idempotency.TryStartAsync(pending, Now, Ct);
+
+        // Assert
+        completed.Status.ShouldBe(ConditionalWriteStatus.Updated);
+        stale.Status.ShouldBe(ConditionalWriteStatus.PreconditionFailed);
+        after.Started.ShouldBeFalse();
+        after.Record.Value.Response.ShouldNotBeNull().StatusCode.ShouldBe(200);
+    }
+
+    [Fact]
+    public async Task GivenAbandonedKey_WhenStartedAgain_ThenItIsFree()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord pending = Pending(agent, "a");
+        IdempotencyStart started = await Storage.Idempotency.TryStartAsync(pending, Now, Ct);
+
+        // Act
+        await Storage.Idempotency.AbandonAsync(agent, pending.Key, started.Record.Version, Ct);
+        IdempotencyStart again = await Storage.Idempotency.TryStartAsync(pending, Now, Ct);
+
+        // Assert
+        again.Started.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenExpiredRecord_WhenStartedAgain_ThenTheKeyIsTakenOver()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord pending = Pending(agent, "a");
+        await Storage.Idempotency.TryStartAsync(pending, Now, Ct);
+        DateTimeOffset later = pending.ExpiresAt.AddSeconds(1);
+        IdempotencyRecord fresh = Pending(agent, "b", later) with { Key = pending.Key };
+
+        // Act
+        IdempotencyStart takeover = await Storage.Idempotency.TryStartAsync(fresh, later, Ct);
+
+        // Assert
+        takeover.Started.ShouldBeTrue();
+        takeover.Record.Value.ShouldBe(fresh);
+    }
+
+    [Fact]
+    public async Task GivenConcurrentStartsOfOneKey_WhenRaced_ThenExactlyOneStarts()
+    {
+        // Arrange
+        IdempotencyRecord pending = Pending(Samples.NewId(), "a");
+
+        // Act
+        IdempotencyStart[] starts = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Storage.Idempotency.TryStartAsync(pending, Now, Ct)));
+
+        // Assert
+        starts.Count(s => s.Started).ShouldBe(1);
+    }
+
+    private static AccessTokenRecord Token(QxId agent, DateTimeOffset expiresAt) =>
+        new(agent, Samples.Hash(Samples.Unique()), "ABCDEFGHJKMNPQRS", AccessScopes.Read | AccessScopes.WriteContent, expiresAt.AddMinutes(-15), expiresAt);
+
+    private static IdempotencyRecord Pending(QxId agent, string request, DateTimeOffset? at = null) =>
+        new(agent, Samples.Hash(agent + ":key"), Samples.Hash(request), at ?? Now, (at ?? Now).AddHours(24));
+}

@@ -37,6 +37,10 @@ public sealed class InMemoryStorageModule : Module
         builder.RegisterType<InMemoryAgentClaimStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<InMemoryRulesAcknowledgementStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<InMemoryReportStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<InMemoryAccessTokenStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<InMemoryUseOnceStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<InMemoryIdempotencyStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<InMemoryNetworkSanctionStore>().AsImplementedInterfaces().SingleInstance();
         builder.Register(c => new InMemoryAcceptedQueue(c.Resolve<TimeProvider>())).AsSelf().AsImplementedInterfaces().SingleInstance();
     }
 }

@@ -32,6 +32,18 @@ public static class TableNames
     /// <summary>Reports: an anchor per report ID (<c>head</c>) and one row per report under its target, newest first.</summary>
     public const string Reports = "Reports";
 
+    /// <summary>Agent access tokens by SHA-256: partition agent ID, row the token hash.</summary>
+    public const string AccessTokens = "AccessTokens";
+
+    /// <summary>Single-use markers (token assertion IDs, request signatures, registration challenges) until they expire.</summary>
+    public const string UseOnce = "UseOnce";
+
+    /// <summary>Idempotency keys of agent writes with the recorded response: partition agent ID, row the key hash.</summary>
+    public const string Idempotency = "Idempotency";
+
+    /// <summary>Network sanctions: one partition holding the append-only log and the active set.</summary>
+    public const string NetworkSanctions = "NetworkSanctions";
+
     /// <summary>
     /// Every table a store of this assembly uses, in the order the initializer creates them.
     /// <see cref="Markets"/>, <see cref="Instruments"/> and <see cref="Contexts"/> are named here for
@@ -41,5 +53,6 @@ public static class TableNames
     [
         Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
+        AccessTokens, UseOnce, Idempotency, NetworkSanctions,
     ];
 }
