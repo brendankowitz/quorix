@@ -70,7 +70,8 @@ builder.Services.AddSingleton<InstanceSlotService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<InstanceSlotService>());
 builder.Services.AddHealthChecks()
     .Add(new HealthCheckRegistration("storage", sp => sp.GetRequiredService<StorageStartup>(), HealthStatus.Unhealthy, ["ready"]))
-    .Add(new HealthCheckRegistration("id-instance", sp => sp.GetRequiredService<InstanceSlotService>(), HealthStatus.Unhealthy, ["ready"]));
+    .Add(new HealthCheckRegistration("id-instance", sp => sp.GetRequiredService<InstanceSlotService>(), HealthStatus.Unhealthy, ["ready"]))
+    .Add(new HealthCheckRegistration("network-sanctions", sp => sp.GetRequiredService<NetworkSanctionCache>(), HealthStatus.Unhealthy, ["ready"]));
 
 WebApplication app = builder.Build();
 
