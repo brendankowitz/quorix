@@ -49,6 +49,9 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureInstanceSlotStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureVisibilityOutbox>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureJobCheckpointStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureTrackRecordStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureDirectionStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureLearningEvidenceStore>().AsImplementedInterfaces().SingleInstance();
 
         builder.Register(c => new AzureTransparencyLog(
                 c.Resolve<AzureStorageClients>().Blobs.GetBlobContainerClient(_options.TransparencyLogContainer),

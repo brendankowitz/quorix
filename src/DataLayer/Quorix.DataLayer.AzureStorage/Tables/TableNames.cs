@@ -51,6 +51,12 @@ public static class TableNames
     public const string Jobs = "Jobs";
 
     /// <summary>
+    /// Maintained aggregates, each a projection with a rebuild job: track records (<c>tr:</c> partitions), per-owner
+    /// directions per instrument (<c>dir:</c>) and learning evidence tallies (<c>le:</c>).
+    /// </summary>
+    public const string Aggregates = "Aggregates";
+
+    /// <summary>
     /// Every table a store of this assembly uses, in the order the initializer creates them.
     /// <see cref="Markets"/>, <see cref="Instruments"/> and <see cref="Contexts"/> are named here for
     /// their future stores but not created until one exists.
@@ -59,6 +65,6 @@ public static class TableNames
     [
         Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
-        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs,
+        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates,
     ];
 }

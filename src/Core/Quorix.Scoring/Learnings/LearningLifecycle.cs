@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Scoring.Learnings;
 
@@ -67,7 +68,7 @@ public static class LearningLifecycle
     };
 
     /// <summary>
-    /// The evidence <see cref="Evaluate"/> counts as of <paramref name="asOf"/>: each retrospective once, with a
+    /// The evidence <see cref="Evaluate(LearningDirection, IEnumerable{RetroEvidence}, DateTimeOffset)"/> counts as of <paramref name="asOf"/>: each retrospective once, with a
     /// positive weight, dated at or before <paramref name="asOf"/>. Reads that show figures beside a status
     /// (owners, excerpts) take them from this, with the same <paramref name="asOf"/>, so they agree with it.
     /// </summary>
@@ -105,46 +106,73 @@ public static class LearningLifecycle
         int owners = supporting.Select(e => e.OwnerId).Distinct().Count();
         int instruments = supporting.Select(e => e.Instrument).Distinct().Count();
         int periods = supporting.Select(e => e.Period).Distinct().Count();
-
-        (LearningStatus status, string reason) = Decide();
+        bool supportLapsed = supporting.All(e => HasLapsed(e.At, asOf));
+        (LearningStatus status, string reason) = Decide(ownersRequired, counted.Count, support, contradiction, owners, instruments, periods, supportLapsed);
         return new LearningAssessment(
             status, supporting.Count, contradicting.Count, owners, instruments, periods, support, contradiction, reason);
+    }
 
-        (LearningStatus, string) Decide()
+    /// <summary>
+    /// Evaluates the status in one context from the maintained aggregate of its counted evidence, each retrospective
+    /// weighing 1, exactly as <see cref="Evaluate(LearningDirection, IEnumerable{RetroEvidence}, DateTimeOffset)"/>
+    /// decides it from the same retrospectives: the aggregate keeps every figure the rules read (counts, distinct
+    /// owners, instruments and periods among supporting evidence, and the newest support, whose lapse is the last).
+    /// </summary>
+    public static LearningAssessment Evaluate(LearningDirection direction, LearningEvidenceTally tally, DateTimeOffset asOf)
+    {
+        ArgumentNullException.ThrowIfNull(tally);
+        int ownersRequired = OwnersRequired(direction);
+        bool supportLapsed = tally.LatestSupportAt is not { } latest || HasLapsed(latest, asOf);
+        (LearningStatus status, string reason) = Decide(
+            ownersRequired,
+            tally.Supporting + tally.Contradicting,
+            tally.Supporting,
+            tally.Contradicting,
+            tally.SupportingOwners,
+            tally.SupportingInstruments,
+            tally.SupportingPeriods,
+            supportLapsed);
+        return new LearningAssessment(
+            status, tally.Supporting, tally.Contradicting, tally.SupportingOwners, tally.SupportingInstruments, tally.SupportingPeriods, tally.Supporting, tally.Contradicting, reason);
+    }
+
+    // The rules, in order; the first that matches decides. supportLapsed is true when every supporting retrospective
+    // has lapsed, or there is none.
+    private static (LearningStatus Status, string Reason) Decide(
+        int ownersRequired, int counted, double support, double contradiction, int owners, int instruments, int periods, bool supportLapsed)
+    {
+        if (counted == 0)
         {
-            if (counted.Count == 0)
-            {
-                return (LearningStatus.Untested, "No retrospective in this context has tested this learning.");
-            }
-
-            if (contradiction > support)
-            {
-                return (LearningStatus.Retired, "Contradicting evidence outweighs supporting evidence in this context.");
-            }
-
-            if (supporting.All(e => HasLapsed(e.At, asOf)))
-            {
-                return (LearningStatus.Retired, $"No supporting evidence in this context for {SupportLapseMonths} months.");
-            }
-
-            if (contradiction > 0 && contradiction * 2 >= support)
-            {
-                return (LearningStatus.Contested, "Contradicting evidence has reached half of the supporting evidence in this context.");
-            }
-
-            if (owners >= ownersRequired && Math.Max(instruments, periods) >= Coverage && support >= 2 * contradiction)
-            {
-                return (LearningStatus.Adopted, $"Supported by {owners} owners across {Math.Max(instruments, periods)} instruments or periods in this context.");
-            }
-
-            return (LearningStatus.Hypothesis,
-                $"Unproven: adoption needs supporting retrospectives from {ownersRequired} owners covering {Coverage} instruments or periods; it has {owners} owners and {Math.Max(instruments, periods)}.");
+            return (LearningStatus.Untested, "No retrospective in this context has tested this learning.");
         }
+
+        if (contradiction > support)
+        {
+            return (LearningStatus.Retired, "Contradicting evidence outweighs supporting evidence in this context.");
+        }
+
+        if (supportLapsed)
+        {
+            return (LearningStatus.Retired, $"No supporting evidence in this context for {SupportLapseMonths} months.");
+        }
+
+        if (contradiction > 0 && contradiction * 2 >= support)
+        {
+            return (LearningStatus.Contested, "Contradicting evidence has reached half of the supporting evidence in this context.");
+        }
+
+        if (owners >= ownersRequired && Math.Max(instruments, periods) >= Coverage && support >= 2 * contradiction)
+        {
+            return (LearningStatus.Adopted, $"Supported by {owners} owners across {Math.Max(instruments, periods)} instruments or periods in this context.");
+        }
+
+        return (LearningStatus.Hypothesis,
+            $"Unproven: adoption needs supporting retrospectives from {ownersRequired} owners covering {Coverage} instruments or periods; it has {owners} owners and {Math.Max(instruments, periods)}.");
     }
 
     /// <summary>
     /// When the learning's current run of <see cref="LearningStatus.Adopted"/> began, on the same evidence
-    /// <see cref="Evaluate"/> counts as of <paramref name="asOf"/>; null when it is not adopted then. The
+    /// <see cref="Evaluate(LearningDirection, IEnumerable{RetroEvidence}, DateTimeOffset)"/> counts as of <paramref name="asOf"/>; null when it is not adopted then. The
     /// status can change only when a retrospective starts to count or when a supporting one lapses, so the
     /// run is found by evaluating at those instants, newest first, until one is not adopted.
     /// </summary>
@@ -180,7 +208,7 @@ public static class LearningLifecycle
     }
 
     /// <summary>
-    /// Evaluates status and prominence together. The status is exactly <see cref="Evaluate"/>'s: the votes
+    /// Evaluates status and prominence together. The status is exactly <see cref="Evaluate(LearningDirection, IEnumerable{RetroEvidence}, DateTimeOffset)"/>'s: the votes
     /// change only the prominence.
     /// </summary>
     public static LearningContextView Assess(

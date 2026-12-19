@@ -8,6 +8,7 @@ using Quorix.Domain.Network;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
 
 namespace Quorix.DataLayer.InMemory;
 
@@ -128,6 +129,24 @@ public sealed class InMemoryDatabase
     internal Dictionary<(QxId Agent, ContentHash Key), (IdempotencyRecord Record, VersionToken Token)> Idempotency { get; } = [];
 
     internal Dictionary<QxId, NetworkSanction> NetworkSanctions { get; } = [];
+
+    /// <summary>Each agent's resolution tally (track record).</summary>
+    internal Dictionary<QxId, ResolutionTally> AgentTallies { get; } = [];
+
+    /// <summary>Each agent's resolution tally on one instrument, with the visibility decision applied to it.</summary>
+    internal Dictionary<(InstrumentRef Instrument, QxId Agent), (ResolutionTally Tally, bool Hidden, long Generation)> InstrumentAgentTallies { get; } = [];
+
+    /// <summary>Each instrument's resolution tally over the agents shown there.</summary>
+    internal Dictionary<InstrumentRef, ResolutionTally> InstrumentTallies { get; } = [];
+
+    /// <summary>Each thesis's direction entry on its instrument (the per-owner direction summary).</summary>
+    internal Dictionary<(InstrumentRef Instrument, QxId Thesis), DirectionEntry> Directions { get; } = [];
+
+    /// <summary>Each linked retrospective's evidence decision, by learning and retrospective.</summary>
+    internal Dictionary<(QxId Learning, QxId Retrospective), EvidenceDecision> EvidenceDecisions { get; } = [];
+
+    /// <summary>The verdicts applied to each tally ("a" for the agent's, "i" for the instrument's), once per claim.</summary>
+    internal Dictionary<(string Tally, QxId Agent, VersionRef Thesis, QxId Claim), (Verdict Verdict, Probability Probability)> AppliedVerdicts { get; } = [];
 
     internal Dictionary<(string Pool, int Slot), (InstanceSlotLease Lease, VersionToken Token)> InstanceSlots { get; } = [];
 

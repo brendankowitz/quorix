@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Domain.Storage;
 using Quorix.Domain.Units;
 
 namespace Quorix.Scoring.Claims;
@@ -48,6 +49,30 @@ public static class Calibration
             {
                 error += counts[bin] / (double)total * Math.Abs((probabilitySum[bin] / counts[bin]) - (hits[bin] / (double)counts[bin]));
             }
+        }
+
+        return error;
+    }
+
+    /// <summary>
+    /// The same expected calibration error from a maintained <see cref="ResolutionTally"/>, whose bins are the ten
+    /// used here and keep each bin's count, hits and summed stated probability: equal to
+    /// <see cref="Error(IEnumerable{ValueTuple{Probability, bool}})"/> over the supported and rejected claims it counts.
+    /// </summary>
+    public static double Error(ResolutionTally tally)
+    {
+        ArgumentNullException.ThrowIfNull(tally);
+        int total = tally.Decided;
+        if (total == 0)
+        {
+            return 0;
+        }
+
+        double error = 0;
+        foreach (ResolutionTallyBin bin in tally.Bins.Where(b => b.Decided > 0))
+        {
+            double meanStated = bin.ProbabilitySumBps / (double)Probability.MaxBasisPoints / bin.Decided;
+            error += bin.Decided / (double)total * Math.Abs(meanStated - (bin.Supported / (double)bin.Decided));
         }
 
         return error;

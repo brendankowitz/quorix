@@ -25,7 +25,10 @@ public sealed record RetroEvidence(
     public double Weight { get; init => field = Checked(value); } = Checked(Weight);
 
     /// <summary>The calendar quarter of <see cref="At"/> in UTC, as year × 4 + quarter index.</summary>
-    public int Period => (At.UtcDateTime.Year * 4) + ((At.UtcDateTime.Month - 1) / 3);
+    public int Period => PeriodOf(At);
+
+    /// <summary>The evidence period of an instant: its calendar quarter in UTC, as year × 4 + quarter index.</summary>
+    public static int PeriodOf(DateTimeOffset at) => (at.UtcDateTime.Year * 4) + ((at.UtcDateTime.Month - 1) / 3);
 
     private static double Checked(double weight) => double.IsFinite(weight) && weight >= 0
         ? weight
