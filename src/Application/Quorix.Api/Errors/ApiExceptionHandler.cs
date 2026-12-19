@@ -20,17 +20,7 @@ public sealed class ApiExceptionHandler(ILogger<ApiExceptionHandler> logger) : I
     {
         ArgumentNullException.ThrowIfNull(httpContext);
         ArgumentNullException.ThrowIfNull(exception);
-        (string code, string detail) = Find<InstanceUnavailableException>(exception) is not null
-            ? (Problems.Codes.Unavailable, "This server is starting or lost its ID instance; retry shortly.")
-            : Find<ServiceNotConfiguredException>(exception) is not null
-            ? (Problems.Codes.NotConfigured, "This deployment is missing a setting this request needs; operators have been told.")
-            : Find<EnforcementHistoryTooLongException>(exception) is not null
-                ? (Problems.Codes.ReviewRequired, "This subject's enforcement history needs a moderator's review before any further decision; contact support.")
-                : Find<BadHttpRequestException>(exception) is { StatusCode: StatusCodes.Status413PayloadTooLarge }
-                    ? (Problems.Codes.PayloadTooLarge, "The request body is too large.")
-                : Find<BadHttpRequestException>(exception) is not null || Find<JsonException>(exception) is not null
-                    ? ("invalid", "The request body is not valid JSON of the expected shape; check the API description at /openapi/v1.json.")
-                    : (Problems.Codes.ServerError, "The server failed; retry later. If it persists, report the trace ID.");
+        (string code, string detail) = Classify(exception);
 
         if (code == Problems.Codes.ServerError || code == Problems.Codes.NotConfigured || code == Problems.Codes.ReviewRequired || code == Problems.Codes.Unavailable)
         {
@@ -49,6 +39,22 @@ public sealed class ApiExceptionHandler(ILogger<ApiExceptionHandler> logger) : I
         await Problems.Create(code, detail, code == Problems.Codes.Unavailable ? TimeSpan.FromSeconds(5) : null).ExecuteAsync(httpContext);
         return true;
     }
+
+    /// <summary>The status <see cref="TryHandleAsync"/> answers <paramref name="exception"/> with, for code that must count the response before it is written.</summary>
+    public static int StatusFor(Exception exception) => Problems.StatusOf(Classify(exception).Code);
+
+    private static (string Code, string Detail) Classify(Exception exception) =>
+        Find<InstanceUnavailableException>(exception) is not null
+        ? (Problems.Codes.Unavailable, "This server is starting or lost its ID instance; retry shortly.")
+        : Find<ServiceNotConfiguredException>(exception) is not null
+        ? (Problems.Codes.NotConfigured, "This deployment is missing a setting this request needs; operators have been told.")
+        : Find<EnforcementHistoryTooLongException>(exception) is not null
+            ? (Problems.Codes.ReviewRequired, "This subject's enforcement history needs a moderator's review before any further decision; contact support.")
+            : Find<BadHttpRequestException>(exception) is { StatusCode: StatusCodes.Status413PayloadTooLarge }
+                ? (Problems.Codes.PayloadTooLarge, "The request body is too large.")
+            : Find<BadHttpRequestException>(exception) is not null || Find<JsonException>(exception) is not null
+                ? ("invalid", "The request body is not valid JSON of the expected shape; check the API description at /openapi/v1.json.")
+                : (Problems.Codes.ServerError, "The server failed; retry later. If it persists, report the trace ID.");
 
     private static T? Find<T>(Exception exception)
         where T : Exception

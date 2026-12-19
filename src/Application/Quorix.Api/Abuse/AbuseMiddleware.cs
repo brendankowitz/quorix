@@ -16,7 +16,7 @@ namespace Quorix.Api.Abuse;
 /// (403); takes a permit from <see cref="NetworkLimiter"/> (429 when there is none), throttling the
 /// network's class when a moderator throttle is in force, or, for requests without credentials, when the
 /// automatic throttle is, and giving requests with credentials the larger budget only while the network's
-/// tokens are trusted (<see cref="AutoThrottle.AreTokensDistrusted"/>); and after the request counts a failure response against the agent when one was
+/// tokens are trusted (<see cref="AutoThrottle.AreTokensDistrusted"/>); and after the request (also when it threw, by the status the exception handler will write) counts a failure response against the agent when one was
 /// authenticated, or against the network otherwise.
 /// </summary>
 public sealed class AbuseMiddleware(RequestDelegate next, NetworkSanctionCache sanctions, AutoThrottle autoThrottle, NetworkLimiter limiter)
@@ -64,18 +64,36 @@ public sealed class AbuseMiddleware(RequestDelegate next, NetworkSanctionCache s
             return;
         }
 
-        await next(context);
-
-        if (IsFailure(context.Response.StatusCode))
+        try
         {
-            if (context.Features.Get<AuthenticatedAgent>() is { } agent)
-            {
-                autoThrottle.RecordFailure(agent.Agent.Id);
-            }
-            else
-            {
-                autoThrottle.RecordFailure(address);
-            }
+            await next(context);
+        }
+        catch (Exception exception)
+        {
+            // The exception handler, outside this middleware, writes the response only after this frame has
+            // unwound, so count the status it will answer with (malformed JSON is a 400) unless a response
+            // already started, which keeps its own status.
+            RecordFailure(context, address, context.Response.HasStarted ? context.Response.StatusCode : ApiExceptionHandler.StatusFor(exception));
+            throw;
+        }
+
+        RecordFailure(context, address, context.Response.StatusCode);
+    }
+
+    private void RecordFailure(HttpContext context, IPAddress? address, int status)
+    {
+        if (!IsFailure(status))
+        {
+            return;
+        }
+
+        if (context.Features.Get<AuthenticatedAgent>() is { } agent)
+        {
+            autoThrottle.RecordFailure(agent.Agent.Id);
+        }
+        else
+        {
+            autoThrottle.RecordFailure(address);
         }
     }
 

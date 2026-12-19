@@ -221,6 +221,31 @@ public sealed class AbuseProtectionTests
     }
 
     [Fact]
+    public async Task GivenANetworkThatKeepsSendingMalformedJson_WhenTheThresholdIsCrossed_ThenItIsThrottled()
+    {
+        // Arrange: a malformed body throws during binding, and the 400 is written by the exception handler
+        // only after the abuse middleware has unwound.
+        using ApiFactory factory = new();
+        factory.Settings["Abuse:AutoThrottle:Threshold"] = "3";
+        factory.Settings["Abuse:RateLimits:ThrottledPerMinute"] = "1";
+        using HttpClient client = factory.Client("203.0.113.78");
+        for (int i = 0; i < 3; i++)
+        {
+            using StringContent malformed = new("{\"public_key\": ", System.Text.Encoding.UTF8, "application/json");
+            using HttpResponseMessage failed = await client.PostAsync(new Uri("/v1/agents/register", UriKind.Relative), malformed, Ct);
+            failed.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        }
+
+        // Act
+        using HttpResponseMessage first = await client.GetAsync(AnonymousEndpoint, Ct);
+        using HttpResponseMessage second = await client.GetAsync(AnonymousEndpoint, Ct);
+
+        // Assert
+        first.StatusCode.ShouldBe(HttpStatusCode.OK);
+        second.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+    }
+
+    [Fact]
     public async Task GivenNoModeratorSession_WhenASanctionIsApplied_ThenItIsRefused()
     {
         // Arrange
