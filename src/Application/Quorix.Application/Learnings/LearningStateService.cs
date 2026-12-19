@@ -69,7 +69,10 @@ public sealed partial class LearningStateService(
 
         for (int attempt = 0; attempt < MaxSaveAttempts; attempt++)
         {
+            // The state's version first, then every contributor's standing afresh (not from earlier in this scope or an
+            // earlier attempt): a save that wins was computed from standings read after the state it replaces.
             Versioned<LearningContextState>? current = await learnings.GetStateAsync(learning.Id, context.Hash, cancellationToken);
+            standing.InvalidateAll();
             DateTimeOffset now = timeProvider.GetUtcNow();
             if (await EvaluateAsync(learning, context, now, cancellationToken) is not { } assessment)
             {
@@ -90,8 +93,8 @@ public sealed partial class LearningStateService(
     /// <summary>
     /// The learning's assessment in <paramref name="context"/> on the evidence that counts now, computed
     /// exactly as <see cref="RefreshAsync"/> computes it but not saved. Reads use it instead of the saved
-    /// state, which can be stale: a ban does not yet refresh the learnings its contributor supplied evidence
-    /// to. The evidence is read once per learning and kept for the rest of the scope, so assessing several
+    /// state, which lags a ban or an overturn until its visibility walk has refreshed the learnings the
+    /// contributor supplied evidence to. The evidence is read once per learning and kept for the rest of the scope, so assessing several
     /// contexts costs one read.
     /// </summary>
     /// <returns>

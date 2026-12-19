@@ -98,6 +98,47 @@ public sealed class UnclaimedAgentsSweepTests
         (await ReservedAsync(host, "abandoned")).ShouldBeNull();
     }
 
+    [Fact]
+    public async Task GivenARunThatStopsAfterReleasingAHandleAndBeforeItsSlot_WhenTheNextRunStarts_ThenItFinishesTheSlotReleaseFromTheObligation()
+    {
+        // Arrange
+        using TestHost host = new();
+        QxId owner = TestHost.NewId();
+        await RegisterAsync(host, "stuck", host.Time.GetUtcNow() - SweepUnclaimedAgentsHandler.RedeemedHold - TimeSpan.FromHours(1), redeemedBy: owner);
+        host.Owners.FailNextSlotRelease = true;
+
+        // Act
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new SweepUnclaimedAgents()));
+        int slotsAfterStop = host.Owners.SlotRows(owner);
+        Page<JobObligation> owed = await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct);
+        JobRun next = (await host.SendAsync(new SweepUnclaimedAgents())).Value;
+
+        // Assert
+        (await ReservedAsync(host, "stuck")).ShouldBeNull("the handle was released before the stop");
+        slotsAfterStop.ShouldBe(1);
+        owed.Items.ShouldHaveSingleItem();
+        next.ShouldBe(new JobRun(1, true));
+        host.Owners.SlotRows(owner).ShouldBe(0);
+        (await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct)).Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnObligationRecordedBeforeAHandleReleaseThatNeverRan_WhenTheNextRunFinishesIt_ThenTheSlotIsKept()
+    {
+        // Arrange: the run stopped after recording the obligation, so the agent still holds its handle.
+        using TestHost host = new();
+        QxId owner = TestHost.NewId();
+        QxId agent = await RegisterAsync(host, "held", host.Time.GetUtcNow().AddHours(1), redeemedBy: owner);
+        await host.Checkpoints.RecordObligationAsync(SweepUnclaimedAgentsHandler.Job, new JobObligation(agent.ToString(), $"{owner}|held"), Ct);
+
+        // Act
+        await host.SendAsync(new SweepUnclaimedAgents());
+
+        // Assert
+        host.Owners.SlotRows(owner).ShouldBe(1);
+        (await host.Checkpoints.ListObligationsAsync(SweepUnclaimedAgentsHandler.Job, 10, null, Ct)).Items.ShouldBeEmpty();
+    }
+
     private static async Task<QxId> RegisterAsync(TestHost host, string name, DateTimeOffset unclaimedUntil, QxId? redeemedBy = null)
     {
         DateTimeOffset now = host.Time.GetUtcNow();

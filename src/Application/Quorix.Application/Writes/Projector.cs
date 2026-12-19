@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Application.Visibility;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -12,7 +13,7 @@ namespace Quorix.Application.Writes;
 /// Everything here is derived from the stored node alone and is idempotent, so the API and a replaying
 /// worker can both run it. Edge times are the node's acceptance time, so replays write identical edges.
 /// </summary>
-public sealed class Projector(IEdgeStore edges, IDueClaimStore due)
+public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingReconciler listings)
 {
     public async Task ProjectThesisAsync(Thesis thesis, CancellationToken cancellationToken)
     {
@@ -30,6 +31,10 @@ public sealed class Projector(IEdgeStore edges, IDueClaimStore due)
                 await due.AddAsync(new DueClaim(thesis.Instrument.Market, DateOnly.FromDateTime(claim.By.UtcDateTime), claim.Id, thesis.Ref), cancellationToken);
             }
         }
+
+        // Last, after the store wrote the listing entry: an author banned (or reinstated) since the write was
+        // accepted, and whose walk already passed this thesis, would otherwise leave the listing wrong.
+        await listings.ReconcileAsync(thesis, cancellationToken);
     }
 
     public async Task ProjectStrategyAsync(Strategy strategy, CancellationToken cancellationToken)

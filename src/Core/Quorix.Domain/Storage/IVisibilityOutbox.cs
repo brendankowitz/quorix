@@ -6,37 +6,43 @@ using Quorix.Domain.Identifiers;
 namespace Quorix.Domain.Storage;
 
 /// <summary>
-/// The visibility recomputes a ban or an overturn owes, written before the enforcement action and settled
-/// when the recompute has walked everything. A crash between the action and its queue message leaves the entry
-/// pending, and the sweeper queues the recompute again. Marking an entry that is already pending re-marks it
-/// (a new token), so a recompute that started before the latest change cannot settle it.
-/// Every subject ever marked is also kept in a registry that is never pruned, so the listing projection can be
-/// rebuilt from it (<see cref="ListSubjectsAsync"/>).
-/// Storage contract: one small partition holding at most one row per pending subject, read whole by the sweeper,
-/// and one registry partition holding one row per subject ever marked.
+/// The visibility walks still owed, one obligation per subject and cause (<see cref="VisibilityMark"/>). An
+/// enforcement action marks its subject before it is recorded; a walk marks each child it fans out to before
+/// queueing it, and settles its own mark last. The sweep queues obligations whose walk was lost again, and drops
+/// one whose cause never landed. Every agent or owner ever marked is also kept in a registry that is never
+/// pruned, for a rebuild (<see cref="ListSubjectsAsync"/>).
+/// Storage contract: one partition of obligations, paged in key order, and one registry partition.
 /// </summary>
 public interface IVisibilityOutbox
 {
     /// <summary>
-    /// Records the subject in the registry, then marks it pending at <paramref name="at"/> (insert or replace) and
-    /// returns the new token.
+    /// Marks the obligation pending from <paramref name="at"/>: a new one at <see cref="VisibilityMark.FirstGeneration"/>,
+    /// or an existing one again with its generation increased, its attempts cleared and <paramref name="confirmed"/> added (once confirmed,
+    /// it stays so). An agent or owner subject is also recorded in the registry.
     /// </summary>
-    /// <exception cref="ArgumentException">The subject is not an agent or an owner.</exception>
-    Task<VersionToken> MarkAsync(NodeRef subject, DateTimeOffset at, CancellationToken cancellationToken);
+    /// <exception cref="ArgumentException">The subject cannot be walked (<see cref="VisibilityWork.IsWalkable"/>).</exception>
+    Task<VisibilityMark> MarkAsync(NodeRef subject, VisibilityCause? cause, bool confirmed, DateTimeOffset at, CancellationToken cancellationToken);
 
-    /// <summary>The subject's pending entry, or null when none is pending.</summary>
-    Task<PendingVisibility?> GetAsync(NodeRef subject, CancellationToken cancellationToken);
+    /// <summary>The obligation, or null when none is pending.</summary>
+    Task<PendingVisibility?> GetAsync(NodeRef subject, VisibilityCause? cause, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Settles the entry if it is still at <paramref name="expected"/> (a conditional delete). Returns false when it
-    /// was re-marked since, or is gone; either way it is not an error.
+    /// Settles the obligation if it is still at <paramref name="mark"/>'s generation. Returns false when it was
+    /// marked again since, or is gone; neither is an error.
     /// </summary>
-    Task<bool> CompleteAsync(NodeRef subject, VersionToken expected, CancellationToken cancellationToken);
+    Task<bool> CompleteAsync(VisibilityMark mark, CancellationToken cancellationToken);
 
-    /// <summary>Up to <paramref name="limit"/> pending entries marked at or before <paramref name="markedBefore"/>, oldest first.</summary>
-    Task<IReadOnlyList<PendingVisibility>> ListAsync(DateTimeOffset markedBefore, int limit, CancellationToken cancellationToken);
+    /// <summary>
+    /// Counts one more sweep attempt and sets when the next may be made, if the row is still at
+    /// <paramref name="pending"/>'s version. Returns false when it changed or is gone.
+    /// </summary>
+    Task<bool> DeferAsync(PendingVisibility pending, DateTimeOffset nextAttemptAt, CancellationToken cancellationToken);
 
-    /// <summary>One page of every subject ever marked, settled or not, in a stable key order.</summary>
+    /// <summary>One page of the pending obligations in a stable key order.</summary>
+    /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
+    Task<Page<PendingVisibility>> ListAsync(int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>One page of every agent or owner ever marked, settled or not, in a stable key order.</summary>
     /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
     Task<Page<NodeRef>> ListSubjectsAsync(int limit, string? continuationToken, CancellationToken cancellationToken);
 }

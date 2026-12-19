@@ -9,11 +9,12 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.Jobs;
 
 /// <summary>
-/// Pages the subject registry from the saved position and saves the next one under the token it read. Of two
-/// overlapping runs the second save fails and that run reports itself unfinished; the walks both queued are
-/// idempotent.
+/// Pages the subject registry from the saved position, marks each subject with no cause and queues its walk for
+/// that obligation, then saves the next position under the token it read. Of two overlapping runs the second save
+/// fails and that run reports itself unfinished; the walks both queued are idempotent, and a lost one is restarted
+/// by the outbox sweep.
 /// </summary>
-public sealed class RebuildVisibilityHandler(IVisibilityOutbox outbox, IVisibilityQueue queue, IJobCheckpointStore checkpoints)
+public sealed class RebuildVisibilityHandler(IVisibilityOutbox outbox, IVisibilityQueue queue, IJobCheckpointStore checkpoints, TimeProvider timeProvider)
     : IRequestHandler<RebuildVisibility, QxResult<JobRun>>
 {
     /// <summary>The checkpoint's job name.</summary>
@@ -34,7 +35,8 @@ public sealed class RebuildVisibilityHandler(IVisibilityOutbox outbox, IVisibili
             Page<NodeRef> page = await outbox.ListSubjectsAsync(PageSize, token, cancellationToken);
             foreach (NodeRef subject in page.Items)
             {
-                await queue.EnqueueAsync(VisibilityWork.Start(subject, null), null, cancellationToken);
+                VisibilityMark mark = await outbox.MarkAsync(subject, null, true, timeProvider.GetUtcNow(), cancellationToken);
+                await queue.EnqueueAsync(new VisibilityWork(mark, true, null), null, cancellationToken);
                 queued++;
             }
 

@@ -32,5 +32,5 @@ public sealed class VisibilityWorker(
     }
 
     protected override string Describe(VisibilityWork body) =>
-        $"{body.Kind.ToString().ToLowerInvariant()} {body.Id}{(body.ContinuationToken is null ? string.Empty : " (continued)")}";
+        $"{body.Mark.Subject}{(body.Mark.Cause is { } cause ? $" for {cause.Subject} action {cause.ActionId}" : string.Empty)}{(body.ContinuationToken is null ? string.Empty : " (continued)")}";
 }

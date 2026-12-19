@@ -9,7 +9,8 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
 /// <see cref="IJobCheckpointStore"/> in the <c>Jobs</c> table: partition <c>checkpoint</c>, one row per job with
-/// its saved position (<c>p</c>, absent at the start of a walk).
+/// its saved position (<c>p</c>, absent at the start of a walk). Partition <c>obligation:{job}</c>: one row per
+/// obligation, keyed by its key, holding its value <c>v</c>.
 /// </summary>
 public sealed class AzureJobCheckpointStore(StorageTables tables) : IJobCheckpointStore
 {
@@ -33,5 +34,28 @@ public sealed class AzureJobCheckpointStore(StorageTables tables) : IJobCheckpoi
         }
 
         return _tables.Jobs.SaveAsync(row, expected, cancellationToken);
+    }
+
+    public Task RecordObligationAsync(string job, JobObligation obligation, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(job);
+        ArgumentNullException.ThrowIfNull(obligation);
+        TableEntity row = new(StorageKeys.JobObligationPartition(job), obligation.Key) { ["v"] = obligation.Value };
+        return _tables.Jobs.UpsertEntityAsync(row, TableUpdateMode.Replace, cancellationToken);
+    }
+
+    public async Task<Page<JobObligation>> ListObligationsAsync(string job, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(job);
+        Page<TableEntity> page = await _tables.Jobs.QueryPageAsync(StorageKeys.JobObligationPartition(job), null, limit, continuationToken, cancellationToken);
+        return new Page<JobObligation>([.. page.Items.Select(row => new JobObligation(row.RowKey, row.GetString("v") ?? string.Empty))], page.ContinuationToken);
+    }
+
+    public async Task SettleObligationAsync(string job, string key, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(job);
+
+        // The SDK answers a delete of an absent entity with its 404 response instead of throwing.
+        await _tables.Jobs.DeleteEntityAsync(StorageKeys.JobObligationPartition(job), key, Azure.ETag.All, cancellationToken);
     }
 }

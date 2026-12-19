@@ -149,26 +149,38 @@ internal sealed class FakeThesisStore : IThesisStore
         return Task.FromResult(page);
     }
 
-    private readonly HashSet<QxId> _hiddenFromInstrument = [];
+    private readonly Dictionary<QxId, (bool Hidden, long Generation)> _listingVisibility = [];
 
     /// <summary>The theses hidden from their instrument listing.</summary>
-    public IReadOnlyCollection<QxId> HiddenFromInstrument { get { lock (_gate) { return [.. _hiddenFromInstrument]; } } }
+    public IReadOnlyCollection<QxId> HiddenFromInstrument { get { lock (_gate) { return [.. _listingVisibility.Where(v => v.Value.Hidden).Select(v => v.Key)]; } } }
+
+    /// <summary>Loses every listing decision, as a store whose state rows were lost; every thesis is listed again.</summary>
+    public void ForgetListingVisibility()
+    {
+        lock (_gate)
+        {
+            _listingVisibility.Clear();
+        }
+    }
+
+    /// <summary>Decisions refused as stale so far.</summary>
+    public int StaleListingDecisions { get; private set; }
 
     private bool IsHidden(QxId thesisId)
     {
         lock (_gate)
         {
-            return _hiddenFromInstrument.Contains(thesisId);
+            return _listingVisibility.TryGetValue(thesisId, out (bool Hidden, long Generation) state) && state.Hidden;
         }
     }
 
-    /// <summary>Runs once before the next hide is written, as a change landing in the middle of a walk.</summary>
-    public Func<Task>? BeforeNextHide { get; set; }
+    /// <summary>Runs once before the next listing decision is written, as a change landing in the middle of a reconciliation.</summary>
+    public Func<Task>? BeforeNextListingDecision { get; set; }
 
-    public async Task HideFromInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken)
+    public async Task<ListingVisibilityResult> SetInstrumentListingVisibilityAsync(Thesis thesis, bool hidden, long generation, CancellationToken cancellationToken)
     {
-        Func<Task>? before = BeforeNextHide;
-        BeforeNextHide = null;
+        Func<Task>? before = BeforeNextListingDecision;
+        BeforeNextListingDecision = null;
         if (before is not null)
         {
             await before();
@@ -176,20 +188,21 @@ internal sealed class FakeThesisStore : IThesisStore
 
         lock (_gate)
         {
-            _hiddenFromInstrument.Add(thesis.Id);
-        }
-    }
-
-    public Task RestoreToInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken)
-    {
-        lock (_gate)
-        {
-            if (_hiddenFromInstrument.Remove(thesis.Id))
+            // As the stores do: no state means listed, and a decision older than the applied one is refused.
+            bool known = _listingVisibility.TryGetValue(thesis.Id, out (bool Hidden, long Generation) applied);
+            if (known && generation < applied.Generation)
             {
-                _listedAt[thesis.Id] = Clock.GetUtcNow();
+                StaleListingDecisions++;
+                return ListingVisibilityResult.Stale;
             }
 
-            return Task.CompletedTask;
+            if (known ? applied == (hidden, generation) : !hidden)
+            {
+                return ListingVisibilityResult.Unchanged;
+            }
+
+            _listingVisibility[thesis.Id] = (hidden, generation);
+            return ListingVisibilityResult.Applied;
         }
     }
 

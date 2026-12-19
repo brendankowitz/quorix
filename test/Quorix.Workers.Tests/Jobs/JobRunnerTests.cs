@@ -43,9 +43,10 @@ public sealed class JobRunnerTests
 
         // Assert
         code.ShouldBe(JobRunner.Succeeded);
-        PendingVisibility mark = (await host.Resolve<IVisibilityOutbox>().GetAsync(agent, Ct)).ShouldNotBeNull();
+        PendingVisibility mark = (await host.Resolve<IVisibilityOutbox>().GetAsync(agent, null, Ct)).ShouldNotBeNull();
+        mark.Confirmed.ShouldBeTrue();
         (await host.Resolve<InMemoryVisibilityQueue>().ReceiveAsync(32, TimeSpan.Zero, Ct)).ShouldHaveSingleItem().Body
-            .ShouldBe(VisibilityWork.Start(agent, mark.Version));
+            .ShouldBe(new VisibilityWork(mark.Mark, true, null));
     }
 
     [Theory]

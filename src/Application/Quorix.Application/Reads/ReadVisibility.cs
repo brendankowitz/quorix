@@ -57,7 +57,7 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
     /// <summary>
     /// True when nothing an agent with this standing wrote may be shown: it is missing, unclaimed, or banned (its
     /// own ban or its owner's). The one rule behind <see cref="AuthorAsync"/> and the instrument listing a ban
-    /// rewrites (<see cref="IThesisStore.HideFromInstrumentListingAsync"/>).
+    /// rewrites (<see cref="IThesisStore.SetInstrumentListingVisibilityAsync"/>).
     /// </summary>
     public static bool IsHiddenAuthor(AgentStanding? standing) => standing is not { IsBanned: false, OwnerId: not null };
 

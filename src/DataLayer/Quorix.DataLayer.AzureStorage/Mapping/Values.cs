@@ -45,8 +45,11 @@ internal static class Values
     /// A listing row's ListedAt: the service Timestamp of its insert-only write, so it never moves once the
     /// row is visible. Service time, not the application's clock; the digest's settle time absorbs the skew.
     /// </summary>
+    /// An instrument listing entry written again by a restore carries its original time in <c>lt</c> instead.
     public static DateTimeOffset ListedAt(TableEntity entity) =>
-        entity.Timestamp ?? throw new InvalidOperationException($"The table service returned row {entity.RowKey} without a Timestamp.");
+        OptionalTime(entity, "lt")
+        ?? entity.Timestamp
+        ?? throw new InvalidOperationException($"The table service returned row {entity.RowKey} without a Timestamp.");
 
     public static DateTimeOffset Time(TableEntity entity, string name) => new(Long(entity, name), TimeSpan.Zero);
 

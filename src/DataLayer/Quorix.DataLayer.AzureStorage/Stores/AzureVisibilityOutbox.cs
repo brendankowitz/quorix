@@ -10,36 +10,105 @@ using Quorix.Domain.Storage;
 namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
-/// <see cref="IVisibilityOutbox"/> in the <c>Jobs</c> table: partition <c>visibility</c>, one row per subject
-/// (its node reference) holding when it was marked (<c>t</c>). Entries live only until their recompute finishes,
-/// and bans are rare, so the partition stays small and the sweeper reads it whole. Partition
-/// <c>visibility-subject</c> keeps one empty row per subject ever marked, for the rebuild.
+/// <see cref="IVisibilityOutbox"/> in the <c>Jobs</c> table. Partition <c>visibility</c>: one row per obligation,
+/// keyed <c>{subject}|{cause subject}|{action}</c> (<c>{subject}|-</c> without a cause), holding its generation
+/// <c>g</c>, when it was marked <c>t</c>, confirmed <c>c</c>, attempts <c>a</c>, next attempt <c>n</c> and the
+/// cause <c>cs</c>/<c>ca</c>. Partition <c>visibility-subject</c>: one empty row per agent or owner ever marked.
 /// </summary>
 public sealed class AzureVisibilityOutbox(StorageTables tables) : IVisibilityOutbox
 {
+    private const int MaxAttempts = 8;
+
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
 
-    public async Task<VersionToken> MarkAsync(NodeRef subject, DateTimeOffset at, CancellationToken cancellationToken)
+    public async Task<VisibilityMark> MarkAsync(NodeRef subject, VisibilityCause? cause, bool confirmed, DateTimeOffset at, CancellationToken cancellationToken)
     {
-        Check(subject);
-        await _tables.Jobs.UpsertEntityAsync(new TableEntity(StorageKeys.VisibilitySubjectPartition, StorageKeys.NodePartition(subject)), TableUpdateMode.Replace, cancellationToken);
-        TableEntity row = new(StorageKeys.VisibilityOutboxPartition, StorageKeys.NodePartition(subject)) { ["t"] = Values.Ticks(at) };
-        Azure.Response response = await _tables.Jobs.UpsertEntityAsync(row, TableUpdateMode.Replace, cancellationToken);
-        return response.Headers.ETag is { } etag ? new VersionToken(etag.ToString()) : throw new InvalidOperationException("The table service returned no ETag.");
+        if (!VisibilityWork.IsWalkable(subject.Type))
+        {
+            throw new ArgumentException("Visibility is recomputed for owners, agents, theses and retrospectives only.", nameof(subject));
+        }
+
+        if (subject.Type is NodeType.Agent or NodeType.Owner)
+        {
+            await _tables.Jobs.UpsertEntityAsync(new TableEntity(StorageKeys.VisibilitySubjectPartition, StorageKeys.NodePartition(subject)), TableUpdateMode.Replace, cancellationToken);
+        }
+
+        string key = Key(subject, cause);
+        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            TableEntity? existing = await _tables.Jobs.GetAsync(StorageKeys.VisibilityOutboxPartition, key, cancellationToken);
+            long generation = existing?.GetInt64("g") + 1 ?? VisibilityMark.FirstGeneration();
+            TableEntity row = new(StorageKeys.VisibilityOutboxPartition, key)
+            {
+                ["s"] = subject.ToString(),
+                ["g"] = generation,
+                ["t"] = Values.Ticks(at),
+                ["c"] = confirmed || existing?.GetBoolean("c") == true,
+                ["a"] = 0,
+                ["n"] = Values.Ticks(at),
+            };
+            if (cause is not null)
+            {
+                row["cs"] = cause.Subject.ToString();
+                row["ca"] = cause.ActionId.ToString();
+            }
+
+            ConditionalWriteResult written = await _tables.Jobs.SaveAsync(row, existing?.Token(), cancellationToken);
+            if (written.Status == ConditionalWriteStatus.Updated)
+            {
+                return new VisibilityMark(subject, cause, generation);
+            }
+        }
+
+        throw new InvalidOperationException($"The visibility obligation {key} kept changing while it was marked.");
     }
 
-    public async Task<PendingVisibility?> GetAsync(NodeRef subject, CancellationToken cancellationToken) =>
-        await _tables.Jobs.GetAsync(StorageKeys.VisibilityOutboxPartition, StorageKeys.NodePartition(subject), cancellationToken) is { } row
+    public async Task<PendingVisibility?> GetAsync(NodeRef subject, VisibilityCause? cause, CancellationToken cancellationToken) =>
+        await _tables.Jobs.GetAsync(StorageKeys.VisibilityOutboxPartition, Key(subject, cause), cancellationToken) is { } row
             ? ToPending(row)
             : null;
 
-    public async Task<bool> CompleteAsync(NodeRef subject, VersionToken expected, CancellationToken cancellationToken)
+    public async Task<bool> CompleteAsync(VisibilityMark mark, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(mark);
+        string key = Key(mark.Subject, mark.Cause);
+        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            TableEntity? row = await _tables.Jobs.GetAsync(StorageKeys.VisibilityOutboxPartition, key, cancellationToken);
+            if (row is null || row.GetInt64("g") != mark.Generation)
+            {
+                return false;
+            }
+
+            try
+            {
+                // Conditional on the row read: a sweep attempt counted meanwhile only means reading it again.
+                Azure.Response response = await _tables.Jobs.DeleteEntityAsync(StorageKeys.VisibilityOutboxPartition, key, row.ETag, cancellationToken);
+                if (response.Status != 404)
+                {
+                    return true;
+                }
+            }
+            catch (Azure.RequestFailedException exception) when (exception.Status is 404 or 412)
+            {
+            }
+        }
+
+        return false;
+    }
+
+    public async Task<bool> DeferAsync(PendingVisibility pending, DateTimeOffset nextAttemptAt, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(pending);
+        TableEntity row = new(StorageKeys.VisibilityOutboxPartition, Key(pending.Mark.Subject, pending.Mark.Cause))
+        {
+            ["a"] = pending.Attempts + 1,
+            ["n"] = Values.Ticks(nextAttemptAt),
+        };
         try
         {
-            // The SDK answers a delete of an absent entity with its 404 response instead of throwing.
-            Azure.Response response = await _tables.Jobs.DeleteEntityAsync(StorageKeys.VisibilityOutboxPartition, StorageKeys.NodePartition(subject), new Azure.ETag(expected.Value), cancellationToken);
-            return response.Status != 404;
+            await _tables.Jobs.UpdateEntityAsync(row, new Azure.ETag(pending.Version.Value), TableUpdateMode.Merge, cancellationToken);
+            return true;
         }
         catch (Azure.RequestFailedException exception) when (exception.Status is 404 or 412)
         {
@@ -47,20 +116,10 @@ public sealed class AzureVisibilityOutbox(StorageTables tables) : IVisibilityOut
         }
     }
 
-    public async Task<IReadOnlyList<PendingVisibility>> ListAsync(DateTimeOffset markedBefore, int limit, CancellationToken cancellationToken)
+    public async Task<Page<PendingVisibility>> ListAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
-        long ticks = Values.Ticks(markedBefore);
-        List<PendingVisibility> pending = [];
-        await foreach (TableEntity row in _tables.Jobs.QueryAsync<TableEntity>(
-            TableClient.CreateQueryFilter($"PartitionKey eq {StorageKeys.VisibilityOutboxPartition} and t le {ticks}"),
-            cancellationToken: cancellationToken))
-        {
-            pending.Add(ToPending(row));
-        }
-
-        // Read whole (the partition holds only unfinished recomputes) so the oldest come first.
-        return [.. pending.OrderBy(p => p.Since).ThenBy(p => p.Subject.ToString(), StringComparer.Ordinal).Take(limit)];
+        Page<TableEntity> page = await _tables.Jobs.QueryPageAsync(StorageKeys.VisibilityOutboxPartition, null, limit, continuationToken, cancellationToken);
+        return new Page<PendingVisibility>([.. page.Items.Select(ToPending)], page.ContinuationToken);
     }
 
     public async Task<Page<NodeRef>> ListSubjectsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
@@ -69,14 +128,20 @@ public sealed class AzureVisibilityOutbox(StorageTables tables) : IVisibilityOut
         return new Page<NodeRef>([.. page.Items.Select(row => NodeRef.Parse(row.RowKey))], page.ContinuationToken);
     }
 
-    private static PendingVisibility ToPending(TableEntity row) =>
-        new(NodeRef.Parse(row.RowKey), Values.Time(row, "t"), row.Token());
+    private static string Key(NodeRef subject, VisibilityCause? cause) =>
+        cause is null ? $"{subject}|-" : $"{subject}|{cause.Subject}|{cause.ActionId}";
 
-    private static void Check(NodeRef subject)
+    private static PendingVisibility ToPending(TableEntity row)
     {
-        if (subject.Type is not (NodeType.Agent or NodeType.Owner))
-        {
-            throw new ArgumentException("Visibility is recomputed for agents and owners only.", nameof(subject));
-        }
+        VisibilityCause? cause = row.GetString("cs") is { } causeSubject
+            ? new VisibilityCause(NodeRef.Parse(causeSubject), Values.Id(row, "ca"))
+            : null;
+        return new PendingVisibility(
+            new VisibilityMark(NodeRef.Parse(Values.String(row, "s")), cause, Values.Long(row, "g")),
+            Values.Time(row, "t"),
+            Values.Bool(row, "c"),
+            Values.Int(row, "a"),
+            Values.Time(row, "n"),
+            row.Token());
     }
 }

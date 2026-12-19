@@ -6,36 +6,19 @@ using Quorix.Domain.Identifiers;
 namespace Quorix.Domain.Storage;
 
 /// <summary>
-/// One bounded step of a visibility recompute: a page of what <paramref name="Kind"/> walks from
-/// <paramref name="Id"/>, resuming at <paramref name="ContinuationToken"/>. A step that leaves more to do queues
-/// the next step before it is completed, so a crash repeats a page (harmless: every step is idempotent) and never
-/// loses the rest.
+/// One bounded step of a visibility walk for <paramref name="Mark"/>, resuming at
+/// <paramref name="ContinuationToken"/>. What it walks follows from the mark's subject: an owner's agents, an
+/// agent's theses, a thesis's retrospectives, or the learnings a retrospective is evidence for. A step queues its
+/// continuation before it is completed, and gives each child it fans out to an obligation of its own before
+/// queueing it; the last step settles the mark. A crash repeats a step (every step is idempotent) and a lost or
+/// poisoned message leaves the mark for the outbox sweep.
 /// </summary>
-/// <param name="Kind">What is walked.</param>
-/// <param name="Id">The owner, agent or retrospective.</param>
+/// <param name="Mark">The obligation this walk settles.</param>
+/// <param name="Confirmed">The cause is recorded and its effects are finished; false only for a walk the
+/// enforcement path or the sweep has not yet checked.</param>
 /// <param name="ContinuationToken">Where the walk resumes; null for the first page.</param>
-public sealed record VisibilityWork(VisibilityWorkKind Kind, QxId Id, string? ContinuationToken)
+public sealed record VisibilityWork(VisibilityMark Mark, bool Confirmed, string? ContinuationToken)
 {
-    /// <summary>
-    /// The outbox entry this walk settles when it finishes (<see cref="IVisibilityOutbox.CompleteAsync"/>), read
-    /// by its first step; null when the walk was not started from one (a rebuild, or the entry was already settled).
-    /// </summary>
-    public VersionToken? Outbox { get; init; }
-
-    /// <summary>The agent or owner whose outbox entry this walk settles; null for a retrospective step.</summary>
-    public NodeRef? Subject => Kind switch
-    {
-        VisibilityWorkKind.Agent => new NodeRef(NodeType.Agent, Id),
-        VisibilityWorkKind.Owner => new NodeRef(NodeType.Owner, Id),
-        _ => null,
-    };
-
-    /// <summary>The first step of the walk for a sanctioned agent or owner.</summary>
-    /// <exception cref="ArgumentException"><paramref name="subject"/> is not an agent or an owner.</exception>
-    public static VisibilityWork Start(NodeRef subject, VersionToken? outbox) => subject.Type switch
-    {
-        NodeType.Agent => new VisibilityWork(VisibilityWorkKind.Agent, subject.Id, null) { Outbox = outbox },
-        NodeType.Owner => new VisibilityWork(VisibilityWorkKind.Owner, subject.Id, null) { Outbox = outbox },
-        _ => throw new ArgumentException("Visibility is recomputed for agents and owners only.", nameof(subject)),
-    };
+    /// <summary>The node types a walk can start from.</summary>
+    public static bool IsWalkable(NodeType type) => type is NodeType.Owner or NodeType.Agent or NodeType.Thesis or NodeType.Retrospective;
 }

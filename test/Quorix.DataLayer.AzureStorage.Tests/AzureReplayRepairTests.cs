@@ -11,6 +11,7 @@ using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Learnings;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
+using Quorix.Application.Visibility;
 using Quorix.Application.Writes;
 using Quorix.DataLayer.AzureStorage.Stores;
 using Quorix.DataLayer.AzureStorage.Tables;
@@ -86,12 +87,11 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Strategies,
             storage.Content,
             storage.Learnings,
-            new Projector(storage.Edges, storage.Due),
+            new Projector(storage.Edges, storage.Due, new ListingReconciler(storage.Theses, storage.VisibilityOutbox, standing, clock)),
             new LearningStateService(storage.Learnings, storage.Edges, storage.Content, standing, storage.Enforcement, clock, NullLogger<LearningStateService>.Instance),
             storage.Log,
             storage.Accepted,
             enforcement,
-            standing,
             clock,
             NullLogger<ReplayAcceptedWriteHandler>.Instance);
         return handler.HandleAsync(new ReplayAcceptedWrite(message), Ct);

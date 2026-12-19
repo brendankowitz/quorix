@@ -13,65 +13,172 @@ namespace Quorix.DataLayer.Testing.Contracts;
 /// </summary>
 public abstract class JobStoreContract(IStorageFactory factory) : StorageContract(factory)
 {
+    private IVisibilityOutbox Outbox => Storage.VisibilityOutbox;
+
     [Fact]
-    public async Task GivenPendingSubject_WhenCompletedWithItsToken_ThenItIsNoLongerPending()
+    public async Task GivenPendingObligation_WhenCompletedAtItsGeneration_ThenItIsNoLongerPending()
     {
         // Arrange
         NodeRef subject = new(NodeType.Agent, Samples.NewId());
-        VersionToken token = await Storage.VisibilityOutbox.MarkAsync(subject, Samples.Now, Ct);
+        VisibilityCause cause = new(subject, Samples.NewId());
+        VisibilityMark mark = await Outbox.MarkAsync(subject, cause, false, Samples.Now, Ct);
 
         // Act
-        PendingVisibility? read = await Storage.VisibilityOutbox.GetAsync(subject, Ct);
-        bool settled = await Storage.VisibilityOutbox.CompleteAsync(subject, token, Ct);
-        bool again = await Storage.VisibilityOutbox.CompleteAsync(subject, token, Ct);
+        PendingVisibility? read = await Outbox.GetAsync(subject, cause, Ct);
+        bool settled = await Outbox.CompleteAsync(mark, Ct);
+        bool again = await Outbox.CompleteAsync(mark, Ct);
 
         // Assert
-        read.ShouldBe(new PendingVisibility(subject, Samples.Now, token));
+        (mark.Subject, mark.Cause).ShouldBe((subject, cause));
+        mark.Generation.ShouldBePositive();
+        read.ShouldNotBeNull();
+        read.Mark.ShouldBe(mark);
+        read.Since.ShouldBe(Samples.Now);
+        read.Confirmed.ShouldBeFalse();
+        read.Attempts.ShouldBe(0);
+        read.NextAttemptAt.ShouldBe(Samples.Now);
         settled.ShouldBeTrue();
         again.ShouldBeFalse();
-        (await Storage.VisibilityOutbox.GetAsync(subject, Ct)).ShouldBeNull();
+        (await Outbox.GetAsync(subject, cause, Ct)).ShouldBeNull();
     }
 
     [Fact]
-    public async Task GivenSubjectMarkedAgainAfterAWalkStarted_WhenTheWalkCompletesWithItsOldToken_ThenTheEntryStaysPending()
+    public async Task GivenObligationMarkedAgainAfterAWalkStarted_WhenTheWalkCompletesAtItsOldGeneration_ThenTheObligationStaysPending()
     {
         // Arrange
         NodeRef subject = new(NodeType.Owner, Samples.NewId());
-        VersionToken first = await Storage.VisibilityOutbox.MarkAsync(subject, Samples.Now, Ct);
-        VersionToken second = await Storage.VisibilityOutbox.MarkAsync(subject, Samples.Now.AddMinutes(1), Ct);
+        VisibilityMark first = await Outbox.MarkAsync(subject, null, false, Samples.Now, Ct);
+        VisibilityMark second = await Outbox.MarkAsync(subject, null, true, Samples.Now.AddMinutes(1), Ct);
+        await Outbox.MarkAsync(subject, null, false, Samples.Now.AddMinutes(2), Ct);
 
         // Act
-        bool settled = await Storage.VisibilityOutbox.CompleteAsync(subject, first, Ct);
+        bool settled = await Outbox.CompleteAsync(first, Ct);
 
-        // Assert
+        // Assert: once confirmed, an obligation stays confirmed.
         settled.ShouldBeFalse();
-        second.ShouldNotBe(first);
-        (await Storage.VisibilityOutbox.GetAsync(subject, Ct))!.Version.ShouldBe(second);
+        second.Generation.ShouldBe(first.Generation + 1);
+        PendingVisibility pending = (await Outbox.GetAsync(subject, null, Ct)).ShouldNotBeNull();
+        pending.Mark.Generation.ShouldBe(first.Generation + 2);
+        pending.Confirmed.ShouldBeTrue();
+        pending.Since.ShouldBe(Samples.Now.AddMinutes(2));
     }
 
     [Fact]
-    public async Task GivenPendingSubjects_WhenListedBeforeACutoff_ThenOnlyThoseMarkedByThenComeBackOldestFirst()
+    public async Task GivenSettledObligation_WhenTheSameKeyIsMarkedAgain_ThenALateWalkOfTheSettledGenerationCannotSettleIt()
     {
-        // Arrange: times far before any other test's, so the shared partition's other entries sort after them.
-        DateTimeOffset start = new DateTimeOffset(2001, 1, 1, 0, 0, 0, TimeSpan.Zero).AddSeconds(Random.Shared.Next(1_000_000));
-        NodeRef older = new(NodeType.Agent, Samples.NewId());
-        NodeRef newer = new(NodeType.Owner, Samples.NewId());
-        NodeRef late = new(NodeType.Agent, Samples.NewId());
-        await Storage.VisibilityOutbox.MarkAsync(newer, start.AddSeconds(2), Ct);
-        await Storage.VisibilityOutbox.MarkAsync(older, start.AddSeconds(1), Ct);
-        await Storage.VisibilityOutbox.MarkAsync(late, start.AddSeconds(10), Ct);
+        // Arrange: the same subject and cause, marked at the same time, settled, then marked again.
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        VisibilityMark settled = await Outbox.MarkAsync(subject, null, true, Samples.Now, Ct);
+        await Outbox.CompleteAsync(settled, Ct);
+        VisibilityMark again = await Outbox.MarkAsync(subject, null, true, Samples.Now, Ct);
 
-        // Act
-        IReadOnlyList<PendingVisibility> listed = await Storage.VisibilityOutbox.ListAsync(start.AddSeconds(5), 1000, Ct);
+        // Act: a duplicate delivery of the walk that settled the first row.
+        bool late = await Outbox.CompleteAsync(settled, Ct);
 
         // Assert
-        List<NodeRef> mine = [.. listed.Select(p => p.Subject).Where(s => s == older || s == newer || s == late)];
-        mine.ShouldBe([older, newer]);
+        again.Generation.ShouldNotBe(settled.Generation);
+        late.ShouldBeFalse();
+        (await Outbox.GetAsync(subject, null, Ct)).ShouldNotBeNull().Mark.ShouldBe(again);
     }
 
     [Fact]
-    public async Task GivenAThesis_WhenMarked_ThenItIsRefused() =>
-        await Should.ThrowAsync<ArgumentException>(() => Storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Thesis, Samples.NewId()), Samples.Now, Ct));
+    public async Task GivenTwoActionsOnOneSubject_WhenOneIsSettled_ThenTheOtherStaysPending()
+    {
+        // Arrange: a ban and the decision that overturned it are separate obligations.
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        VisibilityCause ban = new(subject, Samples.NewId());
+        VisibilityCause overturn = new(subject, Samples.NewId());
+        VisibilityMark banMark = await Outbox.MarkAsync(subject, ban, false, Samples.Now, Ct);
+        VisibilityMark overturnMark = await Outbox.MarkAsync(subject, overturn, true, Samples.Now, Ct);
+
+        // Act
+        bool settled = await Outbox.CompleteAsync(overturnMark, Ct);
+
+        // Assert
+        settled.ShouldBeTrue();
+        (await Outbox.GetAsync(subject, overturn, Ct)).ShouldBeNull();
+        (await Outbox.GetAsync(subject, ban, Ct)).ShouldNotBeNull().Mark.ShouldBe(banMark);
+        (await Outbox.GetAsync(subject, null, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenPendingObligation_WhenDeferredWithItsVersionThenWithAStaleOne_ThenOnlyTheFirstCountsAndAMarkClearsTheAttempts()
+    {
+        // Arrange
+        NodeRef subject = new(NodeType.Thesis, Samples.NewId());
+        await Outbox.MarkAsync(subject, null, true, Samples.Now, Ct);
+        PendingVisibility read = (await Outbox.GetAsync(subject, null, Ct))!;
+
+        // Act
+        bool deferred = await Outbox.DeferAsync(read, Samples.Now.AddHours(1), Ct);
+        bool stale = await Outbox.DeferAsync(read, Samples.Now.AddHours(9), Ct);
+        PendingVisibility afterDefer = (await Outbox.GetAsync(subject, null, Ct))!;
+        await Outbox.MarkAsync(subject, null, false, Samples.Now.AddMinutes(5), Ct);
+        PendingVisibility afterMark = (await Outbox.GetAsync(subject, null, Ct))!;
+
+        // Assert
+        deferred.ShouldBeTrue();
+        stale.ShouldBeFalse();
+        afterDefer.Attempts.ShouldBe(1);
+        afterDefer.NextAttemptAt.ShouldBe(Samples.Now.AddHours(1));
+        afterDefer.Mark.ShouldBe(read.Mark);
+        afterDefer.Version.ShouldNotBe(read.Version);
+        afterMark.Attempts.ShouldBe(0);
+        afterMark.NextAttemptAt.ShouldBe(Samples.Now.AddMinutes(5));
+    }
+
+    [Fact]
+    public async Task GivenSettledObligation_WhenDeferred_ThenNothingIsRecreated()
+    {
+        // Arrange
+        NodeRef subject = new(NodeType.Retrospective, Samples.NewId());
+        VisibilityMark mark = await Outbox.MarkAsync(subject, null, true, Samples.Now, Ct);
+        PendingVisibility read = (await Outbox.GetAsync(subject, null, Ct))!;
+        await Outbox.CompleteAsync(mark, Ct);
+
+        // Act
+        bool deferred = await Outbox.DeferAsync(read, Samples.Now.AddHours(1), Ct);
+
+        // Assert
+        deferred.ShouldBeFalse();
+        (await Outbox.GetAsync(subject, null, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenPendingObligations_WhenPagedThrough_ThenEachIsListedOnceWithItsCause()
+    {
+        // Arrange: the partition is shared between tests, so only this test's obligations are checked.
+        NodeRef agent = new(NodeType.Agent, Samples.NewId());
+        NodeRef thesis = new(NodeType.Thesis, Samples.NewId());
+        VisibilityCause cause = new(agent, Samples.NewId());
+        HashSet<VisibilityMark> marked =
+        [
+            await Outbox.MarkAsync(agent, cause, false, Samples.Now, Ct),
+            await Outbox.MarkAsync(agent, null, true, Samples.Now, Ct),
+            await Outbox.MarkAsync(thesis, cause, true, Samples.Now, Ct),
+        ];
+
+        // Act
+        List<PendingVisibility> all = [];
+        string? continuation = null;
+        do
+        {
+            Page<PendingVisibility> page = await Outbox.ListAsync(2, continuation, Ct);
+            page.Items.Count.ShouldBeLessThanOrEqualTo(2);
+            all.AddRange(page.Items);
+            continuation = page.ContinuationToken;
+        }
+        while (continuation is not null);
+
+        // Assert
+        all.Select(p => p.Mark).Where(marked.Contains).Order(MarkOrder.Instance).ShouldBe(marked.Order(MarkOrder.Instance));
+    }
+
+    [Theory]
+    [InlineData(NodeType.Critique)]
+    [InlineData(NodeType.Learning)]
+    public async Task GivenASubjectNoWalkStartsFrom_WhenMarked_ThenItIsRefused(NodeType type) =>
+        await Should.ThrowAsync<ArgumentException>(() => Outbox.MarkAsync(new NodeRef(type, Samples.NewId()), null, true, Samples.Now, Ct));
 
     [Fact]
     public async Task GivenSubjectsMarkedAndSettled_WhenTheRegistryIsPagedThrough_ThenEachIsListedOnce()
@@ -79,17 +186,19 @@ public abstract class JobStoreContract(IStorageFactory factory) : StorageContrac
         // Arrange
         NodeRef settled = new(NodeType.Agent, Samples.NewId());
         NodeRef pending = new(NodeType.Owner, Samples.NewId());
-        await Storage.VisibilityOutbox.MarkAsync(settled, Samples.Now, Ct);
-        await Storage.VisibilityOutbox.MarkAsync(settled, Samples.Now, Ct);
-        await Storage.VisibilityOutbox.MarkAsync(pending, Samples.Now, Ct);
-        await Storage.VisibilityOutbox.CompleteAsync(settled, (await Storage.VisibilityOutbox.GetAsync(settled, Ct))!.Version, Ct);
+        NodeRef thesis = new(NodeType.Thesis, Samples.NewId());
+        await Outbox.MarkAsync(settled, new VisibilityCause(settled, Samples.NewId()), false, Samples.Now, Ct);
+        VisibilityMark mark = await Outbox.MarkAsync(settled, null, true, Samples.Now, Ct);
+        await Outbox.MarkAsync(pending, null, true, Samples.Now, Ct);
+        await Outbox.MarkAsync(thesis, null, true, Samples.Now, Ct);
+        await Outbox.CompleteAsync(mark, Ct);
 
         // Act
         List<NodeRef> all = [];
         string? continuation = null;
         do
         {
-            Page<NodeRef> page = await Storage.VisibilityOutbox.ListSubjectsAsync(2, continuation, Ct);
+            Page<NodeRef> page = await Outbox.ListSubjectsAsync(2, continuation, Ct);
             page.Items.Count.ShouldBeLessThanOrEqualTo(2);
             all.AddRange(page.Items);
             continuation = page.ContinuationToken;
@@ -99,6 +208,7 @@ public abstract class JobStoreContract(IStorageFactory factory) : StorageContrac
         // Assert
         all.Count(s => s == settled).ShouldBe(1);
         all.Count(s => s == pending).ShouldBe(1);
+        all.ShouldNotContain(thesis, "the registry holds agents and owners only");
         all.Distinct().Count().ShouldBe(all.Count);
     }
 
@@ -137,5 +247,45 @@ public abstract class JobStoreContract(IStorageFactory factory) : StorageContrac
         Versioned<string?> saved = (await Storage.JobCheckpoints.GetAsync(job, Ct))!;
         saved.Value.ShouldBeNull();
         saved.Version.ShouldBe(advanced.Version!.Value);
+    }
+
+    [Fact]
+    public async Task GivenObligationsRecorded_WhenOneIsOverwrittenAndAnotherSettled_ThenThePagedListHoldsTheRestInKeyOrder()
+    {
+        // Arrange
+        string job = "job-" + Samples.Unique();
+        await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("b", "one"), Ct);
+        await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("a", "two"), Ct);
+        await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("c", "three"), Ct);
+        await Storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation("b", "four"), Ct);
+
+        // Act
+        await Storage.JobCheckpoints.SettleObligationAsync(job, "c", Ct);
+        await Storage.JobCheckpoints.SettleObligationAsync(job, "c", Ct);
+        Page<JobObligation> first = await Storage.JobCheckpoints.ListObligationsAsync(job, 1, null, Ct);
+        Page<JobObligation> second = await Storage.JobCheckpoints.ListObligationsAsync(job, 1, first.ContinuationToken, Ct);
+        Page<JobObligation> other = await Storage.JobCheckpoints.ListObligationsAsync("job-" + Samples.Unique(), 10, null, Ct);
+
+        // Assert
+        first.Items.ShouldBe([new JobObligation("a", "two")]);
+        second.Items.ShouldBe([new JobObligation("b", "four")]);
+        if (second.ContinuationToken is not null)
+        {
+            (await Storage.JobCheckpoints.ListObligationsAsync(job, 1, second.ContinuationToken, Ct)).Items.ShouldBeEmpty();
+        }
+
+        other.Items.ShouldBeEmpty();
+    }
+
+    // Orders marks by subject, then cause, then generation, so two lists can be compared.
+    private sealed class MarkOrder : IComparer<VisibilityMark>
+    {
+        public static readonly MarkOrder Instance = new();
+
+        public int Compare(VisibilityMark? x, VisibilityMark? y) =>
+            StringComparer.Ordinal.Compare(Describe(x), Describe(y));
+
+        private static string Describe(VisibilityMark? mark) =>
+            mark is null ? string.Empty : $"{mark.Subject}|{mark.Cause?.Subject}|{mark.Cause?.ActionId}|{mark.Generation}";
     }
 }

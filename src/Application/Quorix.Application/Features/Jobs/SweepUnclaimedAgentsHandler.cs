@@ -4,6 +4,8 @@
 using System.Globalization;
 using Medino;
 using Quorix.Application.Results;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.Jobs;
@@ -23,7 +25,10 @@ namespace Quorix.Application.Features.Jobs;
 /// <remarks>
 /// Safe under overlapping runs and concurrent claims: a reservation is released only if it is the row read
 /// (<see cref="IAgentStore.ReleaseHandleAsync"/>), and the slot only after that release succeeded, so one run
-/// releases each slot. A claim that confirms the handle first changes the row and the release fails; a claim
+/// releases each slot. Before the handle is released, an obligation naming the owner is recorded in the job's
+/// obligations and settled only after the slot release, because a released handle is no longer listed: a run that
+/// stops in between leaves the obligation, and the next run starts by finishing it (releasing the slot unless the
+/// handle is still held by the agent or the agent has been bound since). A claim that confirms the handle first changes the row and the release fails; a claim
 /// that reserves its slot first then fails to confirm the released handle and gives the slot back itself.
 /// The position is saved under the token read, so of two overlapping runs the second does not move it back.
 /// </remarks>
@@ -61,7 +66,7 @@ public sealed class SweepUnclaimedAgentsHandler(
 
         // A store token is bound to the cutoff it was listed with, so the position carries both.
         (DateTimeOffset cutoff, string? token) = saved?.Value is { } position ? Parse(position) : (now, null);
-        int processed = 0;
+        int processed = await FinishObligationsAsync(cancellationToken);
         int pages = 0;
         do
         {
@@ -96,10 +101,54 @@ public sealed class SweepUnclaimedAgentsHandler(
             return;
         }
 
+        JobObligation obligation = new(reservation.AgentId.ToString(), $"{redeemer}|{reservation.Handle}");
+        await checkpoints.RecordObligationAsync(Job, obligation, cancellationToken);
         if (await agents.ReleaseHandleAsync(reservation, cancellationToken))
         {
             await owners.ReleaseAgentSlotAsync(redeemer, reservation.AgentId, cancellationToken);
         }
+
+        await checkpoints.SettleObligationAsync(Job, obligation.Key, cancellationToken);
+    }
+
+    // Slot releases a stopped run left owed, at most MaxPerRun of them; returns how many were looked at.
+    private async Task<int> FinishObligationsAsync(CancellationToken cancellationToken)
+    {
+        int done = 0;
+        string? token = null;
+        do
+        {
+            Page<JobObligation> page = await checkpoints.ListObligationsAsync(Job, PageSize, token, cancellationToken);
+            foreach (JobObligation obligation in page.Items)
+            {
+                await FinishAsync(obligation, cancellationToken);
+                done++;
+            }
+
+            token = page.ContinuationToken;
+        }
+        while (token is not null && done < MaxPerRun);
+
+        return done;
+    }
+
+    private async Task FinishAsync(JobObligation obligation, CancellationToken cancellationToken)
+    {
+        string[] parts = obligation.Value.Split('|');
+        if (parts.Length != 2 || !QxId.TryParse(obligation.Key, out QxId agentId) || !QxId.TryParse(parts[0], out QxId owner) || !Handle.TryParse(parts[1], out Handle handle))
+        {
+            throw new InvalidOperationException($"Obligation {obligation.Key} of job {Job} is malformed; delete its row once its slot is checked by hand.");
+        }
+
+        // Still held by the agent: the run stopped before the release, so the reservation is listed again and
+        // swept from the start. Bound since: the claim won, and the slot is the agent's.
+        bool held = (await agents.GetByHandleAsync(handle, cancellationToken))?.Value.Id == agentId;
+        if (!held && (await agents.GetAsync(agentId, cancellationToken))?.Value.OwnerId is null)
+        {
+            await owners.ReleaseAgentSlotAsync(owner, agentId, cancellationToken);
+        }
+
+        await checkpoints.SettleObligationAsync(Job, obligation.Key, cancellationToken);
     }
 
     private static (DateTimeOffset Cutoff, string Token) Parse(string position)

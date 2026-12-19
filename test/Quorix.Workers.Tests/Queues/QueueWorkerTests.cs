@@ -72,16 +72,16 @@ public sealed class QueueWorkerTests
         using WorkerHost host = new();
         NodeRef owner = new(NodeType.Owner, NewId());
         IVisibilityOutbox outbox = host.Resolve<IVisibilityOutbox>();
-        VersionToken mark = await outbox.MarkAsync(owner, host.Time.GetUtcNow(), Ct);
+        VisibilityMark mark = await outbox.MarkAsync(owner, null, true, host.Time.GetUtcNow(), Ct);
         InMemoryVisibilityQueue queue = host.Resolve<InMemoryVisibilityQueue>();
-        await queue.EnqueueAsync(VisibilityWork.Start(owner, mark), null, Ct);
+        await queue.EnqueueAsync(new VisibilityWork(mark, true, null), null, Ct);
 
         // Act
         int received = await host.VisibilityWorker().ProcessBatchAsync(Ct);
 
         // Assert
         received.ShouldBe(1);
-        (await outbox.GetAsync(owner, Ct)).ShouldBeNull();
+        (await outbox.GetAsync(owner, null, Ct)).ShouldBeNull();
         (await queue.ReceiveAsync(32, TimeSpan.Zero, Ct)).ShouldBeEmpty();
         host.Logs.Entries.ShouldContain(e => e.EventId == 4010 && e.Message.Contains("settled", StringComparison.Ordinal));
     }

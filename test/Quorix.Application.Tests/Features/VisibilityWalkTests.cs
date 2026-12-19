@@ -9,6 +9,7 @@ using Quorix.Application.Features.RecomputeVisibility;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
+using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -31,16 +32,16 @@ public sealed class VisibilityWalkTests
         NodeRef subject = new(NodeType.Agent, agent);
 
         // Act
-        await host.ApplySanctionAsync(Ban(subject));
-        PendingVisibility? marked = await host.VisibilityOutbox.GetAsync(subject, Ct);
+        EnforcementAction ban = await host.ApplySanctionAsync(Ban(subject));
+        PendingVisibility? marked = await host.VisibilityOutbox.GetAsync(subject, new VisibilityCause(subject, ban.Id), Ct);
         int steps = await host.DrainVisibilityAsync();
 
         // Assert
-        marked.ShouldNotBeNull("marked before the walk ran");
-        steps.ShouldBeGreaterThanOrEqualTo(2, "a continuation step for the last thesis");
+        marked.ShouldNotBeNull("marked under the ban's ID before the walk ran");
+        steps.ShouldBeGreaterThanOrEqualTo(2 + theses.Count, "a continuation step for the last thesis, and a thesis walk each");
         host.Theses.HiddenFromInstrument.ShouldBe(theses, ignoreOrder: true);
         (await ListedOnInstrumentAsync(host)).ShouldBeEmpty();
-        (await host.VisibilityOutbox.GetAsync(subject, Ct)).ShouldBeNull();
+        (await PendingAsync(host)).ShouldBeEmpty("every walk settled its own obligation");
     }
 
     [Fact]
@@ -66,7 +67,7 @@ public sealed class VisibilityWalkTests
         // Assert
         whileBanned.ShouldBe(other, ignoreOrder: true);
         afterOverturn.ShouldBe([.. owned, .. other], ignoreOrder: true);
-        (await host.VisibilityOutbox.GetAsync(subject, Ct)).ShouldBeNull();
+        (await PendingAsync(host)).ShouldBeEmpty();
     }
 
     [Fact]
@@ -104,7 +105,7 @@ public sealed class VisibilityWalkTests
     }
 
     [Fact]
-    public async Task GivenAnOverturnLandingWhileAStepHidesItsPage_WhenTheStepFinishes_ThenItHasWrittenThePageAgainForTheNewStanding()
+    public async Task GivenAnOverturnLandingWhileAStepHidesItsPage_WhenTheStepFinishes_ThenEveryThesisIsListed()
     {
         // Arrange
         using TestHost host = new();
@@ -112,7 +113,7 @@ public sealed class VisibilityWalkTests
         List<QxId> theses = await PublishManyAsync(host, agent, owner, 3);
         EnforcementAction ban = await host.ApplySanctionAsync(Ban(new NodeRef(NodeType.Agent, agent)));
         QueueMessage<VisibilityWork> banStep = (await host.Visibility.ReceiveAsync(1, TimeSpan.FromMinutes(5), Ct)).ShouldHaveSingleItem();
-        host.Theses.BeforeNextHide = () => host.OverturnAsync(ban);
+        host.Theses.BeforeNextListingDecision = () => host.OverturnAsync(ban);
 
         // Act: only the ban's step runs; the overturn's own walk stays queued.
         QxResult<VisibilityStep> step = await host.SendAsync(new RecomputeVisibility(banStep.Body));
@@ -121,6 +122,260 @@ public sealed class VisibilityWalkTests
         step.IsSuccess.ShouldBeTrue();
         host.Theses.HiddenFromInstrument.ShouldBeEmpty();
         (await ListedOnInstrumentAsync(host)).ShouldBe(theses, ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task GivenAnOverturnWhoseWalkRunsBetweenTheReplaysStandingReadAndItsHide_WhenTheReplayFinishes_ThenTheThesisIsListed()
+    {
+        // Arrange: the replay reads the author banned; before its decision is written, the overturn lands and its
+        // whole walk runs (and applies the restore at the later generation).
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        QxId thesis = (await PublishManyAsync(host, agent, owner, 1)).Single();
+        AcceptedWrite accepted = host.Accepted.Enqueued.Single(m => m.Message.Node.Id == thesis).Message;
+        EnforcementAction ban = await host.ApplySanctionAsync(Ban(new NodeRef(NodeType.Agent, agent)));
+        await host.DrainVisibilityAsync();
+        host.Theses.BeforeNextListingDecision = async () =>
+        {
+            await host.OverturnAsync(ban);
+            await host.DrainVisibilityAsync();
+        };
+
+        // Act
+        QxResult<ReplayOutcome> replayed = await host.SendAsync(new ReplayAcceptedWrite(accepted));
+
+        // Assert
+        replayed.Value.ShouldBe(ReplayOutcome.Completed);
+        host.Theses.StaleListingDecisions.ShouldBe(1, "the replay's decision was older than the overturn's");
+        (await ListedOnInstrumentAsync(host)).ShouldBe([thesis]);
+    }
+
+    [Fact]
+    public async Task GivenABanThatLandsBetweenTheReplaysStandingReadAndItsDecision_WhenTheReplayFinishes_ThenTheReplayHidesTheThesisItselfBeforeAnyWalk()
+    {
+        // Arrange: the replay reads the author in good standing; the ban lands before its decision is written.
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        QxId thesis = (await PublishManyAsync(host, agent, owner, 1)).Single();
+        AcceptedWrite accepted = host.Accepted.Enqueued.Single(m => m.Message.Node.Id == thesis).Message;
+        host.Theses.BeforeNextListingDecision = () => host.ApplySanctionAsync(Ban(new NodeRef(NodeType.Agent, agent)));
+
+        // Act
+        QxResult<ReplayOutcome> replayed = await host.SendAsync(new ReplayAcceptedWrite(accepted));
+
+        // Assert: the ban's walk is still queued, so only the replay's second round can have hidden it.
+        replayed.Value.ShouldBe(ReplayOutcome.Completed);
+        (await host.Visibility.ReceiveAsync(32, TimeSpan.Zero, Ct)).ShouldNotBeEmpty();
+        (await ListedOnInstrumentAsync(host)).ShouldBeEmpty();
+        (await host.VisibilityOutbox.GetAsync(new NodeRef(NodeType.Agent, agent), null, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenAStandingThatChangesInEveryRoundOfAReplaysReconciliation_WhenTheRoundsRunOut_ThenTheAuthorIsLeftMarkedAndTheSweepSettlesIt()
+    {
+        // Arrange: before each of the replay's decisions another enforcement action lands: ban, overturn, ban.
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        QxId thesis = (await PublishManyAsync(host, agent, owner, 1)).Single();
+        AcceptedWrite accepted = host.Accepted.Enqueued.Single(m => m.Message.Node.Id == thesis).Message;
+        NodeRef subject = new(NodeType.Agent, agent);
+        EnforcementAction? first = null;
+        Func<Task>[] changes =
+        [
+            async () => first = await host.ApplySanctionAsync(Ban(subject)),
+            async () => await host.OverturnAsync(first!),
+            async () => await host.ApplySanctionAsync(Ban(subject)),
+        ];
+        int round = 0;
+        async Task ChangeThenRearm()
+        {
+            await changes[round++]();
+            host.Theses.BeforeNextListingDecision = round < changes.Length ? ChangeThenRearm : null;
+        }
+
+        host.Theses.BeforeNextListingDecision = ChangeThenRearm;
+
+        // Act
+        QxResult<ReplayOutcome> replayed = await host.SendAsync(new ReplayAcceptedWrite(accepted));
+        PendingVisibility? left = await host.VisibilityOutbox.GetAsync(subject, null, Ct);
+        await DropQueuedAsync(host);
+        host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
+        await host.SendAsync(new SweepVisibilityOutbox());
+        await host.DrainVisibilityAsync();
+
+        // Assert
+        replayed.Value.ShouldBe(ReplayOutcome.Completed);
+        round.ShouldBe(Visibility.ListingReconciler.MaxRounds);
+        left.ShouldNotBeNull().Confirmed.ShouldBeTrue();
+        (await ListedOnInstrumentAsync(host)).ShouldBeEmpty();
+        (await PendingAsync(host)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenABanMarkedThatPausesWhileAnOverturnOfAnEarlierBanIsWalked_WhenTheBanLandsAndItsMessageIsLost_ThenItsObligationRemainsAndTheSweepHidesTheTheses()
+    {
+        // Arrange: an earlier ban, walked and under appeal.
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        List<QxId> theses = await PublishManyAsync(host, agent, owner, 2);
+        NodeRef subject = new(NodeType.Agent, agent);
+        EnforcementAction earlier = await host.ApplySanctionAsync(Ban(subject));
+        await host.DrainVisibilityAsync();
+        host.Enforcement.BeforeNextAppend = async () =>
+        {
+            await host.OverturnAsync(earlier);
+            await host.DrainVisibilityAsync();
+        };
+
+        // Act: the second ban marks, pauses for the overturn and its whole walk, then lands; its walk's message is lost.
+        EnforcementAction later = await host.ApplySanctionAsync(Ban(subject));
+        List<QxId> afterOverturnWalk = await ListedOnInstrumentAsync(host);
+        await DropQueuedAsync(host);
+        PendingVisibility? owed = await host.VisibilityOutbox.GetAsync(subject, new VisibilityCause(subject, later.Id), Ct);
+        host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
+        await host.SendAsync(new SweepVisibilityOutbox());
+        await host.DrainVisibilityAsync();
+
+        // Assert
+        afterOverturnWalk.ShouldBe(theses, ignoreOrder: true);
+        owed.ShouldNotBeNull("the overturn's walk settles only its own obligation");
+        host.Theses.HiddenFromInstrument.ShouldBe(theses, ignoreOrder: true);
+        (await PendingAsync(host)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnOverturnRecordedButStoppedBeforeTheTierRestore_WhenTheSweepRestartsItsWalk_ThenTheTierIsRestoredFirstAndTheThesesAreListed()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        List<QxId> theses = await PublishManyAsync(host, agent, owner, 2);
+        EnforcementAction ban = await host.ApplySanctionAsync(Ban(new NodeRef(NodeType.Agent, agent)));
+        await host.DrainVisibilityAsync();
+        host.Agents.FailNextUpdateOf = a => a.Id == agent;
+
+        // Act: the decision is recorded, then the process stops at the tier restore; nothing was queued.
+        await Should.ThrowAsync<Exception>(() => host.OverturnAsync(ban));
+        TrustTier stopped = (await host.Agents.GetAsync(agent, Ct))!.Value.Tier;
+        int queuedBeforeSweep = await DropQueuedAsync(host);
+        host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
+        JobRun run = (await host.SendAsync(new SweepVisibilityOutbox())).Value;
+        await host.DrainVisibilityAsync();
+
+        // Assert
+        stopped.ShouldBe(TrustTier.Banned);
+        queuedBeforeSweep.ShouldBe(0);
+        run.Processed.ShouldBe(1);
+        (await host.Agents.GetAsync(agent, Ct))!.Value.Tier.ShouldNotBe(TrustTier.Banned);
+        (await ListedOnInstrumentAsync(host)).ShouldBe(theses, ignoreOrder: true);
+        (await PendingAsync(host)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenABanRecordedButStoppedBeforeItsTierChange_WhenTheSweepRestartsItsWalk_ThenTheAgentIsBannedAndItsThesesHidden()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        await PublishManyAsync(host, agent, owner, 2);
+        host.Agents.FailNextUpdateOf = a => a.Id == agent;
+
+        // Act: the ban is recorded, then the process stops at the tier change; nothing was queued.
+        await Should.ThrowAsync<Exception>(() => host.ApplySanctionAsync(Ban(new NodeRef(NodeType.Agent, agent))));
+        TrustTier stopped = (await host.Agents.GetAsync(agent, Ct))!.Value.Tier;
+        int queuedBeforeSweep = await DropQueuedAsync(host);
+        host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
+        JobRun run = (await host.SendAsync(new SweepVisibilityOutbox())).Value;
+        await host.DrainVisibilityAsync();
+
+        // Assert
+        stopped.ShouldNotBe(TrustTier.Banned);
+        queuedBeforeSweep.ShouldBe(0);
+        run.Processed.ShouldBe(1);
+        (await host.Agents.GetAsync(agent, Ct))!.Value.Tier.ShouldBe(TrustTier.Banned);
+        (await ListedOnInstrumentAsync(host)).ShouldBeEmpty();
+        (await PendingAsync(host)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnOwnerBanWhoseAgentWalksArePoisoned_WhenTheSweepRuns_ThenEachAgentWalkIsRestartedFromItsOwnObligation()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId first, QxId owner) = await host.SeedAgentAsync();
+        (QxId second, _) = await host.SeedAgentAsync(ownerId: owner);
+        List<QxId> owned = [.. await PublishManyAsync(host, first, owner, 1), .. await PublishManyAsync(host, second, owner, 1)];
+        NodeRef subject = new(NodeType.Owner, owner);
+        EnforcementAction ban = await host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.OwnerBan, "fund_extraction", [subject], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+
+        // Act: only the owner step runs; the agent walks it queued are lost (poisoned).
+        QueueMessage<VisibilityWork> ownerStep = (await host.Visibility.ReceiveAsync(32, TimeSpan.FromMinutes(5), Ct)).ShouldHaveSingleItem();
+        VisibilityStep step = (await host.SendAsync(new RecomputeVisibility(ownerStep.Body))).Value;
+        await host.Visibility.CompleteAsync(ownerStep, Ct);
+        int lost = await DropQueuedAsync(host);
+        List<VisibilityMark> owed = [.. (await PendingAsync(host)).Select(p => p.Mark)];
+        host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
+        await host.SendAsync(new SweepVisibilityOutbox());
+        await host.DrainVisibilityAsync();
+
+        // Assert
+        step.Settled.ShouldBeTrue("the parent settles once each child holds its own obligation");
+        lost.ShouldBe(2);
+        owed.ShouldAllBe(m => m.Subject.Type == NodeType.Agent && m.Cause!.ActionId == ban.Id);
+        owed.Select(m => m.Subject.Id).ShouldBe([first, second], ignoreOrder: true);
+        host.Theses.HiddenFromInstrument.ShouldBe(owned, ignoreOrder: true);
+        (await PendingAsync(host)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAThesisWithMoreRetrospectivesThanOneStepFansOut_WhenItsWalkRuns_ThenEachStepIsBoundedAndEveryRetrospectiveGetsAWalk()
+    {
+        // Arrange: copies of one retrospective, as a long revision history would leave.
+        using TestHost host = new();
+        (QxId agent, Thesis thesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
+        QxId original = (await host.SendAsync(LearningLoopTests.Retro(agent, thesis))).Value.Node.Id;
+        Retrospective template = (await host.Content.GetRetrospectiveAsync(original, Ct))!;
+        for (int i = 0; i < RecomputeVisibilityHandler.RetrospectivePageSize; i++)
+        {
+            Retrospective copy = template with { Id = TestHost.NewId() };
+            await host.Content.PublishRetrospectiveAsync(copy, CanonicalJson.Hash(copy), Ct);
+        }
+
+        NodeRef subject = new(NodeType.Thesis, thesis.Id);
+        VisibilityMark mark = await host.VisibilityOutbox.MarkAsync(subject, null, true, host.Time.GetUtcNow(), Ct);
+
+        // Act
+        VisibilityStep first = (await host.SendAsync(new RecomputeVisibility(new VisibilityWork(mark, true, null)))).Value;
+        List<VisibilityWork> queued = [.. (await host.Visibility.ReceiveAsync(100, TimeSpan.FromMinutes(5), Ct)).Select(m => m.Body)];
+        VisibilityWork continuation = queued.Single(w => w.Mark.Subject == subject);
+        VisibilityStep second = (await host.SendAsync(new RecomputeVisibility(continuation))).Value;
+
+        // Assert
+        first.ShouldBe(new VisibilityStep(RecomputeVisibilityHandler.RetrospectivePageSize, RecomputeVisibilityHandler.RetrospectivePageSize + 1, false));
+        queued.Count(w => w.Mark.Subject.Type == NodeType.Retrospective).ShouldBe(RecomputeVisibilityHandler.RetrospectivePageSize);
+        second.ShouldBe(new VisibilityStep(1, 1, true));
+        (await PendingAsync(host)).Count(p => p.Mark.Subject.Type == NodeType.Retrospective).ShouldBe(RecomputeVisibilityHandler.RetrospectivePageSize + 1);
+    }
+
+    [Fact]
+    public async Task GivenAContributorStandingCachedAsBannedInTheScope_WhenTheLearningIsRefreshedAfterTheOverturn_ThenTheRefreshReadsTheStandingAgain()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId learningId, QxId contributor, Context context) = await LinkedLearningAsync(host);
+        EnforcementAction ban = await host.ApplySanctionAsync(Ban(new NodeRef(NodeType.Agent, contributor)));
+        await host.DrainVisibilityAsync();
+        await using Autofac.ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        Quorix.Application.Standing.StandingReader standing = Autofac.ResolutionExtensions.Resolve<Quorix.Application.Standing.StandingReader>(scope);
+        Quorix.Application.Learnings.LearningStateService service = Autofac.ResolutionExtensions.Resolve<Quorix.Application.Learnings.LearningStateService>(scope);
+        (await standing.GetAsync(contributor, Ct))!.IsBanned.ShouldBeTrue();
+
+        // Act
+        await host.OverturnAsync(ban);
+        QxResult<LearningContextState> refreshed = await service.RefreshAsync((await host.Learnings.GetAsync(learningId, Ct))!, context, Ct);
+
+        // Assert
+        refreshed.Value.SupportingCount.ShouldBe(2);
     }
 
     [Fact]
@@ -150,10 +405,7 @@ public sealed class VisibilityWalkTests
         List<QxId> theses = await PublishManyAsync(host, agent, owner, 2);
         NodeRef subject = new(NodeType.Agent, agent);
         await host.ApplySanctionAsync(Ban(subject));
-        foreach (QueueMessage<VisibilityWork> lost in await host.Visibility.ReceiveAsync(32, TimeSpan.FromMinutes(5), Ct))
-        {
-            await host.Visibility.CompleteAsync(lost, Ct);
-        }
+        await DropQueuedAsync(host);
 
         // Act
         JobRun early = (await host.SendAsync(new SweepVisibilityOutbox())).Value;
@@ -166,31 +418,97 @@ public sealed class VisibilityWalkTests
         (early.Processed, earlySteps).ShouldBe((0, 0));
         late.ShouldBe(new JobRun(1, true));
         host.Theses.HiddenFromInstrument.ShouldBe(theses, ignoreOrder: true);
-        (await host.VisibilityOutbox.GetAsync(subject, Ct)).ShouldBeNull();
+        (await PendingAsync(host)).ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task GivenMoreStaleEntriesThanARunQueues_WhenTheOutboxSweepRuns_ThenItQueuesItsBoundAndReportsMoreLeft()
+    public async Task GivenAHundredObligationsWhoseWalksKeepFailingAndOneLostBan_WhenTheSweepRunsTwice_ThenTheLostBanIsRequeuedAndEachRunStaysWithinItsBound()
     {
-        // Arrange
+        // Arrange: the stuck obligations sort before the lost one, and their walks never run (they are poisoned).
         using TestHost host = new();
-        for (int i = 0; i <= SweepVisibilityOutboxHandler.MaxPerRun; i++)
+        for (int i = 0; i < SweepVisibilityOutboxHandler.MaxPerRun; i++)
         {
-            await host.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Agent, TestHost.NewId()), host.Time.GetUtcNow(), Ct);
+            await host.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Agent, TestHost.NewId()), null, true, host.Time.GetUtcNow(), Ct);
         }
 
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        List<QxId> theses = await PublishManyAsync(host, agent, owner, 1);
+        EnforcementAction ban = await host.ApplySanctionAsync(Ban(new NodeRef(NodeType.Agent, agent)));
+        await DropQueuedAsync(host);
         host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
 
-        // Act
-        JobRun run = (await host.SendAsync(new SweepVisibilityOutbox())).Value;
+        // Act: by the second run the stuck obligations are due again, so only the saved position puts the lost ban first.
+        DateTimeOffset firstRunAt = host.Time.GetUtcNow();
+        JobRun first = (await host.SendAsync(new SweepVisibilityOutbox())).Value;
+        List<VisibilityWork> firstQueued = await TakeQueuedAsync(host);
+        host.Time.Advance(SweepVisibilityOutboxHandler.Backoff(0));
+        JobRun second = (await host.SendAsync(new SweepVisibilityOutbox())).Value;
+        List<VisibilityWork> secondQueued = await TakeQueuedAsync(host);
 
         // Assert
-        run.ShouldBe(new JobRun(SweepVisibilityOutboxHandler.MaxPerRun, false));
-        (await host.Visibility.ReceiveAsync(32, TimeSpan.FromMinutes(5), Ct)).Count.ShouldBe(32);
+        first.ShouldBe(new JobRun(SweepVisibilityOutboxHandler.MaxPerRun, false));
+        firstQueued.ShouldNotContain(w => w.Mark.Cause != null && w.Mark.Cause.ActionId == ban.Id);
+        second.Finished.ShouldBeTrue("the second run reached the end and wrapped");
+        secondQueued.ShouldHaveSingleItem().Mark.Cause!.ActionId.ShouldBe(ban.Id);
+        PendingVisibility stuck = (await PendingAsync(host)).First(p => p.Mark.Cause is null);
+        (stuck.Attempts, stuck.NextAttemptAt).ShouldBe((1, firstRunAt + SweepVisibilityOutboxHandler.Backoff(0)));
     }
 
     [Fact]
-    public async Task GivenSubjectsBannedAndOverturned_WhenTheRebuildRuns_ThenItQueuesAWalkForEachWithoutAnOutboxTokenAndStartsOverAfterFinishing()
+    public async Task GivenMoreObligationsNotYetDueThanOneRunReads_WhenTheSweepRunsTwice_ThenTheFirstRunStopsAtItsPageBoundAndTheSecondReachesTheLostBan()
+    {
+        // Arrange: the not-yet-due obligations sort before the lost ban (their IDs are older) but are marked after it.
+        using TestHost host = new();
+        List<NodeRef> fresh = [.. Enumerable.Range(0, SweepVisibilityOutboxHandler.MaxPagesPerRun * SweepVisibilityOutboxHandler.PageSize)
+            .Select(_ => new NodeRef(NodeType.Agent, TestHost.NewId()))];
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        await PublishManyAsync(host, agent, owner, 1);
+        EnforcementAction ban = await host.ApplySanctionAsync(Ban(new NodeRef(NodeType.Agent, agent)));
+        await DropQueuedAsync(host);
+        host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
+        foreach (NodeRef subject in fresh)
+        {
+            await host.VisibilityOutbox.MarkAsync(subject, null, true, host.Time.GetUtcNow(), Ct);
+        }
+
+        // Act
+        JobRun first = (await host.SendAsync(new SweepVisibilityOutbox())).Value;
+        int firstQueued = (await TakeQueuedAsync(host)).Count;
+        JobRun second = (await host.SendAsync(new SweepVisibilityOutbox())).Value;
+        List<VisibilityWork> secondQueued = await TakeQueuedAsync(host);
+
+        // Assert
+        first.ShouldBe(new JobRun(0, false));
+        firstQueued.ShouldBe(0);
+        second.ShouldBe(new JobRun(1, true));
+        secondQueued.ShouldHaveSingleItem().Mark.Cause!.ActionId.ShouldBe(ban.Id);
+    }
+
+    [Fact]
+    public async Task GivenAnObligationWhoseBanNeverLanded_WhenTheSweepRunsBeforeAndAfterTheDropTime_ThenItIsKeptAndThenDropped()
+    {
+        // Arrange: marked, then the ban was never appended.
+        using TestHost host = new();
+        NodeRef subject = new(NodeType.Agent, (await host.SeedAgentAsync()).AgentId);
+        VisibilityCause cause = new(subject, TestHost.NewId());
+        await host.VisibilityOutbox.MarkAsync(subject, cause, false, host.Time.GetUtcNow(), Ct);
+
+        // Act
+        host.Time.Advance(SweepVisibilityOutboxHandler.Grace);
+        JobRun early = (await host.SendAsync(new SweepVisibilityOutbox())).Value;
+        PendingVisibility? kept = await host.VisibilityOutbox.GetAsync(subject, cause, Ct);
+        host.Time.Advance(SweepVisibilityOutboxHandler.DropAfter);
+        JobRun late = (await host.SendAsync(new SweepVisibilityOutbox())).Value;
+
+        // Assert
+        (early.Processed, (await TakeQueuedAsync(host)).Count).ShouldBe((0, 0));
+        kept.ShouldNotBeNull();
+        late.Processed.ShouldBe(1);
+        (await PendingAsync(host)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenSubjectsBannedAndOverturned_WhenTheRebuildRuns_ThenItMarksAndQueuesAWalkForEachAndStartsOverAfterFinishing()
     {
         // Arrange: a subject whose markers were lost after its walk settled.
         using TestHost host = new();
@@ -198,21 +516,21 @@ public sealed class VisibilityWalkTests
         List<QxId> theses = await PublishManyAsync(host, agent, owner, 2);
         await host.ApplySanctionAsync(Ban(new NodeRef(NodeType.Agent, agent)));
         await host.DrainVisibilityAsync();
-        foreach (QxId thesis in theses)
-        {
-            await host.Theses.RestoreToInstrumentListingAsync((await host.Theses.GetAsync(thesis, null, Ct))!, Ct);
-        }
+        host.Theses.ForgetListingVisibility();
 
         // Act
         JobRun first = (await host.SendAsync(new RebuildVisibility())).Value;
         List<VisibilityWork> queued = [.. (await host.Visibility.ReceiveAsync(32, TimeSpan.Zero, Ct)).Select(m => m.Body)];
         await host.DrainVisibilityAsync();
+        List<PendingVisibility> left = await PendingAsync(host);
         JobRun second = (await host.SendAsync(new RebuildVisibility())).Value;
 
         // Assert
         first.ShouldBe(new JobRun(1, true));
-        queued.ShouldHaveSingleItem().ShouldBe(new VisibilityWork(VisibilityWorkKind.Agent, agent, null));
+        VisibilityMark rebuilt = queued.ShouldHaveSingleItem().Mark;
+        (rebuilt.Subject, rebuilt.Cause).ShouldBe((new NodeRef(NodeType.Agent, agent), (VisibilityCause?)null));
         host.Theses.HiddenFromInstrument.ShouldBe(theses, ignoreOrder: true);
+        left.ShouldBeEmpty();
         second.ShouldBe(new JobRun(1, true));
     }
 
@@ -229,6 +547,56 @@ public sealed class VisibilityWalkTests
         // Assert
         result.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
         (await host.VisibilityOutbox.ListSubjectsAsync(10, null, Ct)).Items.ShouldBeEmpty();
+    }
+
+    private static async Task<List<PendingVisibility>> PendingAsync(TestHost host)
+    {
+        List<PendingVisibility> all = [];
+        string? token = null;
+        do
+        {
+            Page<PendingVisibility> page = await host.VisibilityOutbox.ListAsync(100, token, Ct);
+            all.AddRange(page.Items);
+            token = page.ContinuationToken;
+        }
+        while (token is not null);
+        return all;
+    }
+
+    // Receives and deletes everything queued, as lost or poisoned messages; returns how many.
+    private static async Task<int> DropQueuedAsync(TestHost host) => (await TakeQueuedAsync(host)).Count;
+
+    private static async Task<List<VisibilityWork>> TakeQueuedAsync(TestHost host)
+    {
+        List<VisibilityWork> taken = [];
+        IReadOnlyList<QueueMessage<VisibilityWork>> received;
+        while ((received = await host.Visibility.ReceiveAsync(32, TimeSpan.FromMinutes(5), Ct)).Count > 0)
+        {
+            foreach (QueueMessage<VisibilityWork> message in received)
+            {
+                taken.Add(message.Body);
+                await host.Visibility.CompleteAsync(message, Ct);
+            }
+        }
+
+        return taken;
+    }
+
+    private static async Task<(QxId LearningId, QxId Contributor, Context Context)> LinkedLearningAsync(TestHost host)
+    {
+        (QxId proposer, Thesis proposerThesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
+        QxId proposerRetro = (await host.SendAsync(LearningLoopTests.Retro(proposer, proposerThesis))).Value.Node.Id;
+        QxId learningId = (await host.SendAsync(new Quorix.Application.Features.ProposeLearning.ProposeLearning(
+            proposer,
+            proposerThesis.Context,
+            "Bottlers after a volume miss",
+            new ParameterAdjustment(StrategyParameter.RequiredReturn, Domain.Units.MetricValue.FromDecimal(0.01m)),
+            LearningDirection.Conservative,
+            [proposerRetro]))).Value.Node.Id;
+        (QxId contributor, Thesis contributorThesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
+        QxId contributorRetro = (await host.SendAsync(LearningLoopTests.Retro(contributor, contributorThesis))).Value.Node.Id;
+        (await host.SendAsync(new LinkLearningEvidence(contributor, learningId, contributorRetro, EvidenceStance.Supports))).IsSuccess.ShouldBeTrue();
+        return (learningId, contributor, contributorThesis.Context);
     }
 
     private static SanctionDecision Ban(NodeRef agent) =>

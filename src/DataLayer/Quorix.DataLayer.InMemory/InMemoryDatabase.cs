@@ -47,20 +47,20 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<string, (QxId Agent, DateTimeOffset? UnclaimedUntil, VersionToken Token)> Handles { get; } = new(StringComparer.Ordinal);
 
-    /// <summary>Theses taken out of their instrument listing (<see cref="IThesisStore.HideFromInstrumentListingAsync"/>).</summary>
-    internal HashSet<QxId> HiddenFromInstrument { get; } = [];
+    /// <summary>The applied instrument-listing decision and its generation per thesis (<see cref="IThesisStore.SetInstrumentListingVisibilityAsync"/>).</summary>
+    internal Dictionary<QxId, (bool Hidden, long Generation)> ListingVisibility { get; } = [];
 
-    /// <summary>When a restored thesis's instrument listing entry was written again; its agent listing keeps <see cref="ListedAt"/>.</summary>
-    internal Dictionary<QxId, DateTimeOffset> InstrumentListedAt { get; } = [];
-
-    /// <summary>Pending visibility recomputes by subject (<see cref="IVisibilityOutbox"/>).</summary>
-    internal Dictionary<NodeRef, (DateTimeOffset Since, VersionToken Token)> VisibilityOutbox { get; } = [];
+    /// <summary>Pending visibility obligations by key (<see cref="IVisibilityOutbox"/>).</summary>
+    internal Dictionary<string, PendingVisibility> VisibilityOutbox { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Every subject ever marked in the visibility outbox.</summary>
     internal HashSet<NodeRef> VisibilitySubjects { get; } = [];
 
     /// <summary>Scheduled jobs' saved positions (<see cref="IJobCheckpointStore"/>).</summary>
     internal Dictionary<string, (string? Position, VersionToken Token)> JobCheckpoints { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Scheduled jobs' obligations by job and key (<see cref="IJobCheckpointStore.RecordObligationAsync"/>).</summary>
+    internal Dictionary<(string Job, string Key), string> JobObligations { get; } = [];
 
     internal Dictionary<QxId, HashSet<QxId>> AgentSlots { get; } = [];
 

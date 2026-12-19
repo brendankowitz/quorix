@@ -6,55 +6,77 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.DataLayer.InMemory.Stores;
 
-/// <summary>In-memory <see cref="IVisibilityOutbox"/>.</summary>
+/// <summary><see cref="IVisibilityOutbox"/> over the shared <see cref="InMemoryDatabase"/>, keyed as the Azure store keys its rows.</summary>
 public sealed class InMemoryVisibilityOutbox(InMemoryDatabase database) : IVisibilityOutbox
 {
     private readonly InMemoryDatabase _db = database ?? throw new ArgumentNullException(nameof(database));
 
-    public Task<VersionToken> MarkAsync(NodeRef subject, DateTimeOffset at, CancellationToken cancellationToken)
+    public Task<VisibilityMark> MarkAsync(NodeRef subject, VisibilityCause? cause, bool confirmed, DateTimeOffset at, CancellationToken cancellationToken)
     {
         Check(subject);
+        DateTimeOffset utc = new(at.UtcTicks, TimeSpan.Zero);
         lock (_db.Gate)
         {
-            VersionToken token = _db.NextToken();
-            _db.VisibilitySubjects.Add(subject);
-            _db.VisibilityOutbox[subject] = (new DateTimeOffset(at.UtcTicks, TimeSpan.Zero), token);
-            return Task.FromResult(token);
+            string key = Key(subject, cause);
+            PendingVisibility? existing = _db.VisibilityOutbox.GetValueOrDefault(key);
+            VisibilityMark mark = new(subject, cause, existing?.Mark.Generation + 1 ?? VisibilityMark.FirstGeneration());
+            _db.VisibilityOutbox[key] = new PendingVisibility(mark, utc, confirmed || existing?.Confirmed == true, 0, utc, _db.NextToken());
+            if (subject.Type is NodeType.Agent or NodeType.Owner)
+            {
+                _db.VisibilitySubjects.Add(subject);
+            }
+
+            return Task.FromResult(mark);
         }
     }
 
-    public Task<PendingVisibility?> GetAsync(NodeRef subject, CancellationToken cancellationToken)
+    public Task<PendingVisibility?> GetAsync(NodeRef subject, VisibilityCause? cause, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
-            return Task.FromResult(_db.VisibilityOutbox.TryGetValue(subject, out (DateTimeOffset Since, VersionToken Token) entry)
-                ? new PendingVisibility(subject, entry.Since, entry.Token)
-                : null);
+            return Task.FromResult(_db.VisibilityOutbox.GetValueOrDefault(Key(subject, cause)));
         }
     }
 
-    public Task<bool> CompleteAsync(NodeRef subject, VersionToken expected, CancellationToken cancellationToken)
+    public Task<bool> CompleteAsync(VisibilityMark mark, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(mark);
         lock (_db.Gate)
         {
-            bool settled = _db.VisibilityOutbox.TryGetValue(subject, out (DateTimeOffset Since, VersionToken Token) entry)
-                && entry.Token == expected
-                && _db.VisibilityOutbox.Remove(subject);
+            string key = Key(mark.Subject, mark.Cause);
+            bool settled = _db.VisibilityOutbox.TryGetValue(key, out PendingVisibility? pending)
+                && pending.Mark.Generation == mark.Generation
+                && _db.VisibilityOutbox.Remove(key);
             return Task.FromResult(settled);
         }
     }
 
-    public Task<IReadOnlyList<PendingVisibility>> ListAsync(DateTimeOffset markedBefore, int limit, CancellationToken cancellationToken)
+    public Task<bool> DeferAsync(PendingVisibility pending, DateTimeOffset nextAttemptAt, CancellationToken cancellationToken)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentNullException.ThrowIfNull(pending);
         lock (_db.Gate)
         {
-            return Task.FromResult<IReadOnlyList<PendingVisibility>>([.. _db.VisibilityOutbox
-                .Where(e => e.Value.Since <= markedBefore)
-                .OrderBy(e => e.Value.Since)
-                .ThenBy(e => e.Key.ToString(), StringComparer.Ordinal)
-                .Take(limit)
-                .Select(e => new PendingVisibility(e.Key, e.Value.Since, e.Value.Token))]);
+            string key = Key(pending.Mark.Subject, pending.Mark.Cause);
+            if (!_db.VisibilityOutbox.TryGetValue(key, out PendingVisibility? stored) || stored.Version != pending.Version)
+            {
+                return Task.FromResult(false);
+            }
+
+            _db.VisibilityOutbox[key] = stored with
+            {
+                Attempts = stored.Attempts + 1,
+                NextAttemptAt = new DateTimeOffset(nextAttemptAt.UtcTicks, TimeSpan.Zero),
+                Version = _db.NextToken(),
+            };
+            return Task.FromResult(true);
+        }
+    }
+
+    public Task<Page<PendingVisibility>> ListAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(Paging.Read("visibility-outbox", _db.VisibilityOutbox.Select(e => (e.Key, e.Value)), limit, continuationToken));
         }
     }
 
@@ -66,11 +88,15 @@ public sealed class InMemoryVisibilityOutbox(InMemoryDatabase database) : IVisib
         }
     }
 
-    internal static void Check(NodeRef subject)
+    // The Azure row key: subject, then the cause's subject and action, or "-" for none.
+    private static string Key(NodeRef subject, VisibilityCause? cause) =>
+        cause is null ? $"{subject}|-" : $"{subject}|{cause.Subject}|{cause.ActionId}";
+
+    private static void Check(NodeRef subject)
     {
-        if (subject.Type is not (NodeType.Agent or NodeType.Owner))
+        if (!VisibilityWork.IsWalkable(subject.Type))
         {
-            throw new ArgumentException("Visibility is recomputed for agents and owners only.", nameof(subject));
+            throw new ArgumentException("Visibility is recomputed for owners, agents, theses and retrospectives only.", nameof(subject));
         }
     }
 }

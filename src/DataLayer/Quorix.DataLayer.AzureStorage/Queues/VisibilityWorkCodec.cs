@@ -8,8 +8,9 @@ using Quorix.Domain.Storage;
 namespace Quorix.DataLayer.AzureStorage.Queues;
 
 /// <summary>
-/// <see cref="VisibilityWork"/> as <c>{"k":2,"i":"…","c":"…","o":"…"}</c>: the kind as its small integer, the ID,
-/// and the continuation token and outbox token when present.
+/// <see cref="VisibilityWork"/> as <c>{"s":"ag_…","g":1,"cs":"…","ca":"…","f":true,"c":"…"}</c>: the mark's
+/// subject, generation and cause (when it has one), whether the walk is confirmed, and the continuation token when
+/// present.
 /// </summary>
 public sealed class VisibilityWorkCodec : IQueueMessageCodec<VisibilityWork>
 {
@@ -20,16 +21,18 @@ public sealed class VisibilityWorkCodec : IQueueMessageCodec<VisibilityWork>
         using (Utf8JsonWriter writer = new(stream))
         {
             writer.WriteStartObject();
-            writer.WriteNumber("k", (int)message.Kind);
-            writer.WriteString("i", message.Id.ToString());
+            writer.WriteString("s", message.Mark.Subject.ToString());
+            writer.WriteNumber("g", message.Mark.Generation);
+            if (message.Mark.Cause is { } cause)
+            {
+                writer.WriteString("cs", cause.Subject.ToString());
+                writer.WriteString("ca", cause.ActionId.ToString());
+            }
+
+            writer.WriteBoolean("f", message.Confirmed);
             if (message.ContinuationToken is { } token)
             {
                 writer.WriteString("c", token);
-            }
-
-            if (message.Outbox is { } outbox)
-            {
-                writer.WriteString("o", outbox.Value);
             }
 
             writer.WriteEndObject();
@@ -45,19 +48,21 @@ public sealed class VisibilityWorkCodec : IQueueMessageCodec<VisibilityWork>
         {
             using JsonDocument document = JsonDocument.Parse(text);
             JsonElement root = document.RootElement;
-            VisibilityWorkKind kind = (VisibilityWorkKind)root.GetProperty("k").GetInt32();
-            if (!Enum.IsDefined(kind))
+            NodeRef subject = NodeRef.Parse(root.GetProperty("s").GetString()!);
+            if (!VisibilityWork.IsWalkable(subject.Type))
             {
-                throw new FormatException("The kind is unknown.");
+                throw new FormatException("The subject cannot be walked.");
             }
 
+            VisibilityCause? cause = root.TryGetProperty("cs", out JsonElement causeSubject)
+                ? new VisibilityCause(
+                    NodeRef.Parse(causeSubject.GetString()!),
+                    QxId.TryParse(root.GetProperty("ca").GetString(), out QxId action) ? action : throw new FormatException("The cause's action ID is malformed."))
+                : null;
             return new VisibilityWork(
-                kind,
-                QxId.TryParse(root.GetProperty("i").GetString(), out QxId id) ? id : throw new FormatException("The ID is malformed."),
-                root.TryGetProperty("c", out JsonElement token) ? token.GetString() : null)
-            {
-                Outbox = root.TryGetProperty("o", out JsonElement outbox) ? new VersionToken(outbox.GetString()!) : null,
-            };
+                new VisibilityMark(subject, cause, root.GetProperty("g").GetInt64()),
+                root.GetProperty("f").GetBoolean(),
+                root.TryGetProperty("c", out JsonElement token) ? token.GetString() : null);
         }
         catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or KeyNotFoundException or ArgumentException)
         {

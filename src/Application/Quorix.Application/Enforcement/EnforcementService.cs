@@ -17,11 +17,12 @@ namespace Quorix.Application.Enforcement;
 /// banned). Standing is computed from the log, so a failed side effect never weakens a sanction.
 /// </summary>
 /// <remarks>
-/// A ban or its overturn also owes a visibility recompute (the instrument listing and the learning states its
-/// subject's content feeds; see <c>RecomputeVisibility</c>). The subject is marked in
-/// <see cref="IVisibilityOutbox"/> before the action is recorded and the walk is queued after the effects, so a
-/// crash in between leaves the mark pending for the outbox sweep to queue again. The mark and the action are two
-/// writes, not one transaction: a mark whose action never lands costs one walk that changes nothing.
+/// A ban or its overturn also owes a visibility walk (the instrument listing and the learning states its
+/// subject's content feeds; see <c>RecomputeVisibility</c>). Before the action is recorded, the subject is marked in
+/// <see cref="IVisibilityOutbox"/> under that action's ID, so obligations of different actions never settle each
+/// other; after the effects, the walk is queued. A crash in between leaves the obligation for the outbox sweep,
+/// which first finishes the action's recorded effects (<see cref="FinishRecordedEffectsAsync"/>) and only then
+/// queues the walk; an obligation whose action never landed is dropped once it is old enough.
 /// </remarks>
 public sealed class EnforcementService(
     IEnforcementStore enforcement,
@@ -113,7 +114,7 @@ public sealed class EnforcementService(
             PriorAgentTiers = priorAgentTiers.ToImmutable(),
         };
 
-        VersionToken? mark = await MarkVisibilityAsync(action.Step, action.Subject, cancellationToken);
+        VisibilityMark? mark = await MarkVisibilityAsync(action.Step, action.Subject, action.Id, cancellationToken);
         if (await enforcement.AppendAsync(action, cancellationToken) == WriteOutcome.Conflict)
         {
             return QxResult.Failure<EnforcementAction>(QxError.DataIntegrity(
@@ -132,7 +133,7 @@ public sealed class EnforcementService(
             }
         }
 
-        await QueueVisibilityAsync(action.Subject, mark, cancellationToken);
+        await QueueVisibilityAsync(mark, cancellationToken);
         return QxResult.Success(action);
     }
 
@@ -166,27 +167,9 @@ public sealed class EnforcementService(
             return QxResult.Success(recorded);
         }
 
-        VersionToken? mark = await MarkVisibilityAsync(recorded.Step, recorded.Subject, cancellationToken);
-        if (recorded.Step == SanctionStep.AgentBan)
-        {
-            await BanAgentAsync(recorded.Subject.Id, cancellationToken);
-        }
-        else if (recorded.Step == SanctionStep.OwnerBan)
-        {
-            // Only agents in the recorded snapshot: an overturn restores exactly those. An agent whose
-            // claim bound it to the owner after the snapshot keeps its stored tier and keys; it is banned
-            // anyway, because standing counts the owner's ban, and an overturn leaves it as it was.
-            HashSet<QxId> snapshot = [.. recorded.PriorAgentTiers.Select(p => p.AgentId)];
-            await foreach (QxId agentId in OwnerAgentsAsync(recorded.Subject.Id, cancellationToken))
-            {
-                if (snapshot.Contains(agentId))
-                {
-                    await BanAgentAsync(agentId, cancellationToken);
-                }
-            }
-        }
-
-        await QueueVisibilityAsync(recorded.Subject, mark, cancellationToken);
+        VisibilityMark? mark = await MarkVisibilityAsync(recorded.Step, recorded.Subject, recorded.Id, cancellationToken);
+        await BanEffectsAsync(recorded, cancellationToken);
+        await QueueVisibilityAsync(mark, cancellationToken);
         return QxResult.Success(recorded);
     }
 
@@ -346,10 +329,12 @@ public sealed class EnforcementService(
             return QxResult.Failure<EnforcementAction>(QxError.Forbidden("An appeal must be decided by a reviewer who was not involved in the original decision."));
         }
 
-        // Marked before the decision is recorded: a crash right after it leaves the overturn's walk owed.
+        // Marked under the decision's own ID before it is recorded: a crash right after it leaves the overturn's walk
+        // owed, and a decision that loses to another reviewer leaves an obligation the sweep drops.
+        QxId decisionId = ids.NewId();
         if (overturn)
         {
-            await MarkVisibilityAsync(current.Step, current.Subject, cancellationToken);
+            await MarkVisibilityAsync(current.Step, current.Subject, decisionId, cancellationToken);
         }
 
         EnforcementAction outcome = current with
@@ -360,7 +345,7 @@ public sealed class EnforcementService(
         };
         // One successor per action: of two reviewers deciding at once, the first reserved wins. The other
         // is refused, unless it is the same reviewer sending the same decision again (a retry).
-        QxResult<EnforcementAction> superseded = await SupersedeAsync(current, outcome, cancellationToken);
+        QxResult<EnforcementAction> superseded = await SupersedeAsync(current, outcome with { Id = decisionId }, cancellationToken);
         if (!superseded.IsSuccess)
         {
             return superseded;
@@ -422,7 +407,42 @@ public sealed class EnforcementService(
             return;
         }
 
-        VersionToken? mark = await MarkVisibilityAsync(decided.Step, decided.Subject, cancellationToken);
+        VisibilityMark? mark = await MarkVisibilityAsync(decided.Step, decided.Subject, decided.Id, cancellationToken);
+        await RestoreTiersAsync(decided, cancellationToken);
+        await QueueVisibilityAsync(mark, cancellationToken);
+    }
+
+    /// <summary>
+    /// Finishes the recorded effects of <paramref name="cause"/>'s action, as they stand now: the tiers an overturn
+    /// restores when the chain's latest link is an overturn, or the bans when it is a ban still in force. Idempotent.
+    /// The visibility walk and the outbox sweep run it before walking, so a walk never reads a standing that an
+    /// interrupted overturn left half done.
+    /// </summary>
+    /// <returns>False when the action is not recorded (it may never land).</returns>
+    public async Task<bool> FinishRecordedEffectsAsync(VisibilityCause cause, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(cause);
+        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, cause.Subject, cancellationToken);
+        if (!history.Any(a => a.Id == cause.ActionId))
+        {
+            return false;
+        }
+
+        EnforcementAction link = CurrentLink(history, cause.ActionId);
+        if (link.Appeal == AppealState.Overturned)
+        {
+            await RestoreTiersAsync(link, cancellationToken);
+        }
+        else if (StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Id == link.Id))
+        {
+            await BanEffectsAsync(link, cancellationToken);
+        }
+
+        return true;
+    }
+
+    private async Task RestoreTiersAsync(EnforcementAction decided, CancellationToken cancellationToken)
+    {
         if (decided.Step == SanctionStep.AgentBan)
         {
             await RestoreTierAsync(decided.Subject.Id, decided.PriorTier ?? TrustTier.Probation, cancellationToken);
@@ -434,22 +454,43 @@ public sealed class EnforcementService(
                 await RestoreTierAsync(prior.AgentId, prior.Tier, cancellationToken);
             }
         }
-
-        await QueueVisibilityAsync(decided.Subject, mark, cancellationToken);
     }
 
-    // Bans change what readers may see of the subject's content; other steps do not (a quarantine is flagged in
-    // place, never hidden). Returns the mark's token, or null when the step owes no recompute.
-    private async Task<VersionToken?> MarkVisibilityAsync(SanctionStep step, NodeRef subject, CancellationToken cancellationToken) =>
+    // Only agents in the recorded snapshot: an overturn restores exactly those. An agent whose claim bound it to the
+    // owner after the snapshot keeps its stored tier and keys; it is banned anyway, because standing counts the
+    // owner's ban, and an overturn leaves it as it was.
+    private async Task BanEffectsAsync(EnforcementAction ban, CancellationToken cancellationToken)
+    {
+        if (ban.Step == SanctionStep.AgentBan)
+        {
+            await BanAgentAsync(ban.Subject.Id, cancellationToken);
+        }
+        else if (ban.Step == SanctionStep.OwnerBan)
+        {
+            HashSet<QxId> snapshot = [.. ban.PriorAgentTiers.Select(p => p.AgentId)];
+            await foreach (QxId agentId in OwnerAgentsAsync(ban.Subject.Id, cancellationToken))
+            {
+                if (snapshot.Contains(agentId))
+                {
+                    await BanAgentAsync(agentId, cancellationToken);
+                }
+            }
+        }
+    }
+
+    // Bans and their overturns change what readers may see of the subject's content; other steps do not (a
+    // quarantine is flagged in place, never hidden). Returns the obligation, or null when the step owes no walk.
+    private async Task<VisibilityMark?> MarkVisibilityAsync(SanctionStep step, NodeRef subject, QxId actionId, CancellationToken cancellationToken) =>
         step is SanctionStep.AgentBan or SanctionStep.OwnerBan
-            ? await visibility.MarkAsync(subject, timeProvider.GetUtcNow(), cancellationToken)
+            ? await visibility.MarkAsync(subject, new VisibilityCause(subject, actionId), false, timeProvider.GetUtcNow(), cancellationToken)
             : null;
 
-    private async Task QueueVisibilityAsync(NodeRef subject, VersionToken? mark, CancellationToken cancellationToken)
+    // Queued after the effects, so the walk starts confirmed.
+    private async Task QueueVisibilityAsync(VisibilityMark? mark, CancellationToken cancellationToken)
     {
         if (mark is not null)
         {
-            await visibilityQueue.EnqueueAsync(VisibilityWork.Start(subject, mark), null, cancellationToken);
+            await visibilityQueue.EnqueueAsync(new VisibilityWork(mark, true, null), null, cancellationToken);
         }
     }
 
@@ -485,13 +526,13 @@ public sealed class EnforcementService(
         throw new InvalidOperationException($"Could not restore agent {agentId} after {MaxUpdateAttempts} attempts; the overturn is recorded and standing no longer counts the ban; send the same decision again to complete it.");
     }
 
-    // Returns the link that won: ours, or one another caller reserved first. Callers check which.
     // Returns the link that won: ours, or one another caller reserved first. Callers check which. A
-    // different action already stored under the winner's ID means the log disagrees with itself.
+    // different action already stored under the winner's ID means the log disagrees with itself. The new link
+    // keeps an ID the caller set on it (one it marked for), and otherwise gets a fresh one.
     private async Task<QxResult<EnforcementAction>> SupersedeAsync(EnforcementAction current, EnforcementAction next, CancellationToken cancellationToken)
     {
         SuccessorAppend appended = await enforcement.AppendSuccessorAsync(
-            next with { Id = ids.NewId(), Supersedes = current.Id, RulesVersion = rules.CurrentVersion },
+            next with { Id = next.Id == current.Id ? ids.NewId() : next.Id, Supersedes = current.Id, RulesVersion = rules.CurrentVersion },
             cancellationToken);
         return appended.Outcome == WriteOutcome.Conflict
             ? QxResult.Failure<EnforcementAction>(QxError.DataIntegrity(

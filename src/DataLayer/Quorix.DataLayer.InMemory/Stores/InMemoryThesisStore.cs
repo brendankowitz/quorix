@@ -70,37 +70,30 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
             return Task.FromResult(Paging.Read(
                 $"theses-by-instrument:{instrument}",
                 Latest()
-                    .Where(t => t.Instrument == instrument && !_db.HiddenFromInstrument.Contains(t.Id))
-                    .Select(t => (OrderKeys.ReverseTime(t.Id), new Listed<Thesis>(t, _db.InstrumentListedAt.GetValueOrDefault(t.Id, _db.ListedAt[t.Id])))),
+                    .Where(t => t.Instrument == instrument && !(_db.ListingVisibility.TryGetValue(t.Id, out (bool Hidden, long Generation) state) && state.Hidden))
+                    .Select(Keyed),
                 limit,
                 continuationToken));
         }
     }
 
-    public Task HideFromInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken)
+    public Task<ListingVisibilityResult> SetInstrumentListingVisibilityAsync(Thesis thesis, bool hidden, long generation, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(thesis);
         lock (_db.Gate)
         {
-            _db.HiddenFromInstrument.Add(thesis.Id);
-        }
-
-        return Task.CompletedTask;
-    }
-
-    public Task RestoreToInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(thesis);
-        lock (_db.Gate)
-        {
-            // A new entry, as the Azure store writes one: listed from now.
-            if (_db.HiddenFromInstrument.Remove(thesis.Id))
+            // No state means listed (or listed once projected), as in the Azure store; a restore keeps ListedAt.
+            bool known = _db.ListingVisibility.TryGetValue(thesis.Id, out (bool Hidden, long Generation) applied);
+            ListingVisibilityResult result = known && generation < applied.Generation ? ListingVisibilityResult.Stale
+                : (known ? applied == (hidden, generation) : !hidden) ? ListingVisibilityResult.Unchanged
+                : ListingVisibilityResult.Applied;
+            if (result == ListingVisibilityResult.Applied)
             {
-                _db.InstrumentListedAt[thesis.Id] = _db.Clock.GetUtcNow();
+                _db.ListingVisibility[thesis.Id] = (hidden, generation);
             }
-        }
 
-        return Task.CompletedTask;
+            return Task.FromResult(result);
+        }
     }
 
     public Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken)

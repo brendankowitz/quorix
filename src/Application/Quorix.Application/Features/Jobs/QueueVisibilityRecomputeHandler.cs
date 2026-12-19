@@ -8,7 +8,7 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.Jobs;
 
-/// <summary>Marks the subject, then queues its walk with the mark's token, as a ban does.</summary>
+/// <summary>Marks the subject with no cause, then queues its walk for that obligation.</summary>
 public sealed class QueueVisibilityRecomputeHandler(IVisibilityOutbox outbox, IVisibilityQueue queue, TimeProvider timeProvider)
     : IRequestHandler<QueueVisibilityRecompute, QxResult<JobRun>>
 {
@@ -20,8 +20,8 @@ public sealed class QueueVisibilityRecomputeHandler(IVisibilityOutbox outbox, IV
             return QxResult.Failure<JobRun>(QxError.Invalid("subject", "Name an agent or an owner."));
         }
 
-        VersionToken mark = await outbox.MarkAsync(request.Subject, timeProvider.GetUtcNow(), cancellationToken);
-        await queue.EnqueueAsync(VisibilityWork.Start(request.Subject, mark), null, cancellationToken);
+        VisibilityMark mark = await outbox.MarkAsync(request.Subject, null, true, timeProvider.GetUtcNow(), cancellationToken);
+        await queue.EnqueueAsync(new VisibilityWork(mark, true, null), null, cancellationToken);
         return QxResult.Success(new JobRun(1, true));
     }
 }

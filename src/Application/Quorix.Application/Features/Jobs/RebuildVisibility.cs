@@ -7,10 +7,10 @@ using Quorix.Application.Results;
 namespace Quorix.Application.Features.Jobs;
 
 /// <summary>
-/// Operator job, the listing projection's rebuild path: queues a visibility walk (no outbox entry) for every
-/// subject a ban or an overturn was ever recorded against (<see cref="Domain.Storage.IVisibilityOutbox.ListSubjectsAsync"/>),
+/// Operator job, the listing projection's rebuild path: marks an obligation with no cause and queues its visibility
+/// walk for every subject a ban or an overturn was ever recorded against (<see cref="Domain.Storage.IVisibilityOutbox.ListSubjectsAsync"/>),
 /// at most <see cref="RebuildVisibilityHandler.MaxPerRun"/> a run, resuming where the last run stopped. Each walk
 /// brings the subject's listing entries and learning states in line with its standing now, so running it after
-/// lost or damaged markers repairs them, and running it with nothing wrong changes nothing.
+/// lost or damaged listing state repairs it, and running it with nothing wrong changes nothing.
 /// </summary>
 public sealed record RebuildVisibility : IRequest<QxResult<JobRun>>;

@@ -9,7 +9,8 @@ namespace Quorix.DataLayer.AzureStorage.Tests;
 
 /// <summary>
 /// Holds the <c>n</c>th request (1-based) to one table until <see cref="Release"/>, letting every other request
-/// through, so a test can run another writer at one exact step of a multi-request operation.
+/// through, so a test can run another writer at one exact step of a multi-request operation. Entity-group
+/// transactions are sent to <see cref="Batch"/>, not to their table, so a gate on <see cref="Batch"/> counts them.
 /// </summary>
 public sealed class NthRequestGate(string tableName, int n) : HttpPipelinePolicy
 {
@@ -27,6 +28,22 @@ public sealed class NthRequestGate(string tableName, int n) : HttpPipelinePolicy
         TableClientOptions options = new() { Retry = { MaxRetries = 0 } };
         options.AddPolicy(gate, HttpPipelinePosition.PerCall);
         return (new TableServiceClient(connectionString, options), gate);
+    }
+
+    /// <summary>The name that counts entity-group transactions instead of one table's requests.</summary>
+    public const string Batch = "$batch";
+
+    /// <summary>A table service client that passes every request through each of <paramref name="gates"/>.</summary>
+    public static TableServiceClient Client(string connectionString, params NthRequestGate[] gates)
+    {
+        ArgumentNullException.ThrowIfNull(gates);
+        TableClientOptions options = new() { Retry = { MaxRetries = 0 } };
+        foreach (NthRequestGate gate in gates)
+        {
+            options.AddPolicy(gate, HttpPipelinePosition.PerCall);
+        }
+
+        return new TableServiceClient(connectionString, options);
     }
 
     /// <summary>Lets the held request through.</summary>
