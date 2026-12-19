@@ -69,6 +69,14 @@ public interface IThesisStore
     Task<Page<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
+    /// The legacy read of the same obligations as <see cref="ListAwaitingRetrospectiveAsync"/>, in no set order and not
+    /// bounded: every unreviewed version row of the agent is read, as before the obligation index existed. Used only
+    /// until the rebuild has completed the index (see <see cref="AggregateFamily.RetrospectiveIndexes"/>); each row it
+    /// reads also has its index row repaired.
+    /// </summary>
+    Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveUnindexedAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken);
+
+    /// <summary>
     /// The version's obligation at <paramref name="asOf"/> as <see cref="ListAwaitingRetrospectiveAsync"/> would list
     /// it, or null when it owes nothing then (not triggered yet, or reviewed). One point read.
     /// </summary>

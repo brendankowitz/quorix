@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Quorix.Application.Results;
+using Quorix.Application.Visibility;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -17,6 +18,7 @@ internal static class ThesisWrites
         IThesisStore theses,
         WriteCommitter committer,
         Projector projector,
+        ListingReconciler listings,
         CancellationToken cancellationToken)
     {
         ContentHash hash = CanonicalJson.Hash(thesis);
@@ -26,7 +28,12 @@ internal static class ThesisWrites
                 thesis.Version,
                 hash,
                 thesis.PublishedAt,
-                ct => theses.PublishAsync(thesis, hash, ct),
+                async ct =>
+                {
+                    // The side first, so the direction summary never lacks a side a stored version takes.
+                    await listings.AnnounceAsync(thesis, ct);
+                    return await theses.PublishAsync(thesis, hash, ct);
+                },
                 ct => projector.ProjectThesisAsync(thesis, ct))
             {
                 Children =

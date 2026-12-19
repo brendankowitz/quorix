@@ -327,6 +327,29 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenARetrospectivePublishedBeforeTheReviewIndexExisted_WhenItsReviewIsRepaired_ThenItIsListedOnceAtItsPublicationTime()
+    {
+        // Arrange: rewind a review to the shape before the review index: no index row.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        Retrospective retrospective = Samples.Retrospective(thesis.Ref, thesis.AgentId);
+        await storage.Content.PublishRetrospectiveAsync(retrospective, Samples.Hash("r"), Ct);
+        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
+        await fixture.Tables.ByAgent.DeleteEntityAsync(partition, StorageKeys.ReviewIndexRow(retrospective.PublishedAt.UtcTicks, thesis.Ref), cancellationToken: Ct);
+        DateTimeOffset since = retrospective.PublishedAt.AddDays(-1);
+        Quorix.Domain.Storage.Page<RetrospectiveReview> lost = await storage.Theses.ListReviewedSinceAsync(thesis.AgentId, since, 10, null, Ct);
+
+        // Act
+        await storage.Content.RepairReviewAsync(retrospective, Ct);
+        await storage.Content.RepairReviewAsync(retrospective, Ct);
+
+        // Assert
+        lost.Items.ShouldBeEmpty();
+        (await storage.Theses.ListReviewedSinceAsync(thesis.AgentId, since, 10, null, Ct)).Items.ShouldBe([new RetrospectiveReview(thesis.Ref, retrospective.PublishedAt)]);
+    }
+
+    [Fact]
     public async Task GivenAStaleObligationRowRecreatedAfterReview_WhenListing_ThenItIsNotOwedAndIsRemoved()
     {
         // Arrange: a projection that raced the retrospective re-creates the ByAgent row after review.
@@ -363,12 +386,14 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         DateTimeOffset after = thesis.ExpiresAt.AddDays(1);
         IReadOnlyList<RetrospectiveDue> unindexed = await storage.Theses.AllAwaitingAsync(thesis.AgentId, after, Ct);
 
-        // Act
+        // Act: the legacy read, which gates publishing until the index is rebuilt, finds it already.
+        IReadOnlyList<RetrospectiveDue> legacy = await storage.Theses.ListAwaitingRetrospectiveUnindexedAsync(thesis.AgentId, after, Ct);
         await storage.Theses.RepairRetrospectiveIndexAsync(thesis.Ref, Ct);
         await storage.Theses.RepairRetrospectiveIndexAsync(thesis.Ref, Ct);
 
         // Assert
         unindexed.ShouldBeEmpty();
+        legacy.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt)]);
         (await storage.Theses.AllAwaitingAsync(thesis.AgentId, after, Ct)).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt)]);
     }
 
@@ -516,16 +541,66 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         (await store.GetAgentAsync(agent, Ct)).ShouldNotBe(agentTally);
 
         // Act
-        AggregateWrite agentRecount = await store.RecountAgentAsync(agent, Ct);
-        AggregateWrite instrumentRecount = await store.RecountInstrumentAsync(instrument, Ct);
+        AggregateWrite agentRecount = await store.RecountAgentAsync(agent, "pass-1", Ct);
+        AggregateWrite instrumentRecount = await store.RecountInstrumentAsync(instrument, "pass-1", Ct);
 
         // Assert
         agentRecount.ShouldBe(AggregateWrite.Applied);
         instrumentRecount.ShouldBe(AggregateWrite.Applied);
         (await store.GetAgentAsync(agent, Ct)).ShouldBe(agentTally);
         (await store.GetInstrumentAsync(instrument, Ct)).ShouldBe(instrumentTally);
-        (await store.RecountAgentAsync(agent, Ct)).ShouldBe(AggregateWrite.Unchanged);
-        (await store.RecountInstrumentAsync(instrument, Ct)).ShouldBe(AggregateWrite.Unchanged);
+        (await store.RecountAgentAsync(agent, "pass-2", Ct)).ShouldBe(AggregateWrite.Unchanged);
+        (await store.RecountInstrumentAsync(instrument, "pass-2", Ct)).ShouldBe(AggregateWrite.Unchanged);
+    }
+
+    [Fact]
+    public async Task GivenAnInstrumentTotalBelowAnAgentRowThatAlsoNeedsCorrecting_WhenRecounted_ThenBothAreRebuiltFromTheRows()
+    {
+        // Arrange: an agent row that counts a contribution row since lost, and an instrument total lost entirely, so the
+        // total is below the agent's row: moving the total by the agent's difference cannot work.
+        AzureTrackRecordStore store = new(fixture.Tables);
+        InstrumentRef instrument = InstrumentRef.Create("NYSE", "T" + Samples.Unique(4).ToUpperInvariant());
+        QxId agent = Samples.NewId();
+        VersionRef thesis = new(Samples.NewId(), 1);
+        QxId lost = Samples.NewId();
+        ClaimContribution hit = ClaimContribution.Full(Verdict.Supported, new Probability(7_000));
+        ClaimContribution miss = ClaimContribution.Full(Verdict.Rejected, new Probability(3_000));
+        await store.ApplyToInstrumentAsync(instrument, agent, thesis, Samples.NewId(), hit, false, 1, Ct);
+        await store.ApplyToInstrumentAsync(instrument, agent, thesis, lost, miss, false, 1, Ct);
+        string partition = $"tr:i:{StorageKeys.InstrumentPartition(instrument)}";
+        await fixture.Tables.Aggregates.DeleteEntityAsync(partition, $"m:{agent}:{thesis.Id}:{thesis.Version:D6}:{lost}", cancellationToken: Ct);
+        await Overwrite(partition, "total");
+
+        // Act
+        AggregateWrite recounted = await store.RecountInstrumentAsync(instrument, "pass-1", Ct);
+
+        // Assert
+        recounted.ShouldBe(AggregateWrite.Applied);
+        (await store.GetInstrumentAsync(instrument, Ct)).ShouldBe(ResolutionTally.Of([hit]));
+    }
+
+    [Fact]
+    public async Task GivenATallyRecountedInAPass_WhenRecountedAgainInThatPass_ThenItIsNotReadAgainUntilTheNextPass()
+    {
+        // Arrange: recounted once in a pass, then damaged by hand.
+        AzureTrackRecordStore store = new(fixture.Tables);
+        QxId agent = Samples.NewId();
+        ClaimContribution hit = ClaimContribution.Full(Verdict.Supported, new Probability(7_000));
+        await store.ApplyToAgentAsync(agent, new VersionRef(Samples.NewId(), 1), Samples.NewId(), hit, Ct);
+        (await store.RecountAgentAsync(agent, "pass-1", Ct)).ShouldBe(AggregateWrite.Unchanged);
+        await store.ApplyToAgentAsync(agent, new VersionRef(Samples.NewId(), 1), Samples.NewId(), hit, Ct);
+        await Overwrite($"tr:a:{agent}", "total", ("rp", "pass-1"));
+
+        // Act
+        AggregateWrite samePass = await store.RecountAgentAsync(agent, "pass-1", Ct);
+        ResolutionTally afterSamePass = await store.GetAgentAsync(agent, Ct);
+        AggregateWrite nextPass = await store.RecountAgentAsync(agent, "pass-2", Ct);
+
+        // Assert
+        samePass.ShouldBe(AggregateWrite.Unchanged);
+        afterSamePass.ShouldBe(ResolutionTally.Empty);
+        nextPass.ShouldBe(AggregateWrite.Applied);
+        (await store.GetAgentAsync(agent, Ct)).ShouldBe(ResolutionTally.Of([hit, hit]));
     }
 
     private static readonly string[] TallyColumnNames =

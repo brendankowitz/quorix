@@ -37,6 +37,14 @@ internal sealed class FakeEdgeStore : IEdgeStore
 
     private int _outgoingListed;
 
+    public Task<Edge?> GetAsync(EdgeType type, NodeRef from, NodeRef target, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_edges.GetValueOrDefault((type, from, target)));
+        }
+    }
+
     public Task<Page<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<Edge> page = Paged([.. All.Where(e => e.From == from && (type is null || e.Type == type))], limit, continuationToken);

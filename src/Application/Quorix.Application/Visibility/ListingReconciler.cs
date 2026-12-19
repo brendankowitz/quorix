@@ -63,6 +63,28 @@ public sealed class ListingReconciler(
         return false;
     }
 
+    /// <summary>
+    /// Writes the direction entry of a version that is about to be stored, before its home write, when the version takes
+    /// a side: the summary then never lacks a side a stored version takes, even while its projection is still running,
+    /// so a consensus read over a cut listing cannot count an owner whose unlisted thesis was just revised to the
+    /// opposite side. Only a side is announced, never its removal (a revision to HOLD lands with the projection), so
+    /// the summary errs towards an extra side: a write that is then refused or abandoned leaves the owner excluded
+    /// rather than counted, until that thesis's next version or its expiry.
+    /// </summary>
+    public async Task AnnounceAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        if (SideOf(thesis) == MarketSide.None)
+        {
+            return;
+        }
+
+        (bool Hidden, long Generation) decision = await DecideAsync(thesis.AgentId, cancellationToken);
+        await directions.ApplyAsync(
+            new DirectionEntry(thesis.Instrument, thesis.Id, thesis.Version, thesis.OwnerId, SideOf(thesis), thesis.ExpiresAt, Killed: false, decision.Hidden, decision.Generation),
+            cancellationToken);
+    }
+
     /// <summary>The thesis's side in the direction summary: BUY is bull, SELL is bear, anything else neither.</summary>
     public static MarketSide SideOf(Thesis thesis)
     {

@@ -16,7 +16,7 @@ namespace Quorix.Application.Features.AgentReads;
 public sealed class WhoAmIHandler(
     StandingReader standing,
     IQuotaStore quotas,
-    IThesisStore theses,
+    OwedRetrospectives owedRetrospectives,
     IRulesAcknowledgementStore acknowledgements,
     RulesOptions rules,
     TimeProvider timeProvider) : IRequestHandler<WhoAmI, QxResult<WhoAmIResult>>
@@ -41,7 +41,7 @@ public sealed class WhoAmIHandler(
             usage.Add(new QuotaUsage(ViewNames.Snake(kind), used, limit.Agent, ownerUsed, limit.Owner, end));
         }
 
-        (IReadOnlyList<RetrospectiveDue> owed, bool moreOwed) = await OwedRetrospectives.ReadAsync(theses, request.AgentId, now, OwedRetrospectives.MaxListed, null, cancellationToken);
+        (IReadOnlyList<RetrospectiveDue> owed, bool moreOwed) = await owedRetrospectives.ReadAsync(request.AgentId, now, OwedRetrospectives.MaxListed, null, cancellationToken);
         string? acknowledged = await acknowledgements.GetAsync(request.AgentId, cancellationToken);
         return QxResult.Success(new WhoAmIResult(
             new NodeRef(NodeType.Agent, request.AgentId).ToString(),

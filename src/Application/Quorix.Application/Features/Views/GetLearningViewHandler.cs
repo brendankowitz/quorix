@@ -64,21 +64,24 @@ public sealed class GetLearningViewHandler(
         bool hidden = await visibility.IsWithheldAsync(node, proposer, cancellationToken);
         LearningContextState[] states = [.. (await learnings.ListStatesAsync(learning.Id, MaxContexts, null, cancellationToken)).Items.Where(s => InSlice(s.Context, learning.Context))];
         // Statuses and counts come from each context's maintained tally, evaluated now (so a lapse reads as lapsed); the
-        // excerpts are the newest counted retrospectives readers may see.
+        // excerpts are the newest counted retrospectives readers may see. While the learning's tally may be incomplete
+        // (the learning aggregates are not rebuilt over it yet) no status or count is shown: every cell is unverified.
         List<(LearningContextState State, CellFigures Now)> assessed = [];
+        bool limited = false;
         foreach (LearningContextState state in states)
         {
             LearningCheck check = await learningStates.AssessAsync(learning, state.Context, cancellationToken);
-            LearningAssessment now = check.Assessment;
+            LearningAssessment? now = check.Assessment;
+            limited |= check.IsLimited;
             assessed.Add((state, new CellFigures(
-                now.Status,
-                now.Status != LearningStatus.Adopted ? null : state.AdoptedSince ?? state.UpdatedAt,
-                now.SupportingRetrospectives,
-                now.ContradictingRetrospectives,
-                now.WeightedSupport,
-                now.WeightedContradiction,
-                check.Tally.Owners,
-                now.DistinctOwners,
+                now?.Status,
+                now?.Status != LearningStatus.Adopted ? null : state.AdoptedSince ?? state.UpdatedAt,
+                now?.SupportingRetrospectives,
+                now?.ContradictingRetrospectives,
+                now?.WeightedSupport,
+                now?.WeightedContradiction,
+                check.Tally?.Owners,
+                now?.DistinctOwners,
                 await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports: true, ExcerptsPerSide, cancellationToken),
                 await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports: false, ExcerptsPerSide, cancellationToken))));
         }
@@ -93,7 +96,7 @@ public sealed class GetLearningViewHandler(
             cells.Add(new LearningContextCell(
                 row,
                 column,
-                ViewNames.LearningStatus(now.Status),
+                now.Status is { } status ? ViewNames.LearningStatus(status) : "unverified",
                 now.Owners,
                 now.Supporting + now.Contradicting,
                 now.Supporting,
@@ -135,12 +138,12 @@ public sealed class GetLearningViewHandler(
             await VotesAsync(node, learning.Context, headRow, headColumn, voteReads, cancellationToken),
             await AdoptionsAsync(node, cancellationToken),
             Impact: null,
-            AssessmentLimited: false));
+            AssessmentLimited: limited));
     }
 
     // A context's status, the counts behind it (from its tally) and the excerpts shown.
     private sealed record CellFigures(
-        LearningStatus Status,
+        LearningStatus? Status,
         DateTimeOffset? AdoptedSince,
         int? Supporting,
         int? Contradicting,

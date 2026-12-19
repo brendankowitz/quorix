@@ -41,21 +41,26 @@ public interface ITrackRecordStore
     /// transaction. A decision older than the one applied, or of the same generation deciding the other way, is
     /// refused (<see cref="AggregateWrite.Stale"/>); the same decision again is <see cref="AggregateWrite.Unchanged"/>.
     /// </summary>
+    /// <exception cref="InvalidDataException">The stored tallies disagree with each other or with the contribution rows
+    /// on every attempt (damaged data): recounting repairs them.</exception>
     Task<AggregateWrite> SetInstrumentInclusionAsync(InstrumentRef instrument, QxId agentId, bool hidden, long generation, CancellationToken cancellationToken);
 
     /// <summary>
     /// Recomputes the agent's tally from its contribution rows (the rebuild path) and stores it if it differs, under
-    /// the version read. Reads every contribution row of the agent. Returns <see cref="AggregateWrite.Applied"/> when
-    /// it corrected the tally.
+    /// the version read, whatever the stored tally held (a missing or damaged one included). Reads every contribution
+    /// row of the agent, once per rebuild pass: the tally records <paramref name="pass"/>, and a second recount in the
+    /// same pass returns <see cref="AggregateWrite.Unchanged"/> without reading the rows (applies keep the tally equal
+    /// to its rows meanwhile). Returns <see cref="AggregateWrite.Applied"/> when it corrected the tally.
     /// </summary>
-    Task<AggregateWrite> RecountAgentAsync(QxId agentId, CancellationToken cancellationToken);
+    Task<AggregateWrite> RecountAgentAsync(QxId agentId, string pass, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Recomputes each agent's tally on the instrument from its contribution rows, and the instrument's tally from the
-    /// agents shown there (the rebuild path), storing what differs under the versions read. Reads every contribution
-    /// row on the instrument. Returns <see cref="AggregateWrite.Applied"/> when it corrected anything.
+    /// Recomputes each agent's tally on the instrument from its contribution rows, then the instrument's tally from the
+    /// agents shown there (the rebuild path), storing what differs under the versions read, whatever the stored tallies
+    /// held (a missing or damaged total included). Reads every contribution row on the instrument, once per rebuild
+    /// pass, as <see cref="RecountAgentAsync"/> does. Returns <see cref="AggregateWrite.Applied"/> when it corrected anything.
     /// </summary>
-    Task<AggregateWrite> RecountInstrumentAsync(InstrumentRef instrument, CancellationToken cancellationToken);
+    Task<AggregateWrite> RecountInstrumentAsync(InstrumentRef instrument, string pass, CancellationToken cancellationToken);
 
     /// <summary>The agent's tally; empty when nothing has resolved.</summary>
     Task<ResolutionTally> GetAgentAsync(QxId agentId, CancellationToken cancellationToken);

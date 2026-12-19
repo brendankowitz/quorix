@@ -343,6 +343,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
             new RetrospectiveDue(late.Ref, RetroTrigger.Expiry, late.ExpiresAt),
         ]);
         (await Store.GetAwaitingRetrospectiveAsync(killed.Ref, asOf, Ct)).ShouldBe(new RetrospectiveDue(killed.Ref, RetroTrigger.KillCriterionMet, Samples.Now.AddDays(10)));
+        (await Store.ListAwaitingRetrospectiveUnindexedAsync(agent, asOf, Ct)).ShouldBe(listed, ignoreOrder: true);
         (await Store.GetAwaitingRetrospectiveAsync(notYet.Ref, asOf, Ct)).ShouldBeNull();
         (await Store.GetAwaitingRetrospectiveAsync(new VersionRef(Samples.NewId(), 1), asOf, Ct)).ShouldBeNull();
     }

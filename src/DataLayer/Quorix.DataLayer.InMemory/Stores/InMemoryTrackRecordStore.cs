@@ -73,10 +73,16 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
         }
     }
 
-    public Task<AggregateWrite> RecountAgentAsync(QxId agentId, CancellationToken cancellationToken)
+    public Task<AggregateWrite> RecountAgentAsync(QxId agentId, string pass, CancellationToken cancellationToken)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pass);
         lock (_db.Gate)
         {
+            if (!MarkRecounted($"a:{agentId}", pass))
+            {
+                return Task.FromResult(AggregateWrite.Unchanged);
+            }
+
             ResolutionTally counted = ResolutionTally.Of(_db.Contributions.Where(c => c.Key.Instrument is null && c.Key.Agent == agentId).Select(c => c.Value));
             if (counted.Equals(_db.AgentTallies.GetValueOrDefault(agentId, ResolutionTally.Empty)))
             {
@@ -88,10 +94,16 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
         }
     }
 
-    public Task<AggregateWrite> RecountInstrumentAsync(InstrumentRef instrument, CancellationToken cancellationToken)
+    public Task<AggregateWrite> RecountInstrumentAsync(InstrumentRef instrument, string pass, CancellationToken cancellationToken)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pass);
         lock (_db.Gate)
         {
+            if (!MarkRecounted($"i:{instrument}", pass))
+            {
+                return Task.FromResult(AggregateWrite.Unchanged);
+            }
+
             bool changed = false;
             Dictionary<QxId, ResolutionTally> counted = _db.Contributions
                 .Where(c => c.Key.Instrument == instrument)
@@ -119,6 +131,18 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
 
             return Task.FromResult(changed ? AggregateWrite.Applied : AggregateWrite.Unchanged);
         }
+    }
+
+    // Records that the tally was recounted in the pass; false when it already was. Call under the gate.
+    private bool MarkRecounted(string key, string pass)
+    {
+        if (_db.RecountPasses.TryGetValue(key, out string? recounted) && recounted == pass)
+        {
+            return false;
+        }
+
+        _db.RecountPasses[key] = pass;
+        return true;
     }
 
     public Task<ResolutionTally> GetAgentAsync(QxId agentId, CancellationToken cancellationToken)

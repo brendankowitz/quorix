@@ -204,7 +204,7 @@ public sealed class AggregateTests
         using TestHost host = CatalogHost();
         (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
         Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
-        LearningEvidenceTally before = (await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, Ct))!;
+        LearningEvidenceTally before = (await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct))!;
         Retrospective linked = host.Content.Retrospectives.First();
 
         // Act
@@ -217,7 +217,7 @@ public sealed class AggregateTests
         // Assert
         again.IsSuccess.ShouldBeTrue(again.Error?.ToString());
         again.Value.SupportingCount.ShouldBe(3);
-        (await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, Ct)).ShouldBe(before);
+        (await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct)).ShouldBe(before);
     }
 
     [Fact]
@@ -284,10 +284,11 @@ public sealed class AggregateTests
     [Fact]
     public async Task GivenMoreThesesThanOneRunLooksAt_WhenTheThesisRebuildRunsRepeatedly_ThenItResumesAndThenReportsFinished()
     {
-        // Arrange
+        // Arrange: one version each, so one unit each.
         using TestHost host = CatalogHost();
         (_, Thesis template) = await PublishAsync(host);
-        for (int i = 1; i < RebuildThesisAggregatesHandler.MaxPerRun + 10; i++)
+        host.Database.CloseAggregates();
+        for (int i = 1; i < RebuildThesisAggregatesHandler.MaxUnitsPerRun + 10; i++)
         {
             await host.Theses.PublishAsync(template with { Id = TestHost.NewId() }, ContentHash.Of("{}"u8), Ct);
         }
@@ -297,11 +298,12 @@ public sealed class AggregateTests
         JobRun secondRun = (await host.SendAsync(new RebuildThesisAggregates())).Value;
         JobRun thirdRun = (await host.SendAsync(new RebuildThesisAggregates())).Value;
 
-        // Assert: the third run starts over from the first page.
+        // Assert: the third run starts a new pass from the first page.
         firstRun.Finished.ShouldBeFalse();
-        (firstRun.Processed + secondRun.Processed).ShouldBe(RebuildThesisAggregatesHandler.MaxPerRun + 10);
+        (firstRun.Processed + secondRun.Processed).ShouldBe(RebuildThesisAggregatesHandler.MaxUnitsPerRun + 10);
         secondRun.Finished.ShouldBeTrue();
         thirdRun.Processed.ShouldBe(firstRun.Processed);
+        (await host.Readiness.GetReadyAsync(Ct)).ShouldBe(RebuildThesisAggregatesHandler.Families, ignoreOrder: true);
     }
 
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
@@ -349,7 +351,7 @@ public sealed class AggregateTests
         parts.Add($"owner: {await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct)}");
         foreach (Context context in new[] { learning.Context, other })
         {
-            parts.Add($"tally {context.Hash}: {await host.LearningEvidence.GetTallyAsync(learning.Id, context.Hash, Ct)}");
+            parts.Add($"tally {context.Hash}: {await host.LearningEvidence.GetTallyAsync(learning.Id, context.Hash, DateTimeOffset.MaxValue, Ct)}");
             LearningContextState? state = host.Learnings.States.SingleOrDefault(s => s.LearningId == learning.Id && s.Context.Hash == context.Hash);
             parts.Add($"state {context.Hash}: {state?.Status} {state?.SupportingCount} {state?.ContradictingCount}");
         }

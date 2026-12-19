@@ -10,7 +10,8 @@ namespace Quorix.Application.Reads;
 /// <summary>
 /// Reads the retrospectives shown as a learning's evidence: the newest counted ones in a context, from the evidence
 /// store's counted lists, each re-checked against the reader's view as it is read, so a retrospective by an agent
-/// readers may not see (banned, or under a banned owner) is never shown, even before the visibility walk has taken it
+/// readers may not see (banned, or under a banned owner), or filed under an owner banned since (an agent an operator
+/// moved to another owner), is never shown, even before the visibility walk has taken it
 /// out of the tally. Not thread-safe.
 /// </summary>
 public sealed class LearningEvidenceReader(ILearningEvidenceStore evidence, IContentStore content, ReadVisibility visibility)
@@ -42,7 +43,8 @@ public sealed class LearningEvidenceReader(ILearningEvidenceStore evidence, ICon
             }
 
             if (await content.GetRetrospectiveAsync(candidate.RetrospectiveId, cancellationToken) is { } retrospective
-                && await visibility.AuthorAsync(retrospective.AgentId, cancellationToken) is { } author)
+                && await visibility.AuthorAsync(retrospective.AgentId, cancellationToken) is { } author
+                && (author.Agent.OwnerId == retrospective.OwnerId || !await visibility.IsOwnerBannedAsync(retrospective.OwnerId, cancellationToken)))
             {
                 bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Retrospective, retrospective.Id), author, cancellationToken);
                 shown.Add(new LearningEvidence(retrospective, author, supports, quarantined));

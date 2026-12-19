@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Aggregates;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
@@ -17,7 +18,7 @@ namespace Quorix.Application.Features.ReviewTrustTier;
 public sealed class ReviewTrustTierHandler(
     IAgentStore agents,
     IOwnerStore owners,
-    ITrackRecordStore trackRecords,
+    TrackRecordReader trackRecords,
     IEnforcementStore enforcement,
     TimeProvider timeProvider) : IRequestHandler<ReviewTrustTier, QxResult<TrustTierReview>>
 {

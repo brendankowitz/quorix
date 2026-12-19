@@ -23,6 +23,9 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
 {
     private const int MaxAttempts = 8;
 
+    // In a learning's partition: its tallies are complete (the rebuild recorded every link).
+    private const string RebuiltRow = "rb";
+
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
 
     public async Task<AggregateWrite> ApplyAsync(EvidenceDecision decision, CancellationToken cancellationToken)
@@ -69,10 +72,31 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
             ? ToDecision(row, learningId)
             : null;
 
-    public async Task<LearningEvidenceTally?> GetTallyAsync(QxId learningId, string contextHash, CancellationToken cancellationToken) =>
-        await _tables.Aggregates.GetAsync(Partition(learningId), TallyRow(contextHash), cancellationToken) is { } row
-            ? ToTally(row)
+    public async Task<LearningEvidenceTally?> GetTallyAsync(QxId learningId, string contextHash, DateTimeOffset asOf, CancellationToken cancellationToken)
+    {
+        string partition = Partition(learningId);
+        if (await _tables.Aggregates.GetAsync(partition, TallyRow(contextHash), cancellationToken) is not { } row)
+        {
+            return null;
+        }
+
+        LearningEvidenceTally tally = ToTally(row);
+        return tally.NewestAt is { } newest && newest > asOf ? await EligibleAsync(partition, contextHash, tally, asOf, cancellationToken) : tally;
+    }
+
+    public async Task<bool?> GetRebuiltAsync(QxId learningId, CancellationToken cancellationToken) =>
+        await _tables.Aggregates.GetAsync(Partition(learningId), RebuiltRow, cancellationToken) is { } row
+            ? row.GetBoolean("ok") != false
             : null;
+
+    public Task MarkRebuiltAsync(QxId learningId, bool consistent, CancellationToken cancellationToken) =>
+        _tables.Aggregates.UpsertEntityAsync(new TableEntity(Partition(learningId), RebuiltRow) { ["ok"] = consistent }, TableUpdateMode.Replace, cancellationToken);
+
+    public async Task<Page<string>> ListContextsAsync(QxId learningId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<TableEntity> page = await _tables.Aggregates.QueryPageAsync(Partition(learningId), "t:", limit, continuationToken, cancellationToken);
+        return new Page<string>([.. page.Items.Select(r => r.RowKey[2..])], page.ContinuationToken);
+    }
 
     public async Task<Page<CountedEvidence>> ListCountedAsync(QxId learningId, string contextHash, EdgeType stance, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
@@ -127,12 +151,25 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
             actions.Add(new TableTransactionAction(TableTransactionActionType.Delete, new TableEntity(partition, listKey), Azure.ETag.All));
         }
 
-        DateTimeOffset? latestSupport = tally.LatestSupportAt;
-        if (decision.Supports)
+        DateTimeOffset? lapses = tally.SupportLapsesAt;
+        DateTimeOffset? newest = tally.NewestAt;
+        DateTimeOffset lapse = LearningEvidenceTally.LapseOf(decision.At);
+        if (decision.Counted)
         {
-            latestSupport = decision.Counted
-                ? (latestSupport is { } latest && latest >= decision.At ? latest : decision.At)
-                : await NewestSupportAsync(partition, context, decision.RetrospectiveId, cancellationToken);
+            newest = newest is { } n && n >= decision.At ? n : decision.At;
+            lapses = !decision.Supports || (lapses is { } l && l >= lapse) ? lapses : lapse;
+        }
+        else
+        {
+            if (newest is not { } n || n <= decision.At)
+            {
+                newest = await NewestAsync(partition, context, decision.RetrospectiveId, cancellationToken);
+            }
+
+            if (decision.Supports && (lapses is not { } l || l <= lapse))
+            {
+                lapses = MaxLapse(await NewestRowsAsync(partition, ListPrefix(context, supports: true), decision.RetrospectiveId, null, cancellationToken));
+            }
         }
 
         LearningEvidenceTally updated = new(
@@ -142,16 +179,138 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
             tally.SupportingInstruments + instruments,
             tally.SupportingPeriods + periods,
             tally.Owners + owners,
-            latestSupport);
+            lapses,
+            newest);
         actions.Add(Save(ToRow(partition, context, updated), tallyRow));
         return actions;
     }
 
-    // The newest counted support other than the retrospective being removed: the first rows of the supporting list.
-    private async Task<DateTimeOffset?> NewestSupportAsync(string partition, string context, QxId removed, CancellationToken cancellationToken)
+    // How far back from the newest support the latest lapse can be: a later retrospective lapses earlier than an older
+    // one only when the 29 February clamp moves it back, by less than a day.
+    private static readonly TimeSpan LapseWindow = TimeSpan.FromDays(2);
+
+    // The newest counted evidence other than the retrospective being removed: the first rows of both lists.
+    private async Task<DateTimeOffset?> NewestAsync(string partition, string context, QxId removed, CancellationToken cancellationToken)
     {
-        Page<TableEntity> top = await _tables.Aggregates.QueryPageAsync(partition, ListPrefix(context, supports: true), 2, null, cancellationToken);
-        return top.Items.FirstOrDefault(r => Values.Id(r, "r") != removed) is { } next ? Values.Time(next, "t") : null;
+        DateTimeOffset? newest = null;
+        foreach (bool supports in new[] { true, false })
+        {
+            Page<TableEntity> top = await _tables.Aggregates.QueryPageAsync(partition, ListPrefix(context, supports), 2, null, cancellationToken);
+            if (top.Items.FirstOrDefault(r => Values.Id(r, "r") != removed) is { } next && (newest is null || Values.Time(next, "t") > newest))
+            {
+                newest = Values.Time(next, "t");
+            }
+        }
+
+        return newest;
+    }
+
+    // The counted rows of one list, newest first, from the first one dated at or before asOf (all when null) back to
+    // LapseWindow before it, without the removed retrospective: enough to find the latest lapse among them.
+    private async Task<List<(QxId Retrospective, DateTimeOffset At)>> NewestRowsAsync(
+        string partition, string prefix, QxId? removed, DateTimeOffset? asOf, CancellationToken cancellationToken)
+    {
+        List<(QxId, DateTimeOffset)> rows = [];
+        DateTimeOffset? first = null;
+        string? token = null;
+        do
+        {
+            Page<TableEntity> page = await _tables.Aggregates.QueryPageAsync(partition, prefix, 50, token, cancellationToken);
+            foreach (TableEntity row in page.Items)
+            {
+                (QxId id, DateTimeOffset at) = (Values.Id(row, "r"), Values.Time(row, "t"));
+                if (id == removed || (asOf is { } cutoff && at > cutoff))
+                {
+                    continue;
+                }
+
+                first ??= at;
+                if (at < first.Value - LapseWindow)
+                {
+                    return rows;
+                }
+
+                rows.Add((id, at));
+            }
+
+            token = page.ContinuationToken;
+        }
+        while (token is not null);
+        return rows;
+    }
+
+    private static DateTimeOffset? MaxLapse(List<(QxId Retrospective, DateTimeOffset At)> supports) =>
+        supports.Count == 0 ? null : supports.Max(r => LearningEvidenceTally.LapseOf(r.At));
+
+    // The tally without the counted evidence dated after asOf. That evidence is at the head of both newest-first lists
+    // (clock skew between writers, so little of it); each distinct count drops by one for each key whose every
+    // counted occurrence is among it, read from the key's multiplicity row.
+    private async Task<LearningEvidenceTally> EligibleAsync(string partition, string context, LearningEvidenceTally tally, DateTimeOffset asOf, CancellationToken cancellationToken)
+    {
+        List<EvidenceDecision> future = [];
+        foreach (bool supports in new[] { true, false })
+        {
+            string? token = null;
+            bool past = false;
+            do
+            {
+                Page<TableEntity> page = await _tables.Aggregates.QueryPageAsync(partition, ListPrefix(context, supports), 50, token, cancellationToken);
+                foreach (TableEntity row in page.Items)
+                {
+                    if (Values.Time(row, "t") <= asOf)
+                    {
+                        past = true;
+                        break;
+                    }
+
+                    QxId retrospective = Values.Id(row, "r");
+                    TableEntity decision = await _tables.Aggregates.GetAsync(partition, DecisionRow(retrospective), cancellationToken)
+                        ?? throw new InvalidDataException($"Counted evidence {retrospective} in {partition} has no decision row.");
+                    future.Add(ToDecision(decision, QxId.Parse(partition[3..])));
+                }
+
+                token = past ? null : page.ContinuationToken;
+            }
+            while (token is not null);
+        }
+
+        List<EvidenceDecision> supporting = [.. future.Where(d => d.Supports)];
+        async Task<int> DroppedAsync(string kind, IEnumerable<string> keys)
+        {
+            int dropped = 0;
+            foreach (IGrouping<string, string> key in keys.GroupBy(k => k, StringComparer.Ordinal))
+            {
+                TableEntity? row = await _tables.Aggregates.GetAsync(partition, $"m:{context}:{kind}:{key.Key}", cancellationToken);
+                dropped += (row?.GetInt32("n") ?? 0) <= key.Count() ? 1 : 0;
+            }
+
+            return dropped;
+        }
+
+        DateTimeOffset? lapses = tally.SupportLapsesAt;
+        if (supporting.Count > 0)
+        {
+            lapses = MaxLapse(await NewestRowsAsync(partition, ListPrefix(context, supports: true), null, asOf, cancellationToken));
+        }
+
+        DateTimeOffset? newest = null;
+        foreach (bool supports in new[] { true, false })
+        {
+            if ((await NewestRowsAsync(partition, ListPrefix(context, supports), null, asOf, cancellationToken)).FirstOrDefault() is { At: var at } && at != default && (newest is null || at > newest))
+            {
+                newest = at;
+            }
+        }
+
+        return new LearningEvidenceTally(
+            tally.Supporting - supporting.Count,
+            tally.Contradicting - (future.Count - supporting.Count),
+            tally.SupportingOwners - await DroppedAsync("so", supporting.Select(d => d.OwnerId.ToString())),
+            tally.SupportingInstruments - await DroppedAsync("si", supporting.Select(d => StorageKeys.InstrumentPartition(d.Instrument))),
+            tally.SupportingPeriods - await DroppedAsync("sp", supporting.Select(d => d.Period.ToString(CultureInfo.InvariantCulture))),
+            tally.Owners - await DroppedAsync("ao", future.Select(d => d.OwnerId.ToString())),
+            lapses,
+            newest);
     }
 
     private static string Partition(QxId learningId) => $"le:{learningId}";
@@ -202,7 +361,8 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
         ["si"] = t.SupportingInstruments,
         ["sp"] = t.SupportingPeriods,
         ["ao"] = t.Owners,
-        ["ls"] = t.LatestSupportAt is { } at ? Values.Ticks(at) : null,
+        ["sl"] = t.SupportLapsesAt is { } lapses ? Values.Ticks(lapses) : null,
+        ["na"] = t.NewestAt is { } newest ? Values.Ticks(newest) : null,
     };
 
     private static LearningEvidenceTally ToTally(TableEntity row) => new(
@@ -212,5 +372,6 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
         row.GetInt32("si") ?? 0,
         row.GetInt32("sp") ?? 0,
         row.GetInt32("ao") ?? 0,
-        Values.OptionalTime(row, "ls"));
+        Values.OptionalTime(row, "sl"),
+        Values.OptionalTime(row, "na"));
 }

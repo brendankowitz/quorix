@@ -13,7 +13,7 @@ namespace Quorix.Application.Infrastructure.Behaviors;
 /// Pipeline step 4: an agent with a retrospective more than 14 days overdue cannot publish theses
 /// (INV-14). Runs after the cheap checks and before quota, so a blocked request costs no quota.
 /// </summary>
-public sealed class RetrospectiveGateBehavior<TRequest, TResponse>(IThesisStore theses, TimeProvider timeProvider) : IPipelineBehavior<TRequest, TResponse>
+public sealed class RetrospectiveGateBehavior<TRequest, TResponse>(OwedRetrospectives owedRetrospectives, TimeProvider timeProvider) : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>, IPublishesThesis
     where TResponse : IQxResult<TResponse>
 {
@@ -24,7 +24,7 @@ public sealed class RetrospectiveGateBehavior<TRequest, TResponse>(IThesisStore 
 
         DateTimeOffset now = timeProvider.GetUtcNow();
         // Earliest owed first, so the overdue ones lead and the read stops at the first that is not overdue.
-        (IReadOnlyList<RetrospectiveDue> overdue, _) = await OwedRetrospectives.ReadAsync(theses, request.AgentId, now, 3, d => !d.IsOverdueAt(now), cancellationToken);
+        (IReadOnlyList<RetrospectiveDue> overdue, _) = await owedRetrospectives.ReadAsync(request.AgentId, now, 3, d => !d.IsOverdueAt(now), cancellationToken);
         if (overdue.Count > 0)
         {
             string list = string.Join(", ", overdue.Take(3).Select(d => $"th_{d.Thesis.Id} v{d.Thesis.Version}"));

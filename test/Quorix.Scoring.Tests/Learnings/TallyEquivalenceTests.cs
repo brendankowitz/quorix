@@ -57,6 +57,49 @@ public sealed class TallyEquivalenceTests
     }
 
     [Fact]
+    public void GivenEvidenceAroundLeapDaysAndDatedAfterTheClock_WhenEvaluatedFromItsTallyAsOfThen_ThenTheAssessmentIsTheFullEvaluationOfWhatIsDueByThen()
+    {
+        // Evidence dated on and around 29 February, some of it after the clock (as writer clock skew can leave it), read
+        // at clocks around the 24-month lapse of a leap-day support.
+        DateTimeOffset leap = new(2028, 2, 29, 12, 0, 0, TimeSpan.Zero);
+        Gen<RetroEvidence[]> evidence = Gen.Select(Gen.Int[0, 7], Gen.Int[0, 4], Gen.Int[0, 9], Gen.Int[-1, 0])
+            .Array[0, 24]
+            .Select(items => items.Select((t, i) => new RetroEvidence(
+                TestIds.Of(3, i),
+                TestIds.Of(1, t.Item1),
+                Instruments[t.Item2],
+                t.Item3 < 7 ? EvidenceStance.Supports : EvidenceStance.Contradicts,
+                1,
+                leap.AddDays(t.Item4).AddHours(t.Item3))).ToArray());
+        DateTimeOffset[] clocks = [leap.AddDays(-1), leap, leap.AddDays(1), leap.AddMonths(24).AddHours(-1), leap.AddMonths(24), leap.AddMonths(24).AddHours(3), leap.AddMonths(24).AddDays(1), leap.AddMonths(24).AddDays(2)];
+        Gen.Select(evidence, Gen.Enum<LearningDirection>(), Gen.Int[0, clocks.Length - 1]).Sample((items, direction, clock) =>
+        {
+            // Arrange
+            DateTimeOffset asOf = clocks[clock];
+            LearningEvidenceTally tally = LearningEvidenceTally.Of(
+                items.Select(e => new EvidenceDecision(
+                    TestIds.Of(9, 1),
+                    "CTX",
+                    e.RetrospectiveId,
+                    e.Stance == EvidenceStance.Supports ? EdgeType.DerivedFrom : EdgeType.ContradictedBy,
+                    e.OwnerId,
+                    e.Instrument,
+                    e.Period,
+                    e.At,
+                    Counted: true,
+                    Generation: 0)),
+                asOf);
+
+            // Act
+            LearningAssessment fromTally = LearningLifecycle.Evaluate(direction, tally, asOf);
+            LearningAssessment full = LearningLifecycle.Evaluate(direction, [.. items.Where(e => e.At <= asOf)], asOf);
+
+            // Assert
+            return fromTally == full;
+        });
+    }
+
+    [Fact]
     public void GivenAnyResolutions_WhenTheCalibrationErrorIsComputedFromTheirTally_ThenItIsTheFullComputations()
     {
         Gen.Select(Gen.Int[0, Probability.MaxBasisPoints], Gen.Bool).Array[0, 60].Sample(resolutions =>

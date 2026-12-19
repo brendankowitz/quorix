@@ -124,6 +124,9 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
+    public async Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveUnindexedAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken) =>
+        (await ListAwaitingRetrospectiveAsync(agentId, asOf, int.MaxValue - 1, null, cancellationToken)).Items;
+
     public Task<Page<RetrospectiveReview>> ListReviewedSinceAsync(QxId agentId, DateTimeOffset since, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

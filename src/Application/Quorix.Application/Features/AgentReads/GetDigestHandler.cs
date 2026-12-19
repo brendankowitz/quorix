@@ -45,8 +45,16 @@ namespace Quorix.Application.Features.AgentReads;
 /// <see cref="MaxInstruments"/>, <see cref="MaxVersions"/> and the critique cap); when any bound cut
 /// something off, <see cref="DigestResult.SourcesLimited"/> says so rather than omitting it silently.
 /// </para>
+/// <para>
+/// The two source lists of owed retrospectives (versions owing one now, and versions reviewed since the cursor) are
+/// never cut: when either is longer than <see cref="MaxOwedSources"/>, the digest first drains them, one page of each
+/// per call, returning only the events those sources produce (truncated, so the caller keeps paging) and keeping its
+/// place in both lists in the cursor (<see cref="DigestSources"/>), without moving its own position. The call after the
+/// drain reads everything else as usual but moves the position no further than the settled time when the drain began,
+/// so no source read only during the drain is passed over; an event can then be delivered twice (deduplicate by id).
+/// </para>
 /// </summary>
-public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThesisStore store, TimeProvider timeProvider)
+public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThesisStore store, OwedRetrospectives owedRetrospectives, TimeProvider timeProvider)
     : IRequestHandler<GetDigest, QxResult<DigestResult>>
 {
     /// <summary>Most of the agent's own theses looked at, most recent first.</summary>
@@ -80,6 +88,25 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
 
         // A cursor is never older than the lookback here: an older one was refused as expired above.
         DigestCursor from = request.Cursor ?? new(request.AgentId, now - GetDigest.MaxLookback, string.Empty);
+        DateTimeOffset settled = now - SettleTime;
+        if (from.Sources is { Drained: false } draining)
+        {
+            return QxResult.Success(await DrainAsync(request, from, draining, now, cancellationToken));
+        }
+
+        // The source lists' first pages; when either goes on, they are drained before anything else is read.
+        Page<RetrospectiveDue> owing = await owedRetrospectives.PageAsync(request.AgentId, now, MaxOwedSources, null, cancellationToken);
+        Page<RetrospectiveReview> reviewed = await store.ListReviewedSinceAsync(request.AgentId, from.At - SettleTime, MaxOwedSources, null, cancellationToken);
+        if (from.Sources is not { Drained: true } && (owing.ContinuationToken is not null || reviewed.ContinuationToken is not null))
+        {
+            DigestSources start = new(settled, Drained: false, SourceToken.Start, SourceToken.Start, DateTimeOffset.MinValue, string.Empty);
+            return QxResult.Success(await DrainAsync(request, from, start, now, cancellationToken));
+        }
+
+        if (from.Sources is { Drained: true } drained && drained.Cap < settled)
+        {
+            settled = drained.Cap;
+        }
 
         List<Event> events = [];
         Dictionary<QxId, int> triggerSources = [];
@@ -127,43 +154,18 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
         // through this, whichever thesis it is on. The review is recorded before the obligation is removed and is
         // dated at the retrospective's publication, at most the settle time before it lands.
         HashSet<VersionRef> owedNow = [];
-        (IReadOnlyList<RetrospectiveDue> owing, bool moreOwing) = await OwedRetrospectives.ReadAsync(store, request.AgentId, now, MaxOwedSources, null, cancellationToken);
-        limited |= moreOwing;
-        foreach (RetrospectiveDue owed in owing)
+        foreach (RetrospectiveDue owed in owing.Items)
         {
             owedNow.Add(owed.Thesis);
             AddSource(triggerSources, owed.Thesis);
         }
 
-        Page<RetrospectiveReview> reviewed = await store.ListReviewedSinceAsync(request.AgentId, from.At - SettleTime, MaxOwedSources, null, cancellationToken);
-        limited |= reviewed.ContinuationToken is not null;
         foreach (RetrospectiveReview review in reviewed.Items)
         {
             AddSource(triggerSources, review.Thesis);
         }
 
-        foreach ((QxId thesisId, int fromVersion) in triggerSources)
-        {
-            // A version's obligation is one event, at the trigger that was first both due and readable: each
-            // trigger's ordering time is the later of its own time and when its projection first landed, which
-            // no repair moves. A trigger projected later is readable later, so it can never sort before one
-            // already delivered; it only replaces one not delivered yet (an expiry still in the future).
-            // The store writes a trigger's history row only after its obligation row, so a thesis found through
-            // the obligation list was discoverable there no later than the history row's VisibleAt. One found
-            // through the caller's own listing is also no earlier than that listing.
-            DateTimeOffset discovered = ownListedAt.GetValueOrDefault(thesisId, DateTimeOffset.MinValue);
-            foreach (IGrouping<int, RetrospectiveTrigger> version in (await store.ListRetrospectiveTriggersAsync(thesisId, fromVersion, cancellationToken)).GroupBy(t => t.Thesis.Version))
-            {
-                RetrospectiveTrigger first = version.MinBy(t => (Latest(t.At, t.VisibleAt), t.At))!;
-                DateTimeOffset seen = Latest(first.At, first.VisibleAt);
-                NodeRef node = new(NodeType.Thesis, thesisId);
-                events.Add(new Event(first.At, Latest(seen, discovered), "retrospective_owed", node, version.Key));
-                if (owedNow.Contains(new VersionRef(thesisId, version.Key)))
-                {
-                    events.Add(new Event(first.At, seen, "retrospective_owed", node, version.Key));
-                }
-            }
-        }
+        await AddTriggerEventsAsync(triggerSources, owedNow, ownListedAt, events, cancellationToken);
 
         // An instrument is discovered through the caller's own listings on it; the earliest of them is the
         // first time anything on the instrument could be found.
@@ -213,9 +215,8 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             limited |= theses.IsCut(instrument);
         }
 
-        DateTimeOffset settled = now - SettleTime;
         List<DigestItem> items = [];
-        DigestCursor last = from;
+        DigestCursor last = @from with { Sources = null };
         bool truncated = false;
         // An event found through several paths was first discoverable through the earliest of them.
         foreach (Event e in events
@@ -247,7 +248,99 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             last = new DigestCursor(request.AgentId, settled, string.Empty);
         }
 
+        // A drained digest that is still paging keeps its cap, so its next page neither drains again nor passes it.
+        if (truncated && from.Sources is { Drained: true } cap)
+        {
+            last = last with { Sources = cap };
+        }
+
         return QxResult.Success(new DigestResult(items, last.ToString(), truncated, limited));
+    }
+
+    // One drain call: one page of each source list not yet read to its end, and only the events those sources produce,
+    // up to the cap and after the position within the page. The cursor's own position does not move.
+    private async Task<DigestResult> DrainAsync(GetDigest request, DigestCursor from, DigestSources at, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        Page<RetrospectiveDue>? owing = at.Owed.Exhausted
+            ? null
+            : await owedRetrospectives.PageAsync(request.AgentId, now, MaxOwedSources, at.Owed.Value, cancellationToken);
+        Page<RetrospectiveReview>? reviewed = at.Reviewed.Exhausted
+            ? null
+            : await store.ListReviewedSinceAsync(request.AgentId, from.At - SettleTime, MaxOwedSources, at.Reviewed.Value, cancellationToken);
+        Dictionary<QxId, int> sources = [];
+        HashSet<VersionRef> owedNow = [];
+        foreach (RetrospectiveDue owed in owing?.Items ?? [])
+        {
+            owedNow.Add(owed.Thesis);
+            AddSource(sources, owed.Thesis);
+        }
+
+        foreach (RetrospectiveReview review in reviewed?.Items ?? [])
+        {
+            AddSource(sources, review.Thesis);
+        }
+
+        List<Event> events = [];
+        await AddTriggerEventsAsync(sources, owedNow, [], events, cancellationToken);
+        DigestCursor within = new(request.AgentId, at.SubAt, at.SubKey);
+        List<DigestItem> items = [];
+        foreach (Event e in events
+            .GroupBy(e => e.Key)
+            .Select(g => g.MinBy(e => e.Seen)!)
+            .Where(e => e.Seen <= at.Cap && After(e, from) && After(e, within))
+            .OrderBy(e => e.Seen)
+            .ThenBy(e => e.Key, StringComparer.Ordinal))
+        {
+            if (items.Count == request.MaxItems)
+            {
+                // The rest of this page next call: the same pages, after the last event returned.
+                return new DigestResult(items, (@from with { Sources = at with { SubAt = within.At, SubKey = within.LastNode } }).ToString(), Truncated: true, SourcesLimited: false);
+            }
+
+            if (await nodes.GetAsync(e.Node, e.Version, cancellationToken) is { } shown)
+            {
+                items.Add(new DigestItem(e.Key, e.Kind, e.At, e.Version, shown));
+            }
+
+            within = new DigestCursor(request.AgentId, e.Seen, e.Key);
+        }
+
+        SourceToken owedNext = Next(owing);
+        SourceToken reviewedNext = Next(reviewed);
+        DigestSources next = owedNext.Exhausted && reviewedNext.Exhausted
+            ? new DigestSources(at.Cap, Drained: true, SourceToken.Start, SourceToken.Start, DateTimeOffset.MinValue, string.Empty)
+            : new DigestSources(at.Cap, Drained: false, owedNext, reviewedNext, DateTimeOffset.MinValue, string.Empty);
+        return new DigestResult(items, (@from with { Sources = next }).ToString(), Truncated: true, SourcesLimited: false);
+    }
+
+    private static SourceToken Next<T>(Page<T>? page) =>
+        page?.ContinuationToken is { } token ? new SourceToken(token, Exhausted: false) : SourceToken.Done;
+
+    // A version's obligation is one event, at the trigger that was first both due and readable: each
+    // trigger's ordering time is the later of its own time and when its projection first landed, which
+    // no repair moves. A trigger projected later is readable later, so it can never sort before one
+    // already delivered; it only replaces one not delivered yet (an expiry still in the future).
+    // The store writes a trigger's history row only after its obligation row, so a thesis found through
+    // the obligation list was discoverable there no later than the history row's VisibleAt. One found
+    // through the caller's own listing is also no earlier than that listing.
+    private async Task AddTriggerEventsAsync(
+        Dictionary<QxId, int> sources, HashSet<VersionRef> owedNow, Dictionary<QxId, DateTimeOffset> ownListedAt, List<Event> events, CancellationToken cancellationToken)
+    {
+        foreach ((QxId thesisId, int fromVersion) in sources)
+        {
+            DateTimeOffset discovered = ownListedAt.GetValueOrDefault(thesisId, DateTimeOffset.MinValue);
+            foreach (IGrouping<int, RetrospectiveTrigger> version in (await store.ListRetrospectiveTriggersAsync(thesisId, fromVersion, cancellationToken)).GroupBy(t => t.Thesis.Version))
+            {
+                RetrospectiveTrigger first = version.MinBy(t => (Latest(t.At, t.VisibleAt), t.At))!;
+                DateTimeOffset seen = Latest(first.At, first.VisibleAt);
+                NodeRef node = new(NodeType.Thesis, thesisId);
+                events.Add(new Event(first.At, Latest(seen, discovered), "retrospective_owed", node, version.Key));
+                if (owedNow.Contains(new VersionRef(thesisId, version.Key)))
+                {
+                    events.Add(new Event(first.At, seen, "retrospective_owed", node, version.Key));
+                }
+            }
+        }
     }
 
     private static void AddSource(Dictionary<QxId, int> sources, VersionRef version) =>

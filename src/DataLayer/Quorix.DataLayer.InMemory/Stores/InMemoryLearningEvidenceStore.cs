@@ -10,7 +10,7 @@ namespace Quorix.DataLayer.InMemory.Stores;
 
 /// <summary>
 /// In-memory <see cref="ILearningEvidenceStore"/>: it keeps the decisions and computes each tally from them
-/// (<see cref="LearningEvidenceTally.Of"/>), the reference the Azure store's incremental tally is tested against.
+/// (<see cref="LearningEvidenceTally.Of(IEnumerable{EvidenceDecision}, DateTimeOffset)"/>), the reference the Azure store's incremental tally is tested against.
 /// </summary>
 public sealed class InMemoryLearningEvidenceStore(InMemoryDatabase database) : ILearningEvidenceStore
 {
@@ -46,12 +46,42 @@ public sealed class InMemoryLearningEvidenceStore(InMemoryDatabase database) : I
         }
     }
 
-    public Task<LearningEvidenceTally?> GetTallyAsync(QxId learningId, string contextHash, CancellationToken cancellationToken)
+    public Task<LearningEvidenceTally?> GetTallyAsync(QxId learningId, string contextHash, DateTimeOffset asOf, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
             EvidenceDecision[] here = [.. InContext(learningId, contextHash)];
-            return Task.FromResult(here.Length == 0 ? null : LearningEvidenceTally.Of(here));
+            return Task.FromResult(here.Length == 0 ? null : LearningEvidenceTally.Of(here, asOf));
+        }
+    }
+
+    public Task<bool?> GetRebuiltAsync(QxId learningId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.RebuiltLearnings.TryGetValue(learningId, out bool consistent) ? consistent : (bool?)null);
+        }
+    }
+
+    public Task MarkRebuiltAsync(QxId learningId, bool consistent, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            _db.RebuiltLearnings[learningId] = consistent;
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<Page<string>> ListContextsAsync(QxId learningId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            IEnumerable<(string, string)> contexts = _db.EvidenceDecisions.Values
+                .Where(d => d.LearningId == learningId)
+                .Select(d => d.ContextHash)
+                .Distinct(StringComparer.Ordinal)
+                .Select(h => (h, h));
+            return Task.FromResult(Paging.Read($"evidence-contexts:{learningId}", contexts, limit, continuationToken));
         }
     }
 

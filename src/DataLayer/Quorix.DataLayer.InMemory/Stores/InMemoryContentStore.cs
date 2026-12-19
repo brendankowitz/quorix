@@ -93,4 +93,7 @@ public sealed class InMemoryContentStore(InMemoryDatabase database) : IContentSt
                 continuationToken));
         }
     }
+
+    // The review index is computed from the stored retrospectives on each read, so there is nothing to repair.
+    public Task RepairReviewAsync(Retrospective retrospective, CancellationToken cancellationToken) => Task.CompletedTask;
 }

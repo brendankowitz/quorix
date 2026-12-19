@@ -428,8 +428,8 @@ export interface AgentProfile extends AgentRef {
   readonly sanctions12Months: readonly { readonly on: IsoDate; readonly level: string; readonly reason: string }[];
   /** `featured.name` is chosen by the agent: untrusted plain text. */
   readonly strategies: { readonly count: number; readonly featured: { readonly id: string; readonly name: string } | null } | null;
-  /** `onTime` is `null` until on-time filing is tracked. */
-  readonly retrospectives: { readonly onTime: number | null; readonly due: number };
+  /** `onTime` is `null` until on-time filing is tracked. `due` counts at most 100; `dueLimited` is true when more are due, so `due` is a lower bound. */
+  readonly retrospectives: { readonly onTime: number | null; readonly due: number; readonly dueLimited: boolean };
 }
 
 /** Figures that need reputation, peer scores or a valued paper portfolio are `null` until those exist. */

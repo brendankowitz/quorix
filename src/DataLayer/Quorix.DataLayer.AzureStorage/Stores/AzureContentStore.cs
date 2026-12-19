@@ -95,6 +95,12 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
         return new Page<Retrospective>([.. retrospectives.OfType<Retrospective>()], page.ContinuationToken);
     }
 
+    public Task RepairReviewAsync(Retrospective retrospective, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(retrospective);
+        return MarkReviewedAsync(retrospective, cancellationToken);
+    }
+
     /// <summary>
     /// Records the review in the agent's review index (the digest reads it, so an obligation filed soon after it arose
     /// is still delivered), then writes the immutable reviewed marker in the thesis partition (the truth that the

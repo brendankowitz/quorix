@@ -49,8 +49,9 @@ public sealed record MarketInfo(
 
 /// <summary>
 /// Consensus on an instrument. <see cref="WeightedProbabilityBps"/> stays null until reputation weighting exists.
-/// <see cref="ConsensusWithheld"/> is always false, kept for clients that read it: the per-owner direction summary
-/// checks the opposing-theses rule however many theses the instrument has.
+/// <see cref="ConsensusWithheld"/> is false once the per-owner direction summary is rebuilt, since it checks the
+/// opposing-theses rule however many theses the instrument has; before that (a deployment's rollout) an instrument with
+/// more than the listed theses is withheld, as before the summary existed.
 /// </summary>
 public sealed record InstrumentConsensusResult(
     string Instrument,

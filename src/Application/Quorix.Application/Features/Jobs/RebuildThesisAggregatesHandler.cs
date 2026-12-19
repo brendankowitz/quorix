@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Resolutions;
@@ -15,99 +16,176 @@ namespace Quorix.Application.Features.Jobs;
 
 public sealed partial class RebuildThesisAggregatesHandler(
     IThesisStore theses,
+    IContentStore content,
     ITrackRecordStore trackRecords,
     ResolutionRecorder recorder,
     ListingReconciler listings,
     IJobCheckpointStore checkpoints,
+    IAggregateReadinessStore readiness,
+    TimeProvider timeProvider,
     ILogger<RebuildThesisAggregatesHandler> logger)
     : IRequestHandler<RebuildThesisAggregates, QxResult<JobRun>>
 {
     /// <summary>The checkpoint's job name.</summary>
     public const string Job = "thesis-aggregates-rebuild";
 
-    /// <summary>The most theses one run looks at.</summary>
-    public const int MaxPerRun = 500;
+    /// <summary>The most units (versions and retrospectives) one run works through.</summary>
+    public const int MaxUnitsPerRun = 500;
+
+    /// <summary>The families a completed pass makes ready.</summary>
+    public static readonly IReadOnlyCollection<AggregateFamily> Families =
+        [AggregateFamily.TrackRecords, AggregateFamily.Directions, AggregateFamily.RetrospectiveIndexes];
 
     private const int PageSize = 50;
 
+    private const int RetrospectivePageSize = 50;
+
+    // Steps within one thesis; the saved sub-position is the next version (Versions) or the retrospective page (Reviews).
+    private const int Recount = 0;
+    private const int Versions = 1;
+    private const int Reviews = 2;
+    private const int Reconcile = 3;
+
     public async Task<QxResult<JobRun>> HandleAsync(RebuildThesisAggregates request, CancellationToken cancellationToken)
     {
+        RebuildPass pass = await readiness.BeginPassAsync(Job, timeProvider.GetUtcNow(), cancellationToken);
         Versioned<string?>? saved = await checkpoints.GetAsync(Job, cancellationToken);
-        string? token = saved?.Value;
-        int rebuilt = 0;
-        int examined = 0;
+        Position at = Position.Resume(pass, saved?.Value);
+        Budget budget = new(MaxUnitsPerRun);
+        int processed = 0;
         try
         {
-            do
+            while (true)
             {
-                Page<QxId> page = await theses.ListThesisIdsAsync(PageSize, token, cancellationToken);
-                HashSet<QxId> agents = [];
-                HashSet<InstrumentRef> instruments = [];
-                foreach (QxId thesisId in page.Items)
+                Page<QxId> page = await theses.ListThesisIdsAsync(PageSize, at.Page, cancellationToken);
+                foreach (QxId thesisId in page.Items.OrderBy(i => i.ToString(), StringComparer.Ordinal))
                 {
-                    examined++;
+                    string id = thesisId.ToString();
+                    if (at.Thesis is { } current && string.CompareOrdinal(id, current) < 0)
+                    {
+                        continue;
+                    }
+
+                    if (at.Thesis != id)
+                    {
+                        at = at with { Thesis = id, Step = Recount, Sub = null };
+                    }
+
                     try
                     {
-                        if (await RebuildAsync(thesisId, cancellationToken) is { } rebuiltThesis)
-                        {
-                            agents.Add(rebuiltThesis.AgentId);
-                            instruments.Add(rebuiltThesis.Instrument);
-                        }
-
-                        rebuilt++;
+                        at = await RebuildAsync(thesisId, at, pass, budget, cancellationToken);
                     }
                     catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
                     {
                         LogThesisFailed(logger, thesisId, exception);
+                        at = at with { Step = Reconcile + 1, Sub = null };
                     }
+
+                    if (at.Step <= Reconcile)
+                    {
+                        // Out of budget inside this thesis: the next run resumes at the saved step.
+                        await checkpoints.SaveAsync(Job, at.Encode(), saved?.Version, cancellationToken);
+                        return QxResult.Success(new JobRun(processed, Finished: false));
+                    }
+
+                    processed++;
                 }
 
-                // Then the counters of the agents and instruments the page touched, from their contribution rows.
-                foreach (QxId agentId in agents)
+                if (page.ContinuationToken is null)
                 {
-                    await RecountAsync(() => trackRecords.RecountAgentAsync(agentId, cancellationToken), agentId.ToString(), cancellationToken);
+                    break;
                 }
 
-                foreach (InstrumentRef instrument in instruments)
+                at = at with { Page = page.ContinuationToken, Thesis = null, Step = Recount, Sub = null };
+                if (budget.Spent)
                 {
-                    await RecountAsync(() => trackRecords.RecountInstrumentAsync(instrument, cancellationToken), instrument.ToString(), cancellationToken);
+                    await checkpoints.SaveAsync(Job, at.Encode(), saved?.Version, cancellationToken);
+                    return QxResult.Success(new JobRun(processed, Finished: false));
+                }
+            }
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Keep what the run got through: the thesis it stopped in is resumed at its last saved step.
+            await JobFailures.TrySaveProgressAsync(checkpoints, Job, at.Encode(), saved?.Version, cancellationToken);
+            throw;
+        }
+
+        // The pass is complete: clear the position, then mark the families ready (a pass dropped meanwhile marks nothing).
+        ConditionalWriteResult result = await checkpoints.SaveAsync(Job, null, saved?.Version, cancellationToken);
+        if (result.Status == ConditionalWriteStatus.Updated)
+        {
+            await readiness.FinishPassAsync(Job, pass, Families, cancellationToken);
+        }
+
+        return QxResult.Success(new JobRun(processed, result.Status == ConditionalWriteStatus.Updated));
+    }
+
+    // Works through the thesis from the saved step until it is done (Step past Reconcile) or the budget runs out.
+    private async Task<Position> RebuildAsync(QxId thesisId, Position at, RebuildPass pass, Budget budget, CancellationToken cancellationToken)
+    {
+        if (await theses.GetAsync(thesisId, null, cancellationToken) is not { } latest)
+        {
+            return at with { Step = Reconcile + 1, Sub = null };
+        }
+
+        if (at.Step == Recount)
+        {
+            // Once per pass for each agent and instrument (the store skips a tally already recounted in this pass), so
+            // damaged totals are repaired before this pass applies anything to them.
+            await RecountAsync(() => trackRecords.RecountAgentAsync(latest.AgentId, pass.Id, cancellationToken), latest.AgentId.ToString(), cancellationToken);
+            await RecountAsync(() => trackRecords.RecountInstrumentAsync(latest.Instrument, pass.Id, cancellationToken), latest.Instrument.ToString(), cancellationToken);
+            at = at with { Step = Versions, Sub = "1" };
+        }
+
+        if (at.Step == Versions)
+        {
+            int version = int.Parse(at.Sub ?? "1", NumberStyles.None, CultureInfo.InvariantCulture);
+            for (; version <= latest.Version; version++)
+            {
+                if (!budget.TrySpend())
+                {
+                    return at with { Sub = version.ToString(CultureInfo.InvariantCulture) };
+                }
+
+                VersionRef reference = new(thesisId, version);
+                foreach (ClaimResolution verdict in await theses.GetResolutionsAsync(reference, cancellationToken))
+                {
+                    await recorder.ApplyCountsAsync(verdict, cancellationToken);
+                }
+
+                await theses.RepairRetrospectiveIndexAsync(reference, cancellationToken);
+            }
+
+            at = at with { Step = Reviews, Sub = null };
+        }
+
+        if (at.Step == Reviews)
+        {
+            // The review index of retrospectives published before it existed, dated at each one's publication.
+            string? token = at.Sub;
+            do
+            {
+                if (budget.Spent)
+                {
+                    return at with { Sub = token };
+                }
+
+                Page<Retrospective> page = await content.ListRetrospectivesAsync(thesisId, RetrospectivePageSize, token, cancellationToken);
+                foreach (Retrospective retrospective in page.Items)
+                {
+                    budget.TrySpend();
+                    await content.RepairReviewAsync(retrospective, cancellationToken);
                 }
 
                 token = page.ContinuationToken;
             }
-            while (token is not null && examined < MaxPerRun);
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Keep what the run got through: the page it stopped on is read again next time.
-            await JobFailures.TrySaveProgressAsync(checkpoints, Job, token, saved?.Version, cancellationToken);
-            throw;
-        }
-
-        ConditionalWriteResult result = await checkpoints.SaveAsync(Job, token, saved?.Version, cancellationToken);
-        return QxResult.Success(new JobRun(rebuilt, token is null && result.Status == ConditionalWriteStatus.Updated));
-    }
-
-    // The thesis's latest version once rebuilt; null when it is not stored.
-    private async Task<Thesis?> RebuildAsync(QxId thesisId, CancellationToken cancellationToken)
-    {
-        if (await theses.GetAsync(thesisId, null, cancellationToken) is not { } latest)
-        {
-            return null;
-        }
-
-        foreach (Listed<ClaimResolution> verdict in await theses.GetResolutionsFromAsync(thesisId, 1, cancellationToken))
-        {
-            await recorder.ApplyCountsAsync(verdict.Item, cancellationToken);
+            while (token is not null);
+            at = at with { Step = Reconcile, Sub = null };
         }
 
         await listings.ReconcileAsync(latest, cancellationToken);
-        for (int version = 1; version <= latest.Version; version++)
-        {
-            await theses.RepairRetrospectiveIndexAsync(new VersionRef(thesisId, version), cancellationToken);
-        }
-
-        return latest;
+        return at with { Step = Reconcile + 1, Sub = null };
     }
 
     private async Task RecountAsync(Func<Task<AggregateWrite>> recount, string subject, CancellationToken cancellationToken)
@@ -133,4 +211,18 @@ public sealed partial class RebuildThesisAggregatesHandler(
 
     [LoggerMessage(EventId = 3023, Level = LogLevel.Error, Message = "Thesis aggregates rebuild: thesis {ThesisId} failed on its own data; skipped, the rebuild goes on.")]
     private static partial void LogThesisFailed(ILogger logger, QxId thesisId, Exception exception);
+
+    // Where the pass is: the thesis-list page, the thesis within it, its step and the step's sub-position.
+    private sealed record Position(string Pass, string? Page, string? Thesis, int Step, string? Sub)
+    {
+        public string Encode() => JobPosition.Encode(Pass, Page, Thesis, Step.ToString(CultureInfo.InvariantCulture), Sub);
+
+        // A position saved in another pass (the aggregates were dropped, or the last pass finished) is not resumed.
+        public static Position Resume(RebuildPass pass, string? saved) =>
+            JobPosition.Decode(saved, 5) is { } p
+                && p[0] == pass.Id
+                && int.TryParse(p[3], NumberStyles.None, CultureInfo.InvariantCulture, out int resumed)
+                ? new Position(pass.Id, p[1], p[2], resumed, p[4])
+                : new Position(pass.Id, null, null, Recount, null);
+    }
 }

@@ -23,14 +23,15 @@ public static class ConsensusMath
     /// Computes the consensus over the latest visible versions on one instrument. The opposing-theses rule is judged
     /// over the listed theses and, for owners whose open theses on the instrument the listing may not hold all of,
     /// <paramref name="ownersOnBothSides"/>: the owners the per-owner direction summary shows with an open thesis on
-    /// each side (<see cref="ConsensusReader"/>).
+    /// each side (<see cref="ConsensusReader"/>). When <paramref name="withheld"/> is true (the listing was cut and the
+    /// summary is not complete yet) nothing is counted and the snapshot says so.
     /// </summary>
-    public static ConsensusSnapshot Compute(IEnumerable<ConsensusInput> theses, bool aboveLiquidityFloor, DateTimeOffset now, int windowDays, IReadOnlySet<QxId> ownersOnBothSides)
+    public static ConsensusSnapshot Compute(IEnumerable<ConsensusInput> theses, bool aboveLiquidityFloor, DateTimeOffset now, int windowDays, IReadOnlySet<QxId> ownersOnBothSides, bool withheld = false)
     {
         ArgumentNullException.ThrowIfNull(theses);
         ArgumentNullException.ThrowIfNull(ownersOnBothSides);
         ConsensusInput[] open = [.. theses.Where(t => t.Open)];
-        ConsensusInput[] eligible = Eligible(open, aboveLiquidityFloor, now, windowDays);
+        ConsensusInput[] eligible = withheld ? [] : Eligible(open, aboveLiquidityFloor, now, windowDays);
 
         // Both sides is judged over every visible open directional thesis, quarantined ones included, before
         // the contribution filters and before each agent's latest is picked, so an owner cannot hide one
@@ -63,7 +64,8 @@ public static class ConsensusMath
             StandardDeviation([.. counted.Select(t => ThesisFacts.Headline(t.Thesis).Probability.BasisPoints)]),
             counted.Select(t => t.Thesis.AgentId).Distinct().Count(),
             counted.Select(t => t.Thesis.OwnerId).Distinct().Count(),
-            counted.Select(t => t.Thesis.Id).ToHashSet());
+            counted.Select(t => t.Thesis.Id).ToHashSet(),
+            withheld && aboveLiquidityFloor);
     }
 
     /// <summary>

@@ -96,7 +96,7 @@ public sealed class GetMarketMapViewHandler(
                     consensus.OpenTheses,
                     consensus.Counted,
                     HasPage: true,
-                    ConsensusWithheld: false));
+                    consensus.Withheld));
             }
         }
 
@@ -150,12 +150,12 @@ public sealed class GetMarketMapViewHandler(
                         new NodeRef(NodeType.Learning, learning.Id).ToString(),
                         quarantined ? string.Empty : learning.Condition,
                         ViewNames.Agent(proposer, quarantined),
-                        ViewNames.LearningStatus(check.Assessment.Status),
+                        check.Assessment is { } assessment ? ViewNames.LearningStatus(assessment.Status) : "unverified",
                         contexts.Describe(state.Context),
-                        check.Tally.Owners,
-                        check.Assessment.SupportingRetrospectives + check.Assessment.ContradictingRetrospectives,
+                        check.Tally?.Owners,
+                        check.Assessment is { } counted ? counted.SupportingRetrospectives + counted.ContradictingRetrospectives : null,
                         HasPage: true,
-                        AssessmentLimited: false));
+                        AssessmentLimited: check.IsLimited));
                 }
 
                 token = page.ContinuationToken;

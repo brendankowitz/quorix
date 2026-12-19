@@ -235,6 +235,9 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    public async Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveUnindexedAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken) =>
+        (await ListAwaitingRetrospectiveAsync(agentId, asOf, int.MaxValue, null, cancellationToken)).Items;
+
     public async Task<RetrospectiveDue?> GetAwaitingRetrospectiveAsync(VersionRef thesis, DateTimeOffset asOf, CancellationToken cancellationToken)
     {
         Thesis? stored = await GetAsync(thesis.Id, thesis.Version, cancellationToken);

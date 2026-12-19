@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Aggregates;
 using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
@@ -26,7 +27,7 @@ public sealed class GetPriorArtHandler(
     InstrumentDirectory directory,
     PlatformContext contexts,
     PublicTheses theses,
-    ITrackRecordStore trackRecords,
+    TrackRecordReader trackRecords,
     AgentNodes nodes,
     IStrategyStore strategies,
     ILearningStore learnings,
@@ -191,7 +192,7 @@ public sealed class GetPriorArtHandler(
                         (string? applies, string? adoptedIn, int rank) = candidate.Here switch
                         {
                             LearningStatus.Adopted => ("adopted", null, 0),
-                            LearningStatus.Untested when (await learningStates.AssessAsync(candidate.Learning, state.Context, cancellationToken)).Assessment.Status == LearningStatus.Adopted
+                            LearningStatus.Untested when (await learningStates.AssessAsync(candidate.Learning, state.Context, cancellationToken)).Assessment?.Status == LearningStatus.Adopted
                                 => ("assumed_to_transfer", contexts.Known(state.Context).ToString(), 1),
                             _ => ((string?)null, (string?)null, -1),
                         };
@@ -214,10 +215,11 @@ public sealed class GetPriorArtHandler(
     }
 
     // A visible learning and its status in the requested context, from its maintained tally evaluated now; null when
-    // it is hidden.
+    // it is hidden, or while its tally may be incomplete, so no status there can be given.
     private async Task<(Learning Learning, AgentNode Node, LearningStatus Here)?> JudgeAsync(QxId learningId, Context context, CancellationToken cancellationToken) =>
         await nodes.GetAsync(new NodeRef(NodeType.Learning, learningId), cancellationToken) is { } node
         && await learnings.GetAsync(learningId, cancellationToken) is { } learning
-            ? (learning, node, (await learningStates.AssessAsync(learning, context, cancellationToken)).Assessment.Status)
+        && (await learningStates.AssessAsync(learning, context, cancellationToken)).Assessment is { } assessment
+            ? (learning, node, assessment.Status)
             : null;
 }

@@ -53,7 +53,7 @@ internal static class ObligationIndex
             $"PartitionKey eq {agentPartition} and RowKey ge {StorageKeys.ObligationPrefix} and RowKey lt {StorageKeys.PrefixEnd(StorageKeys.ObligationPrefix)} and th eq {Values.Version(thesis)}");
         await foreach (TableEntity stray in byAgent.QueryAsync<TableEntity>(filter, cancellationToken: cancellationToken))
         {
-            await byAgent.DeleteIfExistsAsync(agentPartition, stray.RowKey, cancellationToken);
+            await byAgent.DeleteIfUnchangedAsync(stray, cancellationToken);
         }
     }
 }

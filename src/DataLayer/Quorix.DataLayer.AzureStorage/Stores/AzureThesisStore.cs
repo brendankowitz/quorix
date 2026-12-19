@@ -114,6 +114,21 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         return new Page<RetrospectiveDue>(due, page.ContinuationToken);
     }
 
+    public async Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveUnindexedAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken)
+    {
+        List<TableEntity> rows = await _tables.ByAgent.QueryPrefixAsync(StorageKeys.ObjectPartition(agentId), StorageKeys.ThesisVersionPrefix, cancellationToken);
+        List<RetrospectiveDue> due = [];
+        foreach (TableEntity row in rows)
+        {
+            if (await CheckObligationAsync(Values.Version(row, "th"), agentId, asOf, null, cancellationToken) is { } owed)
+            {
+                due.Add(owed);
+            }
+        }
+
+        return due;
+    }
+
     public async Task<RetrospectiveDue?> GetAwaitingRetrospectiveAsync(VersionRef thesis, DateTimeOffset asOf, CancellationToken cancellationToken)
     {
         TableEntity? version = await _tables.Theses.GetAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.VersionRow(thesis.Version), cancellationToken);
@@ -480,9 +495,14 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
             if (row?.GetInt64(property) <= ticks)
             {
                 // Already as early; make sure the index agrees (a row written before the index existed).
-                if (await SyncIndexAsync(row!, cancellationToken) || attempt >= MaxAttempts)
+                if (await SyncIndexAsync(row!, cancellationToken))
                 {
                     return;
+                }
+
+                if (attempt >= MaxAttempts)
+                {
+                    throw new InvalidOperationException($"The obligation row of {thesis} kept changing while its index row was written; the projection is retried on redelivery.");
                 }
 
                 continue;
@@ -552,8 +572,14 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         TableEntity? row = await _tables.ByAgent.GetAsync(agent, rowKey, cancellationToken);
         if (row is null)
         {
-            // A crash between MarkReviewed's two deletions can leave an index row without its obligation row.
-            await ObligationIndex.DeleteStrayAsync(_tables.ByAgent, agent, thesis, cancellationToken);
+            // A crash between MarkReviewed's two deletions can leave an index row without its obligation row. An absent
+            // row may also be a projection not landed yet, which writes both rows: only the immutable reviewed marker
+            // says the version owes nothing, so strays are removed only once it exists.
+            if (await IsReviewedAsync(thesis, cancellationToken))
+            {
+                await ObligationIndex.DeleteStrayAsync(_tables.ByAgent, agent, thesis, cancellationToken);
+            }
+
             return null;
         }
 
@@ -563,13 +589,39 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
             return null;
         }
 
+        bool flagged = false;
         foreach ((RetroTrigger trigger, string property, long ticks) in Unrecorded(row))
         {
             await RecordTriggerAsync(thesis, trigger, ticks, cancellationToken);
             await MarkRecordedAsync(row.PartitionKey, row.RowKey, property, cancellationToken);
+            flagged = true;
         }
 
-        await SyncIndexAsync(row, cancellationToken);
+        // Flagging changed the row's ETag, and a projection may change it too: the index write is conditional on the row
+        // as read, so it is retried on a fresh read until it lands, and a repair that cannot land it fails rather than
+        // leaving a version the publishing gate cannot find.
+        for (int attempt = 1; ; attempt++)
+        {
+            if (flagged || attempt > 1)
+            {
+                row = await _tables.ByAgent.GetAsync(agent, rowKey, cancellationToken);
+                if (row is null)
+                {
+                    return null;
+                }
+            }
+
+            if (await SyncIndexAsync(row, cancellationToken))
+            {
+                break;
+            }
+
+            if (attempt >= MaxAttempts)
+            {
+                throw new InvalidOperationException($"The obligation row of {thesis} kept changing while its index row was written; the repair is retried.");
+            }
+        }
+
         if (index is not null && ObligationIndex.Earliest(row) is { } earliest && index.RowKey != StorageKeys.ObligationRow(earliest, thesis))
         {
             // A stale index row (left by a row written before the index existed): the current one sorts earlier, so the

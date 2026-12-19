@@ -892,11 +892,11 @@ public sealed class ViewTests
     }
 
     [Fact]
-    public async Task GivenSupportingEvidenceDatedAfterTheReadsClock_WhenTheLearningIsShown_ThenTheStatusAndItsFiguresCountItAlike()
+    public async Task GivenSupportingEvidenceDatedAfterTheReadsClock_WhenTheLearningIsShownBeforeAndAfterThatTime_ThenItCountsOnlyFromThen()
     {
         // Arrange: an adopted learning (three owners, all in the past) gains a link to a retrospective from a
         // fourth owner dated a day ahead of the clock, as clock skew between writers can leave it. The tally counts
-        // a decision from when it is recorded, whatever the reader's clock, and every figure comes from that tally.
+        // evidence from when it is dated, as the evaluation would, and every figure comes from that tally.
         using TestHost host = CatalogHost();
         CancellationToken ct = TestContext.Current.CancellationToken;
         (QxId learningId, _) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
@@ -906,10 +906,14 @@ public sealed class ViewTests
         await host.LinkEvidenceAsync(learningId, future, EdgeType.DerivedFrom, ct);
 
         // Act
+        LearningView early = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
+        host.Time.Advance(TimeSpan.FromDays(2));
         LearningView page = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
         MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
 
         // Assert
+        LearningContextCell before = early.Cells.ShouldHaveSingleItem();
+        (before.Supporting, before.Owners).ShouldBe((3, 3));
         LearningContextCell cell = page.Cells.ShouldHaveSingleItem();
         cell.Supporting.ShouldBe(4);
         cell.Owners.ShouldBe(4);

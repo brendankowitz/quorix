@@ -3,6 +3,7 @@
 
 using System.Collections.Immutable;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Aggregates;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Domain.Contexts;
@@ -42,10 +43,17 @@ public sealed partial class LearningStateService(
     StandingReader standing,
     IEnforcementStore enforcement,
     IVisibilityOutbox outbox,
+    AggregateReadiness readiness,
     TimeProvider timeProvider,
     ILogger<LearningStateService> logger)
 {
     public const int MaxSaveAttempts = 5;
+
+    /// <summary>
+    /// The most counted retrospectives of each stance read to date a learning adopted before adoption dates were kept
+    /// (once per such state); past it, the saved state's last write stands in for the date.
+    /// </summary>
+    public const int MaxSeedEvidence = 2_000;
 
     /// <summary>Rounds of recording a decision before its contributor is left to a later walk (as listings do).</summary>
     public const int MaxDecisionRounds = 3;
@@ -115,29 +123,83 @@ public sealed partial class LearningStateService(
         return QxResult.Success(retrospective.Context);
     }
 
-    /// <summary>The saved state of <paramref name="context"/>, evaluated from its tally.</summary>
+    /// <summary>
+    /// True when the learning's tallies are complete: the rebuild has recorded every link of this learning, or it has
+    /// not reached the learning and the learning aggregates are ready (a learning proposed since is marked at its
+    /// proposal). Never for a learning the rebuild found with conflicting links. Until then its saved states are not rewritten from a tally that may count only
+    /// part of its evidence, and reads show it as unverified.
+    /// </summary>
+    public async Task<bool> IsAuthoritativeAsync(Learning learning, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(learning);
+        return await evidence.GetRebuiltAsync(learning.Id, cancellationToken) switch
+        {
+            true => true,
+            false => false,
+            null => await readiness.IsReadyAsync(AggregateFamily.LearningEvidence, cancellationToken),
+        };
+    }
+
+    /// <summary>
+    /// Raises the evidence integrity alert (event 3001) for a retrospective the learning's stored links count both ways
+    /// (found by the learning aggregates rebuild, which then leaves the learning's state as it is).
+    /// </summary>
+    public void ReportInconsistent(Learning learning, Retrospective retrospective)
+    {
+        ArgumentNullException.ThrowIfNull(learning);
+        ArgumentNullException.ThrowIfNull(retrospective);
+        LogIntegrityAlert(logger, learning.Id, retrospective.Context.Hash, retrospective.Id);
+    }
+
+    /// <summary>
+    /// The saved state of <paramref name="context"/>, evaluated from its tally. While the learning's tallies may be
+    /// incomplete (<see cref="IsAuthoritativeAsync"/>), nothing is saved: the stored state is returned (or, when there is
+    /// none, the evaluation unsaved), and the rebuild refreshes it once it has recorded every link.
+    /// </summary>
     /// <remarks>
     /// Each attempt reads the stored state's token before it reads the tally, and a failed conditional save starts a
     /// new attempt that reads both again. A state computed from a tally older than the token it is saved against
     /// therefore never replaces a state computed from a newer one.
     /// </remarks>
-    public async Task<QxResult<LearningContextState>> RefreshAsync(Learning learning, Context context, CancellationToken cancellationToken)
+    public Task<QxResult<LearningContextState>> RefreshAsync(Learning learning, Context context, CancellationToken cancellationToken) =>
+        RefreshAsync(learning, context, force: false, cancellationToken);
+
+    /// <summary>
+    /// Refreshes the saved state as <see cref="RefreshAsync(Learning, Context, CancellationToken)"/> does, whether or not
+    /// the tallies are known to be complete: for the rebuild, once it has recorded every link of the learning, and for a
+    /// new learning's projection, which records all of its evidence itself.
+    /// </summary>
+    public Task<QxResult<LearningContextState>> RefreshCompleteAsync(Learning learning, Context context, CancellationToken cancellationToken) =>
+        RefreshAsync(learning, context, force: true, cancellationToken);
+
+    private async Task<QxResult<LearningContextState>> RefreshAsync(Learning learning, Context context, bool force, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(learning);
         ArgumentNullException.ThrowIfNull(context);
+        bool save = force || await IsAuthoritativeAsync(learning, cancellationToken);
         for (int attempt = 0; attempt < MaxSaveAttempts; attempt++)
         {
             Versioned<LearningContextState>? current = await learnings.GetStateAsync(learning.Id, context.Hash, cancellationToken);
-            LearningEvidenceTally tally = await evidence.GetTallyAsync(learning.Id, context.Hash, cancellationToken) ?? LearningEvidenceTally.Empty;
             DateTimeOffset now = timeProvider.GetUtcNow();
+            LearningEvidenceTally tally = await evidence.GetTallyAsync(learning.Id, context.Hash, now, cancellationToken) ?? LearningEvidenceTally.Empty;
             LearningAssessment assessment = LearningLifecycle.Evaluate(learning.Direction, tally, now);
             LearningContextState state = new(learning.Id, context, assessment.Status, assessment.SupportingRetrospectives, assessment.ContradictingRetrospectives, assessment.Reason, now)
             {
-                AdoptedSince = assessment.Status != LearningStatus.Adopted
-                    ? null
-                    : current?.Value is { Status: LearningStatus.Adopted, AdoptedSince: { } since, SupportLapsesAt: { } lapses } && lapses > now ? since : now,
-                SupportLapsesAt = tally.LatestSupportAt is { } latest ? LearningLifecycle.SupportLapsesAt(latest) : null,
+                AdoptedSince = assessment.Status != LearningStatus.Adopted ? null : current?.Value switch
+                {
+                    { Status: LearningStatus.Adopted, AdoptedSince: { } since, SupportLapsesAt: { } lapses } when lapses > now => since,
+
+                    // Adopted before adoption dates were kept: dated once from the stored evidence, never as newly adopted.
+                    { Status: LearningStatus.Adopted, AdoptedSince: null } legacy => await SeedAdoptedSinceAsync(learning, context.Hash, legacy, now, cancellationToken),
+                    _ => now,
+                },
+                SupportLapsesAt = tally.SupportLapsesAt,
             };
+            if (!save)
+            {
+                return QxResult.Success(current?.Value ?? state);
+            }
+
             ConditionalWriteResult result = await learnings.SaveStateAsync(state, current?.Version, cancellationToken);
             if (result.Status == ConditionalWriteStatus.Updated)
             {
@@ -150,23 +212,71 @@ public sealed partial class LearningStateService(
 
     /// <summary>
     /// The learning's assessment in <paramref name="context"/> as of now, evaluated from its tally exactly as
-    /// <see cref="RefreshAsync"/> evaluates it but not saved, so a status that has lapsed since the last refresh reads
-    /// as lapsed. Two point reads at most, whatever the learning's evidence.
+    /// <see cref="RefreshAsync(Learning, Context, CancellationToken)"/> evaluates it but not saved, so a status that has
+    /// lapsed since the last refresh reads as lapsed. Two point reads at most, whatever the learning's evidence (more
+    /// only while evidence dated ahead of this replica's clock is in the tally). <see cref="LearningCheck.IsLimited"/>
+    /// while the learning's tallies may be incomplete.
     /// </summary>
     public async Task<LearningCheck> AssessAsync(Learning learning, Context context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(learning);
         ArgumentNullException.ThrowIfNull(context);
-        LearningEvidenceTally tally = await evidence.GetTallyAsync(learning.Id, context.Hash, cancellationToken) ?? LearningEvidenceTally.Empty;
         DateTimeOffset asOf = timeProvider.GetUtcNow();
+        if (!await IsAuthoritativeAsync(learning, cancellationToken))
+        {
+            return LearningCheck.Limited(asOf);
+        }
+
+        LearningEvidenceTally tally = await evidence.GetTallyAsync(learning.Id, context.Hash, asOf, cancellationToken) ?? LearningEvidenceTally.Empty;
         return new LearningCheck(LearningLifecycle.Evaluate(learning.Direction, tally, asOf), tally, asOf);
+    }
+
+    // When the current run of "adopted" began for a state saved before adoption dates were kept: evaluated over the
+    // counted evidence as LearningLifecycle.AdoptedSince does. Past MaxSeedEvidence of one stance, the state's last
+    // write stands in (no later than the truth would be is not guaranteed; it is at least a date the state was adopted).
+    private async Task<DateTimeOffset> SeedAdoptedSinceAsync(Learning learning, string contextHash, LearningContextState legacy, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        List<RetroEvidence> counted = [];
+        foreach (EdgeType stance in new[] { EdgeType.DerivedFrom, EdgeType.ContradictedBy })
+        {
+            int read = 0;
+            string? token = null;
+            do
+            {
+                Page<CountedEvidence> page = await evidence.ListCountedAsync(learning.Id, contextHash, stance, 100, token, cancellationToken);
+                foreach (CountedEvidence item in page.Items)
+                {
+                    if (++read > MaxSeedEvidence)
+                    {
+                        LogSeedLimited(logger, learning.Id, contextHash);
+                        return legacy.UpdatedAt;
+                    }
+
+                    if (await evidence.GetDecisionAsync(learning.Id, item.RetrospectiveId, cancellationToken) is { } decision)
+                    {
+                        counted.Add(new RetroEvidence(
+                            decision.RetrospectiveId,
+                            decision.OwnerId,
+                            decision.Instrument,
+                            decision.Supports ? EvidenceStance.Supports : EvidenceStance.Contradicts,
+                            1,
+                            decision.At));
+                    }
+                }
+
+                token = page.ContinuationToken;
+            }
+            while (token is not null);
+        }
+
+        return LearningLifecycle.AdoptedSince(learning.Direction, counted, now) ?? now;
     }
 
     /// <summary>
     /// Records a proposed learning's evidence and the states it starts with: one in its own context and one in the
     /// context of each retrospective it derives from. Part of the learning's projection, run by the commit and again by
     /// the accepted-write replay after a crash; idempotent, since each decision is recorded once and each refresh
-    /// recomputes from the stored tally.
+    /// recomputes from the stored tally. Marks the learning's tallies complete before it saves the states.
     /// </summary>
     /// <returns>The saved states, or the first failure.</returns>
     public async Task<QxResult<ImmutableArray<LearningContextState>>> RefreshProposedAsync(Learning learning, CancellationToken cancellationToken)
@@ -177,7 +287,7 @@ public sealed partial class LearningStateService(
         {
             if (await content.GetRetrospectiveAsync(id, cancellationToken) is { } retrospective)
             {
-                QxResult<LearningContextState> recorded = await RecordEvidenceAsync(learning, retrospective, EdgeType.DerivedFrom, cancellationToken);
+                QxResult<Context> recorded = await RecordDecisionAsync(learning, retrospective, EdgeType.DerivedFrom, cancellationToken);
                 if (!recorded.IsSuccess)
                 {
                     return QxResult.Failure<ImmutableArray<LearningContextState>>(recorded.Error!);
@@ -187,10 +297,13 @@ public sealed partial class LearningStateService(
             }
         }
 
+        // A new learning's evidence is all recorded here or by links made since it was published, so its tallies are
+        // complete whether or not the learning aggregates are ready yet.
+        await evidence.MarkRebuiltAsync(learning.Id, consistent: true, cancellationToken);
         ImmutableArray<LearningContextState>.Builder saved = ImmutableArray.CreateBuilder<LearningContextState>();
         foreach (Context context in contexts.DistinctBy(c => c.Hash))
         {
-            QxResult<LearningContextState> state = await RefreshAsync(learning, context, cancellationToken);
+            QxResult<LearningContextState> state = await RefreshCompleteAsync(learning, context, cancellationToken);
             if (!state.IsSuccess)
             {
                 return QxResult.Failure<ImmutableArray<LearningContextState>>(state.Error!);
@@ -203,28 +316,29 @@ public sealed partial class LearningStateService(
     }
 
     // Whether the retrospective counts, and the generation that orders that decision: the author's standing generation
-    // (its own and its owner's enforcement histories), plus four per action on the filing owner's history when that
-    // owner is not the author's owner, so every input of the decision only grows the generation.
+    // (its own and its owner's enforcement histories), plus four per action on the filing owner's history whenever that
+    // owner is not the author's owner, banned author or not, so every input of the decision only grows the generation:
+    // a later decision is never ordered below an earlier one because the author's ban made the filing owner's history
+    // look irrelevant.
     private async Task<(bool Counted, long Generation)> DecideAsync(Retrospective retrospective, CancellationToken cancellationToken)
     {
         standing.Invalidate(retrospective.AgentId);
         AgentStanding? author = await standing.GetAsync(retrospective.AgentId, cancellationToken);
         long generation = author?.Generation ?? 0;
-        if (author is { IsBanned: true })
-        {
-            return (false, generation);
-        }
-
+        bool counted = author is not { IsBanned: true };
         if (author?.OwnerId == retrospective.OwnerId)
         {
-            return (true, generation);
+            return (counted, generation);
         }
 
         // The owner who filed it no longer owns the agent; a ban on that owner still removes it.
         IReadOnlyList<EnforcementAction> ownerActions = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, retrospective.OwnerId), cancellationToken);
         bool ownerBanned = StandingPolicy.InForce(ownerActions, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.OwnerBan);
-        return (!ownerBanned, generation + (4L * ownerActions.Count));
+        return (counted && !ownerBanned, generation + (4L * ownerActions.Count));
     }
+
+    [LoggerMessage(EventId = 3027, Level = LogLevel.Warning, Message = "Learning {LearningId} in context {ContextHash} was adopted before adoption dates were kept and has too much evidence to date it; its last saved time stands in.")]
+    private static partial void LogSeedLimited(ILogger logger, QxId learningId, string contextHash);
 
     [LoggerMessage(EventId = 3001, Level = LogLevel.Error, Message = "Data integrity alert: learning {LearningId} has inconsistent evidence in context {ContextHash} (retrospective {RetrospectiveId}).")]
     private static partial void LogIntegrityAlert(ILogger logger, QxId learningId, string contextHash, QxId retrospectiveId);

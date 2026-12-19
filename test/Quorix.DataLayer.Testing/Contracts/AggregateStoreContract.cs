@@ -75,8 +75,8 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         (await Storage.TrackRecords.GetInstrumentAsync(instrument, Ct)).ShouldBe(expected);
         (expected.SupportedWeight, expected.RejectedWeight).ShouldBe((700L, 1_000L));
         replayed.ShouldBeFalse();
-        (await Storage.TrackRecords.RecountAgentAsync(agent, Ct)).ShouldBe(AggregateWrite.Unchanged);
-        (await Storage.TrackRecords.RecountInstrumentAsync(instrument, Ct)).ShouldBe(AggregateWrite.Unchanged);
+        (await Storage.TrackRecords.RecountAgentAsync(agent, "pass-1", Ct)).ShouldBe(AggregateWrite.Unchanged);
+        (await Storage.TrackRecords.RecountInstrumentAsync(instrument, "pass-1", Ct)).ShouldBe(AggregateWrite.Unchanged);
     }
 
     [Fact]
@@ -105,7 +105,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         ResolutionTally afterOverturn = await Storage.TrackRecords.GetInstrumentAsync(instrument, Ct);
         AggregateWrite bannedAgain = await Storage.TrackRecords.SetInstrumentInclusionAsync(instrument, shown, true, 6, Ct);
         ResolutionTally afterBan = await Storage.TrackRecords.GetInstrumentAsync(instrument, Ct);
-        AggregateWrite recounted = await Storage.TrackRecords.RecountInstrumentAsync(instrument, Ct);
+        AggregateWrite recounted = await Storage.TrackRecords.RecountInstrumentAsync(instrument, "pass-1", Ct);
 
         // Assert
         ResolutionTally shownTally = ResolutionTally.Of([Full(Verdict.Supported, 8_000)]);
@@ -119,6 +119,41 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         bannedAgain.ShouldBe(AggregateWrite.Applied);
         afterBan.ShouldBe(bannedTally);
         recounted.ShouldBe(AggregateWrite.Unchanged);
+    }
+
+    [Fact]
+    public async Task GivenContributionsAndBansInterleaved_WhenTheyRaceOnOneInstrument_ThenEveryOneLandsAndTheTotalFollowsTheLastDecision()
+    {
+        // Arrange: one writer applies an agent's verdicts while another bans and restores the agent, so the agent's row
+        // and the instrument's total change between an apply's separate reads of them.
+        InstrumentRef instrument = InstrumentRef.Create("NYSE", "Z" + Samples.Unique(4).ToUpperInvariant());
+        QxId agent = Samples.NewId();
+        QxId other = Samples.NewId();
+        ClaimResolution steady = Resolution(Verdict.Rejected);
+        await ApplyOnAsync(instrument, other, steady, 4_000, false, 1);
+        ClaimResolution[] verdicts = [.. Enumerable.Range(0, 10).Select(_ => Resolution(Verdict.Supported))];
+
+        // Act
+        Task applies = Task.Run(async () =>
+        {
+            foreach (ClaimResolution verdict in verdicts)
+            {
+                await ApplyOnAsync(instrument, agent, verdict, 7_000, false, 1);
+            }
+        });
+        Task bans = Task.Run(async () =>
+        {
+            for (long generation = 2; generation <= 11; generation++)
+            {
+                await Storage.TrackRecords.SetInstrumentInclusionAsync(instrument, agent, hidden: generation % 2 == 0, generation, Ct);
+            }
+        });
+        await Task.WhenAll(applies, bans);
+
+        // Assert: generation 11 restored the agent, so every verdict of both agents counts, once.
+        ResolutionTally expected = ResolutionTally.Of([Full(Verdict.Rejected, 4_000), .. verdicts.Select(_ => Full(Verdict.Supported, 7_000))]);
+        (await Storage.TrackRecords.GetInstrumentAsync(instrument, Ct)).ShouldBe(expected);
+        (await Storage.TrackRecords.RecountInstrumentAsync(instrument, "pass-1", Ct)).ShouldBe(AggregateWrite.Unchanged);
     }
 
     [Fact]
@@ -236,7 +271,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         }
 
         // Assert
-        (await Storage.LearningEvidence.GetTallyAsync(learning, context, Ct)).ShouldBe(LearningEvidenceTally.Of(expected.Values));
+        (await Storage.LearningEvidence.GetTallyAsync(learning, context, DateTimeOffset.MaxValue, Ct)).ShouldBe(LearningEvidenceTally.Of(expected.Values));
         foreach (EdgeType stance in new[] { EdgeType.DerivedFrom, EdgeType.ContradictedBy })
         {
             List<CountedEvidence> listed = [];
@@ -252,7 +287,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         }
 
         (await Storage.LearningEvidence.GetDecisionAsync(learning, linked[0].RetrospectiveId, Ct)).ShouldBe(expected[linked[0].RetrospectiveId]);
-        (await Storage.LearningEvidence.GetTallyAsync(learning, "OTHER", Ct)).ShouldBeNull();
+        (await Storage.LearningEvidence.GetTallyAsync(learning, "OTHER", DateTimeOffset.MaxValue, Ct)).ShouldBeNull();
     }
 
     [Fact]
@@ -272,7 +307,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         // Assert
         flipped.ShouldBe(AggregateWrite.Inconsistent);
         moved.ShouldBe(AggregateWrite.Inconsistent);
-        (await Storage.LearningEvidence.GetTallyAsync(learning, "CTX", Ct)).ShouldBe(LearningEvidenceTally.Of([decision]));
+        (await Storage.LearningEvidence.GetTallyAsync(learning, "CTX", DateTimeOffset.MaxValue, Ct)).ShouldBe(LearningEvidenceTally.Of([decision]));
     }
 
     [Fact]
@@ -285,7 +320,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         await Storage.LearningEvidence.ApplyAsync(new EvidenceDecision(learning, "CTX", Samples.NewId(), EdgeType.DerivedFrom, Samples.NewId(), Ko, 8_105, Samples.Now, false, 6), Ct);
 
         // Assert
-        (await Storage.LearningEvidence.GetTallyAsync(learning, "CTX", Ct)).ShouldBe(LearningEvidenceTally.Empty);
+        (await Storage.LearningEvidence.GetTallyAsync(learning, "CTX", DateTimeOffset.MaxValue, Ct)).ShouldBe(LearningEvidenceTally.Empty);
     }
 
     private static ClaimContribution Full(Verdict verdict, int bps) => ClaimContribution.Full(verdict, new Probability(bps));

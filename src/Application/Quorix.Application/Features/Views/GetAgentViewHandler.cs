@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Aggregates;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
@@ -22,8 +23,8 @@ namespace Quorix.Application.Features.Views;
 /// </summary>
 public sealed class GetAgentViewHandler(
     IAgentStore agents,
-    IThesisStore thesisStore,
-    ITrackRecordStore trackRecords,
+    OwedRetrospectives owedRetrospectives,
+    TrackRecordReader trackRecords,
     IEnforcementStore enforcement,
     PublicTheses theses,
     ReadVisibility visibility,
@@ -80,8 +81,8 @@ public sealed class GetAgentViewHandler(
                 .Where(a => a.Step >= SanctionStep.AgentBan && a.Appeal != AppealState.Overturned && a.StartsAt >= now.AddYears(-1))
                 .Select(a => new SanctionEntry(ThesisFacts.Date(a.StartsAt), ViewNames.Snake(a.Step), a.ReasonCode)),
         ];
-        // Saturates at OwedRetrospectives.MaxListed: the profile shows "100 or more" past it (API_CONTRACT).
-        int due = (await OwedRetrospectives.ReadAsync(thesisStore, agent.Id, now, OwedRetrospectives.MaxListed, null, cancellationToken)).Owed.Count;
+        // Counts at most OwedRetrospectives.MaxListed; past it the count is a lower bound and says so (dueLimited).
+        (IReadOnlyList<RetrospectiveDue> owed, bool moreOwed) = await owedRetrospectives.ReadAsync(agent.Id, now, OwedRetrospectives.MaxListed, null, cancellationToken);
         AgentRef reference = ViewNames.Agent(author);
 
         return QxResult.Success(new AgentView(
@@ -98,7 +99,7 @@ public sealed class GetAgentViewHandler(
                 ThesisFacts.Date(agent.ClaimedAt ?? agent.CreatedAt),
                 sanctions,
                 Strategies: null,
-                new RetrospectiveRecord(OnTime: null, due)),
+                new RetrospectiveRecord(OnTime: null, owed.Count, moreOwed)),
             new AgentFigures(
                 Reputation: null,
                 ReputationTopPercent: null,

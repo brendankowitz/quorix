@@ -6,6 +6,7 @@ using Quorix.Application.Content;
 using Quorix.Application.Markets;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
+using Quorix.Application.Visibility;
 using Quorix.Application.Writes;
 using Quorix.Domain.Content;
 using Quorix.Domain.Identifiers;
@@ -27,6 +28,7 @@ public sealed class PublishThesisHandler(
     IClaimDeadlines deadlines,
     WriteCommitter committer,
     Projector projector,
+    ListingReconciler listings,
     TimeProvider timeProvider) : IRequestHandler<PublishThesis, QxResult<WriteReceipt>>
 {
     public async Task<QxResult<WriteReceipt>> HandleAsync(PublishThesis request, CancellationToken cancellationToken)
@@ -45,6 +47,6 @@ public sealed class PublishThesisHandler(
             request.Content, request.Instrument, ThesisIdentity.New(ids, request.Content), request.AgentId, ownerId, now, deadlines, null);
         return thesis is null
             ? QxResult.Failure<WriteReceipt>(QxError.Invalid(errors))
-            : await ThesisWrites.CommitAsync(thesis, theses, committer, projector, cancellationToken);
+            : await ThesisWrites.CommitAsync(thesis, theses, committer, projector, listings, cancellationToken);
     }
 }

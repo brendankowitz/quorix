@@ -46,6 +46,6 @@ public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory,
             consensus.Agents,
             consensus.Owners,
             instrument.AboveLiquidityFloor,
-            ConsensusWithheld: false));
+            ConsensusWithheld: consensus.Withheld));
     }
 }

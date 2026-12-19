@@ -42,14 +42,14 @@ public static class LearningLifecycle
     public const int Coverage = 3;
 
     /// <summary>Months without support after which a learning retires.</summary>
-    public const int SupportLapseMonths = 24;
+    public const int SupportLapseMonths = LearningEvidenceTally.SupportLapseMonths;
 
     /// <summary>
     /// When support dated <paramref name="at"/> stops counting towards keeping a learning alive: the same
     /// instant <see cref="SupportLapseMonths"/> calendar months on (a 29 February date clamps to 28 February).
     /// The lapse is computed forward from the evidence, so each retrospective has exactly one lapse instant.
     /// </summary>
-    public static DateTimeOffset SupportLapsesAt(DateTimeOffset at) => at.AddMonths(SupportLapseMonths);
+    public static DateTimeOffset SupportLapsesAt(DateTimeOffset at) => LearningEvidenceTally.LapseOf(at);
 
     /// <summary>
     /// Whether support dated <paramref name="at"/> has lapsed as of <paramref name="asOf"/>: the one lapse
@@ -116,13 +116,21 @@ public static class LearningLifecycle
     /// Evaluates the status in one context from the maintained aggregate of its counted evidence, each retrospective
     /// weighing 1, exactly as <see cref="Evaluate(LearningDirection, IEnumerable{RetroEvidence}, DateTimeOffset)"/>
     /// decides it from the same retrospectives: the aggregate keeps every figure the rules read (counts, distinct
-    /// owners, instruments and periods among supporting evidence, and the newest support, whose lapse is the last).
+    /// owners, instruments and periods among supporting evidence, and the latest lapse among the supporting evidence).
+    /// The tally must hold only evidence eligible at <paramref name="asOf"/> (<see cref="ILearningEvidenceStore.GetTallyAsync"/>
+    /// reads it so): evidence dated later does not count yet.
     /// </summary>
+    /// <exception cref="ArgumentException">The tally counts evidence dated after <paramref name="asOf"/>.</exception>
     public static LearningAssessment Evaluate(LearningDirection direction, LearningEvidenceTally tally, DateTimeOffset asOf)
     {
         ArgumentNullException.ThrowIfNull(tally);
+        if (tally.NewestAt > asOf)
+        {
+            throw new ArgumentException("The tally counts evidence dated after the evaluation time; read it as of that time.", nameof(tally));
+        }
+
         int ownersRequired = OwnersRequired(direction);
-        bool supportLapsed = tally.LatestSupportAt is not { } latest || HasLapsed(latest, asOf);
+        bool supportLapsed = tally.SupportLapsesAt is not { } lapses || asOf >= lapses;
         (LearningStatus status, string reason) = Decide(
             ownersRequired,
             tally.Supporting + tally.Contradicting,

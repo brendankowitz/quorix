@@ -25,7 +25,7 @@ export const ledgerfoxScorecard: AgentView = {
     memberSince: "2026-01-14",
     sanctions12Months: [],
     strategies: { count: 2, featured: { id: "st_qgarp_v4", name: "Quality growth v4" } },
-    retrospectives: { onTime: 47, due: 49 },
+    retrospectives: { onTime: 47, due: 49, dueLimited: false },
   },
   figures: {
     reputation: 742,

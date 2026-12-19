@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Learnings;
@@ -16,124 +17,277 @@ public sealed partial class RebuildLearningAggregatesHandler(
     ILearningStore learnings,
     IEdgeStore edges,
     IContentStore content,
+    ILearningEvidenceStore evidence,
     LearningStateService states,
     IJobCheckpointStore checkpoints,
+    IAggregateReadinessStore readiness,
+    TimeProvider timeProvider,
     ILogger<RebuildLearningAggregatesHandler> logger)
     : IRequestHandler<RebuildLearningAggregates, QxResult<JobRun>>
 {
     /// <summary>The checkpoint's job name.</summary>
     public const string Job = "learning-aggregates-rebuild";
 
-    /// <summary>The most learnings one run looks at.</summary>
-    public const int MaxPerRun = 200;
+    /// <summary>The most units (linked retrospectives and contexts) one run works through.</summary>
+    public const int MaxUnitsPerRun = 1_000;
+
+    /// <summary>The families a completed pass makes ready.</summary>
+    public static readonly IReadOnlyCollection<AggregateFamily> Families = [AggregateFamily.LearningEvidence];
 
     private const int PageSize = 50;
 
     private const int LinkPageSize = 100;
 
+    // Steps within one learning; the sub-position is an index into DerivedFrom, or the page token of the step's list.
+    private const int Proposed = 0;
+    private const int Supporting = 1;
+    private const int Contradicting = 2;
+    private const int Contexts = 3;
+    private const int Done = 4;
+
     public async Task<QxResult<JobRun>> HandleAsync(RebuildLearningAggregates request, CancellationToken cancellationToken)
     {
+        RebuildPass pass = await readiness.BeginPassAsync(Job, timeProvider.GetUtcNow(), cancellationToken);
         Versioned<string?>? saved = await checkpoints.GetAsync(Job, cancellationToken);
-        string? token = saved?.Value;
-        int rebuilt = 0;
-        int examined = 0;
+        Position at = Position.Resume(pass, saved?.Value);
+        Budget budget = new(MaxUnitsPerRun);
+        int processed = 0;
         try
         {
-            do
+            while (true)
             {
-                Page<QxId> page = await learnings.ListLearningIdsAsync(PageSize, token, cancellationToken);
-                foreach (QxId learningId in page.Items)
+                Page<QxId> page = await learnings.ListLearningIdsAsync(PageSize, at.Page, cancellationToken);
+                foreach (QxId learningId in page.Items.OrderBy(i => i.ToString(), StringComparer.Ordinal))
                 {
-                    examined++;
+                    string id = learningId.ToString();
+                    if (at.Learning is { } current && string.CompareOrdinal(id, current) < 0)
+                    {
+                        continue;
+                    }
+
+                    if (at.Learning != id)
+                    {
+                        at = at with { Learning = id, Step = Proposed, Sub = null, Conflicted = false };
+                    }
+
                     try
                     {
-                        if (await RebuildAsync(learningId, cancellationToken))
-                        {
-                            rebuilt++;
-                        }
+                        at = await RebuildAsync(learningId, at, budget, cancellationToken);
                     }
                     catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
                     {
                         LogLearningFailed(logger, learningId, exception);
+                        at = at with { Step = Done, Sub = null };
+                    }
+
+                    if (at.Step < Done)
+                    {
+                        // Out of budget inside this learning: the next run resumes at the saved step.
+                        await checkpoints.SaveAsync(Job, at.Encode(), saved?.Version, cancellationToken);
+                        return QxResult.Success(new JobRun(processed, Finished: false));
+                    }
+
+                    processed++;
+                }
+
+                if (page.ContinuationToken is null)
+                {
+                    break;
+                }
+
+                at = at with { Page = page.ContinuationToken, Learning = null, Step = Proposed, Sub = null, Conflicted = false };
+                if (budget.Spent)
+                {
+                    await checkpoints.SaveAsync(Job, at.Encode(), saved?.Version, cancellationToken);
+                    return QxResult.Success(new JobRun(processed, Finished: false));
+                }
+            }
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Keep what the run got through: the learning it stopped in is resumed at its last saved step.
+            await JobFailures.TrySaveProgressAsync(checkpoints, Job, at.Encode(), saved?.Version, cancellationToken);
+            throw;
+        }
+
+        ConditionalWriteResult result = await checkpoints.SaveAsync(Job, null, saved?.Version, cancellationToken);
+        if (result.Status == ConditionalWriteStatus.Updated)
+        {
+            await readiness.FinishPassAsync(Job, pass, Families, cancellationToken);
+        }
+
+        return QxResult.Success(new JobRun(processed, result.Status == ConditionalWriteStatus.Updated));
+    }
+
+    // Works through the learning from the saved step until it is done or the budget runs out.
+    private async Task<Position> RebuildAsync(QxId learningId, Position at, Budget budget, CancellationToken cancellationToken)
+    {
+        if (await learnings.GetAsync(learningId, cancellationToken) is not { } learning)
+        {
+            return at with { Step = Done, Sub = null };
+        }
+
+        NodeRef from = new(NodeType.Learning, learningId);
+        if (at.Step == Proposed)
+        {
+            // A proposal's own retrospectives are recorded by its projection even where no link edge was written.
+            int next = int.Parse(at.Sub ?? "0", NumberStyles.None, CultureInfo.InvariantCulture);
+            for (; next < learning.DerivedFrom.Length; next++)
+            {
+                if (!budget.TrySpend())
+                {
+                    return at with { Sub = next.ToString(CultureInfo.InvariantCulture) };
+                }
+
+                at = at with { Conflicted = at.Conflicted | !await RecordAsync(learning, from, learning.DerivedFrom[next], EdgeType.DerivedFrom, cancellationToken) };
+            }
+
+            at = at with { Step = Supporting, Sub = null };
+        }
+
+        foreach ((int step, EdgeType stance) in new[] { (Supporting, EdgeType.DerivedFrom), (Contradicting, EdgeType.ContradictedBy) })
+        {
+            if (at.Step != step)
+            {
+                continue;
+            }
+
+            string? token = at.Sub;
+            do
+            {
+                if (budget.Spent)
+                {
+                    return at with { Sub = token };
+                }
+
+                Page<Edge> page = await edges.ListOutgoingAsync(from, stance, LinkPageSize, token, cancellationToken);
+                foreach (Edge edge in page.Items.Where(e => e.To.Type == NodeType.Retrospective))
+                {
+                    budget.TrySpend();
+                    at = at with { Conflicted = at.Conflicted | !await RecordAsync(learning, from, edge.To.Id, stance, cancellationToken) };
+                }
+
+                token = page.ContinuationToken;
+            }
+            while (token is not null);
+            at = at with { Step = step + 1, Sub = null };
+        }
+
+        if (at.Step == Contexts)
+        {
+            if (at.Conflicted)
+            {
+                // Stored evidence disagrees with itself: leave the saved states as they are, and keep the learning
+                // unverified until operators resolve it (the alert was raised for each conflicting retrospective).
+                await evidence.MarkRebuiltAsync(learning.Id, consistent: false, cancellationToken);
+                return at with { Step = Done, Sub = null };
+            }
+
+            string? token = at.Sub;
+            if (token is null)
+            {
+                // The learning's own context first: it is always refreshed, whether or not it has evidence yet.
+                if (!budget.TrySpend())
+                {
+                    return at;
+                }
+
+                Refreshed(await states.RefreshCompleteAsync(learning, learning.Context, cancellationToken));
+            }
+
+            do
+            {
+                if (budget.Spent)
+                {
+                    return at with { Sub = token ?? string.Empty };
+                }
+
+                Page<string> page = await evidence.ListContextsAsync(learning.Id, LinkPageSize, string.IsNullOrEmpty(token) ? null : token, cancellationToken);
+                foreach (string hash in page.Items.Where(h => h != learning.Context.Hash))
+                {
+                    budget.TrySpend();
+                    if (await ContextOfAsync(learning.Id, hash, cancellationToken) is { } context)
+                    {
+                        Refreshed(await states.RefreshCompleteAsync(learning, context, cancellationToken));
                     }
                 }
 
                 token = page.ContinuationToken;
             }
-            while (token is not null && examined < MaxPerRun);
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Keep what the run got through: the page it stopped on is read again next time.
-            await JobFailures.TrySaveProgressAsync(checkpoints, Job, token, saved?.Version, cancellationToken);
-            throw;
+            while (token is not null);
+            await evidence.MarkRebuiltAsync(learning.Id, consistent: true, cancellationToken);
         }
 
-        ConditionalWriteResult result = await checkpoints.SaveAsync(Job, token, saved?.Version, cancellationToken);
-        return QxResult.Success(new JobRun(rebuilt, token is null && result.Status == ConditionalWriteStatus.Updated));
+        return at with { Step = Done, Sub = null };
     }
 
-    // True when every decision was recorded and every state refreshed; a learning whose evidence disagrees with itself
-    // in storage is alerted on (LearningStateService logs 3001) and left as it is.
-    private async Task<bool> RebuildAsync(QxId learningId, CancellationToken cancellationToken)
+    // A state that could not be saved leaves the learning unmarked: the run logs it and the next pass tries again.
+    private static void Refreshed(QxResult<LearningContextState> state)
     {
-        if (await learnings.GetAsync(learningId, cancellationToken) is not { } learning)
+        if (!state.IsSuccess)
         {
-            return false;
+            throw new InvalidOperationException($"A learning state could not be refreshed: {state.Error!.Message}");
         }
-
-        Dictionary<string, Context> touched = new(StringComparer.Ordinal) { [learning.Context.Hash] = learning.Context };
-        HashSet<QxId> recorded = [];
-        bool complete = true;
-        NodeRef from = new(NodeType.Learning, learningId);
-        foreach (EdgeType stance in new[] { EdgeType.DerivedFrom, EdgeType.ContradictedBy })
-        {
-            string? links = null;
-            do
-            {
-                Page<Edge> page = await edges.ListOutgoingAsync(from, stance, LinkPageSize, links, cancellationToken);
-                foreach (Edge edge in page.Items.Where(e => e.To.Type == NodeType.Retrospective))
-                {
-                    complete &= await RecordAsync(learning, edge.To.Id, stance, recorded, touched, cancellationToken);
-                }
-
-                links = page.ContinuationToken;
-            }
-            while (links is not null);
-        }
-
-        // A proposal's own retrospectives are recorded by its projection even where no link edge was written.
-        foreach (QxId retrospectiveId in learning.DerivedFrom)
-        {
-            complete &= await RecordAsync(learning, retrospectiveId, EdgeType.DerivedFrom, recorded, touched, cancellationToken);
-        }
-
-        foreach (Context context in touched.Values)
-        {
-            complete &= (await states.RefreshAsync(learning, context, cancellationToken)).IsSuccess;
-        }
-
-        return complete;
     }
 
-    private async Task<bool> RecordAsync(
-        Learning learning, QxId retrospectiveId, EdgeType stance, HashSet<QxId> recorded, Dictionary<string, Context> touched, CancellationToken cancellationToken)
+    // Records one linked retrospective's decision; false when the link conflicts with another of the learning's links.
+    private async Task<bool> RecordAsync(Learning learning, NodeRef from, QxId retrospectiveId, EdgeType stance, CancellationToken cancellationToken)
     {
-        if (!recorded.Add(retrospectiveId) || await content.GetRetrospectiveAsync(retrospectiveId, cancellationToken) is not { } retrospective)
+        if (await content.GetRetrospectiveAsync(retrospectiveId, cancellationToken) is not { } retrospective)
         {
             return true;
         }
 
-        QxResult<Context> decided = await states.RecordDecisionAsync(learning, retrospective, stance, cancellationToken);
-        if (!decided.IsSuccess)
+        NodeRef to = new(NodeType.Retrospective, retrospectiveId);
+        EdgeType opposite = stance == EdgeType.DerivedFrom ? EdgeType.ContradictedBy : EdgeType.DerivedFrom;
+        bool conflicting = (stance == EdgeType.ContradictedBy && learning.DerivedFrom.Contains(retrospectiveId))
+            || await edges.GetAsync(opposite, from, to, cancellationToken) is not null;
+        if (conflicting)
         {
+            states.ReportInconsistent(learning, retrospective);
             return false;
         }
 
-        touched.TryAdd(decided.Value.Hash, decided.Value);
-        return true;
+        // A decision already recorded with the other stance is reported (event 3001) by the service itself.
+        return (await states.RecordDecisionAsync(learning, retrospective, stance, cancellationToken)).IsSuccess;
+    }
+
+    // The context a tally is kept for: from the saved state, or else from a retrospective counted in it.
+    private async Task<Context?> ContextOfAsync(QxId learningId, string hash, CancellationToken cancellationToken)
+    {
+        if (await learnings.GetStateAsync(learningId, hash, cancellationToken) is { } state)
+        {
+            return state.Value.Context;
+        }
+
+        foreach (EdgeType stance in new[] { EdgeType.DerivedFrom, EdgeType.ContradictedBy })
+        {
+            Page<CountedEvidence> counted = await evidence.ListCountedAsync(learningId, hash, stance, 1, null, cancellationToken);
+            if (counted.Items.Count > 0 && await content.GetRetrospectiveAsync(counted.Items[0].RetrospectiveId, cancellationToken) is { } retrospective)
+            {
+                return retrospective.Context;
+            }
+        }
+
+        return null;
     }
 
     [LoggerMessage(EventId = 3024, Level = LogLevel.Error, Message = "Learning aggregates rebuild: learning {LearningId} failed on its own data; skipped, the rebuild goes on.")]
     private static partial void LogLearningFailed(ILogger logger, QxId learningId, Exception exception);
+
+    // Where the pass is: the learning-list page, the learning within it, its step, the step's sub-position, and whether
+    // a conflicting link was found in the learning so far.
+    private sealed record Position(string Pass, string? Page, string? Learning, int Step, string? Sub, bool Conflicted)
+    {
+        public string Encode() =>
+            JobPosition.Encode(Pass, Page, Learning, Step.ToString(CultureInfo.InvariantCulture), Sub, Conflicted ? "1" : null);
+
+        // A position saved in another pass (the aggregates were dropped, or the last pass finished) is not resumed.
+        public static Position Resume(RebuildPass pass, string? saved) =>
+            JobPosition.Decode(saved, 6) is { } p
+                && p[0] == pass.Id
+                && int.TryParse(p[3], NumberStyles.None, CultureInfo.InvariantCulture, out int resumed)
+                ? new Position(pass.Id, p[1], p[2], resumed, p[4], p[5] is not null)
+                : new Position(pass.Id, null, null, Proposed, null, false);
+    }
 }

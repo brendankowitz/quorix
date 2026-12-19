@@ -4,6 +4,7 @@
 using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Enforcement;
+using Quorix.Application.Learnings;
 using Quorix.Application.Results;
 using Quorix.Domain.Storage;
 
@@ -29,6 +30,7 @@ public sealed partial class SweepVisibilityOutboxHandler(
     IVisibilityQueue queue,
     IJobCheckpointStore checkpoints,
     EnforcementService enforcement,
+    EvidenceLinks links,
     TimeProvider timeProvider,
     ILogger<SweepVisibilityOutboxHandler> logger) : IRequestHandler<SweepVisibilityOutbox, QxResult<JobRun>>
 {
@@ -89,6 +91,9 @@ public sealed partial class SweepVisibilityOutboxHandler(
         }
 
         ConditionalWriteResult result = await checkpoints.SaveAsync(Job, token, saved?.Version, cancellationToken);
+
+        // The same scheduled run finishes evidence links a crash left between their edge and their decision.
+        processed += await links.FinishPendingAsync(cancellationToken);
         return QxResult.Success(new JobRun(processed, wrapped && result.Status == ConditionalWriteStatus.Updated));
     }
 
