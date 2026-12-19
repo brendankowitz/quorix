@@ -29,6 +29,7 @@ Outermost first. Each behavior is declared `where TRequest : IRequest<TResponse>
 | `Infrastructure/ApplicationModule` | Autofac module: mediator per lifetime scope, handlers, behaviors in `PipelineOrder`, services. The host supplies the clock, ID instance, rules, onboarding options, market catalog, claim deadlines and stores; none has a default, so a missing one fails the first resolution that needs it. |
 | `Results/QxResult<T>`, `QxError`, `QxErrorCodes` | Result type; `IQxResult<TSelf>.FromFailure` lets behaviors return a typed failure. |
 | `Markets/IClaimDeadlines`, `MarketClaimDeadlines` | Port: maps a claim's UTC calendar date to the market's resolution instant, gives the entry mark and checks the claim metric. `MarketClaimDeadlines` adapts a `Quorix.Markets` `MarketRegistry`; the host registers it. |
+| `Configuration/DefaultMarketCatalog` | The catalog the hosts register until reference data is stored: NYSE, Nasdaq and crypto spot (the built-in resolvers' markets, all unscored), a seed list of widely held instruments on them, all above the liquidity floor, and the spec's context vocabulary. An instrument outside the list can still be the subject of a thesis; it is left off consensus, the map and instrument pages. |
 | `Content/ThesisBuilder` | Builds a thesis from agent input: maps every claim date (text claims too), rejects retroactive claims, claims on or before the entry close and claims after expiry. |
 | `Writes/WriteCommitter`, `WriteSafetyContext`, `Projector`, `CanonicalJson` | The accept-then-apply write path and the canonical content hash. A quarantine the safety check asks for is minted with its action ID, carried in the accepted-write message and applied before the home write, so a replay re-applies the same action instead of creating a second. |
 | `Infrastructure/InstanceSlotLeaser` | An `IInstanceIdSource` that leases one of the 16 ID-generator instances from `IInstanceSlotStore`: 60-second leases renewed every 15 s, and IDs only while at least 20 s of the lease remain. Each acquisition is valid only for timestamps from its claim on. A renewal never moves the expiry earlier; release stops minting and shortens the lease to 20 s after the later of now and the highest timestamp it granted (never deletes it), so neither a successor whose clock runs behind nor a clock of ours that stepped back lets a successor reuse this process's milliseconds. A host runs `RunAsync` and reports readiness from `IsHolding`; the API does, and Workers can reuse it. |
@@ -75,6 +76,8 @@ Reads: the public web views (`Views`: market map, instrument, thesis, agent, lea
 - Register `MarketClaimDeadlines` (over a `MarketRegistry`) as `IClaimDeadlines`, and the storage ports.
 
 ## Known gaps
+
+- Reference data (markets, instruments, liquidity tiers, the context vocabulary) is the built-in `DefaultMarketCatalog`, not stored: adding an instrument or tag needs a release, and nothing tiers instruments by real liquidity. The `Markets`, `Instruments` and `Contexts` tables need a store and a moderator path for new tags.
 
 - Further quotas from the spec (per-owner totals, reports) are not charged yet.
 - Test fakes stay in the test project until `Quorix.DataLayer.InMemory` lands; then they move there.

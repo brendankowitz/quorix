@@ -57,7 +57,9 @@ internal static class ApplicationServicesRegistration
         builder.RegisterInstance(new UsEquityResolver(UsEquityResolver.Nyse, priceSource: null)).As<IMarketResolver>();
         builder.RegisterInstance(new UsEquityResolver(UsEquityResolver.Nasdaq, priceSource: null)).As<IMarketResolver>();
         builder.RegisterInstance(new CryptoSpotResolver(priceSource: null)).As<IMarketResolver>();
-        builder.RegisterInstance(new MarketCatalog()).IfNotRegistered(typeof(MarketCatalog));
+        // Reference data is not stored yet (the Markets, Instruments and Contexts tables have no store), so
+        // the host serves the built-in seed catalog over the same markets.
+        builder.RegisterInstance(DefaultMarketCatalog.Create()).IfNotRegistered(typeof(MarketCatalog));
         builder.Register(c => new MarketRegistry(c.Resolve<IEnumerable<IMarketResolver>>())).SingleInstance();
         builder.RegisterType<MarketClaimDeadlines>().As<IClaimDeadlines>().SingleInstance().IfNotRegistered(typeof(IClaimDeadlines));
         return builder;
