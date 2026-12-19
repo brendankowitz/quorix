@@ -13,8 +13,14 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// <see cref="IReportStore"/> over the <c>Reports</c> table: an anchor row per report ID (partition = the
 /// report ID, row <c>head</c>, insert-if-absent) makes <see cref="AddAsync"/> idempotent by ID, and a list row
 /// under the target's partition, keyed newest first, serves <see cref="ListAsync"/>. The list row is written
-/// after the anchor and on every replay, so a crash between the two is repaired by retrying the add.
+/// after the anchor and on every replay, so a crash between the two is repaired only by an add retried with
+/// the same report ID. A retried API request mints a new report ID, so it files a second report instead and
+/// the first stays unlisted.
 /// </summary>
+/// <remarks>
+/// TODO(Task 6): client idempotency keys will let a retried request reuse its report ID and so repair the
+/// listing; until then an anchor without a list row is not repaired.
+/// </remarks>
 public sealed class AzureReportStore(StorageTables tables) : IReportStore
 {
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));

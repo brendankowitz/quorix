@@ -46,7 +46,7 @@ public sealed class WriteCommitter(
             cancellationToken);
         if (quarantine is not null)
         {
-            QxResult<EnforcementAction> applied = await ApplyQuarantineAsync(enforcement, write.Node, quarantine, cancellationToken);
+            QxResult<EnforcementAction> applied = await ApplyQuarantineAsync(enforcement, write.Node, quarantine, write.AcceptedAt, cancellationToken);
             if (!applied.IsSuccess)
             {
                 return QxResult.Failure<WriteReceipt>(applied.Error!);
@@ -71,11 +71,16 @@ public sealed class WriteCommitter(
         return QxResult.Success(new WriteReceipt(write.Node, write.Version, write.Hash, write.AcceptedAt, outcome == WriteOutcome.AlreadyExists));
     }
 
-    /// <summary>Applies an accepted quarantine under its fixed action ID; applying it twice records it once.</summary>
+    /// <summary>
+    /// Applies an accepted quarantine under its fixed action ID, decided at the write's
+    /// <paramref name="acceptedAt"/>; both come from the accepted message, so a replay rebuilds the identical
+    /// action and applying it twice records it once.
+    /// </summary>
     public static Task<QxResult<EnforcementAction>> ApplyQuarantineAsync(
         EnforcementService enforcement,
         NodeRef node,
         AcceptedQuarantine quarantine,
+        DateTimeOffset acceptedAt,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(enforcement);
@@ -83,6 +88,7 @@ public sealed class WriteCommitter(
         return enforcement.ApplyAsync(
             new SanctionDecision(node, SanctionStep.ContentQuarantine, quarantine.ReasonCode, [node], DecisionMaker.Automated, [], SanctionPolicy.MaxQuarantine),
             quarantine.ActionId,
+            acceptedAt,
             cancellationToken);
     }
 }

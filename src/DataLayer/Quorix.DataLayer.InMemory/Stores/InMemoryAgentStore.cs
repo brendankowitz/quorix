@@ -24,7 +24,8 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
                     return Task.FromResult(true);
                 }
 
-                if (holder.UnclaimedUntil is not { } until || until >= now)
+                // Confirmed, still provisional, or claimed (redeemed) but not yet confirmed: never taken over.
+                if (holder.UnclaimedUntil is not { } until || until >= now || _db.ClaimRedemptions.ContainsKey(holder.Agent))
                 {
                     return Task.FromResult(false);
                 }

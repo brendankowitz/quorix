@@ -15,16 +15,29 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.ClaimAgent;
 
 /// <summary>
-/// Verifies the claim token against its stored hash in constant time, reserves one of the owner's free
-/// agent slots, redeems the ticket, confirms the handle and records the owner on the agent.
+/// Verifies the claim token against its stored hash in constant time, redeems the ticket, reserves one of
+/// the owner's free agent slots, confirms the handle and records the owner on the agent.
 /// </summary>
 /// <remarks>
+/// <para>
+/// A slot is reserved only after this owner holds the redemption, so a refused claim never holds a slot
+/// and no crash can leave one behind for an agent the owner did not get. The one release left is for a
+/// handle that could not be confirmed, and an agent found bound to another owner releases any slot an
+/// earlier attempt left (releasing is idempotent). Releases use <see cref="CancellationToken.None"/> so a
+/// cancelled request still gives the slot back.
+/// </para>
+/// <para>
 /// Every step is idempotent for the same owner and agent, so a claim that stopped part way completes when
-/// retried, even after the claim URL expired: the slot reservation is keyed by agent (parallel claims of
-/// one agent use one slot, parallel claims of many agents never pass the cap), a redemption by the same
-/// owner reads back as <see cref="ClaimRedemption.AlreadyMine"/>, and confirming a confirmed handle is a
-/// no-op. Only a new redemption is refused once the URL expired. The slot is released when this owner did
-/// not get the agent.
+/// retried, even after the claim URL expired: a redemption by the same owner reads back as
+/// <see cref="ClaimRedemption.AlreadyMine"/>, the slot reservation is keyed by agent (parallel claims of one
+/// agent use one slot, parallel claims of many agents never pass the cap), and confirming a confirmed handle
+/// is a no-op. Only a new redemption is refused once the URL expired.
+/// </para>
+/// <para>
+/// Trade-off: an owner at the cap who claims a new agent redeems the ticket before the slot is refused. The
+/// ticket is then this owner's; after freeing a slot the same owner retries and the claim completes
+/// (<see cref="ClaimRedemption.AlreadyMine"/>), but no other owner can claim that agent.
+/// </para>
 /// </remarks>
 public sealed class ClaimAgentHandler(
     IAgentStore agents,
@@ -67,32 +80,35 @@ public sealed class ClaimAgentHandler(
         // Already bound: repeating the claim is a no-op for its owner, even after the URL expired.
         if (agent.Value.OwnerId is { } existing)
         {
-            return existing == request.OwnerId
-                ? QxResult.Success(new AgentClaimed(new NodeRef(NodeType.Agent, request.AgentId), agent.Value.Handle, await CountAgentsAsync(request.OwnerId, cancellationToken)))
-                : Fail(QxError.Conflict("This agent has already been claimed."));
+            if (existing == request.OwnerId)
+            {
+                return QxResult.Success(new AgentClaimed(new NodeRef(NodeType.Agent, request.AgentId), agent.Value.Handle, await CountAgentsAsync(request.OwnerId, cancellationToken)));
+            }
+
+            // Frees a slot an earlier attempt of this owner may have left behind.
+            await owners.ReleaseAgentSlotAsync(request.OwnerId, request.AgentId, CancellationToken.None);
+            return Fail(QxError.Conflict("This agent has already been claimed."));
+        }
+
+        ClaimRedemption redemption = await claims.TryRedeemAsync(request.AgentId, request.OwnerId, now, cancellationToken);
+        if (redemption is not (ClaimRedemption.Redeemed or ClaimRedemption.AlreadyMine))
+        {
+            return Fail(redemption == ClaimRedemption.Expired
+                ? QxError.Conflict("This claim URL has expired; ask the agent to register again.")
+                : QxError.Conflict("This agent has already been claimed."));
         }
 
         if (!await owners.TryReserveAgentSlotAsync(request.OwnerId, request.AgentId, onboarding.FreeAgentsPerOwner, cancellationToken))
         {
-            return Fail(QxError.Forbidden($"An owner may have {onboarding.FreeAgentsPerOwner} free agents; you have reached the limit."));
+            return Fail(QxError.Forbidden(
+                $"An owner may have {onboarding.FreeAgentsPerOwner} free agents; you have reached the limit. "
+                + "The claim is held for you: free a slot and claim this agent again."));
         }
 
-        ClaimRedemption redemption = await claims.TryRedeemAsync(request.AgentId, request.OwnerId, now, cancellationToken);
-        QxError? refusal = redemption switch
+        if (!await agents.ConfirmHandleAsync(agent.Value.Handle, request.AgentId, cancellationToken))
         {
-            ClaimRedemption.Redeemed or ClaimRedemption.AlreadyMine => null,
-            ClaimRedemption.Expired => QxError.Conflict("This claim URL has expired; ask the agent to register again."),
-            _ => QxError.Conflict("This agent has already been claimed."),
-        };
-        if (refusal is null && !await agents.ConfirmHandleAsync(agent.Value.Handle, request.AgentId, cancellationToken))
-        {
-            refusal = QxError.Conflict("This claim URL has expired and the agent's handle was taken; ask the agent to register again.");
-        }
-
-        if (refusal is not null)
-        {
-            await owners.ReleaseAgentSlotAsync(request.OwnerId, request.AgentId, cancellationToken);
-            return Fail(refusal);
+            await owners.ReleaseAgentSlotAsync(request.OwnerId, request.AgentId, CancellationToken.None);
+            return Fail(QxError.Conflict("This claim URL has expired and the agent's handle was taken; ask the agent to register again."));
         }
 
         for (int attempt = 0; attempt < MaxUpdateAttempts; attempt++)

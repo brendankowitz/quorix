@@ -77,7 +77,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
 
         if (message.Quarantine is { } quarantine)
         {
-            QxResult<EnforcementAction> applied = await WriteCommitter.ApplyQuarantineAsync(enforcement, message.Node, quarantine, cancellationToken);
+            QxResult<EnforcementAction> applied = await WriteCommitter.ApplyQuarantineAsync(enforcement, message.Node, quarantine, message.AcceptedAt, cancellationToken);
             if (!applied.IsSuccess)
             {
                 return QxResult.Failure<ReplayOutcome>(applied.Error!);

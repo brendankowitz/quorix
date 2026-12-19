@@ -14,6 +14,15 @@ internal sealed class FakeAgentClaimStore : IAgentClaimStore
 
     public IReadOnlyCollection<AgentClaimTicket> All { get { lock (_gate) { return [.. _tickets.Values]; } } }
 
+    /// <summary>True when the agent's ticket was redeemed; the agent store reads it, as the real stores share the row.</summary>
+    public bool IsRedeemed(QxId agentId)
+    {
+        lock (_gate)
+        {
+            return _redeemedBy.ContainsKey(agentId);
+        }
+    }
+
     public Task<WriteOutcome> CreateAsync(AgentClaimTicket ticket, CancellationToken cancellationToken)
     {
         lock (_gate)

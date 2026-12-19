@@ -26,9 +26,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     {
         lock (_gate)
         {
-            if (_actions.Any(a => a.Id == action.Id))
+            if (_actions.FirstOrDefault(a => a.Id == action.Id) is { } stored)
             {
-                return Task.FromResult(WriteOutcome.AlreadyExists);
+                return Task.FromResult(StructuralEquality.Same(stored, action) ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict);
             }
 
             _actions.Add(action);

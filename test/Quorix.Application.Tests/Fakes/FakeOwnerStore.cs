@@ -7,13 +7,23 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Fakes;
 
-/// <summary>Owners; the agent list is read from the agent store, as a projection would.</summary>
-internal sealed class FakeOwnerStore(FakeAgentStore agents) : IOwnerStore
+/// <summary>
+/// Owners, with their own agent rows (written when the agent store reports an owner change, as the real
+/// agent store writes the owner's <c>agent:</c> rows) and agent slots.
+/// </summary>
+internal sealed class FakeOwnerStore : IOwnerStore
 {
     private readonly Lock _gate = new();
+    private readonly SortedSet<(QxId Owner, QxId Agent)> _agentRows = [];
     private readonly Dictionary<QxId, Versioned<Owner>> _owners = [];
     private readonly HashSet<(QxId Owner, QxId Agent)> _slotRows = [];
     private readonly Dictionary<QxId, int> _slotCounters = [];
+
+    public FakeOwnerStore(FakeAgentStore agents)
+    {
+        ArgumentNullException.ThrowIfNull(agents);
+        agents.OwnerChanged = OnOwnerChanged;
+    }
 
     public int SlotsHeld(QxId ownerId)
     {
@@ -91,6 +101,27 @@ internal sealed class FakeOwnerStore(FakeAgentStore agents) : IOwnerStore
     public Task<ConditionalWriteResult> UpdateAsync(Owner owner, VersionToken expected, CancellationToken cancellationToken) =>
         throw new NotSupportedException();
 
-    public Task<Page<QxId>> ListAgentsAsync(QxId ownerId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<QxId>([.. agents.All.Where(a => a.OwnerId == ownerId).Select(a => a.Id)], null));
+    public Task<Page<QxId>> ListAgentsAsync(QxId ownerId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(new Page<QxId>([.. _agentRows.Where(r => r.Owner == ownerId).Select(r => r.Agent)], null));
+        }
+    }
+
+    private void OnOwnerChanged(QxId agentId, QxId? previous, QxId? next)
+    {
+        lock (_gate)
+        {
+            if (next is { } added)
+            {
+                _agentRows.Add((added, agentId));
+            }
+
+            if (previous is { } removed && removed != next)
+            {
+                _agentRows.Remove((removed, agentId));
+            }
+        }
+    }
 }

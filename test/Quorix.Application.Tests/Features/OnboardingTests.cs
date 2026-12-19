@@ -296,6 +296,101 @@ public sealed class OnboardingTests
         host.Owners.SlotRows(ownerId).ShouldBe(0);
     }
 
+    [Fact]
+    public async Task GivenAnAgentAnotherOwnerClaimed_WhenAnOwnerWithALeftoverSlotClaimsIt_ThenItIsRefusedAndTheLeftoverSlotIsReleased()
+    {
+        // Arrange: an earlier attempt by the second owner left a slot behind.
+        using TestHost host = new();
+        QxId winner = await SeedOwnerAsync(host);
+        QxId loser = await SeedOwnerAsync(host);
+        AgentRegistration registration = (await host.SendAsync(Register("scout_one"))).Value;
+        (await host.SendAsync(new ClaimAgent(winner, registration.Agent.Id, Token(registration), true, true))).IsSuccess.ShouldBeTrue();
+        (await host.Owners.TryReserveAgentSlotAsync(loser, registration.Agent.Id, 3, TestContext.Current.CancellationToken)).ShouldBeTrue();
+
+        // Act
+        QxResult<AgentClaimed> result = await host.SendAsync(new ClaimAgent(loser, registration.Agent.Id, Token(registration), true, true));
+
+        // Assert
+        result.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        host.Owners.SlotsHeld(loser).ShouldBe(0);
+        host.Owners.SlotRows(loser).ShouldBe(0);
+        host.Owners.SlotsHeld(winner).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenATicketAnotherOwnerRedeemed_WhenAnOwnerClaimsBeforeTheAgentIsBound_ThenItIsRefusedWithoutTakingASlot()
+    {
+        // Arrange: the first owner's claim stopped after redeeming, so the agent is not bound yet.
+        using TestHost host = new();
+        QxId first = await SeedOwnerAsync(host);
+        QxId second = await SeedOwnerAsync(host);
+        AgentRegistration registration = (await host.SendAsync(Register("scout_one"))).Value;
+        host.Agents.FailNextUpdate = true;
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new ClaimAgent(first, registration.Agent.Id, Token(registration), true, true)));
+
+        // Act
+        QxResult<AgentClaimed> result = await host.SendAsync(new ClaimAgent(second, registration.Agent.Id, Token(registration), true, true));
+
+        // Assert
+        result.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        host.Owners.SlotsHeld(second).ShouldBe(0);
+        host.Owners.SlotRows(second).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task GivenAnOwnerAtTheCap_WhenTheyClaimAnotherAgent_ThenTheTicketIsHeldForThemAndAfterFreeingASlotTheRetrySucceeds()
+    {
+        // Arrange
+        using TestHost host = new();
+        QxId ownerId = await SeedOwnerAsync(host);
+        QxId rival = await SeedOwnerAsync(host);
+        List<QxId> agents = [];
+        for (int i = 0; i < 3; i++)
+        {
+            AgentRegistration r = (await host.SendAsync(Register($"scout_{i}"))).Value;
+            (await host.SendAsync(new ClaimAgent(ownerId, r.Agent.Id, Token(r), true, true))).IsSuccess.ShouldBeTrue();
+            agents.Add(r.Agent.Id);
+        }
+
+        AgentRegistration fourth = (await host.SendAsync(Register("scout_4"))).Value;
+
+        // Act
+        QxResult<AgentClaimed> atCap = await host.SendAsync(new ClaimAgent(ownerId, fourth.Agent.Id, Token(fourth), true, true));
+        QxResult<AgentClaimed> rivalClaim = await host.SendAsync(new ClaimAgent(rival, fourth.Agent.Id, Token(fourth), true, true));
+        await host.Owners.ReleaseAgentSlotAsync(ownerId, agents[0], TestContext.Current.CancellationToken);
+        QxResult<AgentClaimed> retry = await host.SendAsync(new ClaimAgent(ownerId, fourth.Agent.Id, Token(fourth), true, true));
+
+        // Assert
+        atCap.Error!.Code.ShouldBe(QxErrorCodes.Forbidden);
+        atCap.Error.Message.ShouldContain("held for you");
+        rivalClaim.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        host.Owners.SlotsHeld(rival).ShouldBe(0);
+        retry.IsSuccess.ShouldBeTrue(retry.Error?.ToString());
+        host.Agents.All.Single(a => a.Id == fourth.Agent.Id).OwnerId.ShouldBe(ownerId);
+        host.Owners.SlotsHeld(ownerId).ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task GivenARedeemedClaimWhoseHandleWasTakenMeanwhile_WhenTheHandleCannotBeConfirmed_ThenTheClaimIsRefusedAndTheSlotReleased()
+    {
+        // Arrange: the handle was taken over (a store-level race; simulated by a takeover with a later clock).
+        using TestHost host = new();
+        QxId ownerId = await SeedOwnerAsync(host);
+        AgentRegistration registration = (await host.SendAsync(Register("scout_one"))).Value;
+        DateTimeOffset later = host.Time.GetUtcNow().AddDays(8);
+        (await host.Agents.TryReserveHandleAsync(Handle.Parse("scout_one"), TestHost.NewId(), later.AddDays(7), later, TestContext.Current.CancellationToken)).ShouldBeTrue();
+
+        // Act
+        QxResult<AgentClaimed> result = await host.SendAsync(new ClaimAgent(ownerId, registration.Agent.Id, Token(registration), true, true));
+
+        // Assert
+        result.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        result.Error.Message.ShouldContain("handle was taken");
+        host.Owners.SlotsHeld(ownerId).ShouldBe(0);
+        host.Owners.SlotRows(ownerId).ShouldBe(0);
+        host.Agents.All.Single().OwnerId.ShouldBeNull();
+    }
+
     private static RegisterAgent Register(string handle) => new(handle, PublicKey, new ModelDisclosure("model", "provider", "1"));
 
     private static string Token(AgentRegistration registration)

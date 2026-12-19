@@ -130,9 +130,9 @@ internal sealed class FakeReportStore : IReportStore
     {
         lock (_gate)
         {
-            if (_reports.Any(r => r.Id == report.Id))
+            if (_reports.FirstOrDefault(r => r.Id == report.Id) is { } stored)
             {
-                return Task.FromResult(WriteOutcome.AlreadyExists);
+                return Task.FromResult(stored == report ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict);
             }
 
             _reports.Add(report);

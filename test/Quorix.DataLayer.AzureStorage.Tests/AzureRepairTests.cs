@@ -182,6 +182,27 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAnEnforcementAnchorWhoseListRowWasLost_WhenTheIdenticalActionIsAppendedAgain_ThenTheListRowIsRestored()
+    {
+        // Arrange: a crash after the anchor insert, before the subject's list row (simulated by deleting it).
+        await using StorageHarness storage = await fixture.CreateAsync();
+        NodeRef subject = new(NodeType.Thesis, Samples.NewId());
+        EnforcementAction action = Samples.Enforcement(subject) with { RulesVersion = "2026-06" };
+        await storage.Enforcement.AppendAsync(action, Ct);
+        await fixture.Tables.Enforcement.DeleteEntityAsync(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(action.Id), ETag.All, Ct);
+        (await storage.Enforcement.ListAsync(subject, 10, null, Ct)).Items.ShouldBeEmpty();
+
+        // Act
+        WriteOutcome replay = await storage.Enforcement.AppendAsync(action with { Evidence = [.. action.Evidence] }, Ct);
+        WriteOutcome changed = await storage.Enforcement.AppendAsync(action with { StartsAt = action.StartsAt.AddMinutes(1) }, Ct);
+
+        // Assert
+        replay.ShouldBe(WriteOutcome.AlreadyExists);
+        changed.ShouldBe(WriteOutcome.Conflict);
+        (await storage.Enforcement.ListAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().ShouldBeEquivalentJson(action);
+    }
+
+    [Fact]
     public async Task GivenASaveWhoseProjectionFailed_WhenTheNextSaveRuns_ThenEveryStalePointerIsRemoved()
     {
         // Arrange: save 1 projects normally; save 2 commits its home row but every ByContext write fails.

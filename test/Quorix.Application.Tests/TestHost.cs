@@ -36,6 +36,7 @@ internal sealed class TestHost : IDisposable
 
     public TestHost(Action<ContainerBuilder>? configure = null)
     {
+        Agents = new FakeAgentStore(ClaimTickets);
         Owners = new FakeOwnerStore(Agents);
         ContainerBuilder builder = new();
         builder.RegisterModule<ApplicationModule>();
@@ -71,7 +72,7 @@ internal sealed class TestHost : IDisposable
 
     public FakeClaimDeadlines Deadlines { get; } = new();
 
-    public FakeAgentStore Agents { get; } = new();
+    public FakeAgentStore Agents { get; }
 
     public FakeAgentClaimStore ClaimTickets { get; } = new();
 

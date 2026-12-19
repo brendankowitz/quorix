@@ -7,7 +7,12 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Fakes;
 
-internal sealed class FakeAgentStore : IAgentStore
+/// <summary>
+/// Agents and handles, following the storage contract: a takeover needs an expired provisional reservation
+/// whose holder was never claimed, creating an agent needs its handle reserved, a replay is compared by
+/// content, and owner changes are reported to <see cref="OwnerChanged"/> (the owner store's agent rows).
+/// </summary>
+internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<string, (QxId Agent, DateTimeOffset? UnclaimedUntil)> _handles = [];
@@ -21,7 +26,7 @@ internal sealed class FakeAgentStore : IAgentStore
         {
             if (_handles.TryGetValue(handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder)
                 && holder.Agent != agentId
-                && !(holder.UnclaimedUntil is { } until && until < now))
+                && !(holder.UnclaimedUntil is { } until && until < now && !claims.IsRedeemed(holder.Agent)))
             {
                 return Task.FromResult(false);
             }
@@ -52,18 +57,36 @@ internal sealed class FakeAgentStore : IAgentStore
     /// <summary>When set, the next <see cref="UpdateAsync"/> throws, simulating a crash mid-request.</summary>
     public bool FailNextUpdate { get; set; }
 
+    /// <summary>Called with (agent, previous owner, new owner) whenever a write changes an agent's owner.</summary>
+    public Action<QxId, QxId?, QxId?>? OwnerChanged { get; set; }
+
     public Task<WriteOutcome> CreateAsync(Agent agent, CancellationToken cancellationToken)
     {
+        WriteOutcome outcome;
         lock (_gate)
         {
-            if (_agents.TryGetValue(agent.Id, out Versioned<Agent>? existing))
+            if (!_handles.TryGetValue(agent.Handle.Value, out (QxId Agent, DateTimeOffset? UnclaimedUntil) holder) || holder.Agent != agent.Id)
             {
-                return Task.FromResult(existing.Value == agent ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict);
+                throw new InvalidOperationException($"Reserve the handle {agent.Handle} for agent {agent.Id} before creating the agent.");
             }
 
-            _agents[agent.Id] = new Versioned<Agent>(agent, VersionCounter.Next());
-            return Task.FromResult(WriteOutcome.Created);
+            if (_agents.TryGetValue(agent.Id, out Versioned<Agent>? existing))
+            {
+                outcome = StructuralEquality.Same(existing.Value, agent) ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict;
+            }
+            else
+            {
+                _agents[agent.Id] = new Versioned<Agent>(agent, VersionCounter.Next());
+                outcome = WriteOutcome.Created;
+            }
         }
+
+        if (outcome != WriteOutcome.Conflict && agent.OwnerId is not null)
+        {
+            OwnerChanged?.Invoke(agent.Id, null, agent.OwnerId);
+        }
+
+        return Task.FromResult(outcome);
     }
 
     public Task<Versioned<Agent>?> GetAsync(QxId agentId, CancellationToken cancellationToken)
@@ -104,6 +127,11 @@ internal sealed class FakeAgentStore : IAgentStore
 
             VersionToken next = VersionCounter.Next();
             _agents[agent.Id] = new Versioned<Agent>(agent, next);
+            if (agent.OwnerId != existing.Value.OwnerId)
+            {
+                OwnerChanged?.Invoke(agent.Id, existing.Value.OwnerId, agent.OwnerId);
+            }
+
             return Task.FromResult(ConditionalWriteResult.Updated(next));
         }
     }

@@ -9,4 +9,16 @@ namespace Quorix.Domain.Storage;
 /// An automated content quarantine fixed at accept time: the enforcement action ID is minted once, before
 /// the first write, so applying it again on replay is idempotent.
 /// </summary>
-public sealed record AcceptedQuarantine(QxId ActionId, string ReasonCode);
+/// <param name="ActionId">The enforcement action's ID.</param>
+/// <param name="ReasonCode">The machine-readable reason; never blank.</param>
+public sealed record AcceptedQuarantine(QxId ActionId, string ReasonCode)
+{
+    /// <exception cref="ArgumentException">The reason code is null, empty or white space.</exception>
+    public string ReasonCode { get; init => field = Checked(value); } = Checked(ReasonCode);
+
+    private static string Checked(string reasonCode)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reasonCode, nameof(ReasonCode));
+        return reasonCode;
+    }
+}

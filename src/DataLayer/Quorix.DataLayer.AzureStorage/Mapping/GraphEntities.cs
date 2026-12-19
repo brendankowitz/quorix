@@ -108,9 +108,12 @@ internal static class GraphEntities
         Values.OptionalId(e, "ss"))
     {
         RulesVersion = e.GetString("rl"),
-        PriorTier = e.GetInt32("pt") is { } tier ? (TrustTier)tier : null,
+        PriorTier = e.GetInt32("pt") is null ? null : DefinedTier(e, "pt"),
         PriorAgentTiers = PriorTiers(e, "pa"),
     };
+
+    private static TrustTier DefinedTier(TableEntity e, string name) =>
+        Values.Enum<TrustTier>(e, name) is var tier && Enum.IsDefined(tier) ? tier : throw Values.Malformed(e, name);
 
     private static System.Collections.Immutable.ImmutableArray<AgentPriorTier> PriorTiers(TableEntity e, string name)
     {

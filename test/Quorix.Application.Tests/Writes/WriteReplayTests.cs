@@ -205,6 +205,48 @@ public sealed class WriteReplayTests
     }
 
     [Fact]
+    public async Task GivenAQuarantinedWrite_WhenReplayedAfterTimePasses_ThenTheReplayRebuildsTheIdenticalActionFromTheMessage()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = "The rumour is the numbers leaked early." }));
+        AcceptedWrite message = host.Accepted.Enqueued.Single().Message;
+        host.Time.Advance(TimeSpan.FromHours(3));
+
+        // Act
+        QxResult<ReplayOutcome> replay = await host.SendAsync(new ReplayAcceptedWrite(message));
+
+        // Assert
+        replay.Value.ShouldBe(ReplayOutcome.Completed);
+        EnforcementAction action = host.Enforcement.All.ShouldHaveSingleItem();
+        action.StartsAt.ShouldBe(message.AcceptedAt);
+        action.EndsAt.ShouldBe(message.AcceptedAt + Quorix.Application.Enforcement.SanctionPolicy.MaxQuarantine);
+    }
+
+    [Fact]
+    public async Task GivenADifferentActionStoredUnderTheQuarantineId_WhenTheMessageIsReplayed_ThenTheReplayFailsInsteadOfCountingItApplied()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = "The rumour is the numbers leaked early." }));
+        AcceptedWrite message = host.Accepted.Enqueued.Single().Message;
+        EnforcementAction stored = host.Enforcement.All.Single();
+        host.Enforcement.Clear();
+        await host.Enforcement.AppendAsync(stored with { ReasonCode = "something_else" }, TestContext.Current.CancellationToken);
+
+        // Act
+        QxResult<ReplayOutcome> replay = await host.SendAsync(new ReplayAcceptedWrite(message));
+
+        // Assert
+        replay.Error!.Code.ShouldBe(QxErrorCodes.DataIntegrity);
+        host.Enforcement.All.ShouldHaveSingleItem().ReasonCode.ShouldBe("something_else");
+    }
+
+    [Fact]
     public async Task GivenAQuarantinedWriteThatLosesItsVersionRace_WhenCommitted_ThenTheQuarantineIsWithdrawn()
     {
         // Arrange

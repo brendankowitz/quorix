@@ -11,7 +11,7 @@ using Quorix.Domain.Storage;
 namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
-/// <see cref="IAgentStore"/> over <c>Handles</c> (insert-if-absent uniqueness, with takeover of an expired provisional reservation) and the <c>Agents</c>
+/// <see cref="IAgentStore"/> over <c>Handles</c> (insert-if-absent uniqueness, with takeover of an expired provisional reservation whose holder was never claimed) and the <c>Agents</c>
 /// <c>profile</c> row (ETag updates). The public keys live on the profile row, so a key rotation and a
 /// tier change share one ETag. An agent with an owner also has an <c>agent:{id}</c> row in the owner's
 /// <c>Owners</c> partition, written after the profile and on every replay.
@@ -51,6 +51,11 @@ public sealed class AzureAgentStore(StorageTables tables) : IAgentStore
             if (Values.OptionalTime(row, "u") is not { } expiry || expiry >= now)
             {
                 return false; // Confirmed, or still within its provisional window.
+            }
+
+            if (await IsClaimedAsync(Values.Id(row, "a"), cancellationToken))
+            {
+                return false; // Claimed by an owner whose claim has not confirmed the handle yet.
             }
 
             ConditionalWriteResult takeover = await _tables.Handles.TryReplaceAsync(reservation, row.Token(), cancellationToken);
@@ -153,6 +158,10 @@ public sealed class AzureAgentStore(StorageTables tables) : IAgentStore
 
     private async Task<QxId?> HandleHolderAsync(Handle handle, CancellationToken cancellationToken) =>
         await ReadHandleAsync(handle, cancellationToken) is { } row ? Values.Id(row, "a") : null;
+
+    /// <summary>True when the agent's claim ticket was redeemed (its <c>claim:redeemed</c> row exists).</summary>
+    private async Task<bool> IsClaimedAsync(QxId agentId, CancellationToken cancellationToken) =>
+        await _tables.Agents.GetAsync(StorageKeys.ObjectPartition(agentId), StorageKeys.ClaimRedemptionRow, cancellationToken) is not null;
 
     private Task<TableEntity?> ReadHandleAsync(Handle handle, CancellationToken cancellationToken) =>
         _tables.Handles.GetAsync(StorageKeys.HandlePartition(handle), StorageKeys.HandleRow(handle), cancellationToken);

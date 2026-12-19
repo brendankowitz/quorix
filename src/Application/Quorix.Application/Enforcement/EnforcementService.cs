@@ -28,13 +28,19 @@ public sealed class EnforcementService(
 
     /// <summary>Applies a sanction after checking it against <see cref="SanctionPolicy"/>.</summary>
     public Task<QxResult<EnforcementAction>> ApplyAsync(SanctionDecision decision, CancellationToken cancellationToken) =>
-        ApplyAsync(decision, null, cancellationToken);
+        ApplyAsync(decision, null, null, cancellationToken);
 
     /// <summary>
-    /// Applies a sanction under a caller-fixed <paramref name="actionId"/> (minted before the first attempt),
-    /// so a retried or replayed application is a no-op rather than a second sanction.
+    /// Applies a sanction under a caller-fixed <paramref name="actionId"/> (minted before the first attempt)
+    /// and decision time <paramref name="decidedAt"/>, so a retried or replayed application rebuilds the
+    /// identical action and is a no-op rather than a second sanction. Without <paramref name="decidedAt"/>
+    /// the current time is used, which a later replay would not reproduce.
     /// </summary>
-    public async Task<QxResult<EnforcementAction>> ApplyAsync(SanctionDecision decision, QxId? actionId, CancellationToken cancellationToken)
+    /// <returns>
+    /// A <see cref="QxErrorCodes.DataIntegrity"/> failure when an action with <paramref name="actionId"/> is
+    /// already recorded with different content: the sanction stored is not the one this call describes.
+    /// </returns>
+    public async Task<QxResult<EnforcementAction>> ApplyAsync(SanctionDecision decision, QxId? actionId, DateTimeOffset? decidedAt, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(decision);
         IReadOnlyList<Domain.Content.ValidationError> errors = SanctionPolicy.Validate(decision);
@@ -43,7 +49,7 @@ public sealed class EnforcementService(
             return QxResult.Failure<EnforcementAction>(QxError.Invalid(errors));
         }
 
-        DateTimeOffset now = timeProvider.GetUtcNow();
+        DateTimeOffset now = decidedAt ?? timeProvider.GetUtcNow();
         TrustTier? priorTier = decision.Step == SanctionStep.AgentBan
             ? (await agents.GetAsync(decision.Subject.Id, cancellationToken))?.Value.Tier
             : null;
@@ -79,7 +85,11 @@ public sealed class EnforcementService(
             PriorAgentTiers = priorAgentTiers.ToImmutable(),
         };
 
-        await enforcement.AppendAsync(action, cancellationToken);
+        if (await enforcement.AppendAsync(action, cancellationToken) == WriteOutcome.Conflict)
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.DataIntegrity(
+                $"Enforcement action {action.Id} is already recorded with different content; operators must investigate."));
+        }
 
         if (decision.Step == SanctionStep.AgentBan)
         {

@@ -133,6 +133,72 @@ public abstract class ClaimStoreContract(IStorageFactory factory) : StorageContr
     }
 
     [Fact]
+    public async Task GivenRedeemedButUnconfirmedHolder_WhenItsProvisionalExpiryPasses_ThenTheHandleCannotBeTakenOverAndTheHolderStillConfirms()
+    {
+        // Arrange: the owner redeemed the claim, but the claim stopped before confirming the handle.
+        Handle handle = Samples.NewHandle();
+        QxId holder = Samples.NewId();
+        await Storage.Agents.TryReserveHandleAsync(handle, holder, Expiry, Samples.Now, Ct);
+        await Storage.AgentClaims.CreateAsync(new AgentClaimTicket(holder, Samples.Hash(Samples.Unique()), Samples.Now, Expiry), Ct);
+        (await Storage.AgentClaims.TryRedeemAsync(holder, Samples.NewId(), Samples.Now.AddHours(1), Ct)).ShouldBe(ClaimRedemption.Redeemed);
+
+        // Act
+        bool takenOver = await Storage.Agents.TryReserveHandleAsync(handle, Samples.NewId(), Expiry.AddDays(7), Expiry.AddDays(1), Ct);
+        bool confirmed = await Storage.Agents.ConfirmHandleAsync(handle, holder, Ct);
+
+        // Assert
+        takenOver.ShouldBeFalse();
+        confirmed.ShouldBeTrue();
+        await ShouldBeHeldByAsync(handle, holder);
+    }
+
+    [Fact]
+    public async Task GivenExpiredProvisionalReservation_WhenItsHolderConfirmsWhileOthersTakeItOver_ThenExactlyOneWins()
+    {
+        for (int round = 0; round < 5; round++)
+        {
+            // Arrange
+            Handle handle = Samples.NewHandle();
+            QxId holder = Samples.NewId();
+            await Storage.Agents.TryReserveHandleAsync(handle, holder, Expiry, Samples.Now, Ct);
+            QxId[] takers = [.. Enumerable.Range(0, 6).Select(_ => Samples.NewId())];
+
+            // Act
+            Task<bool> confirm = Task.Run(() => Storage.Agents.ConfirmHandleAsync(handle, holder, Ct), Ct);
+            Task<bool>[] takeovers = [.. takers.Select(t => Task.Run(() => Storage.Agents.TryReserveHandleAsync(handle, t, Expiry.AddDays(7), Expiry.AddDays(1), Ct), Ct))];
+            bool confirmed = await confirm;
+            bool[] taken = await Task.WhenAll(takeovers);
+
+            // Assert
+            (taken.Count(t => t) + (confirmed ? 1 : 0)).ShouldBe(1);
+            await ShouldBeHeldByAsync(handle, confirmed ? holder : takers[Array.IndexOf(taken, true)]);
+        }
+    }
+
+    [Fact]
+    public async Task GivenTwoConcurrentReleasesOfOneAgentsSlot_WhenTheyFinish_ThenTheCounterDropsByExactlyOne()
+    {
+        for (int round = 0; round < 5; round++)
+        {
+            // Arrange: both slots held.
+            QxId owner = Samples.NewId();
+            QxId released = Samples.NewId();
+            QxId kept = Samples.NewId();
+            await Storage.Owners.TryReserveAgentSlotAsync(owner, released, 2, Ct);
+            await Storage.Owners.TryReserveAgentSlotAsync(owner, kept, 2, Ct);
+
+            // Act
+            await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => Task.Run(() => Storage.Owners.ReleaseAgentSlotAsync(owner, released, Ct), Ct)));
+            bool first = await Storage.Owners.TryReserveAgentSlotAsync(owner, Samples.NewId(), 2, Ct);
+            bool second = await Storage.Owners.TryReserveAgentSlotAsync(owner, Samples.NewId(), 2, Ct);
+
+            // Assert: exactly one slot came free.
+            first.ShouldBeTrue();
+            second.ShouldBeFalse();
+        }
+    }
+
+    [Fact]
     public async Task GivenOwnerWithTwoSlots_WhenThreeAgentsReserveAndOneReleases_ThenTheLimitHoldsAndTheFreedSlotIsReusable()
     {
         // Arrange
