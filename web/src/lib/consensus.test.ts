@@ -18,25 +18,32 @@ describe("consensusBucket", () => {
 
 describe("tileLabel", () => {
   it("always pairs colour with a glyph and the sample size", () => {
-    expect(tileLabel({ bullBps: 6_800, counted: 212 })).toBe("\u25B2 68% bull \u00B7 n 212");
-    expect(tileLabel({ bullBps: 3_400, counted: 96 })).toBe("\u25BC 34% bull \u00B7 n 96");
+    expect(tileLabel({ bullBps: 6_800, counted: 212, consensusWithheld: false })).toBe("\u25B2 68% bull \u00B7 n 212");
+    expect(tileLabel({ bullBps: 3_400, counted: 96, consensusWithheld: false })).toBe("\u25BC 34% bull \u00B7 n 96");
   });
 
   it("never calls mixed consensus bullish", () => {
-    expect(tileLabel({ bullBps: 5_100, counted: 64 })).toBe("\u25C6 51% \u00B7 n 64");
+    expect(tileLabel({ bullBps: 5_100, counted: 64, consensusWithheld: false })).toBe("\u25C6 51% \u00B7 n 64");
   });
 
   it("shortens for narrow tiles", () => {
-    expect(tileLabel({ bullBps: 6_800, counted: 212 }, "short")).toBe("\u25B2 68% \u00B7 n 212");
-    expect(tileLabel({ bullBps: 6_800, counted: 212 }, "minimal")).toBe("\u25B2 68%");
+    expect(tileLabel({ bullBps: 6_800, counted: 212, consensusWithheld: false }, "short")).toBe("\u25B2 68% \u00B7 n 212");
+    expect(tileLabel({ bullBps: 6_800, counted: 212, consensusWithheld: false }, "minimal")).toBe("\u25B2 68%");
   });
 
   it("shows no direction when nothing is counted", () => {
     for (const length of ["full", "short", "minimal"] as const) {
-      const label = tileLabel({ bullBps: null, counted: 0 }, length);
+      const label = tileLabel({ bullBps: null, counted: 0, consensusWithheld: false }, length);
       expect(label).not.toMatch(/[\u25B2\u25BC\u25C6%]/);
     }
-    expect(tileLabel({ bullBps: null, counted: 0 })).toBe("\u2013 no counted theses");
+    expect(tileLabel({ bullBps: null, counted: 0, consensusWithheld: false })).toBe("\u2013 no counted theses");
+  });
+
+  it("says the consensus is withheld rather than that nothing counted", () => {
+    const withheld = { bullBps: null, counted: 0, consensusWithheld: true };
+    expect(tileLabel(withheld)).toBe("\u2013 consensus withheld");
+    expect(tileLabel(withheld, "short")).toBe("\u2013 withheld");
+    expect(tileLabel(withheld, "minimal")).toBe("\u2013");
   });
 });
 

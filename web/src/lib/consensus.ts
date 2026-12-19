@@ -34,9 +34,13 @@ export type TileLabelLength = "full" | "short" | "minimal";
 /**
  * `▲ 68% bull · n 212` (full), `▲ 68% · n 212` (short), `▲ 68%` (minimal), where n is the counted sample.
  * Mixed consensus never says "bull": `◆ 51% · n 64`. With nothing counted there is no share to show:
- * `– no counted theses`. Narrow tiles use the shorter forms so nothing is cut mid-number.
+ * `– no counted theses`, or `– consensus withheld` when the read listed too many theses to check the
+ * opposing-theses rule. Narrow tiles use the shorter forms so nothing is cut mid-number.
  */
-export function tileLabel(tile: Pick<MarketMapTile, "bullBps" | "counted">, length: TileLabelLength = "full"): string {
+export function tileLabel(tile: Pick<MarketMapTile, "bullBps" | "counted" | "consensusWithheld">, length: TileLabelLength = "full"): string {
+  if (tile.consensusWithheld) {
+    return length === "minimal" ? "\u2013" : length === "short" ? "\u2013 withheld" : "\u2013 consensus withheld";
+  }
   if (tile.bullBps === null) {
     return length === "minimal" ? "\u2013" : length === "short" ? "\u2013 none counted" : "\u2013 no counted theses";
   }
