@@ -25,7 +25,7 @@ public static partial class NetworkSanctionPolicy
     /// <summary>The shortest sanction.</summary>
     public static readonly TimeSpan MinDuration = TimeSpan.FromMinutes(1);
 
-    /// <summary>The pattern of a reason code, such as <c>abuse.credential_stuffing</c> without the underscore: lower-case letters, digits, dots and hyphens.</summary>
+    /// <summary>The pattern of a reason code, such as <c>abuse.credential-stuffing</c>: lower-case letters, digits, dots and hyphens.</summary>
     public const string ReasonCodePattern = "^[a-z][a-z0-9.-]{0,63}$";
 
     internal static void ValidateReason(string? reasonCode, List<ValidationError> errors)

@@ -14,7 +14,7 @@ namespace Quorix.Domain.Network;
 /// <param name="Id">Sanction ID, from the same generator as enforcement action IDs.</param>
 /// <param name="Network">The network; the stored rule itself, so it is kept as given (canonicalised).</param>
 /// <param name="Action">Block, throttle or lift.</param>
-/// <param name="ReasonCode">Machine reason code, for example <c>registration_flood</c>.</param>
+/// <param name="ReasonCode">Machine reason code, for example <c>abuse.registration-flood</c> (see <c>NetworkSanctionPolicy.ReasonCodePattern</c>).</param>
 /// <param name="ReviewerId">The human moderator who decided it.</param>
 /// <param name="StartsAt">When it takes effect.</param>
 /// <param name="EndsAt">When it lapses; equal to <paramref name="StartsAt"/> for a lift.</param>

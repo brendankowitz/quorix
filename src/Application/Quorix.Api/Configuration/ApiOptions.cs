@@ -18,8 +18,10 @@ public sealed record ApiOptions
     public Uri? PublicBaseUrl { get; init; }
 
     /// <summary>
-    /// The ID generator's instance (0-15), unique among running processes. When unset, it is derived from
-    /// <c>CONTAINER_APP_REPLICA_NAME</c>; outside Development and Container Apps the host refuses to start.
+    /// A fixed ID generator instance (0-15), for a single process such as a test or a tool. When unset,
+    /// a process with storage leases a free slot from the <c>InstanceSlots</c> table and stays unready
+    /// (<c>/ready</c> unhealthy) until it holds one; a process without storage holds none, so requests
+    /// that would mint an ID get 503. Two running processes must never share a fixed value.
     /// </summary>
     public int? InstanceId { get; init; }
 
