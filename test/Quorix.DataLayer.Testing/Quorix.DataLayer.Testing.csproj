@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Shared storage contract tests: one abstract suite per Domain storage interface. It is a library, not a
+    test project; Quorix.DataLayer.InMemory.Tests and Quorix.DataLayer.AzureStorage.Tests derive a concrete
+    test class from each suite, so both implementations run exactly the same tests.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Remove="xunit.v3" />
+    <PackageReference Remove="Microsoft.Testing.Extensions.TrxReport" />
+    <PackageReference Include="xunit.v3.extensibility.core" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Core/Quorix.Domain/Quorix.Domain.csproj" />
+  </ItemGroup>
+
+</Project>

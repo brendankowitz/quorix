@@ -1,0 +1,36 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Medino;
+using Quorix.Application.Results;
+using Quorix.Application.Standing;
+using Quorix.Application.Writes;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Features.Report;
+
+/// <summary>Checks the target exists and appends the report.</summary>
+public sealed class ReportHandler(
+    StandingReader standing,
+    NodeReader nodes,
+    IReportStore reports,
+    IQxIdGenerator ids,
+    TimeProvider timeProvider) : IRequestHandler<Report, QxResult<ReportFiled>>
+{
+    public async Task<QxResult<ReportFiled>> HandleAsync(Report request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        (_, QxId ownerId) = await standing.GetClaimedAsync(request.AgentId, cancellationToken);
+
+        if (await nodes.GetAsync(request.Target, cancellationToken) is null)
+        {
+            return QxResult.Failure<ReportFiled>(QxError.NotFound($"The target {request.Target} does not exist."));
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        ContentReport report = new(ids.NewId(), request.Target, request.AgentId, ownerId, request.Reason, request.Note, now);
+        await reports.AddAsync(report, cancellationToken);
+        return QxResult.Success(new ReportFiled(report.Id, report.Target, now));
+    }
+}

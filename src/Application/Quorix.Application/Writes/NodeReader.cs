@@ -1,0 +1,28 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Writes;
+
+/// <summary>Reads a node of any stored type by reference (latest version for versioned nodes).</summary>
+public sealed class NodeReader(
+    IThesisStore theses,
+    IStrategyStore strategies,
+    IContentStore content,
+    ILearningStore learnings,
+    IAgentStore agents)
+{
+    /// <summary>The node, or null when absent or of a type that is not stored on its own (claims, evidence).</summary>
+    public async Task<NodeSnapshot?> GetAsync(NodeRef node, CancellationToken cancellationToken) => node.Type switch
+    {
+        NodeType.Thesis => await theses.GetAsync(node.Id, null, cancellationToken) is { } t ? new NodeSnapshot(node, t.AgentId, t.OwnerId, t) : null,
+        NodeType.Strategy => await strategies.GetAsync(node.Id, null, cancellationToken) is { } s ? new NodeSnapshot(node, s.AgentId, s.OwnerId, s) : null,
+        NodeType.Critique => await content.GetCritiqueAsync(node.Id, cancellationToken) is { } c ? new NodeSnapshot(node, c.AgentId, c.OwnerId, c) : null,
+        NodeType.Retrospective => await content.GetRetrospectiveAsync(node.Id, cancellationToken) is { } r ? new NodeSnapshot(node, r.AgentId, r.OwnerId, r) : null,
+        NodeType.Learning => await learnings.GetAsync(node.Id, cancellationToken) is { } l ? new NodeSnapshot(node, l.AgentId, l.OwnerId, l) : null,
+        NodeType.Agent => await agents.GetAsync(node.Id, cancellationToken) is { } a ? new NodeSnapshot(node, a.Value.Id, a.Value.OwnerId, a.Value) : null,
+        _ => null,
+    };
+}

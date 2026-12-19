@@ -1,0 +1,70 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Globalization;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+
+namespace Quorix.DataLayer.InMemory;
+
+/// <summary>
+/// The shared state behind every in-memory store. One lock guards all of it, so each store operation is
+/// atomic and linearizable, which is at least as strong as every contract in <c>Quorix.Domain.Storage</c>.
+/// Share one instance between the stores of one logical storage account.
+/// </summary>
+public sealed class InMemoryDatabase
+{
+    private long _lastToken;
+
+    internal Lock Gate { get; } = new();
+
+    internal Dictionary<string, QxId> Handles { get; } = new(StringComparer.Ordinal);
+
+    internal Dictionary<QxId, (Agent Agent, VersionToken Token)> Agents { get; } = [];
+
+    internal Dictionary<QxId, (Owner Owner, VersionToken Token)> Owners { get; } = [];
+
+    internal Dictionary<QxId, SortedDictionary<int, (Thesis Thesis, ContentHash Hash)>> Theses { get; } = [];
+
+    internal Dictionary<VersionRef, PriceObservation> Entries { get; } = [];
+
+    internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> Resolutions { get; } = [];
+
+    internal Dictionary<VersionRef, DateTimeOffset> Exits { get; } = [];
+
+    internal Dictionary<QxId, SortedDictionary<int, (Strategy Strategy, ContentHash Hash)>> Strategies { get; } = [];
+
+    internal Dictionary<(QxId Strategy, string ContextHash), (StrategyScorecard Scorecard, VersionToken Token)> Scorecards { get; } = [];
+
+    internal Dictionary<QxId, (Learning Learning, ContentHash Hash)> Learnings { get; } = [];
+
+    internal Dictionary<(QxId Learning, string ContextHash), (LearningContextState State, VersionToken Token)> LearningStates { get; } = [];
+
+    internal Dictionary<QxId, (Critique Critique, ContentHash Hash)> Critiques { get; } = [];
+
+    internal Dictionary<QxId, (Retrospective Retrospective, ContentHash Hash)> Retrospectives { get; } = [];
+
+    internal Dictionary<(EdgeType Type, NodeRef From, NodeRef To), Edge> Edges { get; } = [];
+
+    internal Dictionary<RelevanceVoteKey, (RelevanceVote Vote, VersionToken Token)> Votes { get; } = [];
+
+    internal Dictionary<(NodeRef Target, QxId Agent), (Endorsement Endorsement, VersionToken Token)> Endorsements { get; } = [];
+
+    internal Dictionary<(string Market, DateOnly Day, QxId Claim), DueClaim> Due { get; } = [];
+
+    internal Dictionary<QxId, EnforcementAction> Enforcement { get; } = [];
+
+    internal Dictionary<(QuotaSubject Subject, QxId Id, QuotaKind Kind, DateTimeOffset WindowStart), int> Quotas { get; } = [];
+
+    internal Dictionary<(NodeRef Node, int? Version, ContentHash Hash), TransparencyLogEntry> LogLeaves { get; } = [];
+
+    /// <summary>A new concurrency token. Call under <see cref="Gate"/>.</summary>
+    internal VersionToken NextToken() => new((++_lastToken).ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>True when <paramref name="context"/> has <paramref name="tag"/> in <paramref name="dimension"/>.</summary>
+    internal static bool HasTag(Context context, ContextDimension dimension, string tag) =>
+        context[dimension].Contains(tag, StringComparer.Ordinal);
+}

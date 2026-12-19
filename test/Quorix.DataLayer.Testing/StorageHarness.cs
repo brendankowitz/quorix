@@ -1,0 +1,50 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Storage;
+
+namespace Quorix.DataLayer.Testing;
+
+/// <summary>Every store of one storage implementation, as the contract suites see them.</summary>
+public sealed class StorageHarness : IAsyncDisposable
+{
+    public required IAgentStore Agents { get; init; }
+
+    public required IOwnerStore Owners { get; init; }
+
+    public required IThesisStore Theses { get; init; }
+
+    public required IStrategyStore Strategies { get; init; }
+
+    public required ILearningStore Learnings { get; init; }
+
+    public required IContentStore Content { get; init; }
+
+    public required IEdgeStore Edges { get; init; }
+
+    public required IVoteStore Votes { get; init; }
+
+    public required IEndorsementStore Endorsements { get; init; }
+
+    public required IDueClaimStore Due { get; init; }
+
+    public required IEnforcementStore Enforcement { get; init; }
+
+    public required IQuotaStore Quotas { get; init; }
+
+    public required ITransparencyLog Log { get; init; }
+
+    /// <summary>A queue used by this test only, poisoning after <see cref="QueueMaxDequeueCount"/> deliveries.</summary>
+    public required IAcceptedQueue Accepted { get; init; }
+
+    /// <summary>Deliveries after which <see cref="Accepted"/> poisons a message.</summary>
+    public required int QueueMaxDequeueCount { get; init; }
+
+    /// <summary>Lets at least <c>duration</c> pass for queue visibility (a fake clock, or a real wait).</summary>
+    public required Func<TimeSpan, Task> AdvanceAsync { get; init; }
+
+    /// <summary>Releases per-test resources such as the queue.</summary>
+    public Func<ValueTask> Cleanup { get; init; } = static () => ValueTask.CompletedTask;
+
+    public ValueTask DisposeAsync() => Cleanup();
+}

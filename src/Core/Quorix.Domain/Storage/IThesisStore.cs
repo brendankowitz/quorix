@@ -54,6 +54,14 @@ public interface IThesisStore
     /// <exception cref="ArgumentException">The verdict is <see cref="Verdict.Pending"/>.</exception>
     Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Records that the agent closed the paper position of a thesis version at <paramref name="at"/>, which
+    /// makes a retrospective owed (<see cref="RetroTrigger.Exit"/>). Idempotent: repeated calls keep the
+    /// earliest exit time.
+    /// </summary>
+    /// <exception cref="ArgumentException">No such thesis version is stored.</exception>
+    Task RecordExitAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken);
+
     /// <summary>Verdicts recorded for a thesis version's claims (at most eight, so not paged).</summary>
     Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken);
 }

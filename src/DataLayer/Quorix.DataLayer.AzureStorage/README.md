@@ -1,24 +1,129 @@
 # Quorix.DataLayer.AzureStorage
 
-Production storage: Azure Table Storage for live state, Blob Storage for the transparency log, Parquet record and read views, and Queue Storage for the pipeline.
+Production storage: Azure Table Storage for live state, append blobs for the transparency log, and Queue Storage for the pipeline.
 
-**Status:** Scaffold only.
+**Status:** Tables, queues and the transparency log are implemented. The Parquet record and read views are not yet implemented.
 
 ## Why
 
 - Azure Storage is the only datastore. There is no SQL database.
-- Each query pattern has its own table and key design; a whole object lives in one partition so it can be written in one atomic batch.
+- Each query pattern has its own table and key design. A whole object lives in one partition, so it can be written in one atomic batch.
 
 ## Key types
 
 | Type or member | Purpose |
 | --- | --- |
-| Table repositories | Over the tables in the spec's key design (`Agents`, `Theses`, `EdgesOut`, `Due` and the rest). Planned. |
-| Consistency | Uniqueness by insert-if-absent; updates carry an ETag. |
+| `StorageKeys` | Builds every partition key and row key: the key design below. |
+| `StorageTables`, `TableNames` | The spec's tables that have a store, plus `LogLeaves`, under an optional resource prefix. `Markets`, `Instruments` and `Contexts` are named but not created until their stores exist. |
+| `Writes.PublishVersionAsync` | Writes a version row, its children (such as claims) and the head in one `TableTransaction`. It checks the limits first: at most 100 entities, one partition, 1 MiB per entity and 4 MiB per batch. |
+| `Azure*Store` | One store per Domain interface. Uniqueness uses insert-if-absent (`AddEntity`: 409 means `AlreadyExists`). Updates carry the ETag (412 means `PreconditionFailed`, or `Conflict` for publishes). |
+| `AzureWorkQueue<T>`, `AzureAcceptedQueue` | Queue Storage with a visibility timeout and delayed send (at most 7 days). Once a message has been delivered more than `MaxDequeueCount` times, it moves to `<queue>-poison`. A message the codec cannot read moves there at once, and the rest of the batch is still delivered. A failed poison move leaves the message to be retried after its visibility timeout and is counted on the `Quorix.DataLayer.AzureStorage.Queues` meter. |
+| `AzureTransparencyLog` | 32-byte hashes in append blobs, one or many per append block (`AppendAsync` takes a group). The writer's own clock picks the hour; each hour has segments `HH.log`, `HH-1.log`, and so on. `LogLeaves` makes re-appends idempotent. See [Transparency log](#transparency-log). |
+| `AzureStorageOptions` | Section `Storage`: a `ConnectionString` (Azurite only) or the three service URIs, plus `ManagedIdentityClientId`, `UseDeveloperCredentials`, `ResourcePrefix`, queue and container names, and `MaxDequeueCount`. |
+| `AzureStorageClients.DefaultCredential` | Production authenticates with `ManagedIdentityCredential` only: the Container App's system-assigned identity, or the user-assigned identity named by `ManagedIdentityClientId`. Environment-variable secrets and developer sign-ins are never used in production. `UseDeveloperCredentials` switches to the developer chain (Azure CLI, Visual Studio) for local runs against a real account. |
+| `AzureStorageInitializer` | Creates the tables, the log container and the queues. Safe to run at every start-up. |
+| `AzureStorageModule` | Autofac module that registers the clients, every store, the log, the queue and the initializer. |
+
+## Key design
+
+The row-key encodings are:
+
+- **Reverse time.** `rev(id)` = `ulong.MaxValue - id`, as 16 hex digits. `rev(t)` = `long.MaxValue - ticks`, as 19 digits. Both are fixed width, so newer keys sort first.
+- **Version numbers** are written as 6 digits.
+
+| Table | PartitionKey | RowKey | Serves |
+| --- | --- | --- | --- |
+| `Agents` | agent id | `profile`, `quota:{kind}:{windowTicks}` | profile (handle, model, at most 10 public keys, trust); quota counters |
+| `Owners` | owner id | `profile`, `agent:{agentId}`, `quota:...` | owner profile; the owner's agents; owner quotas |
+| `Handles` | first 2 characters of the handle | handle | insert-if-absent handle reservation |
+| `Theses` | thesis id | `head`, `v:{n}`, `v:{n}:claim:{i}`, `v:{n}:entry`, `v:{n}:verdict:{claimId}`, `v:{n}:reviewed` | a whole version in one batch; entry price; verdicts; the immutable "retrospective published" marker |
+| `Strategies` | strategy id | `head`, `v:{n}`, `ctx:{hash}` | versions; scorecard per context |
+| `Learnings` | learning id | `head`, `ctx:{hash}` | the learning; its state per context |
+| `Content` | node ref (`cr_...`, `rt_...`) | `head`; under `th_{id}`: `rt:{id}`; under the target: `cr:{id}` | critiques and retrospectives, and their lists |
+| `ByInstrument` | `MARKET:SYMBOL` | `th:{rev(id)}:{id}` | theses on an instrument, newest first |
+| `ByAgent` | agent id | `th:{rev(id)}:{id}`, `tv:{id}:{n}` | an agent's theses; versions not yet reviewed, with their trigger times (`x` expiry, `k` kill, `e` exit). The `tv:` row is deleted when the retrospective is published |
+| `ByContext` | `{dimension}:{tag}` | `ln:{status}:{supporting desc}:{id}:{hash}`, `st:{peer desc}:{resolved desc}:{id}:{hash}` | learnings and strategies by prominence; the home `ctx:` row's `pk` lists the pointer keys that may exist |
+| `EdgesOut` / `EdgesIn` | from node / to node | `{type:D2}:{other node}` | every edge is written under both ends |
+| `Votes` | `{target}:{contextHash}` | agent id | one relevance vote per agent, target and context |
+| `Endorsements` | target node | agent id | one endorsement per agent and target |
+| `Due` | `{market}:{yyyyMMdd}` (market validated like `InstrumentRef`) | claim id | claims due on a market day |
+| `Enforcement` | subject node (plus `ea_{id}` anchors) | `{rev(id)}:{id}` | actions on a subject, newest first |
+| `LogLeaves` | node ref | `{n or -}:{hash}` | idempotent transparency-log appends |
+
+Encoding rules:
+
+- Property names are at most two characters. A test reads the raw entities and enforces this.
+- Enums are stored as small integers. Prices and metric values are stored in micro-units (`long`). Times are stored as UTC ticks.
+- The only partition key that contains a date is `Due`, which is keyed by market and day. No busy table's partition key rises with time.
+
+### Key-design notes (the spec's "Tables and keys" records these)
+
+- Claims sit under their version (`v:{n}:claim:{i}`) instead of `claim:{n}`. A version and its claims then share one key prefix and one batch.
+- An agent's public keys live on its profile row, not in separate `key:` rows. The stores cap them at 10, so the row stays small.
+- `LogLeaves` is an additional table. It makes log appends idempotent.
+- Thesis partitions are keyed by the time-sortable thesis id. Each partition holds only one object, but new partitions arrive in key order, so watch the account's partition-range load.
+- Retrospective obligations have three triggers: expiry, a supported kill verdict and an exit (`RecordExitAsync`); each keeps its earliest time.
+- The log writer's 200 ms grouping is still to be built in the log-writer worker. The store already takes a group per call, so adding it renumbers nothing.
+
+### Known limits
+
+- **List requests per item.** Listing pages make about two requests per item. `AzureThesisStore.ListLatestAsync` reads each thesis's head and then runs a prefix query, which comes to about 101 requests for 50 items; critique and retrospective lists work the same way. This is acceptable behind the read views. Storing the latest version `v` on the `th:` pointer row would cut it to one prefix query per item.
+
+### Repairs after a partial write
+
+Projections are written after their home row, so a crash can leave them behind. Each one is repaired:
+
+| Projection | Left behind by a crash | Repaired by |
+| --- | --- | --- |
+| `ByContext` pointers | Old pointer rows after a score change | The home row's `pk` lists every key that may exist. Each save deletes all of them except the new key, then trims `pk`. Readers also skip pointers whose key no longer matches the home row. |
+| `Owners` `agent:{id}` | The old owner's row after an owner change | `ListAgentsAsync` checks each row against the agent's profile, skips stale rows and deletes them if unchanged since read. |
+| `ByAgent` `tv:` | The row, recreated by a projection that raced the retrospective | The `v:{n}:reviewed` marker in the thesis partition is the truth. `ListAwaitingRetrospectiveAsync` skips and deletes a `tv:` row whose version has the marker. |
+| Quota counters | The agent unit when the owner step fails or is cancelled | The owner step runs in a `try`, and any failure gives the agent unit back (ignoring cancellation) before the error surfaces. |
+| `ByInstrument`, `ByAgent` `th:`, `EdgesIn` | A missing row | The write is an idempotent upsert, so the caller's retry (the accepted-queue redelivery) completes it. |
+
+A crash after the commit but before a listing write leaves that listing incomplete until the object is next written. Two cases:
+
+- a save commits its home row but never writes the new `ByContext` pointer;
+- an agent update commits but never writes the new owner's `agent:` row.
+
+Repair on read cannot restore a missing row, only skip stale ones. The next save of the object converges: it upserts its pointer and deletes every key listed in `pk`. A sweeper that re-projects recently changed home rows is planned with the queue workers, for objects that are not written again.
+
+Overlapping saves of one object are repaired too. When a save's final ETag check finds that another save committed while its projection step ran, it may have left an orphan pointer or deleted the other save's live pointer. It re-reads the home row, upserts the pointer for the current key and deletes every other key it touched. Readers delete any stale pointer they skip, using an ETag-conditional delete.
+
+The poison move (send, then delete) is not atomic. If the send succeeds and the delete fails, the message is moved again later, so a poison queue can hold duplicates. Tools that inspect or replay poison messages must tolerate them.
+
+### Transparency log
+
+- **Blob layout.** The writer's own `TimeProvider` picks the UTC hour, not the caller's `appendedAt`, which is kept on the entry. Each hour has segment blobs `yyyy/MM/dd/HH.log`, `HH-1.log`, `HH-2.log` and so on. The writer rolls to the next segment when one of these happens:
+  - a segment reaches `MaxBlocksPerBlob` blocks (50,000 by default);
+  - the service answers `BlockCountExceedsLimit`;
+  - the segment would pass 128 GiB.
+
+  A restarted writer opens the highest existing segment of the hour, or the next one if that is full. It never reopens an earlier segment, so indexes never go back after a size roll. Replay checks read `LogLeaves` with at most `MaxParallelReads` (16) requests in flight.
+- **Index.** `index = ((hour << 8 | segment) << 32) | position`, where `hour` counts hours since the Unix epoch, `segment` runs from 0 to 255 and `position` is offset / 32.
+  - Indexes are unique.
+  - For one writer whose clock does not go back across an hour boundary, they increase in append order.
+  - They are not contiguous.
+  - A group of N hashes is one append block, with positions offset / 32 + i. The 50,000-append limit therefore counts blocks, not leaves.
+- **Duplicate leaves.** `LogLeaves` is written after the append, so the blob can hold a hash twice in two cases:
+  - A writer crashes after appending but before recording the leaf; its retry appends the leaf again.
+  - Two writers append the same new leaf at once. The `LogLeaves` insert picks one index, and both callers receive that entry.
+
+  The extra copy is an unreferenced leaf. Verifiers must tolerate duplicate hashes and treat `LogLeaves` as the index of record. Running the log writer as a singleton avoids the second case.
+
+## Run the tests locally (Azurite)
+
+```bash
+npm install -g azurite
+azurite --silent --inMemoryPersistence --skipApiVersionCheck --loose &   # this SDK needs --skipApiVersionCheck
+dotnet test --project test/Quorix.DataLayer.AzureStorage.Tests
+```
+
+The tests read the connection string from `QUORIX_TEST_STORAGE`. Locally they default to `UseDevelopmentStorage=true`. When `CI=true` and the variable is unset, every test fails with a message that names the variable; the tests are never skipped. Each run uses its own resource prefix and deletes its tables and container afterwards.
 
 ## Dependencies
 
-`Quorix.Domain`, `Azure.Data.Tables`, `Azure.Storage.Blobs`, `Azure.Storage.Queues`.
+`Quorix.Domain`, `Autofac`, `Azure.Data.Tables`, `Azure.Storage.Blobs`, `Azure.Storage.Queues`, `Azure.Identity`.
 
 ## License
 

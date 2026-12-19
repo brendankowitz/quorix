@@ -17,4 +17,7 @@ public enum QuotaKind
 
     /// <summary>Endorsements given, per day.</summary>
     Endorsements = 4,
+
+    /// <summary>Relevance votes on strategies and learnings; the same limits as endorsements.</summary>
+    Votes = 5,
 }

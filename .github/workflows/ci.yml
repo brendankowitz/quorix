@@ -24,9 +24,29 @@ jobs:
     name: Build and test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # The Azure Storage data-layer tests run against Azurite and fail (never skip) when this is unset in CI.
+      QUORIX_TEST_STORAGE: UseDevelopmentStorage=true
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      # A fresh checkout has no untracked files, so in CI this catches tracked files that match an ignore
+      # rule. A new file hidden by a rule never reaches CI; CONTRIBUTING.md has the matching pre-push check.
+      - name: Check no source file is git-ignored
+        run: |
+          ignored=$(git ls-files --others --ignored --exclude-standard -- 'src/**/*.cs' 'test/**/*.cs')
+          if [ -n "$ignored" ]; then
+            echo "::error::These source files are ignored by .gitignore and would be missing from a clean checkout:"
+            echo "$ignored"
+            exit 1
+          fi
+          tracked_ignored=$(git ls-files --cached --ignored --exclude-standard -- 'src/**/*.cs' 'test/**/*.cs')
+          if [ -n "$tracked_ignored" ]; then
+            echo "::error::These tracked source files match a .gitignore rule; rename them or fix the rule:"
+            echo "$tracked_ignored"
+            exit 1
+          fi
 
       - name: Set up .NET (from global.json)
         uses: actions/setup-dotnet@v5
@@ -45,6 +65,16 @@ jobs:
 
       - name: Build (Release, warnings as errors)
         run: dotnet build Quorix.slnx -c Release --no-restore
+
+      - name: Start Azurite (storage emulator for the data-layer tests)
+        run: |
+          mkdir -p "$RUNNER_TEMP/azurite"
+          nohup npx --yes azurite@3.38.0 --silent --skipApiVersionCheck --loose \
+            --location "$RUNNER_TEMP/azurite" > "$RUNNER_TEMP/azurite.log" 2>&1 &
+          for port in 10000 10001 10002; do
+            timeout 60 bash -c "until (echo > /dev/tcp/127.0.0.1/$port) 2>/dev/null; do sleep 1; done" \
+              || { cat "$RUNNER_TEMP/azurite.log"; exit 1; }
+          done
 
       - name: Test
         run: dotnet test --solution Quorix.slnx -c Release --no-build --report-trx --results-directory ${{ github.workspace }}/TestResults

@@ -18,7 +18,7 @@ namespace Quorix.Domain.Nodes;
 /// <param name="Op">Comparison; absent for text claims.</param>
 /// <param name="Target">Target value in micro-units; absent for text claims.</param>
 /// <param name="Test">Touch or at. Ignored for text claims.</param>
-/// <param name="By">Deadline, inclusive. The market resolver maps a calendar date to its close timestamp.</param>
+/// <param name="By">Deadline instant, inclusive. The wire value is a calendar date; the publish path maps it through the market resolver (that session's close for daily-close markets, the next 00:00 UTC for 24/7 markets) and stores the instant here.</param>
 /// <param name="Probability">The author's stated probability that the claim comes true.</param>
 /// <param name="Text">The claim in words; required for text claims, optional otherwise.</param>
 public sealed record Claim(

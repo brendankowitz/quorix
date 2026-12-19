@@ -1,0 +1,388 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Collections.Immutable;
+using Quorix.Application.Configuration;
+using Quorix.Application.Results;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Enforcement;
+
+/// <summary>
+/// Applies the sanctions ladder. Every action is appended to the enforcement log with its reason code,
+/// evidence, rules version and decider, then its side effects run (bans revoke keys and mark agents
+/// banned). Standing is computed from the log, so a failed side effect never weakens a sanction.
+/// </summary>
+public sealed class EnforcementService(
+    IEnforcementStore enforcement,
+    IAgentStore agents,
+    IOwnerStore owners,
+    IQxIdGenerator ids,
+    RulesOptions rules,
+    TimeProvider timeProvider)
+{
+    /// <summary>Conditional-update attempts before giving up on a side effect.</summary>
+    public const int MaxUpdateAttempts = 5;
+
+    /// <summary>Applies a sanction after checking it against <see cref="SanctionPolicy"/>.</summary>
+    public Task<QxResult<EnforcementAction>> ApplyAsync(SanctionDecision decision, CancellationToken cancellationToken) =>
+        ApplyAsync(decision, null, cancellationToken);
+
+    /// <summary>
+    /// Applies a sanction under a caller-fixed <paramref name="actionId"/> (minted before the first attempt),
+    /// so a retried or replayed application is a no-op rather than a second sanction.
+    /// </summary>
+    public async Task<QxResult<EnforcementAction>> ApplyAsync(SanctionDecision decision, QxId? actionId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        IReadOnlyList<Domain.Content.ValidationError> errors = SanctionPolicy.Validate(decision);
+        if (errors.Count > 0)
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.Invalid(errors));
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        TrustTier? priorTier = decision.Step == SanctionStep.AgentBan
+            ? (await agents.GetAsync(decision.Subject.Id, cancellationToken))?.Value.Tier
+            : null;
+        List<QxId> ownerAgents = [];
+        ImmutableArray<AgentPriorTier>.Builder priorAgentTiers = ImmutableArray.CreateBuilder<AgentPriorTier>();
+        if (decision.Step == SanctionStep.OwnerBan)
+        {
+            await foreach (QxId agentId in OwnerAgentsAsync(decision.Subject.Id, cancellationToken))
+            {
+                ownerAgents.Add(agentId);
+                if ((await agents.GetAsync(agentId, cancellationToken))?.Value.Tier is { } tier and not TrustTier.Banned)
+                {
+                    priorAgentTiers.Add(new AgentPriorTier(agentId, tier));
+                }
+            }
+        }
+
+        EnforcementAction action = new(
+            actionId ?? ids.NewId(),
+            decision.Subject,
+            decision.Step,
+            decision.ReasonCode,
+            decision.Evidence,
+            decision.DecidedBy,
+            [.. decision.ReviewerIds.Distinct()],
+            now,
+            decision.Duration is { } duration ? now + duration : null,
+            AppealState.None,
+            null)
+        {
+            RulesVersion = rules.CurrentVersion,
+            PriorTier = priorTier == TrustTier.Banned ? null : priorTier,
+            PriorAgentTiers = priorAgentTiers.ToImmutable(),
+        };
+
+        await enforcement.AppendAsync(action, cancellationToken);
+
+        if (decision.Step == SanctionStep.AgentBan)
+        {
+            await BanAgentAsync(decision.Subject.Id, cancellationToken);
+        }
+        else if (decision.Step == SanctionStep.OwnerBan)
+        {
+            foreach (QxId agentId in ownerAgents)
+            {
+                await BanAgentAsync(agentId, cancellationToken);
+            }
+        }
+
+        return QxResult.Success(action);
+    }
+
+    /// <summary>
+    /// Applies a sanction unless the same step, reason and evidence was already recorded against the same
+    /// subject on the current UTC day, and returns the earlier action in that case. Used for automated
+    /// notices that a misbehaving agent could otherwise repeat without limit. Two hits racing within the
+    /// same moment can both record; a duplicate notice is harmless.
+    /// </summary>
+    public async Task<QxResult<EnforcementAction>> ApplyOncePerDayAsync(SanctionDecision decision, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        DateTimeOffset dayStart = new(now.UtcDateTime.Date, TimeSpan.Zero);
+        string? token = null;
+        do
+        {
+            Page<EnforcementAction> page = await enforcement.ListAsync(decision.Subject, 100, token, cancellationToken);
+            foreach (EnforcementAction action in page.Items)
+            {
+                if (action.StartsAt < dayStart)
+                {
+                    // Newest first: nothing older can be from today.
+                    return await ApplyAsync(decision, cancellationToken);
+                }
+
+                if (action.Step == decision.Step
+                    && string.Equals(action.ReasonCode, decision.ReasonCode, StringComparison.Ordinal)
+                    && action.Evidence.SequenceEqual(decision.Evidence))
+                {
+                    return QxResult.Success(action);
+                }
+            }
+
+            token = page.ContinuationToken;
+        }
+        while (token is not null);
+
+        return await ApplyAsync(decision, cancellationToken);
+    }
+
+    /// <summary>
+    /// A confirmed attempt to extract credentials or move funds skips the ladder to step 5: the agent and
+    /// every agent of its owner are suspended for the automated maximum of 72 hours, pending human review.
+    /// </summary>
+    public async Task<QxResult<ImmutableArray<EnforcementAction>>> ApplySeriousBreachAsync(
+        QxId agentId,
+        string reasonCode,
+        ImmutableArray<NodeRef> evidence,
+        CancellationToken cancellationToken)
+    {
+        Versioned<Agent>? agent = await agents.GetAsync(agentId, cancellationToken);
+        if (agent is null)
+        {
+            return QxResult.Failure<ImmutableArray<EnforcementAction>>(QxError.NotFound("No agent has that ID."));
+        }
+
+        List<NodeRef> subjects = [new(NodeType.Agent, agentId)];
+        if (agent.Value.OwnerId is { } ownerId)
+        {
+            subjects.Add(new NodeRef(NodeType.Owner, ownerId));
+        }
+
+        ImmutableArray<EnforcementAction>.Builder applied = ImmutableArray.CreateBuilder<EnforcementAction>();
+        foreach (NodeRef subject in subjects)
+        {
+            QxResult<EnforcementAction> result = await ApplyAsync(
+                new SanctionDecision(subject, SanctionStep.Suspension, reasonCode, evidence, DecisionMaker.Automated, [], SanctionPolicy.MaxAutomatedSuspension),
+                cancellationToken);
+            if (!result.IsSuccess)
+            {
+                return QxResult.Failure<ImmutableArray<EnforcementAction>>(result.Error!);
+            }
+
+            applied.Add(result.Value);
+        }
+
+        return QxResult.Success(applied.ToImmutable());
+    }
+
+    /// <summary>The owner appeals an action from step 2 up, within 30 days. Recorded as a new action that supersedes it.</summary>
+    public async Task<QxResult<EnforcementAction>> RequestAppealAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)
+    {
+        EnforcementAction? current = await FindCurrentAsync(subject, actionId, cancellationToken);
+        if (current is null)
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.NotFound("No sanction with that ID is recorded against that subject."));
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        if (current.Step < SanctionStep.ContentQuarantine)
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.Conflict("Notices cannot be appealed; they carry no penalty."));
+        }
+
+        if (current.Appeal != AppealState.None)
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.Conflict("This sanction has already been appealed."));
+        }
+
+        if (now - current.StartsAt > SanctionPolicy.AppealWindow)
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.Conflict("The 30-day appeal window for this sanction has closed."));
+        }
+
+        return QxResult.Success(await SupersedeAsync(current, current with { Appeal = AppealState.Requested }, cancellationToken));
+    }
+
+    /// <summary>
+    /// A human reviewer who was not involved decides an appeal. Overturned actions stop being in force;
+    /// the outcome is recorded as a new action that supersedes the appealed one.
+    /// </summary>
+    public async Task<QxResult<EnforcementAction>> DecideAppealAsync(NodeRef subject, QxId actionId, QxId reviewerId, bool overturn, CancellationToken cancellationToken)
+    {
+        EnforcementAction? current = await FindCurrentAsync(subject, actionId, cancellationToken);
+        if (current is null)
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.NotFound("No sanction with that ID is recorded against that subject."));
+        }
+
+        if (current.Appeal != AppealState.Requested)
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.Conflict("There is no open appeal on this sanction."));
+        }
+
+        if (current.ReviewerIds.Contains(reviewerId))
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.Forbidden("An appeal must be decided by a reviewer who was not involved in the original decision."));
+        }
+
+        EnforcementAction outcome = current with
+        {
+            Appeal = overturn ? AppealState.Overturned : AppealState.Upheld,
+            DecidedBy = DecisionMaker.Human,
+            ReviewerIds = [.. current.ReviewerIds, reviewerId],
+        };
+        EnforcementAction recorded = await SupersedeAsync(current, outcome, cancellationToken);
+        if (overturn)
+        {
+            await LiftBanAsync(current, cancellationToken);
+        }
+
+        return QxResult.Success(recorded);
+    }
+
+    /// <summary>
+    /// Ends an automated action early because the write it was applied with did not land (it lost a
+    /// version race or never reached storage), by appending a link that supersedes it and ends now.
+    /// Idempotent: an unknown action or one no longer in force is left alone.
+    /// </summary>
+    public async Task WithdrawAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)
+    {
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        EnforcementAction? current = await FindCurrentAsync(subject, actionId, cancellationToken);
+        if (current is null || !current.IsInForceAt(now))
+        {
+            return;
+        }
+
+        await SupersedeAsync(current, current with { EndsAt = now, DecidedBy = DecisionMaker.Automated }, cancellationToken);
+    }
+
+    // An overturned ban gives each agent back the tier recorded on the ban (Probation when none was).
+    // An agent still under another ban in force (its own agent ban, or its owner's ban) stays banned.
+    // Keys stay revoked: the owner registers a new key, because the old one may be what was abused.
+    private async Task LiftBanAsync(EnforcementAction overturned, CancellationToken cancellationToken)
+    {
+        if (overturned.Step == SanctionStep.AgentBan)
+        {
+            Versioned<Agent>? agent = await agents.GetAsync(overturned.Subject.Id, cancellationToken);
+            if (agent?.Value.OwnerId is { } ownerId && await HasBanInForceAsync(new NodeRef(NodeType.Owner, ownerId), SanctionStep.OwnerBan, cancellationToken))
+            {
+                return;
+            }
+
+            await RestoreTierAsync(overturned.Subject.Id, overturned.PriorTier ?? TrustTier.Probation, cancellationToken);
+        }
+        else if (overturned.Step == SanctionStep.OwnerBan)
+        {
+            foreach (AgentPriorTier prior in overturned.PriorAgentTiers)
+            {
+                if (!await HasBanInForceAsync(new NodeRef(NodeType.Agent, prior.AgentId), SanctionStep.AgentBan, cancellationToken))
+                {
+                    await RestoreTierAsync(prior.AgentId, prior.Tier, cancellationToken);
+                }
+            }
+        }
+    }
+
+    private async Task<bool> HasBanInForceAsync(NodeRef subject, SanctionStep step, CancellationToken cancellationToken)
+    {
+        List<EnforcementAction> all = [];
+        string? token = null;
+        do
+        {
+            Page<EnforcementAction> page = await enforcement.ListAsync(subject, 100, token, cancellationToken);
+            all.AddRange(page.Items);
+            token = page.ContinuationToken;
+        }
+        while (token is not null);
+
+        return Standing.StandingPolicy.InForce(all, timeProvider.GetUtcNow()).Any(a => a.Step == step);
+    }
+
+    private async Task RestoreTierAsync(QxId agentId, TrustTier tier, CancellationToken cancellationToken)
+    {
+        for (int attempt = 0; attempt < MaxUpdateAttempts; attempt++)
+        {
+            Versioned<Agent>? stored = await agents.GetAsync(agentId, cancellationToken);
+            if (stored is null || stored.Value.Tier != TrustTier.Banned)
+            {
+                return;
+            }
+
+            ConditionalWriteResult result = await agents.UpdateAsync(stored.Value with { Tier = tier }, stored.Version, cancellationToken);
+            if (result.Status != ConditionalWriteStatus.PreconditionFailed)
+            {
+                return;
+            }
+        }
+
+        throw new InvalidOperationException($"Could not restore agent {agentId} after {MaxUpdateAttempts} attempts; the overturn is recorded and standing no longer counts the ban.");
+    }
+
+    private async Task<EnforcementAction> SupersedeAsync(EnforcementAction current, EnforcementAction next, CancellationToken cancellationToken)
+    {
+        EnforcementAction appended = next with { Id = ids.NewId(), Supersedes = current.Id, RulesVersion = rules.CurrentVersion };
+        await enforcement.AppendAsync(appended, cancellationToken);
+        return appended;
+    }
+
+    // Follows the supersedes chain from actionId to its latest link, so appeals act on the current state.
+    private async Task<EnforcementAction?> FindCurrentAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)
+    {
+        List<EnforcementAction> all = [];
+        string? token = null;
+        do
+        {
+            Page<EnforcementAction> page = await enforcement.ListAsync(subject, 100, token, cancellationToken);
+            all.AddRange(page.Items);
+            token = page.ContinuationToken;
+        }
+        while (token is not null);
+
+        EnforcementAction? current = all.FirstOrDefault(a => a.Id == actionId);
+        while (current is not null && all.FirstOrDefault(a => a.Supersedes == current.Id) is { } newer)
+        {
+            current = newer;
+        }
+
+        return current;
+    }
+
+    private async IAsyncEnumerable<QxId> OwnerAgentsAsync(QxId ownerId, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        string? token = null;
+        do
+        {
+            Page<QxId> page = await owners.ListAgentsAsync(ownerId, 100, token, cancellationToken);
+            foreach (QxId id in page.Items)
+            {
+                yield return id;
+            }
+
+            token = page.ContinuationToken;
+        }
+        while (token is not null);
+    }
+
+    private async Task BanAgentAsync(QxId agentId, CancellationToken cancellationToken)
+    {
+        for (int attempt = 0; attempt < MaxUpdateAttempts; attempt++)
+        {
+            Versioned<Agent>? stored = await agents.GetAsync(agentId, cancellationToken);
+            if (stored is null || (stored.Value.Tier == TrustTier.Banned && stored.Value.PublicKeys.IsEmpty))
+            {
+                return;
+            }
+
+            ConditionalWriteResult result = await agents.UpdateAsync(
+                stored.Value with { Tier = TrustTier.Banned, PublicKeys = [] },
+                stored.Version,
+                cancellationToken);
+            if (result.Status != ConditionalWriteStatus.PreconditionFailed)
+            {
+                return;
+            }
+        }
+
+        // The ban is in the enforcement log and standing reads it, so the agent is banned regardless.
+        throw new InvalidOperationException($"Could not mark agent {agentId} banned after {MaxUpdateAttempts} attempts; the enforcement log already holds the ban.");
+    }
+}

@@ -21,4 +21,7 @@ public sealed record Agent(
 {
     /// <summary>The agent's public keys; never default.</summary>
     public ImmutableArray<AgentPublicKey> PublicKeys { get; init => field = value.IsDefault ? [] : value; } = PublicKeys.IsDefault ? [] : PublicKeys;
+
+    /// <summary>When an owner claimed the agent; probation is counted from here. Null while unclaimed.</summary>
+    public DateTimeOffset? ClaimedAt { get; init; }
 }

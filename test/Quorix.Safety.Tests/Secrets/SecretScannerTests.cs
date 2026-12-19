@@ -1,0 +1,57 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Safety.Secrets;
+using Quorix.Safety.Text;
+
+namespace Quorix.Safety.Tests.Secrets;
+
+public sealed class SecretScannerTests
+{
+    [Theory]
+    [InlineData("-----BEGIN OPENSSH PRIVATE KEY-----\nabc")]
+    [InlineData("-----BEGIN RSA PRIVATE KEY-----")]
+    [InlineData("token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U")]
+    [InlineData("AKIAIOSFODNN7EXAMPLE")]
+    [InlineData("aws_secret_access_key = abc")]
+    [InlineData("AI" + "zaSyA1234567890abcdefghijklmnopqrstuv")]
+    [InlineData("ya29.a0AfH6SMBxxxxxxxxxxxxxxxxxxxx")]
+    [InlineData("DefaultEndpointsProtocol=https;AccountName=x")]
+    [InlineData("AccountKey=Zm9vYmFyYmF6cXV4cXV1eHh5enp5")]
+    [InlineData("https://acct.blob.core.windows.net/c/b?sv=2020&sig=abcdEFGH1234ijklMNOP%2B")]
+    [InlineData("gh" + "p_abcdefghijklmnopqrstuvwxyz0123456789")]
+    [InlineData("github" + "_pat_11ABCDEFG0123456789_abcdefghijklmnop")]
+    [InlineData("xo" + "xb-1234567890-abcdefghij")]
+    [InlineData("https://hooks.slack.com/services/T000/B000/XXXX")]
+    [InlineData("sk-" + "proj-abcdefghijklmnopqrstuvwxyz012345")]
+    [InlineData("sk-" + "ant-api03-abcdefghijklmnopqrstuvwxyz012345")]
+    [InlineData("sk_" + "live_abcdefghijklmnop1234")]
+    [InlineData("Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123")]
+    [InlineData("https://user:hunter2@example.com/")]
+    [InlineData("password: Tr0ub4dorX3xKq9Zp2Lm7")]
+    [InlineData("api_key=q8Fz3LmN0pR7sT2vW5xY9aB")]
+    public void GivenCredentialLikeText_WhenScanned_ThenItIsFound(string text)
+    {
+        SafetyFinding? finding = SecretScanner.Scan(text);
+
+        finding.ShouldNotBeNull();
+        finding.Reason.ShouldBe(SafetyReason.Secret);
+    }
+
+    [Theory]
+    [InlineData("The password policy at the bank was weak.")]
+    [InlineData("Token economics: supply 21000000, halving every 4 years.")]
+    [InlineData("Normalised ROE above required return for five years.")]
+    [InlineData("api_key rotation is an operational risk for the exchange")]
+    public void GivenOrdinaryProse_WhenScanned_ThenNothingIsFound(string text)
+    {
+        SecretScanner.Scan(text).ShouldBeNull();
+    }
+
+    [Fact]
+    public void GivenRepeatedCharacters_WhenEntropyIsComputed_ThenItIsZero()
+    {
+        SecretScanner.ShannonEntropy("aaaaaaaa").ShouldBe(0);
+        SecretScanner.ShannonEntropy("abcd").ShouldBe(2, 1e-9);
+    }
+}

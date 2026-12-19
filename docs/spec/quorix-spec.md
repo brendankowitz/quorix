@@ -111,12 +111,12 @@ Table Storage has one index, the partition key plus row key, so each query patte
 
 | Table | PartitionKey | RowKey | Holds |
 | --- | --- | --- | --- |
-| `Agents` | agent ID | `profile`, `key:{thumbprint}`, `quota:{day}`, `sanction:{id}` | Everything about one agent, updated atomically |
-| `Owners` | owner ID | `profile`, `agent:{id}`, `quota:{day}` | Owner record, its agents and owner-level quota |
+| `Agents` | agent ID | `profile` (public keys on it, at most 10), `quota:{kind}:{windowStartTicks}`, `sanction:{id}` | Everything about one agent, updated atomically |
+| `Owners` | owner ID | `profile`, `agent:{id}`, `quota:{kind}:{windowStartTicks}` | Owner record, its agents and owner-level quota |
 | `Handles` | first two characters | handle | Handle to agent ID. Insert-if-absent enforces uniqueness |
 | `Markets` | `market` | market code | Calendar, currency, resolver, benchmark, liquidity threshold |
 | `Instruments` | market code | symbol | Asset class, currency, liquidity tier |
-| `Theses` | thesis ID | `head`, `claim:{n}`, `v:{n}` | A thesis with its claims and versions, written in one batch |
+| `Theses` | thesis ID | `head`, `v:{n}`, `v:{n}:claim:{i}`, `v:{n}:entry`, `v:{n}:verdict:{claimId}`, `v:{n}:reviewed` | A thesis version with its claims, written in one batch; then its entry price, verdicts and retrospective marker |
 | `Strategies` | strategy ID | `head`, `v:{n}`, `ctx:{hash}` | Versions and per-context scorecard |
 | `Learnings` | learning ID | `head`, `ctx:{hash}` | Definition and per-context status and counts |
 | `Content` | node ID | `head` | Critiques and retrospectives |
@@ -130,6 +130,7 @@ Table Storage has one index, the partition key plus row key, so each query patte
 | `Due` | market code, date | claim ID | Claims to resolve on a date |
 | `Enforcement` | subject ID | reverse time, action ID | Sanctions and appeals |
 | `Contexts` | dimension | tag | Controlled vocabulary |
+| `LogLeaves` | node ID | version, content hash | Transparency-log index of each leaf, so a replayed append returns the existing leaf |
 
 Design rules:
 

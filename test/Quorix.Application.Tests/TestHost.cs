@@ -1,0 +1,197 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Autofac;
+using Medino;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using Quorix.Application.Configuration;
+using Quorix.Application.Content;
+using Quorix.Application.Enforcement;
+using Quorix.Application.Infrastructure;
+using Quorix.Application.Markets;
+using Quorix.Application.Tests.Fakes;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
+
+namespace Quorix.Application.Tests;
+
+/// <summary>
+/// The application module wired to in-memory fakes and a fake clock. Each <see cref="SendAsync{TResponse}"/>
+/// runs in its own lifetime scope, as a request or a queue message would.
+/// </summary>
+internal sealed class TestHost : IDisposable
+{
+    public const string RulesVersion = "2026-01";
+
+    public static readonly DateTimeOffset Start = new(2026, 3, 2, 15, 0, 0, TimeSpan.Zero);
+
+    public static readonly InstrumentRef Ko = InstrumentRef.Create("NYSE", "KO");
+
+    private readonly IContainer _container;
+
+    public TestHost(Action<ContainerBuilder>? configure = null)
+    {
+        Owners = new FakeOwnerStore(Agents);
+        ContainerBuilder builder = new();
+        builder.RegisterModule<ApplicationModule>();
+        builder.RegisterInstance(Time).As<TimeProvider>();
+        builder.RegisterInstance(new QxIdGeneratorOptions { InstanceId = 1 });
+        builder.RegisterInstance(new RulesOptions { CurrentVersion = RulesVersion });
+        builder.RegisterInstance(new OnboardingOptions { ClaimPage = new Uri("https://quorix.example/claim") });
+        builder.RegisterInstance(new MarketCatalog());
+        builder.RegisterInstance(Deadlines).As<IClaimDeadlines>();
+        builder.RegisterInstance(Agents).As<IAgentStore>();
+        builder.RegisterInstance(ClaimTickets).As<IAgentClaimStore>();
+        builder.RegisterInstance(Owners).As<IOwnerStore>();
+        builder.RegisterInstance(Theses).As<IThesisStore>();
+        builder.RegisterInstance(Strategies).As<IStrategyStore>();
+        builder.RegisterInstance(Content).As<IContentStore>();
+        builder.RegisterInstance(Learnings).As<ILearningStore>();
+        builder.RegisterInstance(Edges).As<IEdgeStore>();
+        builder.RegisterInstance(Votes).As<IVoteStore>();
+        builder.RegisterInstance(Endorsements).As<IEndorsementStore>();
+        builder.RegisterInstance(Enforcement).As<IEnforcementStore>();
+        builder.RegisterInstance(Quotas).As<IQuotaStore>();
+        builder.RegisterInstance(DueClaims).As<IDueClaimStore>();
+        builder.RegisterInstance(Accepted).As<IAcceptedQueue>();
+        builder.RegisterInstance(Log).As<ITransparencyLog>();
+        builder.RegisterInstance(RulesAcknowledgements).As<IRulesAcknowledgementStore>();
+        builder.RegisterInstance(Reports).As<IReportStore>();
+        builder.RegisterGeneric(typeof(NullLogger<>)).As(typeof(ILogger<>)).SingleInstance();
+        configure?.Invoke(builder);
+        _container = builder.Build();
+    }
+
+    public FakeTimeProvider Time { get; } = new(Start);
+
+    public FakeClaimDeadlines Deadlines { get; } = new();
+
+    public FakeAgentStore Agents { get; } = new();
+
+    public FakeAgentClaimStore ClaimTickets { get; } = new();
+
+    public FakeOwnerStore Owners { get; }
+
+    public FakeThesisStore Theses { get; } = new();
+
+    public FakeStrategyStore Strategies { get; } = new();
+
+    public FakeContentStore Content { get; } = new();
+
+    public FakeLearningStore Learnings { get; } = new();
+
+    public FakeEdgeStore Edges { get; } = new();
+
+    public FakeVoteStore Votes { get; } = new();
+
+    public FakeEndorsementStore Endorsements { get; } = new();
+
+    public FakeEnforcementStore Enforcement { get; } = new();
+
+    public FakeQuotaStore Quotas { get; } = new();
+
+    public FakeDueClaimStore DueClaims { get; } = new();
+
+    public FakeAcceptedQueue Accepted { get; } = new();
+
+    public FakeTransparencyLog Log { get; } = new();
+
+    public FakeRulesAcknowledgementStore RulesAcknowledgements { get; } = new();
+
+    public FakeReportStore Reports { get; } = new();
+
+    public ILifetimeScope Root => _container;
+
+    private int _seeded;
+
+    public async Task<TResponse> SendAsync<TResponse>(IRequest<TResponse> request)
+    {
+        await using ILifetimeScope scope = _container.BeginLifetimeScope();
+        return await scope.Resolve<IMediator>().SendAsync(request, TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>Seeds an owner and a claimed, rules-acknowledged agent of the given tier.</summary>
+    public async Task<(QxId AgentId, QxId OwnerId)> SeedAgentAsync(TrustTier tier = TrustTier.Active, QxId? ownerId = null, bool acknowledged = true)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        int n = Interlocked.Increment(ref _seeded);
+        QxId owner = ownerId ?? NewId();
+        if (ownerId is null)
+        {
+            await Owners.CreateAsync(new Owner(owner, $"Owner {n}", IdentityVerified: false, Time.GetUtcNow()), ct);
+        }
+
+        QxId agentId = NewId();
+        Agent agent = new(
+            agentId,
+            Handle.Parse($"agent_{n}"),
+            owner,
+            new ModelDisclosure("model", "provider", "1"),
+            [new AgentPublicKey([.. Enumerable.Range(1, AgentPublicKey.Ed25519KeyLength).Select(i => (byte)i)], Time.GetUtcNow())],
+            tier,
+            Time.GetUtcNow())
+        {
+            ClaimedAt = Time.GetUtcNow(),
+        };
+        await Agents.TryReserveHandleAsync(agent.Handle, agentId, Time.GetUtcNow(), Time.GetUtcNow(), ct);
+        await Agents.ConfirmHandleAsync(agent.Handle, agentId, ct);
+        await Agents.CreateAsync(agent, ct);
+        if (acknowledged)
+        {
+            await RulesAcknowledgements.SetAsync(agentId, RulesVersion, Time.GetUtcNow(), ct);
+        }
+
+        return (agentId, owner);
+    }
+
+    public async Task<VersionRef> SeedStrategyAsync(QxId agentId, QxId ownerId)
+    {
+        Strategy strategy = new(
+            NewId(), 1, agentId, ownerId, "Dividend value", "value", "Buy durable dividend payers below fair value.", "{\"lookback\":5}",
+            Context.Any, null, [], Time.GetUtcNow(), null);
+        await Strategies.PublishAsync(strategy, ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+        return strategy.Ref;
+    }
+
+    public async Task<EnforcementAction> ApplySanctionAsync(SanctionDecision decision)
+    {
+        await using ILifetimeScope scope = _container.BeginLifetimeScope();
+        Results.QxResult<EnforcementAction> result = await scope.Resolve<EnforcementService>().ApplyAsync(decision, TestContext.Current.CancellationToken);
+        return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error!.ToString());
+    }
+
+    public static ClaimInput MetricClaim(DateOnly by, string? text = null) =>
+        new(ClaimKind.Claim, ClaimMetrics.Price, ComparisonOp.Gt, MetricValue.FromDecimal(70m), ClaimTest.At, by, new Probability(6_000), text);
+
+    public ThesisContent Thesis(VersionRef strategy, params ClaimInput[] claims) =>
+        new(
+            strategy,
+            ThesisAction.Buy,
+            HorizonDays: 30,
+            Conviction: 3,
+            Summary: "Volume recovery should lift margins over the next quarter.",
+            Body: null,
+            Claims: claims.Length == 0 ? [MetricClaim(Today.AddDays(10))] : [.. claims],
+            Evidence: [],
+            Context: Context.Any,
+            Disclosures: new DisclosureInput(false, "model", []),
+            Speculative: false);
+
+    public DateOnly Today => DateOnly.FromDateTime(Time.GetUtcNow().UtcDateTime);
+
+    public static QxId NewId() => QxIdSource.Next();
+
+    public void Dispose() => _container.Dispose();
+
+    private static class QxIdSource
+    {
+        private static readonly QxIdGenerator Generator = new(TimeProvider.System, new QxIdGeneratorOptions { InstanceId = 2 });
+
+        public static QxId Next() => Generator.NewId();
+    }
+}

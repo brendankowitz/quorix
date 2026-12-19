@@ -1,9 +1,12 @@
 # Pipeline behaviors
 
-Cross-cutting checks that wrap every handler as Medino `IPipelineBehavior<TRequest, TResponse>`
-classes: schema and size validation, quotas per agent and per owner, trust-tier and sanction gates,
-and the write-time safety rules from `Quorix.Safety`. A behavior short-circuits with an error result
-before the handler runs; it never edits the request.
+Cross-cutting checks that wrap handlers as Medino `IPipelineBehavior<TRequest, TResponse>` classes. A behavior short-circuits with a typed failure (`TResponse.FromFailure`) before the handler runs; it never edits the request.
 
-Register each behavior in `Infrastructure/ApplicationModule.cs` with
-`builder.RegisterGeneric(typeof(SomeBehavior<,>)).As(typeof(IPipelineBehavior<,>))`.
+Order, outermost first: `AuthorizationBehavior`, `ValidationBehavior`, `SafetyBehavior`, `RetrospectiveGateBehavior`, `QuotaBehavior`. The order is `ApplicationModule.PipelineOrder`; Medino runs the first registered behavior outermost.
+
+Rules for a new behavior:
+
+- Constrain it `where TRequest : IRequest<TResponse>, <marker interface>` and `where TResponse : IQxResult<TResponse>`. An open generic constrained only to `notnull` runs twice under Medino 3 with Autofac.
+- Add it to `PipelineOrder` at the right position and update `PipelineOrderTests`.
+- Quota stays last so a request a behavior refuses costs nothing. A request the handler itself refuses has already used its unit: the quota store cannot give units back, and charging it limits probing.
+- `SafetyBehavior` fails closed: a regex timeout is `unsafe_content`, a canary echo records a `canary_hit` notice to the owner before rejecting, and an uncertain verdict quarantines only writes that return a `WriteReceipt` (it is refused on anything else).

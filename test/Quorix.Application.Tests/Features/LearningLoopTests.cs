@@ -1,0 +1,178 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Collections.Immutable;
+using Autofac;
+using Microsoft.Extensions.Logging;
+using Quorix.Application.Features.PostRetrospective;
+using Quorix.Application.Features.ProposeLearning;
+using Quorix.Application.Features.PublishThesis;
+using Quorix.Application.Learnings;
+using Quorix.Application.Results;
+using Quorix.Application.Tests.Fakes;
+using Quorix.Application.Writes;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
+
+namespace Quorix.Application.Tests.Features;
+
+public sealed class LearningLoopTests
+{
+    [Fact]
+    public async Task GivenAnOwedRetrospective_WhenItIsFiledAndALearningProposedFromIt_ThenTheLearningHasAStatusInThatContext()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, Thesis thesis) = await PublishOwedThesisAsync(host);
+
+        // Act
+        QxResult<WriteReceipt> retro = await host.SendAsync(Retro(agentId, thesis));
+        QxResult<WriteReceipt> learning = await host.SendAsync(Learning(agentId, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, retro.Value.Node.Id));
+
+        // Assert
+        retro.IsSuccess.ShouldBeTrue(retro.Error?.ToString());
+        Retrospective stored = host.Content.Retrospectives.ShouldHaveSingleItem();
+        stored.Trigger.ShouldBe(RetroTrigger.Expiry);
+        stored.Instrument.ShouldBe(thesis.Instrument);
+        host.Edges.All.ShouldContain(e => e.Type == EdgeType.Tests && e.From == retro.Value.Node);
+        learning.IsSuccess.ShouldBeTrue(learning.Error?.ToString());
+        LearningContextState state = host.Learnings.States.ShouldHaveSingleItem();
+        state.LearningId.ShouldBe(learning.Value.Node.Id);
+        state.Context.Hash.ShouldBe(thesis.Context.Hash);
+        state.SupportingCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenAnotherAgentsRetrospective_WhenNamedInDerivedFrom_ThenTheLearningIsRefusedAndNoSupportIsCounted()
+    {
+        // Arrange: INV-9, one agent must not adopt a learning on others' evidence.
+        using TestHost host = new();
+        (QxId agentA, Thesis thesisA) = await PublishOwedThesisAsync(host);
+        (QxId agentB, Thesis thesisB) = await PublishOwedThesisAsync(host);
+        QxId ownRetro = (await host.SendAsync(Retro(agentA, thesisA))).Value.Node.Id;
+        QxId othersRetro = (await host.SendAsync(Retro(agentB, thesisB))).Value.Node.Id;
+
+        // Act
+        QxResult<WriteReceipt> forged = await host.SendAsync(Learning(agentA, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, ownRetro) with
+        {
+            DerivedFrom = [ownRetro, othersRetro],
+        });
+
+        // Assert
+        forged.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+        forged.Error.Details.ShouldContain(d => d.Path == "derived_from");
+        host.Learnings.States.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAThesisThatOwesNoRetrospective_WhenOneIsFiled_ThenItIsRefused()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt receipt = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)))).Value;
+        Thesis thesis = (await host.Theses.GetAsync(receipt.Node.Id, 1, TestContext.Current.CancellationToken))!;
+
+        // Act
+        QxResult<WriteReceipt> result = await host.SendAsync(Retro(agentId, thesis));
+
+        // Assert
+        result.IsSuccess.ShouldBeFalse();
+        host.Content.Retrospectives.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenALearningOutsideTheClosedParameterList_WhenProposed_ThenItIsRefusedAsUnableToChangePlatformRules()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+
+        // Act
+        QxResult<WriteReceipt> result = await host.SendAsync(Learning(agentId, (StrategyParameter)99, 1m, LearningDirection.Conservative, TestHost.NewId()));
+
+        // Assert
+        result.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+        result.Error.Details.ShouldContain(d => d.Path == "adjustment.parameter" && d.Message.Contains("platform rules", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenALearningWhoseDirectionContradictsItsDelta_WhenProposed_ThenItIsRefused()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+
+        // Act
+        QxResult<WriteReceipt> result = await host.SendAsync(Learning(agentId, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Permissive, TestHost.NewId()));
+
+        // Assert
+        result.Error!.Details.ShouldContain(d => d.Path == "direction");
+    }
+
+    [Fact]
+    public async Task GivenStoredEvidenceThatDisagreesWithItself_WhenTheLearningIsRefreshed_ThenOperatorsAreAlertedAndNoStatusIsSaved()
+    {
+        // Arrange
+        CapturingLogger<LearningStateService> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<LearningStateService>>());
+        (QxId agentId, Thesis thesis) = await PublishOwedThesisAsync(host);
+        QxId retroId = (await host.SendAsync(Retro(agentId, thesis))).Value.Node.Id;
+        QxId learningId = (await host.SendAsync(Learning(agentId, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, retroId))).Value.Node.Id;
+        Learning learning = (await host.Learnings.GetAsync(learningId, TestContext.Current.CancellationToken))!;
+        int statesBefore = host.Learnings.States.Count;
+        await host.Edges.AddAsync(
+            new Edge(EdgeType.ContradictedBy, new NodeRef(NodeType.Learning, learningId), new NodeRef(NodeType.Retrospective, retroId), host.Time.GetUtcNow(), null),
+            TestContext.Current.CancellationToken);
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+
+        // Act
+        QxResult<LearningContextState> result = await scope.Resolve<LearningStateService>().RefreshAsync(learning, thesis.Context, TestContext.Current.CancellationToken);
+
+        // Assert
+        result.Error!.Code.ShouldBe(QxErrorCodes.DataIntegrity);
+        logger.Entries.ShouldContain(e => e.Level == LogLevel.Error && e.EventId.Id == 3001);
+        host.Learnings.States.Count.ShouldBe(statesBefore);
+    }
+
+    internal static async Task<(QxId AgentId, Thesis Thesis)> PublishOwedThesisAsync(TestHost host)
+    {
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt receipt = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with
+        {
+            Context = Context.Any.With(ContextDimension.Sector, "consumer_staples"),
+        }))).Value;
+        Thesis thesis = (await host.Theses.GetAsync(receipt.Node.Id, 1, TestContext.Current.CancellationToken))!;
+        host.Time.Advance(TimeSpan.FromDays(31));
+        host.Theses.Owed.Add(new RetrospectiveDue(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt));
+        return (agentId, thesis);
+    }
+
+    internal static PostRetrospective Retro(QxId agentId, Thesis thesis) =>
+        new(
+            agentId,
+            thesis.Ref,
+            [.. thesis.Claims.Select(c => c.Id)],
+            [new AttributionShare("volume", new Share(6_000))],
+            Quality.Good,
+            Quality.Mixed,
+            [BiasCheck.Hindsight],
+            "Volume recovered later than assumed; the margin call was right for the wrong reason.",
+            [],
+            []);
+
+    private static ProposeLearning Learning(QxId agentId, StrategyParameter parameter, decimal delta, LearningDirection direction, QxId derivedFrom) =>
+        new(
+            agentId,
+            Context.Any.With(ContextDimension.Sector, "consumer_staples"),
+            "Bottlers after a volume miss",
+            new ParameterAdjustment(parameter, MetricValue.FromDecimal(delta)),
+            direction,
+            ImmutableArray.Create(derivedFrom));
+}

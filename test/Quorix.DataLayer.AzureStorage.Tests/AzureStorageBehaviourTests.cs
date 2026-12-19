@@ -1,0 +1,143 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Azure.Data.Tables;
+using Azure.Storage.Queues;
+using Azure.Storage.Queues.Models;
+using Quorix.DataLayer.AzureStorage.Queues;
+using Quorix.DataLayer.AzureStorage.Stores;
+using Quorix.DataLayer.AzureStorage.Tables;
+using Quorix.DataLayer.Testing;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.DataLayer.AzureStorage.Tests;
+
+/// <summary>Behaviour only the Azure implementation has: real transactions, raw property names and the poison queue.</summary>
+public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
+{
+    private static readonly HashSet<string> SystemProperties = ["PartitionKey", "RowKey", "Timestamp", "odata.etag"];
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task GivenAFailingEntityInsideThePublishBatch_WhenPublishing_ThenNothingOfTheVersionIsStored()
+    {
+        // INV-12: inject a failure inside the transaction by planting one of the claim rows first.
+        AzureThesisStore store = new(fixture.Tables);
+        Thesis thesis = Samples.Thesis(claims: 3);
+        string partition = StorageKeys.ObjectPartition(thesis.Id);
+        await fixture.Tables.Theses.AddEntityAsync(new TableEntity(partition, StorageKeys.ClaimRow(1, 1)) { ["i"] = "planted" }, Ct);
+
+        await Should.ThrowAsync<TableTransactionFailedException>(() => store.PublishAsync(thesis, Samples.Hash("v1"), Ct));
+
+        List<string> rows = await RowKeysAsync(fixture.Tables.Theses, partition);
+        rows.ShouldBe([StorageKeys.ClaimRow(1, 1)]);
+        (await store.GetAsync(thesis.Id, null, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenABatchOverFourMebibytes_WhenPublishing_ThenItIsRejectedBeforeAnythingIsWritten()
+    {
+        // INV-12: 98 claims of ~30,000 characters fit the entity count but not the 4 MiB payload.
+        AzureThesisStore store = new(fixture.Tables);
+        string text = new('x', 30_000);
+        Thesis thesis = Samples.Thesis(claims: 98) is var t
+            ? t with { Claims = [.. t.Claims.Select(c => c with { Text = text })] }
+            : throw new InvalidOperationException();
+
+        await Should.ThrowAsync<ArgumentException>(() => store.PublishAsync(thesis, Samples.Hash("big"), Ct));
+
+        (await RowKeysAsync(fixture.Tables.Theses, StorageKeys.ObjectPartition(thesis.Id))).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenOneWriteOfEveryKind_WhenReadingTheRawEntities_ThenEveryPropertyNameIsAtMostTwoCharacters()
+    {
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        NodeRef thesisRef = new(NodeType.Thesis, thesis.Id);
+        Context context = thesis.Context;
+        Strategy strategy = Samples.Strategy(context);
+        Learning learning = Samples.Learning(context);
+        Owner owner = Samples.Owner();
+        Handle handle = Samples.NewHandle();
+        Agent agent = Samples.Agent(handle, thesis.AgentId, owner.Id);
+        string market = Samples.NewMarket();
+
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        await storage.Strategies.PublishAsync(strategy, Samples.Hash("s"), Ct);
+        await storage.Strategies.SaveScorecardAsync(Samples.Scorecard(strategy.Id, context, 0.4), null, Ct);
+        await storage.Learnings.PublishAsync(learning, Samples.Hash("l"), Ct);
+        await storage.Learnings.SaveStateAsync(Samples.State(learning.Id, context, LearningStatus.Hypothesis, 2), null, Ct);
+        await storage.Content.PublishCritiqueAsync(Samples.Critique(thesisRef), Samples.Hash("c"), Ct);
+        await storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(new VersionRef(thesis.Id, 1), thesis.AgentId), Samples.Hash("r"), Ct);
+        await storage.Owners.CreateAsync(owner, Ct);
+        await storage.Agents.TryReserveHandleAsync(handle, agent.Id, Ct);
+        await storage.Agents.CreateAsync(agent, Ct);
+        await storage.Edges.AddAsync(new Edge(EdgeType.Challenges, new NodeRef(NodeType.Critique, Samples.NewId()), thesisRef, Samples.Now, null), Ct);
+        await storage.Votes.TryInsertAsync(Samples.Vote(thesisRef, context, agent.Id), Ct);
+        await storage.Endorsements.TryAddAsync(Samples.Endorsement(thesisRef, agent.Id), Ct);
+        await storage.Due.AddAsync(new DueClaim(market, new DateOnly(2026, 6, 1), thesis.Claims[0].Id, new VersionRef(thesis.Id, 1)), Ct);
+        await storage.Enforcement.AppendAsync(Samples.Enforcement(thesisRef), Ct);
+        await storage.Quotas.TryConsumeAsync(agent.Id, owner.Id, QuotaKind.Theses, Samples.Now, Samples.Now.AddDays(1), 5, 5, Ct);
+        await storage.Log.AppendAsync(thesisRef, 1, Samples.Hash("t"), Samples.Now, Ct);
+
+        List<string> offenders = [];
+        foreach (string name in TableNames.All)
+        {
+            TableClient table = fixture.Tables.Get(name);
+            int rows = 0;
+            await foreach (TableEntity entity in table.QueryAsync<TableEntity>(cancellationToken: Ct))
+            {
+                rows++;
+                offenders.AddRange(entity.Keys.Where(k => !SystemProperties.Contains(k) && k.Length > 2).Select(k => $"{name}/{entity.RowKey}/{k}"));
+            }
+
+            rows.ShouldBePositive($"Table {name} should hold at least one row after a write of every kind.");
+        }
+
+        offenders.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAMessageReceivedMoreThanTheLimit_WhenReceivingAgain_ThenItIsMovedToThePoisonQueue()
+    {
+        string name = fixture.Prefix + "p" + Samples.Unique(12);
+        QueueClient queue = fixture.Clients.Queues.GetQueueClient(name);
+        QueueClient poison = fixture.Clients.Queues.GetQueueClient(name + "-poison");
+        AzureAcceptedQueue accepted = new(queue, poison, maxDequeueCount: 1);
+        try
+        {
+            await accepted.CreateIfNotExistsAsync(Ct);
+            AcceptedWrite write = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 1, Samples.Hash("p"), Samples.Now);
+            await accepted.EnqueueAsync(write, null, Ct);
+
+            (await accepted.ReceiveAsync(1, TimeSpan.FromSeconds(1), Ct)).Count.ShouldBe(1);
+            await Task.Delay(TimeSpan.FromSeconds(1.5), Ct);
+            (await accepted.ReceiveAsync(1, TimeSpan.FromSeconds(1), Ct)).ShouldBeEmpty();
+
+            PeekedMessage[] poisoned = (await poison.PeekMessagesAsync(10, Ct)).Value;
+            poisoned.Length.ShouldBe(1);
+            new AcceptedWriteCodec().Decode(poisoned[0].MessageText).ShouldBe(write);
+        }
+        finally
+        {
+            await queue.DeleteIfExistsAsync(CancellationToken.None);
+            await poison.DeleteIfExistsAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task<List<string>> RowKeysAsync(TableClient table, string partition)
+    {
+        List<string> keys = [];
+        await foreach (TableEntity entity in table.QueryAsync<TableEntity>(e => e.PartitionKey == partition, select: ["RowKey"], cancellationToken: Ct))
+        {
+            keys.Add(entity.RowKey);
+        }
+
+        return keys;
+    }
+}
