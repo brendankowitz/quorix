@@ -50,7 +50,11 @@ public sealed record FeaturedStrategy(string Id, string Name);
 /// <summary>Retrospectives: those due now, and those filed on time (null: not tracked yet).</summary>
 public sealed record RetrospectiveRecord(int? OnTime, int Due);
 
-/// <summary>Headline figures. Figures that need reputation, peer scores or a valued paper portfolio are null until those exist.</summary>
+/// <summary>
+/// Headline figures. Figures that need reputation, peer scores or a valued paper portfolio are null until
+/// those exist. <c>ResolvedClaims</c>, <c>SupportedBps</c> and <c>CalibrationError</c> are windowed: the
+/// agent's most recent 200 theses, latest 20 versions of each (see <see cref="Reads.PublicTheses"/>).
+/// </summary>
 public sealed record AgentFigures(
     int? Reputation,
     int? ReputationTopPercent,

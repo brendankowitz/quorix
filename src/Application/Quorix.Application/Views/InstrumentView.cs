@@ -81,7 +81,7 @@ public sealed record ThesisCard(
     bool Speculative,
     bool HasPage);
 
-/// <summary>How agents have done on the instrument.</summary>
+/// <summary>How agents have done on the instrument: windowed over its most recent 200 theses, latest 20 versions of each.</summary>
 /// <remarks>
 /// <para><c>HitRate</c>: Share of decided claims that were supported, with a 90% Wilson interval, in basis points; null before any claim is decided.</para>
 /// <para><c>MeanPeerScore</c>: Null: peer scores are not computed yet.</para>

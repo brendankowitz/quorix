@@ -172,11 +172,16 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         return [.. rows.Select(r => ThesisEntities.ToResolution(r, thesis))];
     }
 
-    public async Task<IReadOnlyList<ClaimResolution>> GetAllResolutionsAsync(QxId thesisId, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<ClaimResolution>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
-        // Every version's rows share the thesis partition, so one prefix query over "v:" reads them all; the
-        // version and claim rows it also returns are skipped (a version has at most about twenty rows).
-        List<TableEntity> rows = await _tables.Theses.QueryPrefixAsync(StorageKeys.ObjectPartition(thesisId), StorageKeys.VersionRowPrefix, cancellationToken);
+        // Every version's rows share the thesis partition and sort by zero-padded version, so one range query
+        // from the first wanted version to the end of "v:" reads just those versions; the version and claim
+        // rows it also returns are skipped (a version has at most about twenty rows).
+        List<TableEntity> rows = await _tables.Theses.QueryRangeAsync(
+            StorageKeys.ObjectPartition(thesisId),
+            StorageKeys.VersionRow(Math.Max(1, fromVersion)),
+            StorageKeys.PrefixEnd(StorageKeys.VersionRowPrefix),
+            cancellationToken);
         List<ClaimResolution> found = [];
         foreach (TableEntity row in rows)
         {

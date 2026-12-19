@@ -216,7 +216,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
-    public async Task GivenVerdictsOnSeveralVersions_WhenAllAreRead_ThenEveryVersionsVerdictsComeBackInVersionOrderAndNoOtherThesis()
+    public async Task GivenVerdictsOnSeveralVersions_WhenReadFromAVersion_ThenThoseVersionsVerdictsComeBackInVersionOrderAndNoOtherThesis()
     {
         // Arrange
         Thesis v1 = Samples.Thesis();
@@ -235,13 +235,15 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         }
 
         // Act
-        IReadOnlyList<ClaimResolution> all = await Store.GetAllResolutionsAsync(v1.Id, Ct);
-        IReadOnlyList<ClaimResolution> none = await Store.GetAllResolutionsAsync(Samples.NewId(), Ct);
+        IReadOnlyList<ClaimResolution> all = await Store.GetResolutionsFromAsync(v1.Id, 1, Ct);
+        IReadOnlyList<ClaimResolution> fromSecond = await Store.GetResolutionsFromAsync(v1.Id, 2, Ct);
+        IReadOnlyList<ClaimResolution> none = await Store.GetResolutionsFromAsync(Samples.NewId(), 1, Ct);
 
         // Assert
         all.Select(r => r.Thesis.Version).ShouldBe([1, 1, 2]);
         all.Where(r => r.Thesis.Version == 1).OrderBy(r => r.ClaimId).ShouldBe(new[] { first, kill }.OrderBy(r => r.ClaimId));
         all[^1].ShouldBe(second);
+        fromSecond.ShouldBe([second]);
         none.ShouldBeEmpty();
     }
 

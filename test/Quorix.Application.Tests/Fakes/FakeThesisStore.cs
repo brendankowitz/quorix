@@ -11,6 +11,7 @@ namespace Quorix.Application.Tests.Fakes;
 internal sealed class FakeThesisStore : IThesisStore
 {
     private readonly Lock _gate = new();
+    private int _versionReads;
     private readonly Dictionary<VersionRef, (Thesis Thesis, ContentHash Hash)> _versions = [];
     private readonly Dictionary<VersionRef, PriceObservation> _entries = [];
     private readonly Dictionary<QxId, ClaimResolution> _resolutions = [];
@@ -50,8 +51,16 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    /// <summary>How many reads named a version, so tests can bound the work a read does.</summary>
+    public int VersionReads => Volatile.Read(ref _versionReads);
+
     public Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {
+        if (version is not null)
+        {
+            Interlocked.Increment(ref _versionReads);
+        }
+
         lock (_gate)
         {
             IEnumerable<Thesis> versions = _versions.Values.Select(v => v.Thesis).Where(t => t.Id == thesisId);
@@ -110,11 +119,11 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task<IReadOnlyList<ClaimResolution>> GetAllResolutionsAsync(QxId thesisId, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ClaimResolution>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
-            return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. _resolutions.Values.Where(r => r.Thesis.Id == thesisId).OrderBy(r => r.Thesis.Version)]);
+            return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. _resolutions.Values.Where(r => r.Thesis.Id == thesisId && r.Thesis.Version >= fromVersion).OrderBy(r => r.Thesis.Version)]);
         }
     }
 

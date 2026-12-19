@@ -173,12 +173,12 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
-    public Task<IReadOnlyList<ClaimResolution>> GetAllResolutionsAsync(QxId thesisId, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ClaimResolution>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
             return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. _db.Resolutions
-                .Where(r => r.Key.Thesis.Id == thesisId)
+                .Where(r => r.Key.Thesis.Id == thesisId && r.Key.Thesis.Version >= fromVersion)
                 .Select(r => r.Value)
                 .OrderBy(r => r.Thesis.Version)
                 .ThenBy(r => r.ClaimId)]);

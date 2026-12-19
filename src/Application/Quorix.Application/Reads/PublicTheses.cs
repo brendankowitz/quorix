@@ -21,6 +21,9 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
     /// <summary>The most critiques read for one target.</summary>
     public const int MaxCritiques = 200;
 
+    /// <summary>The most versions of one thesis whose verdicts track records count, newest first; matches the thesis page's list.</summary>
+    public const int MaxHistoryVersions = 20;
+
     private const int PageSize = 100;
 
     private readonly Dictionary<VersionRef, IReadOnlyList<ClaimResolution>> _resolutions = [];
@@ -69,10 +72,12 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
     }
 
     /// <summary>
-    /// Every verdict recorded on any version of the thesis, with its claim, in version order. A revision
-    /// keeps its earlier versions' verdicts (INV-6), so track records (scorecards, base rates, an
-    /// instrument's record, recent resolutions) read this; current lists and consensus use the latest
-    /// version. Reads each earlier version that has a verdict.
+    /// The verdicts recorded on the latest <see cref="MaxHistoryVersions"/> versions of the thesis, with
+    /// their claims, in version order. A revision keeps its earlier versions' verdicts (INV-6), so track
+    /// records (scorecards, base rates, an instrument's record, recent resolutions) read this; current
+    /// lists and consensus use the latest version. One range read for the verdicts plus one read per earlier
+    /// version that has one, so at most <see cref="MaxHistoryVersions"/> reads per thesis; verdicts on older
+    /// versions are left out of those records.
     /// </summary>
     public async Task<IReadOnlyList<ResolvedClaim>> HistoryAsync(Thesis latest, CancellationToken cancellationToken)
     {
@@ -83,7 +88,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
         }
 
         List<ResolvedClaim> found = [];
-        foreach (IGrouping<int, ClaimResolution> version in (await theses.GetAllResolutionsAsync(latest.Id, cancellationToken)).GroupBy(r => r.Thesis.Version))
+        foreach (IGrouping<int, ClaimResolution> version in (await theses.GetResolutionsFromAsync(latest.Id, latest.Version - MaxHistoryVersions + 1, cancellationToken)).GroupBy(r => r.Thesis.Version))
         {
             Thesis? stored = version.Key == latest.Version ? latest : await theses.GetAsync(latest.Id, version.Key, cancellationToken);
             foreach (ClaimResolution resolution in version)

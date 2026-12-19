@@ -434,7 +434,6 @@ public sealed class ViewTests
         map.RecentlyResolved.ShouldHaveSingleItem().Verdict.ShouldBe("rejected");
     }
 
-    /// <summary>Rejects version 1's claim, then stores version 2 with a new claim, as a revision does.</summary>
     [Fact]
     public async Task GivenStatesInContextsThatDifferOutsideSectorAndMarket_WhenTheLearningPageIsRead_ThenTheGridShowsOnlyTheLearningsOwnSlice()
     {
@@ -497,6 +496,38 @@ public sealed class ViewTests
         matched.PublicRecord.LogIndex.ShouldBe(leaf.Index);
     }
 
+    [Fact]
+    public async Task GivenAThesisRevisedThirtyTimesWithEachVersionRejected_WhenTheRecordsAreRead_ThenTheyCountTheLatestTwentyVersionsAndReadNoMore()
+    {
+        // Arrange: versions 1 to 29 each have a rejected claim; version 30 is pending.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId agentId, NodeRef node) = await PublishAsync(host);
+        Thesis version = (await host.Theses.GetAsync(node.Id, 1, ct))!;
+        for (int n = 2; n <= 30; n++)
+        {
+            await host.Theses.TryRecordResolutionAsync(new ClaimResolution(version.Claims[0].Id, version.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+            version = version with { Version = n, Claims = [version.Claims[0] with { Id = TestHost.NewId() }], PublishedAt = host.Time.GetUtcNow() };
+            await host.Theses.PublishAsync(version, ContentHash.Of("{}"u8), ct);
+        }
+
+        Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
+        int before = host.Theses.VersionReads;
+
+        // Act
+        AgentView scorecard = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
+        int scorecardReads = host.Theses.VersionReads - before;
+        InstrumentView instrument = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+        int? baseRateDecided = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetPriorArt(agentId, "KO", null, 10))).Value.BaseRate?.Decided;
+
+        // Assert: versions 11 to 30 are read, so 19 rejections count, and no request reads more than 19 old versions.
+        scorecard.Figures.ResolvedClaims.ShouldBe(19);
+        instrument.Record.ResolvedClaims.ShouldBe(19);
+        baseRateDecided.ShouldBe(19);
+        scorecardReads.ShouldBeLessThanOrEqualTo(PublicTheses.MaxHistoryVersions - 1);
+    }
+
+    /// <summary>Rejects version 1's claim, then stores version 2 with a new claim, as a revision does.</summary>
     internal static async Task ReviseAfterRejectionAsync(TestHost host, NodeRef node)
     {
         CancellationToken ct = TestContext.Current.CancellationToken;

@@ -87,7 +87,10 @@ public sealed record PriorArtResult(
 /// <summary>A past thesis with its claim outcomes.</summary>
 public sealed record PriorThesis(AgentNode Thesis, int Supported, int Rejected, int Pending, int Inconclusive);
 
-/// <summary>The share of decided claims on the instrument that were supported, with a 90% Wilson interval.</summary>
+/// <summary>
+/// The share of decided claims on the instrument that were supported, with a 90% Wilson interval; windowed
+/// over the instrument's most recent 200 theses, latest 20 versions of each.
+/// </summary>
 public sealed record BaseRate(int Decided, int SupportedBps, int LowBps, int HighBps);
 
 /// <summary>What changed. Pass <see cref="Cursor"/> as <c>since</c> next time.</summary>
