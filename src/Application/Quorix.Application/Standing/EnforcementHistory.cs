@@ -34,7 +34,7 @@ public static class EnforcementHistory
     public const int MaxPages = 2 * MaxActions / PageSize;
 
     /// <summary>Every action recorded against <paramref name="subject"/>, newest first.</summary>
-    /// <exception cref="InvalidOperationException">
+    /// <exception cref="EnforcementHistoryTooLongException">
     /// The history holds more than <see cref="MaxActions"/> actions or spans more than <see cref="MaxPages"/>
     /// pages; no decision may be made on a partial read.
     /// </exception>
@@ -65,6 +65,6 @@ public static class EnforcementHistory
         return all;
     }
 
-    private static InvalidOperationException TooLong(NodeRef subject) =>
+    private static EnforcementHistoryTooLongException TooLong(NodeRef subject) =>
         new($"The enforcement history of {subject} exceeds {MaxActions} actions or {MaxPages} pages; refusing to decide on a partial read. Operators must review this subject.");
 }

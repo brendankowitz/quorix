@@ -63,6 +63,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(Log).As<ITransparencyLog>();
         builder.RegisterInstance(RulesAcknowledgements).As<IRulesAcknowledgementStore>();
         builder.RegisterInstance(Reports).As<IReportStore>();
+        builder.RegisterInstance(NetworkSanctions).As<INetworkSanctionStore>();
         builder.RegisterGeneric(typeof(NullLogger<>)).As(typeof(ILogger<>)).SingleInstance();
         configure?.Invoke(builder);
         _container = builder.Build();
@@ -105,6 +106,8 @@ internal sealed class TestHost : IDisposable
     public FakeRulesAcknowledgementStore RulesAcknowledgements { get; } = new();
 
     public FakeReportStore Reports { get; } = new();
+
+    public FakeNetworkSanctionStore NetworkSanctions { get; } = new();
 
     public ILifetimeScope Root => _container;
 
