@@ -32,6 +32,24 @@ public abstract class GraphStoreContract(IStorageFactory factory) : StorageContr
     }
 
     [Fact]
+    public async Task GivenConcurrentAddsOfOneEdgeWithDifferentTimes_WhenTheyRace_ThenBothEndsHoldTheSameSingleCopy()
+    {
+        // Arrange
+        NodeRef learning = new(NodeType.Learning, Samples.NewId());
+        NodeRef retrospective = new(NodeType.Retrospective, Samples.NewId());
+        Edge[] attempts = [.. Enumerable.Range(0, 12).Select(i => new Edge(EdgeType.DerivedFrom, learning, retrospective, Samples.Now.AddSeconds(i), null))];
+
+        // Act
+        await Task.WhenAll(attempts.Select(e => Task.Run(() => Storage.Edges.AddAsync(e, Ct), Ct)));
+
+        // Assert
+        Edge outgoing = (await Storage.Edges.ListOutgoingAsync(learning, null, 10, null, Ct)).Items.ShouldHaveSingleItem();
+        Edge incoming = (await Storage.Edges.ListIncomingAsync(retrospective, null, 10, null, Ct)).Items.ShouldHaveSingleItem();
+        incoming.ShouldBe(outgoing);
+        attempts.ShouldContain(outgoing);
+    }
+
+    [Fact]
     public async Task GivenEdgesOfSeveralTypes_WhenListedWithAndWithoutATypeInPages_ThenTheFilterAndPagesHold()
     {
         // Arrange

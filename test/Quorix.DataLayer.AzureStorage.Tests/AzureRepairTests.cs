@@ -62,6 +62,26 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAnEdgeWhoseOutgoingWriteFailed_WhenItIsAddedAgainWithAnotherTime_ThenBothEndsHoldTheStoredCopy()
+    {
+        // Arrange: the first attempt fails on EdgesOut; the retry carries a later time, as a handler using "now" would.
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.EdgesOut, FaultPolicy.ServiceUnavailable);
+        NodeRef learning = new(NodeType.Learning, Samples.NewId());
+        NodeRef retrospective = new(NodeType.Retrospective, Samples.NewId());
+        Edge first = new(EdgeType.ContradictedBy, learning, retrospective, Samples.Now, null);
+        Edge retry = first with { CreatedAt = Samples.Now.AddMinutes(1) };
+        await Should.ThrowAsync<RequestFailedException>(() => new AzureEdgeStore(new StorageTables(faulty, fixture.Prefix)).AddAsync(first, Ct));
+        AzureEdgeStore store = new(fixture.Tables);
+
+        // Act
+        await store.AddAsync(retry, Ct);
+
+        // Assert
+        (await store.ListOutgoingAsync(learning, null, 10, null, Ct)).Items.ShouldBe([retry]);
+        (await store.ListIncomingAsync(retrospective, null, 10, null, Ct)).Items.ShouldBe([retry]);
+    }
+
+    [Fact]
     public async Task GivenAnUndecodableMessageAmongGoodOnes_WhenReceiving_ThenItIsPoisonedAndTheRestOfTheBatchIsDelivered()
     {
         // Arrange
