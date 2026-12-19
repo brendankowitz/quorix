@@ -57,6 +57,9 @@ public sealed class StorageHarness : IAsyncDisposable
     /// <summary>A queue used by this test only, poisoning after <see cref="QueueMaxDequeueCount"/> deliveries.</summary>
     public required IAcceptedQueue Accepted { get; init; }
 
+    /// <summary>A visibility queue used by this test only, poisoning after <see cref="QueueMaxDequeueCount"/> deliveries.</summary>
+    public required IVisibilityQueue Visibility { get; init; }
+
     /// <summary>Deliveries after which <see cref="Accepted"/> poisons a message.</summary>
     public required int QueueMaxDequeueCount { get; init; }
 

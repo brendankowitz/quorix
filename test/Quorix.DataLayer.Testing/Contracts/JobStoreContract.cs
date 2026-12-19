@@ -70,8 +70,37 @@ public abstract class JobStoreContract(IStorageFactory factory) : StorageContrac
     }
 
     [Fact]
-    public void GivenAThesis_WhenMarked_ThenItIsRefused() =>
-        Should.ThrowAsync<ArgumentException>(() => Storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Thesis, Samples.NewId()), Samples.Now, Ct));
+    public async Task GivenAThesis_WhenMarked_ThenItIsRefused() =>
+        await Should.ThrowAsync<ArgumentException>(() => Storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Thesis, Samples.NewId()), Samples.Now, Ct));
+
+    [Fact]
+    public async Task GivenSubjectsMarkedAndSettled_WhenTheRegistryIsPagedThrough_ThenEachIsListedOnce()
+    {
+        // Arrange
+        NodeRef settled = new(NodeType.Agent, Samples.NewId());
+        NodeRef pending = new(NodeType.Owner, Samples.NewId());
+        await Storage.VisibilityOutbox.MarkAsync(settled, Samples.Now, Ct);
+        await Storage.VisibilityOutbox.MarkAsync(settled, Samples.Now, Ct);
+        await Storage.VisibilityOutbox.MarkAsync(pending, Samples.Now, Ct);
+        await Storage.VisibilityOutbox.CompleteAsync(settled, (await Storage.VisibilityOutbox.GetAsync(settled, Ct))!.Version, Ct);
+
+        // Act
+        List<NodeRef> all = [];
+        string? continuation = null;
+        do
+        {
+            Page<NodeRef> page = await Storage.VisibilityOutbox.ListSubjectsAsync(2, continuation, Ct);
+            page.Items.Count.ShouldBeLessThanOrEqualTo(2);
+            all.AddRange(page.Items);
+            continuation = page.ContinuationToken;
+        }
+        while (continuation is not null);
+
+        // Assert
+        all.Count(s => s == settled).ShouldBe(1);
+        all.Count(s => s == pending).ShouldBe(1);
+        all.Distinct().Count().ShouldBe(all.Count);
+    }
 
     [Fact]
     public async Task GivenNoCheckpoint_WhenSavedTwiceFromTheSameRead_ThenTheSecondSaveFailsAndTheFirstPositionIsKept()

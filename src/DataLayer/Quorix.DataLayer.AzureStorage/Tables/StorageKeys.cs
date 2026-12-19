@@ -145,6 +145,9 @@ public static class StorageKeys
     /// <summary><c>Jobs</c>: the one partition of pending visibility recomputes, read whole by the sweeper.</summary>
     public const string VisibilityOutboxPartition = "visibility";
 
+    /// <summary><c>Jobs</c>: the registry of every subject a visibility recompute was ever owed for; never pruned.</summary>
+    public const string VisibilitySubjectPartition = "visibility-subject";
+
     /// <summary><c>Jobs</c>: the one partition of scheduled jobs' saved positions.</summary>
     public const string CheckpointPartition = "checkpoint";
 

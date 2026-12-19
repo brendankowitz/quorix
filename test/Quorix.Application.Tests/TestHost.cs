@@ -9,10 +9,15 @@ using Microsoft.Extensions.Time.Testing;
 using Quorix.Application.Configuration;
 using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
+using Quorix.Application.Features.RecomputeVisibility;
 using Quorix.Application.Infrastructure;
 using Quorix.Application.Markets;
 using Quorix.Application.Reads;
+using Quorix.Application.Results;
 using Quorix.Application.Tests.Fakes;
+using Quorix.DataLayer.InMemory;
+using Quorix.DataLayer.InMemory.Queues;
+using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -39,6 +44,10 @@ internal sealed class TestHost : IDisposable
     public TestHost(Action<ContainerBuilder>? configure = null)
     {
         Agents = new FakeAgentStore(ClaimTickets);
+        InMemoryDatabase jobs = new(Time);
+        VisibilityOutbox = new InMemoryVisibilityOutbox(jobs);
+        Checkpoints = new InMemoryJobCheckpointStore(jobs);
+        Visibility = new InMemoryVisibilityQueue(Time);
         Owners = new FakeOwnerStore(Agents);
         Theses.Clock = Time;
         Content.Clock = Time;
@@ -70,6 +79,9 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(RulesAcknowledgements).As<IRulesAcknowledgementStore>();
         builder.RegisterInstance(Reports).As<IReportStore>();
         builder.RegisterInstance(NetworkSanctions).As<INetworkSanctionStore>();
+        builder.RegisterInstance(VisibilityOutbox).As<IVisibilityOutbox>();
+        builder.RegisterInstance(Checkpoints).As<IJobCheckpointStore>();
+        builder.RegisterInstance(Visibility).As<IVisibilityQueue>();
         builder.RegisterGeneric(typeof(NullLogger<>)).As(typeof(ILogger<>)).SingleInstance();
         configure?.Invoke(builder);
         _container = builder.Build();
@@ -118,7 +130,46 @@ internal sealed class TestHost : IDisposable
 
     public FakeNetworkSanctionStore NetworkSanctions { get; } = new();
 
+    /// <summary>The in-memory adapter's outbox, checkpoints and queue: the visibility walk needs a queue it can drain.</summary>
+    public InMemoryVisibilityOutbox VisibilityOutbox { get; }
+
+    public InMemoryJobCheckpointStore Checkpoints { get; }
+
+    public InMemoryVisibilityQueue Visibility { get; }
+
     public ILifetimeScope Root => _container;
+
+    /// <summary>
+    /// Runs every visible visibility step through the mediator, one scope per message as the worker does, until
+    /// the queue is empty; completes each that succeeds. Returns how many steps ran.
+    /// </summary>
+    public async Task<int> DrainVisibilityAsync(int maxSteps = 10_000)
+    {
+        int steps = 0;
+        while (true)
+        {
+            IReadOnlyList<QueueMessage<VisibilityWork>> received = await Visibility.ReceiveAsync(32, TimeSpan.FromMinutes(5), TestContext.Current.CancellationToken);
+            if (received.Count == 0)
+            {
+                return steps;
+            }
+
+            foreach (QueueMessage<VisibilityWork> message in received)
+            {
+                QxResult<VisibilityStep> result = await SendAsync(new RecomputeVisibility(message.Body));
+                if (!result.IsSuccess)
+                {
+                    throw new InvalidOperationException(result.Error!.ToString());
+                }
+
+                await Visibility.CompleteAsync(message, TestContext.Current.CancellationToken);
+                if (++steps > maxSteps)
+                {
+                    throw new InvalidOperationException("The visibility walk did not finish.");
+                }
+            }
+        }
+    }
 
     private int _seeded;
 
@@ -174,8 +225,23 @@ internal sealed class TestHost : IDisposable
     public async Task<EnforcementAction> ApplySanctionAsync(SanctionDecision decision)
     {
         await using ILifetimeScope scope = _container.BeginLifetimeScope();
-        Results.QxResult<EnforcementAction> result = await scope.Resolve<EnforcementService>().ApplyAsync(decision, TestContext.Current.CancellationToken);
+        QxResult<EnforcementAction> result = await scope.Resolve<EnforcementService>().ApplyAsync(decision, TestContext.Current.CancellationToken);
         return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error!.ToString());
+    }
+
+    /// <summary>Appeals the action as its owner would and has a reviewer who took no part overturn it.</summary>
+    public async Task<EnforcementAction> OverturnAsync(EnforcementAction action)
+    {
+        await using ILifetimeScope scope = _container.BeginLifetimeScope();
+        EnforcementService enforcement = scope.Resolve<EnforcementService>();
+        QxResult<EnforcementAction> appealed = await enforcement.RequestAppealAsync(action.Subject, action.Id, TestContext.Current.CancellationToken);
+        if (!appealed.IsSuccess)
+        {
+            throw new InvalidOperationException(appealed.Error!.ToString());
+        }
+
+        QxResult<EnforcementAction> decided = await enforcement.DecideAppealAsync(action.Subject, action.Id, NewId(), overturn: true, TestContext.Current.CancellationToken);
+        return decided.IsSuccess ? decided.Value : throw new InvalidOperationException(decided.Error!.ToString());
     }
 
     public static ClaimInput MetricClaim(DateOnly by, string? text = null) =>

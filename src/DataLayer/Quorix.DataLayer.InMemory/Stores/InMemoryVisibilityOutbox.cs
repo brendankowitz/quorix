@@ -17,6 +17,7 @@ public sealed class InMemoryVisibilityOutbox(InMemoryDatabase database) : IVisib
         lock (_db.Gate)
         {
             VersionToken token = _db.NextToken();
+            _db.VisibilitySubjects.Add(subject);
             _db.VisibilityOutbox[subject] = (new DateTimeOffset(at.UtcTicks, TimeSpan.Zero), token);
             return Task.FromResult(token);
         }
@@ -54,6 +55,14 @@ public sealed class InMemoryVisibilityOutbox(InMemoryDatabase database) : IVisib
                 .ThenBy(e => e.Key.ToString(), StringComparer.Ordinal)
                 .Take(limit)
                 .Select(e => new PendingVisibility(e.Key, e.Value.Since, e.Value.Token))]);
+        }
+    }
+
+    public Task<Page<NodeRef>> ListSubjectsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(Paging.Read("visibility-subjects", _db.VisibilitySubjects.Select(s => (s.ToString(), s)), limit, continuationToken));
         }
     }
 

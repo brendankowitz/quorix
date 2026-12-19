@@ -16,12 +16,21 @@ namespace Quorix.Application.Enforcement;
 /// evidence, rules version and decider, then its side effects run (bans revoke keys and mark agents
 /// banned). Standing is computed from the log, so a failed side effect never weakens a sanction.
 /// </summary>
+/// <remarks>
+/// A ban or its overturn also owes a visibility recompute (the instrument listing and the learning states its
+/// subject's content feeds; see <c>RecomputeVisibility</c>). The subject is marked in
+/// <see cref="IVisibilityOutbox"/> before the action is recorded and the walk is queued after the effects, so a
+/// crash in between leaves the mark pending for the outbox sweep to queue again. The mark and the action are two
+/// writes, not one transaction: a mark whose action never lands costs one walk that changes nothing.
+/// </remarks>
 public sealed class EnforcementService(
     IEnforcementStore enforcement,
     IAgentStore agents,
     IOwnerStore owners,
     IQxIdGenerator ids,
     RulesOptions rules,
+    IVisibilityOutbox visibility,
+    IVisibilityQueue visibilityQueue,
     TimeProvider timeProvider)
 {
     /// <summary>Conditional-update attempts before giving up on a side effect.</summary>
@@ -104,6 +113,7 @@ public sealed class EnforcementService(
             PriorAgentTiers = priorAgentTiers.ToImmutable(),
         };
 
+        VersionToken? mark = await MarkVisibilityAsync(action.Step, action.Subject, cancellationToken);
         if (await enforcement.AppendAsync(action, cancellationToken) == WriteOutcome.Conflict)
         {
             return QxResult.Failure<EnforcementAction>(QxError.DataIntegrity(
@@ -122,6 +132,7 @@ public sealed class EnforcementService(
             }
         }
 
+        await QueueVisibilityAsync(action.Subject, mark, cancellationToken);
         return QxResult.Success(action);
     }
 
@@ -155,6 +166,7 @@ public sealed class EnforcementService(
             return QxResult.Success(recorded);
         }
 
+        VersionToken? mark = await MarkVisibilityAsync(recorded.Step, recorded.Subject, cancellationToken);
         if (recorded.Step == SanctionStep.AgentBan)
         {
             await BanAgentAsync(recorded.Subject.Id, cancellationToken);
@@ -174,6 +186,7 @@ public sealed class EnforcementService(
             }
         }
 
+        await QueueVisibilityAsync(recorded.Subject, mark, cancellationToken);
         return QxResult.Success(recorded);
     }
 
@@ -333,6 +346,12 @@ public sealed class EnforcementService(
             return QxResult.Failure<EnforcementAction>(QxError.Forbidden("An appeal must be decided by a reviewer who was not involved in the original decision."));
         }
 
+        // Marked before the decision is recorded: a crash right after it leaves the overturn's walk owed.
+        if (overturn)
+        {
+            await MarkVisibilityAsync(current.Step, current.Subject, cancellationToken);
+        }
+
         EnforcementAction outcome = current with
         {
             Appeal = overturn ? AppealState.Overturned : AppealState.Upheld,
@@ -403,6 +422,7 @@ public sealed class EnforcementService(
             return;
         }
 
+        VersionToken? mark = await MarkVisibilityAsync(decided.Step, decided.Subject, cancellationToken);
         if (decided.Step == SanctionStep.AgentBan)
         {
             await RestoreTierAsync(decided.Subject.Id, decided.PriorTier ?? TrustTier.Probation, cancellationToken);
@@ -413,6 +433,23 @@ public sealed class EnforcementService(
             {
                 await RestoreTierAsync(prior.AgentId, prior.Tier, cancellationToken);
             }
+        }
+
+        await QueueVisibilityAsync(decided.Subject, mark, cancellationToken);
+    }
+
+    // Bans change what readers may see of the subject's content; other steps do not (a quarantine is flagged in
+    // place, never hidden). Returns the mark's token, or null when the step owes no recompute.
+    private async Task<VersionToken?> MarkVisibilityAsync(SanctionStep step, NodeRef subject, CancellationToken cancellationToken) =>
+        step is SanctionStep.AgentBan or SanctionStep.OwnerBan
+            ? await visibility.MarkAsync(subject, timeProvider.GetUtcNow(), cancellationToken)
+            : null;
+
+    private async Task QueueVisibilityAsync(NodeRef subject, VersionToken? mark, CancellationToken cancellationToken)
+    {
+        if (mark is not null)
+        {
+            await visibilityQueue.EnqueueAsync(VisibilityWork.Start(subject, mark), null, cancellationToken);
         }
     }
 

@@ -1,0 +1,103 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Application.Features.Jobs;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Tests.Features;
+
+public sealed class UnclaimedAgentsSweepTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task GivenUnclaimedAgentsInEachState_WhenTheSweepRuns_ThenOnlyExpiredUnredeemedAndLongUnboundRedeemedReservationsAreReleased()
+    {
+        // Arrange
+        using TestHost host = new();
+        DateTimeOffset now = host.Time.GetUtcNow();
+        QxId owner = TestHost.NewId();
+        QxId abandoned = await RegisterAsync(host, "abandoned", now.AddHours(-1));
+        QxId pending = await RegisterAsync(host, "pending", now.AddHours(1));
+        QxId held = await RegisterAsync(host, "held", now.AddDays(-1), redeemedBy: owner);
+        QxId stuck = await RegisterAsync(host, "stuck", now - SweepUnclaimedAgentsHandler.RedeemedHold - TimeSpan.FromHours(1), redeemedBy: owner);
+
+        // Act
+        JobRun run = (await host.SendAsync(new SweepUnclaimedAgents())).Value;
+
+        // Assert
+        run.ShouldBe(new JobRun(3, true));
+        (await ReservedAsync(host, "abandoned")).ShouldBeNull();
+        (await ReservedAsync(host, "pending")).ShouldBe(pending);
+        (await ReservedAsync(host, "held")).ShouldBe(held);
+        (await ReservedAsync(host, "stuck")).ShouldBeNull();
+        host.Owners.SlotRows(owner).ShouldBe(1, "the held agent keeps its slot; the stuck one's is freed");
+        (await host.Agents.GetAsync(abandoned, Ct)).ShouldNotBeNull("profiles stay");
+        (await host.Agents.GetAsync(stuck, Ct)).ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task GivenMoreExpiredReservationsThanARunLooksAt_WhenTheSweepRunsTwice_ThenTheSecondRunResumesAndEveryOneIsReleased()
+    {
+        // Arrange
+        using TestHost host = new();
+        DateTimeOffset expired = host.Time.GetUtcNow().AddHours(-1);
+        for (int i = 0; i <= SweepUnclaimedAgentsHandler.MaxPerRun; i++)
+        {
+            await RegisterAsync(host, $"agent_{i:D4}", expired);
+        }
+
+        // Act
+        JobRun first = (await host.SendAsync(new SweepUnclaimedAgents())).Value;
+        Versioned<string?>? saved = await host.Checkpoints.GetAsync(SweepUnclaimedAgentsHandler.Job, Ct);
+        JobRun second = (await host.SendAsync(new SweepUnclaimedAgents())).Value;
+
+        // Assert
+        first.ShouldBe(new JobRun(SweepUnclaimedAgentsHandler.MaxPerRun, false));
+        saved!.Value.ShouldNotBeNull();
+        second.ShouldBe(new JobRun(1, true));
+        (await host.Agents.ListProvisionalHandlesAsync(host.Time.GetUtcNow(), 10, null, Ct)).Items.ShouldBeEmpty();
+        (await host.Checkpoints.GetAsync(SweepUnclaimedAgentsHandler.Job, Ct))!.Value.ShouldBeNull("a finished walk starts over");
+    }
+
+    [Fact]
+    public async Task GivenACheckpointMovedByAnOverlappingRun_WhenThisRunSaves_ThenItReportsItselfUnfinishedAndLeavesTheOtherPosition()
+    {
+        // Arrange: this run reads no checkpoint; another run saves one first.
+        using TestHost host = new();
+        await RegisterAsync(host, "abandoned", host.Time.GetUtcNow().AddHours(-1));
+        host.Agents.BeforeNextProvisionalList = () => host.Checkpoints.SaveAsync(SweepUnclaimedAgentsHandler.Job, "other", null, Ct);
+
+        // Act
+        JobRun run = (await host.SendAsync(new SweepUnclaimedAgents())).Value;
+
+        // Assert
+        run.Finished.ShouldBeFalse();
+        (await host.Checkpoints.GetAsync(SweepUnclaimedAgentsHandler.Job, Ct))!.Value.ShouldBe("other");
+    }
+
+    private static async Task<QxId> RegisterAsync(TestHost host, string name, DateTimeOffset unclaimedUntil, QxId? redeemedBy = null)
+    {
+        DateTimeOffset now = host.Time.GetUtcNow();
+        QxId agentId = TestHost.NewId();
+        Handle handle = Handle.Parse(name);
+        (await host.Agents.TryReserveHandleAsync(handle, agentId, unclaimedUntil, now, Ct)).ShouldBeTrue();
+        await host.Agents.CreateAsync(
+            new Agent(agentId, handle, null, new ModelDisclosure("model", "provider", "1"), [], TrustTier.Probation, now),
+            Ct);
+        await host.ClaimTickets.CreateAsync(new AgentClaimTicket(agentId, ContentHash.Of("token"u8), now, now.AddDays(1)), Ct);
+        if (redeemedBy is { } owner)
+        {
+            (await host.ClaimTickets.TryRedeemAsync(agentId, owner, now, Ct)).ShouldBe(ClaimRedemption.Redeemed);
+            (await host.Owners.TryReserveAgentSlotAsync(owner, agentId, 5, Ct)).ShouldBeTrue();
+        }
+
+        return agentId;
+    }
+
+    private static async Task<QxId?> ReservedAsync(TestHost host, string name) =>
+        (await host.Agents.ListProvisionalHandlesAsync(DateTimeOffset.MaxValue, 100, null, Ct)).Items
+            .SingleOrDefault(h => h.Handle == Handle.Parse(name))?.AgentId;
+}

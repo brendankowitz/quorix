@@ -43,6 +43,7 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             VisibilityOutbox = new InMemoryVisibilityOutbox(db),
             JobCheckpoints = new InMemoryJobCheckpointStore(db),
             Accepted = new InMemoryAcceptedQueue(clock, MaxDequeueCount),
+            Visibility = new InMemoryVisibilityQueue(clock, MaxDequeueCount),
             QueueMaxDequeueCount = MaxDequeueCount,
             AdvanceAsync = duration =>
             {

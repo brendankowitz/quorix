@@ -12,7 +12,8 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// <summary>
 /// <see cref="IVisibilityOutbox"/> in the <c>Jobs</c> table: partition <c>visibility</c>, one row per subject
 /// (its node reference) holding when it was marked (<c>t</c>). Entries live only until their recompute finishes,
-/// and bans are rare, so the partition stays small and the sweeper reads it whole.
+/// and bans are rare, so the partition stays small and the sweeper reads it whole. Partition
+/// <c>visibility-subject</c> keeps one empty row per subject ever marked, for the rebuild.
 /// </summary>
 public sealed class AzureVisibilityOutbox(StorageTables tables) : IVisibilityOutbox
 {
@@ -21,6 +22,7 @@ public sealed class AzureVisibilityOutbox(StorageTables tables) : IVisibilityOut
     public async Task<VersionToken> MarkAsync(NodeRef subject, DateTimeOffset at, CancellationToken cancellationToken)
     {
         Check(subject);
+        await _tables.Jobs.UpsertEntityAsync(new TableEntity(StorageKeys.VisibilitySubjectPartition, StorageKeys.NodePartition(subject)), TableUpdateMode.Replace, cancellationToken);
         TableEntity row = new(StorageKeys.VisibilityOutboxPartition, StorageKeys.NodePartition(subject)) { ["t"] = Values.Ticks(at) };
         Azure.Response response = await _tables.Jobs.UpsertEntityAsync(row, TableUpdateMode.Replace, cancellationToken);
         return response.Headers.ETag is { } etag ? new VersionToken(etag.ToString()) : throw new InvalidOperationException("The table service returned no ETag.");
@@ -59,6 +61,12 @@ public sealed class AzureVisibilityOutbox(StorageTables tables) : IVisibilityOut
 
         // Read whole (the partition holds only unfinished recomputes) so the oldest come first.
         return [.. pending.OrderBy(p => p.Since).ThenBy(p => p.Subject.ToString(), StringComparer.Ordinal).Take(limit)];
+    }
+
+    public async Task<Page<NodeRef>> ListSubjectsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<TableEntity> page = await _tables.Jobs.QueryPageAsync(StorageKeys.VisibilitySubjectPartition, null, limit, continuationToken, cancellationToken);
+        return new Page<NodeRef>([.. page.Items.Select(row => NodeRef.Parse(row.RowKey))], page.ContinuationToken);
     }
 
     private static PendingVisibility ToPending(TableEntity row) =>

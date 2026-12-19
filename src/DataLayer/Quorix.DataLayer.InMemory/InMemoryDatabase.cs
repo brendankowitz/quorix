@@ -56,6 +56,9 @@ public sealed class InMemoryDatabase
     /// <summary>Pending visibility recomputes by subject (<see cref="IVisibilityOutbox"/>).</summary>
     internal Dictionary<NodeRef, (DateTimeOffset Since, VersionToken Token)> VisibilityOutbox { get; } = [];
 
+    /// <summary>Every subject ever marked in the visibility outbox.</summary>
+    internal HashSet<NodeRef> VisibilitySubjects { get; } = [];
+
     /// <summary>Scheduled jobs' saved positions (<see cref="IJobCheckpointStore"/>).</summary>
     internal Dictionary<string, (string? Position, VersionToken Token)> JobCheckpoints { get; } = new(StringComparer.Ordinal);
 

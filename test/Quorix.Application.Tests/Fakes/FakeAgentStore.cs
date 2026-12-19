@@ -161,17 +161,28 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
         }
     }
 
-    public Task<Page<ProvisionalHandle>> ListProvisionalHandlesAsync(DateTimeOffset expiredBefore, int limit, string? continuationToken, CancellationToken cancellationToken)
+    /// <summary>Runs once before the next provisional-handle listing, as another run landing first.</summary>
+    public Func<Task>? BeforeNextProvisionalList { get; set; }
+
+    public async Task<Page<ProvisionalHandle>> ListProvisionalHandlesAsync(DateTimeOffset expiredBefore, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        Func<Task>? before = BeforeNextProvisionalList;
+        BeforeNextProvisionalList = null;
+        if (before is not null)
+        {
+            await before();
+        }
+
         lock (_gate)
         {
+            // Keyed like the stores: the token is the last handle returned, so releases behind it skip nothing.
             List<ProvisionalHandle> matches = [.. _handles
                 .Where(h => h.Value.UnclaimedUntil is { } until && until < expiredBefore)
+                .Where(h => continuationToken is null || string.CompareOrdinal(h.Key, continuationToken) > 0)
                 .OrderBy(h => h.Key, StringComparer.Ordinal)
                 .Select(h => new ProvisionalHandle(Handle.Parse(h.Key), h.Value.Agent, h.Value.UnclaimedUntil!.Value, h.Value.Token))];
-            int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
-            string? next = offset + limit < matches.Count ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
-            return Task.FromResult(new Page<ProvisionalHandle>([.. matches.Skip(offset).Take(limit)], next));
+            List<ProvisionalHandle> page = [.. matches.Take(limit)];
+            return new Page<ProvisionalHandle>(page, matches.Count > limit ? page[^1].Handle.Value : null);
         }
     }
 

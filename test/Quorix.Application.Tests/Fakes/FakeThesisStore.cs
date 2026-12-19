@@ -162,12 +162,21 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task HideFromInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken)
+    /// <summary>Runs once before the next hide is written, as a change landing in the middle of a walk.</summary>
+    public Func<Task>? BeforeNextHide { get; set; }
+
+    public async Task HideFromInstrumentListingAsync(Thesis thesis, CancellationToken cancellationToken)
     {
+        Func<Task>? before = BeforeNextHide;
+        BeforeNextHide = null;
+        if (before is not null)
+        {
+            await before();
+        }
+
         lock (_gate)
         {
             _hiddenFromInstrument.Add(thesis.Id);
-            return Task.CompletedTask;
         }
     }
 

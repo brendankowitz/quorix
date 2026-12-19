@@ -6,7 +6,9 @@ using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Learnings;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -27,6 +29,8 @@ namespace Quorix.Application.Features.ReplayAcceptedWrite;
 /// (<see cref="ReplayOutcome.Deferred"/>); only after that is it discarded and its quarantine withdrawn.
 /// The API never starts a home write later than <see cref="WriteCommitter.HomeWriteDeadline"/> after
 /// acceptance, so a write that has not landed by then never will.
+/// A thesis whose author is banned by the time it is replayed is hidden from its instrument listing after the
+/// publish, which covers a thesis listed after the ban's walk had passed its author's listing.
 /// </remarks>
 public sealed partial class ReplayAcceptedWriteHandler(
     IThesisStore theses,
@@ -38,6 +42,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
     ITransparencyLog log,
     IAcceptedQueue queue,
     EnforcementService enforcement,
+    StandingReader standing,
     TimeProvider timeProvider,
     ILogger<ReplayAcceptedWriteHandler> logger) : IRequestHandler<ReplayAcceptedWrite, QxResult<ReplayOutcome>>
 {
@@ -123,7 +128,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
         return message.Node.Type switch
         {
             NodeType.Thesis => await theses.GetAsync(id, message.Version, cancellationToken) is { } t
-                ? new StoredNode(CanonicalJson.Hash(t), ct => theses.PublishAsync(t, hash, ct), ct => projector.ProjectThesisAsync(t, ct))
+                ? new StoredNode(CanonicalJson.Hash(t), ct => theses.PublishAsync(t, hash, ct), ct => ProjectThesisAsync(t, ct))
                 : null,
             NodeType.Strategy => await strategies.GetAsync(id, message.Version, cancellationToken) is { } s
                 ? new StoredNode(CanonicalJson.Hash(s), ct => strategies.PublishAsync(s, hash, ct), ct => projector.ProjectStrategyAsync(s, ct))
@@ -139,6 +144,17 @@ public sealed partial class ReplayAcceptedWriteHandler(
                 : null,
             _ => throw new InvalidOperationException($"Accepted writes of type {message.Node.Type} are not replayable."),
         };
+    }
+
+    // The commit's projection, then the listing a ban rewrites: an author banned since the ban's walk read its
+    // listing would otherwise leave this thesis on its instrument listing.
+    private async Task ProjectThesisAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        await projector.ProjectThesisAsync(thesis, cancellationToken);
+        if (ReadVisibility.IsHiddenAuthor(await standing.GetAsync(thesis.AgentId, cancellationToken)))
+        {
+            await theses.HideFromInstrumentListingAsync(thesis, cancellationToken);
+        }
     }
 
     // The same projection the commit runs: DerivedFrom edges, then the learning's initial context states.
