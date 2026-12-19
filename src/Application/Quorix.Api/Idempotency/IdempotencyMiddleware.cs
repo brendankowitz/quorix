@@ -3,6 +3,7 @@
 
 using System.Collections.Immutable;
 using System.Text;
+using System.Text.Json;
 using Medino;
 using Quorix.Api.Contracts;
 using Quorix.Api.Errors;
@@ -20,7 +21,9 @@ namespace Quorix.Api.Idempotency;
 /// printable ASCII characters) is stored per agent, hashed, for 24 hours with a hash of the request
 /// (method, target and body). The same key and request returns the recorded response with
 /// <c>Idempotent-Replayed: true</c>; the same key with another request, or while the first is still
-/// running, is a 409. A 5xx or a 429 releases the key so a retry runs again. While a request runs, its
+/// running, is a 409. A 5xx, a 429, a 428 (rules not acknowledged) or a 403 for a standing the agent can
+/// restore (<c>suspended</c>, <c>retrospective_overdue</c>) releases the key so a retry runs again; every
+/// other response, refusals included, is replayed. While a request runs, its
 /// record holds the key for <see cref="PendingLease"/> only: if the process dies mid-request, the key
 /// frees itself and the client's retry runs instead of meeting 409 for a day. The lease is five times
 /// the server's write deadline (<see cref="Hosting.RequestTimeouts.Write"/>), which cancels the request,
@@ -100,7 +103,7 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
             {
                 await next(context);
                 int status = context.Response.StatusCode;
-                if (status is < 500 and not StatusCodes.Status429TooManyRequests)
+                if (!ReleasesKey(status, context.Response.ContentType, captured))
                 {
                     bool whole = captured.Length <= IdempotentResponse.MaxBodyBytes;
                     IdempotentResponse response = new(status, whole ? context.Response.ContentType : null, whole ? [.. captured.ToArray()] : [])
@@ -198,6 +201,42 @@ public sealed class IdempotencyMiddleware(RequestDelegate next)
                 }
 
                 return false;
+        }
+    }
+
+    /// <summary>
+    /// True for a refusal the client can clear and then retry with the same key: a server failure, a
+    /// rate limit, rules not yet acknowledged, or a standing that may be restored (suspension, an overdue
+    /// retrospective). Every other answer, success or refusal, is recorded and replayed.
+    /// </summary>
+    private static bool ReleasesKey(int status, string? contentType, MemoryStream captured) => status switch
+    {
+        >= 500 or StatusCodes.Status429TooManyRequests or StatusCodes.Status428PreconditionRequired => true,
+        StatusCodes.Status403Forbidden => ProblemCode(contentType, captured) is QxErrorCodes.Suspended or QxErrorCodes.RetrospectiveOverdue,
+        _ => false,
+    };
+
+    // The "code" member of a problem+json body the server itself wrote; null for anything else.
+    private static string? ProblemCode(string? contentType, MemoryStream captured)
+    {
+        if (contentType?.StartsWith("application/problem+json", StringComparison.OrdinalIgnoreCase) != true
+            || captured.Length > IdempotentResponse.MaxBodyBytes)
+        {
+            return null;
+        }
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(captured.GetBuffer().AsMemory(0, (int)captured.Length));
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("code", out JsonElement code)
+                && code.ValueKind == JsonValueKind.String
+                    ? code.GetString()
+                    : null;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

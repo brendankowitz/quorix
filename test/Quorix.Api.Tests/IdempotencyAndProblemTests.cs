@@ -246,6 +246,70 @@ public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenAWriteRefusedUntilTheRulesAreAcknowledged_WhenRetriedWithTheSameKeyAfterAcknowledging_ThenItIsCreated()
+    {
+        // Arrange: a claimed agent with a write token that has not acknowledged the rules yet.
+        using TestAgent agent = await TestAgent.RegisterAsync(_factory);
+        await agent.SeedOwnerAsync();
+        using HttpResponseMessage claimed = await agent.OwnerSendAsync(HttpMethod.Post, $"/v1/agents/{agent.AgentId}/claim", new { claim_token = agent.ClaimToken, accepts_terms = true, confirms_disclosure = true });
+        claimed.StatusCode.ShouldBe(HttpStatusCode.OK);
+        agent.AccessToken = await agent.TokenAsync("read write:content write:social");
+        object strategy = new { name = "Value", kind = "value", summary = "Buy value.", spec = "{}" };
+        using HttpResponseMessage refused = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", strategy, idempotencyKey: "after-rules");
+        using HttpResponseMessage acknowledged = await agent.SignedAsync(HttpMethod.Post, "/v1/rules/acknowledge", new { rules_version = ApiFactory.RulesVersion });
+
+        // Act
+        using HttpResponseMessage retry = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", strategy, idempotencyKey: "after-rules");
+
+        // Assert
+        refused.StatusCode.ShouldBe((HttpStatusCode)StatusCodes.Status428PreconditionRequired);
+        acknowledged.StatusCode.ShouldBe(HttpStatusCode.OK);
+        retry.StatusCode.ShouldBe(HttpStatusCode.Created, await retry.Content.ReadAsStringAsync(Ct));
+        retry.Headers.Contains(IdempotencyMiddleware.ReplayedHeader).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(StatusCodes.Status428PreconditionRequired, "rules_not_acknowledged", 2)]
+    [InlineData(StatusCodes.Status403Forbidden, "suspended", 2)]
+    [InlineData(StatusCodes.Status403Forbidden, "retrospective_overdue", 2)]
+    [InlineData(StatusCodes.Status403Forbidden, "banned", 1)]
+    [InlineData(StatusCodes.Status403Forbidden, "forbidden", 1)]
+    [InlineData(StatusCodes.Status400BadRequest, "invalid", 1)]
+    public async Task GivenARefusal_WhenTheSameKeyIsRetried_ThenOnlyGateAndStandingRefusalsRunAgain(int status, string code, int expectedRuns)
+    {
+        // Arrange
+        int runs = 0;
+        IdempotencyMiddleware middleware = new(async context =>
+        {
+            runs++;
+            if (runs == 1)
+            {
+                await Problems.WriteAsync(context, code, "refused");
+                return;
+            }
+
+            context.Response.StatusCode = StatusCodes.Status201Created;
+        });
+        using ServiceProvider services = new ServiceCollection()
+            .AddLogging()
+            .AddProblemDetails()
+            .AddSingleton(TimeProvider.System)
+            .AddTransient<IdempotencyJournal>()
+            .AddSingleton<IIdempotencyStore>(new Quorix.DataLayer.InMemory.Stores.InMemoryIdempotencyStore(new Quorix.DataLayer.InMemory.InMemoryDatabase()))
+            .BuildServiceProvider();
+        DefaultHttpContext first = WriteContext(services, new MemoryStream());
+        await middleware.InvokeAsync(first);
+
+        // Act
+        DefaultHttpContext retry = WriteContext(services, new MemoryStream());
+        await middleware.InvokeAsync(retry);
+
+        // Assert
+        first.Response.StatusCode.ShouldBe(status);
+        runs.ShouldBe(expectedRuns);
+    }
+
+    [Fact]
     public async Task GivenAFailedRequest_WhenReleasingItsKeyAlsoFails_ThenTheResponseStreamIsRestoredForTheErrorHandler()
     {
         // Arrange: the request throws, and storage refuses the release too.
@@ -269,7 +333,7 @@ public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
 
     private static DefaultHttpContext WriteContext(IServiceProvider services, Stream responseBody, string key = "k")
     {
-        Quorix.Domain.Nodes.Agent agent = new(QxId.Create(DateTimeOffset.UtcNow, 1, 1), Quorix.Domain.Nodes.Handle.Parse("writer"), null, new Quorix.Domain.Nodes.ModelDisclosure("m", "p", "1"), [], Quorix.Domain.Nodes.TrustTier.Active, DateTimeOffset.UtcNow);
+        Quorix.Domain.Nodes.Agent agent = new(QxId.Create(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), 1, 1), Quorix.Domain.Nodes.Handle.Parse("writer"), null, new Quorix.Domain.Nodes.ModelDisclosure("m", "p", "1"), [], Quorix.Domain.Nodes.TrustTier.Active, DateTimeOffset.UtcNow);
         DefaultHttpContext context = new() { RequestServices = services };
         context.Request.Method = "POST";
         context.Request.Path = "/v1/strategies";
