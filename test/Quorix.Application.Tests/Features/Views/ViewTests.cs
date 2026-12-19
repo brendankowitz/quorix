@@ -422,6 +422,30 @@ public sealed class ViewTests
         view.Evidence.Count.ShouldBe(2);
     }
 
+    [Fact]
+    public async Task GivenLogLeavesForAThesisVersion_WhenItsPageIsRead_ThenThePublicRecordIsTheLeafWhoseHashMatchesTheStoredThesis()
+    {
+        // Arrange: a stored version whose first leaf carries another hash.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (_, NodeRef published) = await PublishAsync(host);
+        Thesis copy = (await host.Theses.GetAsync(published.Id, 1, ct))! with { Id = TestHost.NewId() };
+        NodeRef node = new(NodeType.Thesis, copy.Id);
+        ContentHash hash = Quorix.Application.Writes.CanonicalJson.Hash(copy);
+        await host.Theses.PublishAsync(copy, hash, ct);
+        await host.Log.AppendAsync(node, 1, ContentHash.Of("other content"u8), host.Time.GetUtcNow(), ct);
+
+        // Act
+        ThesisView unmatched = (await host.SendAsync(new GetThesisView(node.ToString()))).Value;
+        TransparencyLogEntry leaf = await host.Log.AppendAsync(node, 1, hash, host.Time.GetUtcNow(), ct);
+        ThesisView matched = (await host.SendAsync(new GetThesisView(node.ToString()))).Value;
+
+        // Assert
+        unmatched.PublicRecord.ShouldBeNull();
+        matched.PublicRecord.ShouldNotBeNull().Sha256.ShouldBe(hash.Value);
+        matched.PublicRecord.LogIndex.ShouldBe(leaf.Index);
+    }
+
     internal static async Task ReviseAfterRejectionAsync(TestHost host, NodeRef node)
     {
         CancellationToken ct = TestContext.Current.CancellationToken;

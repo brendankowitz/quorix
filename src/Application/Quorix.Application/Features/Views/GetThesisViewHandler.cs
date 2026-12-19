@@ -6,6 +6,7 @@ using Medino;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
+using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -120,7 +121,17 @@ public sealed class GetThesisViewHandler(
             await BuiltOnAsync(thesis, cancellationToken),
             await VersionsAsync(thesis, cancellationToken),
             hidden ? [] : [.. thesis.Evidence.Select(Evidence)],
-            leaves.FirstOrDefault(l => l.Hash.Value is not null) is { } leaf ? new PublicRecord(leaf.Index, leaf.Hash.Value, TreeHeadAt: null, Verified: false, ProofUrl) : null));
+            PublicRecordOf(thesis, leaves)));
+    }
+
+    // The log may hold more than one leaf for a version (a lost race logs the loser too); only the leaf
+    // whose hash is the stored content's describes this page, and with none the record is left out.
+    private static PublicRecord? PublicRecordOf(Thesis thesis, IReadOnlyList<TransparencyLogEntry> leaves)
+    {
+        ContentHash stored = CanonicalJson.Hash(thesis);
+        return leaves.FirstOrDefault(l => l.Hash == stored) is { } leaf
+            ? new PublicRecord(leaf.Index, leaf.Hash.Value, TreeHeadAt: null, Verified: false, ProofUrl)
+            : null;
     }
 
     private static string Text(Claim claim, bool hidden) =>
