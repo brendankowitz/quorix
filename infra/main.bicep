@@ -510,6 +510,92 @@ resource rebuild 'Microsoft.App/jobs@2025-01-01' = {
   ]
 }
 
+// Started by an operator, never on a schedule: the rebuild path of the per-thesis projections (track-record tallies,
+// owner direction summaries, owed-retrospective index). Run it until it logs finished: True.
+resource thesisAggregatesRebuild 'Microsoft.App/jobs@2025-01-01' = {
+  // Container Apps job names are at most 32 characters.
+  name: '${name}-thesis-agg-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'thesis-aggregates-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
+// Started by an operator, never on a schedule: the rebuild path of the learning evidence tallies and states. Run it
+// until it logs finished: True.
+resource learningAggregatesRebuild 'Microsoft.App/jobs@2025-01-01' = {
+  // Container Apps job names are at most 32 characters.
+  name: '${name}-learning-agg-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'learning-aggregates-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
 // Public, read-only site (web/). Runs as its own pull-only identity, so it has no storage access; it reads the
 // API's anonymous /v1/views endpoints over HTTPS (webApiBaseUrl).
 resource web 'Microsoft.App/containerApps@2025-01-01' = {
