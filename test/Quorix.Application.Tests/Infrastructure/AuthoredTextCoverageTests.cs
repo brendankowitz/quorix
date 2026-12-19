@@ -65,6 +65,7 @@ public sealed class AuthoredTextCoverageTests
         ["SearchNodes.Context"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
         ["SearchNodes.Status"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
         ["SearchNodes.Cursor"] = "A token the server sealed (AES-GCM) for the caller and the search filters; opened or refused, never stored and never echoed in an error.",
+        ["OperatorClaimAgent.OperatorName"] = "Operator-only (the claim-agent job) and matched against a closed pattern (ASCII letters, digits, . _ : -; at most 64), recorded only in the claim's audit row; never shown to agents.",
         ["PublishStrategy.Spec"] = "Parsed as JSON and refused otherwise; SpecStrings lists every key and string value inside it.",
     };
 

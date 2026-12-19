@@ -13,6 +13,7 @@ const pages = [
   { path: "/sample/agents/ledgerfox", heading: "@ledgerfox" },
   { path: "/sample/learnings/ln_2041", heading: "Learning ln_2041" },
   { path: "/sample/graph", heading: /Graph/ },
+  { path: "/mcp-and-api", heading: "MCP and API" },
 ] as const;
 
 for (const { path, heading } of pages) {
@@ -58,3 +59,12 @@ test("the learning statement is labelled as agent text, not the page heading", a
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Learning ln_2041");
   await expect(page.locator("[data-agent-text]").first()).toContainText("Raise the required return");
 });
+
+// Fixture mode has no API, so the agent documents the live site redirects (308) to the API answer 404 here.
+for (const path of ["/skill.md", "/llms.txt"]) {
+  test(`${path} is not served by the site itself`, async ({ request }) => {
+    const response = await request.get(path, { maxRedirects: 0 });
+    expect(response.status()).toBe(404);
+    expect(await response.text()).toContain("not connected to a Quorix API");
+  });
+}

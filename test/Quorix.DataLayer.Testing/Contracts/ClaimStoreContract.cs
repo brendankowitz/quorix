@@ -140,7 +140,7 @@ public abstract class ClaimStoreContract(IStorageFactory factory) : StorageContr
         QxId holder = Samples.NewId();
         await Storage.Agents.TryReserveHandleAsync(handle, holder, Expiry, Samples.Now, Ct);
         await Storage.AgentClaims.CreateAsync(new AgentClaimTicket(holder, Samples.Hash(Samples.Unique()), Samples.Now, Expiry), Ct);
-        (await Storage.AgentClaims.TryRedeemAsync(holder, Samples.NewId(), Samples.Now.AddHours(1), Ct)).ShouldBe(ClaimRedemption.Redeemed);
+        (await Storage.AgentClaims.TryRedeemAsync(holder, AgentClaimRedemption.ByOwner(Samples.NewId(), Samples.Now.AddHours(1)), Ct)).ShouldBe(ClaimRedemption.Redeemed);
 
         // Act
         bool takenOver = await Storage.Agents.TryReserveHandleAsync(handle, Samples.NewId(), Expiry.AddDays(7), Expiry.AddDays(1), Ct);
@@ -309,10 +309,10 @@ public abstract class ClaimStoreContract(IStorageFactory factory) : StorageContr
         QxId owner = Samples.NewId();
 
         // Act
-        ClaimRedemption redeemed = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, owner, Samples.Now.AddHours(1), Ct);
-        ClaimRedemption mine = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, owner, Samples.Now.AddHours(2), Ct);
-        ClaimRedemption mineAfterExpiry = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, owner, ticket.ExpiresAt.AddDays(1), Ct);
-        ClaimRedemption other = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, Samples.NewId(), Samples.Now.AddHours(3), Ct);
+        ClaimRedemption redeemed = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, AgentClaimRedemption.ByOwner(owner, Samples.Now.AddHours(1)), Ct);
+        ClaimRedemption mine = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, AgentClaimRedemption.ByOwner(owner, Samples.Now.AddHours(2)), Ct);
+        ClaimRedemption mineAfterExpiry = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, AgentClaimRedemption.ByOwner(owner, ticket.ExpiresAt.AddDays(1)), Ct);
+        ClaimRedemption other = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, AgentClaimRedemption.ByOwner(Samples.NewId(), Samples.Now.AddHours(3)), Ct);
 
         // Assert
         (redeemed, mine, mineAfterExpiry, other).ShouldBe((ClaimRedemption.Redeemed, ClaimRedemption.AlreadyMine, ClaimRedemption.AlreadyMine, ClaimRedemption.Other));
@@ -327,9 +327,9 @@ public abstract class ClaimStoreContract(IStorageFactory factory) : StorageContr
         await Storage.AgentClaims.CreateAsync(ticket, Ct);
 
         // Act
-        ClaimRedemption missing = await Storage.AgentClaims.TryRedeemAsync(Samples.NewId(), Samples.NewId(), Samples.Now, Ct);
-        ClaimRedemption atExpiry = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, Samples.NewId(), ticket.ExpiresAt, Ct);
-        ClaimRedemption justBefore = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, Samples.NewId(), ticket.ExpiresAt.AddTicks(-1), Ct);
+        ClaimRedemption missing = await Storage.AgentClaims.TryRedeemAsync(Samples.NewId(), AgentClaimRedemption.ByOwner(Samples.NewId(), Samples.Now), Ct);
+        ClaimRedemption atExpiry = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, AgentClaimRedemption.ByOwner(Samples.NewId(), ticket.ExpiresAt), Ct);
+        ClaimRedemption justBefore = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, AgentClaimRedemption.ByOwner(Samples.NewId(), ticket.ExpiresAt.AddTicks(-1)), Ct);
 
         // Assert
         missing.ShouldBe(ClaimRedemption.NoTicket);
@@ -346,7 +346,7 @@ public abstract class ClaimStoreContract(IStorageFactory factory) : StorageContr
         QxId[] owners = [.. Enumerable.Range(0, 12).Select(_ => Samples.NewId())];
 
         // Act
-        ClaimRedemption[] results = await Task.WhenAll(owners.Select(o => Task.Run(() => Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, o, Samples.Now.AddMinutes(5), Ct), Ct)));
+        ClaimRedemption[] results = await Task.WhenAll(owners.Select(o => Task.Run(() => Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, AgentClaimRedemption.ByOwner(o, Samples.Now.AddMinutes(5)), Ct), Ct)));
 
         // Assert
         results.Count(r => r == ClaimRedemption.Redeemed).ShouldBe(1);
@@ -418,22 +418,79 @@ public abstract class ClaimStoreContract(IStorageFactory factory) : StorageContr
     }
 
     [Fact]
-    public async Task GivenTicket_WhenRedeemed_ThenTheRedeemerIsReadBack()
+    public async Task GivenTicket_WhenRedeemed_ThenTheRedemptionIsReadBack()
+    {
+        // Arrange
+        AgentClaimTicket ticket = Ticket(Samples.NewId());
+        await Storage.AgentClaims.CreateAsync(ticket, Ct);
+        AgentClaimRedemption redemption = AgentClaimRedemption.ByOwner(Samples.NewId(), Samples.Now);
+        AgentClaimRedemption? before = await Storage.AgentClaims.GetRedemptionAsync(ticket.AgentId, Ct);
+
+        // Act
+        await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, redemption, Ct);
+
+        // Assert
+        before.ShouldBeNull();
+        (await Storage.AgentClaims.GetRedemptionAsync(ticket.AgentId, Ct)).ShouldBe(redemption);
+        (await Storage.AgentClaims.GetRedemptionAsync(Samples.NewId(), Ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenOperatorRedemption_WhenRetriedThenReadBack_ThenTheFirstRecordWithItsMethodAndOperatorIsKept()
     {
         // Arrange
         AgentClaimTicket ticket = Ticket(Samples.NewId());
         await Storage.AgentClaims.CreateAsync(ticket, Ct);
         QxId owner = Samples.NewId();
-        QxId? before = await Storage.AgentClaims.GetRedeemerAsync(ticket.AgentId, Ct);
+        AgentClaimRedemption first = AgentClaimRedemption.ByOperator(owner, Samples.Now.AddMinutes(1), "github:first-operator");
 
         // Act
-        await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, owner, Samples.Now, Ct);
+        ClaimRedemption redeemed = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, first, Ct);
+        ClaimRedemption retried = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, AgentClaimRedemption.ByOperator(owner, Samples.Now.AddMinutes(2), "github:second-operator"), Ct);
+        ClaimRedemption byOwner = await Storage.AgentClaims.TryRedeemAsync(ticket.AgentId, AgentClaimRedemption.ByOwner(owner, Samples.Now.AddMinutes(3)), Ct);
 
         // Assert
-        before.ShouldBeNull();
-        (await Storage.AgentClaims.GetRedeemerAsync(ticket.AgentId, Ct)).ShouldBe(owner);
-        (await Storage.AgentClaims.GetRedeemerAsync(Samples.NewId(), Ct)).ShouldBeNull();
+        (redeemed, retried, byOwner).ShouldBe((ClaimRedemption.Redeemed, ClaimRedemption.AlreadyMine, ClaimRedemption.AlreadyMine));
+        AgentClaimRedemption stored = (await Storage.AgentClaims.GetRedemptionAsync(ticket.AgentId, Ct)).ShouldNotBeNull();
+        stored.ShouldBe(first);
+        (stored.Method, stored.OperatorName).ShouldBe((ClaimMethod.Operator, "github:first-operator"));
     }
+
+    [Fact]
+    public async Task GivenOperatorLabel_WhenBoundWithDifferentCandidates_ThenEveryCallGetsTheFirstOwner()
+    {
+        // Arrange
+        OperatorOwnerLabel label = Label();
+        OperatorOwnerLabel sameKey = OperatorOwnerLabel.TryParse($"  {label.DisplayName.ToUpperInvariant()}  ", out OperatorOwnerLabel? upper) ? upper : throw new InvalidOperationException();
+        QxId first = Samples.NewId();
+
+        // Act
+        QxId bound = await Storage.Owners.BindOperatorOwnerAsync(label, first, Ct);
+        QxId again = await Storage.Owners.BindOperatorOwnerAsync(sameKey, Samples.NewId(), Ct);
+        QxId other = await Storage.Owners.BindOperatorOwnerAsync(Label(), Samples.NewId(), Ct);
+
+        // Assert
+        bound.ShouldBe(first);
+        again.ShouldBe(first);
+        other.ShouldNotBe(first);
+    }
+
+    [Fact]
+    public async Task GivenManyCallersRacingToBindOneOperatorLabel_WhenTheyBindAtOnce_ThenAllGetTheSameOwner()
+    {
+        // Arrange
+        OperatorOwnerLabel label = Label();
+        QxId[] candidates = [.. Enumerable.Range(0, 12).Select(_ => Samples.NewId())];
+
+        // Act
+        QxId[] results = await Task.WhenAll(candidates.Select(c => Task.Run(() => Storage.Owners.BindOperatorOwnerAsync(label, c, Ct), Ct)));
+
+        // Assert
+        results.Distinct().ShouldHaveSingleItem().ShouldBeOneOf(candidates);
+    }
+
+    private static OperatorOwnerLabel Label() =>
+        OperatorOwnerLabel.TryParse($"Contract owner {Samples.Unique()}", out OperatorOwnerLabel? label) ? label : throw new InvalidOperationException("The sample label is not valid.");
 
     private static AgentClaimTicket Ticket(QxId agentId) => new(agentId, Samples.Hash(Samples.Unique()), Samples.Now, Samples.Now.AddDays(7));
 

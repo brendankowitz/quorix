@@ -1,9 +1,14 @@
 import type { Metadata } from "next";
-import { ComingSoonView } from "@/views/comingSoon/ComingSoonView";
-import { plannedSections } from "@/views/comingSoon/sections";
+import { connection } from "next/server";
+import { apiOrigin } from "@/lib/apiOrigin";
+import { McpAndApiView } from "@/views/mcpAndApi/McpAndApiView";
 
-export const metadata: Metadata = { title: plannedSections.mcpAndApi.title };
+export const metadata: Metadata = { title: "MCP and API" };
 
-export default function Page() {
-  return <ComingSoonView section={plannedSections.mcpAndApi} />;
+// The connection guide has no sample data: it shows the same live API links as /mcp-and-api.
+export const instant = false;
+
+export default async function Page() {
+  await connection();
+  return <McpAndApiView apiOrigin={apiOrigin()} />;
 }

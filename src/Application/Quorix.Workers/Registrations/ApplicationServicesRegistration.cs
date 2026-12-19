@@ -12,13 +12,13 @@ namespace Quorix.Workers.Registrations;
 
 /// <summary>
 /// Autofac registrations for the application layer (Medino mediator, handlers, behaviors) and what the worker
-/// handlers need from the host: the clock, the rules version and an ID-generator instance.
+/// handlers need from the host: the clock, the rules version, the onboarding options and an ID-generator instance.
 /// </summary>
 public static class ApplicationServicesRegistration
 {
     /// <param name="builder">The container.</param>
     /// <param name="configuration">The host's configuration.</param>
-    /// <param name="leaseInstance">True for the queue workers (the replay mints IDs); false for jobs, which mint none.</param>
+    /// <param name="leaseInstance">True for the queue workers (the replay mints IDs) and for a job that mints IDs (<see cref="Jobs.WorkerJobs.MintsIds"/>); false for the other jobs.</param>
     public static ContainerBuilder AddApplicationServices(this ContainerBuilder builder, IConfiguration configuration, bool leaseInstance)
     {
         builder.RegisterModule<ApplicationModule>();
@@ -45,6 +45,15 @@ public static class ApplicationServicesRegistration
             CurrentVersion = configuration["Rules:CurrentVersion"] is { Length: > 0 } version
                 ? version
                 : throw new InvalidOperationException("Rules:CurrentVersion is not configured; the API and the workers must be given the same value."),
+        }).SingleInstance();
+
+        // Read when first needed: only the operator's claim job uses it (the free-agent cap). The API is given the
+        // same Onboarding:ClaimPage, and both use the default cap, so the operator path enforces the owner path's limit.
+        builder.Register(_ => new OnboardingOptions
+        {
+            ClaimPage = Uri.TryCreate(configuration["Onboarding:ClaimPage"], UriKind.Absolute, out Uri? page)
+                ? page
+                : throw new InvalidOperationException("Onboarding:ClaimPage is not configured; the claim job needs the same value as the API."),
         }).SingleInstance();
         return builder;
     }

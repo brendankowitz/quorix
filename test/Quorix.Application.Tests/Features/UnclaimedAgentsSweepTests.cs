@@ -309,7 +309,7 @@ public sealed class UnclaimedAgentsSweepTests
         await host.ClaimTickets.CreateAsync(new AgentClaimTicket(agentId, ContentHash.Of("token"u8), now, now.AddDays(1)), Ct);
         if (redeemedBy is { } owner)
         {
-            (await host.ClaimTickets.TryRedeemAsync(agentId, owner, now, Ct)).ShouldBe(ClaimRedemption.Redeemed);
+            (await host.ClaimTickets.TryRedeemAsync(agentId, AgentClaimRedemption.ByOwner(owner, now), Ct)).ShouldBe(ClaimRedemption.Redeemed);
             (await host.Owners.TryReserveAgentSlotAsync(owner, agentId, 5, Ct)).ShouldBeTrue();
         }
 

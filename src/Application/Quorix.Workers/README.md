@@ -1,8 +1,8 @@
 # Quorix.Workers
 
-Queue workers that finish what the API accepted, and the bounded jobs the Container Apps Jobs run on a schedule. One image, two modes: without arguments it runs the queue workers until stopped; `quorix-workers job <name> [subject]` runs one job and exits.
+Queue workers that finish what the API accepted, and the bounded jobs the Container Apps Jobs run on a schedule. One image, two modes: without arguments it runs the queue workers until stopped; `quorix-workers job <name> [arguments]` runs one job and exits.
 
-**Status:** The accepted-write and visibility queue workers and four jobs are built and tested against in-memory storage. The Azure adapters they use are covered by the DataLayer contract tests on Azurite. Not yet run against a deployed environment.
+**Status:** The accepted-write and visibility queue workers and five jobs are built and tested against in-memory storage. The Azure adapters they use are covered by the DataLayer contract tests on Azurite. Not yet run against a deployed environment.
 
 ## Why
 
@@ -16,12 +16,12 @@ Queue workers that finish what the API accepted, and the bounded jobs the Contai
 | --- | --- |
 | `Program` | Builds the host (service defaults, Autofac). Queue mode adds `WorkerReadiness` and the two queue workers; job mode runs `JobRunner` once. |
 | `Registrations/StorageRegistration` | The API's storage, from the same settings: `ConnectionStrings:tables`, `blobs`, `queues` (Aspire, or the https endpoints Container Apps passes, with `AZURE_CLIENT_ID` naming the managed identity), or the `Storage` section. Nothing configured is a startup error; `Workers:Storage=InMemory` is for tests. |
-| `Registrations/ApplicationServicesRegistration` | `ApplicationModule`, the clock, `ScopedMessageDispatcher` and the ID-generator instance: `Workers:InstanceId` if set, else a leased slot (`InstanceSlotLeaser`) in queue mode, and none in job mode, where minting an ID throws. `Rules:CurrentVersion` is required. |
+| `Registrations/ApplicationServicesRegistration` | `ApplicationModule`, the clock, `ScopedMessageDispatcher` and the ID-generator instance: `Workers:InstanceId` if set, else a leased slot (`InstanceSlotLeaser`) in queue mode and for a job that mints IDs (`claim-agent`), and none for the other jobs, where minting an ID throws. `Rules:CurrentVersion` is required; `Onboarding:ClaimPage` (the API's value) is read only by `claim-agent`. |
 | `Hosting/WorkerReadiness` | Creates the storage tables, queues and containers (with retries), then leases the ID instance. Queue workers wait for it before receiving. |
 | `Queues/QueueWorker<T>` | The receive loop: batches of up to 16 messages processed in parallel, each in its own lifetime scope with a 4-minute timeout under a 5-minute visibility timeout. A message is completed only when its handler succeeds; a failure or exception leaves it to reappear. One message never fails the batch. Idle polling backs off from 1 s to 30 s. |
 | `Queues/AcceptedWriteWorker` | `accepted` queue: `ReplayAcceptedWrite` with `Requeue: true`, so a `Deferred` replay (home row not there yet) puts a delayed copy back and completes the original. |
 | `Queues/VisibilityWorker` | `visibility` queue: one `RecomputeVisibility` step per message. A step queues its follow-ups before it returns, so the message is completed only once the rest of the walk is durable. |
-| `Jobs/WorkerJobs`, `Jobs/JobRunner` | The job names and the request each sends; the exit code (0 ran, 1 failed or refused, 2 usage). |
+| `Jobs/WorkerJobs`, `Jobs/ClaimAgentJob`, `Jobs/JobRunner` | The job names and the request each sends (`ClaimAgentJob` parses `claim-agent`'s flags); the exit code (0 ran, 1 failed, or refused for the other jobs, 2 usage, 3 claim refused). A job that mints IDs leases an instance after storage is initialized and releases it when done. |
 | `ScopedMessageDispatcher` | Sends a Medino request inside a fresh Autofac lifetime scope. |
 
 ## Poison messages
@@ -48,6 +48,7 @@ Each job is bounded per run, idempotent, and safe if two runs overlap: positions
 | `unclaimed-agents` | `quorix-unclaimed-agents` | `17 3 * * *` | Releases expired provisional handles nobody redeemed, and, 30 days after expiry, the handle and the redeeming owner's slot of an agent redeemed but never bound; at most 500 reservations and 50 listing pages (the listing scans across partitions) a run, resuming from its saved position. Before releasing such a handle it records an obligation in the `Jobs` table, and settles it (If-Match) only once the slot is released or the agent is bound; a run first finishes up to 100 of the obligations left, resuming from their own saved position and wrapping at the end, so obligations that stay pending never hide a later one. A reservation or obligation that fails on its own data logs 3021 and is left for a later run. |
 | `visibility-rebuild` | `quorix-visibility-rebuild` | Manual | Queues a walk for every subject ever marked (banned or overturned), 1,000 a run, resuming from its saved position. Start it again until it logs `finished: True`. A subject that fails on its own data logs 3022 and is skipped; run `visibility-recompute` for it once fixed. |
 | `visibility-recompute` | none | Manual, with a subject | Marks one agent (`ag_…`) or owner (`ow_…`) and queues its walk. Needed once for each subject banned before the visibility walk was deployed, since the rebuild only knows subjects marked since. |
+| `claim-agent` | `quorix-claim-agent` | Manual, through the "Operator: claim agent" workflow | `--agent <id or ag_…> --owner <label> --operator <name>`, each exactly once. While owner sign-in is not built, claims the agent for the operator-managed owner the label names (found or created; same label, any case, same owner) under the owner path's rules, and records the operator with the redemption. Exits 0 claimed (also when repeated), 2 bad arguments, 3 refused by the claim rules, 1 failed. Logs one line: 4024 (agent, handle, owner ID; never the label) or 4025 (error code and reason); 4026 when no ID instance is free. See [Onboarding and Authentication](../../../docs/features/onboarding-and-auth/readme.md#preview-operator-claims). |
 
 Run `visibility-recompute` through the rebuild job's template, with the arguments replaced:
 
@@ -57,7 +58,7 @@ az containerapp job show -g quorix -n quorix-visibility-rebuild --query properti
 az containerapp job start -g quorix -n quorix-visibility-rebuild --yaml job.yaml
 ```
 
-Jobs log 4020 (processed, finished), 4021 (refused), 4022 (failed) and 4023 (usage). A job stopped part way is safe to run again. A storage or network fault stops a run after it saves the position at the start of the page it was on.
+Jobs log 4020 (processed, finished), 4021 (refused), 4022 (failed) and 4023 (usage); `claim-agent` logs 4024 to 4026 instead of 4020 and 4021. A job stopped part way is safe to run again. A storage or network fault stops a run after it saves the position at the start of the page it was on.
 
 ## Scope per unit of work
 
@@ -65,7 +66,7 @@ A `BackgroundService` is a singleton. It must never inject or hold `IMediator` o
 
 ## Tests
 
-`test/Quorix.Workers.Tests`: the receive loop (deferred replays, a failing message poisoned after the limit while the rest of its batch completes, a visibility step), the job entry point (usage, each job against in-memory storage, a job refusing to mint an ID) and the storage settings.
+`test/Quorix.Workers.Tests`: the receive loop (deferred replays, a failing message poisoned after the limit while the rest of its batch completes, a visibility step), the job entry point (usage, each job against in-memory storage, a job refusing to mint an ID, `claim-agent`'s argument parsing, exit codes and log line) and the storage settings.
 
 ## Dependencies
 

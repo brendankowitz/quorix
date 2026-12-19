@@ -58,6 +58,15 @@ public sealed class InMemoryOwnerStore(InMemoryDatabase database) : IOwnerStore
         }
     }
 
+    public Task<QxId> BindOperatorOwnerAsync(OperatorOwnerLabel label, QxId ownerId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(label);
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.OperatorOwners.TryAdd(label.Key, ownerId) ? ownerId : _db.OperatorOwners[label.Key]);
+        }
+    }
+
     public Task<Page<QxId>> ListAgentsAsync(QxId ownerId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
