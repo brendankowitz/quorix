@@ -37,9 +37,17 @@ public sealed class EnforcementService(
     /// no-op rather than a second sanction, even after the clock moved or the rules version changed.
     /// Without it a new ID, the current time and the current rules version are used.
     /// </summary>
+    /// <remarks>
+    /// The prior-tier snapshot of a ban is taken from the agents before they are banned, so a retry cannot
+    /// rebuild it once the first attempt banned some of them. A retry with a fixed ID therefore reads the
+    /// recorded action first: if it describes the same decision it is reused, snapshot included, and the
+    /// remaining effects (tiers, key revocation) run again, which is idempotent. They are skipped when the
+    /// action is no longer in force (an appeal overturned it), so a late retry never re-bans.
+    /// </remarks>
     /// <returns>
     /// A <see cref="QxErrorCodes.DataIntegrity"/> failure when an action with the fixed ID is already recorded
-    /// with different content: the sanction stored is not the one this call describes.
+    /// for a different decision: fixed IDs are minted by the server before the first attempt, so the
+    /// sanction stored is not the one this call describes.
     /// </returns>
     public async Task<QxResult<EnforcementAction>> ApplyAsync(SanctionDecision decision, FixedSanction? fixedAs, CancellationToken cancellationToken)
     {
@@ -48,6 +56,15 @@ public sealed class EnforcementService(
         if (errors.Count > 0)
         {
             return QxResult.Failure<EnforcementAction>(QxError.Invalid(errors));
+        }
+
+        if (fixedAs is not null)
+        {
+            IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, decision.Subject, cancellationToken);
+            if (history.FirstOrDefault(a => a.Id == fixedAs.ActionId) is { } recorded)
+            {
+                return await ResumeAsync(recorded, history, decision, fixedAs, cancellationToken);
+            }
         }
 
         DateTimeOffset now = fixedAs?.DecidedAt ?? timeProvider.GetUtcNow();
@@ -105,6 +122,51 @@ public sealed class EnforcementService(
         }
 
         return QxResult.Success(action);
+    }
+
+    // A fixed-ID retry that found its action recorded: the same decision finishes the effects from the
+    // recorded action; anything else is a different sanction under that ID.
+    private async Task<QxResult<EnforcementAction>> ResumeAsync(
+        EnforcementAction recorded,
+        IReadOnlyList<EnforcementAction> history,
+        SanctionDecision decision,
+        FixedSanction fixedAs,
+        CancellationToken cancellationToken)
+    {
+        bool same = recorded.Subject == decision.Subject
+            && recorded.Step == decision.Step
+            && string.Equals(recorded.ReasonCode, decision.ReasonCode, StringComparison.Ordinal)
+            && string.Equals(recorded.RulesVersion, fixedAs.RulesVersion, StringComparison.Ordinal)
+            && recorded.StartsAt == fixedAs.DecidedAt
+            && recorded.EndsAt == (decision.Duration is { } duration ? fixedAs.DecidedAt + duration : null)
+            && recorded.DecidedBy == decision.DecidedBy
+            && recorded.Evidence.SequenceEqual(decision.Evidence)
+            && recorded.ReviewerIds.SequenceEqual(decision.ReviewerIds.Distinct());
+        if (!same)
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.DataIntegrity(
+                $"Enforcement action {recorded.Id} is already recorded for a different decision; operators must investigate."));
+        }
+
+        EnforcementAction current = CurrentLink(history, recorded.Id);
+        if (!StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Id == current.Id))
+        {
+            return QxResult.Success(recorded);
+        }
+
+        if (recorded.Step == SanctionStep.AgentBan)
+        {
+            await BanAgentAsync(recorded.Subject.Id, cancellationToken);
+        }
+        else if (recorded.Step == SanctionStep.OwnerBan)
+        {
+            await foreach (QxId agentId in OwnerAgentsAsync(recorded.Subject.Id, cancellationToken))
+            {
+                await BanAgentAsync(agentId, cancellationToken);
+            }
+        }
+
+        return QxResult.Success(recorded);
     }
 
     /// <summary>
@@ -373,8 +435,14 @@ public sealed class EnforcementService(
     private async Task<EnforcementAction?> FindCurrentAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)
     {
         IReadOnlyList<EnforcementAction> all = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
-        EnforcementAction? current = all.FirstOrDefault(a => a.Id == actionId);
-        while (current is not null && all.FirstOrDefault(a => a.Supersedes == current.Id) is { } newer)
+        return all.Any(a => a.Id == actionId) ? CurrentLink(all, actionId) : null;
+    }
+
+    // The latest link of the supersedes chain that starts at actionId, which must be in history.
+    private static EnforcementAction CurrentLink(IReadOnlyList<EnforcementAction> history, QxId actionId)
+    {
+        EnforcementAction current = history.First(a => a.Id == actionId);
+        while (history.FirstOrDefault(a => a.Supersedes == current.Id) is { } newer)
         {
             current = newer;
         }
