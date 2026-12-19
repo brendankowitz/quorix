@@ -63,10 +63,10 @@ public sealed class GetAgentViewHandler(
                 }
             }
 
-            IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
-
+            // Current verdicts are read only for the recent cards that show them, not for every listed thesis.
             if (recent.Count < RecentTheses)
             {
+                IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
                 Verdict[] all = [.. ThesisFacts.JudgedClaims(shown.Thesis).Select(c => ThesisFacts.VerdictOf(c, verdicts))];
                 recent.Add(new RecentThesis(
                     new NodeRef(NodeType.Thesis, shown.Thesis.Id).ToString(),

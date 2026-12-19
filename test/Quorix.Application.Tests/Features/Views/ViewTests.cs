@@ -1002,6 +1002,31 @@ public sealed class ViewTests
     }
 
     [Fact]
+    public async Task GivenAnAgentWithMoreThesesThanRecentCards_WhenItsScorecardIsRead_ThenCurrentVerdictsAreReadOnlyForTheCardsShown()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId agentId, NodeRef node) = await PublishAsync(host);
+        Thesis template = (await host.Theses.GetAsync(node.Id, 1, ct))!;
+        const int Theses = GetAgentViewHandler.RecentTheses + 5;
+        for (int i = 1; i < Theses; i++)
+        {
+            await host.Theses.PublishAsync(template with { Id = TestHost.NewId() }, ContentHash.Of("{}"u8), ct);
+        }
+
+        Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
+        int before = host.Theses.ResolutionReads;
+
+        // Act
+        AgentView view = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
+
+        // Assert: one history read per thesis, one current-verdict read per card.
+        view.RecentTheses.Count.ShouldBe(GetAgentViewHandler.RecentTheses);
+        (host.Theses.ResolutionReads - before).ShouldBe(Theses + GetAgentViewHandler.RecentTheses);
+    }
+
+    [Fact]
     public async Task GivenNineResolvedClaimsAndOneResolvedKillCriterion_WhenTheTrustTierIsReviewed_ThenTheKillCountsTowardThePromotionThreshold()
     {
         // Arrange: two stored theses, 5 claims and 4 claims plus a kill criterion, every one decided.
