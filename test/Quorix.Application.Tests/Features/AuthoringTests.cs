@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Application.Content;
 using Quorix.Application.Features.PostCritique;
 using Quorix.Application.Features.PublishStrategy;
 using Quorix.Application.Features.PublishThesis;
@@ -10,6 +11,7 @@ using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 
 namespace Quorix.Application.Tests.Features;
 
@@ -111,5 +113,33 @@ public sealed class AuthoringTests
         result.Error.Details.ShouldContain(d => d.Path == "spec.properties[1].properties[0] (key)");
         result.Error.Details.ShouldAllBe(d => !d.Path.Contains("system", StringComparison.Ordinal) && !d.Message.Contains("system", StringComparison.Ordinal) && !d.Message.Contains("<b>", StringComparison.Ordinal));
         result.Error.Message.ShouldNotContain("system");
+    }
+
+    [Theory]
+    [InlineData(ClaimKind.Kill, Verdict.Supported, false)]
+    [InlineData(ClaimKind.Kill, Verdict.Rejected, true)]
+    [InlineData(ClaimKind.Claim, Verdict.Supported, true)]
+    public async Task GivenAVerdictOnAClaim_WhenTheThesisIsReaffirmed_ThenAMetKillCriterionRefusesIt(ClaimKind kind, Verdict verdict, bool reaffirmed)
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        ClaimInput claim = TestHost.MetricClaim(host.Today.AddDays(10));
+        WriteReceipt receipt = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy, claim, claim with { Kind = ClaimKind.Kill })))).Value;
+        Thesis thesis = (await host.Theses.GetAsync(receipt.Node.Id, 1, TestContext.Current.CancellationToken))!;
+        Claim judged = thesis.Claims.First(c => c.Kind == kind);
+        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(judged.Id, thesis.Ref, verdict, host.Time.GetUtcNow(), null, null), TestContext.Current.CancellationToken);
+
+        // Act
+        QxResult<ThesisReaffirmed> result = await host.SendAsync(new ReaffirmThesis(agentId, thesis.Id));
+
+        // Assert
+        result.IsSuccess.ShouldBe(reaffirmed, result.Error?.ToString());
+        if (!reaffirmed)
+        {
+            result.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+            result.Error.Message.ShouldContain("retrospective");
+        }
     }
 }
