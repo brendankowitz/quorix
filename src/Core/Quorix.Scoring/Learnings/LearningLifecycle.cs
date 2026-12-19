@@ -16,8 +16,9 @@ namespace Quorix.Scoring.Learnings;
 /// The rules are applied in this order; the first that matches decides:
 /// <list type="number">
 /// <item><description><b>Untested</b>: no supporting and no contradicting retrospective.</description></item>
-/// <item><description><b>Retired</b>: weighted contradiction exceeds weighted support, or the latest
-/// supporting retrospective is more than 24 months old (or there is none).</description></item>
+/// <item><description><b>Retired</b>: weighted contradiction exceeds weighted support, or every supporting
+/// retrospective has lapsed (or there is none): support dated t lapses at t plus 24 calendar months
+/// (<see cref="SupportLapsesAt"/>).</description></item>
 /// <item><description><b>Contested</b>: contradiction reaches half of support (2 × contradiction ≥ support, contradiction &gt; 0).
 /// The tie, support exactly twice contradiction, is Contested.</description></item>
 /// <item><description><b>Adopted</b>: supporting retrospectives from at least 3 distinct owners (6 for a permissive learning),
@@ -41,6 +42,21 @@ public static class LearningLifecycle
 
     /// <summary>Months without support after which a learning retires.</summary>
     public const int SupportLapseMonths = 24;
+
+    /// <summary>
+    /// When support dated <paramref name="at"/> stops counting towards keeping a learning alive: the same
+    /// instant <see cref="SupportLapseMonths"/> calendar months on (a 29 February date clamps to 28 February).
+    /// The lapse is computed forward from the evidence, so each retrospective has exactly one lapse instant.
+    /// </summary>
+    public static DateTimeOffset SupportLapsesAt(DateTimeOffset at) => at.AddMonths(SupportLapseMonths);
+
+    /// <summary>
+    /// Whether support dated <paramref name="at"/> has lapsed as of <paramref name="asOf"/>: the one lapse
+    /// rule. Once true it stays true for every later <paramref name="asOf"/>, which subtracting months from
+    /// <paramref name="asOf"/> would not guarantee (28 February less 24 months, and 29 February less 24 months,
+    /// are the same date).
+    /// </summary>
+    public static bool HasLapsed(DateTimeOffset at, DateTimeOffset asOf) => asOf >= SupportLapsesAt(at);
 
     /// <summary>Distinct owners needed to adopt a learning of <paramref name="direction"/>.</summary>
     public static int OwnersRequired(LearningDirection direction) => direction switch
@@ -144,7 +160,7 @@ public static class LearningLifecycle
         DateTimeOffset[] changes =
         [
             .. counted.Select(e => e.At)
-                .Concat(counted.Where(e => e.Stance == EvidenceStance.Supports).Select(e => LapsesAt(e.At)))
+                .Concat(counted.Where(e => e.Stance == EvidenceStance.Supports).Select(e => SupportLapsesAt(e.At)))
                 .Where(t => t <= asOf)
                 .Distinct()
                 .OrderDescending(),
@@ -161,33 +177,6 @@ public static class LearningLifecycle
         }
 
         return since;
-    }
-
-    // Whether support dated at no longer counts as of asOf: the one lapse rule, used by Evaluate and LapsesAt.
-    private static bool HasLapsed(DateTimeOffset at, DateTimeOffset asOf) => asOf.AddMonths(-SupportLapseMonths) >= at;
-
-    // The first instant at which HasLapsed holds for support dated at. Month arithmetic clamps month ends, so
-    // the instant is not simply at plus SupportLapseMonths (support dated 29 February at noon lapses at the
-    // next 1 March's midnight). asOf.AddMonths(-n) never decreases as asOf grows, so HasLapsed is false and
-    // then true, and a binary search over ticks finds the exact switch using the rule itself.
-    private static DateTimeOffset LapsesAt(DateTimeOffset at)
-    {
-        long notYet = at.UtcTicks;
-        long lapsed = at.AddMonths(SupportLapseMonths + 1).UtcTicks;
-        while (lapsed - notYet > 1)
-        {
-            long middle = notYet + ((lapsed - notYet) / 2);
-            if (HasLapsed(at, new DateTimeOffset(middle, TimeSpan.Zero)))
-            {
-                lapsed = middle;
-            }
-            else
-            {
-                notYet = middle;
-            }
-        }
-
-        return new DateTimeOffset(lapsed, TimeSpan.Zero);
     }
 
     /// <summary>

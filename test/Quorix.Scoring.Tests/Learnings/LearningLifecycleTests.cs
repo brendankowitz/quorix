@@ -55,7 +55,7 @@ public sealed class LearningLifecycleTests
                 t.Item4, t.Item5));
 
     private static bool HasRecentSupport(IEnumerable<RetroEvidence> evidence) =>
-        evidence.Any(e => e.Stance == EvidenceStance.Supports && e.Weight > 0 && e.At <= AsOf && e.At > AsOf.AddMonths(-LearningLifecycle.SupportLapseMonths));
+        evidence.Any(e => e.Stance == EvidenceStance.Supports && e.Weight > 0 && e.At <= AsOf && !LearningLifecycle.HasLapsed(e.At, AsOf));
 
     [Fact]
     public void GivenNoEvidence_WhenEvaluated_ThenTheLearningIsUntested()
@@ -317,50 +317,97 @@ public sealed class LearningLifecycleTests
     }
 
     [Fact]
-    public void GivenSupportFiledOnALeapDay_WhenTheAdoptionStartIsFound_ThenTheSupportLapsesOnTheFirstOfMarchNotOnTheClampedDate()
+    public void GivenSupportFiledOnALeapDay_WhenTheAdoptionStartIsFound_ThenTheSupportLapsesOnTheClampedDateAndNewSupportStartsANewRun()
     {
-        // Arrange: support on 29 February 2024 still counts on 28 February 2026 (24 months before is the 28th)
-        // and lapses on 1 March; new support arrives that morning, after the lapse.
+        // Arrange: support on 29 February 2024 lapses on 28 February 2026 (24 calendar months on, clamped);
+        // new support arrives that morning, after the lapse.
         DateTimeOffset leapDay = new(2024, 2, 29, 0, 0, 0, TimeSpan.Zero);
-        DateTimeOffset renewed = new(2026, 3, 1, 6, 0, 0, TimeSpan.Zero);
-        RetroEvidence[] evidence =
-        [
-            Support(1, 0) with { At = leapDay },
-            Support(2, 1) with { At = leapDay },
-            Support(3, 2) with { At = leapDay },
-            Support(4, 3) with { At = renewed },
-        ];
-
-        // Act
-        DateTimeOffset? since = LearningLifecycle.AdoptedSince(LearningDirection.Conservative, evidence, new DateTimeOffset(2026, 6, 30, 0, 0, 0, TimeSpan.Zero));
-
-        // Assert
-        LearningLifecycle.Evaluate(LearningDirection.Conservative, evidence, new DateTimeOffset(2026, 2, 28, 12, 0, 0, TimeSpan.Zero)).Status.ShouldBe(LearningStatus.Adopted);
-        since.ShouldBe(renewed);
-    }
-
-    [Fact]
-    public void GivenLeapDaySupportFiledAtNoon_WhenTheAdoptionStartIsFound_ThenTheSupportLapsesAtTheMidnightEvaluateRetiresIt()
-    {
-        // Arrange: support at noon on 29 February 2024 is retired from 1 March 2026 00:00 (24 months before is
-        // 1 March 2024 00:00, past the noon), not from 1 March noon; new support arrives at 06:00 that day.
-        DateTimeOffset leapNoon = new(2024, 2, 29, 12, 0, 0, TimeSpan.Zero);
-        DateTimeOffset midnight = new(2026, 3, 1, 0, 0, 0, TimeSpan.Zero);
-        DateTimeOffset renewed = midnight.AddHours(6);
-        RetroEvidence[] old =
-        [
-            Support(1, 0) with { At = leapNoon },
-            Support(2, 1) with { At = leapNoon },
-            Support(3, 2) with { At = leapNoon },
-        ];
+        DateTimeOffset lapse = new(2026, 2, 28, 0, 0, 0, TimeSpan.Zero);
+        DateTimeOffset renewed = lapse.AddHours(6);
+        RetroEvidence[] old = [Support(1, 0) with { At = leapDay }, Support(2, 1) with { At = leapDay }, Support(3, 2) with { At = leapDay }];
         RetroEvidence[] evidence = [.. old, Support(4, 3) with { At = renewed }];
 
         // Act
         DateTimeOffset? since = LearningLifecycle.AdoptedSince(LearningDirection.Conservative, evidence, new DateTimeOffset(2026, 6, 30, 0, 0, 0, TimeSpan.Zero));
 
-        // Assert: the lapse instant is the one Evaluate uses, so the retired interval before 06:00 is seen.
-        LearningLifecycle.Evaluate(LearningDirection.Conservative, old, midnight.AddTicks(-1)).Status.ShouldBe(LearningStatus.Adopted);
-        LearningLifecycle.Evaluate(LearningDirection.Conservative, old, midnight).Status.ShouldBe(LearningStatus.Retired);
+        // Assert
+        LearningLifecycle.SupportLapsesAt(leapDay).ShouldBe(lapse);
+        LearningLifecycle.Evaluate(LearningDirection.Conservative, old, lapse.AddTicks(-1)).Status.ShouldBe(LearningStatus.Adopted);
+        LearningLifecycle.Evaluate(LearningDirection.Conservative, old, lapse).Status.ShouldBe(LearningStatus.Retired);
         since.ShouldBe(renewed);
+    }
+
+    [Fact]
+    public void GivenLeapDaySupportFiledAtNoon_WhenTheAdoptionStartIsFound_ThenTheSupportLapsesAtNoonOnTheClampedDate()
+    {
+        // Arrange: support at noon on 29 February 2024 lapses at noon on 28 February 2026; new support arrives
+        // at 18:00 that day, so the learning was retired for six hours in between.
+        DateTimeOffset leapNoon = new(2024, 2, 29, 12, 0, 0, TimeSpan.Zero);
+        DateTimeOffset lapse = new(2026, 2, 28, 12, 0, 0, TimeSpan.Zero);
+        DateTimeOffset renewed = lapse.AddHours(6);
+        RetroEvidence[] old = [Support(1, 0) with { At = leapNoon }, Support(2, 1) with { At = leapNoon }, Support(3, 2) with { At = leapNoon }];
+        RetroEvidence[] evidence = [.. old, Support(4, 3) with { At = renewed }];
+
+        // Act
+        DateTimeOffset? since = LearningLifecycle.AdoptedSince(LearningDirection.Conservative, evidence, new DateTimeOffset(2026, 6, 30, 0, 0, 0, TimeSpan.Zero));
+
+        // Assert
+        LearningLifecycle.Evaluate(LearningDirection.Conservative, old, lapse.AddTicks(-1)).Status.ShouldBe(LearningStatus.Adopted);
+        LearningLifecycle.Evaluate(LearningDirection.Conservative, old, lapse).Status.ShouldBe(LearningStatus.Retired);
+        since.ShouldBe(renewed);
+    }
+
+    [Fact]
+    public void GivenSupportThatLapsedTheDayBeforeALeapDay_WhenReadOnTheLeapDay_ThenItStaysLapsedAndTheAdoptionIsTheNewRun()
+    {
+        // Arrange: support at noon on 28 February 2026 lapses at noon on 28 February 2028. Subtracting 24 months
+        // from 29 February 2028 06:00 gives 28 February 2026 06:00, before the support, which would revive it.
+        DateTimeOffset filed = new(2026, 2, 28, 12, 0, 0, TimeSpan.Zero);
+        DateTimeOffset leapMorning = new(2028, 2, 29, 6, 0, 0, TimeSpan.Zero);
+        DateTimeOffset renewed = new(2028, 2, 29, 3, 0, 0, TimeSpan.Zero);
+        RetroEvidence[] old = [Support(1, 0) with { At = filed }, Support(2, 1) with { At = filed }, Support(3, 2) with { At = filed }];
+        RetroEvidence[] evidence = [.. old, Support(4, 3) with { At = renewed }];
+
+        // Act
+        LearningStatus onTheLeapDay = LearningLifecycle.Evaluate(LearningDirection.Conservative, old, leapMorning).Status;
+        DateTimeOffset? since = LearningLifecycle.AdoptedSince(LearningDirection.Conservative, evidence, leapMorning);
+
+        // Assert
+        LearningLifecycle.Evaluate(LearningDirection.Conservative, old, new DateTimeOffset(2028, 2, 28, 13, 0, 0, TimeSpan.Zero)).Status.ShouldBe(LearningStatus.Retired);
+        onTheLeapDay.ShouldBe(LearningStatus.Retired, "lapsed support never counts again");
+        since.ShouldBe(renewed);
+    }
+
+    [Fact]
+    public void GivenAnySupportTimeAndTwoReadTimes_WhenItHasLapsedAtTheEarlier_ThenItHasLapsedAtTheLaterAndTheStatusAgrees()
+    {
+        // Read times anywhere from 2023 to 2031, or within two days of a 29 February; support anywhere, or
+        // within two days of 24 months before such a read, where month clamping makes 28 February and
+        // 29 February less 24 months the same date. The later read is up to two days after the earlier one.
+        long from = new DateTimeOffset(2023, 1, 1, 0, 0, 0, TimeSpan.Zero).UtcTicks;
+        long to = new DateTimeOffset(2031, 1, 1, 0, 0, 0, TimeSpan.Zero).UtcTicks;
+        Gen<DateTimeOffset> anyTime = Gen.Long[from, to].Select(t => new DateTimeOffset(t, TimeSpan.Zero));
+        Gen<DateTimeOffset> nearLeapDay = Gen.Select(Gen.Bool.Select(b => b ? 2024 : 2028), Gen.Long[-2 * TimeSpan.TicksPerDay, 2 * TimeSpan.TicksPerDay])
+            .Select((year, offset) => new DateTimeOffset(year, 2, 29, 0, 0, 0, TimeSpan.Zero).AddTicks(offset));
+        Gen<DateTimeOffset> support = Gen.Frequency((1, anyTime), (3, nearLeapDay.Select(t => t.AddMonths(-LearningLifecycle.SupportLapseMonths))));
+        Gen<DateTimeOffset> read = Gen.Frequency((1, anyTime), (3, nearLeapDay));
+        Gen<(DateTimeOffset, DateTimeOffset, DateTimeOffset)> cases = Gen.Select(support, read, Gen.Long[0, 2 * TimeSpan.TicksPerDay])
+            .Select((at, earlier, step) => (at, earlier, earlier.AddTicks(step)));
+
+        cases.Sample((at, earlier, later) =>
+        {
+            RetroEvidence[] alone = [Support(1, 0) with { At = at }];
+
+            if (LearningLifecycle.HasLapsed(at, earlier))
+            {
+                LearningLifecycle.HasLapsed(at, later).ShouldBeTrue($"support at {at:o} lapsed at {earlier:o} but not at {later:o}");
+            }
+
+            if (at <= earlier)
+            {
+                (LearningLifecycle.Evaluate(LearningDirection.Conservative, alone, earlier).Status == LearningStatus.Retired)
+                    .ShouldBe(LearningLifecycle.HasLapsed(at, earlier));
+            }
+        }, iter: 20_000);
     }
 }

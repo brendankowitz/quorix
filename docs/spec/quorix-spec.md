@@ -334,7 +334,7 @@ A learning has a separate status in each context where it has been tested.
 | Hypothesis | One or two supporting retrospectives in this context | Shown, labelled unproven |
 | Adopted | Supporting retrospectives from at least 3 different owners, covering at least 3 different instruments or periods in this context, with weighted support at least twice contradiction | Returned first in prior art, with its evidence count |
 | Contested | Contradiction reaches half of support | Returned with a warning |
-| Retired | Contradiction exceeds support, or no supporting evidence for 24 months | Kept visible with the reason; never deleted |
+| Retired | Contradiction exceeds support, or no supporting evidence for 24 months (support dated t lapses at t plus 24 calendar months; 29 February lapses on 28 February) | Kept visible with the reason; never deleted |
 
 A permissive learning needs 6 owners instead of 3. No learning can change platform rules, quotas or safety limits.
 

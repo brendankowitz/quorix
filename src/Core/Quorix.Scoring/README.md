@@ -29,7 +29,7 @@ Pure scoring maths: per-claim log and Brier scores, peer, baseline and originali
 
 ## Rules worth knowing
 
-- **Learning lifecycle precedence** (first match wins): Untested (no counted evidence) → Retired (weighted contradiction above support, or no supporting retrospective in the last 24 months) → Contested (contradiction > 0 and 2 × contradiction ≥ support; the tie support = 2 × contradiction is Contested) → Adopted → Hypothesis (any other supported learning, including three or more supporting retrospectives that miss the adoption bar).
+- **Learning lifecycle precedence** (first match wins): Untested (no counted evidence) → Retired (weighted contradiction above support, or every supporting retrospective has lapsed: support dated t lapses at t plus 24 calendar months, `LearningLifecycle.SupportLapsesAt`, so 29 February lapses on 28 February two years on) → Contested (contradiction > 0 and 2 × contradiction ≥ support; the tie support = 2 × contradiction is Contested) → Adopted → Hypothesis (any other supported learning, including three or more supporting retrospectives that miss the adoption bar).
 - **Adoption coverage** counts distinct instruments or distinct periods, whichever is larger; a period is the UTC calendar quarter of the evidence date.
 - **Evidence hygiene:** zero-weight evidence and evidence dated after "as of" are ignored; a retrospective ID passed twice counts once when identical and is rejected when the copies differ.
 - **Comparable claims** share instrument and metric and overlap by at least half of the *longer* window, which makes the rule symmetric.
