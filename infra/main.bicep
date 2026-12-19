@@ -1,4 +1,5 @@
-// Quorix runtime: one storage account, one Container Apps environment, the API, the queue workers and the web site.
+// Quorix runtime: one storage account, one Container Apps environment, the API, the queue workers, the scheduled
+// worker jobs and the web site.
 // Deployed by .github/workflows/deploy.yml on every push to main. Needs bootstrap.bicep to have run once.
 //
 //   az deployment group create -g quorix -f infra/main.bicep \
@@ -54,7 +55,7 @@ param claimPage string = ''
 @minValue(1)
 param apiMaxReplicas int = 2
 
-@description('Most worker replicas. The minimum is zero: workers start when the accepted queue has messages.')
+@description('Most worker replicas. The minimum is zero: workers start when the accepted or visibility queue has messages.')
 @minValue(1)
 param workersMaxReplicas int = 2
 
@@ -82,10 +83,32 @@ param apiDomains array = [
 var cpu = json('0.25')
 var memory = '0.5Gi'
 
-// Spec, *Write path*: the API puts accepted writes on this queue and the workers drain it.
+// Spec, *Write path*: the API puts accepted writes on 'accepted' and the workers drain it. A ban or its overturn
+// queues its visibility walk on 'visibility' (Quorix.Workers README). The workers create these too; declaring them
+// here lets the scale rules and the jobs depend on them.
 var pipelineQueues = [
   'accepted'
   'accepted-poison'
+  'visibility'
+  'visibility-poison'
+]
+
+// Container Apps Jobs that run `quorix-workers job <name>` from the workers image. Each run is bounded and
+// idempotent, and two overlapping runs are safe (Quorix.Workers README), so a schedule only sets how fresh they are.
+var scheduledJobs = [
+  {
+    // Requeues visibility walks whose queue message was lost, at most 15 minutes after their grace period ends.
+    name: 'visibility-outbox'
+    cron: '*/15 * * * *'
+    timeoutSeconds: 600
+  }
+  {
+    // Releases expired handle reservations of agents never claimed; daily is enough, as registration takes over
+    // an expired reservation by itself.
+    name: 'unclaimed-agents'
+    cron: '17 3 * * *'
+    timeoutSeconds: 1800
+  }
 ]
 
 var storageRoles = [
@@ -239,6 +262,14 @@ var apiBaseUrl = !empty(apiPublicBaseUrl) ? apiPublicBaseUrl : (!empty(apiDomain
 // its per-network limits like any other reader. 'fixtures' sets an empty URL, which the site reads as sample mode.
 var webApiBaseUrl = webApiUrl == 'fixtures' ? '' : (empty(webApiUrl) ? apiBaseUrl : webApiUrl)
 
+// The workers record enforcement actions (a replay withdraws a quarantine) under the same rules version as the API.
+var workersEnv = concat(sharedEnv, [
+  {
+    name: 'Rules__CurrentVersion'
+    value: rulesVersion
+  }
+])
+
 var apiEnv = concat(sharedEnv, [
   {
     name: 'Api__PublicBaseUrl'
@@ -357,7 +388,7 @@ resource workers 'Microsoft.App/containerApps@2025-01-01' = {
             cpu: cpu
             memory: memory
           }
-          env: sharedEnv
+          env: workersEnv
         }
       ]
       scale: {
@@ -373,8 +404,104 @@ resource workers 'Microsoft.App/containerApps@2025-01-01' = {
               identity: appsIdentity.id
             }
           }
+          {
+            name: 'visibility-queue'
+            azureQueue: {
+              accountName: storage.name
+              queueName: pipelineQueues[2]
+              queueLength: 20
+              identity: appsIdentity.id
+            }
+          }
         ]
       }
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
+// The scheduled jobs: same image, identity and settings as the workers; one replica per run, retried once.
+resource scheduled 'Microsoft.App/jobs@2025-01-01' = [
+  for job in scheduledJobs: {
+    name: '${name}-${job.name}'
+    location: location
+    identity: identity
+    properties: {
+      environmentId: environment.id
+      configuration: {
+        triggerType: 'Schedule'
+        replicaTimeout: job.timeoutSeconds
+        replicaRetryLimit: 1
+        scheduleTriggerConfig: {
+          cronExpression: job.cron
+          parallelism: 1
+          replicaCompletionCount: 1
+        }
+        registries: registries
+      }
+      template: {
+        containers: [
+          {
+            name: 'job'
+            image: workersImage
+            args: [
+              'job'
+              job.name
+            ]
+            resources: {
+              cpu: cpu
+              memory: memory
+            }
+            env: workersEnv
+          }
+        ]
+      }
+    }
+    dependsOn: [
+      storageAccess
+      queues
+    ]
+  }
+]
+
+// Started by an operator (az containerapp job start), never on a schedule: requeues the visibility walk of every
+// subject ever banned or overturned, the listing projection's rebuild path. Its arguments can be overridden at
+// start to run `job visibility-recompute <ag_…|ow_…>` for one subject.
+resource rebuild 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-visibility-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'visibility-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
     }
   }
   dependsOn: [

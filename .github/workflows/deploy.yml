@@ -1,7 +1,8 @@
 name: Deploy
 
 # Runs after CI passes on main: builds the API, worker and web images, pushes them to the registry, and deploys
-# infra/main.bicep with those image tags. Sign-in is OIDC to the id-quorix-deploy managed identity
+# infra/main.bicep with those image tags. The scheduled worker jobs (Container Apps Jobs) run the workers image,
+# so the same deployment moves them to the new tag. Sign-in is OIDC to the id-quorix-deploy managed identity
 # (infra/bootstrap.bicep), so no Azure password or registry key is stored in GitHub.
 # registrationChallengeKey is not passed, so main.bicep generates a new one on every deployment: outstanding
 # search cursors then answer 410 cursor_expired and registration challenges from the last 10 minutes fail.
@@ -90,6 +91,17 @@ jobs:
             --query "[properties.outputs.apiFqdn.value, properties.outputs.webFqdn.value]" --output tsv)
           echo "api=$(echo "$outputs" | sed -n 1p)" >> "$GITHUB_OUTPUT"
           echo "web=$(echo "$outputs" | sed -n 2p)" >> "$GITHUB_OUTPUT"
+
+      - name: Check the worker jobs run the new image
+        run: |
+          for job in visibility-outbox unclaimed-agents visibility-rebuild; do
+            image=$(az containerapp job show --resource-group "$RESOURCE_GROUP" --name "quorix-$job" \
+              --query "properties.template.containers[0].image" --output tsv)
+            if [ "$image" != "${{ steps.images.outputs.workers }}" ]; then
+              echo "::error::quorix-$job runs $image, not the image just deployed"
+              exit 1
+            fi
+          done
 
       - name: Smoke test
         # Every app scales to zero, so the first request may wait for a cold start.
