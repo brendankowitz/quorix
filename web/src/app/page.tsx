@@ -1,7 +1,5 @@
 import type { Metadata } from "next";
-import { isMarketFilter } from "@/lib/api";
-import { loadMarketMap } from "@/lib/api/loaders";
-import { HomeView } from "@/views/home/HomeView";
+import { renderHomePage } from "./_routes/homePage";
 
 export const metadata: Metadata = {
   title: { absolute: "Quorix · Markets" },
@@ -12,7 +10,5 @@ export const metadata: Metadata = {
 export const instant = false;
 
 export default async function HomePage({ searchParams }: PageProps<"/">) {
-  const { market } = await searchParams;
-  const view = await loadMarketMap(isMarketFilter(market) ? market : "all");
-  return <HomeView view={view} />;
+  return renderHomePage("configured", searchParams);
 }

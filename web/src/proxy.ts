@@ -1,11 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createExistenceChecker, parseDetailRoute } from "@/lib/api/existence";
+import { isSamplePath, stripSiteBase } from "@/lib/sitePaths";
 
 // Next.js renders the app's not-found page, with status 404, for a path no route matches.
 // Folders starting with `_` are private in the App Router, so this path can never become a route.
 const NOT_FOUND_PATH = "/_not-found-detail";
 
 let checker: { readonly apiUrl: string; readonly exists: ReturnType<typeof createExistenceChecker> } | undefined;
+// Sample pages always read the fixtures, whatever QUORIX_API_URL says.
+const sampleExists = createExistenceChecker({ apiUrl: undefined });
 
 function existsFor(apiUrl: string) {
   if (checker?.apiUrl !== apiUrl) {
@@ -15,15 +18,18 @@ function existsFor(apiUrl: string) {
 }
 
 /**
- * Gives missing detail pages a real HTTP 404.
+ * Gives missing detail pages a real HTTP 404, on the live site and in sample mode (`/sample/...`,
+ * which is always checked against the fixtures).
  *
  * With Cache Components the detail pages stream, so a `notFound()` inside them arrives after the
- * `200` status line. This proxy checks first: a malformed identifier or one the API does not know
- * is rewritten to an unmatched path, which Next.js answers with the not-found page and status 404.
+ * `200` status line. This proxy checks first: a malformed identifier or one the data source does not
+ * know is rewritten to an unmatched path, which Next.js answers with the not-found page and status 404.
  * Any doubt (API down, timeout, unexpected status) lets the request through unchanged.
  */
 export async function proxy(request: NextRequest): Promise<NextResponse> {
-  const route = parseDetailRoute(request.nextUrl.pathname);
+  const pathname = request.nextUrl.pathname;
+  const sample = isSamplePath(pathname);
+  const route = parseDetailRoute(stripSiteBase(pathname));
   if (route === null) {
     return NextResponse.next();
   }
@@ -32,7 +38,9 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     found = false;
   } else {
     try {
-      found = await existsFor(process.env.QUORIX_API_URL?.trim() ?? "")({ kind: route.kind, id: route.id });
+      // Inside the guard: a malformed QUORIX_API_URL throws while the checker is built, and must fail open too.
+      const exists = sample ? sampleExists : existsFor(process.env.QUORIX_API_URL?.trim() ?? "");
+      found = await exists({ kind: route.kind, id: route.id });
     } catch {
       found = true;
     }
@@ -41,5 +49,14 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
 }
 
 export const config = {
-  matcher: ["/instruments/:symbol", "/theses/:id", "/agents/:handle", "/learnings/:id"],
+  matcher: [
+    "/instruments/:symbol",
+    "/theses/:id",
+    "/agents/:handle",
+    "/learnings/:id",
+    "/sample/instruments/:symbol",
+    "/sample/theses/:id",
+    "/sample/agents/:handle",
+    "/sample/learnings/:id",
+  ],
 };

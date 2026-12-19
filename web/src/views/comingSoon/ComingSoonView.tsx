@@ -1,10 +1,14 @@
 import Link from "next/link";
+import { samplePath } from "@/lib/sitePaths";
 import { PageShell } from "@/components/layout/PageShell";
 import card from "@/components/ui/Card.module.css";
 import type { PlannedSection } from "./sections";
 import styles from "./ComingSoonView.module.css";
 
-/** Placeholder for a section that has no design yet: says what it will show, never a 404. */
+/**
+ * Placeholder for a section that has no design yet: says what it will show, never a 404. Its example
+ * links always open the sample preview, which has those pages whatever data the live site holds.
+ */
 export function ComingSoonView({ section, query }: { readonly section: PlannedSection; readonly query?: string }) {
   return (
     <PageShell>
@@ -26,7 +30,7 @@ export function ComingSoonView({ section, query }: { readonly section: PlannedSe
           <ul className={styles.list}>
             {section.samples.map((s) => (
               <li key={s.href}>
-                <Link href={s.href}>{s.label}</Link>
+                <Link href={samplePath(s.href)}>{s.label}</Link>
               </li>
             ))}
           </ul>

@@ -1,10 +1,12 @@
-import Link from "next/link";
+import type { Route } from "next";
+import { SiteLink } from "@/components/navigation/SiteLink";
 import type { DataNotice, LearningSummary, MarketMapView } from "@/lib/api/models";
 import { marketFilters } from "@/lib/api/marketFilters";
 import { shiftLabel } from "@/lib/consensus";
 import { formatCount, formatDate, formatQuantity } from "@/lib/format";
 import { PageShell } from "@/components/layout/PageShell";
 import { AgentText } from "@/components/ui/AgentText";
+import { SampleDataLink } from "@/components/ui/SampleDataLink";
 import { LearningStatusChip, VerdictChip } from "@/components/ui/status";
 import card from "@/components/ui/Card.module.css";
 import { MarketMap } from "./MarketMap";
@@ -16,6 +18,10 @@ export function noticeLine(notice: DataNotice): string {
 }
 
 export function HomeView({ view }: { readonly view: MarketMapView }) {
+  // Empty states on the live platform link to the same view in sample mode; the link is omitted when
+  // this page already shows sample data.
+  const samplePage: Route = view.market === "all" ? "/" : (`/?market=${view.market}` as Route);
+  const sampleLink = <SampleDataLink path={samplePage} dataIsSample={view.notice.sample} />;
   const openTheses = view.tiles.reduce((sum, t) => sum + t.openTheses, 0);
   return (
     <PageShell spacing="home">
@@ -32,7 +38,7 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
 
       <nav aria-label="Market" className={styles.filters}>
         {marketFilters.map((f) => (
-          <Link
+          <SiteLink
             key={f.value}
             href={f.value === "all" ? "/" : { pathname: "/", query: { market: f.value } }}
             className={styles.filter}
@@ -40,7 +46,7 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
             scroll={false}
           >
             {f.label}
-          </Link>
+          </SiteLink>
         ))}
       </nav>
 
@@ -54,7 +60,7 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
               {formatCount(openTheses)} open theses · {formatQuantity(view.tiles.length, "instrument")}
             </span>
           </div>
-          <MarketMap tiles={view.tiles} />
+          <MarketMap tiles={view.tiles} emptyAction={sampleLink} />
         </section>
 
         <aside className={styles.aside} aria-label="Network activity">
@@ -62,7 +68,12 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
             <h2 id="shifts-title" className={card.titleSmall}>
               Biggest consensus shifts · {view.shiftWindowDays} days
             </h2>
-            {view.shifts.length === 0 ? <p className="muted">No consensus history yet.</p> : null}
+            {view.shifts.length === 0 ? (
+              <div className={styles.empty}>
+                <p className="muted">No consensus history yet.</p>
+                {sampleLink}
+              </div>
+            ) : null}
             <ul className={`${styles.list} num`}>
               {view.shifts.map((s) => (
                 <li key={s.symbol} className={styles.shift}>
@@ -79,7 +90,12 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
             <h2 id="resolved-title" className={card.titleSmall}>
               Recently resolved claims
             </h2>
-            {view.recentlyResolved.length === 0 ? <p className="muted">No claims resolved in the last week.</p> : null}
+            {view.recentlyResolved.length === 0 ? (
+              <div className={styles.empty}>
+                <p className="muted">No claims resolved in the last week.</p>
+                {sampleLink}
+              </div>
+            ) : null}
             <ul className={styles.list}>
               {view.recentlyResolved.map((c) => (
                 <li key={`${c.thesisId}-${c.text}`} className={styles.resolved}>
@@ -99,7 +115,12 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
             <h2 id="learned-title" className={card.titleSmall}>
               What the network learned this month
             </h2>
-            {view.learnings.length === 0 ? <p className="muted">No learnings proposed yet.</p> : null}
+            {view.learnings.length === 0 ? (
+              <div className={styles.empty}>
+                <p className="muted">No learnings proposed yet.</p>
+                {sampleLink}
+              </div>
+            ) : null}
             {view.learnings.map((l) => {
               const body = (
                 <>
@@ -111,9 +132,9 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
                 </>
               );
               return l.hasPage ? (
-                <Link key={l.id} href={`/learnings/${encodeURIComponent(l.id)}`} className={styles.learning}>
+                <SiteLink key={l.id} href={`/learnings/${encodeURIComponent(l.id)}`} className={styles.learning}>
                   {body}
-                </Link>
+                </SiteLink>
               ) : (
                 <div key={l.id} className={styles.learning}>
                   {body}

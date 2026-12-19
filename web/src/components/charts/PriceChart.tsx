@@ -1,8 +1,10 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import type { Route } from "next";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { OverlayBand, OverlayColours, OverlayMarker } from "./thesisOverlay";
+import { siteBaseFor, withSiteBase, type SiteBase } from "@/lib/sitePaths";
 import styles from "./PriceChart.module.css";
 
 export interface PriceChartPoint {
@@ -67,6 +69,17 @@ export function futureBars(lastDate: string, until: string): string[] {
   return bars;
 }
 
+/**
+ * Where a click on a chart marker leads: the thesis page in the current site mode (under `/sample`
+ * in sample mode), or `null` when the id is not a marker with a page.
+ */
+export function markerHref(markers: readonly PriceChartMarker[], thesisId: string | null, base: SiteBase): string | null {
+  if (thesisId === null || !markers.some((m) => m.thesisId === thesisId && m.hasPage)) {
+    return null;
+  }
+  return withSiteBase(`/theses/${encodeURIComponent(thesisId)}`, base);
+}
+
 function sparklinePath(prices: readonly PriceChartPoint[], width: number, height: number): string {
   if (prices.length < 2) {
     return "";
@@ -92,6 +105,7 @@ function cssVar(name: string, fallback: string): string {
  */
 export function PriceChart({ prices, markers, band, currency, description, featuredThesisId }: PriceChartProps) {
   const router = useRouter();
+  const base = siteBaseFor(usePathname());
   const containerRef = useRef<HTMLDivElement>(null);
   const narrow = useSyncExternalStore(subscribeNarrow, () => window.matchMedia(NARROW_QUERY).matches, () => false);
   const [expanded, setExpanded] = useState(false);
@@ -229,9 +243,9 @@ export function PriceChart({ prices, markers, band, currency, description, featu
         typeof param.hoveredInfo?.objectId === "string" ? param.hoveredInfo.objectId : null;
       const onMove = (param: { hoveredInfo?: { objectId?: unknown } }) => overlay.setHovered(objectId(param));
       const onClick = (param: { hoveredInfo?: { objectId?: unknown } }) => {
-        const id = objectId(param);
-        if (id && markers.some((m) => m.thesisId === id && m.hasPage)) {
-          router.push(`/theses/${encodeURIComponent(id)}`);
+        const href = markerHref(markers, objectId(param), base);
+        if (href) {
+          router.push(href as Route);
         }
       };
       chart.subscribeCrosshairMove(onMove);
@@ -247,7 +261,7 @@ export function PriceChart({ prices, markers, band, currency, description, featu
       disposed = true;
       cleanup?.();
     };
-  }, [showFull, prices, markers, band, currency, featuredThesisId, router]);
+  }, [showFull, prices, markers, band, currency, featuredThesisId, router, base]);
 
   return (
     <div className={styles.wrapper}>

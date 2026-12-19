@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { SiteLink } from "@/components/navigation/SiteLink";
 
 // Shown when a page's data cannot be loaded, typically because the Quorix API is unreachable.
 // The digest lets operators find the server log entry without showing internals to readers.
@@ -23,7 +23,7 @@ export default function ErrorPage({ error, retry }: { error: unknown; retry: () 
           <button type="button" onClick={() => retry()} style={{ background: "none", border: 0, padding: 0, color: "var(--qx-accent)", textDecoration: "underline", cursor: "pointer" }}>
             Try again
           </button>
-          <Link href="/">Back to the market map</Link>
+          <SiteLink href="/">Back to the market map</SiteLink>
         </p>
       </section>
     </main>

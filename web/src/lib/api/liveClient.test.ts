@@ -29,7 +29,7 @@ const headerOf = (call: FetchArgs | undefined, name: string) => new Headers(call
 
 describe("live client", () => {
   it("is chosen when QUORIX_API_URL is set", () => {
-    expect(getQuorixApi({ QUORIX_API_URL: "https://api.example.test" }).mode).toBe("live");
+    expect(getQuorixApi("configured", { QUORIX_API_URL: "https://api.example.test" }).mode).toBe("live");
   });
 
   it("calls the versioned view endpoints with encoded path segments", async () => {
