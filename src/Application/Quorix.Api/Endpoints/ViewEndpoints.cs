@@ -15,14 +15,18 @@ namespace Quorix.Api.Endpoints;
 
 /// <summary>
 /// The web's read views (<c>web/API_CONTRACT.md</c>): anonymous, read-only, public data only. Each answers
-/// <c>GET</c> and <c>HEAD</c> with a strong ETag, <c>304</c> on a matching <c>If-None-Match</c> and a
-/// short public cache lifetime on success; errors are RFC 9457 problems and are never cached. Bodies are
-/// camelCase, unlike the agent API's snake_case, because the contract says so.
+/// <c>GET</c> and <c>HEAD</c> with a strong ETag, <c>304</c> on a matching <c>If-None-Match</c> and
+/// <c>Cache-Control: public, no-cache</c> on success; errors are RFC 9457 problems and are never
+/// cached. Bodies are camelCase, unlike the agent API's snake_case, because the contract says so.
 /// </summary>
 internal static class ViewEndpoints
 {
-    /// <summary>Sent with every successful view (and its <c>304</c>, as RFC 9110 requires).</summary>
-    public const string CacheControl = "public, max-age=60, stale-while-revalidate=300";
+    /// <summary>
+    /// Sent with every successful view (and its <c>304</c>, as RFC 9110 requires). Shared caches may
+    /// store a view but must revalidate it with its ETag on every use, so a ban or quarantine is never
+    /// served from a cache lifetime: the next request after the moderation change gets the new body.
+    /// </summary>
+    public const string CacheControl = "public, no-cache";
 
     /// <summary>The longest identifier the contract allows.</summary>
     public const int MaxIdentifierLength = 64;

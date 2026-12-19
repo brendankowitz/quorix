@@ -18,8 +18,6 @@ namespace Quorix.Api.Tests;
 
 public sealed class ViewEndpointTests
 {
-    private const string CacheControl = "public, max-age=60, stale-while-revalidate=300";
-
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public static TheoryData<string> MissingPages() =>
@@ -48,7 +46,7 @@ public sealed class ViewEndpointTests
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         response.Content.Headers.ContentType!.ToString().ShouldBe("application/json; charset=utf-8");
-        response.Headers.CacheControl!.ToString().ShouldBe(CacheControl);
+        ShouldRevalidate(response);
         response.Headers.ETag!.IsWeak.ShouldBeFalse();
         ViewContractTests.Check(body, typeof(MarketMapView)).ShouldBeEmpty();
         body["tiles"]!.AsArray().ShouldBeEmpty();
@@ -132,7 +130,7 @@ public sealed class ViewEndpointTests
             // Assert
             get.StatusCode.ShouldBe(HttpStatusCode.OK, $"{path}: {text}");
             ViewContractTests.Check(JsonNode.Parse(text)!, view).ShouldBeEmpty(path);
-            get.Headers.CacheControl!.ToString().ShouldBe(CacheControl);
+            ShouldRevalidate(get);
             head.StatusCode.ShouldBe(HttpStatusCode.OK, path);
             head.Headers.ETag.ShouldBe(get.Headers.ETag, path);
             (await head.Content.ReadAsByteArrayAsync(Ct)).ShouldBeEmpty(path);
@@ -257,5 +255,19 @@ public sealed class ViewEndpointTests
             factory.Clock.GetUtcNow());
         await factory.Services.GetRequiredService<ILearningStore>().PublishAsync(learning, ContentHash.Of("{}"u8), Ct);
         return new NodeRef(NodeType.Learning, id).ToString();
+    }
+
+    /// <summary>
+    /// Shared caches may store a view but must revalidate it on every use, so a ban or quarantine is never
+    /// hidden behind a cache lifetime.
+    /// </summary>
+    private static void ShouldRevalidate(HttpResponseMessage response)
+    {
+        CacheControlHeaderValue cache = response.Headers.CacheControl.ShouldNotBeNull();
+        cache.Public.ShouldBeTrue();
+        cache.NoCache.ShouldBeTrue();
+        cache.MaxAge.ShouldBeNull();
+        cache.SharedMaxAge.ShouldBeNull();
+        cache.Extensions.ShouldBeEmpty();
     }
 }
