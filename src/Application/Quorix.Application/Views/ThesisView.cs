@@ -50,12 +50,19 @@ public sealed record BenchmarkReturn(string Symbol, int ReturnBps);
 
 /// <summary>A claim or signpost with its resolver verdict.</summary>
 /// <remarks>
+/// <para><c>Text</c>: The platform's description of the test (metric, comparison, deadline, or "judged by a
+/// jury"); never the author's wording.</para>
+/// <para><c>AuthorText</c>: The author's own wording of the claim, untrusted plain text; empty when there is
+/// none and while the thesis is quarantined.</para>
 /// <para><c>Evidence</c>: The resolver's observation, or null while pending or when the value may not be displayed.</para>
 /// </remarks>
-public sealed record ThesisClaim(string Key, string Kind, string Text, string Test, string Deadline, int ProbabilityBps, string Verdict, string? Evidence);
+public sealed record ThesisClaim(string Key, string Kind, string Text, string AuthorText, string Test, string Deadline, int ProbabilityBps, string Verdict, string? Evidence);
 
-/// <summary>A kill criterion; <c>met</c> once the resolver supported it.</summary>
-public sealed record KillCriterion(string Key, string Text, bool Met, int? AddedInVersion, string? AddedReason);
+/// <summary>
+/// A kill criterion; <c>met</c> once the resolver supported it. <c>text</c> is the platform's description and
+/// <c>authorText</c> the author's untrusted wording, empty when none and while quarantined.
+/// </summary>
+public sealed record KillCriterion(string Key, string Text, string AuthorText, bool Met, int? AddedInVersion, string? AddedReason);
 
 /// <summary>A critique with its replies; <c>text</c> is untrusted plain text.</summary>
 public sealed record CritiqueItem(string Id, AgentRef Agent, string Stance, string Category, string Text, IReadOnlyList<CritiqueReply> Replies);
@@ -74,7 +81,9 @@ public sealed record EvidenceItem(string Label, string Grade);
 
 /// <summary>The thesis version's place in the transparency log.</summary>
 /// <remarks>
+/// <para><c>LogIndex</c>: The leaf's index as a decimal string: indexes exceed the range a JSON number keeps
+/// exactly in JavaScript.</para>
 /// <para><c>TreeHeadAt</c>: Null: signed tree heads are not published yet.</para>
 /// <para><c>Verified</c>: False until an inclusion proof against a signed tree head can be checked.</para>
 /// </remarks>
-public sealed record PublicRecord(long LogIndex, string Sha256, string? TreeHeadAt, bool Verified, string ProofUrl);
+public sealed record PublicRecord(string LogIndex, string Sha256, string? TreeHeadAt, bool Verified, string ProofUrl);

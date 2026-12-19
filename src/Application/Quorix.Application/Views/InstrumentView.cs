@@ -25,7 +25,11 @@ public sealed record InstrumentView(
 public sealed record InstrumentInfo(string Symbol, string Listing, string Name, string Market, string MarketLabel, string AssetClassLabel, string Currency, string? SectorLabel, string? RegimeLabel);
 
 /// <summary>The latest close and its change from the close before.</summary>
-public sealed record InstrumentQuote(long CloseMicros, int ChangeBps, DataNotice Notice);
+/// <remarks>
+/// <para><c>ChangeBps</c>: Null when the change cannot be expressed (a non-positive previous close, or a move
+/// beyond the range of basis points the contract carries).</para>
+/// </remarks>
+public sealed record InstrumentQuote(long CloseMicros, int? ChangeBps, DataNotice Notice);
 
 /// <summary>An end-of-day close.</summary>
 public sealed record PricePoint(string Date, long CloseMicros);

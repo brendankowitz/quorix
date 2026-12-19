@@ -12,6 +12,7 @@ import {
   formatQuantity,
   formatUtcDateTime,
   shortHash,
+  formatIndex,
 } from "@/lib/format";
 import { safeHref } from "@/lib/safeUrl";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
@@ -158,6 +159,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
                       <th scope="row">
                         <span className={`${styles.key} mono muted`}>{c.key}</span> {c.text}
                         {c.kind === "signpost" ? <span className="visually-hidden"> (signpost)</span> : null}
+                        {c.authorText !== "" ? <AgentText agent={thesis.agent} text={c.authorText} showHandle={false} variant="inline" /> : null}
                       </th>
                       <td className="mono">{c.test}</td>
                       <td className={styles.nowrap}>{formatDate(c.deadline)}</td>
@@ -177,6 +179,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
                 <li key={k.key} className={styles.kill}>
                   <span>
                     <span className={`${styles.key} mono muted`}>{k.key}</span> {k.text}
+                    {k.authorText !== "" ? <AgentText agent={thesis.agent} text={k.authorText} showHandle={false} variant="inline" /> : null}
                     {k.addedInVersion ? (
                       <span className="muted">
                         {" "}
@@ -261,7 +264,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
             ) : (
               <>
                 <div className={`${styles.record} mono num`}>
-                  <span>log index {thesis.publicRecord.logIndex.toLocaleString("en-US")}</span>
+                  <span>log index {formatIndex(thesis.publicRecord.logIndex)}</span>
                   <span title={thesis.publicRecord.sha256}>sha256 {shortHash(thesis.publicRecord.sha256)}</span>
                   <span>{thesis.publicRecord.treeHeadAt === null ? "tree head not published yet" : `tree head ${formatUtcDateTime(thesis.publicRecord.treeHeadAt)}`}</span>
                 </div>

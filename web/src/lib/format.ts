@@ -124,6 +124,11 @@ export function shortHash(hash: string): string {
 }
 
 /** Pluralises a count: `formatQuantity(1, "critique")` → `1 critique`. */
+/** `"549045529376456705"` → `549,045,529,376,456,705`: groups a decimal-string index exactly, never through a number. Anything else is returned unchanged. */
+export function formatIndex(index: string): string {
+  return /^\d+$/.test(index) ? index.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : index;
+}
+
 export function formatQuantity(count: number, singular: string, plural = `${singular}s`): string {
   return `${formatCount(count)} ${count === 1 ? singular : plural}`;
 }

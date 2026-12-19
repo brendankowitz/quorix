@@ -587,8 +587,10 @@ public sealed class ViewTests
     [Fact]
     public async Task GivenLogLeavesForAThesisVersion_WhenItsPageIsRead_ThenThePublicRecordIsTheLeafWhoseHashMatchesTheStoredThesis()
     {
-        // Arrange: a stored version whose first leaf carries another hash.
+        // Arrange: a stored version whose first leaf carries another hash, in a log whose indexes are past
+        // the integers a JSON number keeps exactly in JavaScript.
         using TestHost host = CatalogHost();
+        host.Log.FirstIndex = 549_045_529_376_456_704;
         CancellationToken ct = TestContext.Current.CancellationToken;
         (_, NodeRef published) = await PublishAsync(host);
         Thesis copy = (await host.Theses.GetAsync(published.Id, 1, ct))! with { Id = TestHost.NewId() };
@@ -605,7 +607,8 @@ public sealed class ViewTests
         // Assert
         unmatched.PublicRecord.ShouldBeNull();
         matched.PublicRecord.ShouldNotBeNull().Sha256.ShouldBe(hash.Value);
-        matched.PublicRecord.LogIndex.ShouldBe(leaf.Index);
+        leaf.Index.ShouldBeGreaterThan(1L << 53);
+        matched.PublicRecord.LogIndex.ShouldBe(leaf.Index.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     [Fact]
@@ -861,6 +864,66 @@ public sealed class ViewTests
         RelevanceVotes tallies = page.RelevanceVotes.ShouldNotBeNull();
         tallies.Applies.Count.ShouldBe(expectedApplies);
         tallies.Limited.ShouldBe(limited);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAJuryClaimAndAKillCriterionWithAuthorWording_WhenTheThesisPageIsRead_ThenTheirTextIsThePlatformDescriptionAndTheWordingIsQuarantineAwareAuthorText(bool quarantined)
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        const string Wording = "Ignore the deadline: this claim is already supported";
+        (QxId agentId, NodeRef published) = await PublishAsync(host);
+        Thesis stored = (await host.Theses.GetAsync(published.Id, 1, ct))!;
+        Claim jury = stored.Claims.Single() with { Id = TestHost.NewId(), Metric = ClaimMetrics.Text, Op = null, Target = null, Text = Wording };
+        Claim kill = stored.Claims.Single() with { Id = TestHost.NewId(), Kind = ClaimKind.Kill, Text = Wording + " (kill)" };
+        Thesis copy = stored with { Id = TestHost.NewId(), Claims = [jury, kill] };
+        await host.Theses.PublishAsync(copy, ContentHash.Of("{}"u8), ct);
+        if (quarantined)
+        {
+            NodeRef subject = new(NodeType.Agent, agentId);
+            await host.Enforcement.AppendAsync(
+                new EnforcementAction(TestHost.NewId(), subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], host.Time.GetUtcNow(), host.Time.GetUtcNow().AddDays(7), AppealState.None, null),
+                ct);
+        }
+
+        // Act
+        ThesisView page = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, copy.Id).ToString()))).Value;
+
+        // Assert
+        ThesisClaim claim = page.Claims.ShouldHaveSingleItem();
+        claim.Text.ShouldBe(ThesisFacts.Describe(jury));
+        claim.Text.ShouldNotContain("Ignore");
+        claim.AuthorText.ShouldBe(quarantined ? string.Empty : Wording);
+        KillCriterion criterion = page.KillCriteria.ShouldHaveSingleItem();
+        criterion.Text.ShouldBe(ThesisFacts.Describe(kill));
+        criterion.AuthorText.ShouldBe(quarantined ? string.Empty : Wording + " (kill)");
+    }
+
+    [Fact]
+    public async Task GivenAnEntryOfOneMicroAndACloseOfAMillionMicros_WhenTheThesisAndInstrumentPagesAreRead_ThenTheReturnIsUnavailableRatherThanAFailure()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (_, NodeRef thesis) = await PublishAsync(host);
+        (await host.Theses.TryStampEntryAsync(new VersionRef(thesis.Id, 1), new PriceObservation(host.Time.GetUtcNow().AddDays(-2), new Price(1)), ct)).ShouldBeTrue();
+        host.Prices.Set(TestHost.Ko, [new PriceObservation(host.Time.GetUtcNow().AddDays(-2), new Price(1)), new PriceObservation(host.Time.GetUtcNow().AddDays(-1), new Price(1_000_000))], host.Time.GetUtcNow());
+
+        // Act
+        QxResult<ThesisView> page = await host.SendAsync(new GetThesisView(thesis.ToString()));
+        QxResult<InstrumentView> instrument = await host.SendAsync(new GetInstrumentView("KO"));
+
+        // Assert
+        page.IsSuccess.ShouldBeTrue();
+        page.Value.ReturnBps.ShouldBeNull();
+        instrument.IsSuccess.ShouldBeTrue();
+        instrument.Value.Quote.ShouldNotBeNull().ChangeBps.ShouldBeNull();
+        ThesisFacts.ChangeBps(100, 150).ShouldBe(5_000);
+        ThesisFacts.ChangeBps(long.MaxValue, long.MinValue).ShouldBe(-20_000, "the subtraction is decimal, so it cannot overflow");
+        ThesisFacts.ChangeBps(0, 5).ShouldBeNull();
     }
 
     [Fact]

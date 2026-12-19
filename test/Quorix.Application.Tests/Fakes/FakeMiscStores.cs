@@ -64,6 +64,9 @@ internal sealed class FakeTransparencyLog : ITransparencyLog
 
     public IReadOnlyList<TransparencyLogEntry> All { get { lock (_gate) { return [.. _entries]; } } }
 
+    /// <summary>The index of the first leaf; a real log's indexes run past JavaScript's safe integers.</summary>
+    public long FirstIndex { get; set; }
+
     /// <summary>How many of the next single-leaf appends fail before writing anything.</summary>
     public int FailNext { get; set; }
 
@@ -107,7 +110,7 @@ internal sealed class FakeTransparencyLog : ITransparencyLog
             return existing;
         }
 
-        TransparencyLogEntry entry = new(_entries.Count, leaf.Node, leaf.Version, leaf.Hash, appendedAt);
+        TransparencyLogEntry entry = new(FirstIndex + _entries.Count, leaf.Node, leaf.Version, leaf.Hash, appendedAt);
         _entries.Add(entry);
         return entry;
     }

@@ -33,7 +33,7 @@ export function chartMarkers(markers: readonly ThesisMarker[]): PriceChartMarker
 export function InstrumentView({ view }: { readonly view: InstrumentData }) {
   const { instrument, quote, consensus } = view;
   const currency = instrument.currency;
-  const up = quote !== null && quote.changeBps >= 0;
+  const up = quote !== null && (quote.changeBps ?? 0) >= 0;
   const notice = quote === null ? null : `End-of-day close · ${formatDate(quote.notice.asOf)}${quote.notice.sample ? " · sample data" : ""}`;
   const marketHref = instrument.market === "US" ? { pathname: "/", query: { market: "us" } } : "/";
   const featured = view.bullTheses[0]?.id ?? null;
@@ -74,9 +74,11 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
           <div className={styles.quote}>
             <div className={`${styles.price} num`}>
               {formatPrice(quote.closeMicros, currency)}{" "}
-              <span className={up ? styles.up : styles.down}>
-                {up ? "▲" : "▼"} {formatPercent(Math.abs(quote.changeBps), 1)}
-              </span>
+              {quote.changeBps === null ? null : (
+                <span className={up ? styles.up : styles.down}>
+                  {up ? "▲" : "▼"} {formatPercent(Math.abs(quote.changeBps), 1)}
+                </span>
+              )}
             </div>
             <div className={`${styles.notice} mono num`}>{notice}</div>
           </div>

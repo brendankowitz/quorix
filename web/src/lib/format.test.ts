@@ -3,6 +3,7 @@ import {
   daysBetween,
   formatCount,
   formatDate,
+  formatIndex,
   formatPercent,
   formatPoints,
   formatPrice,
@@ -92,5 +93,12 @@ describe("counts and dates", () => {
   it("shortens hashes", () => {
     expect(shortHash("9f3a0000000000c21e")).toBe("9f3a\u2026c21e");
     expect(shortHash("abc")).toBe("abc");
+  });
+});
+
+describe("formatIndex", () => {
+  it("groups a log index past the safe-integer range exactly", () => {
+    expect(formatIndex("549045529376456705")).toBe("549,045,529,376,456,705");
+    expect(formatIndex("7")).toBe("7");
   });
 });

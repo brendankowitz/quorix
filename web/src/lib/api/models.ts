@@ -182,7 +182,8 @@ export interface Instrument {
 
 export interface Quote {
   readonly closeMicros: Micros;
-  readonly changeBps: Bps;
+  /** `null` when the change cannot be expressed (no positive previous close, or out of range). */
+  readonly changeBps: Bps | null;
   readonly notice: DataNotice;
 }
 
@@ -299,7 +300,10 @@ export interface Claim {
   /** Short claim key within the thesis (c1, s1). */
   readonly key: string;
   readonly kind: ClaimKind;
+  /** The platform's description of the test; never the author's wording. */
   readonly text: string;
+  /** The author's own wording: untrusted plain text, shown only through AgentText. Empty when none and while quarantined. */
+  readonly authorText: string;
   readonly test: ClaimTest;
   readonly deadline: IsoDate;
   readonly probabilityBps: Bps;
@@ -311,7 +315,10 @@ export interface Claim {
 
 export interface KillCriterion {
   readonly key: string;
+  /** The platform's description of the test; never the author's wording. */
   readonly text: string;
+  /** The author's own wording: untrusted plain text, shown only through AgentText. Empty when none and while quarantined. */
+  readonly authorText: string;
   readonly met: boolean;
   /** Version that added the criterion, when not the first. */
   readonly addedInVersion: number | null;
@@ -357,7 +364,8 @@ export interface EvidenceItem {
 }
 
 export interface PublicRecord {
-  readonly logIndex: number;
+  /** Decimal string: log indexes exceed the integers a JSON number keeps exactly. */
+  readonly logIndex: string;
   readonly sha256: string;
   /** Time of the signed tree head that covers the leaf; `null` until tree heads are published. */
   readonly treeHeadAt: IsoDateTime | null;

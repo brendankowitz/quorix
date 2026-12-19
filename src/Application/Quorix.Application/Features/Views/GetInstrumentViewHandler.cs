@@ -120,9 +120,7 @@ public sealed class GetInstrumentViewHandler(
     private static InstrumentQuote Quote(IReadOnlyList<PriceObservation> closes, DateTimeOffset now)
     {
         PriceObservation last = closes[^1];
-        int change = closes.Count < 2 || closes[^2].Close.Micros == 0
-            ? 0
-            : (int)Math.Round((last.Close.Micros - closes[^2].Close.Micros) * 10_000m / closes[^2].Close.Micros, MidpointRounding.AwayFromZero);
+        int? change = closes.Count < 2 ? 0 : ThesisFacts.ChangeBps(closes[^2].Close.Micros, last.Close.Micros);
         return new InstrumentQuote(last.Close.Micros, change, new DataNotice(ThesisFacts.Date(last.At), "end_of_day", Sample: false));
     }
 

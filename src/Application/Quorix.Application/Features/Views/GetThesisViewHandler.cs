@@ -61,9 +61,7 @@ public sealed class GetThesisViewHandler(
 
         PriceObservation? entry = await theses.EntryAsync(thesis, cancellationToken);
         PriceObservation? latest = (await prices.ClosesAsync(thesis.Instrument, now.AddDays(-14), now, cancellationToken)) is { Count: > 0 } closes ? closes[^1] : null;
-        int? returnBps = entry is { Close.Micros: > 0 } e && latest is { } l
-            ? (int)Math.Round((l.Close.Micros - e.Close.Micros) * 10_000m / e.Close.Micros, MidpointRounding.AwayFromZero)
-            : null;
+        int? returnBps = entry is { } e && latest is { } l ? ThesisFacts.ChangeBps(e.Close.Micros, l.Close.Micros) : null;
 
         string status = ThesisFacts.IsKilled(thesis, verdicts) ? "closed" : now >= thesis.ExpiresAt ? "expired" : "open";
         List<ThesisClaim> claims = [];
@@ -75,7 +73,8 @@ public sealed class GetThesisViewHandler(
             claims.Add(new ThesisClaim(
                 key,
                 claim.Kind == ClaimKind.Signpost ? "signpost" : "claim",
-                Text(claim, hidden),
+                ThesisFacts.Describe(claim),
+                AuthorText(claim, hidden),
                 Test(claim),
                 ThesisFacts.Date(ThesisFacts.DeadlineDate(claim)),
                 claim.Probability.BasisPoints,
@@ -88,7 +87,8 @@ public sealed class GetThesisViewHandler(
         [
             .. thesis.KillCriteria.Select(k => new KillCriterion(
                 $"k{++killKeys}",
-                Text(k, hidden),
+                ThesisFacts.Describe(k),
+                AuthorText(k, hidden),
                 ThesisFacts.VerdictOf(k, verdicts) == Verdict.Supported,
                 AddedInVersion: null,
                 AddedReason: null)),
@@ -133,12 +133,13 @@ public sealed class GetThesisViewHandler(
     {
         ContentHash stored = CanonicalJson.Hash(thesis);
         return leaves.FirstOrDefault(l => l.Hash == stored) is { } leaf
-            ? new PublicRecord(leaf.Index, leaf.Hash.Value, TreeHeadAt: null, Verified: false, ProofUrl)
+            ? new PublicRecord(leaf.Index.ToString(CultureInfo.InvariantCulture), leaf.Hash.Value, TreeHeadAt: null, Verified: false, ProofUrl)
             : null;
     }
 
-    private static string Text(Claim claim, bool hidden) =>
-        claim.IsText ? (hidden ? string.Empty : claim.Text ?? string.Empty) : ThesisFacts.Describe(claim);
+    // The author's own wording of a claim (a jury claim's text, or a structured claim's note): agent text,
+    // withheld while the thesis is quarantined. The platform's description is always ThesisFacts.Describe.
+    private static string AuthorText(Claim claim, bool hidden) => hidden ? string.Empty : claim.Text ?? string.Empty;
 
     private static string Test(Claim claim) => claim.Metric switch
     {

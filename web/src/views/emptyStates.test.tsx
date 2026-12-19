@@ -65,7 +65,7 @@ const thesis: ThesisData = {
   returnBps: null,
   benchmark: null,
   body: "",
-  claims: [{ key: "c1", kind: "claim", text: "Close above 70 at a close by 2027-01-15", test: "at", deadline: "2027-01-15", probabilityBps: 6_000, verdict: "pending", evidence: null }],
+  claims: [{ key: "c1", kind: "claim", text: "Close above 70 at a close by 2027-01-15", authorText: "", test: "at", deadline: "2027-01-15", probabilityBps: 6_000, verdict: "pending", evidence: null }],
   killCriteria: [],
   critiques: [],
   builtOn: [],

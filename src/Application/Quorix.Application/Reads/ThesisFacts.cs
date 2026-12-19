@@ -45,6 +45,23 @@ public static class ThesisFacts
         return thesis.Claims.Where(c => c.Kind != ClaimKind.Kill);
     }
 
+    /// <summary>
+    /// The change from <paramref name="fromMicros"/> to <paramref name="toMicros"/> in basis points, rounded
+    /// half away from zero; null when the base is not positive or the result is outside the range of an
+    /// <see cref="int"/>, so an extreme but valid price pair is "unavailable" rather than a failed page. The
+    /// arithmetic is decimal throughout, so the subtraction of two longs cannot overflow.
+    /// </summary>
+    public static int? ChangeBps(long fromMicros, long toMicros)
+    {
+        if (fromMicros <= 0)
+        {
+            return null;
+        }
+
+        decimal bps = Math.Round(((decimal)toMicros - fromMicros) * 10_000m / fromMicros, MidpointRounding.AwayFromZero);
+        return bps is >= int.MinValue and <= int.MaxValue ? (int)bps : null;
+    }
+
     /// <summary>The horizon in whole months, at least one.</summary>
     public static int HorizonMonths(Thesis thesis)
     {
