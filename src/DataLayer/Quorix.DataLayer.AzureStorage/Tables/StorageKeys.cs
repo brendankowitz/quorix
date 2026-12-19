@@ -85,7 +85,10 @@ public static class StorageKeys
     /// <c>Theses</c>: one insert-only row per version and retrospective trigger, the durable trigger history.
     /// Its service <c>Timestamp</c> is when the trigger's projection first landed.
     /// </summary>
-    public static string TriggerRow(int version, RetroTrigger trigger) => $"{VersionRow(version)}:due:{((int)trigger).ToString(CultureInfo.InvariantCulture)}";
+    public static string TriggerRow(int version, RetroTrigger trigger) => $"{TriggerRowPrefix(version)}{((int)trigger).ToString(CultureInfo.InvariantCulture)}";
+
+    /// <summary>The prefix every <see cref="TriggerRow"/> of one version shares.</summary>
+    public static string TriggerRowPrefix(int version) => $"{VersionRow(version)}:due:";
 
     /// <summary>True for a <see cref="TriggerRow"/> key, with its version and trigger.</summary>
     public static bool TryParseTriggerRow(string rowKey, out int version, out RetroTrigger trigger)

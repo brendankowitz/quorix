@@ -235,8 +235,16 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public async Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveUnindexedAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken) =>
-        (await ListAwaitingRetrospectiveAsync(agentId, asOf, int.MaxValue, null, cancellationToken)).Items;
+    /// <summary>How many times <see cref="ListAwaitingRetrospectiveUnindexedAsync"/> read an agent's whole list.</summary>
+    public int UnindexedReads => Volatile.Read(ref _unindexedReads);
+
+    private int _unindexedReads;
+
+    public async Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveUnindexedAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _unindexedReads);
+        return (await ListAwaitingRetrospectiveAsync(agentId, asOf, int.MaxValue - 1, null, cancellationToken)).Items;
+    }
 
     public async Task<RetrospectiveDue?> GetAwaitingRetrospectiveAsync(VersionRef thesis, DateTimeOffset asOf, CancellationToken cancellationToken)
     {
@@ -281,6 +289,9 @@ internal sealed class FakeThesisStore : IThesisStore
 
     private int _triggerReads;
 
+    public async Task<IReadOnlyList<RetrospectiveTrigger>> ListVersionTriggersAsync(VersionRef thesis, CancellationToken cancellationToken) =>
+        [.. (await ListRetrospectiveTriggersAsync(thesis.Id, thesis.Version, cancellationToken)).Where(t => t.Thesis == thesis)];
+
     public Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _triggerReads);
@@ -296,10 +307,29 @@ internal sealed class FakeThesisStore : IThesisStore
     }
 
     /// <summary>The retrospective log, from <see cref="Triggers"/>: one entry per trigger, at <see cref="RetrospectiveTrigger.Logged"/>.</summary>
+    /// <summary>
+    /// When positive, the next that many <see cref="ListRetrospectiveLogAsync"/> pages come back empty with a token that
+    /// resumes where the empty page began, as a service page cut short by a partition boundary or a timeout does.
+    /// </summary>
+    public int EmptyLogPages { get; set; }
+
+    private const string EmptyPageToken = "empty:";
+
     public Task<Page<RetrospectiveLogEntry>> ListRetrospectiveLogAsync(QxId agentId, string fromKey, DateTimeOffset through, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
+            if (EmptyLogPages > 0)
+            {
+                EmptyLogPages--;
+                return Task.FromResult(new Page<RetrospectiveLogEntry>([], EmptyPageToken + continuationToken));
+            }
+
+            if (continuationToken?.StartsWith(EmptyPageToken, StringComparison.Ordinal) == true)
+            {
+                continuationToken = continuationToken[EmptyPageToken.Length..] is { Length: > 0 } resumed ? resumed : null;
+            }
+
             string first = fromKey;
             string past = RetrospectiveLogEntry.KeyAfter(through);
             IEnumerable<(string, RetrospectiveLogEntry)> entries = Triggers

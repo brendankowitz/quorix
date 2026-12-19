@@ -186,6 +186,18 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         return [.. found.OrderBy(t => t.Thesis.Version).ThenBy(t => t.Trigger)];
     }
 
+    public async Task<IReadOnlyList<RetrospectiveTrigger>> ListVersionTriggersAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        // The version's trigger rows only: v:{n}:due:{trigger}.
+        List<TableEntity> rows = await _tables.Theses.QueryPrefixAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.TriggerRowPrefix(thesis.Version), cancellationToken);
+        return [.. rows
+            .Select(row => StorageKeys.TryParseTriggerRow(row.RowKey, out int version, out RetroTrigger trigger) && version == thesis.Version
+                ? new RetrospectiveTrigger(thesis, trigger, Values.Time(row, "t"), Values.ListedAt(row)) { LoggedAt = Values.OptionalTime(row, "lg") }
+                : null)
+            .OfType<RetrospectiveTrigger>()
+            .OrderBy(t => t.Trigger)];
+    }
+
     public async Task RecordExitAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
     {
         List<TableEntity> rows = await VersionRowsAsync(thesis, cancellationToken);

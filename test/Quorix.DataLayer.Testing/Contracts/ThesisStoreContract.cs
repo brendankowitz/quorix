@@ -518,6 +518,27 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenARevisedThesis_WhenOneVersionsTriggersAreRead_ThenOnlyThatVersionsAreReturned()
+    {
+        // Arrange
+        Thesis v1 = Samples.Thesis();
+        await Store.PublishAsync(v1, Samples.Hash("v1"), Ct);
+        Thesis v2 = v1.Revise(t => t with { Claims = [Samples.Claim()] }, Samples.Now.AddDays(3));
+        await Store.PublishAsync(v2, Samples.Hash("v2"), Ct);
+        await Store.RecordExitAsync(v1.Ref, Samples.Now.AddDays(2), Ct);
+
+        // Act
+        IReadOnlyList<RetrospectiveTrigger> first = await Store.ListVersionTriggersAsync(v1.Ref, Ct);
+        IReadOnlyList<RetrospectiveTrigger> second = await Store.ListVersionTriggersAsync(v2.Ref, Ct);
+
+        // Assert
+        first.ShouldBe((await Store.ListRetrospectiveTriggersAsync(v1.Id, 1, Ct)).Where(t => t.Thesis == v1.Ref));
+        first.Select(t => t.Trigger).ShouldBe([RetroTrigger.Expiry, RetroTrigger.Exit]);
+        second.ShouldAllBe(t => t.Thesis == v2.Ref);
+        (await Store.ListVersionTriggersAsync(new VersionRef(v1.Id, 3), Ct)).ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenAReviewedVersion_WhenItIsExitedOrKilledAfterwards_ThenNoTriggerIsAddedToItsHistory()
     {
         // Arrange

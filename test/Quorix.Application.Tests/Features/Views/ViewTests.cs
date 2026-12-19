@@ -720,6 +720,26 @@ public sealed class ViewTests
     }
 
     [Fact]
+    public async Task GivenASavedHypothesisWhoseEvidenceNowReadsAdopted_WhenThePageIsRead_ThenItIsAdoptedWithoutADateFromTheHypothesis()
+    {
+        // Arrange: the saved state is a hypothesis (as saved before its third owner's evidence became eligible), while
+        // the tally read now finds the learning adopted.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learningId, _) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
+        LearningContextState state = (await host.Learnings.ListStatesAsync(learningId, 10, null, ct)).Items.Single();
+        Versioned<LearningContextState> saved = (await host.Learnings.GetStateAsync(learningId, state.Context.Hash, ct))!;
+        (await host.Learnings.SaveStateAsync(saved.Value with { Status = LearningStatus.Hypothesis, AdoptedSince = null }, saved.Version, ct)).Status.ShouldBe(ConditionalWriteStatus.Updated);
+
+        // Act
+        LearningView page = (await host.SendAsync(new GetLearningView(new NodeRef(NodeType.Learning, learningId).ToString()))).Value;
+
+        // Assert
+        page.Cells.ShouldHaveSingleItem().Status.ShouldBe("adopted");
+        page.Adopted.ShouldBeNull("the hypothesis's save time is not when the adoption began");
+    }
+
+    [Fact]
     public async Task GivenALearningWithManyEvidenceLinksAndABannedContributor_WhenTheWalkHasRunAndItIsShown_ThenEveryReadShowsTheCurrentStatusFromTheMaintainedTally()
     {
         // Arrange: the saved state says adopted from three owners; a ban leaves two, so the current status is a

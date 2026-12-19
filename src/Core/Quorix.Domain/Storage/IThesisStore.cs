@@ -118,6 +118,13 @@ public interface IThesisStore
     Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken);
 
     /// <summary>
+    /// The trigger history of one version (<see cref="ListRetrospectiveTriggersAsync"/>), at most one entry per trigger
+    /// kind, in trigger order. Storage contract: one range read over that version's trigger rows only, however many
+    /// versions the thesis has.
+    /// </summary>
+    Task<IReadOnlyList<RetrospectiveTrigger>> ListVersionTriggersAsync(VersionRef thesis, CancellationToken cancellationToken);
+
+    /// <summary>
     /// One page of the agent's retrospective log, in key order (<see cref="RetrospectiveLogEntry.Key"/>): the entries
     /// whose key is at or after <paramref name="fromKey"/> (see <see cref="RetrospectiveLogEntry.KeyFrom"/>) and that
     /// were logged at or before <paramref name="through"/>. The log is append-only: an

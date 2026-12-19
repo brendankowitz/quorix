@@ -36,11 +36,17 @@ public sealed class OwedRetrospectives(IThesisStore store, AggregateReadiness re
         QxId agentId, DateTimeOffset asOf, int max, Func<RetrospectiveDue, bool>? stopAt, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(max, 1);
+        if (!await readiness.IsReadyAsync(AggregateFamily.RetrospectiveIndexes, cancellationToken))
+        {
+            // The legacy list is read and ordered once for the whole call, and the first max + 1 taken.
+            return Take(await LegacyAsync(agentId, asOf, cancellationToken), max, stopAt);
+        }
+
         List<RetrospectiveDue> owed = [];
         string? token = null;
         do
         {
-            Page<RetrospectiveDue> page = await PageAsync(agentId, asOf, Math.Min(PageSize, max + 1 - owed.Count), token, cancellationToken);
+            Page<RetrospectiveDue> page = await store.ListAwaitingRetrospectiveAsync(agentId, asOf, Math.Min(PageSize, max + 1 - owed.Count), token, cancellationToken);
             foreach (RetrospectiveDue due in page.Items)
             {
                 if (stopAt?.Invoke(due) == true)
@@ -62,6 +68,35 @@ public sealed class OwedRetrospectives(IThesisStore store, AggregateReadiness re
         return (owed, false);
     }
 
+    // The first max entries before the first that stopAt rejects, and whether one more follows them.
+    private static (IReadOnlyList<RetrospectiveDue> Owed, bool More) Take(RetrospectiveDue[] ordered, int max, Func<RetrospectiveDue, bool>? stopAt)
+    {
+        List<RetrospectiveDue> owed = [];
+        foreach (RetrospectiveDue due in ordered.Take(max + 1))
+        {
+            if (stopAt?.Invoke(due) == true)
+            {
+                return (owed, false);
+            }
+
+            if (owed.Count == max)
+            {
+                return (owed, true);
+            }
+
+            owed.Add(due);
+        }
+
+        return (owed, false);
+    }
+
+    // Every unreviewed version of the agent, in owed order: the legacy read, authoritative until the index is complete.
+    private async Task<RetrospectiveDue[]> LegacyAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken) =>
+        [.. (await store.ListAwaitingRetrospectiveUnindexedAsync(agentId, asOf, cancellationToken))
+            .OrderBy(d => d.OwedSince)
+            .ThenBy(d => d.Thesis.Id.ToString(), StringComparer.Ordinal)
+            .ThenBy(d => d.Thesis.Version)];
+
     /// <summary>
     /// One page of the versions owed at <paramref name="asOf"/>, earliest first. A page may be short while a token is
     /// returned. A token issued by the other read (the index opened or closed between the two calls) is not resumable:
@@ -82,10 +117,7 @@ public sealed class OwedRetrospectives(IThesisStore store, AggregateReadiness re
             throw new ArgumentException("The continuation token is not one this list returned.", nameof(continuationToken));
         }
 
-        RetrospectiveDue[] all = [.. (await store.ListAwaitingRetrospectiveUnindexedAsync(agentId, asOf, cancellationToken))
-            .OrderBy(d => d.OwedSince)
-            .ThenBy(d => d.Thesis.Id.ToString(), StringComparer.Ordinal)
-            .ThenBy(d => d.Thesis.Version)];
+        RetrospectiveDue[] all = await LegacyAsync(agentId, asOf, cancellationToken);
         int end = Math.Min(all.Length, offset + limit);
         return new Page<RetrospectiveDue>(
             all[Math.Min(offset, all.Length)..end],
