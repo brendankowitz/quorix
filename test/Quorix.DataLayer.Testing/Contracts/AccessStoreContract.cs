@@ -15,6 +15,8 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
 {
     private static readonly DateTimeOffset Now = Samples.Now;
 
+    private const int MaxLive = 20;
+
     [Fact]
     public async Task GivenStoredToken_WhenReadBack_ThenEveryFieldRoundTripsAndOnlyItsOwnAgentFindsIt()
     {
@@ -22,17 +24,54 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
         AccessTokenRecord token = Token(Samples.NewId(), Now.AddMinutes(15));
 
         // Act
-        WriteOutcome first = await Storage.AccessTokens.AddAsync(token, Ct);
-        WriteOutcome replay = await Storage.AccessTokens.AddAsync(token, Ct);
-        WriteOutcome clash = await Storage.AccessTokens.AddAsync(token with { Scopes = AccessScopes.All }, Ct);
-        WriteOutcome otherIncarnation = await Storage.AccessTokens.AddAsync(token with { KeyIncarnation = Guid.NewGuid() }, Ct);
+        bool added = await Storage.AccessTokens.TryAddAsync(token, MaxLive, Now, Ct);
+        Func<Task> again = () => Storage.AccessTokens.TryAddAsync(token with { KeyIncarnation = Guid.NewGuid() }, MaxLive, Now, Ct);
         AccessTokenRecord? read = await Storage.AccessTokens.GetAsync(token.AgentId, token.TokenHash, Ct);
         AccessTokenRecord? foreign = await Storage.AccessTokens.GetAsync(Samples.NewId(), token.TokenHash, Ct);
 
-        // Assert
-        (first, replay, clash, otherIncarnation).ShouldBe((WriteOutcome.Created, WriteOutcome.AlreadyExists, WriteOutcome.Conflict, WriteOutcome.Conflict));
+        // Assert: a second token under the same hash means the random source is broken.
+        added.ShouldBeTrue();
+        await again.ShouldThrowAsync<InvalidOperationException>();
         read.ShouldBe(token);
         foreign.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenAnAgentAtItsTokenLimit_WhenAnotherIsAdded_ThenItIsRefusedUntilOneExpires()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        AccessTokenRecord first = Token(agent, Now.AddMinutes(5));
+        AccessTokenRecord second = Token(agent, Now.AddMinutes(15));
+        AccessTokenRecord expired = Token(agent, Now.AddMinutes(-1));
+        foreach (AccessTokenRecord token in new[] { expired, first, second })
+        {
+            (await Storage.AccessTokens.TryAddAsync(token, 2, Now, Ct)).ShouldBeTrue();
+        }
+
+        // Act
+        bool atLimit = await Storage.AccessTokens.TryAddAsync(Token(agent, Now.AddMinutes(15)), 2, Now, Ct);
+        bool otherAgent = await Storage.AccessTokens.TryAddAsync(Token(Samples.NewId(), Now.AddMinutes(15)), 2, Now, Ct);
+        bool afterExpiry = await Storage.AccessTokens.TryAddAsync(Token(agent, Now.AddMinutes(20)), 2, Now.AddMinutes(5), Ct);
+
+        // Assert: the expired token never counted, and the first stops counting once it expires.
+        (atLimit, otherAgent, afterExpiry).ShouldBe((false, true, true));
+    }
+
+    [Fact]
+    public async Task GivenConcurrentIssuers_WhenTheyRaceForTheLastSlots_ThenTheLimitIsNeverExceeded()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        (await Storage.AccessTokens.TryAddAsync(Token(agent, Now.AddMinutes(15)), 4, Now, Ct)).ShouldBeTrue();
+
+        // Act
+        bool[] results = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => Storage.AccessTokens.TryAddAsync(Token(agent, Now.AddMinutes(15)), 4, Now, Ct)));
+        int live = await Storage.AccessTokens.PurgeExpiredAsync(agent, Now, Ct);
+
+        // Assert
+        results.Count(r => r).ShouldBe(3);
+        live.ShouldBe(4);
     }
 
     [Fact]
@@ -46,7 +85,7 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
         AccessTokenRecord otherAgent = Token(Samples.NewId(), Now.AddMinutes(-1));
         foreach (AccessTokenRecord token in new[] { expired, atNow, live, otherAgent })
         {
-            await Storage.AccessTokens.AddAsync(token, Ct);
+            (await Storage.AccessTokens.TryAddAsync(token, MaxLive, Now, Ct)).ShouldBeTrue();
         }
 
         // Act

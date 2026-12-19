@@ -39,16 +39,14 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
     {
         ArgumentNullException.ThrowIfNull(key);
         DateTimeOffset now = timeProvider.GetUtcNow();
-        if (await store.PurgeExpiredAsync(agentId, now, cancellationToken) >= MaxActivePerAgent)
-        {
-            return null;
-        }
 
+        // Housekeeping only; the cap is enforced by the insert itself, atomically with the count.
+        await store.PurgeExpiredAsync(agentId, now, cancellationToken);
         string token = Prefix + agentId + "." + Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
         AccessTokenRecord record = new(agentId, Hash(token), key.Thumbprint, key.Incarnation, scopes, now, now + Lifetime);
-        if (await store.AddAsync(record, cancellationToken) != WriteOutcome.Created)
+        if (!await store.TryAddAsync(record, MaxActivePerAgent, now, cancellationToken))
         {
-            throw new InvalidOperationException("A fresh access token collided with a stored one; the random source is broken.");
+            return null;
         }
 
         // Known on this replica from the start, so it works here even while its network is distrusted.

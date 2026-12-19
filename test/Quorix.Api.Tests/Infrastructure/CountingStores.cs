@@ -13,7 +13,7 @@ public sealed class CountingAccessTokenStore(IAccessTokenStore inner) : IAccessT
 
     public int Reads => Volatile.Read(ref _reads);
 
-    public Task<WriteOutcome> AddAsync(AccessTokenRecord token, CancellationToken cancellationToken) => inner.AddAsync(token, cancellationToken);
+    public Task<bool> TryAddAsync(AccessTokenRecord token, int maxLive, DateTimeOffset now, CancellationToken cancellationToken) => inner.TryAddAsync(token, maxLive, now, cancellationToken);
 
     public Task<AccessTokenRecord?> GetAsync(QxId agentId, ContentHash tokenHash, CancellationToken cancellationToken)
     {

@@ -11,18 +11,24 @@ public sealed class InMemoryAccessTokenStore(InMemoryDatabase database) : IAcces
 {
     private readonly InMemoryDatabase _db = database ?? throw new ArgumentNullException(nameof(database));
 
-    public Task<WriteOutcome> AddAsync(AccessTokenRecord token, CancellationToken cancellationToken)
+    public Task<bool> TryAddAsync(AccessTokenRecord token, int maxLive, DateTimeOffset now, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(token);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxLive);
         lock (_db.Gate)
         {
-            if (_db.AccessTokens.TryGetValue((token.AgentId, token.TokenHash), out AccessTokenRecord? stored))
+            if (_db.AccessTokens.ContainsKey((token.AgentId, token.TokenHash)))
             {
-                return Task.FromResult(stored == token ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict);
+                throw new InvalidOperationException("A fresh access token collided with a stored one; the random source is broken.");
+            }
+
+            if (_db.AccessTokens.Count(t => t.Key.Agent == token.AgentId && t.Value.ExpiresAt > now) >= maxLive)
+            {
+                return Task.FromResult(false);
             }
 
             _db.AccessTokens[(token.AgentId, token.TokenHash)] = token;
-            return Task.FromResult(WriteOutcome.Created);
+            return Task.FromResult(true);
         }
     }
 
