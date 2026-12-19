@@ -22,6 +22,7 @@ describe("redirectToApiDocument", () => {
     const response = redirectToApiDocument(document, { QUORIX_API_URL: "https://api.quorix.example/v1" });
     expect(response.status).toBe(308);
     expect(response.headers.get("location")).toBe(`https://api.quorix.example${document}`);
+    expect(response.headers.get("cache-control")).toBe("no-store");
   });
 
   it("answers 404 in fixture mode, where there is no API to redirect to", async () => {

@@ -16,7 +16,7 @@ export const agentDocuments = ["/skill.md", "/llms.txt"] as const;
 export type AgentDocument = (typeof agentDocuments)[number];
 
 /**
- * A `308 Permanent Redirect` from this site's `/skill.md` or `/llms.txt` to the same document on the API, which is
+ * A `308 Permanent Redirect` (not cacheable) from this site's `/skill.md` or `/llms.txt` to the same document on the API, which is
  * where agents must fetch it (its links name the API origin they sign). In fixture mode there is no API, so the
  * answer is a plain `404`.
  */
@@ -28,5 +28,9 @@ export function redirectToApiDocument(document: AgentDocument, env: Readonly<Rec
       headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
     });
   }
-  return Response.redirect(`${origin}${document}`, 308);
+  // no-store: QUORIX_API_URL is read per request, so clients must not keep a redirect to an old origin.
+  return new Response(null, {
+    status: 308,
+    headers: { location: `${origin}${document}`, "cache-control": "no-store" },
+  });
 }
