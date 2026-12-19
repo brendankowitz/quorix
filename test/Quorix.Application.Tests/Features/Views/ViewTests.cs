@@ -6,6 +6,7 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
@@ -174,6 +175,56 @@ public sealed class ViewTests
         tile.Counted.ShouldBe(1);
         tile.BullBps.ShouldBe(10_000);
         tile.DispersionBps.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData("us", "US")]
+    [InlineData("asx", "ASX")]
+    [InlineData("crypto", "crypto_spot")]
+    [InlineData("futures", "cme_futures")]
+    [InlineData("fx", "fx_majors")]
+    public async Task GivenALearningEvaluatedInAMarket_WhenTheMapIsFilteredToThatMarket_ThenTheLearningIsListed(string filter, string tag)
+    {
+        // Arrange: the map's filter names differ from the vocabulary's market tags.
+        using TestHost host = new();
+        (QxId proposer, Thesis thesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
+        QxId retro = (await host.SendAsync(LearningLoopTests.Retro(proposer, thesis))).Value.Node.Id;
+        QxId learningId = (await host.SendAsync(new Quorix.Application.Features.ProposeLearning.ProposeLearning(
+            proposer,
+            thesis.Context,
+            "Bottlers after a volume miss",
+            new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+            LearningDirection.Conservative,
+            [retro]))).Value.Node.Id;
+        Domain.Contexts.Context market = thesis.Context.With(Domain.Contexts.ContextDimension.Market, tag);
+        await host.Learnings.SaveStateAsync(new LearningContextState(learningId, market, LearningStatus.Hypothesis, 1, 0, "test", host.Time.GetUtcNow()), null, TestContext.Current.CancellationToken);
+
+        // Act
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView(filter))).Value;
+        MarketMapView other = (await host.SendAsync(new GetMarketMapView(filter == "us" ? "fx" : "us"))).Value;
+
+        // Assert
+        map.Learnings.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Learning, learningId).ToString());
+        other.Learnings.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void GivenEveryMapFilter_WhenMappedToAMarketTag_ThenEachTagIsInTheDeployedVocabulary()
+    {
+        // Arrange
+        IReadOnlyList<string> vocabulary = DefaultMarketCatalog.Create().Vocabulary[Domain.Contexts.ContextDimension.Market];
+
+        // Act
+        string?[] tags = [.. InstrumentDirectory.Filters.Select(InstrumentDirectory.FilterMarketTag)];
+
+        // Assert
+        foreach (string tag in tags.OfType<string>())
+        {
+            vocabulary.ShouldContain(tag);
+        }
+
+        InstrumentDirectory.FilterMarketTag("all").ShouldBeNull();
+        InstrumentDirectory.FilterMarketTag("prediction").ShouldBeNull();
     }
 
     [Fact]

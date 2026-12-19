@@ -105,8 +105,10 @@ public sealed class GetMarketMapViewHandler(
 
     private async Task<IReadOnlyList<LearningSummary>> LearningsAsync(string filter, CancellationToken cancellationToken)
     {
-        IReadOnlyList<string> marketTags = directory.Tags(ContextDimension.Market);
-        IEnumerable<string> tags = filter == "all" ? marketTags : marketTags.Where(t => string.Equals(t, filter, StringComparison.OrdinalIgnoreCase));
+        // A filter names a market group, not a tag ("crypto" is crypto_spot); InstrumentDirectory maps them.
+        IEnumerable<string> tags = filter == "all"
+            ? directory.Tags(ContextDimension.Market)
+            : InstrumentDirectory.FilterMarketTag(filter) is { } selected ? [selected] : [];
         List<LearningSummary> summaries = [];
         HashSet<QxId> seen = [];
         foreach (string tag in tags)

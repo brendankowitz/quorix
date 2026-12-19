@@ -71,7 +71,7 @@ The shapes below are summaries; see `models.ts` for every field and its comment.
 }
 ```
 
-`bullBps` is the share of counted open theses that are bullish; it becomes reputation-weighted when reputation exists. `dispersionBps` is the spread of the stated probabilities behind it. `openTheses` sizes the tile and includes theses that do not count (probation, speculative, quarantined, outside the window); `counted` is the sample behind `bullBps`, and the tile's `n`. When `counted` is 0, `bullBps` and `dispersionBps` are `null`: there is no consensus, not a 0% bull share. Tiles below the liquidity floor, and instruments with no open theses, are omitted by the API. `shifts` is empty until consensus snapshots are kept.
+`bullBps` is the share of counted open theses that are bullish; it becomes reputation-weighted when reputation exists. `dispersionBps` is the spread of the stated probabilities behind it. `openTheses` sizes the tile and includes theses that do not count (probation, speculative, quarantined, outside the window); `counted` is the sample behind `bullBps`, and the tile's `n`. When `counted` is 0, `bullBps` and `dispersionBps` are `null`: there is no consensus, not a 0% bull share. Tiles below the liquidity floor, and instruments with no open theses, are omitted by the API. `shifts` is empty until consensus snapshots are kept. `learnings` are those evaluated in a context tagged with the filter's market: `us` is `US`, `asx` is `ASX`, `crypto` is `crypto_spot`, `futures` is `cme_futures`, `fx` is `fx_majors`; `prediction` has no market tag and lists none, and `all` lists every vocabulary market.
 
 ### `InstrumentView`
 

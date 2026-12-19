@@ -72,18 +72,28 @@ public sealed class InstrumentDirectory(MarketCatalog catalog)
     {
         ArgumentNullException.ThrowIfNull(instrument);
         Context context = Context.Any.With(ContextDimension.AssetClass, instrument.AssetClass.ToString().ToLowerInvariant());
-        string? market = Group(instrument.Ref, instrument.AssetClass)?.Code switch
-        {
-            "US" => "US",
-            "ASX" => "ASX",
-            "LSE" => "LSE",
-            "CRYPTO" => "crypto_spot",
-            "FUTURES" => "cme_futures",
-            "FX" => "fx_majors",
-            _ => null,
-        };
-        return market is null ? context : context.With(ContextDimension.Market, market);
+        return Group(instrument.Ref, instrument.AssetClass) is { } group && MarketTag(group.Code) is { } market
+            ? context.With(ContextDimension.Market, market)
+            : context;
     }
+
+    /// <summary>
+    /// The vocabulary's market tag for a market group (<c>CRYPTO</c> is <c>crypto_spot</c>), or null for a
+    /// group the vocabulary has no tag for. The one place group codes and filters meet context tags.
+    /// </summary>
+    public static string? MarketTag(string groupCode) => groupCode switch
+    {
+        "US" => "US",
+        "ASX" => "ASX",
+        "LSE" => "LSE",
+        "CRYPTO" => "crypto_spot",
+        "FUTURES" => "cme_futures",
+        "FX" => "fx_majors",
+        _ => null,
+    };
+
+    /// <summary>The market tag a home-page filter selects learnings by; null for <c>all</c> and for a filter with no tag.</summary>
+    public static string? FilterMarketTag(string filter) => FilterGroup(filter) is { } group ? MarketTag(group) : null;
 
     /// <summary>The market groups a home-page filter selects; null for <c>all</c>.</summary>
     public static string? FilterGroup(string filter) => filter switch
