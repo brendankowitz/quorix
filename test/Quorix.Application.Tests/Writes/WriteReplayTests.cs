@@ -3,6 +3,7 @@
 
 using Autofac;
 using CsCheck;
+using Quorix.Application.Configuration;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Results;
@@ -223,6 +224,34 @@ public sealed class WriteReplayTests
         EnforcementAction action = host.Enforcement.All.ShouldHaveSingleItem();
         action.StartsAt.ShouldBe(message.AcceptedAt);
         action.EndsAt.ShouldBe(message.AcceptedAt + Quorix.Application.Enforcement.SanctionPolicy.MaxQuarantine);
+    }
+
+    [Fact]
+    public async Task GivenAQuarantinedWrite_WhenTheRulesVersionChangesBeforeTheReplay_ThenTheReplayRebuildsTheIdenticalActionUnderTheAcceptedVersion()
+    {
+        // Arrange: the rules options are read per request, so a deploy with new rules shows up mid-test.
+        string rulesVersion = "2026-01";
+        using TestHost host = new(b => b.Register(_ => new RulesOptions { CurrentVersion = rulesVersion }).InstancePerDependency());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = "The rumour is the numbers leaked early." }));
+        AcceptedWrite message = host.Accepted.Enqueued.Single().Message;
+        EnforcementAction committed = host.Enforcement.All.Single();
+        rulesVersion = "2026-02";
+        host.Time.Advance(TimeSpan.FromHours(1));
+
+        // Act
+        QxResult<ReplayOutcome> replay = await host.SendAsync(new ReplayAcceptedWrite(message));
+
+        // Assert
+        replay.Value.ShouldBe(ReplayOutcome.Completed);
+        message.Quarantine!.RulesVersion.ShouldBe("2026-01");
+        EnforcementAction action = host.Enforcement.All.ShouldHaveSingleItem();
+        action.RulesVersion.ShouldBe("2026-01");
+        System.Text.Json.JsonSerializer.Serialize(action).ShouldBe(System.Text.Json.JsonSerializer.Serialize(committed));
+        EnforcementAction fresh = await host.ApplySanctionAsync(new Quorix.Application.Enforcement.SanctionDecision(
+            message.Node, SanctionStep.ContentQuarantine, "spam", [message.Node], DecisionMaker.Automated, [], Quorix.Application.Enforcement.SanctionPolicy.MaxQuarantine));
+        fresh.RulesVersion.ShouldBe("2026-02");
     }
 
     [Fact]

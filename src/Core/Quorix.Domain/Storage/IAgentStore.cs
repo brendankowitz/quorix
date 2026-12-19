@@ -11,7 +11,7 @@ public interface IAgentStore
 {
     /// <summary>
     /// Reserves <paramref name="handle"/> for <paramref name="agentId"/>, provisionally until
-    /// <paramref name="unclaimedUntil"/> (the claim URL's expiry). Returns true when the handle is now (or
+    /// <paramref name="unclaimedUntil"/> (the claim URL's expiry plus a grace period, so no redemption can still land once it passes). Returns true when the handle is now (or
     /// was already) reserved for this agent. A provisional reservation whose holder was never claimed and
     /// whose time passed before <paramref name="now"/> is taken over (conditionally, so one caller wins);
     /// otherwise returns false. Storage contract: one row per handle naming the agent and its provisional

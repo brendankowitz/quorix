@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
@@ -25,7 +26,8 @@ public sealed class WriteCommitter(
     ITransparencyLog log,
     WriteSafetyContext safety,
     EnforcementService enforcement,
-    IQxIdGenerator ids)
+    IQxIdGenerator ids,
+    RulesOptions rules)
 {
     /// <summary>How long the accepted message stays invisible, giving the API time to finish first.</summary>
     public static readonly TimeSpan AcceptedInvisibility = TimeSpan.FromSeconds(30);
@@ -39,7 +41,7 @@ public sealed class WriteCommitter(
     public async Task<QxResult<WriteReceipt>> CommitAsync(PendingWrite write, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(write);
-        AcceptedQuarantine? quarantine = safety.TakeQuarantine() is { } reason ? new AcceptedQuarantine(ids.NewId(), reason) : null;
+        AcceptedQuarantine? quarantine = safety.TakeQuarantine() is { } reason ? new AcceptedQuarantine(ids.NewId(), reason, rules.CurrentVersion) : null;
         await queue.EnqueueAsync(
             new AcceptedWrite(write.Node, write.Version, write.Hash, write.AcceptedAt) { Quarantine = quarantine },
             AcceptedInvisibility,
@@ -72,9 +74,9 @@ public sealed class WriteCommitter(
     }
 
     /// <summary>
-    /// Applies an accepted quarantine under its fixed action ID, decided at the write's
-    /// <paramref name="acceptedAt"/>; both come from the accepted message, so a replay rebuilds the identical
-    /// action and applying it twice records it once.
+    /// Applies an accepted quarantine under its fixed action ID and rules version, decided at the write's
+    /// <paramref name="acceptedAt"/>; all come from the accepted message, so a replay rebuilds the identical
+    /// action (even after the rules version changed) and applying it twice records it once.
     /// </summary>
     public static Task<QxResult<EnforcementAction>> ApplyQuarantineAsync(
         EnforcementService enforcement,
@@ -87,8 +89,7 @@ public sealed class WriteCommitter(
         ArgumentNullException.ThrowIfNull(quarantine);
         return enforcement.ApplyAsync(
             new SanctionDecision(node, SanctionStep.ContentQuarantine, quarantine.ReasonCode, [node], DecisionMaker.Automated, [], SanctionPolicy.MaxQuarantine),
-            quarantine.ActionId,
-            acceptedAt,
+            new FixedSanction(quarantine.ActionId, acceptedAt, quarantine.RulesVersion),
             cancellationToken);
     }
 }

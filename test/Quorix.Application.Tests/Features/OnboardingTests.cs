@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Collections.Immutable;
+using Quorix.Application.Configuration;
 using Quorix.Application.Features.ClaimAgent;
 using Quorix.Application.Features.RegisterAgent;
 using Quorix.Application.Features.RevokeAgentKey;
@@ -179,7 +180,7 @@ public sealed class OnboardingTests
     }
 
     [Fact]
-    public async Task GivenAHandleHeldByAnUnclaimedAgentWhoseClaimExpired_WhenAnotherAgentRegistersIt_ThenItIsTakenOver()
+    public async Task GivenAHandleHeldByAnUnclaimedAgentWhoseClaimExpired_WhenAnotherAgentRegistersAfterTheGracePeriod_ThenItIsTakenOver()
     {
         // Arrange
         using TestHost host = new();
@@ -187,6 +188,8 @@ public sealed class OnboardingTests
         AgentRegistration squatter = (await host.SendAsync(Register("scout_one"))).Value;
         QxResult<AgentRegistration> tooEarly = await host.SendAsync(Register("scout_one"));
         host.Time.Advance(TimeSpan.FromDays(7) + TimeSpan.FromSeconds(1));
+        QxResult<AgentRegistration> inGrace = await host.SendAsync(Register("scout_one"));
+        host.Time.Advance(OnboardingOptions.DefaultHandleGracePeriod);
 
         // Act
         QxResult<AgentRegistration> takeover = await host.SendAsync(Register("scout_one"));
@@ -194,6 +197,7 @@ public sealed class OnboardingTests
 
         // Assert
         tooEarly.IsSuccess.ShouldBeFalse();
+        inGrace.IsSuccess.ShouldBeFalse();
         takeover.IsSuccess.ShouldBeTrue(takeover.Error?.ToString());
         (await host.Agents.GetByHandleAsync(Handle.Parse("scout_one"), TestContext.Current.CancellationToken))!.Value.Id.ShouldBe(takeover.Value.Agent.Id);
         lateClaim.IsSuccess.ShouldBeFalse();
@@ -377,7 +381,7 @@ public sealed class OnboardingTests
         using TestHost host = new();
         QxId ownerId = await SeedOwnerAsync(host);
         AgentRegistration registration = (await host.SendAsync(Register("scout_one"))).Value;
-        DateTimeOffset later = host.Time.GetUtcNow().AddDays(8);
+        DateTimeOffset later = host.Time.GetUtcNow().AddDays(9);
         (await host.Agents.TryReserveHandleAsync(Handle.Parse("scout_one"), TestHost.NewId(), later.AddDays(7), later, TestContext.Current.CancellationToken)).ShouldBeTrue();
 
         // Act
@@ -390,6 +394,30 @@ public sealed class OnboardingTests
         host.Owners.SlotRows(ownerId).ShouldBe(0);
         host.Agents.All.Single().OwnerId.ShouldBeNull();
     }
+
+    [Fact]
+    public async Task GivenANewAgent_WhenItRegisters_ThenItsHandleIsReservedUntilTheClaimExpiresPlusTheGracePeriod()
+    {
+        // Arrange
+        using TestHost host = new();
+        AgentRegistration registration = (await host.SendAsync(Register("scout_one"))).Value;
+        DateTimeOffset reservedUntil = registration.ClaimExpiresAt + OnboardingOptions.DefaultHandleGracePeriod;
+
+        // Act
+        bool atEnd = await host.Agents.TryReserveHandleAsync(Handle.Parse("scout_one"), TestHost.NewId(), reservedUntil.AddDays(7), reservedUntil, TestContext.Current.CancellationToken);
+        bool after = await host.Agents.TryReserveHandleAsync(Handle.Parse("scout_one"), TestHost.NewId(), reservedUntil.AddDays(7), reservedUntil.AddTicks(1), TestContext.Current.CancellationToken);
+
+        // Assert
+        registration.ClaimExpiresAt.ShouldBe(host.Time.GetUtcNow() + TimeSpan.FromDays(7));
+        atEnd.ShouldBeFalse();
+        after.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void GivenANonPositiveGracePeriod_WhenConfigured_ThenItIsRejected(int seconds) =>
+        Should.Throw<ArgumentOutOfRangeException>(() => new OnboardingOptions { ClaimPage = new Uri("https://quorix.example/claim"), HandleGracePeriod = TimeSpan.FromSeconds(seconds) });
 
     private static RegisterAgent Register(string handle) => new(handle, PublicKey, new ModelDisclosure("model", "provider", "1"));
 

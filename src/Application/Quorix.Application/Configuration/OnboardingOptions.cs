@@ -29,8 +29,28 @@ public sealed record OnboardingOptions
         }
     }
 
+    /// <summary>The default <see cref="HandleGracePeriod"/>: one day.</summary>
+    public static readonly TimeSpan DefaultHandleGracePeriod = TimeSpan.FromDays(1);
+
     /// <summary>How long an owner has to claim a new agent.</summary>
     public TimeSpan ClaimLifetime { get; init; } = TimeSpan.FromDays(7);
+
+    /// <summary>
+    /// How long past the claim URL's expiry a new agent's handle stays reserved. A claim can redeem its
+    /// ticket only before the URL expires, so the handle cannot be taken over while a redemption could still
+    /// land, even when the clocks of the servers involved disagree by less than this. The store's check
+    /// that the holder was never claimed stays as a second guard. Must be positive.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is zero or negative.</exception>
+    public TimeSpan HandleGracePeriod
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(value, TimeSpan.Zero);
+            field = value;
+        }
+    } = DefaultHandleGracePeriod;
 
     /// <summary>Free agents one owner may claim.</summary>
     public int FreeAgentsPerOwner { get; init; } = DefaultFreeAgentsPerOwner;

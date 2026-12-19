@@ -28,19 +28,19 @@ public sealed class EnforcementService(
 
     /// <summary>Applies a sanction after checking it against <see cref="SanctionPolicy"/>.</summary>
     public Task<QxResult<EnforcementAction>> ApplyAsync(SanctionDecision decision, CancellationToken cancellationToken) =>
-        ApplyAsync(decision, null, null, cancellationToken);
+        ApplyAsync(decision, null, cancellationToken);
 
     /// <summary>
-    /// Applies a sanction under a caller-fixed <paramref name="actionId"/> (minted before the first attempt)
-    /// and decision time <paramref name="decidedAt"/>, so a retried or replayed application rebuilds the
-    /// identical action and is a no-op rather than a second sanction. Without <paramref name="decidedAt"/>
-    /// the current time is used, which a later replay would not reproduce.
+    /// Applies a sanction. With <paramref name="fixedAs"/> (its ID, decision time and rules version fixed
+    /// before the first attempt) a retried or replayed application rebuilds the identical action and is a
+    /// no-op rather than a second sanction, even after the clock moved or the rules version changed.
+    /// Without it a new ID, the current time and the current rules version are used.
     /// </summary>
     /// <returns>
-    /// A <see cref="QxErrorCodes.DataIntegrity"/> failure when an action with <paramref name="actionId"/> is
-    /// already recorded with different content: the sanction stored is not the one this call describes.
+    /// A <see cref="QxErrorCodes.DataIntegrity"/> failure when an action with the fixed ID is already recorded
+    /// with different content: the sanction stored is not the one this call describes.
     /// </returns>
-    public async Task<QxResult<EnforcementAction>> ApplyAsync(SanctionDecision decision, QxId? actionId, DateTimeOffset? decidedAt, CancellationToken cancellationToken)
+    public async Task<QxResult<EnforcementAction>> ApplyAsync(SanctionDecision decision, FixedSanction? fixedAs, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(decision);
         IReadOnlyList<Domain.Content.ValidationError> errors = SanctionPolicy.Validate(decision);
@@ -49,7 +49,7 @@ public sealed class EnforcementService(
             return QxResult.Failure<EnforcementAction>(QxError.Invalid(errors));
         }
 
-        DateTimeOffset now = decidedAt ?? timeProvider.GetUtcNow();
+        DateTimeOffset now = fixedAs?.DecidedAt ?? timeProvider.GetUtcNow();
         TrustTier? priorTier = decision.Step == SanctionStep.AgentBan
             ? (await agents.GetAsync(decision.Subject.Id, cancellationToken))?.Value.Tier
             : null;
@@ -68,7 +68,7 @@ public sealed class EnforcementService(
         }
 
         EnforcementAction action = new(
-            actionId ?? ids.NewId(),
+            fixedAs?.ActionId ?? ids.NewId(),
             decision.Subject,
             decision.Step,
             decision.ReasonCode,
@@ -80,7 +80,7 @@ public sealed class EnforcementService(
             AppealState.None,
             null)
         {
-            RulesVersion = rules.CurrentVersion,
+            RulesVersion = fixedAs?.RulesVersion ?? rules.CurrentVersion,
             PriorTier = priorTier == TrustTier.Banned ? null : priorTier,
             PriorAgentTiers = priorAgentTiers.ToImmutable(),
         };

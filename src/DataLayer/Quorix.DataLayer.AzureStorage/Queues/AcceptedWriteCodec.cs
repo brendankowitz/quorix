@@ -33,6 +33,7 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
                 writer.WriteStartObject("q");
                 writer.WriteString("i", quarantine.ActionId.ToString());
                 writer.WriteString("r", quarantine.ReasonCode);
+                writer.WriteString("rv", quarantine.RulesVersion);
                 writer.WriteEndObject();
             }
 
@@ -66,5 +67,6 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
 
     private static AcceptedQuarantine DecodeQuarantine(JsonElement quarantine) => new(
         QxId.TryParse(quarantine.GetProperty("i").GetString(), out QxId actionId) ? actionId : throw new FormatException("The quarantine action ID is malformed."),
-        quarantine.GetProperty("r").GetString() is { Length: > 0 } reason ? reason : throw new FormatException("The quarantine reason code is missing."));
+        quarantine.GetProperty("r").GetString() is { Length: > 0 } reason ? reason : throw new FormatException("The quarantine reason code is missing."),
+        quarantine.GetProperty("rv").GetString() is { Length: > 0 } rulesVersion ? rulesVersion : throw new FormatException("The quarantine rules version is missing."));
 }

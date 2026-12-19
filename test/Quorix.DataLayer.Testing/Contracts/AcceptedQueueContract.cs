@@ -135,7 +135,7 @@ public abstract class AcceptedQueueContract(IStorageFactory factory) : StorageCo
     public async Task GivenQuarantinedWrite_WhenEnqueuedAndReceived_ThenTheQuarantineRoundTrips()
     {
         // Arrange
-        AcceptedWrite write = Write(version: 1) with { Quarantine = new AcceptedQuarantine(Samples.NewId(), "injection_payload") };
+        AcceptedWrite write = Write(version: 1) with { Quarantine = new AcceptedQuarantine(Samples.NewId(), "injection_payload", "2026-06") };
         await Queue.EnqueueAsync(write, null, Ct);
 
         // Act

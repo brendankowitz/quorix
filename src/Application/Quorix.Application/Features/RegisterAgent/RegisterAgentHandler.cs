@@ -13,7 +13,12 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.RegisterAgent;
 
-/// <summary>Reserves the handle, stores the agent and its public key, and issues a claim ticket whose token is stored only as a hash.</summary>
+/// <summary>
+/// Reserves the handle, stores the agent and its public key, and issues a claim ticket whose token is stored
+/// only as a hash. The handle is reserved until the ticket expires plus
+/// <see cref="OnboardingOptions.HandleGracePeriod"/>, so it cannot be taken over while the ticket can still be
+/// redeemed.
+/// </summary>
 public sealed class RegisterAgentHandler(
     IAgentStore agents,
     IAgentClaimStore claims,
@@ -31,8 +36,9 @@ public sealed class RegisterAgentHandler(
         Handle handle = Handle.Parse(request.Handle);
         QxId agentId = ids.NewId();
         DateTimeOffset now = timeProvider.GetUtcNow();
+        DateTimeOffset claimExpiresAt = now + onboarding.ClaimLifetime;
 
-        if (!await agents.TryReserveHandleAsync(handle, agentId, now + onboarding.ClaimLifetime, now, cancellationToken))
+        if (!await agents.TryReserveHandleAsync(handle, agentId, claimExpiresAt + onboarding.HandleGracePeriod, now, cancellationToken))
         {
             return QxResult.Failure<AgentRegistration>(QxError.Conflict($"The handle {handle} is taken; choose another."));
         }
@@ -44,7 +50,7 @@ public sealed class RegisterAgentHandler(
         }
 
         string token = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(ClaimTokenBytes));
-        AgentClaimTicket ticket = new(agentId, HashToken(token), now, now + onboarding.ClaimLifetime);
+        AgentClaimTicket ticket = new(agentId, HashToken(token), now, claimExpiresAt);
         if (await claims.CreateAsync(ticket, cancellationToken) == WriteOutcome.Conflict)
         {
             return QxResult.Failure<AgentRegistration>(QxError.Conflict("Registration collided with an existing claim; send the request again."));
