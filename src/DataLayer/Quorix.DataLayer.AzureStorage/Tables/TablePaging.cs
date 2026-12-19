@@ -78,4 +78,26 @@ internal static class TablePaging
 
         return taken;
     }
+
+    /// <summary>
+    /// Up to <paramref name="max"/> entities, in key order, of one partition with <paramref name="from"/> &lt;= row key
+    /// &lt; <paramref name="before"/>, read through every page (empty ones included) until enough are read or the range ends.
+    /// </summary>
+    public static async Task<List<TableEntity>> TakeRangeAsync(
+        this TableClient table, string partitionKey, string from, string before, int max, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(max, 1);
+        List<TableEntity> taken = [];
+        string filter = TableClient.CreateQueryFilter($"PartitionKey eq {partitionKey} and RowKey ge {from} and RowKey lt {before}");
+        await foreach (TableEntity entity in table.QueryAsync<TableEntity>(filter, maxPerPage: Math.Min(max, 1_000), cancellationToken: cancellationToken))
+        {
+            taken.Add(entity);
+            if (taken.Count == max)
+            {
+                break;
+            }
+        }
+
+        return taken;
+    }
 }

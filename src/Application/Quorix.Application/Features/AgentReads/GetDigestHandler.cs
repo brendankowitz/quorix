@@ -50,7 +50,8 @@ namespace Quorix.Application.Features.AgentReads;
 /// Retrospectives owed come from the agent's append-only retrospective log (<see cref="IThesisStore.ListRetrospectiveLogAsync"/>)
 /// once the retrospective indexes are ready (<see cref="AggregateFamily.RetrospectiveIndexes"/>): one entry per trigger,
 /// keyed by the time it became readable, read in key order from the cursor, at most <see cref="GetDigest.MaxMaxItems"/>
-/// plus one a call (reading on through short or empty service pages, at most <c>MaxLogPages</c> of them). An entry's
+/// plus one a call (reading on through short or empty service pages, at most <c>MaxLogPages</c> of them; a call that
+/// read only empty pages returns its position with the log's token, so the next resumes the scan there). An entry's
 /// time is its event's ordering time, so the log and the other events merge in one order; when the log goes on past
 /// what was read, nothing past its last entry read is returned and the cursor stops there (or stays where it was when
 /// nothing was read), so no entry is passed over. The log is never rewritten (a filed retrospective removes nothing from it), so no source moves between
@@ -253,22 +254,39 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
     private async Task<DigestCursor?> AddLoggedOwedEventsAsync(GetDigest request, DigestCursor from, DateTimeOffset settled, List<Event> ordered, CancellationToken cancellationToken)
     {
         // A service page may be short, even empty, while it returns a token: read on, within a bound, until one more
-        // entry than a page returns has been read or the log ends.
+        // entry than a page returns has been read or the log ends. A cursor that stopped in a run of empty pages carries
+        // the log's token, so the scan resumes where the last call left it rather than reading those pages again.
         List<RetrospectiveLogEntry> read = [];
-        string? token = null;
+        string? token = from.LogToken;
         int pages = 0;
-        do
+        while (true)
         {
-            Page<RetrospectiveLogEntry> page = await store.ListRetrospectiveLogAsync(request.AgentId, LogKeyAfter(from), settled, request.MaxItems + 1 - read.Count, token, cancellationToken);
+            Page<RetrospectiveLogEntry> page;
+            try
+            {
+                page = await store.ListRetrospectiveLogAsync(request.AgentId, LogKeyAfter(from), settled, request.MaxItems + 1 - read.Count, token, cancellationToken);
+            }
+            catch (ArgumentException) when (token is not null && pages == 0)
+            {
+                // Not a token of this agent's log (forged, or from a store since replaced): scan from the position.
+                token = null;
+                pages++;
+                continue;
+            }
+
             read.AddRange(page.Items);
             token = page.ContinuationToken;
+            if (token is null || read.Count > request.MaxItems || ++pages >= MaxLogPages)
+            {
+                break;
+            }
         }
-        while (token is not null && read.Count <= request.MaxItems && ++pages < MaxLogPages);
 
         if (token is not null && read.Count == 0)
         {
-            // Nothing read yet the log goes on: keep the position, so no unread entry is passed over.
-            return from;
+            // Nothing read yet the log goes on: keep the position, so no unread entry is passed over, with the log's
+            // token, so the next call reads on from here.
+            return @from with { LogToken = token };
         }
 
         Dictionary<VersionRef, RetrospectiveTrigger[]> histories = [];

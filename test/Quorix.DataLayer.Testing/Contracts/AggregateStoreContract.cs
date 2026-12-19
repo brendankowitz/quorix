@@ -80,6 +80,33 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
     }
 
     [Fact]
+    public async Task GivenAnInstrumentWithSeveralAgents_WhenItIsRecountedAFewAgentsAStep_ThenEachStepResumesAfterTheLastAndOnlyTheLastWritesTheTotal()
+    {
+        // Arrange: three agents' verdicts on one instrument.
+        InstrumentRef instrument = InstrumentRef.Create("NYSE", "R" + Samples.Unique(4).ToUpperInvariant());
+        QxId[] agents = [.. Enumerable.Range(0, 3).Select(_ => Samples.NewId()).OrderBy(a => a.ToString(), StringComparer.Ordinal)];
+        foreach (QxId agent in agents)
+        {
+            await ApplyOnAsync(instrument, agent, Resolution(Verdict.Supported), 7_000, false, 1);
+        }
+
+        ResolutionTally total = await Storage.TrackRecords.GetInstrumentAsync(instrument, Ct);
+
+        // Act
+        RecountStep first = await Storage.TrackRecords.RecountInstrumentAsync(instrument, "pass-1", null, 2, Ct);
+        RecountStep second = await Storage.TrackRecords.RecountInstrumentAsync(instrument, "pass-1", first.Next, 2, Ct);
+        RecountStep again = await Storage.TrackRecords.RecountInstrumentAsync(instrument, "pass-1", null, 2, Ct);
+        RecountStep nextPass = await Storage.TrackRecords.RecountInstrumentAsync(instrument, "pass-2", null, 5, Ct);
+
+        // Assert
+        first.ShouldBe(new RecountStep(AggregateWrite.Unchanged, agents[1].ToString()));
+        second.ShouldBe(RecountStep.Done, "the last agent is recounted and the total written in the same step");
+        again.ShouldBe(RecountStep.Done, "a pass already recorded on the total is not recounted again");
+        nextPass.ShouldBe(RecountStep.Done);
+        (await Storage.TrackRecords.GetInstrumentAsync(instrument, Ct)).ShouldBe(total);
+    }
+
+    [Fact]
     public async Task GivenAgentsShownAndHidden_WhenTheirVerdictsAndDecisionsArrive_ThenTheInstrumentCountsOnlyTheShownUnderTheNewestDecision()
     {
         // Arrange

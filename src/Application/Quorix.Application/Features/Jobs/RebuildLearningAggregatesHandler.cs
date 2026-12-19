@@ -5,6 +5,7 @@ using System.Globalization;
 using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Learnings;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -38,6 +39,9 @@ public sealed partial class RebuildLearningAggregatesHandler(
 
     private const int LinkPageSize = 100;
 
+    // Pages, empty ones included, read for the first counted row of a context with no saved state.
+    private const int MaxContextPages = 20;
+
     /// <summary>
     /// How far before its pass began a doubt about a learning is still kept by the pass (it may not have seen what
     /// raised it): the clock skew allowed between hosts, as the digest's settle time allows.
@@ -66,7 +70,10 @@ public sealed partial class RebuildLearningAggregatesHandler(
         {
             while (true)
             {
+                // Every page read spends a unit, an empty one too (a store may return one with a token), so a run's
+                // storage calls are bounded and its position is saved however sparse the list is.
                 Page<QxId> page = await learnings.ListLearningIdsAsync(PageSize, at.Page, cancellationToken);
+                budget.TrySpend();
                 foreach (QxId learningId in page.Items.OrderBy(i => i.ToString(), StringComparer.Ordinal))
                 {
                     string id = learningId.ToString();
@@ -171,7 +178,8 @@ public sealed partial class RebuildLearningAggregatesHandler(
             string? token = at.Sub;
             do
             {
-                if (budget.Spent)
+                // A unit per page read, an empty one too, then one per link.
+                if (!budget.TrySpend())
                 {
                     return at with { Sub = token };
                 }
@@ -230,7 +238,8 @@ public sealed partial class RebuildLearningAggregatesHandler(
 
             do
             {
-                if (budget.Spent)
+                // A unit per page read, an empty one too, then one per context.
+                if (!budget.TrySpend())
                 {
                     return at with { Sub = token ?? string.Empty };
                 }
@@ -297,8 +306,15 @@ public sealed partial class RebuildLearningAggregatesHandler(
 
         foreach (EdgeType stance in new[] { EdgeType.DerivedFrom, EdgeType.ContradictedBy })
         {
-            Page<CountedEvidence> counted = await evidence.ListCountedAsync(learningId, hash, stance, 1, null, cancellationToken);
-            if (counted.Items.Count > 0 && await content.GetRetrospectiveAsync(counted.Items[0].RetrospectiveId, cancellationToken) is { } retrospective)
+            // The first counted row, read across pages: a page may come back empty with more behind it.
+            (IReadOnlyList<CountedEvidence> counted, bool cut) = await PageReads.HeadAsync(
+                (token, wanted) => evidence.ListCountedAsync(learningId, hash, stance, wanted, token, cancellationToken), 1, MaxContextPages);
+            if (cut)
+            {
+                throw new InvalidOperationException($"No counted row of context {hash} of learning {learningId} was found in {MaxContextPages} pages; the learning is tried again by the next pass.");
+            }
+
+            if (counted.Count > 0 && await content.GetRetrospectiveAsync(counted[0].RetrospectiveId, cancellationToken) is { } retrospective)
             {
                 return retrospective.Context;
             }

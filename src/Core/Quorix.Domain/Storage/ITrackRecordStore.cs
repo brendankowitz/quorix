@@ -55,16 +55,31 @@ public interface ITrackRecordStore
     Task<AggregateWrite> RecountAgentAsync(QxId agentId, string pass, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Recomputes each agent's tally on the instrument from its contribution rows, then the instrument's tally from the
-    /// agents shown there (the rebuild path), storing what differs under the versions read, whatever the stored tallies
-    /// held (a missing or damaged total included). Reads every contribution row on the instrument, once per rebuild
-    /// pass, as <see cref="RecountAgentAsync"/> does. Returns <see cref="AggregateWrite.Applied"/> when it corrected anything.
+    /// One step of recounting the instrument (the rebuild path), resumable so a large instrument is recounted across
+    /// runs: recomputes the tallies of at most <paramref name="maxAgents"/> agents on the instrument, those after
+    /// <paramref name="after"/> in ordinal order of their IDs (from the first when null), from their contribution rows,
+    /// storing what differs under the versions read, whatever the stored tallies held. The agents are those with a row
+    /// on the instrument and those with a contribution row there, so an agent whose row was lost gets it back. Once no
+    /// agent is left it recomputes the instrument's tally from the agents shown there (a missing or damaged total
+    /// included) and records <paramref name="pass"/> on it; a step of a pass already recorded returns
+    /// <see cref="RecountStep.Done"/> without reading anything. Applies keep each agent's tally equal to its rows
+    /// meanwhile, so a recount spread across runs ends as one in a single call would.
     /// </summary>
-    Task<AggregateWrite> RecountInstrumentAsync(InstrumentRef instrument, string pass, CancellationToken cancellationToken);
+    /// <returns>Whether this step corrected anything, and the agent to pass as <paramref name="after"/> next (null once the total is written).</returns>
+    Task<RecountStep> RecountInstrumentAsync(InstrumentRef instrument, string pass, string? after, int maxAgents, CancellationToken cancellationToken);
 
     /// <summary>The agent's tally; empty when nothing has resolved.</summary>
     Task<ResolutionTally> GetAgentAsync(QxId agentId, CancellationToken cancellationToken);
 
     /// <summary>The instrument's tally over the agents shown there; empty when nothing has resolved.</summary>
     Task<ResolutionTally> GetInstrumentAsync(InstrumentRef instrument, CancellationToken cancellationToken);
+}
+
+/// <summary>One step of <see cref="ITrackRecordStore.RecountInstrumentAsync"/>.</summary>
+/// <param name="Result"><see cref="AggregateWrite.Applied"/> when the step corrected a tally.</param>
+/// <param name="Next">The last agent recounted, to resume after; null when the recount is complete.</param>
+public sealed record RecountStep(AggregateWrite Result, string? Next)
+{
+    /// <summary>A step that found the recount complete and changed nothing.</summary>
+    public static RecountStep Done { get; } = new(AggregateWrite.Unchanged, null);
 }

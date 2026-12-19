@@ -165,32 +165,22 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
         }
     }
 
-    public async Task<AggregateWrite> RecountInstrumentAsync(InstrumentRef instrument, string pass, CancellationToken cancellationToken)
+    public async Task<RecountStep> RecountInstrumentAsync(InstrumentRef instrument, string pass, string? after, int maxAgents, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pass);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxAgents, 1);
         string partition = InstrumentPartition(instrument);
         if ((await _tables.Aggregates.GetAsync(partition, Total, cancellationToken))?.GetString(PassColumn) == pass)
         {
-            return AggregateWrite.Unchanged;
+            return RecountStep.Done;
         }
 
         bool changed = false;
 
         // Each agent's row from its contribution rows alone, whatever the total holds (it may be missing or damaged):
-        // the total is recomputed from the agents' rows below, not moved by differences. The agents are those with a row
-        // and those with a contribution row, so an agent whose row was lost gets it back.
-        SortedSet<string> agents = new(StringComparer.Ordinal);
-        foreach (TableEntity listed in await _tables.Aggregates.QueryPrefixAsync(partition, "ag:", cancellationToken))
-        {
-            agents.Add(listed.RowKey["ag:".Length..]);
-        }
-
-        foreach (TableEntity contribution in await _tables.Aggregates.QueryPrefixAsync(partition, ContributionPrefix, cancellationToken))
-        {
-            agents.Add(contribution.RowKey[ContributionPrefix.Length..].Split(':')[0]);
-        }
-
-        foreach (QxId agentId in agents.Select(QxId.Parse))
+        // the total is recomputed from the agents' rows once every agent is done, not moved by differences.
+        List<QxId> agents = await NextAgentsAsync(partition, after, maxAgents, cancellationToken);
+        foreach (QxId agentId in agents)
         {
             for (int attempt = 1; ; attempt++)
             {
@@ -218,8 +208,13 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
             }
         }
 
-        // Then the total from the agents shown. The total is read first: every apply or inclusion change that moves a
-        // shown agent's row rewrites the total too, so one landing after this read fails the write.
+        if (agents.Count == maxAgents)
+        {
+            return new RecountStep(changed ? AggregateWrite.Applied : AggregateWrite.Unchanged, agents[^1].ToString());
+        }
+
+        // Then the total from the agents shown, one row per agent. The total is read first: every apply or inclusion
+        // change that moves a shown agent's row rewrites the total too, so one landing after this read fails the write.
         for (int attempt = 1; ; attempt++)
         {
             TableEntity? total = await _tables.Aggregates.GetAsync(partition, Total, cancellationToken);
@@ -237,11 +232,52 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
             TallyColumns.Write(updated, shown);
             if (await _tables.Aggregates.TrySubmitAsync([Save(updated, total)], cancellationToken))
             {
-                return changed ? AggregateWrite.Applied : AggregateWrite.Unchanged;
+                return new RecountStep(changed ? AggregateWrite.Applied : AggregateWrite.Unchanged, null);
             }
 
             ThrowIfExhausted(attempt, partition);
         }
+    }
+
+    // The first max agents on the instrument after the given one, in ordinal order: those with an agent row, merged with
+    // those with a contribution row, found one key range read each (a contribution row's key starts with its agent, so
+    // the next agent is the first row past every key of the previous one), never by reading every contribution.
+    private async Task<List<QxId>> NextAgentsAsync(string partition, string? after, int max, CancellationToken cancellationToken)
+    {
+        // ';' sorts right after ':', so "x:{id};" is past every key under "x:{id}:" and "x:{id}" itself.
+        string Past(string prefix) => after is null ? prefix : $"{prefix}{after};";
+        SortedSet<string> found = new(StringComparer.Ordinal);
+        foreach (TableEntity row in await _tables.Aggregates.TakeRangeAsync(partition, Past("ag:"), "ag;", max, cancellationToken))
+        {
+            found.Add(row.RowKey["ag:".Length..]);
+        }
+
+        string from = Past(ContributionPrefix);
+        while (true)
+        {
+            List<TableEntity> next = await _tables.Aggregates.TakeRangeAsync(partition, from, "m;", 1, cancellationToken);
+            if (next.Count == 0)
+            {
+                break;
+            }
+
+            string agent = next[0].RowKey[ContributionPrefix.Length..].Split(':')[0];
+            if (found.Count >= max && string.CompareOrdinal(agent, found.Max) > 0)
+            {
+                break;
+            }
+
+            // Kept to the first max, so the walk stops at most max agents past where it started.
+            found.Add(agent);
+            if (found.Count > max)
+            {
+                found.Remove(found.Max!);
+            }
+
+            from = $"{ContributionPrefix}{agent};";
+        }
+
+        return [.. found.Select(QxId.Parse)];
     }
 
     public async Task<ResolutionTally> GetAgentAsync(QxId agentId, CancellationToken cancellationToken) =>

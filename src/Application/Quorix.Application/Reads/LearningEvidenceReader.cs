@@ -19,6 +19,9 @@ public sealed class LearningEvidenceReader(ILearningEvidenceStore evidence, ICon
     /// <summary>How many counted retrospectives a read looks at per excerpt it shows, at most.</summary>
     public const int CandidatesPerExcerpt = 4;
 
+    // Pages, empty ones included, read for the candidates of one cell.
+    private const int MaxCandidatePages = 5;
+
     /// <summary>
     /// Up to <paramref name="take"/> of the newest counted retrospectives of one stance in one context that readers may
     /// see. At most <paramref name="take"/> × <see cref="CandidatesPerExcerpt"/> are read, so a learning whose newest
@@ -35,9 +38,12 @@ public sealed class LearningEvidenceReader(ILearningEvidenceStore evidence, ICon
             return shown;
         }
 
-        Page<CountedEvidence> candidates = await evidence.ListCountedAsync(
-            learningId, contextHash, supports ? EdgeType.DerivedFrom : EdgeType.ContradictedBy, take * CandidatesPerExcerpt, null, cancellationToken);
-        foreach (CountedEvidence candidate in candidates.Items)
+        // The head of the newest-first list, read across pages: a page may be short, or empty, with more behind it.
+        (IReadOnlyList<CountedEvidence> candidates, _) = await PageReads.HeadAsync(
+            (token, wanted) => evidence.ListCountedAsync(learningId, contextHash, supports ? EdgeType.DerivedFrom : EdgeType.ContradictedBy, wanted, token, cancellationToken),
+            take * CandidatesPerExcerpt,
+            MaxCandidatePages);
+        foreach (CountedEvidence candidate in candidates)
         {
             if (shown.Count >= take)
             {

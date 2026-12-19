@@ -94,30 +94,41 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
         }
     }
 
-    public Task<AggregateWrite> RecountInstrumentAsync(InstrumentRef instrument, string pass, CancellationToken cancellationToken)
+    public Task<RecountStep> RecountInstrumentAsync(InstrumentRef instrument, string pass, string? after, int maxAgents, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pass);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxAgents, 1);
         lock (_db.Gate)
         {
-            if (!MarkRecounted($"i:{instrument}", pass))
+            string key = $"i:{instrument}";
+            if (_db.RecountPasses.TryGetValue(key, out string? recounted) && recounted == pass)
             {
-                return Task.FromResult(AggregateWrite.Unchanged);
+                return Task.FromResult(RecountStep.Done);
             }
 
             bool changed = false;
-            Dictionary<QxId, ResolutionTally> counted = _db.Contributions
-                .Where(c => c.Key.Instrument == instrument)
-                .GroupBy(c => c.Key.Agent)
-                .ToDictionary(g => g.Key, g => ResolutionTally.Of(g.Select(c => c.Value)));
-            foreach (QxId agentId in counted.Keys.Union(_db.InstrumentAgentTallies.Keys.Where(k => k.Instrument == instrument).Select(k => k.Agent)).ToList())
+            QxId[] agents =
+            [
+                .. _db.Contributions.Keys.Where(c => c.Instrument == instrument).Select(c => c.Agent)
+                    .Union(_db.InstrumentAgentTallies.Keys.Where(k => k.Instrument == instrument).Select(k => k.Agent))
+                    .Where(a => after is null || string.CompareOrdinal(a.ToString(), after) > 0)
+                    .OrderBy(a => a.ToString(), StringComparer.Ordinal)
+                    .Take(maxAgents),
+            ];
+            foreach (QxId agentId in agents)
             {
-                ResolutionTally tally = counted.GetValueOrDefault(agentId, ResolutionTally.Empty);
+                ResolutionTally tally = ResolutionTally.Of(_db.Contributions.Where(c => c.Key.Instrument == instrument && c.Key.Agent == agentId).Select(c => c.Value));
                 (ResolutionTally stored, bool hidden, long generation) = AgentOn(instrument, agentId, false, 0);
                 if (!tally.Equals(stored))
                 {
                     _db.InstrumentAgentTallies[(instrument, agentId)] = (tally, hidden, generation);
                     changed = true;
                 }
+            }
+
+            if (agents.Length == maxAgents)
+            {
+                return Task.FromResult(new RecountStep(changed ? AggregateWrite.Applied : AggregateWrite.Unchanged, agents[^1].ToString()));
             }
 
             ResolutionTally total = _db.InstrumentAgentTallies
@@ -129,7 +140,8 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
                 changed = true;
             }
 
-            return Task.FromResult(changed ? AggregateWrite.Applied : AggregateWrite.Unchanged);
+            _db.RecountPasses[key] = pass;
+            return Task.FromResult(new RecountStep(changed ? AggregateWrite.Applied : AggregateWrite.Unchanged, null));
         }
     }
 

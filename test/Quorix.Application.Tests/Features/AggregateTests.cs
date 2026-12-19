@@ -328,7 +328,7 @@ public sealed class AggregateTests
     [Fact]
     public async Task GivenMoreThesesThanOneRunLooksAt_WhenTheThesisRebuildRunsRepeatedly_ThenItResumesAndThenReportsFinished()
     {
-        // Arrange: one version each, so one unit each.
+        // Arrange: more theses than one run has units for (each costs several: its recounts, its version, its reviews).
         using TestHost host = CatalogHost();
         (_, Thesis template) = await PublishAsync(host);
         host.Database.CloseAggregates();
@@ -338,16 +338,42 @@ public sealed class AggregateTests
         }
 
         // Act
-        JobRun firstRun = (await host.SendAsync(new RebuildThesisAggregates())).Value;
-        JobRun secondRun = (await host.SendAsync(new RebuildThesisAggregates())).Value;
-        JobRun thirdRun = (await host.SendAsync(new RebuildThesisAggregates())).Value;
+        List<JobRun> runs = [];
+        do
+        {
+            runs.Add((await host.SendAsync(new RebuildThesisAggregates())).Value);
+        }
+        while (!runs[^1].Finished && runs.Count < 20);
+        JobRun nextPass = (await host.SendAsync(new RebuildThesisAggregates())).Value;
 
-        // Assert: the third run starts a new pass from the first page.
-        firstRun.Finished.ShouldBeFalse();
-        (firstRun.Processed + secondRun.Processed).ShouldBe(RebuildThesisAggregatesHandler.MaxUnitsPerRun + 10);
-        secondRun.Finished.ShouldBeTrue();
-        thirdRun.Processed.ShouldBe(firstRun.Processed);
+        // Assert: every thesis processed once across the runs; the run after starts a new pass from the first page.
+        runs.Count.ShouldBeGreaterThan(1);
+        runs[^1].Finished.ShouldBeTrue();
+        runs.Sum(r => r.Processed).ShouldBe(RebuildThesisAggregatesHandler.MaxUnitsPerRun + 10);
+        nextPass.Processed.ShouldBe(runs[0].Processed);
         (await host.Readiness.GetReadyAsync(Ct)).ShouldBe(RebuildThesisAggregatesHandler.Families, ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task GivenAThesisListThatAnswersManyEmptyPages_WhenTheThesisRebuildRuns_ThenEachRunStopsAtItsBudgetAndSavesItsPlace()
+    {
+        // Arrange: more empty pages, each with a token, than one run has units for.
+        using TestHost host = CatalogHost();
+        await PublishAsync(host);
+        host.Database.CloseAggregates();
+        host.Theses.EmptyIdPages = RebuildThesisAggregatesHandler.MaxUnitsPerRun + 50;
+
+        // Act
+        int before = host.Theses.IdPageReads;
+        JobRun first = (await host.SendAsync(new RebuildThesisAggregates())).Value;
+        int firstReads = host.Theses.IdPageReads - before;
+        JobRun second = (await host.SendAsync(new RebuildThesisAggregates())).Value;
+
+        // Assert: the first run spends a unit per empty page and saves its position; the second resumes past them.
+        first.Finished.ShouldBeFalse();
+        firstReads.ShouldBe(RebuildThesisAggregatesHandler.MaxUnitsPerRun);
+        second.Finished.ShouldBeTrue();
+        second.Processed.ShouldBe(host.Theses.AllVersions.Select(t => t.Id).Distinct().Count());
     }
 
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));

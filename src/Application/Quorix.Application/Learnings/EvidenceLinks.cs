@@ -43,6 +43,9 @@ public sealed partial class EvidenceLinks(
     /// <summary>The most obligations one sweep finishes.</summary>
     public const int MaxPerRun = 100;
 
+    /// <summary>The most obligation pages one sweep reads, empty ones included: a store may return a page with none and a token.</summary>
+    public const int MaxPagesPerRun = 20;
+
     private const int PageSize = 50;
 
     /// <summary>Writes the link with <paramref name="stance"/> and returns the refreshed state.</summary>
@@ -64,8 +67,9 @@ public sealed partial class EvidenceLinks(
     }
 
     /// <summary>
-    /// Finishes at most <see cref="MaxPerRun"/> obligations older than <see cref="Grace"/>, from the position the last
-    /// sweep saved, wrapping at the end. Returns how many it settled.
+    /// Finishes at most <see cref="MaxPerRun"/> obligations older than <see cref="Grace"/>, reading at most
+    /// <see cref="MaxPagesPerRun"/> pages, from the position the last sweep saved, wrapping at the end. Returns how many
+    /// it settled.
     /// </summary>
     public async Task<int> FinishPendingAsync(CancellationToken cancellationToken)
     {
@@ -74,11 +78,13 @@ public sealed partial class EvidenceLinks(
         string? token = saved?.Value;
         int examined = 0;
         int settled = 0;
+        int pages = 0;
         try
         {
             do
             {
                 Page<Versioned<JobObligation>> page = await checkpoints.ListObligationsAsync(Job, PageSize, token, cancellationToken);
+                pages++;
                 foreach (Versioned<JobObligation> pending in page.Items)
                 {
                     examined++;
@@ -94,7 +100,7 @@ public sealed partial class EvidenceLinks(
 
                 token = page.ContinuationToken;
             }
-            while (token is not null && examined < MaxPerRun);
+            while (token is not null && examined < MaxPerRun && pages < MaxPagesPerRun);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {

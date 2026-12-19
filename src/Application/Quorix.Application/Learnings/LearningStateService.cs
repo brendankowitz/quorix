@@ -55,6 +55,9 @@ public sealed partial class LearningStateService(
     /// </summary>
     public const int MaxSeedEvidence = 2_000;
 
+    // Pages of each stance read for that date, empty ones included (a store may return one with a token).
+    private const int MaxSeedPages = 40;
+
     /// <summary>Rounds of recording a decision before its contributor is left to a later walk (as listings do).</summary>
     public const int MaxDecisionRounds = 3;
 
@@ -231,9 +234,16 @@ public sealed partial class LearningStateService(
         foreach (EdgeType stance in new[] { EdgeType.DerivedFrom, EdgeType.ContradictedBy })
         {
             int read = 0;
+            int pages = 0;
             string? token = null;
             do
             {
+                if (++pages > MaxSeedPages)
+                {
+                    LogSeedLimited(logger, learning.Id, contextHash);
+                    return legacy.UpdatedAt;
+                }
+
                 Page<CountedEvidence> page = await evidence.ListCountedAsync(learning.Id, contextHash, stance, 100, token, cancellationToken);
                 foreach (CountedEvidence item in page.Items)
                 {

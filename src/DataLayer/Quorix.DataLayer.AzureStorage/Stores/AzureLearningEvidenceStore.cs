@@ -256,14 +256,13 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
         return actions;
     }
 
-    // The newest counted evidence other than the retrospective being removed: the first rows of both lists.
+    // The newest counted evidence other than the retrospective being removed: the first such row of each list.
     private async Task<DateTimeOffset?> NewestAsync(string partition, string context, QxId removed, CancellationToken cancellationToken)
     {
         DateTimeOffset? newest = null;
         foreach (bool supports in new[] { true, false })
         {
-            Page<TableEntity> top = await _tables.Aggregates.QueryPageAsync(partition, ListPrefix(context, supports), 2, null, cancellationToken);
-            if (top.Items.FirstOrDefault(r => Values.Id(r, "r") != removed) is { } next && (newest is null || Values.Time(next, "t") > newest))
+            if (await FirstAsync(partition, ListPrefix(context, supports), removed, null, cancellationToken) is { } next && (newest is null || Values.Time(next, "t") > newest))
             {
                 newest = Values.Time(next, "t");
             }
@@ -286,23 +285,11 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
     private async Task<DateTimeOffset?> NewestAtOrBeforeAsync(string partition, string prefix, DateTimeOffset asOf, CancellationToken cancellationToken) =>
         await FirstAsync(partition, prefix, null, asOf, cancellationToken) is { } row ? Values.Time(row, "t") : null;
 
-    // The first row of an ordered prefix that is neither the removed retrospective nor dated after asOf.
-    private async Task<TableEntity?> FirstAsync(string partition, string prefix, QxId? removed, DateTimeOffset? asOf, CancellationToken cancellationToken)
-    {
-        string? token = null;
-        do
-        {
-            Page<TableEntity> page = await _tables.Aggregates.QueryPageAsync(partition, prefix, 10, token, cancellationToken);
-            if (page.Items.FirstOrDefault(r => Values.Id(r, "r") != removed && (asOf is not { } cutoff || Values.Time(r, "t") <= cutoff)) is { } row)
-            {
-                return row;
-            }
-
-            token = page.ContinuationToken;
-        }
-        while (token is not null);
-        return null;
-    }
+    // The first row of an ordered prefix that is neither the removed retrospective nor dated after asOf, read through
+    // every page (empty ones included) until one qualifies.
+    private Task<TableEntity?> FirstAsync(string partition, string prefix, QxId? removed, DateTimeOffset? asOf, CancellationToken cancellationToken) =>
+        _tables.Aggregates.FirstMatchingAsync(
+            partition, prefix, r => Values.Id(r, "r") != removed && (asOf is not { } cutoff || Values.Time(r, "t") <= cutoff), cancellationToken);
 
     // The tally without the counted evidence dated after asOf. That evidence is at the head of both newest-first lists
     // (clock skew between writers, so little of it); each distinct count drops by one for each key whose every
@@ -312,28 +299,15 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
         List<EvidenceDecision> future = [];
         foreach (bool supports in new[] { true, false })
         {
-            string? token = null;
-            bool past = false;
-            do
+            // The head of the newest-first list dated after asOf, read through every page until the first row at or
+            // before it.
+            foreach (TableEntity row in await _tables.Aggregates.TakeUntilAsync(partition, ListPrefix(context, supports), r => Values.Time(r, "t") <= asOf, cancellationToken))
             {
-                Page<TableEntity> page = await _tables.Aggregates.QueryPageAsync(partition, ListPrefix(context, supports), 50, token, cancellationToken);
-                foreach (TableEntity row in page.Items)
-                {
-                    if (Values.Time(row, "t") <= asOf)
-                    {
-                        past = true;
-                        break;
-                    }
-
-                    QxId retrospective = Values.Id(row, "r");
-                    TableEntity decision = await _tables.Aggregates.GetAsync(partition, DecisionRow(retrospective), cancellationToken)
-                        ?? throw new InvalidDataException($"Counted evidence {retrospective} in {partition} has no decision row.");
-                    future.Add(ToDecision(decision, QxId.Parse(partition[3..])));
-                }
-
-                token = past ? null : page.ContinuationToken;
+                QxId retrospective = Values.Id(row, "r");
+                TableEntity decision = await _tables.Aggregates.GetAsync(partition, DecisionRow(retrospective), cancellationToken)
+                    ?? throw new InvalidDataException($"Counted evidence {retrospective} in {partition} has no decision row.");
+                future.Add(ToDecision(decision, QxId.Parse(partition[3..])));
             }
-            while (token is not null);
         }
 
         List<EvidenceDecision> supporting = [.. future.Where(d => d.Supports)];

@@ -286,10 +286,28 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    /// <summary>When positive, the next that many thesis ID pages come back empty with a token that resumes where they began.</summary>
+    public int EmptyIdPages { get; set; }
+
+    /// <summary>How many thesis ID pages were read.</summary>
+    public int IdPageReads { get; private set; }
+
     public Task<Page<QxId>> ListThesisIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
+            IdPageReads++;
+            if (EmptyIdPages > 0)
+            {
+                EmptyIdPages--;
+                return Task.FromResult(new Page<QxId>([], EmptyPageToken + continuationToken));
+            }
+
+            while (continuationToken?.StartsWith(EmptyPageToken, StringComparison.Ordinal) == true)
+            {
+                continuationToken = continuationToken[EmptyPageToken.Length..] is { Length: > 0 } resumed ? resumed : null;
+            }
+
             return Task.FromResult(FakePaging.Read(_versions.Keys.Select(v => v.Id).Distinct().Select(id => (id.ToString(), id)), limit, continuationToken));
         }
     }
@@ -330,6 +348,14 @@ internal sealed class FakeThesisStore : IThesisStore
 
     private const string EmptyPageToken = "empty:";
 
+    /// <summary>
+    /// When positive, a read of the log from its start answers that many empty pages in a row, each with a token to the
+    /// next, every time it is read from the start: a stretch of the log the service always pages through empty.
+    /// </summary>
+    public int EmptyLogRun { get; set; }
+
+    private const string EmptyRunToken = "run:";
+
     public Task<Page<RetrospectiveLogEntry>> ListRetrospectiveLogAsync(QxId agentId, string fromKey, DateTimeOffset through, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_gate)
@@ -340,7 +366,27 @@ internal sealed class FakeThesisStore : IThesisStore
                 return Task.FromResult(new Page<RetrospectiveLogEntry>([], EmptyPageToken + continuationToken));
             }
 
-            if (continuationToken?.StartsWith(EmptyPageToken, StringComparison.Ordinal) == true)
+            if (continuationToken is { Length: > 0 } given && !char.IsAsciiDigit(given[0])
+                && !given.StartsWith(EmptyRunToken, StringComparison.Ordinal) && !given.StartsWith(EmptyPageToken, StringComparison.Ordinal))
+            {
+                // A token this list never returned (a log key starts with its time), refused as a store refuses one.
+                throw new ArgumentException("The continuation token is not one this list returned.", nameof(continuationToken));
+            }
+
+            int run = continuationToken is null ? 0
+                : continuationToken.StartsWith(EmptyRunToken, StringComparison.Ordinal) ? int.Parse(continuationToken[EmptyRunToken.Length..], System.Globalization.CultureInfo.InvariantCulture)
+                : EmptyLogRun;
+            if (run < EmptyLogRun)
+            {
+                return Task.FromResult(new Page<RetrospectiveLogEntry>([], EmptyRunToken + (run + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            }
+
+            if (continuationToken?.StartsWith(EmptyRunToken, StringComparison.Ordinal) == true)
+            {
+                continuationToken = null;
+            }
+
+            while (continuationToken?.StartsWith(EmptyPageToken, StringComparison.Ordinal) == true)
             {
                 continuationToken = continuationToken[EmptyPageToken.Length..] is { Length: > 0 } resumed ? resumed : null;
             }

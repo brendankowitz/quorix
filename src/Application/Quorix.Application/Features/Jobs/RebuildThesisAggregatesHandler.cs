@@ -40,6 +40,12 @@ public sealed partial class RebuildThesisAggregatesHandler(
 
     private const int RetrospectivePageSize = 50;
 
+    // Agents recounted on an instrument in one step (one budget unit).
+    private const int AgentsPerRecountStep = 10;
+
+    // The sub-position of the recount step once the agent's own recount is done: then the last instrument agent done.
+    private const string InstrumentRecount = "i:";
+
     // Steps within one thesis; the saved sub-position is the next version (Versions) or the retrospective page (Reviews).
     private const int Recount = 0;
     private const int Versions = 1;
@@ -61,7 +67,10 @@ public sealed partial class RebuildThesisAggregatesHandler(
         {
             while (true)
             {
+                // Every page read spends a unit, an empty one too (a store may return one with a token), so a run's
+                // storage calls are bounded and its position is saved however sparse the list is.
                 Page<QxId> page = await theses.ListThesisIdsAsync(PageSize, at.Page, cancellationToken);
+                budget.TrySpend();
                 foreach (QxId thesisId in page.Items.OrderBy(i => i.ToString(), StringComparer.Ordinal))
                 {
                     string id = thesisId.ToString();
@@ -139,9 +148,33 @@ public sealed partial class RebuildThesisAggregatesHandler(
         if (at.Step == Recount)
         {
             // Once per pass for each agent and instrument (the store skips a tally already recounted in this pass), so
-            // damaged totals are repaired before this pass applies anything to them.
-            await RecountAsync(() => trackRecords.RecountAgentAsync(latest.AgentId, pass.Id, cancellationToken), latest.AgentId.ToString(), pass, cancellationToken);
-            await RecountAsync(() => trackRecords.RecountInstrumentAsync(latest.Instrument, pass.Id, cancellationToken), latest.Instrument.ToString(), pass, cancellationToken);
+            // damaged totals are repaired before this pass applies anything to them. The instrument is recounted a few
+            // agents a step, a unit each, its position saved as the sub-position ("i:" and the last agent done), so a
+            // large instrument is recounted across runs rather than past one run's time.
+            if (at.Sub is null)
+            {
+                budget.TrySpend();
+                await RecountAsync(() => trackRecords.RecountAgentAsync(latest.AgentId, pass.Id, cancellationToken), latest.AgentId.ToString(), pass, cancellationToken);
+                at = at with { Sub = InstrumentRecount };
+            }
+
+            string? after = at.Sub.Length > InstrumentRecount.Length ? at.Sub[InstrumentRecount.Length..] : null;
+            do
+            {
+                if (!budget.TrySpend())
+                {
+                    return at with { Sub = InstrumentRecount + after };
+                }
+
+                RecountStep? step = null;
+                await RecountAsync(
+                    async () => (step = await trackRecords.RecountInstrumentAsync(latest.Instrument, pass.Id, after, AgentsPerRecountStep, cancellationToken)).Result,
+                    latest.Instrument.ToString(),
+                    pass,
+                    cancellationToken);
+                after = step?.Next;
+            }
+            while (after is not null);
             at = at with { Step = Versions, Sub = "1" };
         }
 
@@ -174,7 +207,8 @@ public sealed partial class RebuildThesisAggregatesHandler(
             string? token = at.Sub;
             do
             {
-                if (budget.Spent)
+                // A unit per page read, an empty one too, then one per retrospective.
+                if (!budget.TrySpend())
                 {
                     return at with { Sub = token };
                 }

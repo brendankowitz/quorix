@@ -660,6 +660,57 @@ public sealed class RolloutTests
     }
 
     [Fact]
+    public async Task GivenAStretchOfTheLogThatAlwaysPagesEmptyFromItsStart_WhenTheDigestIsPolled_ThenEachPollResumesTheScanAndTheEntryIsDelivered()
+    {
+        // Arrange: more empty pages before the entry than one call reads, answered again whenever the log is read from
+        // its start, so a poll that restarted the scan would never get past them.
+        using TestHost host = CatalogHost();
+        (QxId agentId, Thesis thesis) = await PublishAsync(host);
+        DateTimeOffset killed = host.Time.GetUtcNow().AddHours(1);
+        host.Theses.Triggers.Add(new RetrospectiveTrigger(thesis.Ref, RetroTrigger.KillCriterionMet, killed, killed));
+        host.Time.Advance(TimeSpan.FromDays(1));
+        host.Theses.EmptyLogRun = 35;
+
+        // Act
+        List<DigestItem> delivered = [];
+        string? cursor = null;
+        int polls = 0;
+        while (polls++ < 20)
+        {
+            DigestResult page = (await host.SendAsync(new GetDigest(agentId, cursor, 20))).Value;
+            delivered.AddRange(page.Items.Where(i => i.Kind == "retrospective_owed"));
+            cursor = page.Cursor;
+            if (!page.Truncated)
+            {
+                break;
+            }
+        }
+
+        // Assert: four polls of at most ten pages each reach the entry.
+        delivered.ShouldHaveSingleItem().At.ShouldBe(killed);
+        polls.ShouldBeLessThanOrEqualTo(5);
+    }
+
+    [Fact]
+    public async Task GivenACursorWithALogTokenTheStoreRefuses_WhenTheDigestIsPolled_ThenTheLogIsScannedFromThePosition()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        (QxId agentId, Thesis thesis) = await PublishAsync(host);
+        DateTimeOffset killed = host.Time.GetUtcNow().AddHours(1);
+        host.Theses.Triggers.Add(new RetrospectiveTrigger(thesis.Ref, RetroTrigger.KillCriterionMet, killed, killed));
+        host.Time.Advance(TimeSpan.FromDays(1));
+        string forged = new DigestCursor(agentId, host.Time.GetUtcNow() - GetDigest.MaxLookback + TimeSpan.FromHours(1), string.Empty) { LogToken = "not-a-token" }.ToString();
+
+        // Act
+        QxResult<DigestResult> page = await host.SendAsync(new GetDigest(agentId, forged, 20));
+
+        // Assert
+        page.IsSuccess.ShouldBeTrue(page.Error?.ToString());
+        page.Value.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem().At.ShouldBe(killed);
+    }
+
+    [Fact]
     public async Task GivenAReviewTheIndexHasNotBackfilledOnAThesisOutsideTheOwnRead_WhenTheDigestIsPolledBeforeTheRebuild_ThenTheTriggerIsDelivered()
     {
         // Arrange: the oldest of more theses than the digest looks at owed a retrospective that was filed before the
