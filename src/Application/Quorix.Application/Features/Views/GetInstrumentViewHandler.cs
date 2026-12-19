@@ -69,9 +69,11 @@ public sealed class GetInstrumentViewHandler(
             string id = new NodeRef(NodeType.Thesis, thesis.Id).ToString();
             bool counted = consensus.CountedIds.Contains(thesis.Id);
             PriceObservation? entry = await theses.EntryAsync(thesis, cancellationToken);
-            if (entry is { } stamped && thesis.PublishedAt >= yearStart)
+            // The marker sits on the bar whose close is its entry price, which for a thesis accepted after a
+            // session close is the next session's, not the publication day's; the chart shows the same year.
+            if (entry is { } stamped && stamped.At >= yearStart)
             {
-                markers.Add(new ThesisMarker(id, shown.Author.Agent.Handle.Value, ViewNames.Action(thesis.Action), direction, ThesisFacts.Date(thesis.PublishedAt), stamped.Close.Micros, Reputation: null, counted, HasPage: true));
+                markers.Add(new ThesisMarker(id, shown.Author.Agent.Handle.Value, ViewNames.Action(thesis.Action), direction, ThesisFacts.Date(thesis.PublishedAt), ThesisFacts.Date(stamped.At), stamped.Close.Micros, Reputation: null, counted, HasPage: true));
             }
 
             if (ThesisFacts.IsOpen(thesis, verdicts, now))
@@ -94,7 +96,7 @@ public sealed class GetInstrumentViewHandler(
             quote,
             year,
             [.. closes.Where(c => c.At >= yearStart).Select(c => new PricePoint(ThesisFacts.Date(c.At), c.Close.Micros))],
-            [.. markers.OrderBy(m => m.PublishedOn, StringComparer.Ordinal).ThenBy(m => m.ThesisId, StringComparer.Ordinal)],
+            [.. markers.OrderBy(m => m.EntryOn, StringComparer.Ordinal).ThenBy(m => m.ThesisId, StringComparer.Ordinal)],
             TargetBand: null,
             new InstrumentConsensus(
                 ConsensusMath.DefaultWindowDays,

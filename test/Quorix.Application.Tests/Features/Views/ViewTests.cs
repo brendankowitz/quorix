@@ -104,6 +104,26 @@ public sealed class ViewTests
     }
 
     [Fact]
+    public async Task GivenAThesisAcceptedAfterASessionClose_WhenTheInstrumentPageIsRead_ThenItsMarkerIsDatedByTheEntryCloseAndKeepsItsPublicationDate()
+    {
+        // Arrange: the entry is the next session's close, a day after publication.
+        using TestHost host = CatalogHost();
+        (_, NodeRef node) = await PublishAsync(host);
+        Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, TestContext.Current.CancellationToken))!;
+        DateTimeOffset nextClose = thesis.PublishedAt.AddDays(1);
+        (await host.Theses.TryStampEntryAsync(thesis.Ref, new PriceObservation(nextClose, Price.FromDecimal(70m)), TestContext.Current.CancellationToken)).ShouldBeTrue();
+
+        // Act
+        InstrumentView page = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+
+        // Assert
+        ThesisMarker marker = page.Markers.ShouldHaveSingleItem();
+        marker.PublishedOn.ShouldBe(ThesisFacts.Date(thesis.PublishedAt));
+        marker.EntryOn.ShouldBe(ThesisFacts.Date(nextClose));
+        marker.EntryOn.ShouldNotBe(marker.PublishedOn);
+    }
+
+    [Fact]
     public async Task GivenAMarketWhosePricesMayNotBeDisplayed_WhenAThesisIsRead_ThenNoPriceIsShown()
     {
         // Arrange: the embargo case, a licence without display rights.

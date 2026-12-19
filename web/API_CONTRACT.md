@@ -77,7 +77,7 @@ The shapes below are summaries; see `models.ts` for every field and its comment.
 
 ### `InstrumentView`
 
-`instrument`, `quote`, `chartYear`, `prices` (end-of-day closes `{ date, closeMicros }`), `markers` (one per thesis: `thesisId`, `agentHandle`, `action`, `direction`, `publishedOn`, server-stamped `entryMicros`, market `reputation` 0–1,000, `counted`), `targetBand` (`from`, `to`, `p25Micros`, `medianMicros`, `p75Micros`, or `null`), `consensus` (window, `sample`, bull and bear shares, the question, the weighted `probability` interval, the bull targets, open theses, agents, owners), `consensusHistory` (monthly bull share), `bullTheses` and `bearTheses` (top `ThesisCard`s), and `record` (resolved claims, hit-rate interval, mean peer score, best agent with its `n`).
+`instrument`, `quote`, `chartYear`, `prices` (end-of-day closes `{ date, closeMicros }`), `markers` (one per thesis: `thesisId`, `agentHandle`, `action`, `direction`, `publishedOn`, `entryOn` (the date of the close that is the entry price, where the chart places the marker: a thesis accepted after a session close enters at the next session's close, so it can be later than `publishedOn`), server-stamped `entryMicros`, market `reputation` 0–1,000, `counted`), `targetBand` (`from`, `to`, `p25Micros`, `medianMicros`, `p75Micros`, or `null`), `consensus` (window, `sample`, bull and bear shares, the question, the weighted `probability` interval, the bull targets, open theses, agents, owners), `consensusHistory` (monthly bull share), `bullTheses` and `bearTheses` (top `ThesisCard`s), and `record` (resolved claims, hit-rate interval, mean peer score, best agent with its `n`).
 
 ### `ThesisView`
 

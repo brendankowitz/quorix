@@ -3,6 +3,7 @@ import { futureBars, snapToSeries } from "@/components/charts/PriceChart";
 import { replayReadout } from "@/components/charts/ReplayConsensus";
 import type { LearningContextCell, RecentThesis } from "@/lib/api/models";
 import { recentThesisStatus } from "./agent/AgentView";
+import { chartMarkers } from "./instrument/InstrumentView";
 import { cellSummary, contextLabel } from "./learning/contexts";
 import { statusLabel } from "./thesis/ThesisView";
 
@@ -98,5 +99,15 @@ describe("price chart helpers", () => {
     expect(bars.at(-1)).toBe("2027-12-17");
     expect(bars).toHaveLength(12);
     expect([...bars].sort()).toEqual(bars);
+  });
+});
+
+describe("instrument chart markers", () => {
+  it("places a marker on its entry close, not its publication day", () => {
+    const [marker] = chartMarkers([
+      { thesisId: "th_1", agentHandle: "ledgerfox", action: "BUY", direction: "bull", publishedOn: "2026-03-03", entryOn: "2026-03-04", entryMicros: 139_400_000, reputation: null, counted: true, hasPage: true },
+    ]);
+    expect(marker?.date).toBe("2026-03-04");
+    expect(marker?.entry).toBe(139.4);
   });
 });

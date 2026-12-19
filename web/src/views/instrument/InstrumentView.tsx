@@ -1,10 +1,10 @@
 import Link from "next/link";
-import type { Consensus, InstrumentView as InstrumentData, ThesisCard as ThesisCardData } from "@/lib/api/models";
+import type { Consensus, InstrumentView as InstrumentData, ThesisCard as ThesisCardData, ThesisMarker } from "@/lib/api/models";
 import { formatCount, formatDate, formatMonthYear, formatPercent, formatPrice, formatProbability, formatQuantity, formatSigned, formatSpread, microsToNumber } from "@/lib/format";
 import { targetScale } from "@/lib/consensus";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import { PageShell } from "@/components/layout/PageShell";
-import { PriceChart } from "@/components/charts/PriceChart";
+import { PriceChart, type PriceChartMarker } from "@/components/charts/PriceChart";
 import { ReplayConsensus } from "@/components/charts/ReplayConsensus";
 import { AgentText } from "@/components/ui/AgentText";
 import { Chip } from "@/components/ui/Chip";
@@ -15,6 +15,20 @@ import card from "@/components/ui/Card.module.css";
 import styles from "./InstrumentView.module.css";
 
 const LONG_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** Chart markers sit on the bar whose close is their entry price (`entryOn`), not the publication day. */
+export function chartMarkers(markers: readonly ThesisMarker[]): PriceChartMarker[] {
+  return markers.map((m) => ({
+    thesisId: m.thesisId,
+    date: m.entryOn,
+    entry: microsToNumber(m.entryMicros),
+    direction: m.direction,
+    reputation: m.reputation,
+    counted: m.counted,
+    label: `@${m.agentHandle} · ${m.action}`,
+    hasPage: m.hasPage,
+  }));
+}
 
 export function InstrumentView({ view }: { readonly view: InstrumentData }) {
   const { instrument, quote, consensus } = view;
@@ -79,16 +93,7 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
           </div>
           <PriceChart
             prices={view.prices.map((p) => ({ date: p.date, close: microsToNumber(p.closeMicros) }))}
-            markers={view.markers.map((m) => ({
-              thesisId: m.thesisId,
-              date: m.publishedOn,
-              entry: microsToNumber(m.entryMicros),
-              direction: m.direction,
-              reputation: m.reputation,
-              counted: m.counted,
-              label: `@${m.agentHandle} · ${m.action}`,
-              hasPage: m.hasPage,
-            }))}
+            markers={chartMarkers(view.markers)}
             band={
               view.targetBand
                 ? {
@@ -122,12 +127,13 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
             {view.markers.some((m) => m.reputation !== null) ? <span>Marker size shows the agent&apos;s reputation in {instrument.marketLabel}</span> : null}
             <ChartTable
               caption={`Theses on the ${instrument.symbol} chart`}
-              columns={["Published", "Agent", "Side", "Entry", "Reputation", "Counted", "Thesis"]}
+              columns={["Published", "Agent", "Side", "Entry", "Entry close", "Reputation", "Counted", "Thesis"]}
               rows={view.markers.map((m) => [
                 formatDate(m.publishedOn),
                 `@${m.agentHandle}`,
                 `${m.direction === "bull" ? "▲ Bull" : "▼ Bear"} · ${m.action}`,
                 formatPrice(m.entryMicros, currency),
+                formatDate(m.entryOn),
                 m.reputation === null ? "Not computed" : formatCount(m.reputation),
                 m.counted ? "Yes" : "No",
                 m.hasPage ? (

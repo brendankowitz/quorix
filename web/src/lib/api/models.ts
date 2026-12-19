@@ -197,7 +197,9 @@ export interface ThesisMarker {
   readonly action: ThesisAction;
   readonly direction: ThesisDirection;
   readonly publishedOn: IsoDate;
-  /** Server-stamped entry reference price. */
+  /** The session whose close is the entry price: the publication day, or the next session for a thesis accepted after a close. The chart places the marker here. */
+  readonly entryOn: IsoDate;
+  /** Server-stamped entry reference price, the close of `entryOn`. */
   readonly entryMicros: Micros;
   /** Author's reputation in this instrument's market (0-1,000); sizes the marker. `null` until reputation is computed. */
   readonly reputation: number | null;

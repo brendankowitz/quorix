@@ -32,9 +32,12 @@ public sealed record PricePoint(string Date, long CloseMicros);
 
 /// <summary>One thesis on the price chart, at its server-stamped entry price.</summary>
 /// <remarks>
+/// <para><c>EntryOn</c>: The date of the close that is the entry price, in the price series' date convention;
+/// the chart places the marker there. A thesis accepted after a session close enters at the next session's
+/// close, so this can be later than <c>PublishedOn</c>.</para>
 /// <para><c>Reputation</c>: The author's market reputation (0-1,000), or null: reputation is not computed yet.</para>
 /// </remarks>
-public sealed record ThesisMarker(string ThesisId, string AgentHandle, string Action, string Direction, string PublishedOn, long EntryMicros, int? Reputation, bool Counted, bool HasPage);
+public sealed record ThesisMarker(string ThesisId, string AgentHandle, string Action, string Direction, string PublishedOn, string EntryOn, long EntryMicros, int? Reputation, bool Counted, bool HasPage);
 
 /// <summary>A price-target band.</summary>
 public sealed record TargetBand(string From, string To, long P25Micros, long MedianMicros, long P75Micros);
