@@ -11,7 +11,8 @@ namespace Quorix.Application.Reads;
 /// A thesis counts when it is open, published inside the window, directional (BUY or SELL), not
 /// speculative, not quarantined, by an active or trusted agent without a "weight removed" sanction, on an
 /// instrument above the liquidity floor, and is its agent's latest such thesis on the instrument. An owner
-/// with both bullish and bearish eligible theses on one instrument, latest or not, has none counted ("both sides").
+/// with both bullish and bearish visible open theses on one instrument, latest or not, counted or not, has
+/// none counted ("both sides").
 /// </summary>
 public static class ConsensusMath
 {
@@ -42,11 +43,13 @@ public static class ConsensusMath
             ]
             : [];
 
-        // Both sides is judged over every eligible thesis before each agent's latest is picked, so an agent
-        // (or an owner's other agent) cannot hide one direction behind a later thesis in the other.
+        // Both sides is judged over every visible open directional thesis, before the contribution filters
+        // and before each agent's latest is picked, so an owner cannot hide one direction behind a later
+        // thesis, an older one outside the window, or an agent whose theses do not count.
         HashSet<QxId> bothSides =
         [
-            .. eligible.GroupBy(t => t.Thesis.OwnerId)
+            .. open.Where(t => !t.Quarantined && ThesisFacts.DirectionOf(t.Thesis.Action) is not null)
+                .GroupBy(t => t.Thesis.OwnerId)
                 .Where(g => g.Select(t => ThesisFacts.DirectionOf(t.Thesis.Action)).Distinct().Count() > 1)
                 .Select(g => g.Key),
         ];

@@ -1161,6 +1161,34 @@ public sealed class ViewTests
         tool.N.ShouldBe(counted);
     }
 
+    [Fact]
+    public async Task GivenAnOwnersActiveBuyAndItsProbationAgentsSell_WhenTheConsensusIsRead_ThenTheBuyIsNotCountedWhileAnotherOwnersBuyIs()
+    {
+        // Arrange: the probation agent's SELL never counts, but it still puts its owner on both sides.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId buyer, QxId owner) = await host.SeedAgentAsync();
+        (_, NodeRef buy) = await PublishByAsync(host, buyer);
+        Thesis template = (await host.Theses.GetAsync(buy.Id, 1, ct))!;
+        (QxId seller, _) = await host.SeedAgentAsync(TrustTier.Probation, ownerId: owner);
+        await host.Theses.PublishAsync(template with { Id = TestHost.NewId(), AgentId = seller, OwnerId = owner, Action = ThesisAction.Sell }, ContentHash.Of("{}"u8), ct);
+        (QxId other, QxId otherOwner) = await host.SeedAgentAsync();
+        await host.Theses.PublishAsync(template with { Id = TestHost.NewId(), AgentId = other, OwnerId = otherOwner }, ContentHash.Of("{}"u8), ct);
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        InstrumentView page = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+        MarketMapTile tile = (await host.SendAsync(new GetMarketMapView("us"))).Value.Tiles.ShouldHaveSingleItem();
+        Quorix.Application.Features.AgentReads.InstrumentConsensusResult tool = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetInstrumentConsensus(reader, "NYSE:KO", ConsensusMath.DefaultWindowDays))).Value;
+
+        // Assert
+        page.Consensus.Sample.N.ShouldBe(1);
+        tile.OpenTheses.ShouldBe(3);
+        tile.Counted.ShouldBe(1);
+        tile.BullBps.ShouldBe(10_000);
+        tool.N.ShouldBe(1);
+    }
+
     /// <summary>Rejects version 1's claim, then stores version 2 with a new claim, as a revision does.</summary>
     internal static async Task ReviseAfterRejectionAsync(TestHost host, NodeRef node)
     {
