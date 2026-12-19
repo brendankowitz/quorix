@@ -56,8 +56,9 @@ public sealed class ReviewTrustTierHandler(
 
     private async Task<AgentTrackRecord> RecordAsync(Agent agent, CancellationToken cancellationToken)
     {
-        // Decided claims (supported or rejected) over every version, from the maintained track record: one read.
-        int resolved = (await trackRecords.GetAgentAsync(agent.Id, cancellationToken)).Decided;
+        // Decided claims (supported or rejected): from the maintained track record in one read once it is authoritative,
+        // and until then from every one of the agent's theses, as before the tallies existed.
+        int resolved = await trackRecords.GetAgentDecidedAsync(agent.Id, cancellationToken);
 
         IReadOnlyList<EnforcementAction> actions = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken);
         HashSet<QxId> superseded = [.. actions.Where(a => a.Supersedes is not null).Select(a => a.Supersedes!.Value)];

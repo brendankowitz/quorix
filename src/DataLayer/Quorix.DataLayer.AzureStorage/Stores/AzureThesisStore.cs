@@ -28,9 +28,16 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// also when the obligation first became discoverable. Then the <c>tv:</c> row flags the trigger as
 /// recorded (<c>hx</c>, <c>hk</c>, <c>he</c>); a row without a flag (written before the history existed, or
 /// by a projection that stopped part way) is repaired when the obligation query reads it.
+/// Between the obligation and the history row, each trigger is also logged in the agent's append-only retrospective log
+/// (<see cref="StorageKeys.RetrospectiveLogRow"/>, insert-only), dated at the later of the trigger time and this
+/// host's clock, and the history row records that time (<c>lg</c>); a history row without it was written before the
+/// log existed, and its entry is dated at the later of the trigger time and the row's Timestamp
+/// (<see cref="RepairRetrospectiveLogAsync"/>).
 /// </remarks>
-public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
+public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timeProvider = null) : IThesisStore
 {
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+
     /// <summary>The batch takes 100 entities: the version row, the head and at most 98 claims.</summary>
     public const int MaxClaimsPerBatch = TableBatch.MaxEntities - 2;
 
@@ -172,7 +179,7 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         {
             if (StorageKeys.TryParseTriggerRow(row.RowKey, out int version, out RetroTrigger trigger))
             {
-                found.Add(new RetrospectiveTrigger(new VersionRef(thesisId, version), trigger, Values.Time(row, "t"), Values.ListedAt(row)));
+                found.Add(new RetrospectiveTrigger(new VersionRef(thesisId, version), trigger, Values.Time(row, "t"), Values.ListedAt(row)) { LoggedAt = Values.OptionalTime(row, "lg") });
             }
         }
 
@@ -439,11 +446,84 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
     }
 
     /// <summary>
-    /// Writes a trigger's history row in the thesis partition, insert-if-absent: its service Timestamp is
-    /// when the trigger was first projected, which a replay, a repair or a later, earlier trigger time never moves.
+    /// Logs a trigger in the agent's retrospective log, then writes its history row in the thesis partition,
+    /// insert-if-absent: the row's service Timestamp is when the trigger was first projected, which a replay, a repair
+    /// or a later, earlier trigger time never moves, and its <c>lg</c> the time of its log entry. A trigger whose history
+    /// row exists is not logged again, unless that row predates the log (no <c>lg</c>): its entry is then written at
+    /// the time the row gives it, idempotently. A crash between the entry and the row leaves an entry the next
+    /// projection or repair logs again, later: a repeat, never a loss.
     /// </summary>
-    private async Task RecordTriggerAsync(VersionRef thesis, RetroTrigger trigger, long ticks, CancellationToken cancellationToken) =>
-        await _tables.Theses.TryAddAsync(new TableEntity(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.TriggerRow(thesis.Version, trigger)) { ["t"] = ticks }, cancellationToken);
+    private async Task RecordTriggerAsync(VersionRef thesis, QxId agentId, RetroTrigger trigger, long ticks, CancellationToken cancellationToken)
+    {
+        string partition = StorageKeys.ObjectPartition(thesis.Id);
+        string rowKey = StorageKeys.TriggerRow(thesis.Version, trigger);
+        if (await _tables.Theses.GetAsync(partition, rowKey, cancellationToken) is { } history)
+        {
+            if (history.GetInt64("lg") is null)
+            {
+                await BackfillLogAsync(history, thesis, agentId, trigger, cancellationToken);
+            }
+
+            return;
+        }
+
+        DateTimeOffset at = new(ticks, TimeSpan.Zero);
+        DateTimeOffset now = _time.GetUtcNow();
+        DateTimeOffset logged = at > now ? at : now;
+        await LogAsync(agentId, new RetrospectiveLogEntry(thesis, trigger, at, logged), cancellationToken);
+        await _tables.Theses.TryAddAsync(new TableEntity(partition, rowKey) { ["t"] = ticks, ["lg"] = Values.Ticks(logged) }, cancellationToken);
+    }
+
+    // The entry of a history row written before the log existed, at the time the row gives it.
+    private Task BackfillLogAsync(TableEntity history, VersionRef thesis, QxId agentId, RetroTrigger trigger, CancellationToken cancellationToken)
+    {
+        RetrospectiveTrigger written = new(thesis, trigger, Values.Time(history, "t"), Values.ListedAt(history));
+        return LogAsync(agentId, new RetrospectiveLogEntry(thesis, trigger, written.At, written.Logged), cancellationToken);
+    }
+
+    private async Task LogAsync(QxId agentId, RetrospectiveLogEntry entry, CancellationToken cancellationToken) =>
+        await _tables.ByAgent.TryAddAsync(
+            new TableEntity(StorageKeys.ObjectPartition(agentId), StorageKeys.RetrospectiveLogRow(entry.Key))
+            {
+                ["th"] = Values.Version(entry.Thesis),
+                ["g"] = (int)entry.Trigger,
+                ["t"] = Values.Ticks(entry.At),
+            },
+            cancellationToken);
+
+    public async Task<Page<RetrospectiveLogEntry>> ListRetrospectiveLogAsync(QxId agentId, string fromKey, DateTimeOffset through, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        string partition = StorageKeys.ObjectPartition(agentId);
+        ArgumentNullException.ThrowIfNull(fromKey);
+        string first = StorageKeys.RetrospectiveLogRow(fromKey);
+        string past = StorageKeys.RetrospectiveLogRow(RetrospectiveLogEntry.KeyAfter(through));
+        string filter = TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey ge {first} and RowKey lt {past}");
+        Page<TableEntity> page = await _tables.ByAgent.QueryFilteredPageAsync(filter, $"{partition}\n{StorageKeys.RetrospectiveLogPrefix}", limit, continuationToken, cancellationToken);
+        return new Page<RetrospectiveLogEntry>(
+            [.. page.Items.Select(row => new RetrospectiveLogEntry(
+                Values.Version(row, "th"),
+                (RetroTrigger)(row.GetInt32("g") ?? 0),
+                Values.Time(row, "t"),
+                new DateTimeOffset(long.Parse(row.RowKey.AsSpan(StorageKeys.RetrospectiveLogPrefix.Length, 19), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture), TimeSpan.Zero)))],
+            page.ContinuationToken);
+    }
+
+    public async Task RepairRetrospectiveLogAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        List<TableEntity> rows = await VersionRowsAsync(thesis, cancellationToken);
+        if (rows.Find(r => r.RowKey == StorageKeys.VersionRow(thesis.Version)) is not { } version)
+        {
+            return;
+        }
+
+        foreach (TableEntity row in rows)
+        {
+            if (StorageKeys.TryParseTriggerRow(row.RowKey, out int number, out RetroTrigger trigger) && number == thesis.Version && row.GetInt64("lg") is null)
+            {
+                await BackfillLogAsync(row, thesis, Values.Id(version, "a"), trigger, cancellationToken);
+            }
+        }
+    }
 
     private static string Recorded(string property) => "h" + property;
 
@@ -451,7 +531,7 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
     private async Task ProjectTriggerAsync(VersionRef thesis, QxId agentId, RetroTrigger trigger, string property, long ticks, CancellationToken cancellationToken)
     {
         await MergeEarliestAsync(thesis, agentId, property, ticks, cancellationToken);
-        await RecordTriggerAsync(thesis, trigger, ticks, cancellationToken);
+        await RecordTriggerAsync(thesis, agentId, trigger, ticks, cancellationToken);
         await MarkRecordedAsync(StorageKeys.ObjectPartition(agentId), StorageKeys.ThesisVersionRow(thesis), property, cancellationToken);
     }
 
@@ -592,7 +672,7 @@ public sealed class AzureThesisStore(StorageTables tables) : IThesisStore
         bool flagged = false;
         foreach ((RetroTrigger trigger, string property, long ticks) in Unrecorded(row))
         {
-            await RecordTriggerAsync(thesis, trigger, ticks, cancellationToken);
+            await RecordTriggerAsync(thesis, agentId, trigger, ticks, cancellationToken);
             await MarkRecordedAsync(row.PartitionKey, row.RowKey, property, cancellationToken);
             flagged = true;
         }

@@ -162,6 +162,26 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
+    // The log holds one entry per trigger history row, logged at the later of its trigger time and when the row was
+    // written: the time the Azure adapter gives an entry written with its history row, under the gate here.
+    public Task<Page<RetrospectiveLogEntry>> ListRetrospectiveLogAsync(QxId agentId, string fromKey, DateTimeOffset through, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            string first = fromKey;
+            string past = RetrospectiveLogEntry.KeyAfter(through);
+            IEnumerable<(string, RetrospectiveLogEntry)> entries = _db.Triggers
+                .Where(t => Find(t.Key.Thesis.Id, t.Key.Thesis.Version)?.AgentId == agentId)
+                .Select(t => new RetrospectiveLogEntry(t.Key.Thesis, t.Key.Trigger, t.Value.At, t.Value.At > t.Value.VisibleAt ? t.Value.At : t.Value.VisibleAt))
+                .Select(e => (e.Key, e))
+                .Where(e => string.CompareOrdinal(e.Key, first) >= 0 && string.CompareOrdinal(e.Key, past) < 0);
+            return Task.FromResult(Paging.Read($"log:{agentId}", entries, limit, continuationToken));
+        }
+    }
+
+    // Every log entry is written with its trigger, so there is nothing to backfill.
+    public Task RepairRetrospectiveLogAsync(VersionRef thesis, CancellationToken cancellationToken) => Task.CompletedTask;
+
     public Task RecordExitAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

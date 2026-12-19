@@ -16,7 +16,10 @@ public enum AggregateFamily
     /// <summary>The per-owner direction summary (<see cref="IDirectionStore"/>).</summary>
     Directions = 2,
 
-    /// <summary>The owed-retrospective and review indexes (<see cref="IThesisStore.ListAwaitingRetrospectiveAsync"/>, <see cref="IThesisStore.ListReviewedSinceAsync"/>).</summary>
+    /// <summary>
+    /// The owed-retrospective and review indexes and the retrospective log (<see cref="IThesisStore.ListAwaitingRetrospectiveAsync"/>,
+    /// <see cref="IThesisStore.ListReviewedSinceAsync"/>, <see cref="IThesisStore.ListRetrospectiveLogAsync"/>).
+    /// </summary>
     RetrospectiveIndexes = 3,
 
     /// <summary>Learning evidence decisions and tallies (<see cref="ILearningEvidenceStore"/>).</summary>

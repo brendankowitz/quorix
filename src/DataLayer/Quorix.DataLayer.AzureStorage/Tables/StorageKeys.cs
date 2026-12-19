@@ -181,6 +181,15 @@ public static class StorageKeys
     /// <summary>Prefix of the <see cref="ReviewIndexRow"/> rows.</summary>
     public const string ReviewIndexPrefix = "tr:";
 
+    /// <summary>
+    /// <c>ByAgent</c>: one row per entry of the agent's append-only retrospective log, keyed by
+    /// <see cref="Domain.Storage.RetrospectiveLogEntry.Key"/> (logged time, thesis, version, trigger). Insert-only, never removed.
+    /// </summary>
+    public static string RetrospectiveLogRow(string entryKey) => RetrospectiveLogPrefix + entryKey;
+
+    /// <summary>Prefix of the <see cref="RetrospectiveLogRow"/> rows.</summary>
+    public const string RetrospectiveLogPrefix = "rl:";
+
     /// <summary><c>ByInstrument</c>: the instrument key. <c>/</c> is not allowed in a key, so it is written as <c>!</c>, which no symbol contains.</summary>
     public static string InstrumentPartition(InstrumentRef instrument) => instrument.ToString().Replace('/', '!');
 

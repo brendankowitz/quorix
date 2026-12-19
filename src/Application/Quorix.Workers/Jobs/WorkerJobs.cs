@@ -32,9 +32,12 @@ public static class WorkerJobs
     /// <summary>Re-records every learning's evidence decisions and refreshes its states (operator).</summary>
     public const string LearningAggregatesRebuild = "learning-aggregates-rebuild";
 
+    /// <summary>Closes every aggregate family, waits out readers' cached readiness, then clears the aggregates (operator).</summary>
+    public const string AggregatesReset = "aggregates-reset";
+
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, ThesisAggregatesRebuild, LearningAggregatesRebuild];
+        [VisibilityOutbox, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, ThesisAggregatesRebuild, LearningAggregatesRebuild, AggregatesReset];
 
     /// <summary>The request a job sends, or null with a usage message when the name or argument is not one of these.</summary>
     public static IRequest<QxResult<JobRun>>? Parse(string name, string? argument, out string? usage)
@@ -47,6 +50,7 @@ public static class WorkerJobs
             (VisibilityRebuild, null) => new RebuildVisibility(),
             (ThesisAggregatesRebuild, null) => new RebuildThesisAggregates(),
             (LearningAggregatesRebuild, null) => new RebuildLearningAggregates(),
+            (AggregatesReset, null) => new ResetAggregates(),
             (VisibilityRecompute, { } subject) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),
             _ => null,

@@ -28,7 +28,8 @@ public sealed record ResolvedClaimSummary(string ThesisId, string AgentHandle, s
 
 /// <summary>
 /// A learning on the home page; <c>statement</c> is the proposer's untrusted plain text. <c>AssessmentLimited</c> is true,
-/// with status <c>unverified</c> and null counts, only while the learning's evidence tally may be incomplete (until the
-/// learning aggregates rebuild has covered it after a deployment over older data).
+/// with status <c>unverified</c> and null counts, only while the learning's evidence tally may be incomplete or is in
+/// doubt: until the learning aggregates rebuild has covered it after a deployment over older data, and after the rebuild
+/// or a link found its stored evidence inconsistent (or the rebuild failed on it), until a later rebuild verifies it.
 /// </summary>
 public sealed record LearningSummary(string Id, string Statement, AgentRef Proposer, string Status, string ContextLabel, int? Owners, int? Retrospectives, bool HasPage, bool AssessmentLimited);

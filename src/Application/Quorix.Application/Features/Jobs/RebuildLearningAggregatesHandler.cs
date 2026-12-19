@@ -38,6 +38,12 @@ public sealed partial class RebuildLearningAggregatesHandler(
 
     private const int LinkPageSize = 100;
 
+    /// <summary>
+    /// How far before its pass began a doubt about a learning is still kept by the pass (it may not have seen what
+    /// raised it): the clock skew allowed between hosts, as the digest's settle time allows.
+    /// </summary>
+    public static readonly TimeSpan ClockMargin = Quorix.Application.Features.ReplayAcceptedWrite.ReplayAcceptedWriteHandler.AbandonAfter;
+
     // Steps within one learning; the sub-position is an index into DerivedFrom, or the page token of the step's list.
     private const int Proposed = 0;
     private const int Supporting = 1;
@@ -47,7 +53,11 @@ public sealed partial class RebuildLearningAggregatesHandler(
 
     public async Task<QxResult<JobRun>> HandleAsync(RebuildLearningAggregates request, CancellationToken cancellationToken)
     {
-        RebuildPass pass = await readiness.BeginPassAsync(Job, timeProvider.GetUtcNow(), cancellationToken);
+        if (await readiness.BeginPassAsync(Job, timeProvider.GetUtcNow(), cancellationToken) is not { } pass)
+        {
+            return QxResult.Failure<JobRun>(JobFailures.ResetInProgress);
+        }
+
         Versioned<string?>? saved = await checkpoints.GetAsync(Job, cancellationToken);
         Position at = Position.Resume(pass, saved?.Value);
         Budget budget = new(MaxUnitsPerRun);
@@ -72,11 +82,15 @@ public sealed partial class RebuildLearningAggregatesHandler(
 
                     try
                     {
-                        at = await RebuildAsync(learningId, at, budget, cancellationToken);
+                        at = await RebuildAsync(learningId, at, pass, budget, cancellationToken);
                     }
                     catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
                     {
+                        // Whatever this pass recorded of the learning is not proof of anything: it reads as unverified
+                        // (whatever an earlier pass found), and the pass makes no family ready, so the next one tries again.
                         LogLearningFailed(logger, learningId, exception);
+                        await evidence.MarkInconsistentAsync(learningId, timeProvider.GetUtcNow(), cancellationToken);
+                        await readiness.RecordPassFailureAsync(Job, pass, cancellationToken);
                         at = at with { Step = Done, Sub = null };
                     }
 
@@ -111,16 +125,18 @@ public sealed partial class RebuildLearningAggregatesHandler(
         }
 
         ConditionalWriteResult result = await checkpoints.SaveAsync(Job, null, saved?.Version, cancellationToken);
-        if (result.Status == ConditionalWriteStatus.Updated)
+        if (result.Status == ConditionalWriteStatus.Updated && !await readiness.FinishPassAsync(Job, pass, Families, cancellationToken))
         {
-            await readiness.FinishPassAsync(Job, pass, Families, cancellationToken);
+            // An item failed in this pass (logged as it did), or a reset began: the families stay closed, and the next
+            // run starts a new pass that tries every item again.
+            LogPassNotProved(logger, pass.Id);
         }
 
         return QxResult.Success(new JobRun(processed, result.Status == ConditionalWriteStatus.Updated));
     }
 
     // Works through the learning from the saved step until it is done or the budget runs out.
-    private async Task<Position> RebuildAsync(QxId learningId, Position at, Budget budget, CancellationToken cancellationToken)
+    private async Task<Position> RebuildAsync(QxId learningId, Position at, RebuildPass pass, Budget budget, CancellationToken cancellationToken)
     {
         if (await learnings.GetAsync(learningId, cancellationToken) is not { } learning)
         {
@@ -179,7 +195,17 @@ public sealed partial class RebuildLearningAggregatesHandler(
             {
                 // Stored evidence disagrees with itself: leave the saved states as they are, and keep the learning
                 // unverified until operators resolve it (the alert was raised for each conflicting retrospective).
-                await evidence.MarkRebuiltAsync(learning.Id, consistent: false, cancellationToken);
+                await evidence.MarkInconsistentAsync(learning.Id, timeProvider.GetUtcNow(), cancellationToken);
+                return at with { Step = Done, Sub = null };
+            }
+
+            // Marked complete first, then every context refreshed. From the mark on, each link refreshes (and saves) its
+            // own context's state, and a link's decision is recorded before it reads the mark: so a link that read the
+            // learning as incomplete recorded its tally before the mark, and the listing below, read after it, finds
+            // that context. Marked again on every resumption, so a doubt raised since (by a link found conflicting
+            // while this pass ran, which this pass may not have seen) stops the refresh and is kept.
+            if (!await evidence.MarkConsistentAsync(learning.Id, pass.StartedAt - ClockMargin, cancellationToken))
+            {
                 return at with { Step = Done, Sub = null };
             }
 
@@ -192,7 +218,7 @@ public sealed partial class RebuildLearningAggregatesHandler(
                     return at;
                 }
 
-                Refreshed(await states.RefreshCompleteAsync(learning, learning.Context, cancellationToken));
+                Refreshed(await states.RefreshAsync(learning, learning.Context, cancellationToken));
             }
 
             do
@@ -208,20 +234,19 @@ public sealed partial class RebuildLearningAggregatesHandler(
                     budget.TrySpend();
                     if (await ContextOfAsync(learning.Id, hash, cancellationToken) is { } context)
                     {
-                        Refreshed(await states.RefreshCompleteAsync(learning, context, cancellationToken));
+                        Refreshed(await states.RefreshAsync(learning, context, cancellationToken));
                     }
                 }
 
                 token = page.ContinuationToken;
             }
             while (token is not null);
-            await evidence.MarkRebuiltAsync(learning.Id, consistent: true, cancellationToken);
         }
 
         return at with { Step = Done, Sub = null };
     }
 
-    // A state that could not be saved leaves the learning unmarked: the run logs it and the next pass tries again.
+    // A state that could not be saved fails the learning: the run marks it in doubt and the next pass tries again.
     private static void Refreshed(QxResult<LearningContextState> state)
     {
         if (!state.IsSuccess)
@@ -244,7 +269,10 @@ public sealed partial class RebuildLearningAggregatesHandler(
             || await edges.GetAsync(opposite, from, to, cancellationToken) is not null;
         if (conflicting)
         {
+            // Persisted at once, not only when the walk reaches the contexts: readers treat the learning as unverified
+            // from here on, even if this pass stops before it gets there.
             states.ReportInconsistent(learning, retrospective);
+            await evidence.MarkInconsistentAsync(learning.Id, timeProvider.GetUtcNow(), cancellationToken);
             return false;
         }
 
@@ -271,6 +299,9 @@ public sealed partial class RebuildLearningAggregatesHandler(
 
         return null;
     }
+
+    [LoggerMessage(EventId = 3030, Level = LogLevel.Warning, Message = "Learning aggregates rebuild: pass {Pass} completed but proved nothing (an item failed in it, or a reset began); its families stay closed and the next run starts a new pass.")]
+    private static partial void LogPassNotProved(ILogger logger, string pass);
 
     [LoggerMessage(EventId = 3024, Level = LogLevel.Error, Message = "Learning aggregates rebuild: learning {LearningId} failed on its own data; skipped, the rebuild goes on.")]
     private static partial void LogLearningFailed(ILogger logger, QxId learningId, Exception exception);

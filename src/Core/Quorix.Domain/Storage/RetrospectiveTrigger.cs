@@ -17,4 +17,18 @@ namespace Quorix.Domain.Storage;
 /// When the trigger's projection first landed, by the store's clock: written insert-if-absent when the
 /// expiry, kill or exit is projected (or repaired, at the time of the repair), and never moved after.
 /// </param>
-public sealed record RetrospectiveTrigger(VersionRef Thesis, RetroTrigger Trigger, DateTimeOffset At, DateTimeOffset VisibleAt);
+public sealed record RetrospectiveTrigger(VersionRef Thesis, RetroTrigger Trigger, DateTimeOffset At, DateTimeOffset VisibleAt)
+{
+    /// <summary>
+    /// The time of the trigger's entry in the agent's retrospective log (<see cref="IThesisStore.ListRetrospectiveLogAsync"/>):
+    /// null while the entry is not known to be written (a trigger projected before the log existed, until the rebuild
+    /// writes it). See <see cref="Logged"/>.
+    /// </summary>
+    public DateTimeOffset? LoggedAt { get; init; }
+
+    /// <summary>
+    /// The time of the trigger's log entry: <see cref="LoggedAt"/>, or the time a backfill gives it (the later of
+    /// <see cref="At"/> and <see cref="VisibleAt"/>).
+    /// </summary>
+    public DateTimeOffset Logged => LoggedAt ?? (At > VisibleAt ? At : VisibleAt);
+}

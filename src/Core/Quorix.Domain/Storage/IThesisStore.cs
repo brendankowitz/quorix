@@ -118,6 +118,29 @@ public interface IThesisStore
     Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken);
 
     /// <summary>
+    /// One page of the agent's retrospective log, in key order (<see cref="RetrospectiveLogEntry.Key"/>): the entries
+    /// whose key is at or after <paramref name="fromKey"/> (see <see cref="RetrospectiveLogEntry.KeyFrom"/>) and that
+    /// were logged at or before <paramref name="through"/>. The log is append-only: an
+    /// entry is written, insert-only, when its trigger is projected, after the version's obligation row and before its
+    /// history row (<see cref="ListRetrospectiveTriggersAsync"/>, whose <see cref="RetrospectiveTrigger.LoggedAt"/>
+    /// then names it), dated at the later of the trigger time and the time its writing began, and never moved or
+    /// removed, whatever happens to the obligation; so a reader that holds back entries for the settle time reads, from
+    /// any position, every entry that will ever exist up to where it stops. A projection replayed after a crash may log a
+    /// trigger a second time, later. Triggers projected before the log existed are written by
+    /// <see cref="RepairRetrospectiveLogAsync"/>, dated as their history rows.
+    /// Storage contract: one range query in the agent's partition.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
+    Task<Page<RetrospectiveLogEntry>> ListRetrospectiveLogAsync(QxId agentId, string fromKey, DateTimeOffset through, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Writes the retrospective log entry of every trigger of the version that has a history row but no entry known to
+    /// be written (projected before the log existed), dated at the later of its trigger time and its history row's
+    /// <see cref="RetrospectiveTrigger.VisibleAt"/>, then records it on the history row. Idempotent.
+    /// </summary>
+    Task RepairRetrospectiveLogAsync(VersionRef thesis, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Records the server-stamped entry reference for a thesis version. Insert-if-absent: returns true
     /// when stamped now, false when an entry was already stamped (the existing entry is kept).
     /// </summary>

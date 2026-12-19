@@ -17,7 +17,8 @@ namespace Quorix.Application.Learnings;
 /// accepted-write replay, and reads use only the tally. The obligation (<see cref="IJobCheckpointStore"/>, job
 /// <see cref="Job"/>, key <c>{learning}:{retrospective}</c>) is recorded before the edge and settled, at the version
 /// recorded, only once the decision and state were written or refused on the stored data (an integrity conflict,
-/// alerted as event 3001, which repeating cannot change); a fault leaves it for the sweep. The scheduled visibility-outbox job finishes any left
+/// alerted as event 3001, which repeating cannot change); a fault or any other refusal (a state save that kept
+/// conflicting) leaves it for the sweep. The scheduled visibility-outbox job finishes any left
 /// over (<see cref="FinishPendingAsync"/>). Writing a link again is idempotent, so a finish racing the request is
 /// harmless.
 /// </summary>
@@ -54,7 +55,11 @@ public sealed partial class EvidenceLinks(
             string.Create(CultureInfo.InvariantCulture, $"{(int)stance}|{timeProvider.GetUtcNow().UtcTicks}"));
         VersionToken recorded = await checkpoints.RecordObligationAsync(Job, obligation, cancellationToken);
         QxResult<LearningContextState> written = await CompleteAsync(learning, retrospective, stance, cancellationToken);
-        await checkpoints.SettleObligationAsync(Job, obligation.Key, recorded, cancellationToken);
+        if (IsFinal(written))
+        {
+            await checkpoints.SettleObligationAsync(Job, obligation.Key, recorded, cancellationToken);
+        }
+
         return written;
     }
 
@@ -123,10 +128,12 @@ public sealed partial class EvidenceLinks(
         }
 
         // A learning or retrospective that is gone leaves nothing to count; a refusal on the stored data was alerted.
+        // Anything else that failed (a state save that kept conflicting) leaves the obligation for the next sweep.
         if (await learnings.GetAsync(learningId, cancellationToken) is { } learning
-            && await content.GetRetrospectiveAsync(retrospectiveId, cancellationToken) is { } retrospective)
+            && await content.GetRetrospectiveAsync(retrospectiveId, cancellationToken) is { } retrospective
+            && !IsFinal(await CompleteAsync(learning, retrospective, (EdgeType)stanceValue, cancellationToken)))
         {
-            await CompleteAsync(learning, retrospective, (EdgeType)stanceValue, cancellationToken);
+            return false;
         }
 
         return await checkpoints.SettleObligationAsync(Job, obligation.Key, pending.Version, cancellationToken);
@@ -139,6 +146,10 @@ public sealed partial class EvidenceLinks(
             cancellationToken);
         return await states.RecordEvidenceAsync(learning, retrospective, stance, cancellationToken);
     }
+
+    // Written, or refused on the stored data (an integrity conflict, which repeating cannot change): the obligation is done.
+    private static bool IsFinal(QxResult<LearningContextState> written) =>
+        written.IsSuccess || written.Error!.Code == QxErrorCodes.DataIntegrity;
 
     private static string Key(QxId learningId, QxId retrospectiveId) => $"{learningId}:{retrospectiveId}";
 

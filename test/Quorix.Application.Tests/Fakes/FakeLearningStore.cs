@@ -54,6 +54,9 @@ internal sealed class FakeLearningStore : ILearningStore
     /// <summary>When set, runs once before the next <see cref="SaveStateAsync"/> writes, to interleave another request.</summary>
     public Func<Task>? BeforeNextSaveState { get => _beforeNextSaveState; set => _beforeNextSaveState = value; }
 
+    /// <summary>When positive, the next that many <see cref="SaveStateAsync"/> calls are refused as if another save won the race.</summary>
+    public int RefuseNextSaves { get; set; }
+
     private Func<Task>? _beforeNextGetState;
     private Func<Task>? _beforeNextSaveState;
 
@@ -82,6 +85,12 @@ internal sealed class FakeLearningStore : ILearningStore
 
         lock (_gate)
         {
+            if (RefuseNextSaves > 0)
+            {
+                RefuseNextSaves--;
+                return ConditionalWriteResult.PreconditionFailed;
+            }
+
             (QxId, string) key = (state.LearningId, state.Context.Hash);
             bool exists = _states.TryGetValue(key, out Versioned<LearningContextState>? current);
             if ((expected is null && exists) || (expected is { } token && (!exists || current!.Version != token)))

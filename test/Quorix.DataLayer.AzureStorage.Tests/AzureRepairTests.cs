@@ -506,6 +506,84 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenTriggersRecordedNowAndBeforeTheLog_WhenTheLogIsReadAndRepaired_ThenEachHistoryRowHasOneEntryAtItsOwnTime()
+    {
+        // Arrange: a published version (its expiry is logged at publication), and its kill stored as a history row of
+        // the shape written before the log existed: no log entry, no logged time.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null);
+        await storage.Theses.TryRecordResolutionAsync(kill, Ct);
+        string history = StorageKeys.ObjectPartition(thesis.Id);
+        string killRow = StorageKeys.TriggerRow(1, RetroTrigger.KillCriterionMet);
+        await fixture.Tables.Theses.UpsertEntityAsync(new TableEntity(history, killRow) { ["t"] = kill.ResolvedAt.UtcTicks }, TableUpdateMode.Replace, Ct);
+        string agent = StorageKeys.ObjectPartition(thesis.AgentId);
+        foreach (TableEntity row in fixture.Tables.ByAgent.Query<TableEntity>(
+            TableClient.CreateQueryFilter($"PartitionKey eq {agent} and RowKey ge {StorageKeys.RetrospectiveLogPrefix} and RowKey lt {"rl;"}"), cancellationToken: Ct))
+        {
+            if (row.GetInt32("g") == (int)RetroTrigger.KillCriterionMet)
+            {
+                await fixture.Tables.ByAgent.DeleteEntityAsync(row.PartitionKey, row.RowKey, cancellationToken: Ct);
+            }
+        }
+
+        DateTimeOffset written = (await fixture.Tables.Theses.GetEntityAsync<TableEntity>(history, killRow, cancellationToken: Ct)).Value.Timestamp!.Value;
+
+        // Act
+        IReadOnlyList<RetrospectiveLogEntry> before = await LogAsync(storage, thesis);
+        await storage.Theses.RepairRetrospectiveLogAsync(thesis.Ref, Ct);
+        await storage.Theses.RepairRetrospectiveLogAsync(thesis.Ref, Ct);
+        IReadOnlyList<RetrospectiveLogEntry> after = await LogAsync(storage, thesis);
+        IReadOnlyList<RetrospectiveTrigger> triggers = await storage.Theses.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
+
+        // Assert: one entry per history row, keyed at the time the history row reads as logged, in key order.
+        before.Select(e => e.Trigger).ShouldBe([RetroTrigger.Expiry]);
+        before[0].LoggedAt.ShouldBeGreaterThanOrEqualTo(thesis.ExpiresAt, "an expiry is logged no earlier than it falls due");
+        after.Count.ShouldBe(2);
+        after.Select(e => e.Key).ShouldBe(after.Select(e => e.Key).Order(StringComparer.Ordinal));
+        RetrospectiveLogEntry killed = after.Single(e => e.Trigger == RetroTrigger.KillCriterionMet);
+        killed.At.ShouldBe(kill.ResolvedAt);
+        killed.LoggedAt.ShouldBe(kill.ResolvedAt > written ? kill.ResolvedAt : written, "a backfilled entry keeps the history row's original time");
+        foreach (RetrospectiveTrigger trigger in triggers)
+        {
+            after.ShouldContain(e => e.Trigger == trigger.Trigger && e.LoggedAt == trigger.Logged);
+        }
+    }
+
+    [Fact]
+    public async Task GivenADecisionLandingWhileAnAsOfTallyReadsItsLaterRows_WhenTheTallyIsRead_ThenItIsReadAgainAndCountsOnlyWhatPrecedesAsOf()
+    {
+        // Arrange: one decision before the as-of time and one after; the as-of read's second request (the later rows) is
+        // held while another decision after the as-of time lands.
+        QxId learning = Samples.NewId();
+        DateTimeOffset asOf = Samples.Now;
+        AzureLearningEvidenceStore store = new(fixture.Tables);
+        await store.ApplyAsync(Decision(learning, asOf.AddDays(-1)), Ct);
+        await store.ApplyAsync(Decision(learning, asOf.AddDays(1)), Ct);
+        LearningEvidenceTally expected = (await store.GetTallyAsync(learning, "CTX", asOf, Ct))!;
+        (TableServiceClient gated, NthRequestGate gate) = NthRequestGate.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Aggregates, 2);
+        AzureLearningEvidenceStore reading = new(new StorageTables(gated, fixture.Prefix));
+
+        // Act
+        Task<LearningEvidenceTally?> read = reading.GetTallyAsync(learning, "CTX", asOf, Ct);
+        await gate.Reached.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await store.ApplyAsync(Decision(learning, asOf.AddDays(2)), Ct);
+        gate.Release();
+        LearningEvidenceTally? tally = await read;
+
+        // Assert
+        tally.ShouldNotBeNull().Owners.ShouldBe(expected.Owners);
+        tally.ShouldBe((await store.GetTallyAsync(learning, "CTX", asOf, Ct))!);
+    }
+
+    private static EvidenceDecision Decision(QxId learning, DateTimeOffset at) =>
+        new(learning, "CTX", Samples.NewId(), EdgeType.DerivedFrom, Samples.NewId(), InstrumentRef.Create("NYSE", "KO"), 8_105, at, true, 1);
+
+    private static async Task<IReadOnlyList<RetrospectiveLogEntry>> LogAsync(StorageHarness storage, Thesis thesis) =>
+        (await storage.Theses.ListRetrospectiveLogAsync(thesis.AgentId, RetrospectiveLogEntry.KeyFrom(DateTimeOffset.MinValue), DateTimeOffset.MaxValue.AddDays(-1), 50, null, Ct)).Items;
+
+    [Fact]
     public async Task GivenAMissingTable_WhenInsertingIfAbsent_ThenTheFaultPropagatesInsteadOfReadingAsAlreadyExists()
     {
         // Only 409 EntityAlreadyExists means "exists"; a missing table (404 TableNotFound) is a fault.
@@ -577,6 +655,32 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         // Assert
         recounted.ShouldBe(AggregateWrite.Applied);
         (await store.GetInstrumentAsync(instrument, Ct)).ShouldBe(ResolutionTally.Of([hit]));
+    }
+
+    [Fact]
+    public async Task GivenAnAgentRowLostOnAnInstrument_WhenRecounted_ThenTheAgentIsFoundFromItsContributionRows()
+    {
+        // Arrange: two agents' contributions on one instrument, then one agent's row there lost with the total.
+        AzureTrackRecordStore store = new(fixture.Tables);
+        InstrumentRef instrument = InstrumentRef.Create("NYSE", "L" + Samples.Unique(4).ToUpperInvariant());
+        QxId agent = Samples.NewId();
+        QxId other = Samples.NewId();
+        ClaimContribution hit = ClaimContribution.Full(Verdict.Supported, new Probability(7_000));
+        ClaimContribution miss = ClaimContribution.Full(Verdict.Rejected, new Probability(3_000));
+        await store.ApplyToInstrumentAsync(instrument, agent, new VersionRef(Samples.NewId(), 1), Samples.NewId(), hit, false, 1, Ct);
+        await store.ApplyToInstrumentAsync(instrument, other, new VersionRef(Samples.NewId(), 1), Samples.NewId(), miss, false, 1, Ct);
+        ResolutionTally before = await store.GetInstrumentAsync(instrument, Ct);
+        string partition = $"tr:i:{StorageKeys.InstrumentPartition(instrument)}";
+        await fixture.Tables.Aggregates.DeleteEntityAsync(partition, $"ag:{agent}", cancellationToken: Ct);
+        await Overwrite(partition, "total");
+
+        // Act
+        AggregateWrite recounted = await store.RecountInstrumentAsync(instrument, "pass-1", Ct);
+
+        // Assert
+        recounted.ShouldBe(AggregateWrite.Applied);
+        (await store.GetInstrumentAsync(instrument, Ct)).ShouldBe(before);
+        (await fixture.Tables.Aggregates.GetEntityIfExistsAsync<TableEntity>(partition, $"ag:{agent}", cancellationToken: Ct)).HasValue.ShouldBeTrue();
     }
 
     [Fact]

@@ -75,13 +75,33 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
     public async Task<LearningEvidenceTally?> GetTallyAsync(QxId learningId, string contextHash, DateTimeOffset asOf, CancellationToken cancellationToken)
     {
         string partition = Partition(learningId);
-        if (await _tables.Aggregates.GetAsync(partition, TallyRow(contextHash), cancellationToken) is not { } row)
+        for (int attempt = 1; ; attempt++)
         {
-            return null;
-        }
+            if (await _tables.Aggregates.GetAsync(partition, TallyRow(contextHash), cancellationToken) is not { } row)
+            {
+                return null;
+            }
 
-        LearningEvidenceTally tally = ToTally(row);
-        return tally.NewestAt is { } newest && newest > asOf ? await EligibleAsync(partition, contextHash, tally, asOf, cancellationToken) : tally;
+            LearningEvidenceTally tally = ToTally(row);
+            if (tally.NewestAt is not { } newest || newest <= asOf)
+            {
+                return tally;
+            }
+
+            // The rows subtracted are read after the tally: a decision applied in between would be subtracted from a
+            // tally that does not count it yet. Every such change goes through the tally's ETag, so an unchanged tally
+            // proves the rows read belong to it.
+            LearningEvidenceTally eligible = await EligibleAsync(partition, contextHash, tally, asOf, cancellationToken);
+            if ((await _tables.Aggregates.GetAsync(partition, TallyRow(contextHash), cancellationToken))?.ETag == row.ETag)
+            {
+                return eligible;
+            }
+
+            if (attempt >= MaxAttempts)
+            {
+                throw new InvalidOperationException($"The evidence of learning {learningId} kept changing while its tally was read; read it again.");
+            }
+        }
     }
 
     public async Task<bool?> GetRebuiltAsync(QxId learningId, CancellationToken cancellationToken) =>
@@ -89,8 +109,54 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
             ? row.GetBoolean("ok") != false
             : null;
 
-    public Task MarkRebuiltAsync(QxId learningId, bool consistent, CancellationToken cancellationToken) =>
-        _tables.Aggregates.UpsertEntityAsync(new TableEntity(Partition(learningId), RebuiltRow) { ["ok"] = consistent }, TableUpdateMode.Replace, cancellationToken);
+    public async Task MarkInconsistentAsync(QxId learningId, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        string partition = Partition(learningId);
+        for (int attempt = 1; ; attempt++)
+        {
+            TableEntity? row = await _tables.Aggregates.GetAsync(partition, RebuiltRow, cancellationToken);
+            if (row?.GetBoolean("ok") == false && Values.OptionalTime(row, "t") >= at)
+            {
+                return;
+            }
+
+            if (await _tables.Aggregates.TrySubmitAsync([Save(new TableEntity(partition, RebuiltRow) { ["ok"] = false, ["t"] = Values.Ticks(at) }, row)], cancellationToken))
+            {
+                return;
+            }
+
+            ThrowIfExhausted(attempt, learningId);
+        }
+    }
+
+    public async Task<bool> MarkConsistentAsync(QxId learningId, DateTimeOffset verifiedSince, CancellationToken cancellationToken)
+    {
+        string partition = Partition(learningId);
+        for (int attempt = 1; ; attempt++)
+        {
+            TableEntity? row = await _tables.Aggregates.GetAsync(partition, RebuiltRow, cancellationToken);
+            if (row?.GetBoolean("ok") == false && (Values.OptionalTime(row, "t") ?? DateTimeOffset.MaxValue) >= verifiedSince)
+            {
+                return false;
+            }
+
+            if (row?.GetBoolean("ok") == true
+                || await _tables.Aggregates.TrySubmitAsync([Save(new TableEntity(partition, RebuiltRow) { ["ok"] = true }, row)], cancellationToken))
+            {
+                return true;
+            }
+
+            ThrowIfExhausted(attempt, learningId);
+        }
+    }
+
+    private static void ThrowIfExhausted(int attempt, QxId learningId)
+    {
+        if (attempt >= MaxAttempts)
+        {
+            throw new InvalidOperationException($"The completeness mark of learning {learningId} kept changing; it is written again by the next rebuild.");
+        }
+    }
 
     public async Task<Page<string>> ListContextsAsync(QxId learningId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {

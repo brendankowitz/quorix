@@ -272,7 +272,41 @@ public sealed class AgentReadTests
         // Assert
         first.Items.ShouldContain(i => i.Kind == "critique_received" && i.Node.Id == critique.ToString());
         second.Items.ShouldBeEmpty();
-        foreign.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+        foreign.Error!.Code.ShouldBe(QxErrorCodes.CursorExpired, "a cursor issued to another agent is never honoured; the caller restarts without one");
+    }
+
+    [Theory]
+    [InlineData("d2-draining")]
+    [InlineData("d2-tampered-token")]
+    [InlineData("d3")]
+    [InlineData("garbage")]
+    [InlineData("not-utf8")]
+    [InlineData("future")]
+    [InlineData("oversized")]
+    public async Task GivenAnUndecodableTamperedOrUnknownCursor_WhenTheDigestIsRead_ThenItIsRefusedAsExpired(string shape)
+    {
+        // Arrange: cursors of the author's own id, in forms this build does not issue or with contents altered.
+        using TestHost host = new();
+        (QxId author, _) = await PublishAsync(host);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        long at = host.Time.GetUtcNow().AddMinutes(-1).UtcTicks;
+        string Encode(params string[] parts) => System.Buffers.Text.Base64Url.EncodeToString(System.Text.Encoding.UTF8.GetBytes(string.Join('|', parts)));
+        string since = shape switch
+        {
+            "d2-draining" => Encode("d2", author.ToString(), $"{at}", "th_x", "draining", $"{at}", "-", "-", $"{at}", "k"),
+            "d2-tampered-token" => Encode("d2", author.ToString(), $"{at}", "th_x", "draining", $"{at}", "PartitionKey eq 'x'", "%%%", "12", "k"),
+            "d3" => Encode("d3", author.ToString(), $"{at}", "th_x"),
+            "garbage" => "!!not a cursor!!",
+            "not-utf8" => System.Buffers.Text.Base64Url.EncodeToString([0xFF, 0xFE, 0xFD]),
+            "future" => Encode("d1", author.ToString(), $"{host.Time.GetUtcNow().AddDays(1).UtcTicks}", "th_x"),
+            _ => new string('A', 5000),
+        };
+
+        // Act
+        QxResult<DigestResult> read = await host.SendAsync(new GetDigest(author, since, 20));
+
+        // Assert
+        read.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.CursorExpired);
     }
 
     [Fact]
@@ -367,10 +401,11 @@ public sealed class AgentReadTests
     }
 
     [Fact]
-    public async Task GivenAFiledObligationFoundOnlyThroughAnOwnListingRepairedAfterAPoll_WhenTheDigestIsPolledAgain_ThenItIsNotLost()
+    public async Task GivenAFiledObligationWhoseOwnListingIsLostUntilAfterAPoll_WhenTheDigestIsPolled_ThenItIsDeliveredOnceFromTheLog()
     {
         // Arrange: a kill made the version owe a retrospective, which was filed (so no obligation lists it any
-        // more), while the caller's own listing entry was lost; the entry is repaired after a poll.
+        // more), while the caller's own listing entry was lost; the entry is repaired after a poll. The
+        // retrospective log is per agent and does not depend on the listing, so the first poll already finds it.
         using TestHost host = new();
         (QxId author, NodeRef own) = await PublishAsync(host);
         host.Theses.LoseAgentListing(own.Id);
@@ -386,9 +421,7 @@ public sealed class AgentReadTests
         DigestResult again = (await host.SendAsync(new GetDigest(author, after.Cursor, 20))).Value;
 
         // Assert
-        before.Items.ShouldBeEmpty();
-        after.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem().At.ShouldBe(killed);
-        again.Items.ShouldBeEmpty();
+        before.Items.Concat(after.Items).Concat(again.Items).Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem().At.ShouldBe(killed);
     }
 
     [Fact]

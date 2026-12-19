@@ -22,9 +22,11 @@ public sealed class LearningEvidenceReader(ILearningEvidenceStore evidence, ICon
     /// <summary>
     /// Up to <paramref name="take"/> of the newest counted retrospectives of one stance in one context that readers may
     /// see. At most <paramref name="take"/> × <see cref="CandidatesPerExcerpt"/> are read, so a learning whose newest
-    /// evidence is mostly hidden shows fewer excerpts rather than costing more.
+    /// evidence is mostly hidden shows fewer excerpts rather than costing more. Evidence dated after
+    /// <paramref name="asOf"/> (the instant the cell's figures were evaluated at, which leave it out of the tally) is
+    /// not shown either, so the excerpts never show evidence the counts beside them do not include.
     /// </summary>
-    public async Task<IReadOnlyList<LearningEvidence>> ExcerptsAsync(QxId learningId, string contextHash, bool supports, int take, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<LearningEvidence>> ExcerptsAsync(QxId learningId, string contextHash, bool supports, int take, DateTimeOffset asOf, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(take);
         List<LearningEvidence> shown = [];
@@ -42,7 +44,8 @@ public sealed class LearningEvidenceReader(ILearningEvidenceStore evidence, ICon
                 break;
             }
 
-            if (await content.GetRetrospectiveAsync(candidate.RetrospectiveId, cancellationToken) is { } retrospective
+            if (candidate.At <= asOf
+                && await content.GetRetrospectiveAsync(candidate.RetrospectiveId, cancellationToken) is { } retrospective
                 && await visibility.AuthorAsync(retrospective.AgentId, cancellationToken) is { } author
                 && (author.Agent.OwnerId == retrospective.OwnerId || !await visibility.IsOwnerBannedAsync(retrospective.OwnerId, cancellationToken)))
             {

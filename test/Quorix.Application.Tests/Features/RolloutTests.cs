@@ -186,14 +186,22 @@ public sealed class RolloutTests
         (await checkpoints.ListObligationsAsync(EvidenceLinks.Job, 10, null, Ct)).Items.ShouldBeEmpty();
     }
 
-    [Fact]
-    public async Task GivenMoreOwedRetrospectivesThanOneSourcePage_WhenTheDigestIsPagedToTheEnd_ThenEveryOwedVersionIsDelivered()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenMoreOwedRetrospectivesThanOnePage_WhenReviewsAreFiledWhileTheDigestIsPagedToTheEnd_ThenEveryOwedVersionIsDeliveredOnce(bool logReady)
     {
-        // Arrange: the newest theses come through the agent's own listing and the earliest owed through the first page
-        // of the owed list; the ones in between come only from the later pages of that list.
+        // Arrange: more owed versions than the agent's own listing shows and than one page returns, read from the
+        // retrospective log once it is ready, and from the full legacy lists before. The first version was killed
+        // before it expired, so it owes a retrospective twice over but is delivered once.
         using TestHost host = CatalogHost();
+        if (!logReady)
+        {
+            host.Database.CloseAggregates();
+        }
+
         (QxId agentId, Thesis template) = await PublishAsync(host);
-        int count = GetDigestHandler.MaxOwnTheses + GetDigestHandler.MaxOwedSources + 20;
+        int count = GetDigestHandler.MaxOwnTheses + (2 * GetDigest.MaxMaxItems) + 20;
         List<Thesis> theses = [template];
         for (int i = 1; i < count; i++)
         {
@@ -209,17 +217,26 @@ public sealed class RolloutTests
             host.Theses.Triggers.Add(new RetrospectiveTrigger(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt, thesis.ExpiresAt));
         }
 
+        DateTimeOffset killed = template.ExpiresAt.AddDays(-1);
+        host.Theses.Triggers.Add(new RetrospectiveTrigger(template.Ref, RetroTrigger.KillCriterionMet, killed, killed));
         host.Time.Advance(template.ExpiresAt - host.Time.GetUtcNow() + TimeSpan.FromDays(1));
 
-        // Act
-        HashSet<string> owed = [];
+        // Act: after each page, reviews are filed for the next versions not delivered yet, which moves them from the
+        // owed list to the reviewed list.
+        List<string> owed = [];
         string? cursor = null;
         for (int call = 0; call < 50; call++)
         {
             QxResult<DigestResult> page = await host.SendAsync(new GetDigest(agentId, cursor, GetDigest.MaxMaxItems));
             page.IsSuccess.ShouldBeTrue(page.Error?.ToString());
-            owed.UnionWith(page.Value.Items.Where(i => i.Kind == "retrospective_owed").Select(i => i.Id));
+            owed.AddRange(page.Value.Items.Where(i => i.Kind == "retrospective_owed").Select(i => i.Id));
             cursor = page.Value.Cursor;
+            foreach (RetrospectiveDue due in host.Theses.Owed.Where(d => !owed.Any(o => o.Contains(d.Thesis.Id.ToString(), StringComparison.Ordinal))).Take(10).ToList())
+            {
+                host.Theses.Owed.Remove(due);
+                host.Theses.Reviews.Add(new RetrospectiveReview(due.Thesis, host.Time.GetUtcNow()));
+            }
+
             if (!page.Value.Truncated)
             {
                 break;
@@ -227,7 +244,11 @@ public sealed class RolloutTests
         }
 
         // Assert
-        owed.Count.ShouldBe(count);
+        owed.Distinct().Count().ShouldBe(count);
+        if (logReady)
+        {
+            owed.Count.ShouldBe(count, "the log is read in key order from the cursor, so nothing is delivered twice");
+        }
     }
 
     [Fact]
@@ -286,6 +307,224 @@ public sealed class RolloutTests
         (after.Consensus.Withheld, after.Consensus.Sample.N).ShouldBe((false, 1));
     }
 
+    [Fact]
+    public async Task GivenAThesisThatFailsInAPass_WhenThePassCompletes_ThenNoFamilyOpensUntilAPassWithoutFailuresCompletes()
+    {
+        // Arrange: a version whose log repair fails once, as a repair exhausting its retries does.
+        using TestHost host = CatalogHost();
+        await PublishAsync(host);
+        host.Database.CloseAggregates();
+        host.Theses.FailNextLogRepairs = 1;
+
+        // Act
+        JobRun failed = (await host.SendAsync(new RebuildThesisAggregates())).Value;
+        IReadOnlySet<AggregateFamily> afterFailure = await host.Readiness.GetReadyAsync(Ct);
+        JobRun retried = (await host.SendAsync(new RebuildThesisAggregates())).Value;
+
+        // Assert
+        failed.Finished.ShouldBeTrue("the pass reaches its end; it only proves nothing");
+        afterFailure.ShouldBeEmpty();
+        retried.Finished.ShouldBeTrue();
+        (await host.Readiness.GetReadyAsync(Ct)).ShouldBe(RebuildThesisAggregatesHandler.Families, ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task GivenALearningThatFailsInAPass_WhenThePassCompletes_ThenTheLearningIsUnverifiedAndTheFamilyStaysClosedUntilARetrySucceeds()
+    {
+        // Arrange: the learning's state cannot be read during the rebuild's context refresh.
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        host.Database.CloseAggregates();
+        await host.LearningEvidence.MarkConsistentAsync(learningId, DateTimeOffset.MinValue, Ct);
+        host.Learnings.BeforeNextGetState = () => throw new InvalidOperationException("The state could not be read.");
+
+        // Act
+        JobRun failed = (await host.SendAsync(new RebuildLearningAggregates())).Value;
+        bool? markAfterFailure = await host.LearningEvidence.GetRebuiltAsync(learningId, Ct);
+        IReadOnlySet<AggregateFamily> afterFailure = await host.Readiness.GetReadyAsync(Ct);
+        host.Time.Advance(2 * RebuildLearningAggregatesHandler.ClockMargin);
+        await RunUntilFinishedAsync(host, new RebuildLearningAggregates());
+
+        // Assert
+        failed.Finished.ShouldBeTrue();
+        markAfterFailure.ShouldBe(false, "what the failed pass recorded proves nothing, whatever was proved before");
+        afterFailure.ShouldNotContain(AggregateFamily.LearningEvidence);
+        (await host.LearningEvidence.GetRebuiltAsync(learningId, Ct)).ShouldBe(true);
+        (await host.Readiness.GetReadyAsync(Ct)).ShouldContain(AggregateFamily.LearningEvidence);
+    }
+
+    [Fact]
+    public async Task GivenADoubtRaisedShortlyBeforeOrDuringAPass_WhenThePassReachesTheLearning_ThenTheDoubtIsKeptButAnOlderOneIsCleared()
+    {
+        // Arrange: two learnings; one doubted long before the pass, the other within the clock margin of its start.
+        using TestHost host = CatalogHost();
+        (QxId old, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        (QxId recent, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        host.Database.CloseAggregates();
+        await host.LearningEvidence.MarkInconsistentAsync(old, host.Time.GetUtcNow(), Ct);
+        host.Time.Advance(2 * RebuildLearningAggregatesHandler.ClockMargin);
+        await host.LearningEvidence.MarkInconsistentAsync(recent, host.Time.GetUtcNow() + TimeSpan.FromMinutes(1), Ct);
+
+        // Act
+        await RunUntilFinishedAsync(host, new RebuildLearningAggregates());
+
+        // Assert
+        (await host.LearningEvidence.GetRebuiltAsync(old, Ct)).ShouldBe(true, "the pass began after the doubt and verified the learning");
+        (await host.LearningEvidence.GetRebuiltAsync(recent, Ct)).ShouldBe(false, "the pass may not have seen what raised the doubt");
+    }
+
+    [Fact]
+    public async Task GivenALearningMarkedInDoubt_WhenItsProposalIsReplayed_ThenTheReplayDoesNotMarkItVerified()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
+        (QxId unmarkedId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        Learning unmarked = (await host.Learnings.GetAsync(unmarkedId, Ct))!;
+        host.Database.CloseAggregates();
+        await host.LearningEvidence.MarkInconsistentAsync(learningId, host.Time.GetUtcNow(), Ct);
+
+        // Act
+        await RefreshProposedAsync(host, learning, created: false);
+        await RefreshProposedAsync(host, unmarked, created: false);
+
+        // Assert
+        (await host.LearningEvidence.GetRebuiltAsync(learningId, Ct)).ShouldBe(false);
+        (await host.LearningEvidence.GetRebuiltAsync(unmarkedId, Ct)).ShouldBeNull("a replay re-records only the proposal's own evidence, not the learning's other links");
+    }
+
+    [Fact]
+    public async Task GivenAReset_WhenItRuns_ThenItClosesEveryFamilyAtOnceRefusesRebuildsAndClearsOnlyAfterTheHold()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        (QxId agentId, Thesis thesis) = await PublishAsync(host);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+
+        // Act
+        JobRun closed = (await host.SendAsync(new ResetAggregates())).Value;
+        IReadOnlySet<AggregateFamily> readyWhileHeld = await host.Readiness.GetReadyAsync(Ct);
+        int keptWhileHeld = (await host.TrackRecords.GetAgentAsync(agentId, Ct)).Decided;
+        QxResult<JobRun> rebuildWhileHeld = await host.SendAsync(new RebuildThesisAggregates());
+        host.Time.Advance(ResetAggregatesHandler.Hold);
+        JobRun cleared = (await host.SendAsync(new ResetAggregates())).Value;
+        int keptAfterClear = (await host.TrackRecords.GetAgentAsync(agentId, Ct)).Decided;
+        await RunUntilFinishedAsync(host, new RebuildThesisAggregates());
+
+        // Assert
+        closed.Finished.ShouldBeFalse();
+        readyWhileHeld.ShouldBeEmpty();
+        keptWhileHeld.ShouldBe(1, "nothing is cleared while a reader may still trust a cached answer");
+        rebuildWhileHeld.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        cleared.Finished.ShouldBeTrue();
+        keptAfterClear.ShouldBe(0);
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).Decided.ShouldBe(1, "the rebuild after the reset counts it again");
+        (await host.Readiness.GetReadyAsync(Ct)).ShouldBe(RebuildThesisAggregatesHandler.Families, ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task GivenAPassStartedBeforeAReset_WhenItFinishesAfterTheResetEnds_ThenItOpensNothing()
+    {
+        // Arrange: a pass part way, then a whole reset.
+        using TestHost host = CatalogHost();
+        (_, Thesis template) = await PublishAsync(host);
+        for (int i = 1; i < RebuildThesisAggregatesHandler.MaxUnitsPerRun + 10; i++)
+        {
+            await host.Theses.PublishAsync(template with { Id = TestHost.NewId() }, ContentHash.Of("{}"u8), Ct);
+        }
+
+        host.Database.CloseAggregates();
+        RebuildPass pass = (await host.Readiness.BeginPassAsync(RebuildThesisAggregatesHandler.Job, host.Time.GetUtcNow(), Ct))!;
+        await host.SendAsync(new ResetAggregates());
+        host.Time.Advance(ResetAggregatesHandler.Hold);
+        await host.SendAsync(new ResetAggregates());
+
+        // Act
+        bool proved = await host.Readiness.FinishPassAsync(RebuildThesisAggregatesHandler.Job, pass, RebuildThesisAggregatesHandler.Families, Ct);
+
+        // Assert
+        proved.ShouldBeFalse();
+        (await host.Readiness.GetReadyAsync(Ct)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenMoreThesesThanTheTrackRecordFallbackReads_WhenATierIsReviewedBeforeTheRebuild_ThenEveryResolvedClaimCounts()
+    {
+        // Arrange: the agent's resolved theses are older than a bounded read would reach.
+        using TestHost host = CatalogHost();
+        (QxId agentId, Thesis thesis) = await PublishAsync(host);
+        int count = PublicTheses.MaxListed + 30;
+        for (int i = 1; i < count; i++)
+        {
+            Thesis copy = thesis with { Id = TestHost.NewId(), PublishedAt = thesis.PublishedAt.AddSeconds(i) };
+            await host.Theses.PublishAsync(copy, ContentHash.Of("{}"u8), Ct);
+            await host.RecordResolutionAsync(new ClaimResolution(copy.Claims[0].Id, copy.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        }
+
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        host.Database.ClearAggregates();
+        host.Time.Advance(AggregateReadiness.CacheFor);
+
+        // Act
+        int decided = await ReadAsync(host, r => r.GetAgentDecidedAsync(agentId, Ct));
+
+        // Assert
+        decided.ShouldBe(count);
+    }
+
+    [Fact]
+    public async Task GivenALinkWhoseStateSaveKeepsLosingTheRace_WhenTheLinkIsWritten_ThenTheObligationStaysForTheSweepWhichFinishesIt()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        (QxId author, Retrospective retrospective) = await FileRetrospectiveAsync(host);
+        IJobCheckpointStore checkpoints = host.Root.Resolve<IJobCheckpointStore>();
+        host.Learnings.RefuseNextSaves = LearningStateService.MaxSaveAttempts * 10;
+
+        // Act
+        QxResult<LearningContextState> linked = await host.SendAsync(new LinkLearningEvidence(author, learningId, retrospective.Id, EvidenceStance.Supports));
+        int pendingAfterConflict = (await checkpoints.ListObligationsAsync(EvidenceLinks.Job, 10, null, Ct)).Items.Count;
+        host.Learnings.RefuseNextSaves = 0;
+        host.Time.Advance(EvidenceLinks.Grace + TimeSpan.FromMinutes(1));
+        QxResult<JobRun> swept = await host.SendAsync(new SweepVisibilityOutbox());
+
+        // Assert
+        linked.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        pendingAfterConflict.ShouldBe(1, "the decision landed but the state did not, so the sweep must finish it");
+        swept.IsSuccess.ShouldBeTrue(swept.Error?.ToString());
+        (await checkpoints.ListObligationsAsync(EvidenceLinks.Job, 10, null, Ct)).Items.ShouldBeEmpty();
+        host.Learnings.States.ShouldContain(s => s.LearningId == learningId && s.SupportingCount > 0);
+    }
+
+    [Fact]
+    public async Task GivenAStoredDecisionWithTheOtherStance_WhenADecisionIsRecorded_ThenTheRefusalMarksTheLearningUnverified()
+    {
+        // Arrange: a verified learning, and a stored contradicting decision the link reservation never made.
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
+        (_, Retrospective retrospective) = await FileRetrospectiveAsync(host);
+        await host.LearningEvidence.ApplyAsync(
+            new EvidenceDecision(learningId, retrospective.Context.Hash, retrospective.Id, EdgeType.ContradictedBy, retrospective.OwnerId, retrospective.Instrument,
+                RetroEvidence.PeriodOf(retrospective.PublishedAt), retrospective.PublishedAt, true, 0),
+            Ct);
+        await host.LearningEvidence.MarkConsistentAsync(learningId, DateTimeOffset.MinValue, Ct);
+
+        // Act
+        QxResult<Quorix.Domain.Contexts.Context> recorded;
+        await using (ILifetimeScope scope = host.Root.BeginLifetimeScope())
+        {
+            recorded = await scope.Resolve<LearningStateService>().RecordDecisionAsync(learning, retrospective, EdgeType.DerivedFrom, Ct);
+        }
+
+        // Assert
+        recorded.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.DataIntegrity);
+        (await host.LearningEvidence.GetRebuiltAsync(learningId, Ct)).ShouldBe(false);
+        (await AssessAsync(host, learning)).IsLimited.ShouldBeTrue();
+    }
+
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
 
     private static async Task<(QxId AgentId, Thesis Thesis)> PublishAsync(TestHost host)
@@ -325,6 +564,12 @@ public sealed class RolloutTests
     {
         await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
         return await scope.Resolve<LearningStateService>().RefreshAsync(learning, learning.Context, Ct);
+    }
+
+    private static async Task RefreshProposedAsync(TestHost host, Learning learning, bool created)
+    {
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        await scope.Resolve<LearningStateService>().RefreshProposedAsync(learning, created, Ct);
     }
 
     private static async Task RunUntilFinishedAsync(TestHost host, Medino.IRequest<QxResult<JobRun>> job)

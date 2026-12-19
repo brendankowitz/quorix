@@ -82,8 +82,8 @@ public sealed class GetLearningViewHandler(
                 now?.WeightedContradiction,
                 check.Tally?.Owners,
                 now?.DistinctOwners,
-                await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports: true, ExcerptsPerSide, cancellationToken),
-                await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports: false, ExcerptsPerSide, cancellationToken))));
+                await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports: true, ExcerptsPerSide, check.AsOf, cancellationToken),
+                await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports: false, ExcerptsPerSide, check.AsOf, cancellationToken))));
         }
 
         Dictionary<string, VoteRead> voteReads = new(StringComparer.Ordinal);

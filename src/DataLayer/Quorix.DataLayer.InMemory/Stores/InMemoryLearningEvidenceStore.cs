@@ -59,16 +59,30 @@ public sealed class InMemoryLearningEvidenceStore(InMemoryDatabase database) : I
     {
         lock (_db.Gate)
         {
-            return Task.FromResult(_db.RebuiltLearnings.TryGetValue(learningId, out bool consistent) ? consistent : (bool?)null);
+            return Task.FromResult(_db.RebuiltLearnings.TryGetValue(learningId, out (bool Consistent, DateTimeOffset At) mark) ? mark.Consistent : (bool?)null);
         }
     }
 
-    public Task MarkRebuiltAsync(QxId learningId, bool consistent, CancellationToken cancellationToken)
+    public Task MarkInconsistentAsync(QxId learningId, DateTimeOffset at, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
-            _db.RebuiltLearnings[learningId] = consistent;
+            _db.RebuiltLearnings[learningId] = (false, _db.RebuiltLearnings.TryGetValue(learningId, out (bool Consistent, DateTimeOffset At) mark) && !mark.Consistent && mark.At > at ? mark.At : at);
             return Task.CompletedTask;
+        }
+    }
+
+    public Task<bool> MarkConsistentAsync(QxId learningId, DateTimeOffset verifiedSince, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            if (_db.RebuiltLearnings.TryGetValue(learningId, out (bool Consistent, DateTimeOffset At) mark) && !mark.Consistent && mark.At >= verifiedSince)
+            {
+                return Task.FromResult(false);
+            }
+
+            _db.RebuiltLearnings[learningId] = (true, DateTimeOffset.MinValue);
+            return Task.FromResult(true);
         }
     }
 

@@ -295,6 +295,41 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    /// <summary>The retrospective log, from <see cref="Triggers"/>: one entry per trigger, at <see cref="RetrospectiveTrigger.Logged"/>.</summary>
+    public Task<Page<RetrospectiveLogEntry>> ListRetrospectiveLogAsync(QxId agentId, string fromKey, DateTimeOffset through, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            string first = fromKey;
+            string past = RetrospectiveLogEntry.KeyAfter(through);
+            IEnumerable<(string, RetrospectiveLogEntry)> entries = Triggers
+                .GroupBy(t => (t.Thesis, t.Trigger))
+                .Select(g => g.First())
+                .Where(t => _versions.Keys.Any(v => v.Id == t.Thesis.Id && _versions[v].Thesis.AgentId == agentId))
+                .Select(t => new RetrospectiveLogEntry(t.Thesis, t.Trigger, t.At, t.Logged))
+                .Select(e => (e.Key, e))
+                .Where(e => string.CompareOrdinal(e.Key, first) >= 0 && string.CompareOrdinal(e.Key, past) < 0);
+            return Task.FromResult(FakePaging.Read(entries, limit, continuationToken));
+        }
+    }
+
+    /// <summary>When positive, the next that many <see cref="RepairRetrospectiveLogAsync"/> calls fail, as a repair exhausting its retries does.</summary>
+    public int FailNextLogRepairs { get; set; }
+
+    public Task RepairRetrospectiveLogAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (FailNextLogRepairs > 0)
+            {
+                FailNextLogRepairs--;
+                throw new InvalidOperationException("The retrospective log repair exhausted its retries.");
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
     public Task<bool> TryStampEntryAsync(VersionRef thesis, PriceObservation entry, CancellationToken cancellationToken)
     {
         lock (_gate)

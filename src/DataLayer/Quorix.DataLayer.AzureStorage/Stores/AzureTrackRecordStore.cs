@@ -175,25 +175,35 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
         bool changed = false;
 
         // Each agent's row from its contribution rows alone, whatever the total holds (it may be missing or damaged):
-        // the total is recomputed from the agents' rows below, not moved by differences.
+        // the total is recomputed from the agents' rows below, not moved by differences. The agents are those with a row
+        // and those with a contribution row, so an agent whose row was lost gets it back.
+        SortedSet<string> agents = new(StringComparer.Ordinal);
         foreach (TableEntity listed in await _tables.Aggregates.QueryPrefixAsync(partition, "ag:", cancellationToken))
         {
-            QxId agentId = QxId.Parse(listed.RowKey["ag:".Length..]);
+            agents.Add(listed.RowKey["ag:".Length..]);
+        }
+
+        foreach (TableEntity contribution in await _tables.Aggregates.QueryPrefixAsync(partition, ContributionPrefix, cancellationToken))
+        {
+            agents.Add(contribution.RowKey[ContributionPrefix.Length..].Split(':')[0]);
+        }
+
+        foreach (QxId agentId in agents.Select(QxId.Parse))
+        {
             for (int attempt = 1; ; attempt++)
             {
-                // The agent's row first: every apply for the agent rewrites it, so one landing after this read fails the write.
-                if (await _tables.Aggregates.GetAsync(partition, AgentRow(agentId), cancellationToken) is not { } agent)
-                {
-                    break;
-                }
-
+                // The agent's row first: every apply for the agent rewrites it (or adds it), so one landing after this
+                // read fails the write.
+                TableEntity? agent = await _tables.Aggregates.GetAsync(partition, AgentRow(agentId), cancellationToken);
                 ResolutionTally counted = await SumAsync(partition, $"m:{agentId}:", cancellationToken);
                 if (counted.Equals(TallyColumns.Read(agent)))
                 {
                     break;
                 }
 
-                (bool hidden, long generation) = Decision(agent);
+                // A lost row comes back shown at generation 0, the oldest decision: the next reconciliation of any of the
+                // agent's theses there applies its standing over it.
+                (bool hidden, long generation) = agent is null ? (false, 0L) : Decision(agent);
                 TableEntity row = new(partition, AgentRow(agentId)) { ["h"] = hidden, ["g"] = generation };
                 TallyColumns.Write(row, counted);
                 if (await _tables.Aggregates.TrySubmitAsync([Save(row, agent)], cancellationToken))

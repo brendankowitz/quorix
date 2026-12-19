@@ -48,7 +48,11 @@ public sealed partial class RebuildThesisAggregatesHandler(
 
     public async Task<QxResult<JobRun>> HandleAsync(RebuildThesisAggregates request, CancellationToken cancellationToken)
     {
-        RebuildPass pass = await readiness.BeginPassAsync(Job, timeProvider.GetUtcNow(), cancellationToken);
+        if (await readiness.BeginPassAsync(Job, timeProvider.GetUtcNow(), cancellationToken) is not { } pass)
+        {
+            return QxResult.Failure<JobRun>(JobFailures.ResetInProgress);
+        }
+
         Versioned<string?>? saved = await checkpoints.GetAsync(Job, cancellationToken);
         Position at = Position.Resume(pass, saved?.Value);
         Budget budget = new(MaxUnitsPerRun);
@@ -78,6 +82,7 @@ public sealed partial class RebuildThesisAggregatesHandler(
                     catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
                     {
                         LogThesisFailed(logger, thesisId, exception);
+                        await readiness.RecordPassFailureAsync(Job, pass, cancellationToken);
                         at = at with { Step = Reconcile + 1, Sub = null };
                     }
 
@@ -113,9 +118,11 @@ public sealed partial class RebuildThesisAggregatesHandler(
 
         // The pass is complete: clear the position, then mark the families ready (a pass dropped meanwhile marks nothing).
         ConditionalWriteResult result = await checkpoints.SaveAsync(Job, null, saved?.Version, cancellationToken);
-        if (result.Status == ConditionalWriteStatus.Updated)
+        if (result.Status == ConditionalWriteStatus.Updated && !await readiness.FinishPassAsync(Job, pass, Families, cancellationToken))
         {
-            await readiness.FinishPassAsync(Job, pass, Families, cancellationToken);
+            // An item failed in this pass (logged as it did), or a reset began: the families stay closed, and the next
+            // run starts a new pass that tries every item again.
+            LogPassNotProved(logger, pass.Id);
         }
 
         return QxResult.Success(new JobRun(processed, result.Status == ConditionalWriteStatus.Updated));
@@ -133,8 +140,8 @@ public sealed partial class RebuildThesisAggregatesHandler(
         {
             // Once per pass for each agent and instrument (the store skips a tally already recounted in this pass), so
             // damaged totals are repaired before this pass applies anything to them.
-            await RecountAsync(() => trackRecords.RecountAgentAsync(latest.AgentId, pass.Id, cancellationToken), latest.AgentId.ToString(), cancellationToken);
-            await RecountAsync(() => trackRecords.RecountInstrumentAsync(latest.Instrument, pass.Id, cancellationToken), latest.Instrument.ToString(), cancellationToken);
+            await RecountAsync(() => trackRecords.RecountAgentAsync(latest.AgentId, pass.Id, cancellationToken), latest.AgentId.ToString(), pass, cancellationToken);
+            await RecountAsync(() => trackRecords.RecountInstrumentAsync(latest.Instrument, pass.Id, cancellationToken), latest.Instrument.ToString(), pass, cancellationToken);
             at = at with { Step = Versions, Sub = "1" };
         }
 
@@ -155,6 +162,7 @@ public sealed partial class RebuildThesisAggregatesHandler(
                 }
 
                 await theses.RepairRetrospectiveIndexAsync(reference, cancellationToken);
+                await theses.RepairRetrospectiveLogAsync(reference, cancellationToken);
             }
 
             at = at with { Step = Reviews, Sub = null };
@@ -188,7 +196,7 @@ public sealed partial class RebuildThesisAggregatesHandler(
         return at with { Step = Reconcile + 1, Sub = null };
     }
 
-    private async Task RecountAsync(Func<Task<AggregateWrite>> recount, string subject, CancellationToken cancellationToken)
+    private async Task RecountAsync(Func<Task<AggregateWrite>> recount, string subject, RebuildPass pass, CancellationToken cancellationToken)
     {
         try
         {
@@ -200,8 +208,12 @@ public sealed partial class RebuildThesisAggregatesHandler(
         catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
         {
             LogRecountFailed(logger, subject, exception);
+            await readiness.RecordPassFailureAsync(Job, pass, cancellationToken);
         }
     }
+
+    [LoggerMessage(EventId = 3029, Level = LogLevel.Warning, Message = "Thesis aggregates rebuild: pass {Pass} completed but proved nothing (an item failed in it, or a reset began); its families stay closed and the next run starts a new pass.")]
+    private static partial void LogPassNotProved(ILogger logger, string pass);
 
     [LoggerMessage(EventId = 3025, Level = LogLevel.Warning, Message = "Thesis aggregates rebuild: the track record of {Subject} disagreed with its contribution rows and was recounted.")]
     private static partial void LogRecounted(ILogger logger, string subject);

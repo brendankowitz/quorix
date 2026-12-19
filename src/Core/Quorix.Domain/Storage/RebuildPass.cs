@@ -6,6 +6,13 @@ namespace Quorix.Domain.Storage;
 /// <summary>
 /// One full pass of a rebuild job over everything it rebuilds, identified by <paramref name="Id"/> (random per pass). A
 /// job resumes a saved position only when it was saved in the same pass, so a pass that starts over (the aggregates
-/// were deleted, or the last pass finished) always starts from the beginning.
+/// were reset, or the last pass finished) always starts from the beginning.
 /// </summary>
-public sealed record RebuildPass(string Id, DateTimeOffset StartedAt);
+/// <param name="Id">The pass.</param>
+/// <param name="StartedAt">When the pass started.</param>
+/// <param name="Failed">
+/// True once an item of the pass failed on its own data (<see cref="IAggregateReadinessStore.RecordPassFailureAsync"/>):
+/// kept with the pass across runs, so the pass that finishes does not make its families ready, and the next pass tries
+/// every item again.
+/// </param>
+public sealed record RebuildPass(string Id, DateTimeOffset StartedAt, bool Failed = false);

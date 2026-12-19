@@ -105,8 +105,10 @@ public sealed partial class LearningStateService(
             if (written == AggregateWrite.Inconsistent)
             {
                 // The link handler reserves one stance per retrospective, so agents cannot cause this through the API:
-                // stored data disagrees with itself. Alert operators instead of computing a status from it.
+                // stored data disagrees with itself. Alert operators instead of computing a status from it, and keep the
+                // learning unverified until a rebuild begun after this verifies it.
                 LogIntegrityAlert(logger, learning.Id, retrospective.Context.Hash, retrospective.Id);
+                await evidence.MarkInconsistentAsync(learning.Id, timeProvider.GetUtcNow(), cancellationToken);
                 return QxResult.Failure<Context>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
             }
 
@@ -126,8 +128,9 @@ public sealed partial class LearningStateService(
     /// <summary>
     /// True when the learning's tallies are complete: the rebuild has recorded every link of this learning, or it has
     /// not reached the learning and the learning aggregates are ready (a learning proposed since is marked at its
-    /// proposal). Never for a learning the rebuild found with conflicting links. Until then its saved states are not rewritten from a tally that may count only
-    /// part of its evidence, and reads show it as unverified.
+    /// proposal). Never while its tallies are in doubt: conflicting links found by the rebuild or a link, or a rebuild
+    /// that failed on it, until a later rebuild verifies it. Until then its saved states are not rewritten from a tally
+    /// that may count only part of its evidence, and reads show it as unverified.
     /// </summary>
     public async Task<bool> IsAuthoritativeAsync(Learning learning, CancellationToken cancellationToken)
     {
@@ -142,7 +145,7 @@ public sealed partial class LearningStateService(
 
     /// <summary>
     /// Raises the evidence integrity alert (event 3001) for a retrospective the learning's stored links count both ways
-    /// (found by the learning aggregates rebuild, which then leaves the learning's state as it is).
+    /// (found by the learning aggregates rebuild, which then marks the learning in doubt and leaves its state as it is).
     /// </summary>
     public void ReportInconsistent(Learning learning, Retrospective retrospective)
     {
@@ -161,22 +164,11 @@ public sealed partial class LearningStateService(
     /// new attempt that reads both again. A state computed from a tally older than the token it is saved against
     /// therefore never replaces a state computed from a newer one.
     /// </remarks>
-    public Task<QxResult<LearningContextState>> RefreshAsync(Learning learning, Context context, CancellationToken cancellationToken) =>
-        RefreshAsync(learning, context, force: false, cancellationToken);
-
-    /// <summary>
-    /// Refreshes the saved state as <see cref="RefreshAsync(Learning, Context, CancellationToken)"/> does, whether or not
-    /// the tallies are known to be complete: for the rebuild, once it has recorded every link of the learning, and for a
-    /// new learning's projection, which records all of its evidence itself.
-    /// </summary>
-    public Task<QxResult<LearningContextState>> RefreshCompleteAsync(Learning learning, Context context, CancellationToken cancellationToken) =>
-        RefreshAsync(learning, context, force: true, cancellationToken);
-
-    private async Task<QxResult<LearningContextState>> RefreshAsync(Learning learning, Context context, bool force, CancellationToken cancellationToken)
+    public async Task<QxResult<LearningContextState>> RefreshAsync(Learning learning, Context context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(learning);
         ArgumentNullException.ThrowIfNull(context);
-        bool save = force || await IsAuthoritativeAsync(learning, cancellationToken);
+        bool save = await IsAuthoritativeAsync(learning, cancellationToken);
         for (int attempt = 0; attempt < MaxSaveAttempts; attempt++)
         {
             Versioned<LearningContextState>? current = await learnings.GetStateAsync(learning.Id, context.Hash, cancellationToken);
@@ -276,10 +268,18 @@ public sealed partial class LearningStateService(
     /// Records a proposed learning's evidence and the states it starts with: one in its own context and one in the
     /// context of each retrospective it derives from. Part of the learning's projection, run by the commit and again by
     /// the accepted-write replay after a crash; idempotent, since each decision is recorded once and each refresh
-    /// recomputes from the stored tally. Marks the learning's tallies complete before it saves the states.
+    /// recomputes from the stored tally.
     /// </summary>
-    /// <returns>The saved states, or the first failure.</returns>
-    public async Task<QxResult<ImmutableArray<LearningContextState>>> RefreshProposedAsync(Learning learning, CancellationToken cancellationToken)
+    /// <param name="learning">The learning.</param>
+    /// <param name="created">
+    /// True only from the commit that just created the learning: every link to it was made since, and recorded as it
+    /// was, so its tallies are complete and are marked so (never replacing a doubt). The replay passes false: the
+    /// learning may predate the tallies, so it stays unverified until the rebuild reaches it, unless the learning
+    /// aggregates are ready.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the refresh.</param>
+    /// <returns>The states (saved when the learning's tallies are complete), or the first failure.</returns>
+    public async Task<QxResult<ImmutableArray<LearningContextState>>> RefreshProposedAsync(Learning learning, bool created, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(learning);
         List<Context> contexts = [learning.Context];
@@ -297,13 +297,15 @@ public sealed partial class LearningStateService(
             }
         }
 
-        // A new learning's evidence is all recorded here or by links made since it was published, so its tallies are
-        // complete whether or not the learning aggregates are ready yet.
-        await evidence.MarkRebuiltAsync(learning.Id, consistent: true, cancellationToken);
+        if (created)
+        {
+            await evidence.MarkConsistentAsync(learning.Id, DateTimeOffset.MinValue, cancellationToken);
+        }
+
         ImmutableArray<LearningContextState>.Builder saved = ImmutableArray.CreateBuilder<LearningContextState>();
         foreach (Context context in contexts.DistinctBy(c => c.Hash))
         {
-            QxResult<LearningContextState> state = await RefreshCompleteAsync(learning, context, cancellationToken);
+            QxResult<LearningContextState> state = await RefreshAsync(learning, context, cancellationToken);
             if (!state.IsSuccess)
             {
                 return QxResult.Failure<ImmutableArray<LearningContextState>>(state.Error!);

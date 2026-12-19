@@ -147,7 +147,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
     private async Task ProjectLearningAsync(Learning learning, CancellationToken cancellationToken)
     {
         await projector.ProjectLearningAsync(learning, cancellationToken);
-        QxResult<ImmutableArray<LearningContextState>> saved = await learningStates.RefreshProposedAsync(learning, cancellationToken);
+        QxResult<ImmutableArray<LearningContextState>> saved = await learningStates.RefreshProposedAsync(learning, created: false, cancellationToken);
         if (!saved.IsSuccess)
         {
             throw new InvalidOperationException($"The context states of learning {learning.Id} were not saved: {saved.Error!.Message}");

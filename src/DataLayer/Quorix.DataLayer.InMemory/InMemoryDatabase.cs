@@ -150,19 +150,29 @@ public sealed class InMemoryDatabase
     internal Dictionary<(InstrumentRef? Instrument, QxId Agent, VersionRef Thesis, QxId Claim), ClaimContribution> Contributions { get; } = [];
 
     /// <summary>
-    /// The aggregate families that are authoritative. A new database holds no legacy data, so its aggregates are
-    /// complete from the start and every family is ready; <see cref="ClearAggregates"/> closes them all again.
+    /// The aggregate families that are authoritative. A new in-memory database is created empty by the process that
+    /// writes to it, through the code that maintains the aggregates, so they are complete from the start and every family
+    /// is ready; a reset (<see cref="IAggregateReadinessStore.BeginResetAsync"/>) closes them all.
     /// </summary>
     internal HashSet<AggregateFamily> ReadyFamilies { get; } = [.. Enum.GetValues<AggregateFamily>()];
+
+    /// <summary>Bumped by every reset: a pass begun before it proves nothing.</summary>
+    internal long ReadinessEpoch { get; set; }
+
+    /// <summary>When the reset in progress began; null when none is.</summary>
+    internal DateTimeOffset? ResetStartedAt { get; set; }
 
     /// <summary>The rebuild pass that last recounted each track-record tally (<c>a:{agent}</c>, <c>i:{instrument}</c>), kept with the tallies.</summary>
     internal Dictionary<string, string> RecountPasses { get; } = new(StringComparer.Ordinal);
 
-    /// <summary>Learnings whose every evidence link the learning aggregates rebuild has recorded.</summary>
-    internal Dictionary<QxId, bool> RebuiltLearnings { get; } = [];
+    /// <summary>
+    /// Each learning's completeness mark (<see cref="ILearningEvidenceStore.GetRebuiltAsync"/>): whether its tallies are
+    /// verified complete, and when the mark was written.
+    /// </summary>
+    internal Dictionary<QxId, (bool Consistent, DateTimeOffset At)> RebuiltLearnings { get; } = [];
 
-    /// <summary>Each rebuild job's pass in progress.</summary>
-    internal Dictionary<string, RebuildPass> RebuildPasses { get; } = new(StringComparer.Ordinal);
+    /// <summary>Each rebuild job's pass in progress, with the reset epoch it began in.</summary>
+    internal Dictionary<string, (RebuildPass Pass, long Epoch)> RebuildPasses { get; } = new(StringComparer.Ordinal);
 
     internal Dictionary<(string Pool, int Slot), (InstanceSlotLease Lease, VersionToken Token)> InstanceSlots { get; } = [];
 
@@ -174,23 +184,16 @@ public sealed class InMemoryDatabase
 
     /// <summary>
     /// Drops every maintained aggregate (track-record tallies and their contribution rows, direction entries and
-    /// learning evidence decisions) and closes every family, as deleting the Azure adapter's <c>Aggregates</c> table does: the starting point
-    /// of a from-scratch rebuild by the rebuild jobs.
+    /// learning evidence decisions and marks) and closes every family: what the aggregates reset leaves before its rebuild.
     /// </summary>
     public void ClearAggregates()
     {
         lock (Gate)
         {
-            AgentTallies.Clear();
-            InstrumentAgentTallies.Clear();
-            InstrumentTallies.Clear();
-            Contributions.Clear();
-            RecountPasses.Clear();
-            Directions.Clear();
-            EvidenceDecisions.Clear();
-            RebuiltLearnings.Clear();
+            ClearAggregateRows();
             ReadyFamilies.Clear();
             RebuildPasses.Clear();
+            ReadinessEpoch++;
         }
     }
 
@@ -205,7 +208,21 @@ public sealed class InMemoryDatabase
             ReadyFamilies.Clear();
             RebuildPasses.Clear();
             RebuiltLearnings.Clear();
+            ReadinessEpoch++;
         }
+    }
+
+    // Every aggregate row. Call under the gate.
+    internal void ClearAggregateRows()
+    {
+        AgentTallies.Clear();
+        InstrumentAgentTallies.Clear();
+        InstrumentTallies.Clear();
+        Contributions.Clear();
+        RecountPasses.Clear();
+        Directions.Clear();
+        EvidenceDecisions.Clear();
+        RebuiltLearnings.Clear();
     }
 
     /// <summary>

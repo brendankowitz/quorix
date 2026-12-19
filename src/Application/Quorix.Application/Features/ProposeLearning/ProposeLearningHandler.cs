@@ -55,7 +55,7 @@ public sealed class ProposeLearningHandler(
         async Task ProjectAsync(CancellationToken ct)
         {
             await projector.ProjectLearningAsync(learning, ct);
-            QxResult<ImmutableArray<LearningContextState>> saved = await states.RefreshProposedAsync(learning, ct);
+            QxResult<ImmutableArray<LearningContextState>> saved = await states.RefreshProposedAsync(learning, created: true, ct);
             if (!saved.IsSuccess)
             {
                 refreshError = saved.Error;
