@@ -54,6 +54,39 @@ public sealed class RequestSignatureTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenAnIdempotencyKeyTheSignatureDoesNotCover_WhenSent_ThenTheWriteIsRefused()
+    {
+        // Arrange: uncovered, the key could be swapped on a captured request, and the author's retry
+        // under the original key would then publish a duplicate.
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+
+        // Act
+        using HttpResponseMessage response = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", Strategy, idempotencyKey: "uncovered-1", coverIdempotencyKey: false);
+
+        // Assert
+        await ShouldBeSignatureFailureAsync(response);
+    }
+
+    [Theory]
+    [InlineData("replaced-by-attacker")]
+    [InlineData("")]
+    public async Task GivenACapturedWriteWithACoveredIdempotencyKey_WhenTheKeyIsReplacedOrRemoved_ThenItIsRefusedAndTheAuthorsRetryCommitsOnce(string sentKey)
+    {
+        // Arrange: "" removes the header; the covered component list is itself signed, so it cannot be dropped.
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        string key = "captured-" + Guid.NewGuid().ToString("N");
+
+        // Act
+        using HttpResponseMessage tampered = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", Strategy, idempotencyKey: key, sendIdempotencyKey: sentKey);
+        using HttpResponseMessage retry = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", Strategy, idempotencyKey: key);
+
+        // Assert
+        await ShouldBeSignatureFailureAsync(tampered);
+        retry.StatusCode.ShouldBe(HttpStatusCode.Created, await retry.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        retry.Headers.Contains("Idempotent-Replayed").ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task GivenASignedWrite_WhenTheBodyIsChangedInTransit_ThenTheDigestCheckRefusesIt()
     {
         // Arrange

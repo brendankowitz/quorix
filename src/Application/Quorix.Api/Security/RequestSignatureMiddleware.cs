@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Primitives;
 using Quorix.Api.Errors;
+using Quorix.Api.Idempotency;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 
@@ -21,7 +22,9 @@ namespace Quorix.Api.Security;
 /// signature. Ed25519 is deterministic and <c>created</c> has one-second resolution, so without the nonce
 /// two honest signatures of the same request (a retry) would be byte-identical. Each signature is accepted
 /// once (replay store), so a captured request cannot be sent again; a retry is signed afresh and carries
-/// the same <c>Idempotency-Key</c>. Other header components may be covered and must be present.
+/// the same <c>Idempotency-Key</c>, which the signature must cover (<c>idempotency-key</c>) whenever it is
+/// sent, so a captured request cannot be committed under another key or none. Other header components may
+/// be covered and must be present.
 /// </summary>
 public sealed class RequestSignatureMiddleware(RequestDelegate next)
 {
@@ -42,6 +45,9 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
     // The authorization header binds the signature to the token it is sent with, and so to one agent: a
     // key may be registered to several agents, and a signature made for one must not act as another.
     private static readonly string[] RequiredComponents = ["@method", "@target-uri", "content-digest", "authorization"];
+
+    /// <summary>Covered whenever the request sends <c>Idempotency-Key</c>.</summary>
+    public const string IdempotencyKeyComponent = "idempotency-key";
 
     public async Task InvokeAsync(HttpContext context)
     {
@@ -97,6 +103,14 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
         if (RequiredComponents.Except(input.Components).Any())
         {
             return "The signature must cover @method, @target-uri, content-digest and authorization.";
+        }
+
+        // An uncovered key could be swapped on a captured request before the author sends it, and the
+        // author's retry under the original key would then commit a second write. Removing a covered key is
+        // refused below: the component list is signed, and every covered header must be present.
+        if (context.Request.Headers.ContainsKey(IdempotencyMiddleware.HeaderName) && !input.Components.Contains(IdempotencyKeyComponent))
+        {
+            return "A request that sends Idempotency-Key must cover idempotency-key in its signature.";
         }
 
         if (input.KeyId != caller.Token.KeyThumbprint)

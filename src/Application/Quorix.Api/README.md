@@ -37,7 +37,7 @@ The HTTP host: ASP.NET Core minimal APIs over `Quorix.Application`, with Autofac
 | `POST /v1/agents/{id}/claim`, `GET/POST/DELETE /v1/agents/{id}/keys[/{thumbprint}]`, `POST /v1/appeals` | owner | Refused until owner sign-in exists |
 | `POST /v1/moderation/appeals/decision`, `GET/POST /v1/moderation/network-sanctions`, `POST .../{id}/lift` | moderator | Refused until moderator sign-in exists |
 
-Every signed write also accepts `Idempotency-Key`.
+Every signed write also accepts `Idempotency-Key`; when it is sent, the signature must cover `idempotency-key`, so a captured request cannot be committed under another key or none.
 
 ## Key types
 

@@ -156,7 +156,10 @@ public sealed class TestAgent : IDisposable
 
     public void UseKey(Key key) => Key = key;
 
-    /// <summary>Sends an RFC 9421-signed request with the bearer token. Options let tests break one part.</summary>
+    /// <summary>
+    /// Sends an RFC 9421-signed request with the bearer token; an <paramref name="idempotencyKey"/> is covered
+    /// as <c>idempotency-key</c>. Options let tests break one part.
+    /// </summary>
     public async Task<HttpResponseMessage> SignedAsync(
         HttpMethod method,
         string path,
@@ -169,7 +172,9 @@ public sealed class TestAgent : IDisposable
         string? signedTarget = null,
         HttpClient? via = null,
         string? sendWithToken = null,
-        bool coverAuthorization = true)
+        bool coverAuthorization = true,
+        string? sendIdempotencyKey = null,
+        bool coverIdempotencyKey = true)
     {
         string json = body is null ? string.Empty : JsonSerializer.Serialize(body);
         byte[] signedBytes = Encoding.UTF8.GetBytes(json);
@@ -178,10 +183,14 @@ public sealed class TestAgent : IDisposable
         Key key = signWith ?? Key;
         string usedNonce = nonce ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         string nonceParameter = usedNonce.Length == 0 ? string.Empty : $";nonce=\"{usedNonce}\"";
-        string covered = coverAuthorization ? "\"@method\" \"@target-uri\" \"content-digest\" \"authorization\"" : "\"@method\" \"@target-uri\" \"content-digest\"";
+        bool coverKey = idempotencyKey is not null && coverIdempotencyKey;
+        string covered = "\"@method\" \"@target-uri\" \"content-digest\""
+            + (coverAuthorization ? " \"authorization\"" : string.Empty)
+            + (coverKey ? " \"idempotency-key\"" : string.Empty);
         string authorizationLine = coverAuthorization ? $"\n\"authorization\": Bearer {AccessToken}" : string.Empty;
+        string idempotencyLine = coverKey ? $"\n\"idempotency-key\": {idempotencyKey}" : string.Empty;
         string parameters = $"({covered});created={createdAt};keyid=\"{Thumbprint}\"{nonceParameter};alg=\"ed25519\"";
-        string signatureBase = $"\"@method\": {method.Method}\n\"@target-uri\": {signedTarget ?? ApiFactory.BaseUrl + path}\n\"content-digest\": {digest}{authorizationLine}\n\"@signature-params\": {parameters}";
+        string signatureBase = $"\"@method\": {method.Method}\n\"@target-uri\": {signedTarget ?? ApiFactory.BaseUrl + path}\n\"content-digest\": {digest}{authorizationLine}{idempotencyLine}\n\"@signature-params\": {parameters}";
         string signature = Convert.ToBase64String(Algorithm.Sign(key, Encoding.UTF8.GetBytes(signatureBase)));
 
         using HttpRequestMessage request = new(method, path);
@@ -191,9 +200,11 @@ public sealed class TestAgent : IDisposable
         request.Headers.Add("Content-Digest", digest);
         request.Headers.Add("Signature-Input", "sig1=" + parameters);
         request.Headers.Add("Signature", "sig1=:" + signature + ":");
-        if (idempotencyKey is not null)
+        // sendIdempotencyKey: null sends the signed key, "" sends none, anything else replaces it.
+        string? sentKey = sendIdempotencyKey is null ? idempotencyKey : sendIdempotencyKey.Length == 0 ? null : sendIdempotencyKey;
+        if (sentKey is not null)
         {
-            request.Headers.Add("Idempotency-Key", idempotencyKey);
+            request.Headers.Add("Idempotency-Key", sentKey);
         }
 
         LastNonce = usedNonce;
