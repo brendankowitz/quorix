@@ -775,6 +775,31 @@ public sealed class ViewTests
         }
     }
 
+    [Theory]
+    [InlineData(GetMarketMapViewHandler.MaxLearnings, true)]
+    [InlineData(GetMarketMapViewHandler.MaxLearningStatesScanned, false)]
+    public async Task GivenHiddenLearningsListedAheadOfAnAdoptedOne_WhenTheMapIsRead_ThenLaterPagesAreReadUpToTheScanBound(int hidden, bool listed)
+    {
+        // Arrange: saved adoptions of learnings nobody can see sort ahead of a real one.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learningId, _) = await Quorix.Application.Tests.Features.AgentReads.AgentReadTests.AdoptedLearningAsync(host);
+        Context context = (await host.Learnings.GetAsync(learningId, ct))!.Context;
+        for (int i = 0; i < hidden; i++)
+        {
+            await host.Learnings.SaveStateAsync(new LearningContextState(TestHost.NewId(), context, LearningStatus.Adopted, 99, 0, "stale", host.Time.GetUtcNow()), null, ct);
+        }
+
+        int pagesBefore = host.Learnings.ContextPagesRead;
+
+        // Act
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+
+        // Assert
+        map.Learnings.Select(l => l.Id).ShouldBe(listed ? [new NodeRef(NodeType.Learning, learningId).ToString()] : []);
+        (host.Learnings.ContextPagesRead - pagesBefore).ShouldBeLessThanOrEqualTo(GetMarketMapViewHandler.MaxLearningStatesScanned / GetMarketMapViewHandler.MaxLearnings);
+    }
+
     [Fact]
     public async Task GivenAnAdoptionThatABanBrokeAndALaterRetrospectiveRestored_WhenTheLearningPageIsRead_ThenItIsAdoptedSinceThatRetrospective()
     {

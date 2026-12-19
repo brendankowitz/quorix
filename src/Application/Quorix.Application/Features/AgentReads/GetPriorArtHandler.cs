@@ -16,8 +16,9 @@ namespace Quorix.Application.Features.AgentReads;
 /// <summary>
 /// Step 1 of the learning loop. The context is the strategy's when one is given and has tags, otherwise
 /// the instrument's own (<see cref="InstrumentDirectory.ContextOf"/>), otherwise any context. Learnings are
-/// those adopted in a context sharing a tag with it and still adopted on the evidence that counts now (the
-/// saved status can be stale after a ban); theses are the instrument's, decided
+/// those adopted in a context sharing a tag with it, judged in that context on the evidence that counts now
+/// (the saved status can be stale after a ban), with how they apply there (<see cref="PriorLearning"/>);
+/// theses are the instrument's, decided
 /// ones first; the base rate counts decided claims on the instrument; open challenges are top-level
 /// challenges to its open theses. Everything passes the same visibility rules as every other read.
 /// </summary>
@@ -31,6 +32,11 @@ public sealed class GetPriorArtHandler(
     LearningStateService learningStates,
     TimeProvider timeProvider) : IRequestHandler<GetPriorArt, QxResult<PriorArtResult>>
 {
+    /// <summary>The most saved learning states one prior-art read lists, across every tag of the context.</summary>
+    public const int MaxLearningStatesScanned = 50;
+
+    private const int LearningPageSize = 25;
+
     public async Task<QxResult<PriorArtResult>> HandleAsync(GetPriorArt request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -72,7 +78,7 @@ public sealed class GetPriorArtHandler(
             shownContext = context;
         }
 
-        IReadOnlyList<AgentNode> adopted = await AdoptedLearningsAsync(context, request.MaxItems, cancellationToken);
+        (IReadOnlyList<PriorLearning> applying, bool learningsTruncated) = await LearningsAsync(context, request.MaxItems, cancellationToken);
         List<PriorThesis> prior = [];
         List<AgentNode> challenges = [];
         BaseRate? baseRate = null;
@@ -135,39 +141,91 @@ public sealed class GetPriorArtHandler(
             }
         }
 
-        return QxResult.Success(new PriorArtResult(instrument?.Ref.ToString(), shownContext.ToString(), adopted, prior, baseRate, challenges));
+        return QxResult.Success(new PriorArtResult(instrument?.Ref.ToString(), shownContext.ToString(), applying, prior, baseRate, challenges, learningsTruncated));
     }
 
-    private async Task<IReadOnlyList<AgentNode>> AdoptedLearningsAsync(Context context, int maxItems, CancellationToken cancellationToken)
+    // Learnings adopted somewhere sharing a tag with the requested context are the candidates, read page by
+    // page until maxItems of them are adopted in the requested context itself (nothing can outrank those) or
+    // MaxLearningStatesScanned saved states have been read. Each is judged in the requested context on the
+    // evidence that counts now: adopted there, or untested there but still adopted in the neighbouring
+    // context it was listed under (assumed to transfer). With evidence there that does not adopt it (unproven,
+    // contested or retired there), over the assessment cap, inconsistent or hidden, it is left out. A learning untested here is taken from the first
+    // of its neighbouring contexts that is still adopted, so a context that no longer qualifies does not hide
+    // the others.
+    private async Task<(IReadOnlyList<PriorLearning> Learnings, bool Truncated)> LearningsAsync(Context context, int maxItems, CancellationToken cancellationToken)
     {
-        List<AgentNode> found = [];
-        HashSet<QxId> seen = [];
+        List<(PriorLearning Entry, int Rank)> found = [];
+        Dictionary<QxId, (Learning Learning, AgentNode Node, LearningStatus Here)?> judged = [];
+        HashSet<QxId> taken = [];
+        int scanned = 0;
         foreach (ContextDimension dimension in Enum.GetValues<ContextDimension>())
         {
             foreach (string tag in context[dimension])
             {
-                Page<LearningContextState> page = await learnings.ListByContextAsync(dimension, tag, LearningStatus.Adopted, maxItems, null, cancellationToken);
-                foreach (LearningContextState state in page.Items)
+                string? token = null;
+                do
                 {
-                    if (found.Count >= maxItems)
+                    if (found.Count(f => f.Rank == 0) >= maxItems)
                     {
-                        return found;
+                        return (Ranked(), false);
                     }
 
-                    // A learning is taken once, from the first of its saved adopted contexts that is still
-                    // adopted on current evidence; a context that no longer qualifies does not hide the others.
-                    if (!seen.Contains(state.LearningId)
-                        && await nodes.GetAsync(new NodeRef(NodeType.Learning, state.LearningId), cancellationToken) is { } node
-                        && await learnings.GetAsync(state.LearningId, cancellationToken) is { } learning
-                        && (await learningStates.AssessAsync(learning, state.Context, cancellationToken)).Assessment?.Status == LearningStatus.Adopted)
+                    if (scanned >= MaxLearningStatesScanned)
                     {
-                        seen.Add(state.LearningId);
-                        found.Add(node);
+                        return (Ranked(), true);
                     }
+
+                    Page<LearningContextState> page = await learnings.ListByContextAsync(dimension, tag, LearningStatus.Adopted, Math.Min(LearningPageSize, MaxLearningStatesScanned - scanned), token, cancellationToken);
+                    scanned += page.Items.Count;
+                    foreach (LearningContextState state in page.Items)
+                    {
+                        if (taken.Contains(state.LearningId))
+                        {
+                            continue;
+                        }
+
+                        if (!judged.TryGetValue(state.LearningId, out (Learning Learning, AgentNode Node, LearningStatus Here)? here))
+                        {
+                            here = await JudgeAsync(state.LearningId, context, cancellationToken);
+                            judged[state.LearningId] = here;
+                        }
+
+                        if (here is not { } candidate)
+                        {
+                            continue;
+                        }
+
+                        (string? applies, string? adoptedIn, int rank) = candidate.Here switch
+                        {
+                            LearningStatus.Adopted => ("adopted", null, 0),
+                            LearningStatus.Untested when (await learningStates.AssessAsync(candidate.Learning, state.Context, cancellationToken)).Assessment?.Status == LearningStatus.Adopted
+                                => ("assumed_to_transfer", contexts.Known(state.Context).ToString(), 1),
+                            _ => ((string?)null, (string?)null, -1),
+                        };
+                        if (applies is not null)
+                        {
+                            taken.Add(state.LearningId);
+                            found.Add((new PriorLearning(candidate.Node, applies, adoptedIn), rank));
+                        }
+                    }
+
+                    token = page.ContinuationToken;
                 }
+                while (token is not null);
             }
         }
 
-        return found;
+        return (Ranked(), false);
+
+        IReadOnlyList<PriorLearning> Ranked() => [.. found.OrderBy(f => f.Rank).Take(maxItems).Select(f => f.Entry)];
     }
+
+    // A visible learning and its status in the requested context on current evidence; null when it is hidden,
+    // over the assessment cap or inconsistent, so no status there can be given.
+    private async Task<(Learning Learning, AgentNode Node, LearningStatus Here)?> JudgeAsync(QxId learningId, Context context, CancellationToken cancellationToken) =>
+        await nodes.GetAsync(new NodeRef(NodeType.Learning, learningId), cancellationToken) is { } node
+        && await learnings.GetAsync(learningId, cancellationToken) is { } learning
+        && (await learningStates.AssessAsync(learning, context, cancellationToken)).Assessment is { } assessment
+            ? (learning, node, assessment.Status)
+            : null;
 }

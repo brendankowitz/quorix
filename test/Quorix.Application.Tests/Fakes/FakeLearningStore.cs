@@ -14,6 +14,7 @@ internal sealed class FakeLearningStore : ILearningStore
     private readonly Dictionary<QxId, (Learning Learning, ContentHash Hash)> _learnings = [];
     private readonly Dictionary<(QxId, string), Versioned<LearningContextState>> _states = [];
     private readonly Dictionary<(QxId, QxId), EdgeType> _stances = [];
+    private int _contextPages;
 
     public IReadOnlyCollection<LearningContextState> States { get { lock (_gate) { return [.. _states.Values.Select(v => v.Value)]; } } }
 
@@ -87,10 +88,22 @@ internal sealed class FakeLearningStore : ILearningStore
     }
 
     // Most prominent first, as the stores order it: adopted first, then more supporting retrospectives.
-    public Task<Page<LearningContextState>> ListByContextAsync(ContextDimension dimension, string tag, LearningStatus? status, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<LearningContextState>(
-            [.. States.Where(s => s.Context[dimension].Contains(tag) && (status is null || s.Status == status)).OrderByDescending(s => s.Status == LearningStatus.Adopted).ThenByDescending(s => s.SupportingCount)],
-            null));
+    // Pages like the stores do; the token is the offset of the next page, as opaque to callers as a real one.
+    public Task<Page<LearningContextState>> ListByContextAsync(ContextDimension dimension, string tag, LearningStatus? status, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _contextPages);
+        LearningContextState[] matches =
+        [
+            .. States.Where(s => s.Context[dimension].Contains(tag) && (status is null || s.Status == status))
+                .OrderByDescending(s => s.Status == LearningStatus.Adopted).ThenByDescending(s => s.SupportingCount).ThenBy(s => s.LearningId.ToString(), StringComparer.Ordinal),
+        ];
+        int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+        string? next = offset + limit < matches.Length ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+        return Task.FromResult(new Page<LearningContextState>([.. matches.Skip(offset).Take(limit)], next));
+    }
+
+    /// <summary>Pages read by <see cref="ListByContextAsync"/>.</summary>
+    public int ContextPagesRead => Volatile.Read(ref _contextPages);
 
     public Task<EdgeType> ReserveEvidenceStanceAsync(QxId learningId, QxId retrospectiveId, EdgeType stance, CancellationToken cancellationToken)
     {

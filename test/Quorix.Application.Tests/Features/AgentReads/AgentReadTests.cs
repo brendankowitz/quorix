@@ -10,6 +10,7 @@ using Quorix.Application.Features.LinkLearningEvidence;
 using Quorix.Application.Features.PostCritique;
 using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.PublishThesis;
+using Quorix.Application.Features.PublishStrategy;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
@@ -688,7 +689,7 @@ public sealed class AgentReadTests
 
         // Assert
         prior.Context.ShouldBe(InstrumentDirectory.ContextOf(Catalog.Instruments[0]).ToString());
-        prior.Learnings.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Learning, learning).ToString());
+        prior.Learnings.ShouldHaveSingleItem().Learning.Id.ShouldBe(new NodeRef(NodeType.Learning, learning).ToString());
     }
 
     [Fact]
@@ -748,7 +749,103 @@ public sealed class AgentReadTests
         PriorArtResult prior = (await host.SendAsync(new GetPriorArt(reader, "KO", null, 10))).Value;
 
         // Assert
-        prior.Learnings.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Learning, learning).ToString());
+        prior.Learnings.ShouldHaveSingleItem().Learning.Id.ShouldBe(new NodeRef(NodeType.Learning, learning).ToString());
+    }
+
+    [Fact]
+    public async Task GivenALearningAdoptedInANeighbouringContext_WhenPriorArtIsReadForAContextItIsUntestedIn_ThenItIsLabelledAssumedToTransfer()
+    {
+        // Arrange: adopted in KO's own context; the strategy's context differs only in its horizon. The
+        // deployed vocabulary names the adopted context's tags as platform text.
+        using TestHost host = new(b => b.RegisterInstance(Catalog with { Vocabulary = DefaultMarketCatalog.Create().Vocabulary }));
+        (QxId learning, _) = await AdoptedLearningAsync(host);
+        Context own = InstrumentDirectory.ContextOf(Catalog.Instruments[0]);
+        (QxId reader, _) = await host.SeedAgentAsync();
+        QxResult<WriteReceipt> strategy = await host.SendAsync(new PublishStrategy(
+            reader, "Weekly staples", "value", "Buy bottlers for a few weeks.", "{\"lookback\":5}", own.With(ContextDimension.Horizon, "weeks"), null, [], null));
+        strategy.IsSuccess.ShouldBeTrue(strategy.Error?.ToString());
+
+        // Act
+        PriorArtResult neighbouring = (await host.SendAsync(new GetPriorArt(reader, null, strategy.Value.Node.ToString(), 10))).Value;
+        PriorArtResult here = (await host.SendAsync(new GetPriorArt(reader, "KO", null, 10))).Value;
+
+        // Assert
+        PriorLearning transferred = neighbouring.Learnings.ShouldHaveSingleItem();
+        transferred.Learning.Id.ShouldBe(new NodeRef(NodeType.Learning, learning).ToString());
+        transferred.Applies.ShouldBe("assumed_to_transfer");
+        transferred.AdoptedIn.ShouldBe(own.ToString());
+        PriorLearning adopted = here.Learnings.ShouldHaveSingleItem();
+        adopted.Applies.ShouldBe("adopted");
+        adopted.AdoptedIn.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenALearningContradictedInTheRequestedContextButAdoptedNextDoor_WhenPriorArtIsRead_ThenItIsNotListed()
+    {
+        // Arrange: adopted in KO's own context; in the strategy's context one retrospective contradicts it.
+        using TestHost host = new(b => b.RegisterInstance(Catalog));
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learning, _) = await AdoptedLearningAsync(host);
+        Context weeks = InstrumentDirectory.ContextOf(Catalog.Instruments[0]).With(ContextDimension.Horizon, "weeks");
+        Retrospective against = host.Content.Retrospectives.First() with { Id = TestHost.NewId(), OwnerId = TestHost.NewId(), Context = weeks, PublishedAt = host.Time.GetUtcNow() };
+        await host.Content.PublishRetrospectiveAsync(against, ContentHash.Of("{}"u8), ct);
+        await host.Edges.AddAsync(new Edge(EdgeType.ContradictedBy, new NodeRef(NodeType.Learning, learning), new NodeRef(NodeType.Retrospective, against.Id), host.Time.GetUtcNow(), null), ct);
+        (QxId reader, _) = await host.SeedAgentAsync();
+        QxResult<WriteReceipt> strategy = await host.SendAsync(new PublishStrategy(
+            reader, "Weekly staples", "value", "Buy bottlers for a few weeks.", "{\"lookback\":5}", weeks, null, [], null));
+        strategy.IsSuccess.ShouldBeTrue(strategy.Error?.ToString());
+
+        // Act
+        PriorArtResult prior = (await host.SendAsync(new GetPriorArt(reader, null, strategy.Value.Node.ToString(), 10))).Value;
+
+        // Assert
+        prior.Learnings.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAHiddenCandidateListedFirst_WhenPriorArtAsksForOneLearning_ThenTheNextPageIsReadAndTheAdoptedLearningIsListed()
+    {
+        // Arrange: a saved adoption of a learning nobody can see is listed ahead of a real one.
+        using TestHost host = new(b => b.RegisterInstance(Catalog));
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learning, _) = await AdoptedLearningAsync(host);
+        Context own = InstrumentDirectory.ContextOf(Catalog.Instruments[0]);
+        await host.Learnings.SaveStateAsync(new LearningContextState(TestHost.NewId(), own, LearningStatus.Adopted, 99, 0, "stale", host.Time.GetUtcNow()), null, ct);
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        PriorArtResult prior = (await host.SendAsync(new GetPriorArt(reader, "KO", null, 1))).Value;
+
+        // Assert
+        prior.Learnings.ShouldHaveSingleItem().Learning.Id.ShouldBe(new NodeRef(NodeType.Learning, learning).ToString());
+        prior.LearningsTruncated.ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(GetPriorArtHandler.MaxLearningStatesScanned - 1, false)]
+    [InlineData(GetPriorArtHandler.MaxLearningStatesScanned, true)]
+    public async Task GivenHiddenCandidatesAheadOfAnAdoptedLearning_WhenPriorArtIsRead_ThenItStopsAtTheScanBoundAndSaysSo(int hidden, bool truncated)
+    {
+        // Arrange
+        using TestHost host = new(b => b.RegisterInstance(Catalog));
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId learning, _) = await AdoptedLearningAsync(host);
+        Context own = InstrumentDirectory.ContextOf(Catalog.Instruments[0]);
+        for (int i = 0; i < hidden; i++)
+        {
+            await host.Learnings.SaveStateAsync(new LearningContextState(TestHost.NewId(), own, LearningStatus.Adopted, 99, 0, "stale", host.Time.GetUtcNow()), null, ct);
+        }
+
+        (QxId reader, _) = await host.SeedAgentAsync();
+        int pagesBefore = host.Learnings.ContextPagesRead;
+
+        // Act
+        PriorArtResult prior = (await host.SendAsync(new GetPriorArt(reader, "KO", null, 1))).Value;
+
+        // Assert
+        prior.LearningsTruncated.ShouldBe(truncated);
+        prior.Learnings.Count.ShouldBe(truncated ? 0 : 1);
+        (host.Learnings.ContextPagesRead - pagesBefore).ShouldBeLessThanOrEqualTo(GetPriorArtHandler.MaxLearningStatesScanned / 25 + 1);
     }
 
     // A learning adopted in KO's own context: three owners' retrospectives, a quarter apart, all supporting it.

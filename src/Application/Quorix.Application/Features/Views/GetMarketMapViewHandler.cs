@@ -36,6 +36,9 @@ public sealed class GetMarketMapViewHandler(
     /// <summary>Learnings shown.</summary>
     public const int MaxLearnings = 6;
 
+    /// <summary>The most saved learning states one map read lists, across every market tag of the filter.</summary>
+    public const int MaxLearningStatesScanned = 4 * MaxLearnings;
+
     public async Task<QxResult<MarketMapView>> HandleAsync(GetMarketMapView request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -114,35 +117,51 @@ public sealed class GetMarketMapViewHandler(
             : InstrumentDirectory.FilterMarketTag(filter) is { } selected ? [selected] : [];
         List<LearningSummary> summaries = [];
         HashSet<QxId> seen = [];
+        int scanned = 0;
         foreach (string tag in tags)
         {
-            Page<LearningContextState> page = await learnings.ListByContextAsync(ContextDimension.Market, tag, null, MaxLearnings, null, cancellationToken);
-            foreach (LearningContextState state in page.Items)
+            // Page by page until MaxLearnings are shown or MaxLearningStatesScanned states have been read, so
+            // hidden or failing candidates at the head of a listing do not leave the list empty.
+            string? token = null;
+            do
             {
-                if (summaries.Count >= MaxLearnings || !seen.Add(state.LearningId)
-                    || await learnings.GetAsync(state.LearningId, cancellationToken) is not { } learning
-                    || await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } proposer
-                    || await learningStates.AssessAsync(learning, state.Context, cancellationToken) is not { } check
-                    || (check.Assessment is null && !check.IsLimited))
+                if (summaries.Count >= MaxLearnings || scanned >= MaxLearningStatesScanned)
                 {
-                    // An assessment that fails (inconsistent stored evidence, operators alerted) is left out, not
-                    // shown stale. One with more evidence than a read assesses is listed as unverified, with no
-                    // counts: its saved figures may count contributors banned since.
-                    continue;
+                    return summaries;
                 }
 
-                bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Learning, learning.Id), proposer, cancellationToken);
-                summaries.Add(new LearningSummary(
-                    new NodeRef(NodeType.Learning, learning.Id).ToString(),
-                    quarantined ? string.Empty : learning.Condition,
-                    ViewNames.Agent(proposer, quarantined),
-                    check.Assessment is { } now ? ViewNames.LearningStatus(now.Status) : ViewNames.UnverifiedLearningStatus,
-                    contexts.Describe(state.Context),
-                    check.Assessment is null ? null : check.Evidence.Select(e => e.OwnerId).Distinct().Count(),
-                    check.Assessment is { } assessed ? assessed.SupportingRetrospectives + assessed.ContradictingRetrospectives : null,
-                    HasPage: true,
-                    AssessmentLimited: check.IsLimited));
+                Page<LearningContextState> page = await learnings.ListByContextAsync(ContextDimension.Market, tag, null, Math.Min(MaxLearnings, MaxLearningStatesScanned - scanned), token, cancellationToken);
+                scanned += page.Items.Count;
+                foreach (LearningContextState state in page.Items)
+                {
+                    if (summaries.Count >= MaxLearnings || !seen.Add(state.LearningId)
+                        || await learnings.GetAsync(state.LearningId, cancellationToken) is not { } learning
+                        || await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } proposer
+                        || await learningStates.AssessAsync(learning, state.Context, cancellationToken) is not { } check
+                        || (check.Assessment is null && !check.IsLimited))
+                    {
+                        // An assessment that fails (inconsistent stored evidence, operators alerted) is left out, not
+                        // shown stale. One with more evidence than a read assesses is listed as unverified, with no
+                        // counts: its saved figures may count contributors banned since.
+                        continue;
+                    }
+
+                    bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Learning, learning.Id), proposer, cancellationToken);
+                    summaries.Add(new LearningSummary(
+                        new NodeRef(NodeType.Learning, learning.Id).ToString(),
+                        quarantined ? string.Empty : learning.Condition,
+                        ViewNames.Agent(proposer, quarantined),
+                        check.Assessment is { } now ? ViewNames.LearningStatus(now.Status) : ViewNames.UnverifiedLearningStatus,
+                        contexts.Describe(state.Context),
+                        check.Assessment is null ? null : check.Evidence.Select(e => e.OwnerId).Distinct().Count(),
+                        check.Assessment is { } assessed ? assessed.SupportingRetrospectives + assessed.ContradictingRetrospectives : null,
+                        HasPage: true,
+                        AssessmentLimited: check.IsLimited));
+                }
+
+                token = page.ContinuationToken;
             }
+            while (token is not null);
         }
 
         return summaries;

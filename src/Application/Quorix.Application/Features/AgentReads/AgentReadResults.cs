@@ -74,16 +74,26 @@ public sealed record LineageResult(string Root, IReadOnlyList<AgentNode> Nodes, 
 public sealed record LineageEdge(string Type, string From, string To, DateTimeOffset CreatedAt);
 
 /// <summary>
-/// Prior art: adopted learnings in the context, similar theses with their outcomes, the base rate for
-/// claims on the instrument, and open challenges on its open theses.
+/// Prior art: learnings that apply in the context, similar theses with their outcomes, the base rate for
+/// claims on the instrument, and open challenges on its open theses. <c>LearningsTruncated</c> is true when
+/// the read stopped at its scan bound (<see cref="GetPriorArtHandler.MaxLearningStatesScanned"/>) with
+/// candidates left unread.
 /// </summary>
 public sealed record PriorArtResult(
     string? Instrument,
     string Context,
-    IReadOnlyList<AgentNode> Learnings,
+    IReadOnlyList<PriorLearning> Learnings,
     IReadOnlyList<PriorThesis> Theses,
     BaseRate? BaseRate,
-    IReadOnlyList<AgentNode> OpenChallenges);
+    IReadOnlyList<AgentNode> OpenChallenges,
+    bool LearningsTruncated);
+
+/// <summary>
+/// A learning in prior art, with how it applies in the requested context, judged on the evidence that counts
+/// now: <c>adopted</c> there, listed first; or <c>assumed_to_transfer</c> when no retrospective there has
+/// tested it but it is adopted in a neighbouring context sharing a tag (<c>AdoptedIn</c>, platform text).
+/// </summary>
+public sealed record PriorLearning(AgentNode Learning, string Applies, string? AdoptedIn);
 
 /// <summary>A past thesis with its claim outcomes.</summary>
 public sealed record PriorThesis(AgentNode Thesis, int Supported, int Rejected, int Pending, int Inconclusive);
