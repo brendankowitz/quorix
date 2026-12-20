@@ -55,7 +55,7 @@ internal sealed class TestHost : IDisposable
         TrackRecords = new InMemoryTrackRecordStore(jobs);
         Directions = new InMemoryDirectionStore(jobs);
         LearningEvidence = new InMemoryLearningEvidenceStore(jobs);
-        Readiness = new InMemoryAggregateReadinessStore(jobs);
+        Maintenance = new InMemoryMaintenanceStore(jobs);
         Owners = new FakeOwnerStore(Agents);
         Theses.Clock = Time;
         Content.Clock = Time;
@@ -93,7 +93,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(TrackRecords).As<ITrackRecordStore>();
         builder.RegisterInstance(Directions).As<IDirectionStore>();
         builder.RegisterInstance(LearningEvidence).As<ILearningEvidenceStore>();
-        builder.RegisterInstance(Readiness).As<IAggregateReadinessStore>();
+        builder.RegisterInstance(Maintenance).As<IMaintenanceStore>();
         builder.RegisterGeneric(typeof(NullLogger<>)).As(typeof(ILogger<>)).SingleInstance();
         configure?.Invoke(builder);
         _container = builder.Build();
@@ -159,8 +159,8 @@ internal sealed class TestHost : IDisposable
 
     public InMemoryLearningEvidenceStore LearningEvidence { get; }
 
-    /// <summary>Which aggregate families are authoritative; all are, until a test closes them on <see cref="Database"/>.</summary>
-    public InMemoryAggregateReadinessStore Readiness { get; }
+    /// <summary>The maintenance switch (publishing paused) and the aggregates clearing.</summary>
+    public InMemoryMaintenanceStore Maintenance { get; }
 
     public ILifetimeScope Root => _container;
 

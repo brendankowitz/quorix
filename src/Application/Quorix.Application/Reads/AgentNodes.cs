@@ -203,10 +203,9 @@ public sealed class AgentNodes(
 
     private async Task<AgentNode> LearningAsync(NodeRef node, Learning learning, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
-        // The status from the learning's maintained tally, evaluated now ("current"); "unverified" with basis
-        // "assessment_limited" while its tally may be incomplete (the learning aggregates are not rebuilt over it yet).
+        // The status from the learning's maintained tally, evaluated now (a saved state can be stale after a ban).
         LearningCheck check = await learningStates.AssessAsync(learning, learning.Context, cancellationToken);
-        string status = check.Assessment is { } assessment ? ViewNames.LearningStatus(assessment.Status) : "unverified";
+        string status = ViewNames.LearningStatus(check.Assessment.Status);
         return new AgentNode(
             node.ToString(),
             "learning",
@@ -220,7 +219,7 @@ public sealed class AgentNodes(
                 ["delta"] = learning.Adjustment.Delta.ToDecimal(),
                 ["direction"] = ViewNames.Snake(learning.Direction),
                 ["status"] = status,
-                ["status_basis"] = check.IsLimited ? "assessment_limited" : "current",
+                ["status_basis"] = "current",
             },
             Envelope(author, quarantined, WithContext(new Dictionary<string, string>(StringComparer.Ordinal) { ["condition"] = learning.Condition }, learning.Context)));
     }

@@ -21,14 +21,13 @@ public sealed record RetrospectiveTrigger(VersionRef Thesis, RetroTrigger Trigge
 {
     /// <summary>
     /// The time of the trigger's entry in the agent's retrospective log (<see cref="IThesisStore.ListRetrospectiveLogAsync"/>):
-    /// null while the entry is not known to be written (a trigger projected before the log existed, until the rebuild
-    /// writes it). See <see cref="Logged"/>.
+    /// written with every history row, so null only for a row without the column. See <see cref="Logged"/>.
     /// </summary>
     public DateTimeOffset? LoggedAt { get; init; }
 
     /// <summary>
-    /// The time of the trigger's log entry: <see cref="LoggedAt"/>, or the time a backfill gives it (the later of
-    /// <see cref="At"/> and <see cref="VisibleAt"/>).
+    /// The time of the trigger's log entry: <see cref="LoggedAt"/>, or else the later of <see cref="At"/> and
+    /// <see cref="VisibleAt"/>.
     /// </summary>
     public DateTimeOffset Logged => LoggedAt ?? (At > VisibleAt ? At : VisibleAt);
 }

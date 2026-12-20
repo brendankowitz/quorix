@@ -1,0 +1,32 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Medino;
+using Quorix.Application.Results;
+
+namespace Quorix.Application.Features.Jobs;
+
+/// <summary>
+/// Operator job: recomputes every maintained aggregate from the source rows. It refuses to start unless publishing is
+/// paused (<see cref="SetPublishingPaused"/>), then clears the aggregates (track-record tallies and contribution rows,
+/// direction entries, learning evidence decisions and tallies) and walks the source, page by page:
+/// <list type="number">
+/// <item>every thesis: applies every version's recorded verdicts to the track records, then reconciles the latest
+/// version (its listing, the author's inclusion in the instrument's record, its direction entry);</item>
+/// <item>every learning: records the evidence decision of each retrospective linked to it (those it was proposed from,
+/// and its derived-from and contradicted-by links) under each contributor's standing now, then refreshes the saved
+/// state of its own context and of every context it has evidence in.</item>
+/// </list>
+/// The position is saved after each page, and a run stops after <see cref="RebuildAggregatesHandler.MaxItemsPerRun"/>
+/// items or <see cref="RebuildAggregatesHandler.MaxPagesPerRun"/> pages, so a rerun resumes where the last stopped
+/// (an item may be done twice: every step is idempotent). Once the walk completes the position is cleared, so the
+/// next run starts over with a fresh clear. An item that fails on its own data, or whose writes did not settle, is
+/// logged (events 3023, 3024, 3034) and counted in the finishing log line; fix it and run the rebuild again.
+/// <para>
+/// Deliberately not safe under live traffic: it deletes what writers maintain, so anything that writes the aggregates
+/// while it runs may be lost or counted against a cleared row. Pause publishing first and let the accepted and
+/// visibility queues drain, run it until it logs finished, then resume publishing. A live-safe rebuild can come back
+/// later as its own change.
+/// </para>
+/// </summary>
+public sealed record RebuildAggregates : IRequest<QxResult<JobRun>>;

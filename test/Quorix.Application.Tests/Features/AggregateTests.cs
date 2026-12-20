@@ -102,16 +102,16 @@ public sealed class AggregateTests
         await PublishByAsync(host, buyer, ThesisAction.Buy);
         await PublishByAsync(host, seller, ThesisAction.Sell);
         DateTimeOffset now = host.Time.GetUtcNow();
-        (await host.Directions.GetOwnerAsync(TestHost.Ko, owner, host.Time.GetUtcNow(), Ct)).BothSidesAt(now).ShouldBeTrue();
+        (await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct)).BothSidesAt(now).ShouldBeTrue();
         NodeRef subject = new(NodeType.Agent, buyer);
 
         // Act
         EnforcementAction ban = await host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.AgentBan, "fund_extraction", [subject], DecisionMaker.Human, [TestHost.NewId()], null));
         await host.DrainVisibilityAsync();
-        OwnerDirections whileBanned = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, host.Time.GetUtcNow(), Ct);
+        OwnerDirections whileBanned = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct);
         await host.OverturnAsync(ban);
         await host.DrainVisibilityAsync();
-        OwnerDirections afterOverturn = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, host.Time.GetUtcNow(), Ct);
+        OwnerDirections afterOverturn = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct);
 
         // Assert
         whileBanned.BullUntil.ShouldBeNull();
@@ -134,7 +134,7 @@ public sealed class AggregateTests
         await host.RecordResolutionAsync(new ClaimResolution(buy.KillCriteria.Single().Id, buy.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
 
         // Assert
-        OwnerDirections directions = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, host.Time.GetUtcNow(), Ct);
+        OwnerDirections directions = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct);
         directions.BullUntil.ShouldBeNull();
         directions.BearUntil.ShouldNotBeNull();
     }
@@ -177,30 +177,7 @@ public sealed class AggregateTests
     }
 
     [Fact]
-    public async Task GivenACompleteListingAndAHoldBeingRevisedToSell_WhenTheConsensusIsReadBeforeTheRevisionsHomeWrite_ThenTheOwnersBuyIsNotCounted()
-    {
-        // Arrange: a listing that is not cut: an owner's HOLD and BUY, and another owner's BUY.
-        using TestHost host = CatalogHost();
-        (QxId holder, QxId owner) = await host.SeedAgentAsync();
-        Thesis hold = await PublishByAsync(host, holder, ThesisAction.Hold);
-        (QxId buyer, _) = await host.SeedAgentAsync(ownerId: owner);
-        await PublishByAsync(host, buyer, ThesisAction.Buy);
-        (QxId other, _) = await host.SeedAgentAsync();
-        await PublishByAsync(host, other, ThesisAction.Buy);
-        VersionRef strategy = hold.Strategy;
-        int? counted = null;
-        host.Theses.BeforeNextPublish = async () => counted = (await host.SendAsync(new GetInstrumentView("KO"))).Value.Consensus.Sample.N;
-
-        // Act: the HOLD's revision to SELL is announced; the consensus is read just before its home write.
-        QxResult<WriteReceipt> revised = await host.SendAsync(new Quorix.Application.Features.UpdateThesis.ReviseThesis(holder, hold.Id, TestHost.Ko, host.Thesis(strategy) with { Action = ThesisAction.Sell }));
-
-        // Assert: the announced SELL excludes the owner even though the listing is complete.
-        revised.IsSuccess.ShouldBeTrue(revised.Error?.ToString());
-        counted.ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task GivenAnOwnerTheListingShowsOnBothSides_WhenTheConsensusIsRead_ThenItsSummaryIsNotLookedUp()
+    public async Task GivenACompleteListingWithAnOwnerOnBothSides_WhenTheConsensusIsRead_ThenTheListingDecidesWithoutASummaryLookup()
     {
         // Arrange: one owner's BUY and SELL, both listed, and another owner's BUY.
         using TestHost host = CatalogHost();
@@ -215,9 +192,9 @@ public sealed class AggregateTests
         // Act
         InstrumentView page = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
 
-        // Assert: only the other owner, the one candidate the listing cannot decide, is looked up.
+        // Assert: the listing holds every thesis, so it excludes the owner on both sides by itself.
         page.Consensus.Sample.N.ShouldBe(1);
-        (host.Directions.OwnerReads - before).ShouldBe(1);
+        (host.Directions.OwnerReads - before).ShouldBe(0);
     }
 
     [Fact]
@@ -293,11 +270,14 @@ public sealed class AggregateTests
         QxId[] agents = [first, second, bannedAgent];
         string incremental = await SnapshotAsync(host, agents, owner, learning, weeks);
 
-        // Act
-        host.Database.ClearAggregates();
+        // Act: dropped first, so the test sees that the rebuild restores something, then rebuilt (it clears again).
+        while (await host.Maintenance.ClearAggregatesAsync(100, Ct) > 0)
+        {
+        }
+
         string cleared = await SnapshotAsync(host, agents, owner, learning, weeks);
-        await RunUntilFinishedAsync(host, new RebuildThesisAggregates());
-        await RunUntilFinishedAsync(host, new RebuildLearningAggregates());
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        await RunUntilFinishedAsync(host, new RebuildAggregates());
         string rebuilt = await SnapshotAsync(host, agents, owner, learning, weeks);
 
         // Assert
@@ -306,74 +286,98 @@ public sealed class AggregateTests
     }
 
     [Fact]
-    public async Task GivenTalliesLostWhileTheirContributionRowsRemain_WhenTheThesisRebuildRuns_ThenItRecountsThemFromTheRows()
+    public async Task GivenPublishingIsNotPaused_WhenTheRebuildRuns_ThenItIsRefusedAndClearsNothing()
     {
-        // Arrange: a contribution already stored adds nothing when re-applied, so only the recount restores the tallies.
+        // Arrange
         using TestHost host = CatalogHost();
         (QxId agentId, Thesis thesis) = await PublishAsync(host);
         await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
-        ResolutionTally agent = await host.TrackRecords.GetAgentAsync(agentId, Ct);
-        ResolutionTally instrument = await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct);
-        host.Database.ClearTrackRecordTallies();
+        ResolutionTally before = await host.TrackRecords.GetAgentAsync(agentId, Ct);
 
         // Act
-        await RunUntilFinishedAsync(host, new RebuildThesisAggregates());
+        QxResult<JobRun> result = await host.SendAsync(new RebuildAggregates());
 
         // Assert
-        agent.Decided.ShouldBe(1);
-        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(agent);
-        (await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct)).ShouldBe(instrument);
+        result.IsSuccess.ShouldBeFalse();
+        result.Error!.ShouldBe(RebuildAggregatesHandler.NotPaused);
+        before.Decided.ShouldBe(1);
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(before);
+        (await host.Checkpoints.GetAsync(RebuildAggregatesHandler.Job, Ct)).ShouldBeNull("a refused run saves no position");
     }
 
     [Fact]
-    public async Task GivenMoreThesesThanOneRunLooksAt_WhenTheThesisRebuildRunsRepeatedly_ThenItResumesAndThenReportsFinished()
+    public async Task GivenAFinishedRebuild_WhenItRunsAgain_ThenItClearsAndRecomputesTheSameAggregates()
     {
-        // Arrange: more theses than one run has units for (each costs several: its recounts, its version, its reviews).
+        // Arrange
         using TestHost host = CatalogHost();
-        (_, Thesis template) = await PublishAsync(host);
-        host.Database.CloseAggregates();
-        for (int i = 1; i < RebuildThesisAggregatesHandler.MaxUnitsPerRun + 10; i++)
+        (QxId agentId, Thesis thesis) = await PublishAsync(host);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        ResolutionTally incremental = await host.TrackRecords.GetAgentAsync(agentId, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        await RunUntilFinishedAsync(host, new RebuildAggregates());
+
+        // Act
+        QxResult<JobRun> again = await host.SendAsync(new RebuildAggregates());
+
+        // Assert: a contribution applied twice would double the tally; a new rebuild starts from a clear.
+        again.IsSuccess.ShouldBeTrue(again.Error?.ToString());
+        again.Value.Finished.ShouldBeTrue();
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(incremental);
+        (await host.Checkpoints.GetAsync(RebuildAggregatesHandler.Job, Ct))!.Value.ShouldBeNull("a finished rebuild clears its position");
+    }
+
+    [Fact]
+    public async Task GivenMoreThesesThanOneRunLooksAt_WhenTheRebuildRunsRepeatedly_ThenItResumesWithoutClearingAgainAndThenReportsFinished()
+    {
+        // Arrange: more theses than one run works through, one of them resolved.
+        using TestHost host = CatalogHost();
+        (QxId agentId, Thesis template) = await PublishAsync(host);
+        await host.RecordResolutionAsync(new ClaimResolution(template.Claims[0].Id, template.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        ResolutionTally incremental = await host.TrackRecords.GetAgentAsync(agentId, Ct);
+        for (int i = 1; i < RebuildAggregatesHandler.MaxItemsPerRun + 10; i++)
         {
             await host.Theses.PublishAsync(template with { Id = TestHost.NewId() }, ContentHash.Of("{}"u8), Ct);
         }
+
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
 
         // Act
         List<JobRun> runs = [];
         do
         {
-            runs.Add((await host.SendAsync(new RebuildThesisAggregates())).Value);
+            runs.Add((await host.SendAsync(new RebuildAggregates())).Value);
         }
         while (!runs[^1].Finished && runs.Count < 20);
-        JobRun nextPass = (await host.SendAsync(new RebuildThesisAggregates())).Value;
 
-        // Assert: every thesis processed once across the runs; the run after starts a new pass from the first page.
+        // Assert: every thesis processed across the runs (an item may be done twice at a page boundary); the resumed
+        // run did not clear what the first one rebuilt.
         runs.Count.ShouldBeGreaterThan(1);
+        runs[0].Finished.ShouldBeFalse();
         runs[^1].Finished.ShouldBeTrue();
-        runs.Sum(r => r.Processed).ShouldBe(RebuildThesisAggregatesHandler.MaxUnitsPerRun + 10);
-        nextPass.Processed.ShouldBe(runs[0].Processed);
-        (await host.Readiness.GetReadyAsync(Ct)).ShouldBe(RebuildThesisAggregatesHandler.Families, ignoreOrder: true);
+        runs.Sum(r => r.Processed).ShouldBeGreaterThanOrEqualTo(RebuildAggregatesHandler.MaxItemsPerRun + 10);
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(incremental);
     }
 
     [Fact]
-    public async Task GivenAThesisListThatAnswersManyEmptyPages_WhenTheThesisRebuildRuns_ThenEachRunStopsAtItsBudgetAndSavesItsPlace()
+    public async Task GivenAThesisListThatAnswersManyEmptyPages_WhenTheRebuildRuns_ThenEachRunStopsAtItsPageBoundAndSavesItsPlace()
     {
-        // Arrange: more empty pages, each with a token, than one run has units for.
+        // Arrange: more empty pages, each with a token, than one run reads.
         using TestHost host = CatalogHost();
         await PublishAsync(host);
-        host.Database.CloseAggregates();
-        host.Theses.EmptyIdPages = RebuildThesisAggregatesHandler.MaxUnitsPerRun + 50;
+        host.Theses.EmptyIdPages = RebuildAggregatesHandler.MaxPagesPerRun + 50;
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
 
         // Act
         int before = host.Theses.IdPageReads;
-        JobRun first = (await host.SendAsync(new RebuildThesisAggregates())).Value;
+        JobRun first = (await host.SendAsync(new RebuildAggregates())).Value;
         int firstReads = host.Theses.IdPageReads - before;
-        JobRun second = (await host.SendAsync(new RebuildThesisAggregates())).Value;
+        JobRun second = (await host.SendAsync(new RebuildAggregates())).Value;
 
-        // Assert: the first run spends a unit per empty page and saves its position; the second resumes past them.
+        // Assert: the first run reads its bound of pages and saves its position; the second resumes past them.
         first.Finished.ShouldBeFalse();
-        firstReads.ShouldBe(RebuildThesisAggregatesHandler.MaxUnitsPerRun);
+        firstReads.ShouldBe(RebuildAggregatesHandler.MaxPagesPerRun);
         second.Finished.ShouldBeTrue();
-        second.Processed.ShouldBe(host.Theses.AllVersions.Select(t => t.Id).Distinct().Count());
+        second.Processed.ShouldBeGreaterThanOrEqualTo(host.Theses.AllVersions.Select(t => t.Id).Distinct().Count());
     }
 
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
@@ -418,7 +422,7 @@ public sealed class AggregateTests
         }
 
         parts.Add($"instrument: {Describe(await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct))}");
-        parts.Add($"owner: {await host.Directions.GetOwnerAsync(TestHost.Ko, owner, host.Time.GetUtcNow(), Ct)}");
+        parts.Add($"owner: {await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct)}");
         foreach (Context context in new[] { learning.Context, other })
         {
             parts.Add($"tally {context.Hash}: {await host.LearningEvidence.GetTallyAsync(learning.Id, context.Hash, DateTimeOffset.MaxValue, Ct)}");

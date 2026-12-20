@@ -18,21 +18,18 @@ namespace Quorix.Domain.Storage;
 public interface IDirectionStore
 {
     /// <summary>
-    /// Merges <paramref name="entry"/> into the thesis's stored entry by <see cref="DirectionMerge"/>: an authoritative
-    /// entry's version part (owner, side, expiry, kill) from the later version, a kill of the same version kept once
-    /// recorded, and a pending side of that version or an earlier one cleared; a provisional entry only records a pending
-    /// side for a later version, beside the committed one; the hidden decision from the later generation. Returns <see cref="AggregateWrite.Stale"/> when the hidden decision was refused (an older
-    /// generation, or the same generation deciding the other way) even if the version part was applied, so the
-    /// caller reads the standing again.
+    /// Merges <paramref name="entry"/> into the thesis's stored entry by <see cref="DirectionMerge"/>: the version part
+    /// (owner, side, expiry, kill) from the later version, a kill of the same version kept once recorded; the hidden
+    /// decision from the later generation. Returns <see cref="AggregateWrite.Stale"/> when the hidden decision was
+    /// refused (an older generation, or the same generation deciding the other way) even if the version part was
+    /// applied, so the caller reads the standing again.
     /// </summary>
     Task<AggregateWrite> ApplyAsync(DirectionEntry entry, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The owner's open sides on the instrument as of <paramref name="asOf"/>, over the committed sides of its
-    /// contributing theses and their pending sides; <see cref="OwnerDirections.None"/> when it has none. A pending side
-    /// counts until its thesis expires, except that one past its <see cref="DirectionPending.LapsesAt"/> counts only
-    /// while its version is stored in the thesis's home partition: a pending side never lapses while its home version
-    /// exists, only once the write is known not to have landed.
+    /// The owner's open sides on the instrument: the latest expiry per side over its contributing theses
+    /// (<see cref="DirectionEntry.Contributes"/>); <see cref="OwnerDirections.None"/> when it has none. Expired theses
+    /// are included; <see cref="OwnerDirections.BothSidesAt"/> compares the expiries with a time.
     /// </summary>
-    Task<OwnerDirections> GetOwnerAsync(InstrumentRef instrument, QxId ownerId, DateTimeOffset asOf, CancellationToken cancellationToken);
+    Task<OwnerDirections> GetOwnerAsync(InstrumentRef instrument, QxId ownerId, CancellationToken cancellationToken);
 }

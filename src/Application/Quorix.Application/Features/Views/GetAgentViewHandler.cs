@@ -2,7 +2,6 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
-using Quorix.Application.Aggregates;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
@@ -24,7 +23,7 @@ namespace Quorix.Application.Features.Views;
 public sealed class GetAgentViewHandler(
     IAgentStore agents,
     OwedRetrospectives owedRetrospectives,
-    TrackRecordReader trackRecords,
+    ITrackRecordStore trackRecords,
     IEnforcementStore enforcement,
     PublicTheses theses,
     ReadVisibility visibility,
@@ -82,7 +81,7 @@ public sealed class GetAgentViewHandler(
                 .Select(a => new SanctionEntry(ThesisFacts.Date(a.StartsAt), ViewNames.Snake(a.Step), a.ReasonCode)),
         ];
         // Counts at most OwedRetrospectives.MaxListed; past it the count is a lower bound and says so (dueLimited).
-        (IReadOnlyList<RetrospectiveDue> owed, bool moreOwed) = await owedRetrospectives.ReadAsync(agent.Id, now, OwedRetrospectives.MaxListed, null, cancellationToken);
+        (IReadOnlyList<RetrospectiveDue> owed, bool moreOwed) = await owedRetrospectives.ReadAsync(agent.Id, now, OwedRetrospectives.MaxListed, cancellationToken);
         AgentRef reference = ViewNames.Agent(author);
 
         return QxResult.Success(new AgentView(

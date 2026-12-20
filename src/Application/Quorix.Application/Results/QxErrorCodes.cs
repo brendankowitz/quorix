@@ -39,6 +39,12 @@ public static class QxErrorCodes
     /// <summary>A digest cursor is older than the digest looks back; start again without one (410).</summary>
     public const string CursorExpired = "cursor_expired";
 
+    /// <summary>
+    /// Publishing is paused for maintenance (the aggregates rebuild); reads still work. Retry later; see
+    /// <see cref="QxError.RetryAfter"/> (503).
+    /// </summary>
+    public const string PublishingPaused = "publishing_paused";
+
     /// <summary>Stored data is inconsistent; operators have been alerted (500).</summary>
     public const string DataIntegrity = "data_integrity";
 }

@@ -124,21 +124,6 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
-    public async Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveUnindexedAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken) =>
-        (await ListAwaitingRetrospectiveAsync(agentId, asOf, int.MaxValue - 1, null, cancellationToken)).Items;
-
-    public Task<Page<RetrospectiveReview>> ListReviewedSinceAsync(QxId agentId, DateTimeOffset since, int limit, string? continuationToken, CancellationToken cancellationToken)
-    {
-        lock (_db.Gate)
-        {
-            IEnumerable<(string, RetrospectiveReview)> reviewed = _db.Retrospectives.Values
-                .Select(r => r.Retrospective)
-                .Where(r => r.PublishedAt >= since && Find(r.Thesis.Id, r.Thesis.Version)?.AgentId == agentId)
-                .Select(r => (ReviewKey(r.Thesis, r.PublishedAt), new RetrospectiveReview(r.Thesis, r.PublishedAt)));
-            return Task.FromResult(Paging.Read($"reviewed:{agentId}", reviewed, limit, continuationToken));
-        }
-    }
-
     public Task<Page<QxId>> ListThesisIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
@@ -146,9 +131,6 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
             return Task.FromResult(Paging.Read("theses", _db.Theses.Keys.Select(id => (id.ToString(), id)), limit, continuationToken));
         }
     }
-
-    // Every obligation is computed from the stored facts on each read, so there is no index to repair.
-    public Task RepairRetrospectiveIndexAsync(VersionRef thesis, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
@@ -181,9 +163,6 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
             return Task.FromResult(Paging.Read($"log:{agentId}", entries, limit, continuationToken));
         }
     }
-
-    // Every log entry is written with its trigger, so there is nothing to backfill.
-    public Task RepairRetrospectiveLogAsync(VersionRef thesis, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task RecordExitAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
     {
@@ -325,7 +304,4 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
     // The same order as the Azure index: earliest owed, then thesis and version.
     private static string DueKey(RetrospectiveDue due) => string.Create(
         CultureInfo.InvariantCulture, $"{due.OwedSince.UtcTicks:D19}:{due.Thesis.Id}:{due.Thesis.Version:D6}");
-
-    private static string ReviewKey(VersionRef thesis, DateTimeOffset at) => string.Create(
-        CultureInfo.InvariantCulture, $"{at.UtcTicks:D19}:{thesis.Id}:{thesis.Version:D6}");
 }

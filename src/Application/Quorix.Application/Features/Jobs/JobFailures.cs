@@ -1,7 +1,6 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
-using Quorix.Application.Results;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.Jobs;
@@ -20,10 +19,6 @@ namespace Quorix.Application.Features.Jobs;
 /// </remarks>
 internal static class JobFailures
 {
-    /// <summary>A rebuild's refusal while an aggregates reset is in progress (<see cref="ResetAggregates"/>).</summary>
-    public static QxError ResetInProgress { get; } =
-        QxError.Conflict("An aggregates reset is in progress; run the rebuild again once aggregates-reset reports finished.");
-
     /// <summary>True when <paramref name="exception"/> is the item's own failure and the run may go on.</summary>
     public static bool IsItemFailure(Exception exception, CancellationToken cancellationToken) =>
         !cancellationToken.IsCancellationRequested

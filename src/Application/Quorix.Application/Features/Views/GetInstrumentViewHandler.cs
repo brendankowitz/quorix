@@ -2,7 +2,6 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
-using Quorix.Application.Aggregates;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
@@ -21,7 +20,7 @@ namespace Quorix.Application.Features.Views;
 public sealed class GetInstrumentViewHandler(
     InstrumentDirectory directory,
     PublicTheses theses,
-    TrackRecordReader trackRecords,
+    ITrackRecordStore trackRecords,
     ConsensusReader consensusReader,
     MarketPrices prices,
     TimeProvider timeProvider) : IRequestHandler<GetInstrumentView, QxResult<InstrumentView>>

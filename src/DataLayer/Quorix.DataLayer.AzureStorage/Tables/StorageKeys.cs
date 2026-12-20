@@ -188,16 +188,6 @@ public static class StorageKeys
     public const string ObligationPrefix = "td:";
 
     /// <summary>
-    /// <c>ByAgent</c>: one row per reviewed version, keyed by the retrospective's publication time, written before the
-    /// version is marked reviewed (the digest reads it). Never pruned.
-    /// </summary>
-    public static string ReviewIndexRow(long reviewedTicks, VersionRef thesis) =>
-        string.Create(CultureInfo.InvariantCulture, $"{ReviewIndexPrefix}{reviewedTicks:D19}:{thesis.Id}:{thesis.Version:D6}");
-
-    /// <summary>Prefix of the <see cref="ReviewIndexRow"/> rows.</summary>
-    public const string ReviewIndexPrefix = "tr:";
-
-    /// <summary>
     /// <c>ByAgent</c>: one row per entry of the agent's append-only retrospective log, keyed by
     /// <see cref="Domain.Storage.RetrospectiveLogEntry.Key"/> (logged time, thesis, version, trigger). Insert-only, never removed.
     /// </summary>

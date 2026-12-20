@@ -2,7 +2,6 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Collections.Concurrent;
-using Quorix.Application.Aggregates;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -11,18 +10,14 @@ namespace Quorix.Application.Reads;
 
 /// <summary>
 /// Computes an instrument's consensus with the opposing-theses rule checked against every visible open directional
-/// thesis, quarantined ones included, however many the instrument has, and against sides announced for versions still
-/// being stored. A read lists the newest <see cref="PublicTheses.MaxListed"/> theses; the owners whose listed theses
-/// could count, and whose listing does not already show both sides, are looked up in the per-owner direction summary
-/// (<see cref="IDirectionStore"/>), which holds each owner's latest open expiry per side over all its shown, unkilled
-/// theses there and the sides announced before a home write. One lookup per such owner, at most
-/// <see cref="PublicTheses.MaxListed"/>, <see cref="MaxConcurrentLookups"/> at a time, whenever the summary is complete
-/// (<see cref="AggregateFamily.Directions"/>), whether or not the listing was cut: a complete listing still cannot see a
-/// version announced and not yet projected. Until the summary is complete, a cut listing withholds the consensus (the
-/// summary may miss older theses) and a complete one decides from the listing alone, the rule before the summary
-/// existed.
+/// thesis, quarantined ones included, however many the instrument has. A read lists the newest
+/// <see cref="PublicTheses.MaxListed"/> theses; a listing that holds them all decides alone. When the listing was cut,
+/// the owners whose listed theses could count, and whose listing does not already show both sides, are looked up in the
+/// per-owner direction summary (<see cref="IDirectionStore"/>), which holds each owner's latest open expiry per side
+/// over all its shown, unkilled theses there: one lookup per such owner, at most <see cref="PublicTheses.MaxListed"/>,
+/// <see cref="MaxConcurrentLookups"/> at a time.
 /// </summary>
-public sealed class ConsensusReader(PublicTheses theses, IDirectionStore directions, AggregateReadiness readiness)
+public sealed class ConsensusReader(PublicTheses theses, IDirectionStore directions)
 {
     /// <summary>Summary lookups in flight at once for one consensus.</summary>
     public const int MaxConcurrentLookups = 8;
@@ -33,9 +28,9 @@ public sealed class ConsensusReader(PublicTheses theses, IDirectionStore directi
     {
         ArgumentNullException.ThrowIfNull(inputs);
         ConcurrentDictionary<QxId, bool> bothSides = new();
-        if (!await readiness.IsReadyAsync(AggregateFamily.Directions, cancellationToken))
+        if (!theses.IsCut(instrument))
         {
-            return ConsensusMath.Compute(inputs, aboveLiquidityFloor, now, windowDays, new HashSet<QxId>(), withheld: theses.IsCut(instrument));
+            return ConsensusMath.Compute(inputs, aboveLiquidityFloor, now, windowDays, new HashSet<QxId>());
         }
 
         // Owners the listing already shows on both sides are excluded without a lookup; ConsensusMath finds them itself.
@@ -49,10 +44,9 @@ public sealed class ConsensusReader(PublicTheses theses, IDirectionStore directi
             new ParallelOptions { MaxDegreeOfParallelism = MaxConcurrentLookups, CancellationToken = cancellationToken },
             async (owner, ct) =>
             {
-                // The summary's sides, joined with the listed ones, decide only whether the owner is excluded: the
-                // summary includes sides announced for versions still being stored (DirectionEntry.Pending), which may
-                // exclude an owner but never count one, since only listed theses are counted.
-                OwnerDirections summary = await directions.GetOwnerAsync(instrument, owner, now, ct);
+                // The summary's sides, joined with the listed ones, decide only whether the owner is excluded; only
+                // listed theses are counted.
+                OwnerDirections summary = await directions.GetOwnerAsync(instrument, owner, ct);
                 HashSet<Direction> sides = ListedSides(inputs, owner);
                 if (summary.BullUntil > now)
                 {

@@ -150,12 +150,12 @@ public sealed class GetMarketMapViewHandler(
                         new NodeRef(NodeType.Learning, learning.Id).ToString(),
                         quarantined ? string.Empty : learning.Condition,
                         ViewNames.Agent(proposer, quarantined),
-                        check.Assessment is { } assessment ? ViewNames.LearningStatus(assessment.Status) : "unverified",
+                        ViewNames.LearningStatus(check.Assessment.Status),
                         contexts.Describe(state.Context),
-                        check.Tally?.Owners,
-                        check.Assessment is { } counted ? counted.SupportingRetrospectives + counted.ContradictingRetrospectives : null,
+                        check.Tally.Owners,
+                        check.Assessment.SupportingRetrospectives + check.Assessment.ContradictingRetrospectives,
                         HasPage: true,
-                        AssessmentLimited: check.IsLimited));
+                        AssessmentLimited: false));
                 }
 
                 token = page.ContinuationToken;

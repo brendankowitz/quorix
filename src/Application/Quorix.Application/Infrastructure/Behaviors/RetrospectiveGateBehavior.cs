@@ -23,8 +23,7 @@ public sealed class RetrospectiveGateBehavior<TRequest, TResponse>(OwedRetrospec
         ArgumentNullException.ThrowIfNull(next);
 
         DateTimeOffset now = timeProvider.GetUtcNow();
-        // Earliest owed first, so the overdue ones lead and the read stops at the first that is not overdue.
-        (IReadOnlyList<RetrospectiveDue> overdue, _) = await owedRetrospectives.ReadAsync(request.AgentId, now, 3, d => !d.IsOverdueAt(now), cancellationToken);
+        IReadOnlyList<RetrospectiveDue> overdue = await owedRetrospectives.ReadOverdueAsync(request.AgentId, now, 3, cancellationToken);
         if (overdue.Count > 0)
         {
             string list = string.Join(", ", overdue.Take(3).Select(d => $"th_{d.Thesis.Id} v{d.Thesis.Version}"));

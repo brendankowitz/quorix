@@ -825,7 +825,6 @@ public sealed class AgentReadTests
         DigestResult first = (await host.SendAsync(new GetDigest(author, null, GetDigest.MaxMaxItems))).Value;
         DateTimeOffset expired = host.Time.GetUtcNow();
         host.Theses.Triggers.Add(new RetrospectiveTrigger(template.Ref, RetroTrigger.Expiry, expired, expired));
-        host.Theses.Reviews.Add(new RetrospectiveReview(template.Ref, expired.AddMinutes(1)));
         host.Time.Advance(GetDigestHandler.SettleTime + TimeSpan.FromMinutes(2));
 
         // Act

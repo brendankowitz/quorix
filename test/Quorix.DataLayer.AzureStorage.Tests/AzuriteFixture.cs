@@ -149,7 +149,7 @@ public sealed class AzuriteFixture : IAsyncLifetime, IStorageFactory
             TrackRecords = new AzureTrackRecordStore(Tables),
             Directions = new AzureDirectionStore(Tables),
             LearningEvidence = new AzureLearningEvidenceStore(Tables),
-            Readiness = new AzureAggregateReadinessStore(Tables),
+            Maintenance = new AzureMaintenanceStore(Tables),
             Accepted = accepted,
             Visibility = visibility,
             QueueMaxDequeueCount = MaxDequeueCount,

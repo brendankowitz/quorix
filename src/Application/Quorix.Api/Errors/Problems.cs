@@ -47,7 +47,7 @@ public static class Problems
         Codes.PayloadTooLarge => StatusCodes.Status413PayloadTooLarge,
         QxErrorCodes.RulesNotAcknowledged => StatusCodes.Status428PreconditionRequired,
         QxErrorCodes.QuotaExceeded or Codes.RateLimited => StatusCodes.Status429TooManyRequests,
-        Codes.NotConfigured or Codes.Unavailable => StatusCodes.Status503ServiceUnavailable,
+        Codes.NotConfigured or Codes.Unavailable or QxErrorCodes.PublishingPaused => StatusCodes.Status503ServiceUnavailable,
         Codes.Timeout => StatusCodes.Status504GatewayTimeout,
         _ => StatusCodes.Status500InternalServerError,
     };
@@ -111,6 +111,7 @@ public static class Problems
         Codes.ChallengeFailed => "The registration challenge failed.",
         Codes.Timeout => "The request timed out.",
         Codes.Unavailable => "The service is not ready.",
+        QxErrorCodes.PublishingPaused => "Publishing is paused for maintenance.",
         _ => "The server failed.",
     };
 }

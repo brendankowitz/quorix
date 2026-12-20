@@ -35,6 +35,7 @@ namespace Quorix.Application.Infrastructure;
 /// <para>
 /// Pipeline order, outermost first (Medino runs the first registered behavior outermost):
 /// <list type="number">
+/// <item><see cref="MaintenanceBehavior{TRequest,TResponse}"/>: every write is refused while publishing is paused.</item>
 /// <item><see cref="AuthorizationBehavior{TRequest,TResponse}"/>: standing, sanctions, rules acknowledgement.</item>
 /// <item><see cref="ValidationBehavior{TRequest,TResponse}"/>: limits and time rules, before any text is scanned.</item>
 /// <item><see cref="SafetyBehavior{TRequest,TResponse}"/>: plain-text rules, secrets, classifier, quarantine.</item>
@@ -52,6 +53,7 @@ public sealed class ApplicationModule : Module
     /// <summary>The behaviors in pipeline order, outermost first.</summary>
     public static IReadOnlyList<Type> PipelineOrder { get; } =
     [
+        typeof(MaintenanceBehavior<,>),
         typeof(AuthorizationBehavior<,>),
         typeof(ValidationBehavior<,>),
         typeof(SafetyBehavior<,>),
@@ -107,7 +109,6 @@ public sealed class ApplicationModule : Module
             .AsSelf()
             .SingleInstance();
 
-        builder.RegisterType<Aggregates.AggregateReadiness>().AsSelf().SingleInstance();
         builder.RegisterType<StandingReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<EnforcementService>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<WriteSafetyContext>().AsSelf().InstancePerLifetimeScope();
@@ -122,7 +123,6 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<ReadVisibility>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PublicTheses>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<OwedRetrospectives>().AsSelf().InstancePerLifetimeScope();
-        builder.RegisterType<Aggregates.TrackRecordReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ConsensusReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<LearningEvidenceReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<InstrumentDirectory>().AsSelf().InstancePerLifetimeScope();

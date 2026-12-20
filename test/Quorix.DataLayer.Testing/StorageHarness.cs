@@ -60,7 +60,7 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required ILearningEvidenceStore LearningEvidence { get; init; }
 
-    public required IAggregateReadinessStore Readiness { get; init; }
+    public required IMaintenanceStore Maintenance { get; init; }
 
     /// <summary>A queue used by this test only, poisoning after <see cref="QueueMaxDequeueCount"/> deliveries.</summary>
     public required IAcceptedQueue Accepted { get; init; }

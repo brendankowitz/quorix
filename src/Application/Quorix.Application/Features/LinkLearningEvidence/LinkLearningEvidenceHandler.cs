@@ -17,8 +17,7 @@ namespace Quorix.Application.Features.LinkLearningEvidence;
 /// A retrospective counts one way only. The stance is reserved in storage per (learning, retrospective)
 /// pair before the edge is written, so concurrent links with opposite stances cannot both land; a crash
 /// after the reservation is completed by retrying the same stance. Pairs linked before reservations existed are
-/// checked through their evidence decision, or, when none is recorded yet (the learning aggregates rebuild has not
-/// reached the learning), through the opposite edge itself; a learning's own <see cref="Learning.DerivedFrom"/>
+/// checked through their evidence decision, or, when none is recorded yet, through the opposite edge itself; a learning's own <see cref="Learning.DerivedFrom"/>
 /// fixes those retrospectives as supporting. The edge and its decision are written under a durable obligation
 /// (<see cref="EvidenceLinks"/>), so a crash between them is finished by the scheduled sweep.
 /// </remarks>

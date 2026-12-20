@@ -27,21 +27,24 @@ public static class WorkerJobs
     /// <summary>Marks one agent or owner (argument: its node reference, <c>ag_…</c> or <c>ow_…</c>) and queues its walk (operator).</summary>
     public const string VisibilityRecompute = "visibility-recompute";
 
-    /// <summary>Re-applies every thesis's verdicts and direction to the track records and direction summaries, and repairs its owed-retrospective index (operator).</summary>
-    public const string ThesisAggregatesRebuild = "thesis-aggregates-rebuild";
+    /// <summary>Pauses publishing: every agent write is refused with publishing_paused (503) until it is resumed (operator).</summary>
+    public const string PublishingPause = "publishing-pause";
 
-    /// <summary>Re-records every learning's evidence decisions and refreshes its states (operator).</summary>
-    public const string LearningAggregatesRebuild = "learning-aggregates-rebuild";
+    /// <summary>Resumes publishing after <see cref="PublishingPause"/> (operator).</summary>
+    public const string PublishingResume = "publishing-resume";
 
-    /// <summary>Closes every aggregate family, waits out readers' cached readiness, then clears the aggregates (operator).</summary>
-    public const string AggregatesReset = "aggregates-reset";
+    /// <summary>
+    /// Clears every maintained aggregate and recomputes it from the source rows; refuses to start unless publishing is
+    /// paused, and is not safe under live traffic (operator; see <see cref="RebuildAggregates"/>).
+    /// </summary>
+    public const string AggregatesRebuild = "aggregates-rebuild";
 
     /// <summary>Claims an agent for an operator-managed owner while owner sign-in is not built (operator; see <see cref="ClaimAgentJob"/>).</summary>
     public const string ClaimAgent = "claim-agent";
 
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, ThesisAggregatesRebuild, LearningAggregatesRebuild, AggregatesReset, ClaimAgent];
+        [VisibilityOutbox, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, ClaimAgent];
 
     /// <summary>True for a job that mints IDs, so its process must lease an ID-generator instance first.</summary>
     public static bool MintsIds(string name) => name == ClaimAgent;
@@ -59,9 +62,9 @@ public static class WorkerJobs
             (VisibilityOutbox, []) => new SweepVisibilityOutbox(),
             (UnclaimedAgents, []) => new SweepUnclaimedAgents(),
             (VisibilityRebuild, []) => new RebuildVisibility(),
-            (ThesisAggregatesRebuild, []) => new RebuildThesisAggregates(),
-            (LearningAggregatesRebuild, []) => new RebuildLearningAggregates(),
-            (AggregatesReset, []) => new ResetAggregates(),
+            (PublishingPause, []) => new SetPublishingPaused(Paused: true),
+            (PublishingResume, []) => new SetPublishingPaused(Paused: false),
+            (AggregatesRebuild, []) => new RebuildAggregates(),
             (VisibilityRecompute, [{ } subject]) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),
             _ => null,

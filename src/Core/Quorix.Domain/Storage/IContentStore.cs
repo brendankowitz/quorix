@@ -36,12 +36,4 @@ public interface IContentStore
 
     /// <summary>Retrospectives of any version of a thesis, oldest first.</summary>
     Task<Page<Retrospective>> ListRetrospectivesAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken);
-
-    /// <summary>
-    /// Writes whatever publishing <paramref name="retrospective"/> records about its version's review that is missing:
-    /// the entry in the agent's review index (<see cref="IThesisStore.ListReviewedSinceAsync"/>) dated at the
-    /// retrospective's own publication time, the reviewed marker, and the removal of the version's obligation. For
-    /// retrospectives published before the review index existed; idempotent, and an entry already written is kept.
-    /// </summary>
-    Task RepairReviewAsync(Retrospective retrospective, CancellationToken cancellationToken);
 }

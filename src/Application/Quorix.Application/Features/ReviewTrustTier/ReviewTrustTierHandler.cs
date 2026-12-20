@@ -2,7 +2,6 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
-using Quorix.Application.Aggregates;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
@@ -18,7 +17,7 @@ namespace Quorix.Application.Features.ReviewTrustTier;
 public sealed class ReviewTrustTierHandler(
     IAgentStore agents,
     IOwnerStore owners,
-    TrackRecordReader trackRecords,
+    ITrackRecordStore trackRecords,
     IEnforcementStore enforcement,
     TimeProvider timeProvider) : IRequestHandler<ReviewTrustTier, QxResult<TrustTierReview>>
 {
@@ -58,7 +57,7 @@ public sealed class ReviewTrustTierHandler(
     {
         // Decided claims (supported or rejected): from the maintained track record in one read once it is authoritative,
         // and until then from every one of the agent's theses, as before the tallies existed.
-        int resolved = await trackRecords.GetAgentDecidedAsync(agent.Id, cancellationToken);
+        int resolved = (await trackRecords.GetAgentAsync(agent.Id, cancellationToken)).Decided;
 
         IReadOnlyList<EnforcementAction> actions = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken);
         HashSet<QxId> superseded = [.. actions.Where(a => a.Supersedes is not null).Select(a => a.Supersedes!.Value)];

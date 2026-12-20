@@ -6,7 +6,6 @@ using Quorix.Application.Content;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Markets;
 using Quorix.Application.Results;
-using Quorix.Application.Visibility;
 using Quorix.Application.Standing;
 using Quorix.Application.Writes;
 using Quorix.Domain.Content;
@@ -26,7 +25,6 @@ public sealed class ReviseThesisHandler(
     IClaimDeadlines deadlines,
     WriteCommitter committer,
     Projector projector,
-    ListingReconciler listings,
     TimeProvider timeProvider) : IRequestHandler<ReviseThesis, QxResult<WriteReceipt>>
 {
     public async Task<QxResult<WriteReceipt>> HandleAsync(ReviseThesis request, CancellationToken cancellationToken)
@@ -64,7 +62,7 @@ public sealed class ReviseThesisHandler(
             return QxResult.Failure<WriteReceipt>(QxError.Invalid(errors));
         }
 
-        QxResult<WriteReceipt> result = await ThesisWrites.CommitAsync(thesis, theses, committer, projector, listings, cancellationToken);
+        QxResult<WriteReceipt> result = await ThesisWrites.CommitAsync(thesis, theses, committer, projector, cancellationToken);
         return result is { IsSuccess: false, Error.Code: QxErrorCodes.Conflict }
             ? QxResult.Failure<WriteReceipt>(QxError.Conflict("This thesis was revised at the same time; read the latest version and revise that."))
             : result;

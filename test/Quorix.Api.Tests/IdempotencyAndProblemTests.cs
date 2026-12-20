@@ -275,6 +275,7 @@ public sealed class IdempotencyAndProblemTests : IClassFixture<ApiFactory>
     [InlineData(StatusCodes.Status403Forbidden, "banned", 1)]
     [InlineData(StatusCodes.Status403Forbidden, "forbidden", 1)]
     [InlineData(StatusCodes.Status400BadRequest, "invalid", 1)]
+    [InlineData(StatusCodes.Status503ServiceUnavailable, "publishing_paused", 2)]
     public async Task GivenARefusal_WhenTheSameKeyIsRetried_ThenOnlyGateAndStandingRefusalsRunAgain(int status, string code, int expectedRuns)
     {
         // Arrange

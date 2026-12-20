@@ -57,11 +57,9 @@ public interface IThesisStore
     /// first: those whose expiry is at or before <paramref name="asOf"/>, whose kill-criterion claim has a supported
     /// verdict recorded, or whose paper position was closed, and that have no published retrospective. Each entry
     /// carries the earliest trigger time; <see cref="RetrospectiveDue.IsOverdueAt"/> applies the 14-day grace period
-    /// after which the agent may not publish theses (INV-14), so the first entry alone decides that gate. Versions
-    /// not yet owed (an expiry still ahead) are never read. A page may hold fewer than <paramref name="limit"/>
-    /// entries while a token is returned. A store that kept obligations before
-    /// <see cref="ListRetrospectiveTriggersAsync"/> existed writes the missing history entries of the obligations it
-    /// reads here, insert-if-absent, so they are visible from that repair on. A version whose obligation moves earlier
+    /// after which the agent may not publish theses (INV-14). Versions not yet owed (an expiry still ahead) are never
+    /// read. A page may hold fewer than <paramref name="limit"/> entries while a token is returned. A trigger whose
+    /// history entry a crash left unwritten gets it here, insert-if-absent, so it is visible from that repair on. A version whose obligation moves earlier
     /// while the range is read (a late kill) is listed where the read meets it, with its current obligation, since the
     /// read may already have passed its new place: it can then appear on two pages, never on none. One page lists a
     /// version once.
@@ -72,41 +70,17 @@ public interface IThesisStore
     Task<Page<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The legacy read of the same obligations as <see cref="ListAwaitingRetrospectiveAsync"/>, in no set order and not
-    /// bounded: every unreviewed version row of the agent is read, as before the obligation index existed. Used only
-    /// until the rebuild has completed the index (see <see cref="AggregateFamily.RetrospectiveIndexes"/>); each row it
-    /// reads also has its index row repaired.
-    /// </summary>
-    Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveUnindexedAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken);
-
-    /// <summary>
     /// The version's obligation at <paramref name="asOf"/> as <see cref="ListAwaitingRetrospectiveAsync"/> would list
     /// it, or null when it owes nothing then (not triggered yet, or reviewed). One point read.
     /// </summary>
     Task<RetrospectiveDue?> GetAwaitingRetrospectiveAsync(VersionRef thesis, DateTimeOffset asOf, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The agent's versions whose retrospective was published, recorded at or after <paramref name="since"/>, oldest
-    /// first. Recorded before the version is marked reviewed, so at every moment a version that owed a retrospective
-    /// is found here or by <see cref="ListAwaitingRetrospectiveAsync"/>: the digest reads both, so an obligation filed
-    /// soon after it arose is still delivered. Never pruned.
-    /// </summary>
-    /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
-    Task<Page<RetrospectiveReview>> ListReviewedSinceAsync(QxId agentId, DateTimeOffset since, int limit, string? continuationToken, CancellationToken cancellationToken);
-
-    /// <summary>
-    /// One page of every stored thesis, in no set order, for the rebuild jobs. A page may be empty while a token is
+    /// One page of every stored thesis, in no set order, for the aggregates rebuild. A page may be empty while a token is
     /// returned. Storage contract: a filtered scan of the head rows, so a page costs one service call.
     /// </summary>
     /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
     Task<Page<QxId>> ListThesisIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken);
-
-    /// <summary>
-    /// Brings the obligation index of one version (see <see cref="ListAwaitingRetrospectiveAsync"/>) in line with its
-    /// obligation, for versions projected before the index existed. Idempotent; a version that owes nothing is
-    /// left alone.
-    /// </summary>
-    Task RepairRetrospectiveIndexAsync(VersionRef thesis, CancellationToken cancellationToken);
 
     /// <summary>
     /// The durable trigger history of a thesis's versions from <paramref name="fromVersion"/> on: one entry per
@@ -136,19 +110,11 @@ public interface IThesisStore
     /// then names it), dated at the later of the trigger time and the time its writing began, and never moved or
     /// removed, whatever happens to the obligation; so a reader that holds back entries for the settle time reads, from
     /// any position, every entry that will ever exist up to where it stops. A projection replayed after a crash may log a
-    /// trigger a second time, later. Triggers projected before the log existed are written by
-    /// <see cref="RepairRetrospectiveLogAsync"/>, dated as their history rows.
+    /// trigger a second time, later.
     /// Storage contract: one range query in the agent's partition.
     /// </summary>
     /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
     Task<Page<RetrospectiveLogEntry>> ListRetrospectiveLogAsync(QxId agentId, string fromKey, DateTimeOffset through, int limit, string? continuationToken, CancellationToken cancellationToken);
-
-    /// <summary>
-    /// Writes the retrospective log entry of every trigger of the version that has a history row but no entry known to
-    /// be written (projected before the log existed), dated at the later of its trigger time and its history row's
-    /// <see cref="RetrospectiveTrigger.VisibleAt"/>, then records it on the history row. Idempotent.
-    /// </summary>
-    Task RepairRetrospectiveLogAsync(VersionRef thesis, CancellationToken cancellationToken);
 
     /// <summary>
     /// Records the server-stamped entry reference for a thesis version. Insert-if-absent: returns true

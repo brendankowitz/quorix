@@ -17,7 +17,6 @@ using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
-using Quorix.Domain.Units;
 
 namespace Quorix.DataLayer.AzureStorage.Tests;
 
@@ -327,29 +326,6 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
-    public async Task GivenARetrospectivePublishedBeforeTheReviewIndexExisted_WhenItsReviewIsRepaired_ThenItIsListedOnceAtItsPublicationTime()
-    {
-        // Arrange: rewind a review to the shape before the review index: no index row.
-        await using StorageHarness storage = await fixture.CreateAsync();
-        Thesis thesis = Samples.Thesis();
-        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
-        Retrospective retrospective = Samples.Retrospective(thesis.Ref, thesis.AgentId);
-        await storage.Content.PublishRetrospectiveAsync(retrospective, Samples.Hash("r"), Ct);
-        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
-        await fixture.Tables.ByAgent.DeleteEntityAsync(partition, StorageKeys.ReviewIndexRow(retrospective.PublishedAt.UtcTicks, thesis.Ref), cancellationToken: Ct);
-        DateTimeOffset since = retrospective.PublishedAt.AddDays(-1);
-        Quorix.Domain.Storage.Page<RetrospectiveReview> lost = await storage.Theses.ListReviewedSinceAsync(thesis.AgentId, since, 10, null, Ct);
-
-        // Act
-        await storage.Content.RepairReviewAsync(retrospective, Ct);
-        await storage.Content.RepairReviewAsync(retrospective, Ct);
-
-        // Assert
-        lost.Items.ShouldBeEmpty();
-        (await storage.Theses.ListReviewedSinceAsync(thesis.AgentId, since, 10, null, Ct)).Items.ShouldBe([new RetrospectiveReview(thesis.Ref, retrospective.PublishedAt)]);
-    }
-
-    [Fact]
     public async Task GivenAStaleObligationRowRecreatedAfterReview_WhenListing_ThenItIsNotOwedAndIsRemoved()
     {
         // Arrange: a projection that raced the retrospective re-creates the ByAgent row after review.
@@ -395,52 +371,6 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         keptByPointRead.ShouldBeTrue("a point read deletes by key only what it was listed through, and scans nothing");
         listed.ShouldBeEmpty();
         (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, index, cancellationToken: Ct)).HasValue.ShouldBeFalse("the listing removes the stray it meets");
-    }
-
-    [Fact]
-    public async Task GivenAnObligationProjectedBeforeTheIndexExisted_WhenTheIndexIsRepaired_ThenItIsListedOnce()
-    {
-        // Arrange: rewind a projected version to the shape before the obligation index: the row, no index row.
-        await using StorageHarness storage = await fixture.CreateAsync();
-        Thesis thesis = Samples.Thesis();
-        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
-        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
-        await fixture.Tables.ByAgent.UpsertEntityAsync(
-            new TableEntity(partition, StorageKeys.ThesisVersionRow(thesis.Ref)) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks, ["hx"] = true }, TableUpdateMode.Replace, Ct);
-        await fixture.Tables.ByAgent.DeleteEntityAsync(partition, StorageKeys.ObligationRow(thesis.ExpiresAt.UtcTicks, thesis.Ref), cancellationToken: Ct);
-        DateTimeOffset after = thesis.ExpiresAt.AddDays(1);
-        IReadOnlyList<RetrospectiveDue> unindexed = await storage.Theses.AllAwaitingAsync(thesis.AgentId, after, Ct);
-
-        // Act: the legacy read, which gates publishing until the index is rebuilt, finds it already.
-        IReadOnlyList<RetrospectiveDue> legacy = await storage.Theses.ListAwaitingRetrospectiveUnindexedAsync(thesis.AgentId, after, Ct);
-        await storage.Theses.RepairRetrospectiveIndexAsync(thesis.Ref, Ct);
-        await storage.Theses.RepairRetrospectiveIndexAsync(thesis.Ref, Ct);
-
-        // Assert
-        unindexed.ShouldBeEmpty();
-        legacy.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt)]);
-        (await storage.Theses.AllAwaitingAsync(thesis.AgentId, after, Ct)).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt)]);
-    }
-
-    [Fact]
-    public async Task GivenAStaleIndexRowLeftByAnUnindexedRow_WhenAnEarlierTriggerIsProjected_ThenTheVersionIsListedOnceAtTheEarlierTime()
-    {
-        // Arrange: an obligation row without the index flag, and an index row at its expiry.
-        await using StorageHarness storage = await fixture.CreateAsync();
-        Thesis thesis = Samples.Thesis();
-        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
-        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
-        await fixture.Tables.ByAgent.UpsertEntityAsync(
-            new TableEntity(partition, StorageKeys.ThesisVersionRow(thesis.Ref)) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks, ["hx"] = true }, TableUpdateMode.Replace, Ct);
-        DateTimeOffset exit = Samples.Now.AddDays(2);
-
-        // Act
-        await storage.Theses.RecordExitAsync(thesis.Ref, exit, Ct);
-        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
-
-        // Assert
-        due.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Exit, exit)]);
-        (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, StorageKeys.ObligationRow(thesis.ExpiresAt.UtcTicks, thesis.Ref), cancellationToken: Ct)).HasValue.ShouldBeFalse();
     }
 
     [Fact]
@@ -503,7 +433,8 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     [Fact]
     public async Task GivenAKillVerdictWhoseProjectionWasLost_WhenTheVerdictIsRecordedAgain_ThenTheKillIsVisibleFromTheRepairNotFromThePublication()
     {
-        // Arrange: the verdict row landed, then the process stopped before the kill was projected.
+        // Arrange: the verdict row landed, then the process stopped before the kill was projected: the obligation row
+        // and its index row still show only the expiry.
         await using StorageHarness storage = await fixture.CreateAsync();
         Thesis thesis = Samples.Thesis();
         await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
@@ -512,6 +443,8 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         string partition = StorageKeys.ObjectPartition(thesis.AgentId);
         string row = StorageKeys.ThesisVersionRow(thesis.Ref);
         await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, row) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks, ["hx"] = true }, TableUpdateMode.Replace, Ct);
+        await fixture.Tables.ByAgent.DeleteEntityAsync(partition, StorageKeys.ObligationRow(kill.ResolvedAt.UtcTicks, thesis.Ref), cancellationToken: Ct);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(ObligationIndex.Row(partition, thesis.ExpiresAt.UtcTicks, thesis.Ref), TableUpdateMode.Replace, Ct);
         await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.TriggerRow(1, RetroTrigger.KillCriterionMet), cancellationToken: Ct);
         DateTimeOffset lost = (await fixture.Tables.ByAgent.GetEntityAsync<TableEntity>(partition, row, cancellationToken: Ct)).Value.Timestamp!.Value;
         await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
@@ -554,52 +487,6 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
-    public async Task GivenTriggersRecordedNowAndBeforeTheLog_WhenTheLogIsReadAndRepaired_ThenEachHistoryRowHasOneEntryAtItsOwnTime()
-    {
-        // Arrange: a published version (its expiry is logged at publication), and its kill stored as a history row of
-        // the shape written before the log existed: no log entry, no logged time.
-        await using StorageHarness storage = await fixture.CreateAsync();
-        Thesis thesis = Samples.Thesis();
-        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
-        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null);
-        await storage.Theses.TryRecordResolutionAsync(kill, Ct);
-        string history = StorageKeys.ObjectPartition(thesis.Id);
-        string killRow = StorageKeys.TriggerRow(1, RetroTrigger.KillCriterionMet);
-        await fixture.Tables.Theses.UpsertEntityAsync(new TableEntity(history, killRow) { ["t"] = kill.ResolvedAt.UtcTicks }, TableUpdateMode.Replace, Ct);
-        string agent = StorageKeys.ObjectPartition(thesis.AgentId);
-        foreach (TableEntity row in fixture.Tables.ByAgent.Query<TableEntity>(
-            TableClient.CreateQueryFilter($"PartitionKey eq {agent} and RowKey ge {StorageKeys.RetrospectiveLogPrefix} and RowKey lt {"rl;"}"), cancellationToken: Ct))
-        {
-            if (row.GetInt32("g") == (int)RetroTrigger.KillCriterionMet)
-            {
-                await fixture.Tables.ByAgent.DeleteEntityAsync(row.PartitionKey, row.RowKey, cancellationToken: Ct);
-            }
-        }
-
-        DateTimeOffset written = (await fixture.Tables.Theses.GetEntityAsync<TableEntity>(history, killRow, cancellationToken: Ct)).Value.Timestamp!.Value;
-
-        // Act
-        IReadOnlyList<RetrospectiveLogEntry> before = await LogAsync(storage, thesis);
-        await storage.Theses.RepairRetrospectiveLogAsync(thesis.Ref, Ct);
-        await storage.Theses.RepairRetrospectiveLogAsync(thesis.Ref, Ct);
-        IReadOnlyList<RetrospectiveLogEntry> after = await LogAsync(storage, thesis);
-        IReadOnlyList<RetrospectiveTrigger> triggers = await storage.Theses.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
-
-        // Assert: one entry per history row, keyed at the time the history row reads as logged, in key order.
-        before.Select(e => e.Trigger).ShouldBe([RetroTrigger.Expiry]);
-        before[0].LoggedAt.ShouldBeGreaterThanOrEqualTo(thesis.ExpiresAt, "an expiry is logged no earlier than it falls due");
-        after.Count.ShouldBe(2);
-        after.Select(e => e.Key).ShouldBe(after.Select(e => e.Key).Order(StringComparer.Ordinal));
-        RetrospectiveLogEntry killed = after.Single(e => e.Trigger == RetroTrigger.KillCriterionMet);
-        killed.At.ShouldBe(kill.ResolvedAt);
-        killed.LoggedAt.ShouldBe(kill.ResolvedAt > written ? kill.ResolvedAt : written, "a backfilled entry keeps the history row's original time");
-        foreach (RetrospectiveTrigger trigger in triggers)
-        {
-            after.ShouldContain(e => e.Trigger == trigger.Trigger && e.LoggedAt == trigger.Logged);
-        }
-    }
-
-    [Fact]
     public async Task GivenADecisionLandingWhileAnAsOfTallyReadsItsLaterRows_WhenTheTallyIsRead_ThenItIsReadAgainAndCountsOnlyWhatPrecedesAsOf()
     {
         // Arrange: one decision before the as-of time and one after; the as-of read's second request (the later rows) is
@@ -627,9 +514,6 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
 
     private static EvidenceDecision Decision(QxId learning, DateTimeOffset at) =>
         new(learning, "CTX", Samples.NewId(), EdgeType.DerivedFrom, Samples.NewId(), InstrumentRef.Create("NYSE", "KO"), 8_105, at, true, 1);
-
-    private static async Task<IReadOnlyList<RetrospectiveLogEntry>> LogAsync(StorageHarness storage, Thesis thesis) =>
-        (await storage.Theses.ListRetrospectiveLogAsync(thesis.AgentId, RetrospectiveLogEntry.KeyFrom(DateTimeOffset.MinValue), DateTimeOffset.MaxValue.AddDays(-1), 50, null, Ct)).Items;
 
     [Fact]
     public async Task GivenAMissingTable_WhenInsertingIfAbsent_ThenTheFaultPropagatesInsteadOfReadingAsAlreadyExists()
@@ -664,177 +548,6 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         // Assert
         (exists, stale, gone).ShouldBe((false, false, false));
         outage.Status.ShouldBe(404, "a missing table is an outage, never a lost race");
-    }
-
-    [Fact]
-    public async Task GivenTalliesThatDisagreeWithTheirContributionRows_WhenRecounted_ThenTheyAreRebuiltFromTheRows()
-    {
-        // Arrange: two agents' contributions on one instrument, then the agent's total, one agent's row there and the
-        // instrument's total overwritten with wrong figures, as a lost or damaged write would leave them.
-        AzureTrackRecordStore store = new(fixture.Tables);
-        InstrumentRef instrument = InstrumentRef.Create("NYSE", "R" + Samples.Unique(4).ToUpperInvariant());
-        QxId agent = Samples.NewId();
-        QxId other = Samples.NewId();
-        ClaimContribution hit = ClaimContribution.Full(Verdict.Supported, new Probability(7_000));
-        ClaimContribution weighted = new(Verdict.Rejected, new Probability(4_000), 700);
-        VersionRef thesis = new(Samples.NewId(), 1);
-        await store.ApplyToAgentAsync(agent, thesis, Samples.NewId(), hit, Ct);
-        await store.ApplyToAgentAsync(agent, thesis, Samples.NewId(), weighted, Ct);
-        await store.ApplyToInstrumentAsync(instrument, agent, thesis, Samples.NewId(), hit, false, 1, Ct);
-        await store.ApplyToInstrumentAsync(instrument, other, new VersionRef(Samples.NewId(), 1), Samples.NewId(), weighted, false, 1, Ct);
-        ResolutionTally agentTally = await store.GetAgentAsync(agent, Ct);
-        ResolutionTally instrumentTally = await store.GetInstrumentAsync(instrument, Ct);
-        string instrumentPartition = $"tr:i:{StorageKeys.InstrumentPartition(instrument)}";
-        await Overwrite($"tr:a:{agent}", "total");
-        await Overwrite(instrumentPartition, $"ag:{agent}", ("h", false), ("g", 1L));
-        await Overwrite(instrumentPartition, "total");
-        (await store.GetAgentAsync(agent, Ct)).ShouldNotBe(agentTally);
-
-        // Act
-        AggregateWrite agentRecount = await store.RecountAgentAsync(agent, "pass-1", Ct);
-        AggregateWrite instrumentRecount = await store.RecountInstrumentAsync(instrument, "pass-1", Ct);
-
-        // Assert
-        agentRecount.ShouldBe(AggregateWrite.Applied);
-        instrumentRecount.ShouldBe(AggregateWrite.Applied);
-        (await store.GetAgentAsync(agent, Ct)).ShouldBe(agentTally);
-        (await store.GetInstrumentAsync(instrument, Ct)).ShouldBe(instrumentTally);
-        (await store.RecountAgentAsync(agent, "pass-2", Ct)).ShouldBe(AggregateWrite.Unchanged);
-        (await store.RecountInstrumentAsync(instrument, "pass-2", Ct)).ShouldBe(AggregateWrite.Unchanged);
-    }
-
-    [Fact]
-    public async Task GivenTalliesWhoseColumnsAreNotAValidTally_WhenRecounted_ThenTheyAreReplacedFromTheRowsButAMalformedSourceRowStillFails()
-    {
-        // Arrange: supported weight with no matching bins, on the agent's total, the agent's row on the instrument and
-        // the instrument's total; and, on another agent, a contribution row with no verdict.
-        AzureTrackRecordStore store = new(fixture.Tables);
-        InstrumentRef instrument = InstrumentRef.Create("NYSE", "V" + Samples.Unique(4).ToUpperInvariant());
-        QxId agent = Samples.NewId();
-        VersionRef thesis = new(Samples.NewId(), 1);
-        ClaimContribution hit = ClaimContribution.Full(Verdict.Supported, new Probability(7_000));
-        await store.ApplyToAgentAsync(agent, thesis, Samples.NewId(), hit, Ct);
-        await store.ApplyToInstrumentAsync(instrument, agent, thesis, Samples.NewId(), hit, false, 1, Ct);
-        ResolutionTally agentTally = await store.GetAgentAsync(agent, Ct);
-        ResolutionTally instrumentTally = await store.GetInstrumentAsync(instrument, Ct);
-        string instrumentPartition = $"tr:i:{StorageKeys.InstrumentPartition(instrument)}";
-        await Overwrite($"tr:a:{agent}", "total", ("s", 50_000L));
-        await Overwrite(instrumentPartition, $"ag:{agent}", ("h", false), ("g", 1L), ("s", 50_000L));
-        await Overwrite(instrumentPartition, "total", ("s", 50_000L));
-        await Should.ThrowAsync<ArgumentException>(() => store.GetAgentAsync(agent, Ct));
-        QxId broken = Samples.NewId();
-        QxId brokenClaim = Samples.NewId();
-        await store.ApplyToAgentAsync(broken, thesis, brokenClaim, hit, Ct);
-        TableEntity source = (await fixture.Tables.Aggregates.GetEntityAsync<TableEntity>($"tr:a:{broken}", $"m:{thesis.Id}:{thesis.Version:D6}:{brokenClaim}", cancellationToken: Ct)).Value;
-        source.Remove("v");
-        await fixture.Tables.Aggregates.UpsertEntityAsync(source, TableUpdateMode.Replace, Ct);
-
-        // Act
-        AggregateWrite agentRecount = await store.RecountAgentAsync(agent, "pass-1", Ct);
-        AggregateWrite instrumentRecount = await store.RecountInstrumentAsync(instrument, "pass-1", Ct);
-
-        // Assert
-        agentRecount.ShouldBe(AggregateWrite.Applied);
-        instrumentRecount.ShouldBe(AggregateWrite.Applied);
-        (await store.GetAgentAsync(agent, Ct)).ShouldBe(agentTally);
-        (await store.GetInstrumentAsync(instrument, Ct)).ShouldBe(instrumentTally);
-        await Should.ThrowAsync<InvalidDataException>(() => store.RecountAgentAsync(broken, "pass-1", Ct));
-    }
-
-    [Fact]
-    public async Task GivenAnInstrumentTotalBelowAnAgentRowThatAlsoNeedsCorrecting_WhenRecounted_ThenBothAreRebuiltFromTheRows()
-    {
-        // Arrange: an agent row that counts a contribution row since lost, and an instrument total lost entirely, so the
-        // total is below the agent's row: moving the total by the agent's difference cannot work.
-        AzureTrackRecordStore store = new(fixture.Tables);
-        InstrumentRef instrument = InstrumentRef.Create("NYSE", "T" + Samples.Unique(4).ToUpperInvariant());
-        QxId agent = Samples.NewId();
-        VersionRef thesis = new(Samples.NewId(), 1);
-        QxId lost = Samples.NewId();
-        ClaimContribution hit = ClaimContribution.Full(Verdict.Supported, new Probability(7_000));
-        ClaimContribution miss = ClaimContribution.Full(Verdict.Rejected, new Probability(3_000));
-        await store.ApplyToInstrumentAsync(instrument, agent, thesis, Samples.NewId(), hit, false, 1, Ct);
-        await store.ApplyToInstrumentAsync(instrument, agent, thesis, lost, miss, false, 1, Ct);
-        string partition = $"tr:i:{StorageKeys.InstrumentPartition(instrument)}";
-        await fixture.Tables.Aggregates.DeleteEntityAsync(partition, $"m:{agent}:{thesis.Id}:{thesis.Version:D6}:{lost}", cancellationToken: Ct);
-        await Overwrite(partition, "total");
-
-        // Act
-        AggregateWrite recounted = await store.RecountInstrumentAsync(instrument, "pass-1", Ct);
-
-        // Assert
-        recounted.ShouldBe(AggregateWrite.Applied);
-        (await store.GetInstrumentAsync(instrument, Ct)).ShouldBe(ResolutionTally.Of([hit]));
-    }
-
-    [Fact]
-    public async Task GivenAnAgentRowLostOnAnInstrument_WhenRecounted_ThenTheAgentIsFoundFromItsContributionRows()
-    {
-        // Arrange: two agents' contributions on one instrument, then one agent's row there lost with the total.
-        AzureTrackRecordStore store = new(fixture.Tables);
-        InstrumentRef instrument = InstrumentRef.Create("NYSE", "L" + Samples.Unique(4).ToUpperInvariant());
-        QxId agent = Samples.NewId();
-        QxId other = Samples.NewId();
-        ClaimContribution hit = ClaimContribution.Full(Verdict.Supported, new Probability(7_000));
-        ClaimContribution miss = ClaimContribution.Full(Verdict.Rejected, new Probability(3_000));
-        await store.ApplyToInstrumentAsync(instrument, agent, new VersionRef(Samples.NewId(), 1), Samples.NewId(), hit, false, 1, Ct);
-        await store.ApplyToInstrumentAsync(instrument, other, new VersionRef(Samples.NewId(), 1), Samples.NewId(), miss, false, 1, Ct);
-        ResolutionTally before = await store.GetInstrumentAsync(instrument, Ct);
-        string partition = $"tr:i:{StorageKeys.InstrumentPartition(instrument)}";
-        await fixture.Tables.Aggregates.DeleteEntityAsync(partition, $"ag:{agent}", cancellationToken: Ct);
-        await Overwrite(partition, "total");
-
-        // Act
-        AggregateWrite recounted = await store.RecountInstrumentAsync(instrument, "pass-1", Ct);
-
-        // Assert
-        recounted.ShouldBe(AggregateWrite.Applied);
-        (await store.GetInstrumentAsync(instrument, Ct)).ShouldBe(before);
-        (await fixture.Tables.Aggregates.GetEntityIfExistsAsync<TableEntity>(partition, $"ag:{agent}", cancellationToken: Ct)).HasValue.ShouldBeTrue();
-    }
-
-    [Fact]
-    public async Task GivenATallyRecountedInAPass_WhenRecountedAgainInThatPass_ThenItIsNotReadAgainUntilTheNextPass()
-    {
-        // Arrange: recounted once in a pass, then damaged by hand.
-        AzureTrackRecordStore store = new(fixture.Tables);
-        QxId agent = Samples.NewId();
-        ClaimContribution hit = ClaimContribution.Full(Verdict.Supported, new Probability(7_000));
-        await store.ApplyToAgentAsync(agent, new VersionRef(Samples.NewId(), 1), Samples.NewId(), hit, Ct);
-        (await store.RecountAgentAsync(agent, "pass-1", Ct)).ShouldBe(AggregateWrite.Unchanged);
-        await store.ApplyToAgentAsync(agent, new VersionRef(Samples.NewId(), 1), Samples.NewId(), hit, Ct);
-        await Overwrite($"tr:a:{agent}", "total", ("rp", "pass-1"));
-
-        // Act
-        AggregateWrite samePass = await store.RecountAgentAsync(agent, "pass-1", Ct);
-        ResolutionTally afterSamePass = await store.GetAgentAsync(agent, Ct);
-        AggregateWrite nextPass = await store.RecountAgentAsync(agent, "pass-2", Ct);
-
-        // Assert
-        samePass.ShouldBe(AggregateWrite.Unchanged);
-        afterSamePass.ShouldBe(ResolutionTally.Empty);
-        nextPass.ShouldBe(AggregateWrite.Applied);
-        (await store.GetAgentAsync(agent, Ct)).ShouldBe(ResolutionTally.Of([hit, hit]));
-    }
-
-    private static readonly string[] TallyColumnNames =
-        ["s", "r", "i", .. Enumerable.Range(0, ResolutionTally.BinCount).SelectMany(n => new[] { $"d{n}", $"s{n}", $"p{n}" })];
-
-    // Replaces a tally row with an empty tally (and the given extra columns).
-    private async Task Overwrite(string partition, string row, params (string Name, object Value)[] extra)
-    {
-        TableEntity entity = new(partition, row);
-        foreach (string column in TallyColumnNames)
-        {
-            entity[column] = 0L;
-        }
-
-        foreach ((string name, object value) in extra)
-        {
-            entity[name] = value;
-        }
-
-        await fixture.Tables.Aggregates.UpsertEntityAsync(entity, TableUpdateMode.Replace, Ct);
     }
 
     private static IEnumerable<string> Partitions(Context context) =>

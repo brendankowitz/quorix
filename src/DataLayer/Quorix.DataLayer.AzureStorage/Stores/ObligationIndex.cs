@@ -25,9 +25,9 @@ internal static class ObligationIndex
 
     /// <summary>
     /// Removes an obligation row and its index row in one transaction; when either is already gone (a crash part way, or
-    /// a concurrent removal), each is deleted on its own, by key. Never scans the index: an index row a crash left under
-    /// another key (one written before the index existed) is removed by the listing that meets it
-    /// (<see cref="AzureThesisStore"/> deletes the index row it was listed through once the version is reviewed).
+    /// a concurrent removal), each is deleted on its own, by key. Never scans the index: an index row left without its
+    /// obligation row is removed by the listing that meets it (<see cref="AzureThesisStore"/> deletes the index row it
+    /// was listed through once the version is reviewed).
     /// </summary>
     public static async Task RemoveAsync(TableClient byAgent, TableEntity row, CancellationToken cancellationToken)
     {

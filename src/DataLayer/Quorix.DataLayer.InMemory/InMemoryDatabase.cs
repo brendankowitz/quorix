@@ -152,33 +152,8 @@ public sealed class InMemoryDatabase
     /// </summary>
     internal Dictionary<(InstrumentRef? Instrument, QxId Agent, VersionRef Thesis, QxId Claim), ClaimContribution> Contributions { get; } = [];
 
-    /// <summary>
-    /// The aggregate families that are authoritative. A new in-memory database is created empty by the process that
-    /// writes to it, through the code that maintains the aggregates, so they are complete from the start and every family
-    /// is ready; a reset (<see cref="IAggregateReadinessStore.BeginResetAsync"/>) closes them all.
-    /// </summary>
-    internal HashSet<AggregateFamily> ReadyFamilies { get; } = [.. Enum.GetValues<AggregateFamily>()];
-
-    /// <summary>Bumped by every reset: a pass begun before it proves nothing.</summary>
-    internal long ReadinessEpoch { get; set; }
-
-    /// <summary>When the reset in progress began; null when none is.</summary>
-    internal DateTimeOffset? ResetStartedAt { get; set; }
-
-    /// <summary>True once the reset in progress cleared the aggregates; it may end only then.</summary>
-    internal bool ResetCleared { get; set; }
-
-    /// <summary>The rebuild pass that last recounted each track-record tally (<c>a:{agent}</c>, <c>i:{instrument}</c>), kept with the tallies.</summary>
-    internal Dictionary<string, string> RecountPasses { get; } = new(StringComparer.Ordinal);
-
-    /// <summary>
-    /// Each learning's completeness mark (<see cref="ILearningEvidenceStore.GetMarkAsync"/>): whether its tallies are
-    /// verified complete, when a doubt was raised, and the reset epoch a consistent mark was written in.
-    /// </summary>
-    internal Dictionary<QxId, (bool Consistent, DateTimeOffset At, long Epoch)> RebuiltLearnings { get; } = [];
-
-    /// <summary>Each rebuild job's pass in progress, with the reset epoch it began in.</summary>
-    internal Dictionary<string, (RebuildPass Pass, long Epoch)> RebuildPasses { get; } = new(StringComparer.Ordinal);
+    /// <summary>True while publishing is paused for maintenance (<see cref="IMaintenanceStore"/>).</summary>
+    internal bool PublishingPaused { get; set; }
 
     internal Dictionary<(string Pool, int Slot), (InstanceSlotLease Lease, VersionToken Token)> InstanceSlots { get; } = [];
 
@@ -188,71 +163,17 @@ public sealed class InMemoryDatabase
     /// <summary>Lifted sanction ID to the ID of the lift that ended it.</summary>
     internal Dictionary<QxId, QxId> NetworkSanctionLifts { get; } = [];
 
-    /// <summary>
-    /// Drops every maintained aggregate (track-record tallies and their contribution rows, direction entries and
-    /// learning evidence decisions and marks) and closes every family: what the aggregates reset leaves before its rebuild.
-    /// </summary>
-    public void ClearAggregates()
-    {
-        lock (Gate)
-        {
-            ClearAggregateRows();
-            ReadyFamilies.Clear();
-            RebuildPasses.Clear();
-            ReadinessEpoch++;
-        }
-    }
-
-    /// <summary>
-    /// Closes every aggregate family without dropping any aggregate, as a deployment over legacy data starts: readers
-    /// keep their legacy paths until a rebuild pass completes.
-    /// </summary>
-    public void CloseAggregates()
-    {
-        lock (Gate)
-        {
-            ReadyFamilies.Clear();
-            RebuildPasses.Clear();
-            RebuiltLearnings.Clear();
-            ReadinessEpoch++;
-        }
-    }
-
-    /// <summary>Drops every learning's completeness mark and nothing else, as a mark that was never written leaves it.</summary>
-    public void ForgetLearningMarks()
-    {
-        lock (Gate)
-        {
-            RebuiltLearnings.Clear();
-        }
-    }
-
     // Every aggregate row. Call under the gate.
-    internal void ClearAggregateRows()
+    internal int ClearAggregateRows()
     {
+        int cleared = AgentTallies.Count + InstrumentAgentTallies.Count + InstrumentTallies.Count + Contributions.Count + Directions.Count + EvidenceDecisions.Count;
         AgentTallies.Clear();
         InstrumentAgentTallies.Clear();
         InstrumentTallies.Clear();
         Contributions.Clear();
-        RecountPasses.Clear();
         Directions.Clear();
         EvidenceDecisions.Clear();
-        RebuiltLearnings.Clear();
-    }
-
-    /// <summary>
-    /// Drops the track-record tallies but keeps their contribution rows, as losing the Azure adapter's tally rows does:
-    /// the case the rebuild's recount from the contribution rows repairs.
-    /// </summary>
-    public void ClearTrackRecordTallies()
-    {
-        lock (Gate)
-        {
-            AgentTallies.Clear();
-            InstrumentAgentTallies.Clear();
-            InstrumentTallies.Clear();
-            RecountPasses.Clear();
-        }
+        return cleared;
     }
 
     /// <summary>A new concurrency token. Call under <see cref="Gate"/>.</summary>

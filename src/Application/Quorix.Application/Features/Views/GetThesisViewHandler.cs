@@ -186,8 +186,7 @@ public sealed class GetThesisViewHandler(
         ];
     }
 
-    // The status in the learning's own context, from its maintained tally evaluated now; "unverified" while its tally
-    // may be incomplete.
+    // The status in the learning's own context, from its maintained tally evaluated now.
     private async Task<string?> StatusLabelAsync(Learning learning, CancellationToken cancellationToken) =>
         (await learningStates.AssessAsync(learning, learning.Context, cancellationToken)).Assessment is { } assessment
             ? ViewNames.LearningStatus(assessment.Status)

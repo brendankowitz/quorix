@@ -36,7 +36,6 @@ public sealed partial class ReplayAcceptedWriteHandler(
     IContentStore content,
     ILearningStore learnings,
     Projector projector,
-    Visibility.ListingReconciler listings,
     LearningStateService learningStates,
     ITransparencyLog log,
     IAcceptedQueue queue,
@@ -126,7 +125,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
         return message.Node.Type switch
         {
             NodeType.Thesis => await theses.GetAsync(id, message.Version, cancellationToken) is { } t
-                ? new StoredNode(CanonicalJson.Hash(t), ct => PublishThesisAsync(t, hash, ct), ct => projector.ProjectThesisAsync(t, ct))
+                ? new StoredNode(CanonicalJson.Hash(t), ct => theses.PublishAsync(t, hash, ct), ct => projector.ProjectThesisAsync(t, ct))
                 : null,
             NodeType.Strategy => await strategies.GetAsync(id, message.Version, cancellationToken) is { } s
                 ? new StoredNode(CanonicalJson.Hash(s), ct => strategies.PublishAsync(s, hash, ct), ct => projector.ProjectStrategyAsync(s, ct))
@@ -145,23 +144,10 @@ public sealed partial class ReplayAcceptedWriteHandler(
     }
 
     // The same projection the commit runs: DerivedFrom edges, then the learning's initial context states.
-    // The stored version is known to have landed: its announced side is held until it is reconciled (restored, if the
-    // crash that left this write to the replay came before the API held it).
-    private async Task<WriteOutcome> PublishThesisAsync(Thesis thesis, ContentHash hash, CancellationToken cancellationToken)
-    {
-        WriteOutcome outcome = await theses.PublishAsync(thesis, hash, cancellationToken);
-        if (outcome != WriteOutcome.Conflict)
-        {
-            await listings.HoldAnnouncedAsync(thesis, cancellationToken);
-        }
-
-        return outcome;
-    }
-
     private async Task ProjectLearningAsync(Learning learning, CancellationToken cancellationToken)
     {
         await projector.ProjectLearningAsync(learning, cancellationToken);
-        QxResult<ImmutableArray<LearningContextState>> saved = await learningStates.RefreshProposedAsync(learning, created: false, cancellationToken);
+        QxResult<ImmutableArray<LearningContextState>> saved = await learningStates.RefreshProposedAsync(learning, cancellationToken);
         if (!saved.IsSuccess)
         {
             throw new InvalidOperationException($"The context states of learning {learning.Id} were not saved: {saved.Error!.Message}");

@@ -2,7 +2,6 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
-using Quorix.Application.Aggregates;
 using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
@@ -31,8 +30,7 @@ public sealed class GetLearningViewHandler(
     ReadVisibility visibility,
     LearningStateService learningStates,
     InstrumentDirectory directory,
-    PlatformContext contexts,
-    AggregateReadiness readiness) : IRequestHandler<GetLearningView, QxResult<LearningView>>
+    PlatformContext contexts) : IRequestHandler<GetLearningView, QxResult<LearningView>>
 {
     /// <summary>Excerpts shown per side and context.</summary>
     public const int ExcerptsPerSide = 3;
@@ -66,28 +64,25 @@ public sealed class GetLearningViewHandler(
         bool hidden = await visibility.IsWithheldAsync(node, proposer, cancellationToken);
         LearningContextState[] states = [.. (await learnings.ListStatesAsync(learning.Id, MaxContexts, null, cancellationToken)).Items.Where(s => InSlice(s.Context, learning.Context))];
         // Statuses and counts come from each context's maintained tally, evaluated now (so a lapse reads as lapsed); the
-        // excerpts are the newest counted retrospectives readers may see. While the learning's tally may be incomplete
-        // (the learning aggregates are not rebuilt over it yet) no status or count is shown: every cell is unverified.
+        // excerpts are the newest counted retrospectives readers may see.
         List<(LearningContextState State, CellFigures Now)> assessed = [];
-        bool limited = false;
         foreach (LearningContextState state in states)
         {
             LearningCheck check = await learningStates.AssessAsync(learning, state.Context, cancellationToken);
-            LearningAssessment? now = check.Assessment;
-            limited |= check.IsLimited;
+            LearningAssessment now = check.Assessment;
             assessed.Add((state, new CellFigures(
-                now?.Status,
+                now.Status,
                 // A saved date is shown only for the run of "adopted" it was saved for (AdoptedRunSince): a state saved
                 // as anything else, or whose saved support has lapsed since, has no date until a refresh dates the run.
-                now?.Status == LearningStatus.Adopted ? state.AdoptedRunSince(check.AsOf) : null,
-                now?.SupportingRetrospectives,
-                now?.ContradictingRetrospectives,
-                now?.WeightedSupport,
-                now?.WeightedContradiction,
-                check.Tally?.Owners,
-                now?.DistinctOwners,
-                await ExcerptsAsync(learning, state, check, supports: true, cancellationToken),
-                await ExcerptsAsync(learning, state, check, supports: false, cancellationToken))));
+                now.Status == LearningStatus.Adopted ? state.AdoptedRunSince(check.AsOf) : null,
+                now.SupportingRetrospectives,
+                now.ContradictingRetrospectives,
+                now.WeightedSupport,
+                now.WeightedContradiction,
+                check.Tally.Owners,
+                now.DistinctOwners,
+                await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports: true, ExcerptsPerSide, check.AsOf, cancellationToken),
+                await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports: false, ExcerptsPerSide, check.AsOf, cancellationToken))));
         }
 
         Dictionary<string, VoteRead> voteReads = new(StringComparer.Ordinal);
@@ -142,7 +137,7 @@ public sealed class GetLearningViewHandler(
             await VotesAsync(node, learning.Context, headRow, headColumn, voteReads, cancellationToken),
             await AdoptionsAsync(node, cancellationToken),
             Impact: null,
-            AssessmentLimited: limited));
+            AssessmentLimited: false));
     }
 
     // A context's status, the counts behind it (from its tally) and the excerpts shown.
@@ -220,30 +215,6 @@ public sealed class GetLearningViewHandler(
         VoteRead all = await ListVotesAsync(node, context.Hash, read, cancellationToken);
         VoteTally Tally(RelevanceVoteKind kind) => new(all.Shown.Count(v => v.Kind == kind), all.Shown.Count(v => v.Kind == kind && v.IsBacked));
         return new RelevanceVotes(row, column, Tally(RelevanceVoteKind.Applies), Tally(RelevanceVoteKind.DoesNotApply), Tally(RelevanceVoteKind.Contradicted), all.Limited);
-    }
-
-    // The cell's excerpts: none while an aggregates reset is in progress (the evidence may be deleted at any moment, so
-    // it is not read), nor when a reset that began since the check deleted it under the read; any other failure propagates.
-    private async Task<IReadOnlyList<LearningEvidence>> ExcerptsAsync(Learning learning, LearningContextState state, LearningCheck check, bool supports, CancellationToken cancellationToken)
-    {
-        if (check.EvidenceUnavailable)
-        {
-            return [];
-        }
-
-        try
-        {
-            return await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports, ExcerptsPerSide, check.AsOf, cancellationToken);
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            if ((await readiness.GetResetStateAsync(cancellationToken)).Resetting)
-            {
-                return [];
-            }
-
-            throw;
-        }
     }
 
     private sealed record VoteRead(IReadOnlyList<RelevanceVote> Shown, bool Limited);

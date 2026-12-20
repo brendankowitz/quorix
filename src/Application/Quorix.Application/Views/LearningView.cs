@@ -14,11 +14,8 @@ namespace Quorix.Application.Views;
 /// <para><c>ConditionAsWritten</c>: The context exactly as the proposer wrote it, when it has agent-written
 /// tags: the proposer's untrusted text, empty otherwise and while the learning is quarantined.</para>
 /// <para><c>Impact</c>: Null: before-and-after peer scores are not computed yet.</para>
-/// <para><c>AssessmentLimited</c>: True only while the learning's evidence tally may be incomplete or is in doubt (after a
-/// deployment over older data, until the learning aggregates rebuild has covered it; after the rebuild or a link found its
-/// stored evidence inconsistent, or the rebuild failed on it, until a later rebuild verifies it): every status is then <c>unverified</c> and
-/// every count, weight and total null. Otherwise statuses and counts come from each context's maintained evidence tally,
-/// so no learning is too large to assess.</para>
+/// <para><c>AssessmentLimited</c>: Always false; kept on the wire. Statuses and counts come from each context's
+/// maintained evidence tally, so no learning is too large to assess.</para>
 /// </remarks>
 public sealed record LearningView(
     string Id,

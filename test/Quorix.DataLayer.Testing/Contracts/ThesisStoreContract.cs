@@ -343,7 +343,6 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
             new RetrospectiveDue(late.Ref, RetroTrigger.Expiry, late.ExpiresAt),
         ]);
         (await Store.GetAwaitingRetrospectiveAsync(killed.Ref, asOf, Ct)).ShouldBe(new RetrospectiveDue(killed.Ref, RetroTrigger.KillCriterionMet, Samples.Now.AddDays(10)));
-        (await Store.ListAwaitingRetrospectiveUnindexedAsync(agent, asOf, Ct)).ShouldBe(listed, ignoreOrder: true);
         (await Store.GetAwaitingRetrospectiveAsync(notYet.Ref, asOf, Ct)).ShouldBeNull();
         (await Store.GetAwaitingRetrospectiveAsync(new VersionRef(Samples.NewId(), 1), asOf, Ct)).ShouldBeNull();
     }
@@ -370,7 +369,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
-    public async Task GivenARetrospectiveFiled_WhenReading_ThenTheVersionOwesNothingAndIsListedAsReviewedFromItsPublication()
+    public async Task GivenARetrospectiveFiled_WhenReading_ThenTheVersionOwesNothing()
     {
         // Arrange
         Thesis thesis = Samples.Thesis() with { ExpiresAt = Samples.Now.AddDays(1) };
@@ -384,9 +383,6 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         DateTimeOffset asOf = retrospective.PublishedAt.AddDays(1);
         (await Store.AllAwaitingAsync(thesis.AgentId, asOf, Ct)).ShouldBeEmpty();
         (await Store.GetAwaitingRetrospectiveAsync(thesis.Ref, asOf, Ct)).ShouldBeNull();
-        (await Store.ListReviewedSinceAsync(thesis.AgentId, retrospective.PublishedAt, 10, null, Ct)).Items.ShouldBe([new RetrospectiveReview(thesis.Ref, retrospective.PublishedAt)]);
-        (await Store.ListReviewedSinceAsync(thesis.AgentId, retrospective.PublishedAt.AddTicks(1), 10, null, Ct)).Items.ShouldBeEmpty();
-        (await Store.ListReviewedSinceAsync(Samples.NewId(), retrospective.PublishedAt, 10, null, Ct)).Items.ShouldBeEmpty();
     }
 
     [Fact]

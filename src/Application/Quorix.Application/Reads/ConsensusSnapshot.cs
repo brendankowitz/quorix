@@ -22,8 +22,7 @@ namespace Quorix.Application.Reads;
 /// <param name="Owners">Distinct owners behind the counted theses.</param>
 /// <param name="CountedIds">The counted theses.</param>
 /// <param name="Withheld">
-/// True only during a rollout, before the per-owner direction summary is complete: the listing was cut, so the
-/// opposing-theses rule cannot be checked against the theses left out, and nothing is counted (the rule before the
-/// summary existed).
+/// Always false: the per-owner direction summary checks the opposing-theses rule past the listing bound, so nothing is
+/// withheld. Kept so the field stays on the wire.
 /// </param>
 public sealed record ConsensusSnapshot(int OpenTheses, int Counted, int BullBps, int BearBps, int DispersionBps, int Agents, int Owners, IReadOnlySet<QxId> CountedIds, bool Withheld = false);

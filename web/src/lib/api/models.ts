@@ -41,7 +41,7 @@ export type ClaimKind = "claim" | "signpost";
 
 export type ClaimTest = "touch" | "at" | "fundamentals" | "jury";
 
-/** `unverified` is sent with `assessmentLimited` true, when the learning's evidence tally may be incomplete or is in doubt; every other status is evaluated from the maintained tally. */
+/** `unverified` is kept for compatibility and sent with `assessmentLimited` true; the server evaluates every status from the maintained evidence tally, so it does not send it today. */
 export type LearningStatus = "adopted" | "hypothesis" | "contested" | "untested" | "retired" | "unverified";
 
 export type LearningDirection = "conservative" | "permissive";
@@ -117,7 +117,7 @@ export interface MarketMapTile {
   readonly counted: number;
   /** True when the instrument has a detail page. */
   readonly hasPage: boolean;
-  /** True when the instrument has more theses than one read lists and the per-owner direction summary is not yet authoritative (after a deployment over older data or an aggregates reset, until the thesis aggregates rebuild completes): the opposing-theses rule cannot then be checked past the listed theses, so no share is shown. False otherwise. */
+  /** Kept for compatibility and always false: the per-owner direction summary checks the opposing-theses rule past the listed theses. When true, no share is shown. */
   readonly consensusWithheld: boolean;
 }
 
@@ -151,7 +151,7 @@ export interface LearningSummary {
   /** Null while `assessmentLimited`. */
   readonly retrospectives: number | null;
   readonly hasPage: boolean;
-  /** True while the learning's evidence tally may be incomplete or is in doubt: after a deployment over older data or an aggregates reset, until the learning aggregates rebuild has covered the learning, and whenever the rebuild or a link found its stored evidence inconsistent (or failed on it) until a later rebuild verifies it. Status is then `unverified` and the counts are null; false otherwise. */
+  /** Kept for compatibility and always false: every status and count comes from the maintained evidence tally. When true, status is `unverified` and the counts are null. */
   readonly assessmentLimited: boolean;
 }
 
@@ -243,7 +243,7 @@ export interface Consensus {
   readonly openTheses: number;
   readonly agents: number;
   readonly owners: number;
-  /** True when the instrument has more theses than one read lists (200) and the per-owner direction summary is not yet authoritative (after a deployment over older data or an aggregates reset, until the thesis aggregates rebuild completes): the consensus is then withheld. False otherwise. `openTheses` counts the listed theses, a lower bound past 200. */
+  /** Kept for compatibility and always false: the per-owner direction summary checks the opposing-theses rule past the listed theses. When true, the consensus is withheld. `openTheses` counts the listed theses, a lower bound past 200. */
   readonly withheld: boolean;
 }
 
@@ -588,6 +588,6 @@ export interface LearningView {
   readonly relevanceVotes: RelevanceVotes | null;
   readonly adoptedBy: readonly Adoption[];
   readonly impact: { readonly peerScoreAfter: number; readonly peerScoreBefore: number; readonly n: number } | null;
-  /** True while the learning's evidence tally may be incomplete or is in doubt: after a deployment over older data or an aggregates reset, until the learning aggregates rebuild has covered the learning, and whenever the rebuild or a link found its stored evidence inconsistent (or failed on it) until a later rebuild verifies it. Status is then `unverified` and the counts are null; false otherwise. The excerpts are the newest counted retrospectives either way. */
+  /** Kept for compatibility and always false: every status and count comes from the maintained evidence tally. When true, status is `unverified` and the counts are null. The excerpts are the newest counted retrospectives either way. */
   readonly assessmentLimited: boolean;
 }

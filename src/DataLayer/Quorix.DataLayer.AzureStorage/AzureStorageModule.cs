@@ -50,7 +50,7 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureVisibilityOutbox>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureJobCheckpointStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureTrackRecordStore>().AsImplementedInterfaces().SingleInstance();
-        builder.RegisterType<AzureAggregateReadinessStore>().AsSelf().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureMaintenanceStore>().AsSelf().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureDirectionStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureLearningEvidenceStore>().AsImplementedInterfaces().SingleInstance();
 

@@ -189,13 +189,13 @@ public sealed class VisibilityWalkTests
     }
 
     [Fact]
-    public async Task GivenAStandingThatChangesInEveryRoundOfTheRebuildsReconciliation_WhenThePassCompletes_ThenItOpensNothing()
+    public async Task GivenAStandingThatChangesInEveryRoundOfTheRebuildsReconciliation_WhenTheRebuildFinishes_ThenTheAuthorIsLeftMarkedForTheSweep()
     {
-        // Arrange: closed families, and before each of the rebuild's decisions another enforcement action lands.
+        // Arrange: publishing paused, and before each of the rebuild's decisions another enforcement action lands.
         using TestHost host = new();
         (QxId agent, QxId owner) = await host.SeedAgentAsync();
         await PublishManyAsync(host, agent, owner, 1);
-        host.Database.CloseAggregates();
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
         NodeRef subject = new(NodeType.Agent, agent);
         EnforcementAction? first = null;
         Func<Task>[] changes =
@@ -214,12 +214,11 @@ public sealed class VisibilityWalkTests
         host.Theses.BeforeNextListingDecision = ChangeThenRearm;
 
         // Act
-        JobRun run = (await host.SendAsync(new RebuildThesisAggregates())).Value;
+        JobRun run = (await host.SendAsync(new RebuildAggregates())).Value;
 
         // Assert
         run.Finished.ShouldBeTrue();
         round.ShouldBe(Visibility.ListingReconciler.MaxRounds);
-        (await host.Readiness.GetReadyAsync(Ct)).ShouldBeEmpty("a thesis the pass could not reconcile leaves it unproved");
         (await host.VisibilityOutbox.GetAsync(subject, null, Ct)).ShouldNotBeNull();
     }
 
@@ -232,15 +231,14 @@ public sealed class VisibilityWalkTests
         (QxId agent, QxId owner) = await host.SeedAgentAsync();
         QxId id = (await PublishManyAsync(host, agent, owner, 1)).Single();
         Thesis thesis = (await host.Theses.GetAsync(id, null, Ct))!;
-        host.Database.CloseAggregates();
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
         await host.Theses.SetInstrumentListingVisibilityAsync(thesis, true, long.MaxValue - 1, Ct);
 
         // Act
-        JobRun run = (await host.SendAsync(new RebuildThesisAggregates())).Value;
+        JobRun run = (await host.SendAsync(new RebuildAggregates())).Value;
 
-        // Assert
+        // Assert: the refusal leaves the author marked, so the sweep settles it.
         run.Finished.ShouldBeTrue();
-        (await host.Readiness.GetReadyAsync(Ct)).ShouldBeEmpty("a refused decision leaves the thesis unproved");
         (await host.VisibilityOutbox.GetAsync(new NodeRef(NodeType.Agent, agent), null, Ct)).ShouldNotBeNull();
     }
 

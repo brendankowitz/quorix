@@ -38,31 +38,6 @@ public interface ILearningEvidenceStore
     /// </summary>
     Task<LearningEvidenceTally?> GetTallyAsync(QxId learningId, string contextHash, DateTimeOffset asOf, CancellationToken cancellationToken);
 
-    /// <summary>
-    /// The learning's completeness mark: null when nothing vouched for its tallies (they are then not authoritative,
-    /// whatever the family's readiness); consistent once the learning aggregates rebuild recorded every evidence link,
-    /// or the learning was proposed with its tallies complete, in the reset epoch the mark carries; not consistent when
-    /// they are in doubt (a link or the rebuild found a retrospective linked with both stances, or the rebuild failed
-    /// on the learning). Kept with the tallies, so clearing the aggregates clears the mark.
-    /// </summary>
-    Task<LearningMark?> GetMarkAsync(QxId learningId, CancellationToken cancellationToken);
-
-    /// <summary>
-    /// Marks the learning's tallies in doubt as found at <paramref name="at"/>. Always written: only
-    /// <see cref="MarkConsistentAsync"/> from a verification begun after it clears it.
-    /// </summary>
-    Task MarkInconsistentAsync(QxId learningId, DateTimeOffset at, CancellationToken cancellationToken);
-
-    /// <summary>
-    /// Marks the learning's tallies complete in reset epoch <paramref name="epoch"/>, unless they were marked in doubt
-    /// at or after <paramref name="verifiedSince"/>, when the verification behind this call began: a doubt found while it
-    /// ran, which it may not have seen, is kept. Pass <see cref="DateTimeOffset.MinValue"/> to never replace a doubt. A
-    /// consistent mark of a later epoch is kept too, so a delayed write from before a reset never downgrades the mark a
-    /// pass after it wrote. Returns true when the stored mark is now consistent in <paramref name="epoch"/>. Conditional
-    /// on the mark read, so a concurrent doubt is never overwritten.
-    /// </summary>
-    Task<bool> MarkConsistentAsync(QxId learningId, DateTimeOffset verifiedSince, long epoch, CancellationToken cancellationToken);
-
     /// <summary>One page of the context hashes the learning has a tally in, in a stable order.</summary>
     /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
     Task<Page<string>> ListContextsAsync(QxId learningId, int limit, string? continuationToken, CancellationToken cancellationToken);

@@ -5,7 +5,6 @@ using Azure;
 using Azure.Data.Tables;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
-using Quorix.Application.Aggregates;
 using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.ReplayAcceptedWrite;
@@ -90,8 +89,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Content,
             storage.Learnings,
             new Projector(storage.Edges, storage.Due, listings),
-            listings,
-            new LearningStateService(storage.Learnings, storage.LearningEvidence, storage.Content, standing, storage.Enforcement, storage.VisibilityOutbox, new AggregateReadiness(storage.Readiness, clock), clock, NullLogger<LearningStateService>.Instance),
+            new LearningStateService(storage.Learnings, storage.LearningEvidence, storage.Content, standing, storage.Enforcement, storage.VisibilityOutbox, clock, NullLogger<LearningStateService>.Instance),
             storage.Log,
             storage.Accepted,
             enforcement,

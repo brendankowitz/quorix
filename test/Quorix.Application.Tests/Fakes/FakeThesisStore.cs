@@ -47,22 +47,7 @@ internal sealed class FakeThesisStore : IThesisStore
 
     public IReadOnlyCollection<Thesis> AllVersions { get { lock (_gate) { return [.. _versions.Values.Select(v => v.Thesis)]; } } }
 
-    /// <summary>Runs once before the next publish, as a reader racing a home write sees storage just before it lands.</summary>
-    public Func<Task>? BeforeNextPublish { get; set; }
-
-    public async Task<WriteOutcome> PublishAsync(Thesis thesis, ContentHash hash, CancellationToken cancellationToken)
-    {
-        Func<Task>? before = BeforeNextPublish;
-        BeforeNextPublish = null;
-        if (before is not null)
-        {
-            await before();
-        }
-
-        return Publish(thesis, hash);
-    }
-
-    private WriteOutcome Publish(Thesis thesis, ContentHash hash)
+    public Task<WriteOutcome> PublishAsync(Thesis thesis, ContentHash hash, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
@@ -70,17 +55,17 @@ internal sealed class FakeThesisStore : IThesisStore
             if (ConflictNextPublish)
             {
                 ConflictNextPublish = false;
-                return WriteOutcome.Conflict;
+                return Task.FromResult(WriteOutcome.Conflict);
             }
 
             if (_versions.TryGetValue(thesis.Ref, out (Thesis Thesis, ContentHash Hash) existing))
             {
-                return existing.Hash == hash ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict;
+                return Task.FromResult(existing.Hash == hash ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict);
             }
 
             _versions[thesis.Ref] = (thesis, hash);
             _listedAt.TryAdd(thesis.Id, Clock.GetUtcNow());
-            return WriteOutcome.Created;
+            return Task.FromResult(WriteOutcome.Created);
         }
     }
 
@@ -250,17 +235,6 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    /// <summary>How many times <see cref="ListAwaitingRetrospectiveUnindexedAsync"/> read an agent's whole list.</summary>
-    public int UnindexedReads => Volatile.Read(ref _unindexedReads);
-
-    private int _unindexedReads;
-
-    public async Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveUnindexedAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken)
-    {
-        Interlocked.Increment(ref _unindexedReads);
-        return (await ListAwaitingRetrospectiveAsync(agentId, asOf, int.MaxValue - 1, null, cancellationToken)).Items;
-    }
-
     public async Task<RetrospectiveDue?> GetAwaitingRetrospectiveAsync(VersionRef thesis, DateTimeOffset asOf, CancellationToken cancellationToken)
     {
         Thesis? stored = await GetAsync(thesis.Id, thesis.Version, cancellationToken);
@@ -271,19 +245,6 @@ internal sealed class FakeThesisStore : IThesisStore
 
         Page<RetrospectiveDue> all = await ListAwaitingRetrospectiveAsync(stored.AgentId, asOf, int.MaxValue, null, cancellationToken);
         return all.Items.FirstOrDefault(d => d.Thesis == thesis);
-    }
-
-    /// <summary>Reviews the tests record; <see cref="ListReviewedSinceAsync"/> lists them.</summary>
-    public List<RetrospectiveReview> Reviews { get; } = [];
-
-    public Task<Page<RetrospectiveReview>> ListReviewedSinceAsync(QxId agentId, DateTimeOffset since, int limit, string? continuationToken, CancellationToken cancellationToken)
-    {
-        lock (_gate)
-        {
-            IEnumerable<RetrospectiveReview> reviewed = Reviews
-                .Where(r => r.ReviewedAt >= since && _versions.TryGetValue(r.Thesis, out (Thesis Thesis, ContentHash Hash) v) && v.Thesis.AgentId == agentId);
-            return Task.FromResult(FakePaging.Read(reviewed.Select(r => (Key(r.ReviewedAt, r.Thesis), r)), limit, continuationToken));
-        }
     }
 
     /// <summary>When positive, the next that many thesis ID pages come back empty with a token that resumes where they began.</summary>
@@ -311,8 +272,6 @@ internal sealed class FakeThesisStore : IThesisStore
             return Task.FromResult(FakePaging.Read(_versions.Keys.Select(v => v.Id).Distinct().Select(id => (id.ToString(), id)), limit, continuationToken));
         }
     }
-
-    public Task RepairRetrospectiveIndexAsync(VersionRef thesis, CancellationToken cancellationToken) => Task.CompletedTask;
 
     private static string Key(DateTimeOffset at, VersionRef thesis) =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{at.UtcTicks:D19}:{thesis.Id}:{thesis.Version:D6}");

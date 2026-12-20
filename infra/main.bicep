@@ -561,11 +561,14 @@ resource claimAgent 'Microsoft.App/jobs@2025-01-01' = {
   ]
 }
 
-// Started by an operator, never on a schedule: the rebuild path of the per-thesis projections (track-record tallies,
-// owner direction summaries, owed-retrospective index). Run it until it logs finished: True.
-resource thesisAggregatesRebuild 'Microsoft.App/jobs@2025-01-01' = {
+// Started by an operator, never on a schedule, and deliberately not safe under live traffic: the aggregates rebuild
+// clears every maintained aggregate and recomputes it from the source rows, and refuses to start unless publishing
+// is paused. Start it with its arguments replaced by `job publishing-pause` first (agent writes then answer 503
+// publishing_paused), let the accepted and visibility queues drain, start it as deployed until it logs finished: True
+// (each run resumes where the last stopped), then start it with `job publishing-resume`.
+resource aggregatesRebuild 'Microsoft.App/jobs@2025-01-01' = {
   // Container Apps job names are at most 32 characters.
-  name: '${name}-thesis-agg-rebuild'
+  name: '${name}-aggregates-rebuild'
   location: location
   identity: identity
   properties: {
@@ -587,94 +590,7 @@ resource thesisAggregatesRebuild 'Microsoft.App/jobs@2025-01-01' = {
           image: workersImage
           args: [
             'job'
-            'thesis-aggregates-rebuild'
-          ]
-          resources: {
-            cpu: cpu
-            memory: memory
-          }
-          env: workersEnv
-        }
-      ]
-    }
-  }
-  dependsOn: [
-    storageAccess
-    queues
-  ]
-}
-
-// Started by an operator, never on a schedule: the rebuild path of the learning evidence tallies and states. Run it
-// until it logs finished: True.
-resource learningAggregatesRebuild 'Microsoft.App/jobs@2025-01-01' = {
-  // Container Apps job names are at most 32 characters.
-  name: '${name}-learning-agg-rebuild'
-  location: location
-  identity: identity
-  properties: {
-    environmentId: environment.id
-    configuration: {
-      triggerType: 'Manual'
-      replicaTimeout: 1800
-      replicaRetryLimit: 0
-      manualTriggerConfig: {
-        parallelism: 1
-        replicaCompletionCount: 1
-      }
-      registries: registries
-    }
-    template: {
-      containers: [
-        {
-          name: 'job'
-          image: workersImage
-          args: [
-            'job'
-            'learning-aggregates-rebuild'
-          ]
-          resources: {
-            cpu: cpu
-            memory: memory
-          }
-          env: workersEnv
-        }
-      ]
-    }
-  }
-  dependsOn: [
-    storageAccess
-    queues
-  ]
-}
-
-// Started by an operator, never on a schedule: closes every aggregate family, then (when run again after the hold it
-// logs) clears the aggregates, so both rebuild jobs recompute them from the source rows. Run it until it logs
-// finished: True, then run the two rebuild jobs.
-resource aggregatesReset 'Microsoft.App/jobs@2025-01-01' = {
-  // Container Apps job names are at most 32 characters.
-  name: '${name}-aggregates-reset'
-  location: location
-  identity: identity
-  properties: {
-    environmentId: environment.id
-    configuration: {
-      triggerType: 'Manual'
-      replicaTimeout: 1800
-      replicaRetryLimit: 0
-      manualTriggerConfig: {
-        parallelism: 1
-        replicaCompletionCount: 1
-      }
-      registries: registries
-    }
-    template: {
-      containers: [
-        {
-          name: 'job'
-          image: workersImage
-          args: [
-            'job'
-            'aggregates-reset'
+            'aggregates-rebuild'
           ]
           resources: {
             cpu: cpu

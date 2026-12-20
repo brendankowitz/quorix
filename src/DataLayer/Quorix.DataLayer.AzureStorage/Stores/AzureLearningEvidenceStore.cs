@@ -23,9 +23,6 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
 {
     private const int MaxAttempts = 8;
 
-    // In a learning's partition: its tallies are complete (the rebuild recorded every link).
-    private const string RebuiltRow = "rb";
-
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
 
     public async Task<AggregateWrite> ApplyAsync(EvidenceDecision decision, CancellationToken cancellationToken)
@@ -101,67 +98,6 @@ public sealed class AzureLearningEvidenceStore(StorageTables tables) : ILearning
             {
                 throw new InvalidOperationException($"The evidence of learning {learningId} kept changing while its tally was read; read it again.");
             }
-        }
-    }
-
-    public async Task<LearningMark?> GetMarkAsync(QxId learningId, CancellationToken cancellationToken) =>
-        await _tables.Aggregates.GetAsync(Partition(learningId), RebuiltRow, cancellationToken) is { } row
-            ? new LearningMark(row.GetBoolean("ok") == true, row.GetInt64("e") ?? 0)
-            : null;
-
-    public async Task MarkInconsistentAsync(QxId learningId, DateTimeOffset at, CancellationToken cancellationToken)
-    {
-        string partition = Partition(learningId);
-        for (int attempt = 1; ; attempt++)
-        {
-            TableEntity? row = await _tables.Aggregates.GetAsync(partition, RebuiltRow, cancellationToken);
-            if (row?.GetBoolean("ok") == false && Values.OptionalTime(row, "t") >= at)
-            {
-                return;
-            }
-
-            if (await _tables.Aggregates.TrySubmitAsync([Save(new TableEntity(partition, RebuiltRow) { ["ok"] = false, ["t"] = Values.Ticks(at) }, row)], cancellationToken))
-            {
-                return;
-            }
-
-            ThrowIfExhausted(attempt, learningId);
-        }
-    }
-
-    public async Task<bool> MarkConsistentAsync(QxId learningId, DateTimeOffset verifiedSince, long epoch, CancellationToken cancellationToken)
-    {
-        string partition = Partition(learningId);
-        for (int attempt = 1; ; attempt++)
-        {
-            TableEntity? row = await _tables.Aggregates.GetAsync(partition, RebuiltRow, cancellationToken);
-            if (row?.GetBoolean("ok") == false && (Values.OptionalTime(row, "t") ?? DateTimeOffset.MaxValue) >= verifiedSince)
-            {
-                return false;
-            }
-
-            if (row?.GetBoolean("ok") == true && (row.GetInt64("e") ?? 0) > epoch)
-            {
-                // Marked in a later epoch (a pass begun after a reset finished first): a delayed write from before the
-                // reset never downgrades it.
-                return false;
-            }
-
-            if ((row?.GetBoolean("ok") == true && row.GetInt64("e") == epoch)
-                || await _tables.Aggregates.TrySubmitAsync([Save(new TableEntity(partition, RebuiltRow) { ["ok"] = true, ["e"] = epoch }, row)], cancellationToken))
-            {
-                return true;
-            }
-
-            ThrowIfExhausted(attempt, learningId);
-        }
-    }
-
-    private static void ThrowIfExhausted(int attempt, QxId learningId)
-    {
-        if (attempt >= MaxAttempts)
-        {
-            throw new InvalidOperationException($"The completeness mark of learning {learningId} kept changing; it is written again by the next rebuild.");
         }
     }
 

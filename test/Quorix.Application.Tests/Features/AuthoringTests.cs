@@ -41,7 +41,7 @@ public sealed class AuthoringTests
     }
 
     [Fact]
-    public async Task GivenARevisionStoredButNotProjected_WhenItsProjectionIsDelayedPastTheAbandonWindow_ThenItsAnnouncedSideStaysUntilReconciled()
+    public async Task GivenARevisionStoredButNotProjected_WhenItsProjectionIsDelayed_ThenThePreviousSideShowsUntilTheReplayReconcilesIt()
     {
         // Arrange: a BUY thesis, revised to SELL; the revision's home write lands but its projection fails.
         using TestHost host = new();
@@ -56,13 +56,15 @@ public sealed class AuthoringTests
 
         // Act
         host.Time.Advance(Quorix.Application.Features.ReplayAcceptedWrite.ReplayAcceptedWriteHandler.AbandonAfter + TimeSpan.FromMinutes(1));
-        OwnerDirections delayed = await host.Directions.GetOwnerAsync(TestHost.Ko, ownerId, host.Time.GetUtcNow(), ct);
+        OwnerDirections delayed = await host.Directions.GetOwnerAsync(TestHost.Ko, ownerId, ct);
         (await host.SendAsync(new Quorix.Application.Features.ReplayAcceptedWrite.ReplayAcceptedWrite(revision))).IsSuccess.ShouldBeTrue();
-        OwnerDirections reconciled = await host.Directions.GetOwnerAsync(TestHost.Ko, ownerId, host.Time.GetUtcNow(), ct);
+        OwnerDirections reconciled = await host.Directions.GetOwnerAsync(TestHost.Ko, ownerId, ct);
 
         // Assert
         (await host.Theses.GetAsync(first.Node.Id, 2, ct)).ShouldNotBeNull("the home write landed");
-        delayed.BothSidesAt(host.Time.GetUtcNow()).ShouldBeTrue("a stored version's side is held until it is reconciled, however late");
+        // The direction summary follows projections only: until the replay lands, the BUY version's side is what shows.
+        delayed.BullUntil.ShouldNotBeNull();
+        delayed.BearUntil.ShouldBeNull();
         reconciled.BullUntil.ShouldBeNull("reconciling the SELL version replaces the BUY side");
         reconciled.BearUntil.ShouldNotBeNull();
     }

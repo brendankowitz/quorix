@@ -8,8 +8,7 @@ namespace Quorix.DataLayer.AzureStorage;
 
 /// <summary>
 /// Creates every table, the transparency-log container and the accepted and visibility queues (each with its poison queue)
-/// if they do not exist. Idempotent; the host runs it once at startup before serving traffic. It never marks an
-/// aggregate family ready: only a completed rebuild pass does (<see cref="Domain.Storage.IAggregateReadinessStore"/>).
+/// if they do not exist. Idempotent; the host runs it once at startup before serving traffic.
 /// </summary>
 public sealed class AzureStorageInitializer(AzureStorageClients clients, StorageTables tables, AzureStorageOptions options, AzureAcceptedQueue acceptedQueue, AzureVisibilityQueue visibilityQueue)
 {

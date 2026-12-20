@@ -2,7 +2,6 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
-using Quorix.Application.Aggregates;
 using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
@@ -27,7 +26,7 @@ public sealed class GetPriorArtHandler(
     InstrumentDirectory directory,
     PlatformContext contexts,
     PublicTheses theses,
-    TrackRecordReader trackRecords,
+    ITrackRecordStore trackRecords,
     AgentNodes nodes,
     IStrategyStore strategies,
     ILearningStore learnings,
@@ -215,7 +214,7 @@ public sealed class GetPriorArtHandler(
     }
 
     // A visible learning and its status in the requested context, from its maintained tally evaluated now; null when
-    // it is hidden, or while its tally may be incomplete, so no status there can be given.
+    // it is hidden.
     private async Task<(Learning Learning, AgentNode Node, LearningStatus Here)?> JudgeAsync(QxId learningId, Context context, CancellationToken cancellationToken) =>
         await nodes.GetAsync(new NodeRef(NodeType.Learning, learningId), cancellationToken) is { } node
         && await learnings.GetAsync(learningId, cancellationToken) is { } learning
