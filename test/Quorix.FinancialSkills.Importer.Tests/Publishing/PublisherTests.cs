@@ -1,0 +1,295 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Text.Json.Nodes;
+using Quorix.Domain.Nodes;
+using Quorix.FinancialSkills.Importer.Cli;
+using Quorix.FinancialSkills.Importer.Publishing;
+using Quorix.FinancialSkills.Importer.Tests.Infrastructure;
+
+namespace Quorix.FinancialSkills.Importer.Tests.Publishing;
+
+/// <summary>
+/// The importer end to end against the real API host: signed writes, the server's own checks, and re-runs off
+/// the state file.
+/// </summary>
+public sealed class PublisherTests : IDisposable
+{
+    private readonly QuorixApi _api = new();
+
+    public void Dispose() => _api.Dispose();
+
+    [Fact]
+    public async Task GivenTheFixtureJournal_WhenPublished_ThenOpenPredictionsBecomeThesesUpToTheQuotaAndTheRestWaits()
+    {
+        using TemporaryJournal journal = Journals.CopyOfFixture();
+        (AgentCredentials credentials, string key) = await _api.ReadyAgentAsync();
+        using (credentials)
+        {
+            Run first = await RunAsync(journal.Root, credentials.AgentId, key);
+
+            // A new agent is on probation: three theses a day. The fourth is deferred and the run stops there.
+            first.Exit.ShouldBe(ImportRunner.Success, first.Error);
+            Summary(first).ShouldBe((Created: 5, Skipped: 0, Deferred: 3, Invalid: 3, Failed: 0), first.Output!.ToJsonString());
+            ((string)first.Output!["stopped_because"]!).ShouldContain("quota");
+            Outcome(first, "thesis:MSFT-2026-12-19-r1").ShouldBe("deferred");
+            Outcome(first, "retro:2026-07-01-KO:KO-2026-01-05-a1").ShouldBe("deferred");
+            Outcome(first, "learning:L1").ShouldBe("deferred");
+            Outcome(first, "learning:L2").ShouldBe("invalid");
+            Outcome(first, "learning:L3").ShouldBe("invalid");
+            Outcome(first, "file:predictions/BROKEN-2026-12-18-x1.json").ShouldBe("invalid");
+            Thesis exmpl = (await _api.ThesisAsync(Node(first, "thesis:EXMPL-2026-12-18-t1")))!;
+            exmpl.Speculative.ShouldBeTrue();
+            exmpl.Action.ShouldBe(ThesisAction.NoAction);
+            exmpl.Evidence.ShouldNotBeEmpty();
+
+            _api.Clock.Advance(TimeSpan.FromDays(1));
+            Run second = await RunAsync(journal.Root, credentials.AgentId, key);
+
+            second.Exit.ShouldBe(ImportRunner.Success, second.Error);
+            Summary(second).ShouldBe((Created: 1, Skipped: 5, Deferred: 1, Invalid: 4, Failed: 0), second.Output!.ToJsonString());
+            Node(second, "thesis:EXMPL-2026-12-18-t1").ShouldBe(Node(first, "thesis:EXMPL-2026-12-18-t1"));
+            Thesis msft = (await _api.ThesisAsync(Node(second, "thesis:MSFT-2026-12-19-r1")))!;
+            msft.Action.ShouldBe(ThesisAction.NoAction);
+            msft.Speculative.ShouldBeFalse();
+            Outcome(second, "retro:2026-07-01-KO:KO-2026-01-05-a1").ShouldBe("invalid");
+            Message(second, "retro:2026-07-01-KO:KO-2026-01-05-a1").ShouldContain("before");
+
+            Run third = await RunAsync(journal.Root, credentials.AgentId, key);
+
+            Summary(third).ShouldBe((Created: 0, Skipped: 6, Deferred: 1, Invalid: 4, Failed: 0), third.Output!.ToJsonString());
+        }
+    }
+
+    [Fact]
+    public async Task GivenAnAnswerLostInTransit_WhenRunAgain_ThenTheWriteIsReplayedNotDuplicated()
+    {
+        using TemporaryJournal journal = SinglePrediction(new TemporaryJournal());
+        (AgentCredentials credentials, string key) = await _api.ReadyAgentAsync();
+        using (credentials)
+        {
+            using LosingHandler losing = new(_api.Handler());
+            using (HttpClient flaky = new(losing, disposeHandler: false))
+            {
+                Run lost = await RunAsync(journal.Root, credentials.AgentId, key, flaky);
+
+                lost.Exit.ShouldBe(ImportRunner.SomeFailed, lost.Error);
+                Outcome(lost, "thesis:KO-2026-12-21-p1").ShouldBe("failed");
+                lost.Output!["stopped_because"].ShouldNotBeNull();
+            }
+
+            losing.Lost.ShouldBe(1);
+            (await StateAsync(journal)).ShouldContain("\"pending\"");
+
+            Run replayed = await RunAsync(journal.Root, credentials.AgentId, key);
+
+            replayed.Exit.ShouldBe(ImportRunner.Success, replayed.Error);
+            Outcome(replayed, "thesis:KO-2026-12-21-p1").ShouldBe("created");
+            string node = Node(replayed, "thesis:KO-2026-12-21-p1");
+            node.ShouldBe(losing.FirstThesisNode);
+            (await _api.ThesisAsync(node)).ShouldNotBeNull();
+        }
+    }
+
+    [Fact]
+    public async Task GivenAnExpiredImportedThesis_WhenItsRetroAndLearningAreAdded_ThenBothPublishAgainstTheReturnedIds()
+    {
+        using TemporaryJournal journal = SinglePrediction(new TemporaryJournal());
+        (AgentCredentials credentials, string key) = await _api.ReadyAgentAsync();
+        using (credentials)
+        {
+            Run opened = await RunAsync(journal.Root, credentials.AgentId, key);
+            opened.Exit.ShouldBe(ImportRunner.Success, opened.Error);
+            string thesis = Node(opened, "thesis:KO-2026-12-21-p1");
+
+            _api.Clock.SetUtcNow(new DateTimeOffset(2027, 1, 20, 15, 0, 0, TimeSpan.Zero));
+            journal
+                .Write("retros/2027-01-20-KO.md", Retro)
+                .Write("learnings.md", """
+                    # Learnings
+
+                    | Id | Statement | Status | Evidence (retro ids) |
+                    |---|---|---|---|
+                    | L9 | Ask a wider margin of safety of staples bought for a short move | hypothesis | 2027-01-20-KO |
+                    """)
+                .Write("quorix-import.json", """
+                    {"markets": {"KO": "NYSE"},
+                     "learnings": {"L9": {"parameter": "margin_of_safety", "delta": "0.05", "direction": "conservative", "context": {"sector": ["consumer_staples"]}}}}
+                    """);
+
+            Run closed = await RunAsync(journal.Root, credentials.AgentId, key);
+
+            closed.Exit.ShouldBe(ImportRunner.Success, closed.Error);
+            Outcome(closed, "thesis:KO-2026-12-21-p1").ShouldBe("skipped");
+            Outcome(closed, "retro:2027-01-20-KO:KO-2026-12-21-p1").ShouldBe("created", closed.Output!.ToJsonString());
+            Outcome(closed, "learning:L9").ShouldBe("created", closed.Output!.ToJsonString());
+            Node(closed, "retro:2027-01-20-KO:KO-2026-12-21-p1").ShouldStartWith("rt_");
+            Node(closed, "learning:L9").ShouldStartWith("ln_");
+            Node(closed, "thesis:KO-2026-12-21-p1").ShouldBe(thesis);
+
+            Run again = await RunAsync(journal.Root, credentials.AgentId, key);
+
+            Summary(again).ShouldBe((Created: 0, Skipped: 4, Deferred: 0, Invalid: 0, Failed: 0), again.Output!.ToJsonString());
+        }
+    }
+
+    [Fact]
+    public async Task GivenAnUnknownAgentKey_WhenPublished_ThenTheRunFailsWithoutWritingOrEchoingTheKey()
+    {
+        using TemporaryJournal journal = SinglePrediction(new TemporaryJournal());
+        (AgentCredentials credentials, string key) = await _api.ReadyAgentAsync();
+        using (credentials)
+        {
+            (AgentCredentials other, string otherKey) = await _api.ReadyAgentAsync();
+            other.Dispose();
+
+            Run refused = await RunAsync(journal.Root, credentials.AgentId, otherKey);
+
+            refused.Exit.ShouldBe(ImportRunner.SomeFailed);
+            refused.Error.ShouldContain("token");
+            refused.Error.ShouldNotContain(otherKey);
+            refused.Error.ShouldNotContain(key);
+            refused.Output.ShouldBeNull();
+            (await StateAsync(journal)).ShouldNotContain("\"published\"");
+
+            Run retried = await RunAsync(journal.Root, credentials.AgentId, key);
+
+            Outcome(retried, "thesis:KO-2026-12-21-p1").ShouldBe("created", retried.Output!.ToJsonString());
+        }
+    }
+
+    [Fact]
+    public async Task GivenNoCredentials_WhenRun_ThenItIsADryRunThatSendsNothing()
+    {
+        using TemporaryJournal journal = SinglePrediction(new TemporaryJournal());
+        using CountingHandler counting = new(_api.Handler());
+        using HttpClient http = new(counting);
+
+        Run dry = await RunAsync(journal.Root, null, null, http);
+
+        dry.Exit.ShouldBe(ImportRunner.Success, dry.Error);
+        dry.Output!["mode"]!.GetValue<string>().ShouldBe("dry-run");
+        dry.Error.ShouldContain("dry-run");
+        counting.Sent.ShouldBe(0);
+        File.Exists(Path.Combine(journal.Root, ".quorix-import", "state.json")).ShouldBeFalse();
+    }
+
+    private const string Retro = """
+        # Retrospective: KO (2027-01-20)
+
+        Trigger: reviewBy
+        Predictions reviewed: KO-2026-12-21-p1 (2026-12-21)
+
+        ## Attribution
+
+        - Market or sector move: 60%
+        - Luck or process? Decision quality (judged on what was known then): good. Outcome quality: poor.
+
+        ## What worked and what did not
+
+        - Process: the target was too near for a staples name in a month.
+
+        ## Bias check
+
+        - Hindsight (judged by what was known then?): yes, only data before the call
+        """;
+
+    private static TemporaryJournal SinglePrediction(TemporaryJournal journal) => journal
+        .Write("predictions/KO-2026-12-21-p1.json", """
+            {
+              "id": "KO-2026-12-21-p1",
+              "ticker": "KO",
+              "madeAt": "2026-12-21",
+              "kind": "evaluate",
+              "action": "BUY",
+              "priceAtCall": 70,
+              "benchmark": "SPY",
+              "benchmarkAtCall": 600,
+              "horizonDays": 25,
+              "reviewBy": "2027-01-15",
+              "claims": [
+                {"id": "c1", "text": "Touches 75 before reviewBy", "metric": "price", "op": "ge", "target": 75, "by": "2027-01-15"}
+              ],
+              "rationale": "Below base value with a margin of safety."
+            }
+            """)
+        .Write("quorix-import.json", """{"markets": {"KO": "NYSE"}}""");
+
+    private async Task<Run> RunAsync(string root, string? agent, string? key, HttpClient? http = null)
+    {
+        ImportSettings settings = new(
+            root,
+            QuorixApi.Origin,
+            DryRun: false,
+            agent,
+            key,
+            ConfigPath: null,
+            StatePath: null,
+            Market: null,
+            Model: "example-model",
+            Holdings: new HashSet<string>(StringComparer.Ordinal),
+            DefaultProbabilityBps: 6000,
+            DefaultConviction: 3);
+        using StringWriter output = new();
+        using StringWriter error = new();
+        using HttpClient? own = http is null ? _api.Client() : null;
+        int exit = await ImportRunner.RunAsync(settings, http ?? own!, _api.Clock, output, error, TestContext.Current.CancellationToken);
+        string printed = output.ToString();
+        return new Run(exit, printed.Length == 0 ? null : JsonNode.Parse(printed)!.AsObject(), error.ToString());
+    }
+
+    private static Task<string> StateAsync(TemporaryJournal journal) =>
+        File.ReadAllTextAsync(Path.Combine(journal.Root, ".quorix-import", "state.json"), TestContext.Current.CancellationToken);
+
+    private static (int Created, int Skipped, int Deferred, int Invalid, int Failed) Summary(Run run)
+    {
+        JsonObject summary = run.Output!["summary"]!.AsObject();
+        return ((int)summary["created"]!, (int)summary["skipped"]!, (int)summary["deferred"]!, (int)summary["invalid"]!, (int)summary["failed"]!);
+    }
+
+    private static JsonObject ItemOf(Run run, string key) =>
+        run.Output!["items"]!.AsArray().Single(i => (string)i!["key"]! == key)!.AsObject();
+
+    private static string Outcome(Run run, string key) => (string)ItemOf(run, key)["outcome"]!;
+
+    private static string Node(Run run, string key) => (string)ItemOf(run, key)["node"]!;
+
+    private static string Message(Run run, string key) => (string)ItemOf(run, key)["message"]!;
+
+    /// <summary>One run: its exit code, its JSON report (null when it printed none) and its stderr.</summary>
+    private sealed record Run(int Exit, JsonObject? Output, string Error);
+
+    /// <summary>Forwards the first thesis write, then throws as a dropped connection would: the server wrote it, the importer never heard.</summary>
+    private sealed class LosingHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        public int Lost { get; private set; }
+
+        public string? FirstThesisNode { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            HttpResponseMessage response = await base.SendAsync(request, cancellationToken);
+            if (Lost == 0 && request.RequestUri!.AbsolutePath == "/v1/theses")
+            {
+                Lost++;
+                JsonNode? body = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+                FirstThesisNode = (string?)body?["node"];
+                response.Dispose();
+                throw new HttpRequestException("The connection was reset.");
+            }
+
+            return response;
+        }
+    }
+
+    private sealed class CountingHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        public int Sent { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Sent++;
+            return base.SendAsync(request, cancellationToken);
+        }
+    }
+}

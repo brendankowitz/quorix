@@ -6,6 +6,12 @@
     <RootNamespace>Quorix.FinancialSkills.Importer</RootNamespace>
   </PropertyGroup>
 
+  <!-- Ed25519 signs token assertions and requests (the BCL has none); see docs/adr/adr-2612-agent-tokens-and-ed25519.md. -->
+  <ItemGroup>
+    <PackageReference Include="NSec.Cryptography" />
+    <PackageReference Include="System.CommandLine" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="../../src/Core/Quorix.Domain/Quorix.Domain.csproj" />
   </ItemGroup>

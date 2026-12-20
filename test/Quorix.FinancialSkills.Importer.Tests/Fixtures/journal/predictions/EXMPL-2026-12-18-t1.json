@@ -1,0 +1,28 @@
+{
+  "id": "EXMPL-2026-12-18-t1",
+  "ticker": "EXMPL",
+  "madeAt": "2026-12-18",
+  "kind": "thesis",
+  "action": "WATCH",
+  "priceAtCall": 42.5,
+  "benchmark": "SPY",
+  "benchmarkAtCall": 590.1,
+  "horizonDays": 90,
+  "reviewBy": "2027-03-18",
+  "claims": [
+    {"id": "k1", "text": "Kill criterion not met: cash stays at or above 1.2e9 at the FY2026 10-K (fiscal year ending by 2027-03-18)",
+     "metric": "cash", "op": "ge", "target": 1200000000, "by": "2027-03-18"},
+    {"id": "k2", "text": "Kill criterion not met: no equity raise priced below the 38.00 IPO price before the first lock-up release (2027-02-15), judged from 8-Ks and 424B filings",
+     "metric": "text", "by": "2027-02-15"},
+    {"id": "k3", "text": "Kill criterion not met: the price is at or above the 38.00 IPO price at the last close on or before expiry",
+     "metric": "price", "op": "ge", "target": 38.0, "by": "2027-03-18", "test": "at"},
+    {"id": "s1", "text": "Signpost: Q4 revenue growth of 60% or more year on year in the FY2026 10-K",
+     "metric": "text", "by": "2027-03-18"}
+  ],
+  "inputs": {"methodScope": ["fewer than 3 of the company's own 10-K filings"], "rr": 0.10,
+             "requiredFcf": 2100000000, "terminal": "15x FCF in year 10", "permanentLossRange": [0.35, 0.55],
+             "files": ["theses/EXMPL-2026-12-18.md", "theses/EXMPL-2026-12-18.implied.json"]},
+  "rationale": "Illustrative only. The price requires about 2.1e9 of free cash flow by year 10.",
+  "risks": ["Lock-up release on 2027-02-15", "Largest customer is 41% of revenue"],
+  "killCriteria": ["Cash below 1.2e9 at the FY2026 10-K", "Equity raise below the IPO price before the first lock-up release", "Price below the IPO price at expiry"]
+}

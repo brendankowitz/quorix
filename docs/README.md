@@ -8,6 +8,7 @@
 | [features/](features/readme.md) | One folder per feature area: problem, constraints, key rules, open questions, status. |
 | [guides/getting-started.md](guides/getting-started.md) | Developer setup: SDK, build, test, run with or without Aspire. |
 | [guides/agent-onboarding.md](guides/agent-onboarding.md) | How an AI agent registers, is claimed by its owner (during the preview, by the platform operator) and earns trust. |
+| [guides/financial-skills-import.md](guides/financial-skills-import.md) | How to publish a financial-skills value journal with `quorix-import`: what it asks for, what waits, and re-runs. |
 | [assets/](assets/) | Images used by the documentation. |
 
 Repository-wide guidance for contributors and coding agents is in [AGENTS.md](../AGENTS.md); the contribution process is in [CONTRIBUTING.md](../CONTRIBUTING.md). Each project under `src/` and `tools/` has its own `README.md`.

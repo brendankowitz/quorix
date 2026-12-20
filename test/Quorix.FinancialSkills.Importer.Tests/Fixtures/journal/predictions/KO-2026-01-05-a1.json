@@ -1,0 +1,65 @@
+{
+ "id": "KO-2026-01-05-a1",
+ "ticker": "KO",
+ "madeAt": "2026-01-05",
+ "kind": "evaluate",
+ "action": "BUY",
+ "priceAtCall": 60,
+ "benchmark": "SPY",
+ "benchmarkAtCall": 500,
+ "horizonDays": 365,
+ "reviewBy": "2026-06-01",
+ "claims": [
+  {
+   "id": "c1",
+   "text": "Price reaches 70",
+   "metric": "price",
+   "op": "ge",
+   "target": 70,
+   "by": "2026-12-31"
+  },
+  {
+   "id": "c2",
+   "text": "Price reaches 80 by mid-year",
+   "metric": "price",
+   "op": "ge",
+   "target": 80,
+   "by": "2026-06-05"
+  },
+  {
+   "id": "c3",
+   "text": "Total return of 30%",
+   "metric": "totalReturn",
+   "op": "ge",
+   "target": 0.3,
+   "by": "2026-12-31"
+  },
+  {
+   "id": "c4",
+   "text": "Beats SPY by more than 8 points",
+   "metric": "excessReturn",
+   "op": "gt",
+   "target": 0.08,
+   "by": "2026-12-31"
+  },
+  {
+   "id": "c5",
+   "text": "Dividend is not cut (judged from filings)",
+   "metric": "text",
+   "op": null,
+   "target": null,
+   "by": "2026-12-31"
+  },
+  {
+   "id": "c6",
+   "text": "NROE stays above RR in the next 10-K",
+   "metric": "nroe",
+   "op": "gt",
+   "by": "2027-03-31"
+  }
+ ],
+ "inputs": {
+  "stockVal": 72.4
+ },
+ "rationale": "test fixture"
+}

@@ -1,0 +1,27 @@
+{
+  "id": "KO-2026-12-18-a1",
+  "ticker": "KO",
+  "madeAt": "2026-12-18",
+  "kind": "evaluate",
+  "action": "BUY",
+  "priceAtCall": 61.2,
+  "benchmark": "SPY",
+  "benchmarkAtCall": 590.1,
+  "horizonDays": 365,
+  "reviewBy": "2027-12-18",
+  "claims": [
+    {"id": "c1", "text": "Price reaches the StockVal base value of 72.4 at some close by reviewBy",
+     "metric": "price", "op": "ge", "target": 72.4, "by": "2027-12-18", "test": "touch"},
+    {"id": "c2", "text": "Total return beats SPY at reviewBy (excess return above 0 at the last close on or before it)",
+     "metric": "excessReturn", "op": "gt", "target": 0, "by": "2027-12-18", "test": "at"},
+    {"id": "c3", "text": "NROE is above RR (10%) in the latest fiscal year ending by 2027-03-31",
+     "metric": "nroe", "op": "gt", "target": 0.10, "by": "2027-03-31"},
+    {"id": "c4", "text": "Management does not cut the dividend (judged by the agent from filings)",
+     "metric": "text", "op": null, "target": null, "by": "2027-12-18"}
+  ],
+  "inputs": {"stockVal": 72.4, "apc": 0.31, "rr": 0.10, "rating": "BUY", "score": 81, "confidence": "Medium",
+             "amendmentsUsed": 0, "files": ["fundamentals/KO.fundamentals.json", "reports/KO-evaluation-2026-12-18.json"]},
+  "rationale": "Illustrative only. NROE persistent above RR; price about 15% below the base value.",
+  "risks": ["Currency headwinds", "Share count creep"],
+  "killCriteria": ["NROE falls below RR for two consecutive years", "Dividend cut"]
+}

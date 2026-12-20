@@ -1,0 +1,18 @@
+{
+  "id": "MSFT-2026-12-19-r1",
+  "ticker": "MSFT",
+  "madeAt": "2026-12-19",
+  "kind": "screen",
+  "action": "NO-ACTION",
+  "priceAtCall": 410,
+  "benchmark": "SPY",
+  "benchmarkAtCall": 591.4,
+  "horizonDays": 180,
+  "reviewBy": "2027-06-17",
+  "claims": [
+    {"id": "c1", "text": "The failed gate was right: the price is at or below 450 at the last close on or before reviewBy",
+     "metric": "price", "op": "le", "target": 450, "by": "2027-06-17"}
+  ],
+  "inputs": {"confidence": "Low"},
+  "rationale": "Rejected by the screener: price above the base value with no margin of safety."
+}

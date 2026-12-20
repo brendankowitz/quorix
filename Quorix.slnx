@@ -39,6 +39,7 @@
     <Project Path="test/Quorix.DataLayer.InMemory.Tests/Quorix.DataLayer.InMemory.Tests.csproj" />
     <Project Path="test/Quorix.DataLayer.Testing/Quorix.DataLayer.Testing.csproj" />
     <Project Path="test/Quorix.Domain.Tests/Quorix.Domain.Tests.csproj" />
+    <Project Path="test/Quorix.FinancialSkills.Importer.Tests/Quorix.FinancialSkills.Importer.Tests.csproj" />
     <Project Path="test/Quorix.Markets.Tests/Quorix.Markets.Tests.csproj" />
     <Project Path="test/Quorix.Safety.Tests/Quorix.Safety.Tests.csproj" />
     <Project Path="test/Quorix.Scoring.Tests/Quorix.Scoring.Tests.csproj" />

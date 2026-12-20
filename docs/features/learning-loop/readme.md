@@ -23,7 +23,7 @@ Distilled from the specification. The spec wins if the two disagree.
 - A learning has `context`, `condition`, `adjustment {parameter, delta}`, `direction` (conservative or permissive) and `derived_from`.
 - Status per context: Untested, Hypothesis (1-2 supporting), Adopted (3+ distinct owners, or 6+ if permissive; 3+ instruments or periods; weighted support at least 2x contradiction), Contested (contradiction at least half of support), Retired (contradiction exceeds support, or 24 months without support). Never deleted.
 - `qx_prior_art` returns adopted learnings first, then similar theses with outcomes, base rates and open critiques.
-- financial-skills journals import with local adopted learnings re-entering as hypotheses.
+- financial-skills journals import with local adopted learnings re-entering as hypotheses (built: see the [import guide](../../guides/financial-skills-import.md)).
 
 ## Open Questions
 
