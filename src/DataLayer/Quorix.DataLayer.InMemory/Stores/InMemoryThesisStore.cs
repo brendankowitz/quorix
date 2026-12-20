@@ -104,14 +104,38 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         lock (_db.Gate)
         {
             HashSet<VersionRef> reviewed = [.. _db.Retrospectives.Values.Select(r => r.Retrospective.Thesis)];
-            IEnumerable<(string, RetrospectiveDue)> due = _db.Theses.Values
+            _db.ObligationPointers.RemoveWhere(p => reviewed.Contains(p.Thesis));
+            List<(string, (RetrospectiveDue Due, (VersionRef, DateTimeOffset)? Pointer))> due = [.. _db.Theses.Values
                 .SelectMany(v => v.Values)
                 .Select(v => v.Thesis)
                 .Where(t => t.AgentId == agentId && !reviewed.Contains(t.Ref))
                 .Select(t => Owed(t, asOf))
                 .OfType<RetrospectiveDue>()
-                .Select(d => (DueKey(d), d));
-            return Task.FromResult(Paging.Read($"awaiting:{agentId}", due, limit, continuationToken));
+                .Select(d => (DueKey(d.OwedSince, d.Thesis), (d, ((VersionRef, DateTimeOffset)?)null)))];
+            foreach ((VersionRef thesis, DateTimeOffset owedSince) pointer in _db.ObligationPointers.Where(p => p.OwedSince <= asOf))
+            {
+                if (Find(pointer.thesis.Id, pointer.thesis.Version) is { } stored && stored.AgentId == agentId && Owed(stored, asOf) is { } current)
+                {
+                    due.Add((DueKey(pointer.owedSince, pointer.thesis), (current, pointer)));
+                }
+            }
+
+            Page<(RetrospectiveDue Due, (VersionRef, DateTimeOffset)? Pointer)> page = Paging.Read($"awaiting:{agentId}", due, limit, continuationToken);
+            List<RetrospectiveDue> listed = [];
+            foreach ((RetrospectiveDue owed, (VersionRef, DateTimeOffset)? pointer) in page.Items)
+            {
+                if (pointer is { } met)
+                {
+                    _db.ObligationPointers.Remove(met);
+                }
+
+                if (!listed.Exists(d => d.Thesis == owed.Thesis))
+                {
+                    listed.Add(owed);
+                }
+            }
+
+            return Task.FromResult(new Page<RetrospectiveDue>(listed, page.ContinuationToken));
         }
     }
 
@@ -173,6 +197,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
                 throw new ArgumentException($"Thesis version {thesis} is not stored.", nameof(thesis));
             }
 
+            DateTimeOffset? before = Earliest(thesis);
             DateTimeOffset exitedAt = new(at.UtcTicks, TimeSpan.Zero);
             if (!_db.Exits.TryGetValue(thesis, out DateTimeOffset existing) || exitedAt < existing)
             {
@@ -180,6 +205,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
             }
 
             RecordTrigger(thesis, RetroTrigger.Exit, exitedAt);
+            KeepPointer(thesis, before);
             return Task.CompletedTask;
         }
     }
@@ -210,6 +236,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
         lock (_db.Gate)
         {
+            DateTimeOffset? before = Earliest(resolution.Thesis);
             bool recorded = _db.Resolutions.TryAdd((resolution.Thesis, resolution.ClaimId), resolution);
             _db.ResolutionListedAt.TryAdd((resolution.Thesis, resolution.ClaimId), _db.Clock.GetUtcNow());
             ClaimResolution kept = _db.Resolutions[(resolution.Thesis, resolution.ClaimId)];
@@ -218,6 +245,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
                 RecordTrigger(kept.Thesis, RetroTrigger.KillCriterionMet, kept.ResolvedAt);
             }
 
+            KeepPointer(resolution.Thesis, before);
             return Task.FromResult(recorded);
         }
     }
@@ -302,6 +330,20 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
     }
 
     // The same order as the Azure index: earliest owed, then thesis and version.
-    private static string DueKey(RetrospectiveDue due) => string.Create(
-        CultureInfo.InvariantCulture, $"{due.OwedSince.UtcTicks:D19}:{due.Thesis.Id}:{due.Thesis.Version:D6}");
+    private static string DueKey(DateTimeOffset owedSince, VersionRef thesis) => string.Create(
+        CultureInfo.InvariantCulture, $"{owedSince.UtcTicks:D19}:{thesis.Id}:{thesis.Version:D6}");
+
+    // The version's earliest trigger, due or not; null for an unknown version. Called under the gate.
+    private DateTimeOffset? Earliest(VersionRef thesis) =>
+        Find(thesis.Id, thesis.Version) is { } stored ? Owed(stored, DateTimeOffset.MaxValue)?.OwedSince : null;
+
+    // Keeps the version's old place in the obligation order as a forwarding pointer when a trigger moved it earlier,
+    // as the Azure index does. Called under the gate.
+    private void KeepPointer(VersionRef thesis, DateTimeOffset? before)
+    {
+        if (before is { } old && Earliest(thesis) < old && !_db.Retrospectives.Values.Any(r => r.Retrospective.Thesis == thesis))
+        {
+            _db.ObligationPointers.Add((thesis, old));
+        }
+    }
 }

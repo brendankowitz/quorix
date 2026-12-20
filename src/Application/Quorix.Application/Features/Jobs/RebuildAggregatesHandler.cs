@@ -61,10 +61,7 @@ public sealed partial class RebuildAggregatesHandler(
 
     /// <summary>The refusal while another execution holds the rebuild lease.</summary>
     public static QxError Running { get; } = QxError.Conflict(
-        "Another aggregates rebuild is running: run one at a time. A lease left by an execution that stopped expires after 10 minutes.");
-
-    /// <summary>How long the rebuild lease lasts unless renewed; it is renewed before every storage page and save.</summary>
-    public static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(10);
+        "Another aggregates rebuild is running, or one stopped within the last 35 minutes: run one at a time. A lease left by an execution that stopped expires 5 minutes after the job's timeout.");
 
     private const int PageSize = 50;
     private const int LinkPageSize = 100;
@@ -92,7 +89,7 @@ public sealed partial class RebuildAggregatesHandler(
 
         // Exclusive before anything is read or changed: overlapping executions would clear and count against each other.
         Run run = new(_limits, Guid.NewGuid().ToString("N"));
-        if (!await maintenance.TryHoldRebuildLeaseAsync(run.Owner, timeProvider.GetUtcNow(), LeaseDuration, cancellationToken))
+        if (!await maintenance.TryHoldRebuildLeaseAsync(run.Owner, timeProvider.GetUtcNow(), _limits.LeaseDuration, cancellationToken))
         {
             return QxResult.Failure<JobRun>(Running);
         }
@@ -251,7 +248,7 @@ public sealed partial class RebuildAggregatesHandler(
                 return null;
             }
 
-            run.Items++;
+            await WorkAsync(run, cancellationToken);
             foreach (ClaimResolution verdict in await theses.GetResolutionsAsync(new VersionRef(thesisId, v), cancellationToken))
             {
                 await recorder.ApplyCountsAsync(verdict, cancellationToken);
@@ -291,7 +288,7 @@ public sealed partial class RebuildAggregatesHandler(
                     return null;
                 }
 
-                run.Items++;
+                await WorkAsync(run, cancellationToken);
                 at = await RecordAsync(learning, learning.DerivedFrom[i], EdgeType.DerivedFrom, cancellationToken) ? at : at with { Bad = true };
             }
 
@@ -311,7 +308,7 @@ public sealed partial class RebuildAggregatesHandler(
             Page<Edge> page = await edges.ListOutgoingAsync(from, stance, Math.Min(LinkPageSize, run.ItemsLeft), at.Inner, cancellationToken);
             foreach (Edge edge in page.Items)
             {
-                run.Items++;
+                await WorkAsync(run, cancellationToken);
                 if (edge.To.Type == NodeType.Retrospective && !await RecordAsync(learning, edge.To.Id, stance, cancellationToken))
                 {
                     at = at with { Bad = true };
@@ -330,7 +327,7 @@ public sealed partial class RebuildAggregatesHandler(
             }
 
             // Always refreshed, whether or not it has evidence yet.
-            run.Items++;
+            await WorkAsync(run, cancellationToken);
             Refreshed(await states.RefreshAsync(learning, learning.Context, cancellationToken));
             at = at with { Step = ContextsStep, Inner = null };
         }
@@ -360,7 +357,7 @@ public sealed partial class RebuildAggregatesHandler(
                         return null;
                     }
 
-                    run.Items++;
+                    await WorkAsync(run, cancellationToken);
                     at = at with { InnerSkip = k, Hash = hash, Lookup = NoLookup, LookupToken = null };
                 }
 
@@ -463,10 +460,17 @@ public sealed partial class RebuildAggregatesHandler(
         await HoldLeaseAsync(run, cancellationToken);
     }
 
+    // Charges one unit of item work to the run and renews the lease before it, so a lease is renewed throughout the work.
+    private async Task WorkAsync(Run run, CancellationToken cancellationToken)
+    {
+        run.Items++;
+        await HoldLeaseAsync(run, cancellationToken);
+    }
+
     // Renews the lease; an execution that lost it stops at once, without saving or changing anything more.
     private async Task HoldLeaseAsync(Run run, CancellationToken cancellationToken)
     {
-        if (!await maintenance.TryHoldRebuildLeaseAsync(run.Owner, timeProvider.GetUtcNow(), LeaseDuration, cancellationToken))
+        if (!await maintenance.TryHoldRebuildLeaseAsync(run.Owner, timeProvider.GetUtcNow(), _limits.LeaseDuration, cancellationToken))
         {
             throw new LeaseLostException();
         }

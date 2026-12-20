@@ -343,13 +343,17 @@ public sealed class EvidenceAndDigestTests
         host.Theses.Triggers.Add(new RetrospectiveTrigger(thesis.Ref, RetroTrigger.KillCriterionMet, killed, killed));
         host.Time.Advance(TimeSpan.FromDays(1));
         string forged = new DigestCursor(agentId, host.Time.GetUtcNow() - GetDigest.MaxLookback + TimeSpan.FromHours(1), string.Empty) { LogToken = "not-a-token" }.ToString();
+        string expired = new DigestCursor(agentId, host.Time.GetUtcNow() - GetDigest.MaxLookback - TimeSpan.FromHours(1), string.Empty) { LogToken = "not-a-token" }.ToString();
 
         // Act
         QxResult<DigestResult> page = await host.SendAsync(new GetDigest(agentId, forged, 20));
+        QxResult<DigestResult> tooOld = await host.SendAsync(new GetDigest(agentId, expired, 20));
 
-        // Assert
+        // Assert: the position is the cursor's own, so restarting the scan there skips nothing; an expired cursor is
+        // still refused, whatever token it carries.
         page.IsSuccess.ShouldBeTrue(page.Error?.ToString());
         page.Value.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem().At.ShouldBe(killed);
+        tooOld.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.CursorExpired);
     }
 
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));

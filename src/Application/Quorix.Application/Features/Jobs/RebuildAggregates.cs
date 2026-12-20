@@ -27,10 +27,13 @@ namespace Quorix.Application.Features.Jobs;
 /// rebuild again.
 /// <para>
 /// One execution at a time: each takes an exclusive lease (<see cref="Domain.Storage.IMaintenanceStore.TryHoldRebuildLeaseAsync"/>)
-/// before it changes anything, renews it before every storage page and every save of its position, and releases it when
-/// it ends. While another execution holds it the run is refused (<see cref="RebuildAggregatesHandler.Running"/>); an
-/// execution that loses it stops at once without writing more. A lease left by an execution that stopped expires after
-/// <see cref="RebuildAggregatesHandler.LeaseDuration"/>.
+/// before it changes anything, renews it before every storage page, every unit of item work and every save of its
+/// position, and releases it when it ends. While another execution holds it the run is refused
+/// (<see cref="RebuildAggregatesHandler.Running"/>); an execution that loses it stops at once without writing more. The
+/// lease lasts <see cref="RebuildLimits.LeaseDuration"/>, longer than the job's replica timeout
+/// (<see cref="RebuildLimits.JobTimeout"/>), so it can be taken over only once the platform has stopped the execution
+/// that held it: no write of an execution that lost the lease can land in another's rebuild. A crashed execution blocks
+/// the next for up to that long.
 /// </para>
 /// <para>
 /// Deliberately not safe under live traffic: it deletes what writers maintain, so anything that writes the aggregates

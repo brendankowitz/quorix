@@ -348,6 +348,52 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenALateKillMovesAnUnlistedVersionBehindTheCursor_WhenTheListingContinues_ThenTheVersionIsStillListed()
+    {
+        // Arrange: three versions owed from expiries on days 10, 15 and 20, listed one a page; after the first page,
+        // a kill moves the last version's obligation to day 5, behind where the listing stands.
+        QxId agent = Samples.NewId();
+        Thesis first = Samples.Thesis(agent) with { ExpiresAt = Samples.Now.AddDays(10) };
+        Thesis second = Samples.Thesis(agent) with { ExpiresAt = Samples.Now.AddDays(15) };
+        Thesis moved = Samples.Thesis(agent) with { ExpiresAt = Samples.Now.AddDays(20) };
+        foreach (Thesis thesis in new[] { first, second, moved })
+        {
+            await Store.PublishAsync(thesis, Samples.Hash(thesis.Id.ToString()), Ct);
+        }
+
+        DateTimeOffset asOf = Samples.Now.AddDays(30);
+        Page<RetrospectiveDue> page = await Store.ListAwaitingRetrospectiveAsync(agent, asOf, 1, null, Ct);
+        List<RetrospectiveDue> listed = [.. page.Items];
+        RetrospectiveDue killed = new(moved.Ref, RetroTrigger.KillCriterionMet, Samples.Now.AddDays(5));
+        await Store.TryRecordResolutionAsync(new ClaimResolution(moved.KillCriteria.Single().Id, moved.Ref, Verdict.Supported, killed.OwedSince, null, null), Ct);
+
+        // Act
+        string? token = page.ContinuationToken;
+        for (int pages = 0; token is not null && pages < 10; pages++)
+        {
+            page = await Store.ListAwaitingRetrospectiveAsync(agent, asOf, 1, token, Ct);
+            listed.AddRange(page.Items);
+            token = page.ContinuationToken;
+        }
+
+        IReadOnlyList<RetrospectiveDue> afresh = await Store.AllAwaitingAsync(agent, asOf, Ct);
+
+        // Assert
+        listed.ShouldBe(
+        [
+            new RetrospectiveDue(first.Ref, RetroTrigger.Expiry, first.ExpiresAt),
+            new RetrospectiveDue(second.Ref, RetroTrigger.Expiry, second.ExpiresAt),
+            killed,
+        ], "the moved version is met at its old place, with its current obligation");
+        afresh.ShouldBe(
+        [
+            killed,
+            new RetrospectiveDue(first.Ref, RetroTrigger.Expiry, first.ExpiresAt),
+            new RetrospectiveDue(second.Ref, RetroTrigger.Expiry, second.ExpiresAt),
+        ], "a listing that reached the old place removed it, so the next lists the version once");
+    }
+
+    [Fact]
     public async Task GivenATokenFromAnotherAgentsList_WhenListingAwaitedRetrospectives_ThenItIsRefused()
     {
         // Arrange

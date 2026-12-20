@@ -531,15 +531,15 @@ public sealed class AggregateTests
         await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
         ResolutionTally incremental = await host.TrackRecords.GetAgentAsync(agentId, Ct);
         await host.Maintenance.SetPublishingPausedAsync(true, Ct);
-        (await host.Maintenance.TryHoldRebuildLeaseAsync("other", host.Time.GetUtcNow(), RebuildAggregatesHandler.LeaseDuration, Ct)).ShouldBeTrue();
+        (await host.Maintenance.TryHoldRebuildLeaseAsync("other", host.Time.GetUtcNow(), RebuildLimits.Default.LeaseDuration, Ct)).ShouldBeTrue();
 
         // Act
         QxResult<JobRun> whileHeld = await host.SendAsync(new RebuildAggregates());
         ResolutionTally untouched = await host.TrackRecords.GetAgentAsync(agentId, Ct);
         Versioned<string?>? position = await host.Checkpoints.GetAsync(RebuildAggregatesHandler.Job, Ct);
-        host.Time.Advance(RebuildAggregatesHandler.LeaseDuration + TimeSpan.FromSeconds(1));
+        host.Time.Advance(RebuildLimits.Default.LeaseDuration + TimeSpan.FromSeconds(1));
         QxResult<JobRun> afterExpiry = await host.SendAsync(new RebuildAggregates());
-        bool freeAfterwards = await host.Maintenance.TryHoldRebuildLeaseAsync("next", host.Time.GetUtcNow(), RebuildAggregatesHandler.LeaseDuration, Ct);
+        bool freeAfterwards = await host.Maintenance.TryHoldRebuildLeaseAsync("next", host.Time.GetUtcNow(), RebuildLimits.Default.LeaseDuration, Ct);
 
         // Assert
         whileHeld.Error.ShouldBe(RebuildAggregatesHandler.Running);
@@ -567,8 +567,8 @@ public sealed class AggregateTests
         await host.Maintenance.SetPublishingPausedAsync(true, Ct);
         host.Learnings.BeforeNextGetState = async () =>
         {
-            host.Time.Advance(RebuildAggregatesHandler.LeaseDuration + TimeSpan.FromSeconds(1));
-            (await host.Maintenance.TryHoldRebuildLeaseAsync("other", host.Time.GetUtcNow(), RebuildAggregatesHandler.LeaseDuration, Ct)).ShouldBeTrue();
+            host.Time.Advance(RebuildLimits.Default.LeaseDuration + TimeSpan.FromSeconds(1));
+            (await host.Maintenance.TryHoldRebuildLeaseAsync("other", host.Time.GetUtcNow(), RebuildLimits.Default.LeaseDuration, Ct)).ShouldBeTrue();
         };
 
         // Act
@@ -579,7 +579,7 @@ public sealed class AggregateTests
         run.Error.ShouldBe(RebuildAggregatesHandler.Running);
         host.Learnings.States.ShouldNotContain(s => s.LearningId == learningId && s.Context.Hash == weeks.Hash, "it writes nothing once the lease is gone");
         saved.ShouldNotBeNull().ShouldContain("\"learnings\"", Case.Sensitive, "the position saved before the takeover stands");
-        (await host.Maintenance.TryHoldRebuildLeaseAsync("third", host.Time.GetUtcNow(), RebuildAggregatesHandler.LeaseDuration, Ct)).ShouldBeFalse("the other execution still holds it");
+        (await host.Maintenance.TryHoldRebuildLeaseAsync("third", host.Time.GetUtcNow(), RebuildLimits.Default.LeaseDuration, Ct)).ShouldBeFalse("the other execution still holds it");
     }
 
     [Fact]

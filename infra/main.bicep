@@ -111,6 +111,11 @@ var scheduledJobs = [
   }
 ]
 
+// The aggregates rebuild job's replica timeout. The job is given the same value (AggregatesRebuild__TimeoutSeconds), and
+// its rebuild lease lasts 5 minutes longer, so a second execution can take the lease over only once the platform has
+// stopped the one that held it. A crashed execution blocks the next for up to that long (35 minutes).
+var aggregatesRebuildTimeoutSeconds = 1800
+
 var storageRoles = [
   'ba92f5b4-2d11-453d-a403-e96b0029c9fe' // Storage Blob Data Contributor
   '974c5e8b-45b9-4653-ba55-5f855dd0fb88' // Storage Queue Data Contributor
@@ -575,7 +580,7 @@ resource aggregatesRebuild 'Microsoft.App/jobs@2025-01-01' = {
     environmentId: environment.id
     configuration: {
       triggerType: 'Manual'
-      replicaTimeout: 1800
+      replicaTimeout: aggregatesRebuildTimeoutSeconds
       replicaRetryLimit: 0
       manualTriggerConfig: {
         parallelism: 1
@@ -596,7 +601,12 @@ resource aggregatesRebuild 'Microsoft.App/jobs@2025-01-01' = {
             cpu: cpu
             memory: memory
           }
-          env: workersEnv
+          env: concat(workersEnv, [
+            {
+              name: 'AggregatesRebuild__TimeoutSeconds'
+              value: string(aggregatesRebuildTimeoutSeconds)
+            }
+          ])
         }
       ]
     }

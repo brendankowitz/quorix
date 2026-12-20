@@ -90,6 +90,13 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<VersionRef, DateTimeOffset> Exits { get; } = [];
 
+    /// <summary>
+    /// The places an unreviewed version's obligation was listed at before a late kill or exit moved it earlier, as the
+    /// Azure index keeps them: each is listed once more, with the current obligation, and removed by the listing that
+    /// reaches it.
+    /// </summary>
+    internal HashSet<(VersionRef Thesis, DateTimeOffset OwedSince)> ObligationPointers { get; } = [];
+
     internal Dictionary<QxId, SortedDictionary<int, (Strategy Strategy, ContentHash Hash)>> Strategies { get; } = [];
 
     internal Dictionary<(QxId Strategy, string ContextHash), (StrategyScorecard Scorecard, VersionToken Token)> Scorecards { get; } = [];

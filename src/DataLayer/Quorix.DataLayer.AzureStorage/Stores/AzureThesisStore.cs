@@ -509,7 +509,8 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
 
     /// <summary>
     /// Sets a trigger time on the version's <c>ByAgent</c> row, keeping the earliest time under concurrent
-    /// writers, and moves its obligation index row to match in the same transaction. It never sets the recorded flag:
+    /// writers, and adds its obligation index row at the new earliest time in the same transaction, keeping the old
+    /// index row as a forwarding pointer until a listing meets it. It never sets the recorded flag:
     /// that follows the history row (<see cref="MarkRecordedAsync"/>).
     /// </summary>
     private async Task MergeEarliestAsync(VersionRef thesis, QxId agentId, string property, long ticks, CancellationToken cancellationToken)
@@ -534,11 +535,9 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
                     : new TableTransactionAction(TableTransactionActionType.UpdateMerge, update, row.ETag),
                 new(TableTransactionActionType.UpsertReplace, ObligationIndex.Row(agent, after, thesis)),
             ];
-            if (before is { } old && old != after)
-            {
-                actions.Add(new TableTransactionAction(TableTransactionActionType.Delete, new TableEntity(agent, StorageKeys.ObligationRow(old, thesis)), Azure.ETag.All));
-            }
 
+            // A row at an earlier key is added and the old one kept, as a forwarding pointer: a listing whose cursor
+            // already passed the new key still meets the version at the old one, which that listing then removes.
             if (await _tables.ByAgent.TrySubmitAsync(actions, cancellationToken))
             {
                 return;
@@ -594,9 +593,10 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
 
         if (index is not null && ObligationIndex.Earliest(row) is { } earliest && index.RowKey != StorageKeys.ObligationRow(earliest, thesis))
         {
-            // A stale index row: one a late trigger moved to an earlier key after the page holding this one was read. The current row sorts earlier, but this scan may have
-            // passed its key before it was written, so the version is listed here with its current obligation rather
-            // than assumed listed there; a reader that met it there too sees it twice, never not at all.
+            // A forwarding pointer: the row a late trigger left at the old key when it added one at an earlier key. This
+            // scan may have passed the new key before it was written, so the version is listed here with its current
+            // obligation rather than assumed listed there; a reader that met it there too sees it twice, never not at
+            // all. The pointer has done its job once a listing meets it.
             await _tables.ByAgent.DeleteIfUnchangedAsync(index, cancellationToken);
         }
 
