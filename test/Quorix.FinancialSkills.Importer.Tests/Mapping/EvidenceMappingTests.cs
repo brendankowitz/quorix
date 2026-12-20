@@ -93,6 +93,124 @@ public sealed class EvidenceMappingTests
         thesis.Warnings.ShouldContain(w => w.Path == "inputs.files[0]" && w.Message.Contains("outside the journal", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("file")]
+    [InlineData("folder")]
+    public async Task GivenACitedPathThatLeadsOutsideThroughALink_WhenRead_ThenItIsNeitherHashedNorCited(string link)
+    {
+        // Arrange: the link sits inside the journal; what it opens does not.
+        using TemporaryJournal outside = new TemporaryJournal().Write("secret.md", "not the journal's");
+        using TemporaryJournal journal = new();
+        Directory.CreateDirectory(Path.Combine(journal.Root, "reports"));
+        string cited = link == "file" ? "reports/linked.md" : "reports/linked/secret.md";
+        if (link == "file")
+        {
+            File.CreateSymbolicLink(Path.Combine(journal.Root, "reports", "linked.md"), Path.Combine(outside.Root, "secret.md"));
+        }
+        else
+        {
+            Directory.CreateSymbolicLink(Path.Combine(journal.Root, "reports", "linked"), outside.Root);
+        }
+
+        journal.Write("predictions/KO-2026-12-21-f1.json", $$$"""
+            {"id": "KO-2026-12-21-f1", "ticker": "KO", "madeAt": "2026-12-21", "action": "BUY", "reviewBy": "2027-03-01",
+             "claims": [{"id": "c1", "metric": "price", "op": "ge", "target": 70}],
+             "inputs": {"files": ["{{{cited}}}"]}}
+            """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-12-21-f1");
+
+        // Assert
+        thesis.Body!["evidence"].ShouldBeNull();
+        thesis.Warnings.ShouldContain(w => w.Path == "inputs.files[0]" && w.Message.Contains("outside the journal folder through a link", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenARootWithATrailingSeparator_WhenRead_ThenCitedFilesInsideAreStillHashed()
+    {
+        // Arrange
+        using TemporaryJournal journal = new TemporaryJournal().Write("theses/KO.md", "the report").Write("predictions/KO-2026-12-21-f1.json", """
+            {"id": "KO-2026-12-21-f1", "ticker": "KO", "madeAt": "2026-12-21", "action": "BUY", "reviewBy": "2027-03-01",
+             "claims": [{"id": "c1", "metric": "price", "op": "ge", "target": 70}],
+             "inputs": {"files": ["theses/KO.md"]}}
+            """);
+
+        // Act
+        ValueJournal read = await JournalReader.ReadAsync(journal.Root + Path.DirectorySeparatorChar, TestContext.Current.CancellationToken);
+
+        // Assert
+        JsonNode dataset = Journals.Item(Journals.Plan(read), "thesis:KO-2026-12-21-f1").Body!["evidence"]![0]!;
+        ((string)dataset["kind"]!).ShouldBe("dataset");
+        ((string)dataset["note"]!).ShouldBe("theses/KO.md");
+    }
+
+    [Fact]
+    public async Task GivenACitedPathThatIsNotAReadableFile_WhenRead_ThenItIsReportedAndTheThesisStillMaps()
+    {
+        // Arrange: a folder where a file is cited cannot be opened as one.
+        using TemporaryJournal journal = new TemporaryJournal().Write("reports/x/kept.md", "x").Write("predictions/KO-2026-12-21-f1.json", """
+            {"id": "KO-2026-12-21-f1", "ticker": "KO", "madeAt": "2026-12-21", "action": "BUY", "reviewBy": "2027-03-01",
+             "claims": [{"id": "c1", "metric": "price", "op": "ge", "target": 70}],
+             "inputs": {"files": ["reports/x"]}}
+            """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-12-21-f1");
+
+        // Assert
+        thesis.Status.ShouldBe(PlanStatus.Ready);
+        thesis.Warnings.ShouldContain(w => w.Path == "inputs.files[0]" && w.Message.Contains("a folder, not a file", StringComparison.Ordinal));
+        thesis.Body!["evidence"].ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenAnAmendmentSourceWithALink_WhenMapped_ThenTheLinkIsItsOwnUrlEvidenceAndTheMetricRefIsPlainText()
+    {
+        // Arrange
+        using TemporaryJournal journal = new TemporaryJournal()
+            .Write("fundamentals/KO.amendments.json", """
+                {"ticker": "KO", "amendments": [
+                  {"fy": "2025", "field": "unusualItems", "value": -2, "date": "2026-12-01", "source": "[10-K note 7](https://www.sec.gov/example-filing)"},
+                  {"fy": "2025", "field": "buybacks", "value": 3, "date": "2026-12-01", "source": "https://example.com/blog"}]}
+                """)
+            .Write("predictions/KO-2026-12-21-f1.json", """
+                {"id": "KO-2026-12-21-f1", "ticker": "KO", "madeAt": "2026-12-21", "action": "BUY", "reviewBy": "2027-03-01",
+                 "claims": [{"id": "c1", "metric": "price", "op": "ge", "target": 70}]}
+                """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-12-21-f1");
+
+        // Assert
+        thesis.Status.ShouldBe(PlanStatus.Ready, string.Join(" | ", thesis.Errors.Select(e => e.Message)));
+        JsonArray evidence = thesis.Body!["evidence"]!.AsArray();
+        ((string)evidence.Single(e => (string)e!["kind"]! == "metric")!["ref"]!).ShouldBe("KO FY2025 unusualItems = -2; source: 10-K note 7 (linked in evidence); dated 2026-12-01");
+        JsonNode url = evidence.Single(e => (string)e!["kind"]! == "url")!;
+        ((string)url["ref"]!).ShouldBe("https://www.sec.gov/example-filing");
+        url["lead"].ShouldBeNull();
+        thesis.Warnings.ShouldContain(w => w.Message.Contains("Quorix cannot accept", StringComparison.Ordinal) && w.Message.Contains("--links-as-leads", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenProseTheServerWouldRefuse_WhenMapped_ThenTheThesisIsInvalidBeforeAnythingIsSent()
+    {
+        // Arrange
+        using TemporaryJournal journal = new TemporaryJournal().Write("predictions/KO-2026-12-21-f1.json", """
+            {"id": "KO-2026-12-21-f1", "ticker": "KO", "madeAt": "2026-12-21", "action": "BUY", "reviewBy": "2027-03-01",
+             "claims": [{"id": "c1", "metric": "price", "op": "ge", "target": 70}],
+             "rationale": "Cheap, see <b>the filing</b>."}
+            """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-12-21-f1");
+
+        // Assert
+        thesis.Status.ShouldBe(PlanStatus.Invalid);
+        thesis.Body.ShouldBeNull();
+        thesis.Errors.ShouldContain(e => e.Message.StartsWith("Quorix would refuse this text", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task GivenASpeculativeThesisWithNothingToCite_WhenMapped_ThenItIsInvalidBecauseQuorixNeedsItsBaseRate()
     {

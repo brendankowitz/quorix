@@ -17,10 +17,14 @@ namespace Quorix.FinancialSkills.Importer.Publishing;
 /// again once Quorix answers.
 /// </summary>
 /// <remarks>
-/// <para>Idempotency has two layers. Each write carries an <c>Idempotency-Key</c> derived from the item's journal
-/// key and its exact body, so a retry within the server's 24-hour window replays the first answer instead of
-/// writing again. Across runs, the state file is the record: a published item is skipped, and a pending one
-/// (sent, answer never recorded) is resent byte for byte with its key.</para>
+/// <para>Idempotency has two layers. Each attempt carries a fresh random <c>Idempotency-Key</c>, saved with the
+/// exact body in a pending state entry before it is sent. A pending write is resent byte for byte with its key
+/// on the next run, so Quorix replays its first answer instead of writing again (within its 24-hour key
+/// window). Across runs, the state file is the record: a published item is skipped.</para>
+/// <para>A pending entry is dropped only on an answer that proves the write did not happen: a refusal Quorix
+/// gives after consulting the key. Quota (429) and authentication (401, 403, 428) refusals can come before the key
+/// is consulted, so a resent write keeps its pending entry through them. A definitive refusal drops the entry,
+/// so the next attempt gets a new key instead of the server's cached refusal.</para>
 /// <para>The run stops at the first sign that later writes would fail the same way (quota, authentication, an
 /// unreachable or failing server); the remaining ready items are reported as deferred.</para>
 /// </remarks>
@@ -47,13 +51,8 @@ public sealed class Publisher(QuorixClient client, StateFile state, TimeProvider
         return new PublishReport(results.ToImmutable(), stop);
     }
 
-    /// <summary>The key for one item's write: its journal key and exact body, so a changed body never collides with an earlier attempt.</summary>
-    public static string IdempotencyKey(string itemKey, string body)
-    {
-        ArgumentNullException.ThrowIfNull(itemKey);
-        ArgumentNullException.ThrowIfNull(body);
-        return "fsi-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(itemKey + "\n" + body)))[..48];
-    }
+    /// <summary>A new idempotency key for one attempt: random, so a retried refusal is never replayed from the server's key cache.</summary>
+    public static string NewIdempotencyKey() => "fsi-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
 
     private async Task<ItemResult> SendAsync(PlannedWrite item, Action<string> stopRun, CancellationToken cancellationToken)
     {
@@ -76,17 +75,44 @@ public sealed class Publisher(QuorixClient client, StateFile state, TimeProvider
         }
         else
         {
-            JsonObject resolved = References.Resolve(item.Body!, k => state.Entries[k].Node!);
+            if (item.Body is null)
+            {
+                return new ItemResult(item.Key, ItemOutcome.Failed, null, "Nothing to send: the plan has no body for this item.", null);
+            }
+
+            if (References.Keys(item.Body).FirstOrDefault(k => !state.Entries.TryGetValue(k, out StateEntry? done) || done is not { Status: StateEntry.Published, Node: not null }) is { } missing)
+            {
+                return new ItemResult(item.Key, ItemOutcome.Deferred, null, $"Not sent: it refers to {missing}, which is not published yet.", null);
+            }
+
+            JsonObject resolved = References.Resolve(item.Body, k => state.Entries[k].Node!);
             body = resolved.ToJsonString(WireJson.Options);
-            key = IdempotencyKey(item.Key, body);
+            key = NewIdempotencyKey();
             claimKeys = item.ClaimKeys;
             await state.SetAsync(item.Key, new StateEntry(StateEntry.Pending, item.Path, key, body, claimKeys, null, null, null, null, timeProvider.GetUtcNow()), cancellationToken);
+        }
+
+        // Drops the pending entry of a first attempt that provably did not write; a resend keeps it, because the
+        // first attempt may still have been accepted.
+        async Task ForgetUnlessResentAsync()
+        {
+            if (!resent)
+            {
+                await state.RemoveAsync(item.Key, cancellationToken);
+            }
         }
 
         HttpResponseMessage response;
         try
         {
             response = await client.PostAsync(item.Path, Encoding.UTF8.GetBytes(body), key, cancellationToken);
+        }
+        catch (QuorixAuthException exception)
+        {
+            // The token endpoint refused before the write was sent.
+            await ForgetUnlessResentAsync();
+            stopRun($"the agent could not get a token ({exception.Message})");
+            return new ItemResult(item.Key, ItemOutcome.Failed, null, exception.Message, null);
         }
         catch (Exception exception) when (exception is HttpRequestException || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested))
         {
@@ -108,20 +134,21 @@ public sealed class Publisher(QuorixClient client, StateFile state, TimeProvider
             switch (response.StatusCode)
             {
                 case HttpStatusCode.TooManyRequests:
-                    await state.RemoveAsync(item.Key, cancellationToken);
+                    await ForgetUnlessResentAsync();
                     stopRun($"a quota was reached ({detail})");
                     return new ItemResult(item.Key, ItemOutcome.Deferred, null, detail, problem);
                 case HttpStatusCode.Conflict when code == "idempotency_conflict":
                     return new ItemResult(item.Key, ItemOutcome.Deferred, null, detail, problem);
                 case HttpStatusCode.Conflict when item.Kind == WriteKind.Retrospective:
                     // Usually "no retrospective is owed": the thesis has not expired, been killed or been exited yet.
+                    // Definitive, so the next run tries again with a new key.
                     await state.RemoveAsync(item.Key, cancellationToken);
                     return new ItemResult(item.Key, ItemOutcome.Deferred, null, detail, problem);
                 case >= HttpStatusCode.InternalServerError:
                     stopRun($"the server failed ({detail})");
                     return new ItemResult(item.Key, ItemOutcome.Failed, null, detail + " The next run resends it with the same idempotency key.", problem);
                 case HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or (HttpStatusCode)428:
-                    await state.RemoveAsync(item.Key, cancellationToken);
+                    await ForgetUnlessResentAsync();
                     stopRun($"the agent may not write ({detail})");
                     return new ItemResult(item.Key, ItemOutcome.Failed, null, detail, problem);
                 default:

@@ -40,6 +40,7 @@ public static partial class RetroMarkdown
         ImmutableArray<RetroSection> sections = Sections(lines);
         RetroSection? bias = sections.FirstOrDefault(s => s.Heading.StartsWith("Bias check", StringComparison.OrdinalIgnoreCase));
         RetroSection? attribution = sections.FirstOrDefault(s => s.Heading.Contains("Attribution", StringComparison.OrdinalIgnoreCase));
+        RetroSection? claims = sections.FirstOrDefault(s => s.Heading.Contains("Claims", StringComparison.OrdinalIgnoreCase));
         retro = new JournalRetro(
             file,
             stem,
@@ -50,6 +51,7 @@ public static partial class RetroMarkdown
             QualityOf(OutcomeQuality().Match(text)),
             bias is null ? [] : BiasChecks(bias.Text),
             attribution is null ? [] : Attribution(file, attribution.Text, warnings),
+            claims is null ? [] : ReviewedClaims(claims.Text),
             sections,
             [.. warnings]);
         reason = null;
@@ -100,6 +102,39 @@ public static partial class RetroMarkdown
             body.Clear();
         }
     }
+
+    /// <summary>
+    /// The first column of the Claims table: a claim id (<c>c2</c>), or a prediction id and claim id
+    /// (<c>KO-2026-01-05-a1 c2</c>, with a space, <c>/</c> or <c>:</c>) when the retrospective reviews several.
+    /// </summary>
+    private static ImmutableArray<ReviewedClaim> ReviewedClaims(string section)
+    {
+        ImmutableArray<ReviewedClaim>.Builder claims = ImmutableArray.CreateBuilder<ReviewedClaim>();
+        string[] rows = [.. section.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith('|'))];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            // A rule row follows the header row; neither names a claim.
+            if (TableRuleRow().IsMatch(rows[i]) || (i + 1 < rows.Length && TableRuleRow().IsMatch(rows[i + 1])))
+            {
+                continue;
+            }
+
+            string cell = rows[i].Trim('|').Split('|')[0].Trim().Trim('`').Trim();
+            Match id = ClaimCell().Match(cell);
+            if (id.Success)
+            {
+                claims.Add(new ReviewedClaim(id.Groups["prediction"].Success ? id.Groups["prediction"].Value : null, id.Groups["claim"].Value));
+            }
+        }
+
+        return [.. claims.Distinct()];
+    }
+
+    [GeneratedRegex(@"^\|?\s*:?-{3,}")]
+    private static partial Regex TableRuleRow();
+
+    [GeneratedRegex(@"^(?:(?<prediction>[A-Za-z0-9][A-Za-z0-9.\-]*-\d{4}-\d{2}-\d{2}-[A-Za-z0-9]+)[\s/:]+)?(?<claim>[A-Za-z][A-Za-z0-9_\-]*(?:\[\d+\])?)$")]
+    private static partial Regex ClaimCell();
 
     private static ImmutableArray<BiasCheck> BiasChecks(string section)
     {

@@ -16,6 +16,7 @@ namespace Quorix.FinancialSkills.Importer.Journal;
 /// <param name="OutcomeQuality">Null when the line is missing or still the template placeholder.</param>
 /// <param name="BiasChecks">The biases whose line in <c>Bias check</c> has an answer.</param>
 /// <param name="Attribution">Factors stated with a percentage, as basis points.</param>
+/// <param name="ReviewedClaims">The claims the Claims table reviews, by journal claim id.</param>
 /// <param name="Sections">Each <c>##</c> section's heading and text, in document order.</param>
 /// <param name="Warnings">Parts of the file that were read but cannot be carried over.</param>
 public sealed record JournalRetro(
@@ -28,5 +29,6 @@ public sealed record JournalRetro(
     Quality? OutcomeQuality,
     ImmutableArray<BiasCheck> BiasChecks,
     ImmutableArray<KeyValuePair<string, int>> Attribution,
+    ImmutableArray<ReviewedClaim> ReviewedClaims,
     ImmutableArray<RetroSection> Sections,
     ImmutableArray<ImportWarning> Warnings);

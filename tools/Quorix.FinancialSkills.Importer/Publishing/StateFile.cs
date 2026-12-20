@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Quorix.FinancialSkills.Importer.Mapping;
 using Quorix.FinancialSkills.Importer.Wire;
 
@@ -62,24 +63,29 @@ public sealed class StateFile : IDisposable
             }
         }
 
-        Document document;
-        if (File.Exists(full))
+        try
         {
-            await using FileStream stream = File.OpenRead(full);
-            document = await JsonSerializer.DeserializeAsync<Document>(stream, WireJson.Options, cancellationToken)
-                ?? throw new InvalidOperationException($"{full} is not an import state file.");
-            if (document.Api != apiOrigin || (agentId is not null && document.Agent != agentId))
+            Document document;
+            if (File.Exists(full))
             {
-                lockStream?.Dispose();
-                throw new InvalidOperationException($"{full} records imports to {document.Api} as {document.Agent}; pass --state with another file for this API and agent.");
+                document = await ReadAsync(full, cancellationToken);
+                if (document.Api != apiOrigin || (agentId is not null && document.Agent != agentId))
+                {
+                    throw new InvalidOperationException($"{full} records imports to {document.Api} as {document.Agent}; pass --state with another file for this API and agent.");
+                }
             }
-        }
-        else
-        {
-            document = new Document(1, apiOrigin, agentId ?? string.Empty, new Dictionary<string, StateEntry>(StringComparer.Ordinal));
-        }
+            else
+            {
+                document = new Document(1, apiOrigin, agentId ?? string.Empty, new Dictionary<string, StateEntry>(StringComparer.Ordinal));
+            }
 
-        return new StateFile(full, lockStream, document);
+            return new StateFile(full, lockStream, document);
+        }
+        catch
+        {
+            lockStream?.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Records <paramref name="entry"/> for <paramref name="key"/> and saves.</summary>
@@ -111,6 +117,55 @@ public sealed class StateFile : IDisposable
         }
 
         File.Move(temporary, _path, overwrite: true);
+    }
+
+    /// <exception cref="InvalidOperationException">The file is damaged; the message says how to recover without publishing twice.</exception>
+    private static async Task<Document> ReadAsync(string full, CancellationToken cancellationToken)
+    {
+        string? problem;
+        Document? document = null;
+        try
+        {
+            await using FileStream stream = File.OpenRead(full);
+            document = await JsonSerializer.DeserializeAsync<Document>(stream, WireJson.Options, cancellationToken);
+            problem = document is null ? "it holds null"
+                : document.Items is null || document.Api is null || document.Agent is null ? "it lacks api, agent or items"
+                : document.Items.FirstOrDefault(i => !Valid(i.Value)).Key is { } bad ? $"its entry {bad} is incomplete"
+                : null;
+        }
+        catch (JsonException exception)
+        {
+            problem = $"it is not valid JSON at {exception.Path ?? "the start"} (line {(exception.LineNumber ?? 0) + 1})";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            problem = $"it cannot be read ({exception.Message})";
+        }
+
+        return problem is null
+            ? document!
+            : throw new InvalidOperationException(
+                $"The import state file {full} is damaged: {problem}. Restore it from a backup or version control and run again. Do not delete it: without it the next run publishes every item again, and writes sent more than 24 hours ago would be duplicated.");
+    }
+
+    private static bool Valid(StateEntry? entry) => entry switch
+    {
+        null => false,
+        { Status: StateEntry.Published } => entry.Node is not null && entry.AcceptedAt is not null && entry.ClaimKeys is not null,
+        { Status: StateEntry.Pending } => entry.Body is not null && entry.IdempotencyKey is not null && entry.Path is not null && entry.ClaimKeys is not null && IsObject(entry.Body),
+        _ => false,
+    };
+
+    private static bool IsObject(string body)
+    {
+        try
+        {
+            return JsonNode.Parse(body) is JsonObject;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private sealed record Document(int FormatVersion, string Api, string Agent, Dictionary<string, StateEntry> Items);

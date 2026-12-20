@@ -60,8 +60,9 @@ public sealed class JournalReaderTests
         PlannedWrite thesis = Journals.Item(Journals.Plan(await temporary.ReadAsync()), "thesis:KO-2026-12-21-a1");
 
         // Assert
-        thesis.Status.ShouldBe(PlanStatus.Ready);
-        thesis.Warnings.Select(w => w.Path).ShouldBe(["mood", "priceAtCall", "claims[0].confidence", "claims[1]", "claims[1]"], ignoreOrder: true);
+        thesis.Warnings.Select(w => w.Path).ShouldBe(["mood", "priceAtCall", "claims[0].confidence", "claims[1]"], ignoreOrder: true);
+        thesis.Status.ShouldBe(PlanStatus.Invalid, "a claim that cannot be read is not dropped: the thesis would publish less than the record says");
+        thesis.Errors.Select(e => e.Path).ShouldBe(["claims[1].metric"]);
         thesis.Warnings.ShouldAllBe(w => w.File == "predictions/KO-2026-12-21-a1.json");
     }
 
@@ -116,7 +117,11 @@ public sealed class JournalReaderTests
         // Assert
         retro.Status.ShouldBe(PlanStatus.Invalid);
         retro.Errors.Select(e => e.Message).ShouldBe(
-            ["Write \"Decision quality: good\", \"mixed\" or \"poor\"; Quorix requires it.", "Write \"Outcome quality: good\", \"mixed\" or \"poor\"; Quorix requires it."]);
+            [
+                "Write \"Decision quality: good\", \"mixed\" or \"poor\"; Quorix requires it.",
+                "Write \"Outcome quality: good\", \"mixed\" or \"poor\"; Quorix requires it.",
+                "The Claims table names none of the claims the Quorix thesis for KO-2026-12-21-a1 published; a Quorix retrospective tests at least one, so list them by id.",
+            ]);
     }
 
     [Fact]

@@ -14,6 +14,9 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Core/Quorix.Domain/Quorix.Domain.csproj" />
+    <!-- The server's own market calendars and write-time text rules, so a plan is checked as the API will check it. -->
+    <ProjectReference Include="../../src/Core/Quorix.Markets/Quorix.Markets.csproj" />
+    <ProjectReference Include="../../src/Core/Quorix.Safety/Quorix.Safety.csproj" />
   </ItemGroup>
 
 </Project>

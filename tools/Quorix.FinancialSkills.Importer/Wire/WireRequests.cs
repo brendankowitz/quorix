@@ -14,7 +14,8 @@ public sealed record InstrumentDto(string Market, string Symbol);
 
 public sealed record VersionDto(string Id, int Version);
 
-public sealed record EvidenceDto(EvidenceKind Kind, string Ref, string? Note = null);
+/// <summary>An evidence item. <c>Lead</c> is sent only as true: the author's mark that an off-allowlist link is a lead, not a source.</summary>
+public sealed record EvidenceDto(EvidenceKind Kind, string Ref, string? Note = null, bool? Lead = null);
 
 public sealed record ClaimDto(ClaimKind Kind, string Metric, ClaimTest Test, DateOnly By, int ProbabilityBps, ComparisonOp? Op = null, string? Target = null, string? Text = null);
 

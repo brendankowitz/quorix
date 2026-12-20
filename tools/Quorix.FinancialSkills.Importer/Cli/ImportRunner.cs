@@ -27,6 +27,12 @@ public static class ImportRunner
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(error);
 
+        if (settings.Api.Scheme != Uri.UriSchemeHttps && !(settings.Api.Scheme == Uri.UriSchemeHttp && settings.Api.IsLoopback))
+        {
+            await error.WriteLineAsync($"Use an https --api origin: {settings.Api.GetLeftPart(UriPartial.Authority)} would carry the agent's token and every request unencrypted. Plain http is accepted only for a loopback address.");
+            return UsageError;
+        }
+
         bool dryRun = settings.DryRun || settings.AgentId is null || settings.AgentKey is null;
         if (!settings.DryRun && dryRun)
         {
@@ -70,16 +76,18 @@ public static class ImportRunner
             using (state)
             {
                 ImportOptions options = new(
-                    DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime),
+                    timeProvider.GetUtcNow(),
                     settings.Market,
                     (config.Markets ?? new Dictionary<string, string>()).ToDictionary(m => m.Key.Trim().ToUpperInvariant(), m => m.Value, StringComparer.Ordinal),
                     settings.Model,
                     settings.Holdings,
                     settings.DefaultProbabilityBps,
+                    settings.DefaultKillProbabilityBps,
                     settings.DefaultConviction,
                     config.Strategies ?? new Dictionary<string, StrategyVersion>(),
-                    (config.Learnings ?? new Dictionary<string, ImportConfig.Learning>()).ToDictionary(l => l.Key, l => l.Value.ToMapping(), StringComparer.Ordinal));
-                ImportPlan plan = JournalMapper.Map(journal, options, state.Published());
+                    (config.Learnings ?? new Dictionary<string, ImportConfig.Learning>()).ToDictionary(l => l.Key, l => l.Value.ToMapping(), StringComparer.Ordinal),
+                    settings.LinksAsLeads);
+                ImportPlan plan = PendingReplays.Merge(JournalMapper.Map(journal, options, state.Published()), state.Entries);
                 if (dryRun)
                 {
                     await WriteAsync(output, new
@@ -94,17 +102,7 @@ public static class ImportRunner
                     return Success;
                 }
 
-                PublishReport report;
-                try
-                {
-                    report = await new Publisher(new QuorixClient(http, settings.Api, credentials!, timeProvider), state, timeProvider).PublishAsync(plan, cancellationToken);
-                }
-                catch (QuorixAuthException exception)
-                {
-                    await error.WriteLineAsync(exception.Message);
-                    return SomeFailed;
-                }
-
+                PublishReport report = await new Publisher(new QuorixClient(http, settings.Api, credentials!, timeProvider), state, timeProvider).PublishAsync(plan, cancellationToken);
                 Dictionary<string, PlannedWrite> planned = plan.Items.GroupBy(i => i.Key).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
                 await WriteAsync(output, new
                 {

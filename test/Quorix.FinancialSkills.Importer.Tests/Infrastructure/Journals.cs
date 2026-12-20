@@ -25,17 +25,21 @@ public static class Journals
         int? conviction = 3,
         IReadOnlyDictionary<string, LearningMapping>? learnings = null,
         IReadOnlyDictionary<string, StrategyVersion>? strategies = null,
-        DateOnly? today = null) =>
+        DateTimeOffset? now = null,
+        int? killProbability = 1500,
+        bool linksAsLeads = false) =>
         new(
-            today ?? Today,
+            now ?? Now,
             market,
             new Dictionary<string, string>(StringComparer.Ordinal) { ["KO"] = "NYSE", ["MSFT"] = "NASDAQ", ["EXMPL"] = "NASDAQ" },
             model,
             holdings ?? new HashSet<string>(StringComparer.Ordinal),
             probability,
+            killProbability,
             conviction,
             strategies ?? new Dictionary<string, StrategyVersion>(),
-            learnings ?? new Dictionary<string, LearningMapping>());
+            learnings ?? new Dictionary<string, LearningMapping>(),
+            linksAsLeads);
 
     public static Task<ValueJournal> FixtureAsync() => JournalReader.ReadAsync(Fixture, TestContext.Current.CancellationToken);
 

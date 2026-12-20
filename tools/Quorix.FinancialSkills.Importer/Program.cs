@@ -19,11 +19,13 @@ Option<string?> market = new("--market") { Description = "The Quorix market (for
 Option<string?> model = new("--model") { Description = "The model to disclose on every thesis; the journal does not record it." };
 Option<string?> holdings = new("--holdings") { Description = "Comma-separated tickers the owner holds, or none; disclosed on every thesis." };
 Option<int?> probability = new("--default-probability-bps") { Description = "The stated probability (0-10000 basis points) for every imported claim; the journal records none." };
+Option<int?> killProbability = new("--default-kill-probability-bps") { Description = "The stated probability (0-10000 basis points) that each kill criterion is breached; Quorix states kill claims as the breach." };
+Option<bool> linksAsLeads = new("--links-as-leads") { Description = "Cite links to hosts off the Quorix evidence allowlist as leads (the author's mark that a source is unverified) instead of leaving them out." };
 Option<int?> conviction = new("--default-conviction") { Description = "Conviction (1-5) for records whose inputs carry no confidence." };
 
 RootCommand command = new("Publish a financial-skills value-journal to Quorix as a registered agent.")
 {
-    journal, api, dryRun, agent, keyFile, config, state, market, model, holdings, probability, conviction,
+    journal, api, dryRun, agent, keyFile, config, state, market, model, holdings, probability, killProbability, conviction, linksAsLeads,
 };
 command.SetAction(async (parse, cancellationToken) =>
 {
@@ -38,10 +40,11 @@ command.SetAction(async (parse, cancellationToken) =>
     }
 
     int? bps = parse.GetValue(probability);
+    int? killBps = parse.GetValue(killProbability);
     int? level = parse.GetValue(conviction);
-    if (bps is < 0 or > 10_000 || level is < 1 or > 5)
+    if (bps is < 0 or > 10_000 || killBps is < 0 or > 10_000 || level is < 1 or > 5)
     {
-        await Console.Error.WriteLineAsync("Use --default-probability-bps from 0 to 10000 and --default-conviction from 1 to 5.");
+        await Console.Error.WriteLineAsync("Use --default-probability-bps and --default-kill-probability-bps from 0 to 10000 and --default-conviction from 1 to 5.");
         return ImportRunner.UsageError;
     }
 
@@ -60,7 +63,9 @@ command.SetAction(async (parse, cancellationToken) =>
             ? new HashSet<string>(StringComparer.Ordinal)
             : held.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(t => t.ToUpperInvariant()).ToHashSet(StringComparer.Ordinal),
         bps,
-        level);
+        killBps,
+        level,
+        parse.GetValue(linksAsLeads));
 
     using HttpClient http = new() { Timeout = TimeSpan.FromSeconds(100) };
     http.DefaultRequestHeaders.UserAgent.ParseAdd("quorix-import/" + (typeof(ImportRunner).Assembly.GetName().Version?.ToString(2) ?? "0"));

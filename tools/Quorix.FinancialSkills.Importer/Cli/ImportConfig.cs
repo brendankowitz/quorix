@@ -38,17 +38,36 @@ public sealed record ImportConfig(
         }
 
         config ??= Empty;
-        foreach ((string family, StrategyVersion strategy) in config.Strategies ?? new Dictionary<string, StrategyVersion>())
+        foreach ((string ticker, string? market) in config.Markets ?? new Dictionary<string, string>())
         {
-            if (family is not (ThesisMapper.ValueFamily or ThesisMapper.SpeculativeFamily)
+            if (string.IsNullOrWhiteSpace(market))
+            {
+                throw new FormatException($"markets.{ticker} must be a market code such as NYSE.");
+            }
+        }
+
+        foreach ((string family, StrategyVersion? strategy) in config.Strategies ?? new Dictionary<string, StrategyVersion>())
+        {
+            if (strategy is null
+                || family is not (ThesisMapper.ValueFamily or ThesisMapper.SpeculativeFamily)
                 || !NodeRef.TryParse(strategy.Id, out NodeRef id) || id.Type != NodeType.Strategy || strategy.Version < 1)
             {
                 throw new FormatException($"strategies.{family} must be keyed value or speculative and give an st_… id with a version of 1 or more.");
             }
         }
 
-        foreach ((string id, Learning learning) in config.Learnings ?? new Dictionary<string, Learning>())
+        foreach ((string id, Learning? learning) in config.Learnings ?? new Dictionary<string, Learning>())
         {
+            if (learning is null)
+            {
+                throw new FormatException($"learnings.{id} must be an object with parameter, delta, direction and context.");
+            }
+
+            if (learning.Context is { } context && context.Any(d => d.Value is null || d.Value.Any(string.IsNullOrWhiteSpace)))
+            {
+                throw new FormatException($"learnings.{id}.context must map each dimension to a list of tags.");
+            }
+
             if (learning.Delta is null
                 || !decimal.TryParse(learning.Delta, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal delta)
                 || ThesisMapper.Decimal(delta) is null

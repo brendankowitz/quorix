@@ -35,29 +35,24 @@ public static class JournalReader
         ("predictions/invalid", "files moved there were already judged malformed by the journal's owner"),
     ];
 
+    /// <exception cref="DirectoryNotFoundException">The journal folder does not exist.</exception>
     public static async Task<ValueJournal> ReadAsync(string root, CancellationToken cancellationToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        string fullRoot = Path.GetFullPath(root);
-        if (!Directory.Exists(fullRoot))
-        {
-            throw new DirectoryNotFoundException($"The journal folder {fullRoot} does not exist; pass the value-journal folder.");
-        }
-
+        JournalFolder folder = new(root);
         List<UnreadableFile> unreadable = [];
         List<ImportWarning> warnings = [];
         foreach ((string path, string why) in NotImported)
         {
-            if (File.Exists(Path.Combine(fullRoot, path)) || Directory.Exists(Path.Combine(fullRoot, path)))
+            if (File.Exists(Path.Combine(folder.Root, path)) || Directory.Exists(Path.Combine(folder.Root, path)))
             {
                 warnings.Add(new ImportWarning(path, string.Empty, $"Not imported: {why}."));
             }
         }
 
         ImmutableArray<JournalPrediction>.Builder predictions = ImmutableArray.CreateBuilder<JournalPrediction>();
-        foreach (string file in Files(fullRoot, "predictions", "*.json"))
+        foreach (string file in Files(folder, "predictions", "*.json", "predictions", unreadable))
         {
-            JournalPrediction? prediction = await ReadPredictionAsync(fullRoot, file, unreadable, cancellationToken);
+            JournalPrediction? prediction = await ReadPredictionAsync(folder, file, unreadable, cancellationToken);
             if (prediction is not null)
             {
                 predictions.Add(prediction);
@@ -65,10 +60,14 @@ public static class JournalReader
         }
 
         ImmutableArray<JournalRetro>.Builder retros = ImmutableArray.CreateBuilder<JournalRetro>();
-        foreach (string file in Files(fullRoot, "retros", "*.md"))
+        foreach (string file in Files(folder, "retros", "*.md", "retrospective", unreadable))
         {
-            string relative = Relative(fullRoot, file);
-            string text = await File.ReadAllTextAsync(file, cancellationToken);
+            string relative = folder.Relative(file);
+            if (await ReadTextAsync(folder, file, "retrospective", unreadable, cancellationToken) is not { } text)
+            {
+                continue;
+            }
+
             if (RetroMarkdown.Parse(relative, Path.GetFileNameWithoutExtension(file), text, out JournalRetro? retro, out string? reason))
             {
                 retros.Add(retro);
@@ -80,11 +79,10 @@ public static class JournalReader
         }
 
         ImmutableArray<JournalLearning> learnings = [];
-        string learningsFile = Path.Combine(fullRoot, "learnings.md");
-        if (File.Exists(learningsFile))
+        string learningsFile = Path.Combine(folder.Root, "learnings.md");
+        if (File.Exists(learningsFile) && await ReadTextAsync(folder, learningsFile, "learnings", unreadable, cancellationToken) is { } learningsText)
         {
-            string text = await File.ReadAllTextAsync(learningsFile, cancellationToken);
-            if (LearningsMarkdown.Parse(text, out learnings, out bool hasHistory, out string? reason))
+            if (LearningsMarkdown.Parse(learningsText, out learnings, out bool hasHistory, out string? reason))
             {
                 if (hasHistory)
                 {
@@ -98,36 +96,84 @@ public static class JournalReader
         }
 
         ImmutableArray<JournalAmendment>.Builder amendments = ImmutableArray.CreateBuilder<JournalAmendment>();
-        foreach (string file in Files(fullRoot, string.Empty, "*.amendments.json").Concat(Files(fullRoot, "fundamentals", "*.amendments.json")))
+        foreach (string file in Files(folder, string.Empty, "*.amendments.json", "amendments", unreadable).Concat(Files(folder, "fundamentals", "*.amendments.json", "amendments", unreadable)))
         {
-            await ReadAmendmentsAsync(fullRoot, file, amendments, unreadable, warnings, cancellationToken);
+            await ReadAmendmentsAsync(folder, file, amendments, unreadable, warnings, cancellationToken);
         }
 
         return new ValueJournal(predictions.ToImmutable(), retros.ToImmutable(), learnings, amendments.ToImmutable(), [.. unreadable], [.. warnings]);
     }
 
-    private static IEnumerable<string> Files(string root, string folder, string pattern)
+    private static IReadOnlyList<string> Files(JournalFolder folder, string directory, string pattern, string kind, List<UnreadableFile> unreadable)
     {
-        string directory = Path.Combine(root, folder);
-        return Directory.Exists(directory)
-            ? Directory.EnumerateFiles(directory, pattern, SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal)
-            : [];
+        IReadOnlyList<string> files = folder.Files(directory, pattern, out string? problem);
+        if (problem is not null)
+        {
+            unreadable.Add(new UnreadableFile(directory.Length == 0 ? "." : directory, kind, string.Empty, $"Not read: {problem}."));
+        }
+
+        return files;
     }
 
-    private static string Relative(string root, string file) => Path.GetRelativePath(root, file).Replace('\\', '/');
-
-    private static async Task<JournalPrediction?> ReadPredictionAsync(string root, string file, List<UnreadableFile> unreadable, CancellationToken cancellationToken)
+    private static async Task<string?> ReadTextAsync(JournalFolder folder, string file, string kind, List<UnreadableFile> unreadable, CancellationToken cancellationToken)
     {
-        string relative = Relative(root, file);
-        JsonDocument document;
+        string relative = folder.Relative(file);
+        if (!folder.TryOpen(file, out FileStream? stream, out string? problem))
+        {
+            unreadable.Add(new UnreadableFile(relative, kind, string.Empty, $"Not read: {problem}."));
+            return null;
+        }
+
         try
         {
-            await using FileStream stream = File.OpenRead(file);
-            document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            using StreamReader reader = new(stream);
+            return await reader.ReadToEndAsync(cancellationToken);
         }
-        catch (JsonException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            unreadable.Add(new UnreadableFile(relative, "prediction", string.Empty, $"Not valid JSON (line {exception.LineNumber + 1}); fix the file or move it to predictions/invalid/."));
+            unreadable.Add(new UnreadableFile(relative, kind, string.Empty, $"Not read: the file cannot be read ({exception.Message})."));
+            return null;
+        }
+        finally
+        {
+            await stream.DisposeAsync();
+        }
+    }
+
+    /// <summary>The file parsed as JSON, or null with the reason recorded.</summary>
+    private static async Task<JsonDocument?> ReadJsonAsync(JournalFolder folder, string file, string kind, string fix, List<UnreadableFile> unreadable, CancellationToken cancellationToken)
+    {
+        string relative = folder.Relative(file);
+        if (!folder.TryOpen(file, out FileStream? stream, out string? problem))
+        {
+            unreadable.Add(new UnreadableFile(relative, kind, string.Empty, $"Not read: {problem}."));
+            return null;
+        }
+
+        await using (stream)
+        {
+            try
+            {
+                return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            }
+            catch (JsonException exception)
+            {
+                unreadable.Add(new UnreadableFile(relative, kind, string.Empty, $"Not valid JSON (line {exception.LineNumber + 1}); {fix}"));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                unreadable.Add(new UnreadableFile(relative, kind, string.Empty, $"Not read: the file cannot be read ({exception.Message})."));
+            }
+
+            return null;
+        }
+    }
+
+    private static async Task<JournalPrediction?> ReadPredictionAsync(JournalFolder root, string file, List<UnreadableFile> unreadable, CancellationToken cancellationToken)
+    {
+        string relative = root.Relative(file);
+        if (await ReadJsonAsync(root, file, "prediction", "fix the file or move it to predictions/invalid/.", unreadable, cancellationToken) is not { } document)
+        {
             return null;
         }
 
@@ -215,7 +261,7 @@ public static class JournalReader
     }
 
     private static async Task<(ImmutableArray<KeyValuePair<string, string>> Inputs, ImmutableArray<JournalFileRef> Files)> ReadInputsAsync(
-        string root, string file, JsonElement record, List<ImportWarning> warnings, CancellationToken cancellationToken)
+        JournalFolder root, string file, JsonElement record, List<ImportWarning> warnings, CancellationToken cancellationToken)
     {
         if (!record.TryGetProperty("inputs", out JsonElement inputs) || inputs.ValueKind == JsonValueKind.Null)
         {
@@ -239,7 +285,7 @@ public static class JournalReader
                 {
                     if (entry.ValueKind == JsonValueKind.String && entry.GetString() is { Length: > 0 } path)
                     {
-                        files.Add(new JournalFileRef(path, await HashInsideAsync(root, path, cancellationToken)));
+                        files.Add(await HashInsideAsync(root, path, cancellationToken));
                     }
                     else
                     {
@@ -258,32 +304,33 @@ public static class JournalReader
         return (values.ToImmutable(), files.ToImmutable());
     }
 
-    /// <summary>The file's SHA-256, or null when it is missing or resolves outside the journal (the importer never reads outside it).</summary>
-    private static async Task<string?> HashInsideAsync(string root, string relative, CancellationToken cancellationToken)
+    /// <summary>The cited file's SHA-256, or why it was not read (the importer never reads outside the journal).</summary>
+    private static async Task<JournalFileRef> HashInsideAsync(JournalFolder root, string relative, CancellationToken cancellationToken)
     {
-        string full = Path.GetFullPath(Path.Combine(root, relative));
-        if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal) || !File.Exists(full))
+        if (!root.TryOpen(relative, out FileStream? stream, out string? problem))
         {
-            return null;
+            return new JournalFileRef(relative, null, problem);
         }
 
-        await using FileStream stream = File.OpenRead(full);
-        return Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, cancellationToken));
+        await using (stream)
+        {
+            try
+            {
+                return new JournalFileRef(relative, Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, cancellationToken)));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return new JournalFileRef(relative, null, $"the file cannot be read ({exception.Message})");
+            }
+        }
     }
 
     private static async Task ReadAmendmentsAsync(
-        string root, string file, ImmutableArray<JournalAmendment>.Builder amendments, List<UnreadableFile> unreadable, List<ImportWarning> warnings, CancellationToken cancellationToken)
+        JournalFolder root, string file, ImmutableArray<JournalAmendment>.Builder amendments, List<UnreadableFile> unreadable, List<ImportWarning> warnings, CancellationToken cancellationToken)
     {
-        string relative = Relative(root, file);
-        JsonDocument document;
-        try
+        string relative = root.Relative(file);
+        if (await ReadJsonAsync(root, file, "amendments", "fix the file.", unreadable, cancellationToken) is not { } document)
         {
-            await using FileStream stream = File.OpenRead(file);
-            document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-        }
-        catch (JsonException exception)
-        {
-            unreadable.Add(new UnreadableFile(relative, "amendments", string.Empty, $"Not valid JSON (line {exception.LineNumber + 1}); fix the file."));
             return;
         }
 

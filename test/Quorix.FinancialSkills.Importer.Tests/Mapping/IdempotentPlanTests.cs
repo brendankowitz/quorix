@@ -12,7 +12,7 @@ namespace Quorix.FinancialSkills.Importer.Tests.Mapping;
 public sealed class IdempotentPlanTests
 {
     [Fact]
-    public async Task GivenTheSameJournalOptionsAndState_WhenPlannedTwice_ThenEveryBodyAndIdempotencyKeyIsIdentical()
+    public async Task GivenTheSameJournalOptionsAndState_WhenPlannedTwice_ThenEveryBodyIsIdentical()
     {
         // Arrange
         ValueJournal first = await Journals.FixtureAsync();
@@ -27,22 +27,17 @@ public sealed class IdempotentPlanTests
         foreach ((PlannedWrite x, PlannedWrite y) in a.Items.Zip(b.Items))
         {
             x.Body?.ToJsonString().ShouldBe(y.Body?.ToJsonString());
-            if (x.Body is not null)
-            {
-                Publisher.IdempotencyKey(x.Key, x.Body.ToJsonString()).ShouldBe(Publisher.IdempotencyKey(y.Key, y.Body!.ToJsonString()));
-            }
         }
     }
 
     [Fact]
-    public void GivenTwoItemsOrTwoBodies_WhenKeyed_ThenTheKeysDifferAndFitTheHeader()
+    public void GivenTwoAttempts_WhenKeyed_ThenTheKeysDifferAndFitTheHeader()
     {
         // Act
-        string key = Publisher.IdempotencyKey("thesis:KO-2026-12-18-a1", "{\"a\":1}");
+        string key = Publisher.NewIdempotencyKey();
 
         // Assert
-        key.ShouldNotBe(Publisher.IdempotencyKey("thesis:KO-2026-12-18-a2", "{\"a\":1}"));
-        key.ShouldNotBe(Publisher.IdempotencyKey("thesis:KO-2026-12-18-a1", "{\"a\":2}"));
+        key.ShouldNotBe(Publisher.NewIdempotencyKey(), "a fresh attempt after a refusal must not replay the server's cached refusal");
         key.Length.ShouldBeLessThanOrEqualTo(128);
         key.ShouldAllBe(c => c >= '!' && c <= '~');
     }
@@ -72,11 +67,11 @@ public sealed class IdempotentPlanTests
     }
 
     [Fact]
-    public void GivenABodyWithReferences_WhenResolved_ThenOnlyWholeReferenceStringsAreReplaced()
+    public void GivenABodyWithReferences_WhenResolved_ThenOnlyNodeReferenceSlotsAreReplaced()
     {
         // Arrange
         System.Text.Json.Nodes.JsonObject body = System.Text.Json.Nodes.JsonNode.Parse($$"""
-            {"strategy": {"id": "{{References.Node("strategy:value")}}", "version": 1}, "summary": "see {{References.Node("strategy:value")}}", "derived_from": ["{{References.Node("retro:a:b")}}"], "claims": [{"kind": "price"}, "plain"]}
+            {"strategy": {"id": "{{References.Node("strategy:value")}}", "version": 1}, "summary": "see {{References.Node("strategy:value")}}", "body": "{{References.Node("strategy:value")}}", "derived_from": ["{{References.Node("retro:a:b")}}"], "claims": [{"kind": "price", "text": "{{References.Node("missing")}}"}, "plain"]}
             """)!.AsObject();
 
         // Act
@@ -86,7 +81,9 @@ public sealed class IdempotentPlanTests
         ((string)resolved["strategy"]!["id"]!).ShouldBe("st_X");
         ((string)resolved["summary"]!).ShouldContain("{{node:strategy:value}}", customMessage: "a reference inside other text is journal text, not a reference");
         ((string)resolved["derived_from"]![0]!).ShouldBe("rt_Y");
-        resolved["claims"]!.ToJsonString().ShouldBe("""[{"kind":"price"},"plain"]""", "values that are not references stay in place, arrays included");
+        ((string)resolved["body"]!).ShouldBe(References.Node("strategy:value"), "prose that is exactly a reference is still prose");
+        References.Keys(body).ShouldBe(["strategy:value", "retro:a:b"], "only slots are references; a token in claim text is never looked up");
+        resolved["claims"]!.ToJsonString().ShouldBe(body["claims"]!.ToJsonString(), "values that are not references stay in place, arrays included");
         ((string)body["strategy"]!["id"]!).ShouldBe(References.Node("strategy:value"), "the planned body is not changed");
     }
 }

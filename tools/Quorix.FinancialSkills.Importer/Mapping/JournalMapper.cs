@@ -14,10 +14,11 @@ namespace Quorix.FinancialSkills.Importer.Mapping;
 /// The same inputs always give the same plan, which is what makes re-running safe.
 /// </summary>
 /// <remarks>
-/// Order follows the references: strategies, then theses that declare them, then retrospectives on theses
-/// published by an earlier run, then learnings derived from those retrospectives. A thesis published in this run
-/// cannot have a retrospective yet: Quorix accepts one only after the thesis expires, a kill criterion is met or
-/// the author exits, so those are deferred to a later run.
+/// Order follows the references and the server's gates: strategies, then retrospectives on theses published by
+/// an earlier run (an overdue retrospective blocks new theses until it is posted), then theses, then learnings
+/// derived from retrospectives. A thesis published in this run cannot have a retrospective yet: Quorix accepts
+/// one only after the thesis expires, a kill criterion is met or the author exits, so those are deferred to a
+/// later run. Every ready body is checked against the server's text rules first.
 /// </remarks>
 public static class JournalMapper
 {
@@ -68,12 +69,7 @@ public static class JournalMapper
                 continue;
             }
 
-            if (dependsOn is not null)
-            {
-                families.Add(family);
-            }
-
-            theses.Add(new PlannedWrite(key, WriteKind.Thesis, prediction.File, ThesesPath, Body(result.Request), dependsOn is null ? [] : [dependsOn], result.ClaimKeys, PlanStatus.Ready, null, result.Warnings, []));
+            theses.Add(Checked(new PlannedWrite(key, WriteKind.Thesis, prediction.File, ThesesPath, Body(result.Request), dependsOn is null ? [] : [dependsOn], result.ClaimKeys, PlanStatus.Ready, null, result.Warnings, [])));
         }
 
         foreach (JournalAmendment amendment in journal.Amendments.Where(a => !journal.Predictions.Any(p => p.Ticker == a.Ticker && a.Date <= p.MadeAt)))
@@ -85,13 +81,20 @@ public static class JournalMapper
         List<PlannedWrite> strategies =
         [
             .. published.Where(p => p.Key.StartsWith(StrategyKey(string.Empty), StringComparison.Ordinal)).Select(p => Done(p.Key, WriteKind.Strategy, string.Empty, p.Value)),
-            .. families.Select(DefaultStrategy),
         ];
+
+        // A default strategy is published only for a thesis that will be sent.
+        foreach (PlannedWrite thesis in theses.Where(t => t.Status == PlanStatus.Ready))
+        {
+            families.UnionWith(thesis.DependsOn.Where(d => d.StartsWith(StrategyKey(string.Empty), StringComparison.Ordinal)).Select(d => d[StrategyKey(string.Empty).Length..]));
+        }
+
+        strategies.AddRange(families.Select(DefaultStrategy));
         strategies.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
-        List<PlannedWrite> retros = Retros(journal, theses, published);
+        List<PlannedWrite> retros = Retros(journal, theses, options, published);
         List<PlannedWrite> learnings = Learnings(journal, options, retros, published);
         List<PlannedWrite> unreadable = [.. journal.Unreadable.Select(u => Invalid($"file:{u.File}", WriteKind.File, u.File, new ImportWarning(u.File, u.Path, u.Reason)))];
-        return new ImportPlan([.. strategies, .. theses, .. retros, .. learnings, .. unreadable], [.. warnings]);
+        return new ImportPlan([.. strategies, .. retros, .. theses, .. learnings, .. unreadable], [.. warnings]);
     }
 
     private static (VersionDto Strategy, string? DependsOn) Strategy(string family, ImportOptions options, IReadOnlyDictionary<string, PublishedItem> published)
@@ -125,10 +128,10 @@ public static class JournalMapper
                 "Quality-value screening and evaluation with the StockVal method: normalised ROE above the required return, price below base value.",
                 """{"source":"financial-skills","method":"stockval","kinds":["evaluate","screen","audit"]}""");
         string key = StrategyKey(family);
-        return new PlannedWrite(key, WriteKind.Strategy, string.Empty, StrategiesPath, Body(request), [], [], PlanStatus.Ready, null, [], []);
+        return Checked(new PlannedWrite(key, WriteKind.Strategy, string.Empty, StrategiesPath, Body(request), [], [], PlanStatus.Ready, null, [], []));
     }
 
-    private static List<PlannedWrite> Retros(ValueJournal journal, List<PlannedWrite> theses, IReadOnlyDictionary<string, PublishedItem> published)
+    private static List<PlannedWrite> Retros(ValueJournal journal, List<PlannedWrite> theses, ImportOptions options, IReadOnlyDictionary<string, PublishedItem> published)
     {
         List<PlannedWrite> items = [];
         foreach (JournalRetro retro in journal.Retros)
@@ -155,10 +158,10 @@ public static class JournalMapper
                         continue;
                     }
 
-                    RetroMapper.Result result = RetroMapper.Map(retro, thesis);
+                    RetroMapper.Result result = RetroMapper.Map(retro, predictionId, thesis, options.LinksAsLeads);
                     items.Add(result.Request is null
                         ? new PlannedWrite(key, WriteKind.Retrospective, retro.File, RetrospectivesPath, null, [], [], PlanStatus.Invalid, Summary(result.Errors), result.Warnings, result.Errors)
-                        : new PlannedWrite(key, WriteKind.Retrospective, retro.File, RetrospectivesPath, Body(result.Request), [], [], PlanStatus.Ready, null, result.Warnings, []));
+                        : Checked(new PlannedWrite(key, WriteKind.Retrospective, retro.File, RetrospectivesPath, Body(result.Request), [], [], PlanStatus.Ready, null, result.Warnings, [])));
                 }
                 else if (theses.Any(t => t.Key == thesisKey && t.Status == PlanStatus.Ready))
                 {
@@ -178,10 +181,17 @@ public static class JournalMapper
     {
         const string File = "learnings.md";
         List<PlannedWrite> items = [];
+        HashSet<string> seen = new(StringComparer.Ordinal);
         foreach (JournalLearning learning in journal.Learnings)
         {
             string key = LearningKey(learning.Id);
             string path = $"line {learning.Line}";
+            if (!seen.Add(learning.Id))
+            {
+                items.Add(Invalid($"{key}@line{learning.Line}", WriteKind.Learning, File, new ImportWarning(File, path, $"Another row of learnings.md has the id {learning.Id}; give each learning its own id. Only the first row is planned.")));
+                continue;
+            }
+
             if (published.TryGetValue(key, out PublishedItem? done))
             {
                 items.Add(Done(key, WriteKind.Learning, File, done));
@@ -251,10 +261,19 @@ public static class JournalMapper
             }
 
             LearningRequest request = new(mapping!.Context, learning.Statement, new AdjustmentDto(mapping.Parameter, mapping.Delta), mapping.Direction, derived);
-            items.Add(new PlannedWrite(key, WriteKind.Learning, File, LearningsPath, Body(request), [.. dependsOn], [], PlanStatus.Ready, null, [.. warnings], []));
+            items.Add(Checked(new PlannedWrite(key, WriteKind.Learning, File, LearningsPath, Body(request), [.. dependsOn], [], PlanStatus.Ready, null, [.. warnings], [])));
         }
 
         return items;
+    }
+
+    /// <summary>The ready item, or the item refused with the fields Quorix's text rules would reject.</summary>
+    private static PlannedWrite Checked(PlannedWrite item)
+    {
+        IReadOnlyList<ImportWarning> problems = WriteSafety.Check(item.Source.Length == 0 ? item.Key : item.Source, item.Body!);
+        return problems.Count == 0
+            ? item
+            : item with { Body = null, DependsOn = [], Status = PlanStatus.Invalid, Reason = Summary(problems), Errors = [.. problems] };
     }
 
     private static JsonObject Body<T>(T request) => JsonSerializer.SerializeToNode(request, WireJson.Options)!.AsObject();

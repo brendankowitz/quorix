@@ -15,7 +15,9 @@ namespace Quorix.FinancialSkills.Importer.Cli;
 /// <param name="Model">The model to disclose.</param>
 /// <param name="Holdings">Tickers the owner holds; empty for none; null when <c>--holdings</c> was not given.</param>
 /// <param name="DefaultProbabilityBps">The stated probability for every claim, in basis points.</param>
+/// <param name="DefaultKillProbabilityBps">The stated probability that each kill criterion is breached, in basis points.</param>
 /// <param name="DefaultConviction">Conviction (1-5) where the record states no confidence.</param>
+/// <param name="LinksAsLeads">Cite links to hosts off the Quorix evidence allowlist as leads instead of leaving them out.</param>
 public sealed record ImportSettings(
     string JournalDirectory,
     Uri Api,
@@ -28,4 +30,6 @@ public sealed record ImportSettings(
     string? Model,
     IReadOnlySet<string>? Holdings,
     int? DefaultProbabilityBps,
-    int? DefaultConviction);
+    int? DefaultKillProbabilityBps,
+    int? DefaultConviction,
+    bool LinksAsLeads = false);

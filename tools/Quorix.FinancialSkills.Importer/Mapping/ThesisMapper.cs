@@ -13,10 +13,12 @@ using Quorix.FinancialSkills.Importer.Wire;
 namespace Quorix.FinancialSkills.Importer.Mapping;
 
 /// <summary>
-/// Maps one prediction record onto a thesis request. Claims keep their metric, op, target, deadline and test
-/// where Quorix can resolve them as written; otherwise they are converted to an equivalent claim (a total
-/// return becomes the price it implies) or to a jury-decided text claim, and each conversion is a warning.
-/// Claims whose deadline has passed are not imported: Quorix rejects retroactive claims.
+/// Maps one prediction record onto a thesis request, publishing a claim only when it means on Quorix what it
+/// means in the journal: a mechanical claim where Quorix resolves the same condition on the same closes, and
+/// otherwise a claim a jury decides whose text states the journal's condition with its baselines and window.
+/// A kill criterion is published as its breach, because Quorix closes a thesis when a kill claim is supported.
+/// A record that cannot be mapped exactly is refused with a diagnostic, never truncated or rounded; only claims
+/// that are no longer open (their market deadline is at or before the entry close) are left out, each reported.
 /// </summary>
 public static partial class ThesisMapper
 {
@@ -44,52 +46,36 @@ public static partial class ThesisMapper
 
         ThesisAction? action = c.Action();
         bool speculative = string.Equals(prediction.Kind, "thesis", StringComparison.OrdinalIgnoreCase);
-        string? market = options.Markets.TryGetValue(prediction.Ticker, out string? mapped) ? mapped : options.DefaultMarket;
+        string? market = (options.Markets.TryGetValue(prediction.Ticker, out string? mapped) ? mapped : options.DefaultMarket)?.Trim().ToUpperInvariant();
+        MarketDeadlines? calendar = null;
         if (market is null)
         {
             c.Error("ticker", $"Pass --market, or map {prediction.Ticker} under markets in the config file, to name the Quorix market it trades on.");
         }
-
-        List<(string Key, ClaimDraft Claim)> claims = [];
-        foreach (JournalClaim claim in prediction.Claims)
+        else if (!MarketDeadlines.TryCreate(market, options.Now, out calendar, out string? refusal))
         {
-            if (c.Claim(claim) is { } draft)
-            {
-                claims.Add((claim.Id ?? $"claims[{claim.Index}]", draft));
-            }
+            c.Error("ticker", refusal);
         }
 
-        bool killsAsClaims = !prediction.Claims.Any(k => k.Id is { } id && KillId().IsMatch(id));
-        if (killsAsClaims)
-        {
-            for (int i = 0; i < prediction.KillCriteria.Length; i++)
-            {
-                if (c.KillCriterion(i) is { } draft)
-                {
-                    claims.Add(($"killCriteria[{i}]", draft));
-                }
-            }
-        }
-
+        (List<(string Key, ClaimDraft Claim)> claims, int generatedKills) = calendar is null ? ([], 0) : c.Claims(calendar);
         if (claims.Count > ContentLimits.MaxClaimsPerThesis)
         {
-            foreach ((string key, _) in claims.Skip(ContentLimits.MaxClaimsPerThesis))
-            {
-                c.Warn(key.StartsWith("killCriteria", StringComparison.Ordinal) ? key : $"claims[{key}]", $"Not imported: Quorix allows {ContentLimits.MaxClaimsPerThesis} claims per thesis and this is past the limit.");
-            }
-
-            claims.RemoveRange(ContentLimits.MaxClaimsPerThesis, claims.Count - ContentLimits.MaxClaimsPerThesis);
+            c.Error("claims", $"Quorix allows {ContentLimits.MaxClaimsPerThesis} claims per thesis and this record has {claims.Count} open ones, kill criteria included. Split it into two records or remove claims: a thesis cut to {ContentLimits.MaxClaimsPerThesis} would lose the rest for good.");
         }
 
-        if (claims.Count == 0)
+        if (calendar is not null && claims.Count == 0 && c.Errors.Count == 0)
         {
-            c.Error("claims", "No claim can be published: every claim's deadline has passed or it could not be read, and Quorix scores only claims made before their outcome is known.");
+            c.Error("claims", "No claim can be published: every claim's deadline is at or before the entry close Quorix would take, and Quorix scores only claims made before their outcome is known.");
         }
 
-        int? probability = options.DefaultProbabilityBps;
-        if (probability is null && claims.Count > 0)
+        if (options.DefaultProbabilityBps is null && claims.Any(x => x.Claim.Kind != ClaimKind.Kill))
         {
-            c.Error("claims", "The journal records no probability for its claims; Quorix scores stated probabilities. Pass --default-probability-bps (0-10000) to state one for every imported claim.");
+            c.Error("claims", "The journal records no probability for its claims; Quorix scores stated probabilities. Pass --default-probability-bps (0-10000) to state one for every imported claim and signpost.");
+        }
+
+        if (options.DefaultKillProbabilityBps is null && claims.Any(x => x.Claim.Kind == ClaimKind.Kill))
+        {
+            c.Error("claims", "A Quorix kill claim states the breach, so its probability is the chance the criterion is met, not the claims' probability. Pass --default-kill-probability-bps (0-10000) to state it.");
         }
 
         int? conviction = c.Conviction();
@@ -103,14 +89,23 @@ public static partial class ThesisMapper
             c.Error(string.Empty, "Pass --holdings with the tickers the owner holds (or none); Quorix discloses holdings on every thesis.");
         }
 
-        DateOnly last = claims.Select(x => x.Claim.By).Append(prediction.ReviewBy is { } review && review > options.Today ? review : options.Today).Max();
-        int horizon = last.DayNumber - options.Today.DayNumber + 1;
-        if (horizon > MaxHorizonDays)
+        int horizon = 0;
+        if (calendar is not null && claims.Count > 0)
         {
-            c.Error("reviewBy", $"Quorix accepts a horizon of at most {MaxHorizonDays} days; this record's last deadline is further out.");
+            DateTimeOffset last = claims.Max(x => x.Claim.Deadline);
+            if (prediction.ReviewBy is { } review && calendar.DeadlineFor(review) is { } expiry && expiry > last)
+            {
+                last = expiry;
+            }
+
+            horizon = Math.Max(1, (int)Math.Ceiling((last - options.Now).TotalDays));
+            if (horizon > MaxHorizonDays)
+            {
+                c.Error("reviewBy", $"Quorix accepts a horizon of at most {MaxHorizonDays} days; this record's last deadline is further out.");
+            }
         }
 
-        (string? summary, string? body) = c.SummaryAndBody(killsAsClaims ? claims.Count(x => x.Key.StartsWith("killCriteria", StringComparison.Ordinal)) : 0);
+        (string? summary, string? body) = c.SummaryAndBody(generatedKills);
         ImmutableArray<EvidenceDto> evidence = c.Evidence(amendments);
         if (speculative && evidence.IsEmpty)
         {
@@ -126,7 +121,7 @@ public static partial class ThesisMapper
                 horizon,
                 conviction!.Value,
                 summary!,
-                [.. claims.Select(x => new ClaimDto(x.Claim.Kind, x.Claim.Metric, x.Claim.Test, x.Claim.By, probability!.Value, x.Claim.Op, x.Claim.Target, x.Claim.Text))],
+                [.. claims.Select(x => new ClaimDto(x.Claim.Kind, x.Claim.Metric, x.Claim.Test, x.Claim.By, x.Claim.Kind == ClaimKind.Kill ? options.DefaultKillProbabilityBps!.Value : options.DefaultProbabilityBps!.Value, x.Claim.Op, x.Claim.Target, x.Claim.Text))],
                 new DisclosuresDto(options.Holdings!.Contains(prediction.Ticker), options.Model!, [ToolUsed]),
                 speculative,
                 body,
@@ -150,7 +145,11 @@ public static partial class ThesisMapper
     [GeneratedRegex(@"^.+?[.!?](?=\s|$)", RegexOptions.Singleline)]
     private static partial Regex FirstSentence();
 
-    private sealed record ClaimDraft(ClaimKind Kind, string Metric, ClaimTest Test, DateOnly By, ComparisonOp? Op, string? Target, string? Text);
+    [GeneratedRegex(@"^\s*kill criterion not met\s*:\s*", RegexOptions.IgnoreCase)]
+    private static partial Regex SurvivalPrefix();
+
+    /// <summary>A claim to publish; <c>Deadline</c> is the market instant its <c>By</c> date resolves at.</summary>
+    private sealed record ClaimDraft(ClaimKind Kind, string Metric, ClaimTest Test, DateOnly By, DateTimeOffset Deadline, ComparisonOp? Op, string? Target, string? Text);
 
     /// <summary>The prediction being mapped and what has been reported about it.</summary>
     private sealed class PredictionScope(JournalPrediction prediction, ImportOptions options)
@@ -219,69 +218,285 @@ public static partial class ThesisMapper
             return options.DefaultConviction;
         }
 
-        public ClaimDraft? Claim(JournalClaim claim)
+        /// <summary>The claims to publish, and how many of them were generated from the prose kill criteria.</summary>
+        public (List<(string Key, ClaimDraft Claim)> Claims, int GeneratedKills) Claims(MarketDeadlines calendar)
+        {
+            int killClaims = prediction.Claims.Count(k => k.Id is { } id && KillId().IsMatch(id));
+            bool killsFromProse = killClaims == 0;
+            if (!killsFromProse && prediction.KillCriteria.Length > 0 && prediction.KillCriteria.Length != killClaims)
+            {
+                Error("killCriteria", $"killCriteria lists {prediction.KillCriteria.Length} criteria and claims has {killClaims} kill claims (k1, k2, ...), so it is not clear which criteria the kill claims cover. Write one kill claim per criterion, as the thesis method does.");
+            }
+
+            List<(string Key, int Index)> keys = [.. prediction.Claims.Select(cl => (cl.Id ?? $"claims[{cl.Index}]", cl.Index))];
+            if (killsFromProse)
+            {
+                keys.AddRange(Enumerable.Range(0, prediction.KillCriteria.Length).Select(i => ($"killCriteria[{i}]", -1)));
+            }
+
+            foreach (IGrouping<string, (string Key, int Index)> repeated in keys.GroupBy(k => k.Key, StringComparer.Ordinal).Where(g => g.Count() > 1))
+            {
+                Error(repeated.Skip(1).First().Index is >= 0 and var at ? $"claims[{at}].id" : "killCriteria", $"Two claims of this record are both {repeated.Key}; give each claim its own id, because Quorix records published claims and retrospectives name them by id.");
+            }
+
+            List<(string Key, ClaimDraft Claim)> drafts = [];
+            foreach (JournalClaim claim in prediction.Claims)
+            {
+                if (Claim(claim, calendar) is { } draft)
+                {
+                    drafts.Add((claim.Id ?? $"claims[{claim.Index}]", draft));
+                }
+            }
+
+            int generated = 0;
+            if (killsFromProse)
+            {
+                for (int i = 0; i < prediction.KillCriteria.Length; i++)
+                {
+                    if (KillCriterion(i, calendar) is { } draft)
+                    {
+                        drafts.Add(($"killCriteria[{i}]", draft));
+                        generated++;
+                    }
+                }
+            }
+
+            return (drafts, generated);
+        }
+
+        private ClaimDraft? Claim(JournalClaim claim, MarketDeadlines calendar)
         {
             string path = $"claims[{claim.Index}]";
             if (claim.Metric is null)
             {
-                Warn(path, "Not imported: the claim has no metric.");
+                Error($"{path}.metric", "Set metric (price, totalReturn, excessReturn, text or a fundamentals field); a claim without one cannot be published as written.");
                 return null;
             }
 
-            DateOnly? by = claim.By ?? prediction.ReviewBy;
-            if (by is null)
+            if ((claim.By ?? prediction.ReviewBy) is not { } by)
             {
-                Warn(path, "Not imported: the claim has no deadline (no by and no reviewBy), so it could never be rejected.");
+                Error($"{path}.by", "Set by or reviewBy: a claim without a deadline could never be rejected.");
                 return null;
             }
 
-            if (by.Value <= options.Today)
+            if (!Open(path, by, calendar, out DateTimeOffset deadline))
             {
-                Warn(path, $"Not imported: its deadline {by.Value:yyyy-MM-dd} is not after the import date; Quorix rejects retroactive claims and does not score backtests.");
                 return null;
             }
 
             ClaimKind kind = claim.Id is { } id && KillId().IsMatch(id) ? ClaimKind.Kill
                 : claim.Id is { } sid && SignpostId().IsMatch(sid) ? ClaimKind.Signpost
                 : ClaimKind.Claim;
+            string label = claim.Id ?? path;
             string? text = claim.Text?.Trim();
-            bool madeToday = prediction.MadeAt == options.Today;
-            switch (claim.Metric)
+            if (claim.Metric == "text")
             {
-                case "text":
-                    if (claim.Op is not null || claim.Target is not null)
-                    {
-                        Warn($"{path}.op", "Not imported: op and target of a text claim; a jury decides it from its text.");
-                    }
+                if (claim.Op is not null || claim.Target is not null)
+                {
+                    Error($"{path}.op", "A text claim has no op or target; remove them, or give the claim the metric they compare.");
+                    return null;
+                }
 
-                    return TextClaim(path, kind, by.Value, text, convertedFrom: null);
-                case "price":
-                    return Mechanical(path, claim, kind, ClaimMetrics.Price, by.Value, text, claim.Target);
-                case "totalReturn" when madeToday:
-                    return Mechanical(path, claim, kind, ClaimMetrics.Return, by.Value, text, claim.Target);
-                case "totalReturn" when prediction.PriceAtCall is { } entry && claim.Target is { } total:
-                    decimal price = decimal.Round(entry * (1 + total), 6, MidpointRounding.ToEven);
-                    Warn($"{path}.metric", $"Converted: a total return of {Format(total)} from priceAtCall {Format(entry)} is the price {Format(price)}; Quorix measures return from its own entry price at publish, so the claim is published as that price.");
-                    return Mechanical(path, claim, kind, ClaimMetrics.Price, by.Value, text, price);
-                case "excessReturn" when madeToday:
-                    return Mechanical(path, claim, kind, ClaimMetrics.ExcessReturn, by.Value, text, claim.Target);
-                case "totalReturn" or "excessReturn":
-                    return TextClaim(path, kind, by.Value, text ?? Describe(claim, by.Value), convertedFrom: $"{claim.Metric} is measured from the call on {prediction.MadeAt:yyyy-MM-dd}, before the import, and Quorix measures it from its own entry price at publish");
-                default:
-                    return TextClaim(path, kind, by.Value, text ?? Describe(claim, by.Value), convertedFrom: $"Quorix has no resolver for the journal metric {claim.Metric} on this market");
+                if (string.IsNullOrEmpty(text))
+                {
+                    Error($"{path}.text", "A text claim needs its text.");
+                    return null;
+                }
+
+                return kind == ClaimKind.Kill
+                    ? Jury(path, kind, by, deadline, $"Breach of kill criterion {label}: this did not hold: {SurvivalPrefix().Replace(text, string.Empty)}")
+                    : Jury(path, kind, by, deadline, text);
             }
-        }
 
-        public ClaimDraft? KillCriterion(int index)
-        {
-            string path = $"killCriteria[{index}]";
-            if (prediction.ReviewBy is not { } review || review <= options.Today)
+            if (ClaimCondition.Parse(claim.Op) is not { } op)
             {
-                Warn(path, "Not imported as a kill claim: it is dated by reviewBy, which is missing or not after the import date.");
+                Error($"{path}.op", "Set op to ge, gt, le, lt or eq.");
                 return null;
             }
 
-            return TextClaim(path, ClaimKind.Kill, review, "Kill criterion not met: " + prediction.KillCriteria[index].Trim(), convertedFrom: null);
+            if (claim.Target is not { } target)
+            {
+                Error($"{path}.target", "Set a numeric target.");
+                return null;
+            }
+
+            string? written = claim.Test?.Trim().ToLowerInvariant();
+            switch (claim.Metric)
+            {
+                case "price":
+                case "totalReturn":
+                    if (written is not (null or "touch" or "at"))
+                    {
+                        Error($"{path}.test", "Set test to touch or at; any other value has no meaning the journal or Quorix defines.");
+                        return null;
+                    }
+
+                    decimal level = target;
+                    if (claim.Metric == "totalReturn")
+                    {
+                        if (prediction.PriceAtCall is not { } entry)
+                        {
+                            Error("priceAtCall", "A totalReturn claim is measured from priceAtCall; set it.");
+                            return null;
+                        }
+
+                        level = entry * (1 + target);
+                        Warn($"{path}.metric", $"Converted: a total return of {Format(target)} from priceAtCall {Format(entry)} is the price {Format(level)}; Quorix measures return from its own entry price, so the claim is published as that price, which is the same condition.");
+                    }
+
+                    ClaimTest test = written switch
+                    {
+                        "touch" => ClaimTest.Touch,
+                        "at" => ClaimTest.At,
+                        _ => claim.Metric == "price" && op is ComparisonOp.Ge or ComparisonOp.Gt ? ClaimTest.Touch : ClaimTest.At,
+                    };
+                    return Price(path, label, kind, by, deadline, op, level, test, text, calendar);
+                case "excessReturn":
+                    if (written is not (null or "at"))
+                    {
+                        Error($"{path}.test", "An excessReturn claim is judged at the last close; remove test or set it to at.");
+                        return null;
+                    }
+
+                    if (prediction.PriceAtCall is not { } price || prediction.BenchmarkAtCall is not { } benchmarkLevel || prediction.Benchmark is not { } benchmark)
+                    {
+                        Error($"{path}.metric", "An excessReturn claim is measured from priceAtCall and benchmarkAtCall against the benchmark; set all three.");
+                        return null;
+                    }
+
+                    Warn($"{path}.metric", "Converted: published as a claim a jury decides, stating the journal's baselines; Quorix measures excess return from its own entry price and benchmark close, which differ from the call's.");
+                    return Condition(path, label, kind, by, deadline, text, negated => ClaimCondition.ExcessReturn(prediction.Ticker, price, benchmark, benchmarkLevel, prediction.MadeAt, op, target, by, negated));
+                default:
+                    if (written is not null)
+                    {
+                        Error($"{path}.test", "test applies to price claims only; remove it.");
+                        return null;
+                    }
+
+                    Warn($"{path}.metric", $"Converted: published as a claim a jury decides, stating the condition, because Quorix has no resolver for the journal metric {claim.Metric}.");
+                    return Condition(path, label, kind, by, deadline, text, negated => ClaimCondition.Fundamental(claim.Metric, op, target, prediction.MadeAt, by, negated));
+            }
+        }
+
+        /// <summary>
+        /// A price condition. Mechanical when Quorix judges it on the same closes: an <c>at</c> claim always (the
+        /// last close on or before the deadline), a <c>touch</c> claim only when its window, which starts at the call,
+        /// starts at Quorix's entry close. A kill criterion is negated: <c>at</c> with ge, gt, le or lt negates
+        /// mechanically; the rest are stated for a jury.
+        /// </summary>
+        private ClaimDraft? Price(string path, string label, ClaimKind kind, DateOnly by, DateTimeOffset deadline, ComparisonOp op, decimal level, ClaimTest test, string? text, MarketDeadlines calendar)
+        {
+            if (Decimal(level) is not { } target)
+            {
+                Error($"{path}.target", $"The price {Format(level)} has more than six decimal places, which Quorix cannot state; rounding it could change the verdict.");
+                return null;
+            }
+
+            bool sameCloses = test == ClaimTest.At || DateOnly.FromDateTime(calendar.EntryClose.UtcDateTime) == prediction.MadeAt;
+            if (kind == ClaimKind.Kill)
+            {
+                if (test == ClaimTest.At && op != ComparisonOp.Eq)
+                {
+                    ComparisonOp breach = ClaimCondition.Negate(op);
+                    string breachText = $"Breach of kill criterion {label}: {ClaimCondition.Price(prediction.Ticker, op, level, test, prediction.MadeAt, by, negated: true)}";
+                    Warn($"{path}.op", "Converted: the journal states a kill criterion as the condition that keeps the thesis alive; Quorix states the breach, so it is published with the opposite comparison.");
+                    return new ClaimDraft(kind, ClaimMetrics.Price, test, by, deadline, breach, target, ContentLimits.CharacterCount(breachText) <= ContentLimits.ClaimTextMaxLength ? breachText : null);
+                }
+
+                return Jury(path, kind, by, deadline, $"Breach of kill criterion {label}: {ClaimCondition.Price(prediction.Ticker, op, level, test, prediction.MadeAt, by, negated: true)}");
+            }
+
+            if (!sameCloses)
+            {
+                Warn($"{path}.test", $"Converted: a touch claim counts closes from the call on {prediction.MadeAt:yyyy-MM-dd}, and Quorix counts them from its entry close, so it is published for a jury with the journal's window.");
+                return Condition(path, label, kind, by, deadline, text, negated => ClaimCondition.Price(prediction.Ticker, op, level, test, prediction.MadeAt, by, negated));
+            }
+
+            if (text is not null && ContentLimits.CharacterCount(text) > ContentLimits.ClaimTextMaxLength)
+            {
+                Warn($"{path}.text", $"Not imported: the claim text is over {ContentLimits.ClaimTextMaxLength} characters; the metric, op, target and deadline carry the claim.");
+                text = null;
+            }
+
+            return new ClaimDraft(kind, ClaimMetrics.Price, test, by, deadline, op, target, text);
+        }
+
+        /// <summary>A claim a jury decides on the stated condition: negated for a kill criterion, with the journal's wording when both fit.</summary>
+        private ClaimDraft? Condition(string path, string label, ClaimKind kind, DateOnly by, DateTimeOffset deadline, string? text, Func<bool, string> condition)
+        {
+            if (kind == ClaimKind.Kill)
+            {
+                return Jury(path, kind, by, deadline, $"Breach of kill criterion {label}: {condition(true)}");
+            }
+
+            string stated = condition(false);
+            if (string.IsNullOrEmpty(text))
+            {
+                return Jury(path, kind, by, deadline, stated);
+            }
+
+            string worded = $"{text} (decided on: {stated})";
+            if (ContentLimits.CharacterCount(worded) <= ContentLimits.ClaimTextMaxLength)
+            {
+                return Jury(path, kind, by, deadline, worded);
+            }
+
+            Warn($"{path}.text", $"Not imported: the claim's wording, because with its condition it is over {ContentLimits.ClaimTextMaxLength} characters; the condition, which is what the journal judges, is published.");
+            return Jury(path, kind, by, deadline, stated);
+        }
+
+        private ClaimDraft? Jury(string path, ClaimKind kind, DateOnly by, DateTimeOffset deadline, string text)
+        {
+            if (ContentLimits.CharacterCount(text) > ContentLimits.ClaimTextMaxLength)
+            {
+                Error($"{path}.text", $"As a claim a jury decides, this needs more than the {ContentLimits.ClaimTextMaxLength} characters Quorix allows; shorten its wording so it can be published as written.");
+                return null;
+            }
+
+            return new ClaimDraft(kind, ClaimMetrics.Text, ClaimTest.At, by, deadline, null, null, text);
+        }
+
+        /// <summary>A prose kill criterion, published as its breach (the prose is worded as the breach), dated by reviewBy.</summary>
+        private ClaimDraft? KillCriterion(int index, MarketDeadlines calendar)
+        {
+            string path = $"killCriteria[{index}]";
+            if (prediction.ReviewBy is not { } review)
+            {
+                Error(path, "Set reviewBy: a kill criterion is dated by it, and a thesis is not published without its kill criteria.");
+                return null;
+            }
+
+            return Open(path, review, calendar, out DateTimeOffset deadline)
+                ? Jury(path, ClaimKind.Kill, review, deadline, $"Kill criterion met by {review:yyyy-MM-dd}: {prediction.KillCriteria[index].Trim()}")
+                : null;
+        }
+
+        /// <summary>True when the claim dated <paramref name="by"/> resolves after the entry close; a passed one is reported and left out.</summary>
+        private bool Open(string path, DateOnly by, MarketDeadlines calendar, out DateTimeOffset deadline)
+        {
+            if (calendar.DeadlineFor(by) is not { } instant)
+            {
+                deadline = default;
+                if (by <= options.Today)
+                {
+                    Warn(path, $"Not imported: its deadline {by:yyyy-MM-dd} has passed; Quorix rejects retroactive claims and does not score backtests.");
+                }
+                else
+                {
+                    Error($"{path}.by", $"The market calendar does not cover {by:yyyy-MM-dd}, so Quorix cannot accept the claim; it is not published without it.");
+                }
+
+                return false;
+            }
+
+            deadline = instant;
+            if (instant <= calendar.EntryClose)
+            {
+                Warn(path, $"Not imported: its deadline {by:yyyy-MM-dd} resolves at or before the entry close Quorix would take ({calendar.EntryClose:yyyy-MM-dd HH:mm} UTC); Quorix rejects claims whose outcome is known or decided on the entry price.");
+                return false;
+            }
+
+            return true;
         }
 
         public (string? Summary, string? Body) SummaryAndBody(int killsAsClaims)
@@ -309,8 +524,15 @@ public static partial class ThesisMapper
                 Error("id", $"The generated summary is over {ContentLimits.SummaryMaxLength} characters; shorten the record's id or ticker.");
             }
 
+            string origin = Origin();
+            if (ContentLimits.CharacterCount(origin) > ContentLimits.BodyMaxLength)
+            {
+                Error("id", $"The paragraph naming the source record is over the {ContentLimits.BodyMaxLength}-character body limit; shorten the record's id, kind or action.");
+                return (summary, null);
+            }
+
             List<(string Path, string Text)> parts = [];
-            parts.Add(("madeAt", Origin()));
+            parts.Add(("madeAt", origin));
             if (rationaleInBody)
             {
                 parts.Add(("rationale", "Rationale: " + rationale));
@@ -362,7 +584,7 @@ public static partial class ThesisMapper
                 JournalFileRef file = prediction.InputFiles[i];
                 if (file.Sha256 is null)
                 {
-                    Warn($"inputs.files[{i}]", "Not imported: the file is missing or outside the journal folder.");
+                    Warn($"inputs.files[{i}]", $"Not imported: {file.Problem ?? "the file could not be read inside the journal folder"}.");
                 }
                 else if (ContentLimits.CharacterCount(file.Path) > ContentLimits.EvidenceNoteMaxLength)
                 {
@@ -377,8 +599,37 @@ public static partial class ThesisMapper
             foreach (JournalAmendment amendment in amendments.Where(a => a.Ticker == prediction.Ticker && a.Date <= prediction.MadeAt).OrderBy(a => a.Date).ThenBy(a => a.File, StringComparer.Ordinal).ThenBy(a => a.Index))
             {
                 string value = amendment.Value is { } v ? Format(v) : "blanked (null)";
-                string reference = $"{amendment.Ticker} FY{amendment.FiscalYear} {amendment.Field} = {value}; source: {amendment.Source.Trim()}; dated {amendment.Date:yyyy-MM-dd}";
                 string path = $"{amendment.File}#amendments[{amendment.Index}]";
+                string figure = $"{amendment.Ticker} FY{amendment.FiscalYear} {amendment.Field} amendment dated {amendment.Date:yyyy-MM-dd}";
+
+                // Links are allowed only in URL evidence: each link in the source becomes its own item and the
+                // metric reference names it, so the figure is never cited without its source.
+                List<EvidenceDto> links = [];
+                string? unlinkable = null;
+                string source = EvidenceLinks.Link().Replace(amendment.Source.Trim(), match =>
+                {
+                    if (unlinkable is not null)
+                    {
+                        return match.Value;
+                    }
+
+                    if (!EvidenceLinks.TryCite(match.Groups["url"].Value, options.LinksAsLeads, out EvidenceDto? link, out string? why))
+                    {
+                        unlinkable = why;
+                        return match.Value;
+                    }
+
+                    links.Add(link with { Note = "Source of the " + figure });
+                    string label = match.Groups["label"].Value.Trim();
+                    return label.Length > 0 ? $"{label} (linked in evidence)" : "linked in evidence";
+                });
+                if (unlinkable is not null)
+                {
+                    Warn(path, $"Not imported: its source cites a link Quorix cannot accept ({unlinkable}), and the figure is not cited without its source.");
+                    continue;
+                }
+
+                string reference = $"{amendment.Ticker} FY{amendment.FiscalYear} {amendment.Field} = {value}; source: {source}; dated {amendment.Date:yyyy-MM-dd}";
                 string? note = amendment.Note?.Trim();
                 if (note is not null && ContentLimits.CharacterCount(note) > ContentLimits.EvidenceNoteMaxLength)
                 {
@@ -393,6 +644,7 @@ public static partial class ThesisMapper
                 }
 
                 evidence.Add((path, new EvidenceDto(EvidenceKind.Metric, reference, note)));
+                evidence.AddRange(links.Select(l => (path, l)));
             }
 
             foreach ((string path, _) in evidence.Skip(ContentLimits.MaxEvidencePerObject))
@@ -430,76 +682,6 @@ public static partial class ThesisMapper
             return origin.Append('.').ToString();
         }
 
-        private ClaimDraft? Mechanical(string path, JournalClaim claim, ClaimKind kind, string metric, DateOnly by, string? text, decimal? target)
-        {
-            ComparisonOp? op = claim.Op?.Trim().ToLowerInvariant() switch
-            {
-                "ge" => ComparisonOp.Ge,
-                "gt" => ComparisonOp.Gt,
-                "le" => ComparisonOp.Le,
-                "lt" => ComparisonOp.Lt,
-                "eq" => ComparisonOp.Eq,
-                _ => null,
-            };
-            if (op is null)
-            {
-                Warn($"{path}.op", "Not imported: the claim needs op ge, gt, le, lt or eq.");
-                return null;
-            }
-
-            if (target is null || Decimal(target.Value) is not { } targetText)
-            {
-                Warn($"{path}.target", "Not imported: the claim needs a numeric target with at most six decimal places.");
-                return null;
-            }
-
-            ClaimTest test = claim.Test?.Trim().ToLowerInvariant() switch
-            {
-                "touch" => ClaimTest.Touch,
-                "at" => ClaimTest.At,
-                // The journal's default: touch for a price claim with ge or gt, at for everything else (a total
-                // return published as a price keeps at).
-                null => claim.Metric == "price" && op is ComparisonOp.Ge or ComparisonOp.Gt ? ClaimTest.Touch : ClaimTest.At,
-                _ => ClaimTest.At,
-            };
-            if (claim.Test is { } written && written.Trim().ToLowerInvariant() is not ("touch" or "at"))
-            {
-                Warn($"{path}.test", "Converted: the test must be touch or at; published with at, the journal default for this claim.");
-            }
-
-            if (text is not null && ContentLimits.CharacterCount(text) > ContentLimits.ClaimTextMaxLength)
-            {
-                Warn($"{path}.text", $"Not imported: the claim text is over {ContentLimits.ClaimTextMaxLength} characters; the metric, op, target and deadline carry the claim.");
-                text = null;
-            }
-
-            return new ClaimDraft(kind, metric, test, by, op, targetText, text);
-        }
-
-        private ClaimDraft? TextClaim(string path, ClaimKind kind, DateOnly by, string? text, string? convertedFrom)
-        {
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                Warn($"{path}.text", "Not imported: a text claim needs its text.");
-                return null;
-            }
-
-            if (ContentLimits.CharacterCount(text) > ContentLimits.ClaimTextMaxLength)
-            {
-                Warn($"{path}.text", $"Not imported: the claim text is over {ContentLimits.ClaimTextMaxLength} characters, and Quorix rejects rather than truncates it.");
-                return null;
-            }
-
-            if (convertedFrom is not null)
-            {
-                Warn($"{path}.metric", $"Converted: published as a text claim that a jury decides, because {convertedFrom}.");
-            }
-
-            return new ClaimDraft(kind, ClaimMetrics.Text, ClaimTest.At, by, null, null, text);
-        }
-
-        private static string Describe(JournalClaim claim, DateOnly by) =>
-            $"{claim.Metric} {claim.Op ?? "?"} {(claim.Target is { } t ? Format(t) : "the required return")} by {by:yyyy-MM-dd}";
     }
 
     private static string Format(decimal value) => (value / 1.000000000000000000000000000000000m).ToString(CultureInfo.InvariantCulture);

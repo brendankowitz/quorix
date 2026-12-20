@@ -8,11 +8,14 @@ using Quorix.FinancialSkills.Importer.Tests.Infrastructure;
 
 namespace Quorix.FinancialSkills.Importer.Tests.Mapping;
 
-/// <summary>Prediction records to theses: the first three rows of the spec's adapter table, and NO-ACTION.</summary>
+/// <summary>
+/// Prediction records to theses: the first three rows of the spec's adapter table, and NO-ACTION. A claim is
+/// published only with the journal's meaning; a record that cannot be mapped exactly is refused.
+/// </summary>
 public sealed class ThesisMappingTests
 {
     [Fact]
-    public async Task GivenAnEvaluatePrediction_WhenMapped_ThenItIsAThesisWithItsPriceClaimUnchanged()
+    public async Task GivenAnEvaluatePredictionFromAnEarlierDay_WhenMapped_ThenItsTouchClaimIsStatedForAJuryWithTheJournalWindow()
     {
         // Arrange
         ValueJournal journal = await Journals.FixtureAsync();
@@ -31,18 +34,41 @@ public sealed class ThesisMappingTests
         ((bool)body["speculative"]!).ShouldBeFalse();
         ((bool)body["disclosures"]!["owner_holds"]!).ShouldBeFalse();
         ((string)body["disclosures"]!["model"]!).ShouldBe("example-model");
+        // The journal counts closes from the call on 2026-12-18; Quorix would count them from its entry close.
         JsonNode claim = body["claims"]![0]!;
         ((string)claim["kind"]!).ShouldBe("claim");
-        ((string)claim["metric"]!).ShouldBe("price");
-        ((string)claim["op"]!).ShouldBe("ge");
-        ((string)claim["target"]!).ShouldBe("72.4");
-        ((string)claim["test"]!).ShouldBe("touch");
+        ((string)claim["metric"]!).ShouldBe("text");
+        claim["op"].ShouldBeNull();
         ((string)claim["by"]!).ShouldBe("2027-12-18");
         ((int)claim["probability_bps"]!).ShouldBe(6000);
-        ((string)claim["text"]!).ShouldStartWith("Price reaches the StockVal base value");
+        ((string)claim["text"]!).ShouldBe("Price reaches the StockVal base value of 72.4 at some close by reviewBy (decided on: some KO close from 2026-12-18 through 2027-12-18 >= 72.4)");
+        thesis.Warnings.ShouldContain(w => w.Path == "claims[0].test" && w.Message.StartsWith("Converted:", StringComparison.Ordinal));
+        ((int)body["claims"]![4]!["probability_bps"]!).ShouldBe(1500, "a kill claim carries the stated probability of the breach");
         thesis.ClaimKeys.ShouldBe(["c1", "c2", "c3", "c4", "killCriteria[0]", "killCriteria[1]"]);
         ((string)body["strategy"]!["id"]!).ShouldBe(References.Node("strategy:value"));
         thesis.DependsOn.ShouldBe(["strategy:value"]);
+    }
+
+    [Fact]
+    public async Task GivenATouchClaimMadeOnTheImportDayBeforeTheClose_WhenMapped_ThenItIsMechanicalBecauseTheWindowsMatch()
+    {
+        // Arrange: imported at 10:00 New York time, so Quorix's entry close is that day's close, as the journal's.
+        using TemporaryJournal journal = new TemporaryJournal().Write("predictions/KO-2026-12-21-a1.json", """
+            {"id": "KO-2026-12-21-a1", "ticker": "KO", "madeAt": "2026-12-21", "action": "BUY", "reviewBy": "2027-06-01",
+             "claims": [{"id": "c1", "text": "Reaches 75", "metric": "price", "op": "ge", "target": 75}]}
+            """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-12-21-a1");
+
+        // Assert
+        JsonNode claim = thesis.Body!["claims"]![0]!;
+        ((string)claim["metric"]!).ShouldBe("price");
+        ((string)claim["op"]!).ShouldBe("ge");
+        ((string)claim["target"]!).ShouldBe("75");
+        ((string)claim["test"]!).ShouldBe("touch");
+        ((string)claim["text"]!).ShouldBe("Reaches 75");
+        thesis.Warnings.ShouldBeEmpty();
     }
 
     [Fact]
@@ -64,7 +90,7 @@ public sealed class ThesisMappingTests
     }
 
     [Fact]
-    public async Task GivenAThesisRecord_WhenMapped_ThenKAndSIdsAreKillAndSignpostClaimsAndItIsSpeculative()
+    public async Task GivenAThesisRecord_WhenMapped_ThenKillClaimsStateTheBreachAndItIsSpeculative()
     {
         // Arrange
         ValueJournal journal = await Journals.FixtureAsync();
@@ -79,10 +105,57 @@ public sealed class ThesisMappingTests
         ((bool)body["speculative"]!).ShouldBeTrue();
         ((string)body["strategy"]!["id"]!).ShouldBe(References.Node("strategy:speculative"));
         ((string)body["body"]!).ShouldContain("Kill criteria: Cash below 1.2e9", customMessage: "with k-claims the prose kill criteria stay in the body, not as duplicate claims");
-        JsonNode price = body["claims"]![2]!;
+        JsonArray claims = body["claims"]!.AsArray();
+
+        // k3 survives while the last close is at or above 38; the breach Quorix scores is a last close below 38.
+        JsonNode price = claims[2]!;
         ((string)price["metric"]!).ShouldBe("price");
         ((string)price["test"]!).ShouldBe("at", "the record states at");
+        ((string)price["op"]!).ShouldBe("lt");
         ((string)price["target"]!).ShouldBe("38");
+        ((string)claims[0]!["text"]!).ShouldBe("Breach of kill criterion k1: cash < 1200000000 in the latest fiscal year ending after 2026-12-18 and on or before 2027-03-18");
+        ((string)claims[1]!["text"]!).ShouldStartWith("Breach of kill criterion k2: this did not hold: no equity raise priced below the 38.00 IPO price");
+        ((string)claims[3]!["text"]!).ShouldStartWith("Signpost: Q4 revenue growth", customMessage: "a signpost is supported when reached, as in the journal");
+        claims.Take(3).ShouldAllBe(c => (int)c!["probability_bps"]! == 1500);
+    }
+
+    [Theory]
+    [InlineData("ge", "touch", "Breach of kill criterion k1: no KO close from 2026-12-21 through 2027-06-01 >= 50")]
+    [InlineData("eq", "at", "Breach of kill criterion k1: the last KO close on or before 2027-06-01 != 50")]
+    public async Task GivenAKillClaimWithNoMechanicalNegation_WhenMapped_ThenItsBreachIsStatedForAJury(string op, string test, string expected)
+    {
+        // Arrange
+        using TemporaryJournal journal = new TemporaryJournal().Write("predictions/KO-2026-12-21-k1.json", $$"""
+            {"id": "KO-2026-12-21-k1", "ticker": "KO", "madeAt": "2026-12-21", "action": "HOLD", "reviewBy": "2027-06-01",
+             "claims": [{"id": "k1", "metric": "price", "op": "{{op}}", "target": 50, "test": "{{test}}"}]}
+            """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-12-21-k1");
+
+        // Assert
+        JsonNode kill = thesis.Body!["claims"]![0]!;
+        ((string)kill["kind"]!).ShouldBe("kill");
+        ((string)kill["metric"]!).ShouldBe("text");
+        ((string)kill["text"]!).ShouldBe(expected);
+    }
+
+    [Fact]
+    public async Task GivenKillClaimsThatDoNotMatchTheKillCriteria_WhenMapped_ThenTheRecordIsRefusedRatherThanDropAnyCriterion()
+    {
+        // Arrange: two criteria, one kill claim.
+        using TemporaryJournal journal = new TemporaryJournal().Write("predictions/KO-2026-12-21-k2.json", """
+            {"id": "KO-2026-12-21-k2", "ticker": "KO", "madeAt": "2026-12-21", "action": "HOLD", "reviewBy": "2027-06-01",
+             "claims": [{"id": "k1", "metric": "price", "op": "ge", "target": 50, "test": "at"}],
+             "killCriteria": ["Price below 50 at expiry", "Dividend cut"]}
+            """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-12-21-k2");
+
+        // Assert
+        thesis.Status.ShouldBe(PlanStatus.Invalid);
+        thesis.Errors.ShouldContain(e => e.Path == "killCriteria" && e.Message.Contains("2 criteria", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -94,7 +167,7 @@ public sealed class ThesisMappingTests
         // Act
         JsonObject body = Journals.Item(Journals.Plan(journal), "thesis:EXMPL-2026-12-18-t1").Body!;
 
-        // Assert: 2026-12-21 to 2027-03-18 is 87 days; one more so the 16:00 New York close on the deadline is inside expiry.
+        // Assert: from 15:00 UTC on 2026-12-21 to the 16:00 New York close on 2027-03-18 (20:00 UTC) is 87 days and 5 hours.
         ((int)body["horizon_days"]!).ShouldBe(88);
     }
 
@@ -117,7 +190,7 @@ public sealed class ThesisMappingTests
         JsonNode kill = pep.Body!["claims"]![1]!;
         ((string)kill["kind"]!).ShouldBe("kill");
         ((string)kill["metric"]!).ShouldBe("text");
-        ((string)kill["text"]!).ShouldBe("Kill criterion not met: Dividend cut");
+        ((string)kill["text"]!).ShouldBe("Kill criterion met by 2027-06-30: Dividend cut", "the prose names the breach, which a supported kill claim means on Quorix");
         ((string)kill["by"]!).ShouldBe("2027-06-30");
     }
 
@@ -162,16 +235,56 @@ public sealed class ThesisMappingTests
     [Fact]
     public async Task GivenClaimsWhoseDeadlineHasPassed_WhenMapped_ThenOnlyTheOpenClaimsArePublishedAndEachDropIsReported()
     {
-        // Arrange: the financial-skills retro fixture, made 2026-01-05, imported on 2026-12-21.
+        // Arrange
+        using TemporaryJournal journal = new TemporaryJournal().Write("predictions/KO-2026-06-01-a1.json", """
+            {"id": "KO-2026-06-01-a1", "ticker": "KO", "madeAt": "2026-06-01", "action": "BUY", "reviewBy": "2027-03-01",
+             "claims": [{"id": "c1", "metric": "price", "op": "ge", "target": 80, "by": "2026-06-05"},
+                        {"id": "c2", "metric": "price", "op": "le", "target": 100, "test": "at"}]}
+            """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-06-01-a1");
+
+        // Assert
+        thesis.Status.ShouldBe(PlanStatus.Ready);
+        thesis.ClaimKeys.ShouldBe(["c2"]);
+        thesis.Warnings.ShouldContain(w => w.Path == "claims[0]" && w.Message.StartsWith("Not imported: its deadline 2026-06-05 resolves at or before the entry close", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenAnOpenClaimThatCannotBeRead_WhenMapped_ThenTheRecordIsRefusedNotPublishedWithoutIt()
+    {
+        // Arrange: the financial-skills retro fixture, whose c6 has no target.
         ValueJournal journal = await Journals.FixtureAsync();
 
         // Act
         PlannedWrite thesis = Journals.Item(Journals.Plan(journal), "thesis:KO-2026-01-05-a1");
 
         // Assert
+        thesis.Status.ShouldBe(PlanStatus.Invalid);
+        thesis.Errors.ShouldContain(e => e.Path == "claims[5].target");
+    }
+
+    [Theory]
+    [InlineData("2026-12-18T22:00:00Z", "2026-12-20")] // Friday after the close: a Sunday deadline resolves at Friday's close.
+    [InlineData("2026-12-21T15:00:00Z", "2026-12-21")] // A deadline on the entry close itself.
+    [InlineData("2026-12-21T20:50:00Z", "2026-12-22")] // Ten minutes before the close: the request may land after it.
+    public async Task GivenAClaimWhoseMarketDeadlineIsNotAfterTheEntryClose_WhenMapped_ThenItIsLeftOutBeforeTheServerRefusesTheThesis(string now, string by)
+    {
+        // Arrange
+        using TemporaryJournal journal = new TemporaryJournal().Write("predictions/KO-2026-12-18-d1.json", $$"""
+            {"id": "KO-2026-12-18-d1", "ticker": "KO", "madeAt": "2026-12-18", "action": "BUY", "reviewBy": "2027-06-01",
+             "claims": [{"id": "c1", "metric": "price", "op": "le", "target": 90, "by": "{{by}}"},
+                        {"id": "c2", "metric": "price", "op": "le", "target": 100, "test": "at"}]}
+            """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync(), Journals.Options(now: DateTimeOffset.Parse(now, System.Globalization.CultureInfo.InvariantCulture))), "thesis:KO-2026-12-18-d1");
+
+        // Assert
         thesis.Status.ShouldBe(PlanStatus.Ready);
-        thesis.ClaimKeys.ShouldBe(["c1", "c3", "c4", "c5", "c6"]);
-        thesis.Warnings.ShouldContain(w => w.Path == "claims[1]" && w.Message.Contains("2026-06-05", StringComparison.Ordinal) && w.Message.Contains("retroactive", StringComparison.Ordinal));
+        thesis.ClaimKeys.ShouldBe(["c2"]);
+        thesis.Warnings.ShouldContain(w => w.Path == "claims[0]" && w.Message.Contains("entry close", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -193,49 +306,66 @@ public sealed class ThesisMappingTests
         thesis.Errors.ShouldContain(e => e.Path == "claims" && e.Message.StartsWith("No claim can be published", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public async Task GivenATotalReturnFromAnEarlierCall_WhenMapped_ThenItIsPublishedAsThePriceItImpliesWithTheJournalTest()
+    [Theory]
+    [InlineData("2026-06-01")]
+    [InlineData("2026-12-21")]
+    public async Task GivenATotalReturn_WhenMapped_ThenItIsThePriceItImpliesFromPriceAtCallOnAnyDay(string madeAt)
     {
-        // Arrange
-        ValueJournal journal = await Journals.FixtureAsync();
+        // Arrange: same-day too, because the call's price is not Quorix's entry price.
+        using TemporaryJournal journal = new TemporaryJournal().Write("predictions/KO-r1.json", $$"""
+            {"id": "KO-2026-06-01-r1", "ticker": "KO", "madeAt": "{{madeAt}}", "action": "BUY", "priceAtCall": 60, "reviewBy": "2027-03-01",
+             "claims": [{"id": "c1", "text": "Total return of 30%", "metric": "totalReturn", "op": "ge", "target": 0.3}]}
+            """);
 
         // Act
-        PlannedWrite thesis = Journals.Item(Journals.Plan(journal), "thesis:KO-2026-01-05-a1");
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-06-01-r1");
 
-        // Assert: 30% from priceAtCall 60 is 78; a total-return claim is judged at the deadline, so the test stays at.
-        JsonNode claim = thesis.Body!["claims"]![1]!;
+        // Assert: 30% from 60 is 78, judged at the last close on or before the deadline.
+        JsonNode claim = thesis.Body!["claims"]![0]!;
         ((string)claim["metric"]!).ShouldBe("price");
         ((string)claim["target"]!).ShouldBe("78");
         ((string)claim["op"]!).ShouldBe("ge");
         ((string)claim["test"]!).ShouldBe("at");
-        thesis.Warnings.ShouldContain(w => w.Path == "claims[2].metric" && w.Message.Contains("is the price 78", StringComparison.Ordinal));
+        thesis.Warnings.ShouldContain(w => w.Path == "claims[0].metric" && w.Message.Contains("is the price 78", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task GivenReturnClaimsMadeOnTheImportDate_WhenMapped_ThenTheyKeepTheirMetric()
+    public async Task GivenATotalReturnWhosePriceNeedsMoreThanSixDecimals_WhenMapped_ThenTheRecordIsRefusedNotRounded()
+    {
+        // Arrange: 61.2 x 1.123456 = 68.7555072; rounding to 68.755507 would let a close of 68.755507 pass.
+        using TemporaryJournal journal = new TemporaryJournal().Write("predictions/KO-r2.json", """
+            {"id": "KO-2026-12-21-r2", "ticker": "KO", "madeAt": "2026-12-21", "action": "BUY", "priceAtCall": 61.2, "reviewBy": "2027-03-01",
+             "claims": [{"id": "c1", "metric": "totalReturn", "op": "ge", "target": 0.123456}]}
+            """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-12-21-r2");
+
+        // Assert
+        thesis.Status.ShouldBe(PlanStatus.Invalid);
+        thesis.Errors.ShouldContain(e => e.Path == "claims[0].target" && e.Message.Contains("68.7555072", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenAnExcessReturnMadeOnTheImportDay_WhenMapped_ThenItIsStatedForAJuryWithTheCallsBaselines()
     {
         // Arrange
-        using TemporaryJournal journal = new();
-        journal.Write("predictions/KO-2026-12-21-a2.json", """
-            {"id": "KO-2026-12-21-a2", "ticker": "KO", "madeAt": "2026-12-21", "action": "BUY", "priceAtCall": 61, "reviewBy": "2027-12-20",
-             "claims": [
-               {"id": "c1", "metric": "totalReturn", "op": "ge", "target": 0.12},
-               {"id": "c2", "metric": "excessReturn", "op": "gt", "target": 0}]}
+        using TemporaryJournal journal = new TemporaryJournal().Write("predictions/KO-2026-12-21-a2.json", """
+            {"id": "KO-2026-12-21-a2", "ticker": "KO", "madeAt": "2026-12-21", "action": "BUY", "priceAtCall": 61, "benchmark": "SPY", "benchmarkAtCall": 600, "reviewBy": "2027-12-20",
+             "claims": [{"id": "c1", "metric": "excessReturn", "op": "gt", "target": 0}]}
             """);
 
         // Act
         PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-12-21-a2");
 
         // Assert
-        JsonArray claims = thesis.Body!["claims"]!.AsArray();
-        ((string)claims[0]!["metric"]!).ShouldBe("return");
-        ((string)claims[0]!["target"]!).ShouldBe("0.12");
-        ((string)claims[1]!["metric"]!).ShouldBe("excess_return");
-        thesis.Warnings.ShouldBeEmpty();
+        JsonNode claim = thesis.Body!["claims"]![0]!;
+        ((string)claim["metric"]!).ShouldBe("text");
+        ((string)claim["text"]!).ShouldBe("KO total return from 61 minus SPY total return from 600 (both from 2026-12-21) to the last close on or before 2027-12-20 > 0");
     }
 
     [Fact]
-    public async Task GivenAnExcessReturnOrFundamentalsClaim_WhenMapped_ThenItIsATextClaimForAJuryWithAWarning()
+    public async Task GivenAnExcessReturnOrFundamentalsClaim_WhenMapped_ThenTheJuryTextKeepsItsStructuredCondition()
     {
         // Arrange
         ValueJournal journal = await Journals.FixtureAsync();
@@ -247,10 +377,11 @@ public sealed class ThesisMappingTests
         JsonArray claims = thesis.Body!["claims"]!.AsArray();
         ((string)claims[1]!["metric"]!).ShouldBe("text");
         claims[1]!["op"].ShouldBeNull();
-        ((string)claims[1]!["text"]!).ShouldStartWith("Total return beats SPY");
+        ((string)claims[1]!["text"]!).ShouldBe("KO total return from 61.2 minus SPY total return from 590.1 (both from 2026-12-18) to the last close on or before 2027-12-18 > 0", "with the journal's wording it would not fit, so the condition alone is published");
+        thesis.Warnings.ShouldContain(w => w.Path == "claims[1].text" && w.Message.StartsWith("Not imported: the claim's wording", StringComparison.Ordinal));
         ((string)claims[2]!["metric"]!).ShouldBe("text");
-        ((string)claims[2]!["text"]!).ShouldStartWith("NROE is above RR");
-        thesis.Warnings.ShouldContain(w => w.Path == "claims[1].metric" && w.Message.Contains("excessReturn", StringComparison.Ordinal));
+        ((string)claims[2]!["text"]!).ShouldBe("NROE is above RR (10%) in the latest fiscal year ending by 2027-03-31 (decided on: nroe > 0.1 in the latest fiscal year ending after 2026-12-18 and on or before 2027-03-31)");
+        thesis.Warnings.ShouldContain(w => w.Path == "claims[1].metric" && w.Message.Contains("baselines", StringComparison.Ordinal));
         thesis.Warnings.ShouldContain(w => w.Path == "claims[2].metric" && w.Message.Contains("nroe", StringComparison.Ordinal));
     }
 
@@ -259,7 +390,7 @@ public sealed class ThesisMappingTests
     {
         // Arrange
         ValueJournal journal = await Journals.FixtureAsync();
-        ImportOptions options = Journals.Options(model: null, probability: null) with { Holdings = null, Markets = new Dictionary<string, string>() };
+        ImportOptions options = Journals.Options(model: null, probability: null, killProbability: null) with { Holdings = null, Markets = new Dictionary<string, string>() };
 
         // Act
         PlannedWrite thesis = Journals.Item(Journals.Plan(journal, options), "thesis:KO-2026-12-18-a1");
@@ -267,10 +398,64 @@ public sealed class ThesisMappingTests
         // Assert
         thesis.Status.ShouldBe(PlanStatus.Invalid);
         string errors = string.Join("\n", thesis.Errors.Select(e => e.Message));
-        errors.ShouldContain("--default-probability-bps");
         errors.ShouldContain("--model");
         errors.ShouldContain("--holdings");
         errors.ShouldContain("--market");
+        Journals.Item(Journals.Plan(journal, Journals.Options(probability: null)), "thesis:KO-2026-12-18-a1").Errors
+            .ShouldContain(e => e.Message.Contains("--default-probability-bps", StringComparison.Ordinal), "which claims are open, and so which probabilities are needed, follows from the market's calendar");
+        Journals.Item(Journals.Plan(journal, Journals.Options(killProbability: null)), "thesis:KO-2026-12-18-a1").Errors
+            .ShouldContain(e => e.Message.Contains("--default-kill-probability-bps", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenAMarketQuorixDoesNotRun_WhenMapped_ThenTheThesisIsInvalidNamingTheMarketsItRuns()
+    {
+        // Arrange
+        ValueJournal journal = await Journals.FixtureAsync();
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(journal, Journals.Options() with { Markets = new Dictionary<string, string> { ["KO"] = "lse" } }), "thesis:KO-2026-12-18-a1");
+
+        // Assert
+        thesis.Status.ShouldBe(PlanStatus.Invalid);
+        thesis.Errors.ShouldContain(e => e.Path == "ticker" && e.Message.Contains("LSE", StringComparison.Ordinal) && e.Message.Contains("NYSE", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""[{"id": "c1", "metric": "price", "op": "ge", "target": 70}, {"id": "c1", "metric": "price", "op": "le", "target": 90}]""", "claims[1].id")]
+    [InlineData("""[{"id": "killCriteria[0]", "metric": "text", "text": "A claim named like a generated one"}]""", "killCriteria")]
+    public async Task GivenTwoClaimsWithOneKey_WhenMapped_ThenTheRecordIsRefusedBecauseTheirIdsWouldCollide(string claims, string path)
+    {
+        // Arrange
+        using TemporaryJournal journal = new TemporaryJournal().Write("predictions/KO-2026-12-21-u1.json", $$"""
+            {"id": "KO-2026-12-21-u1", "ticker": "KO", "madeAt": "2026-12-21", "action": "BUY", "reviewBy": "2027-06-01",
+             "claims": {{claims}}, "killCriteria": ["Dividend cut"]}
+            """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-12-21-u1");
+
+        // Assert
+        thesis.Status.ShouldBe(PlanStatus.Invalid);
+        thesis.Errors.ShouldContain(e => e.Path == path && e.Message.StartsWith("Two claims of this record", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenAnIdTooLongForTheOriginParagraph_WhenMapped_ThenTheThesisIsInvalidNotACrash()
+    {
+        // Arrange
+        string id = "KO-" + new string('x', 2_000) + "-2026-12-21-a1";
+        using TemporaryJournal journal = new TemporaryJournal().Write("predictions/long.json", $$"""
+            {"id": "{{id}}", "ticker": "KO", "madeAt": "2026-12-21", "action": "BUY", "reviewBy": "2027-06-01", "rationale": "Short.",
+             "claims": [{"id": "c1", "metric": "price", "op": "ge", "target": 70}]}
+            """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:" + id);
+
+        // Assert
+        thesis.Status.ShouldBe(PlanStatus.Invalid);
+        thesis.Errors.ShouldContain(e => e.Path == "id" && e.Message.Contains("body limit", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -288,7 +473,7 @@ public sealed class ThesisMappingTests
     }
 
     [Fact]
-    public async Task GivenMoreThanEightClaims_WhenMapped_ThenTheRestAreReportedNotSent()
+    public async Task GivenMoreThanEightClaims_WhenMapped_ThenTheRecordIsRefusedRatherThanTruncated()
     {
         // Arrange
         string claims = string.Join(",", Enumerable.Range(1, 10).Select(i => $$"""{"id": "c{{i}}", "metric": "price", "op": "ge", "target": {{60 + i}}}"""));
@@ -301,8 +486,8 @@ public sealed class ThesisMappingTests
         PlannedWrite thesis = Journals.Item(Journals.Plan(await journal.ReadAsync()), "thesis:KO-2026-12-21-m1");
 
         // Assert
-        thesis.ClaimKeys.Length.ShouldBe(8);
-        thesis.Warnings.Count(w => w.Message.Contains("8 claims per thesis", StringComparison.Ordinal)).ShouldBe(2);
+        thesis.Status.ShouldBe(PlanStatus.Invalid);
+        thesis.Errors.ShouldContain(e => e.Path == "claims" && e.Message.Contains("10 open ones", StringComparison.Ordinal));
     }
 
     [Fact]
