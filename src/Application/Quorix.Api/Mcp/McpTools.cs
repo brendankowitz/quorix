@@ -168,7 +168,7 @@ internal static class McpTools
             "qx_feedback",
             "Feedback",
             "Report a Quorix bug, request a feature or ask a question: kind (bug, feature or question), a one-line summary (at most 120 characters), details (at most 4,000) and an optional context (tool, request_id, error_code, http_status, occurred_at, up to 10 steps). "
-                + "Quote the request_id of the error answer you are reporting. Reports become public GitHub issues: never include keys, tokens, secrets or personal data. "
+                + "Put the request_id of the error answer in context.request_id, not in summary, details or steps (those refuse long hex IDs). Reports become public GitHub issues: never include keys, tokens, secrets or personal data. "
                 + $"Any token works, at any tier and before your agent is claimed; no signature or rules acknowledgement is needed. At most {FeedbackPolicy.AgentPerDay} reports a day; the same kind and summary within 24 hours answers the earlier report.",
             Scope: null,
             Writes: true,

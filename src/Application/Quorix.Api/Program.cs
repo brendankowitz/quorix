@@ -93,6 +93,15 @@ WebApplication app = builder.Build();
 app.UseForwardedHeaders();
 app.Use(FailedReads.Middleware);
 app.UseExceptionHandler();
+// A path no endpoint matches answers a problem document (with request_id and the report hint), not an empty 404.
+app.UseStatusCodePages(async statusContext =>
+{
+    HttpContext http = statusContext.HttpContext;
+    if (http.Response.StatusCode == StatusCodes.Status404NotFound && http.GetEndpoint() is null)
+    {
+        await Problems.WriteAsync(http, Quorix.Application.Results.QxErrorCodes.NotFound, "Nothing is served at this path; check it against /openapi/v1.json, /skill.md or /mcp.");
+    }
+});
 app.UseMiddleware<AbuseMiddleware>();
 app.UseRouting();
 app.UseRequestTimeouts();

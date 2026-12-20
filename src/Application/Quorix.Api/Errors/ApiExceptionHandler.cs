@@ -67,7 +67,7 @@ public sealed class ApiExceptionHandler(ILogger<ApiExceptionHandler> logger) : I
                 ? JsonBodyProblem.Describe(json)
             : Find<BadHttpRequestException>(exception) is not null
                 ? ("invalid", JsonBodyProblem.GenericDetail, null)
-                : (Problems.Codes.ServerError, "The server failed; retry later. If it persists, report it with its request_id.", null);
+                : (Problems.Codes.ServerError, "The server failed; retry later. If it persists, report it with qx_feedback, putting request_id in context.request_id.", null);
 
     private static T? Find<T>(Exception exception)
         where T : Exception

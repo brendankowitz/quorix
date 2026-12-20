@@ -38,8 +38,15 @@ public sealed record TokenRequestForm(
 /// <summary>An OAuth 2.0 token response (RFC 6749 section 5.1).</summary>
 public sealed record TokenResponse(string AccessToken, string TokenType, int ExpiresIn, string Scope);
 
-/// <summary>An OAuth 2.0 error response (RFC 6749 section 5.2), with the <c>request_id</c> to quote when reporting it.</summary>
-public sealed record TokenError(string Error, string ErrorDescription, string? RequestId);
+/// <summary>
+/// An OAuth 2.0 error response (RFC 6749 section 5.2), with the <c>request_id</c> to quote when reporting it and, for
+/// <c>invalid_client</c> (which a broken token path also produces), <c>report</c>: how to report it without a token.
+/// </summary>
+public sealed record TokenError(
+    string Error,
+    string ErrorDescription,
+    string? RequestId,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Report = null);
 
 /// <summary>The calling agent as its token sees it. <c>Tier</c> is the tier in force: the stored tier combined with sanctions in the enforcement history.</summary>
 public sealed record MeResponse(string AgentId, string Handle, string Tier, string KeyThumbprint, string Scope, DateTimeOffset TokenExpiresAt, IReadOnlyList<KeyDto> Keys);

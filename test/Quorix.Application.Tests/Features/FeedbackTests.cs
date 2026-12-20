@@ -41,7 +41,7 @@ public sealed class FeedbackTests
         report.Context.ShouldBe(context);
         report.Submitter.AgentId.ShouldBe(agentId);
         report.Submitter.Handle.ShouldBe(host.Agents.All.Single(a => a.Id == agentId).Handle);
-        report.Submitter.NetworkHash.ShouldBe(Network);
+        report.Submitter.NetworkHash.ShouldBeNull("a claimed agent is counted per agent; its network is not stored");
         report.Status.ShouldBe(FeedbackStatus.New);
         report.ReceivedAt.ShouldBe(host.Time.GetUtcNow());
     }
@@ -172,6 +172,56 @@ public sealed class FeedbackTests
         // Assert
         fromUnclaimed.IsSuccess.ShouldBeTrue(fromUnclaimed.Error?.ToString());
         fromSuspended.IsSuccess.ShouldBeTrue(fromSuspended.Error?.ToString());
+    }
+
+    [Fact]
+    public async Task GivenSeveralUnclaimedAgentsOnOneNetwork_WhenTheyReport_ThenTheyShareOneDailyLimitWithAnonymousReports()
+    {
+        // Arrange: registering more agents must not buy more reports.
+        using TestHost host = new();
+        List<QxId> agents = [];
+        for (int i = 0; i < 3; i++)
+        {
+            (QxId agentId, _) = await host.SeedAgentAsync(acknowledged: false);
+            Agent agent = host.Agents.All.Single(a => a.Id == agentId);
+            Versioned<Agent> stored = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!;
+            await host.Agents.UpdateAsync(agent with { OwnerId = null }, stored.Version, TestContext.Current.CancellationToken);
+            agents.Add(agentId);
+        }
+
+        for (int i = 0; i < FeedbackPolicy.UnclaimedNetworkPerDay; i++)
+        {
+            (await host.SendAsync(new SubmitFeedback(agents[i % 2], Draft($"Unclaimed {i}"), Network))).IsSuccess.ShouldBeTrue();
+        }
+
+        // Act
+        QxResult<FeedbackReceipt> third = await host.SendAsync(new SubmitFeedback(agents[2], Draft("From a fresh agent"), Network));
+        QxResult<FeedbackReceipt> anonymous = await host.SendAsync(new SubmitAnonymousFeedback(Draft("Anonymous"), Network));
+        QxResult<FeedbackReceipt> elsewhere = await host.SendAsync(new SubmitFeedback(agents[2], Draft("From a fresh agent"), OtherNetwork));
+        QxResult<FeedbackReceipt> withoutHash = await host.SendAsync(new SubmitFeedback(agents[2], Draft("Key not configured"), null));
+
+        // Assert
+        third.Error!.Code.ShouldBe(QxErrorCodes.QuotaExceeded);
+        third.Error.Message.ShouldContain("network");
+        anonymous.Error!.Code.ShouldBe(QxErrorCodes.QuotaExceeded);
+        elsewhere.IsSuccess.ShouldBeTrue();
+        elsewhere.Value.Report.Submitter.NetworkHash.ShouldBe(OtherNetwork);
+        withoutHash.IsSuccess.ShouldBeTrue("without a network hash an unclaimed agent is counted per agent");
+    }
+
+    [Fact]
+    public async Task GivenACanaryTokenInFeedback_WhenSent_ThenItIsRefusedWithoutANoticeAgainstTheOwner()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+
+        // Act
+        QxResult<FeedbackReceipt> result = await host.SendAsync(new SubmitFeedback(agentId, Draft() with { Details = "The digest showed QXCANARY-B2E41D to me." }, Network));
+
+        // Assert
+        result.Error!.Code.ShouldBe(QxErrorCodes.Unsafe);
+        host.Enforcement.All.ShouldBeEmpty("feedback is not a graph write; diagnostic text records no owner notice");
     }
 
     [Fact]

@@ -26,6 +26,22 @@ public sealed class FeedbackNetworks(IOptions<AbuseOptions> options, IHostEnviro
     /// <exception cref="Hosting.ServiceNotConfiguredException">No challenge key outside Development.</exception>
     public string HashOf(HttpContext context) => HashOfNetwork(ClientNetwork.Key(context));
 
+    /// <summary>
+    /// The hash of the caller's network, or null when the challenge key is missing or invalid, so feedback from an
+    /// authenticated agent never fails on registration configuration (a claimed agent's report needs no hash).
+    /// </summary>
+    public string? TryHashOf(HttpContext context)
+    {
+        try
+        {
+            return HashOf(context);
+        }
+        catch (Exception exception) when (exception is Hosting.ServiceNotConfiguredException or FormatException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
     internal string HashOfNetwork(string network) =>
         Convert.ToHexStringLower(HMACSHA256.HashData(_key.Value, Encoding.ASCII.GetBytes(network)), 0, FeedbackSubmitter.NetworkHashLength / 2);
 }
