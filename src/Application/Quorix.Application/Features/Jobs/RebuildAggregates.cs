@@ -26,6 +26,13 @@ namespace Quorix.Application.Features.Jobs;
 /// writes did not settle, is logged (events 3023, 3024, 3034) and counted in the finishing log line; fix it and run the
 /// rebuild again.
 /// <para>
+/// One execution at a time: each takes an exclusive lease (<see cref="Domain.Storage.IMaintenanceStore.TryHoldRebuildLeaseAsync"/>)
+/// before it changes anything, renews it before every storage page and every save of its position, and releases it when
+/// it ends. While another execution holds it the run is refused (<see cref="RebuildAggregatesHandler.Running"/>); an
+/// execution that loses it stops at once without writing more. A lease left by an execution that stopped expires after
+/// <see cref="RebuildAggregatesHandler.LeaseDuration"/>.
+/// </para>
+/// <para>
 /// Deliberately not safe under live traffic: it deletes what writers maintain, so anything that writes the aggregates
 /// while it runs may be lost or counted against a cleared row. Pause publishing first and let the accepted and
 /// visibility queues drain, run it until it logs finished, then resume publishing. A live-safe rebuild can come back

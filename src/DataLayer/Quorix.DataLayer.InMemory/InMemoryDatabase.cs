@@ -155,6 +155,9 @@ public sealed class InMemoryDatabase
     /// <summary>True while publishing is paused for maintenance (<see cref="IMaintenanceStore"/>).</summary>
     internal bool PublishingPaused { get; set; }
 
+    /// <summary>The aggregates rebuild lease: its holder and expiry.</summary>
+    internal (string Owner, DateTimeOffset Until)? RebuildLease { get; set; }
+
     internal Dictionary<(string Pool, int Slot), (InstanceSlotLease Lease, VersionToken Token)> InstanceSlots { get; } = [];
 
     // Sanctions that may be in force: not lifted and not yet pruned after expiry.

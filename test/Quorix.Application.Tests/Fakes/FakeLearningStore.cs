@@ -81,6 +81,15 @@ internal sealed class FakeLearningStore : ILearningStore
     public Task<Page<LearningContextState>> ListStatesAsync(QxId learningId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         Task.FromResult(new Page<LearningContextState>([.. States.Where(s => s.LearningId == learningId)], null));
 
+    /// <summary>Removes a saved state, as if it had never been saved; for tests.</summary>
+    public void ForgetState(QxId learningId, string contextHash)
+    {
+        lock (_gate)
+        {
+            _states.Remove((learningId, contextHash));
+        }
+    }
+
     public async Task<ConditionalWriteResult> SaveStateAsync(LearningContextState state, VersionToken? expected, CancellationToken cancellationToken)
     {
         if (Interlocked.Exchange(ref _beforeNextSaveState, null) is { } before)

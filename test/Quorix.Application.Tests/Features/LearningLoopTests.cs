@@ -250,7 +250,7 @@ public sealed class LearningLoopTests
     }
 
     [Fact]
-    public async Task GivenStoredEvidenceThatDisagreesWithItself_WhenTheEvidenceIsRecorded_ThenOperatorsAreAlertedAndNoStatusIsSaved()
+    public async Task GivenACountedSupportLinkedTheOtherWayToo_WhenTheEvidenceIsRecorded_ThenItIsWithdrawnTheStateRefreshedAndOperatorsAlerted()
     {
         // Arrange
         CapturingLogger<LearningStateService> logger = new();
@@ -260,7 +260,7 @@ public sealed class LearningLoopTests
         QxId learningId = (await host.SendAsync(Learning(agentId, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, retroId))).Value.Node.Id;
         Learning learning = (await host.Learnings.GetAsync(learningId, TestContext.Current.CancellationToken))!;
         Retrospective retrospective = (await host.Content.GetRetrospectiveAsync(retroId, TestContext.Current.CancellationToken))!;
-        IReadOnlyList<LearningContextState> statesBefore = [.. host.Learnings.States];
+        bool countedBefore = (await host.LearningEvidence.GetDecisionAsync(learningId, retroId, TestContext.Current.CancellationToken))!.Counted;
         host.Time.Advance(TimeSpan.FromMinutes(1));
         await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
 
@@ -270,7 +270,11 @@ public sealed class LearningLoopTests
         // Assert
         result.Error!.Code.ShouldBe(QxErrorCodes.DataIntegrity);
         logger.Entries.ShouldContain(e => e.Level == LogLevel.Error && e.EventId.Id == 3001);
-        host.Learnings.States.ShouldBe(statesBefore);
+        countedBefore.ShouldBeTrue();
+        EvidenceDecision withdrawn = (await host.LearningEvidence.GetDecisionAsync(learningId, retroId, TestContext.Current.CancellationToken))!;
+        withdrawn.Counted.ShouldBeFalse("a retrospective linked both ways stops counting");
+        withdrawn.Stance.ShouldBe(EdgeType.DerivedFrom, "the stored decision keeps its own stance and details");
+        host.Learnings.States.Single(st => st.LearningId == learningId && st.Context.Hash == retrospective.Context.Hash).SupportingCount.ShouldBe(0, "the context's state is refreshed");
     }
 
     [Fact]

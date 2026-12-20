@@ -4,6 +4,7 @@
 using System.Globalization;
 using Autofac;
 using Quorix.Application.Configuration;
+using Quorix.Application.Enforcement;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.LinkLearningEvidence;
@@ -80,6 +81,40 @@ public sealed class EvidenceAndDigestTests
         queued.IsSuccess.ShouldBeTrue(queued.Error?.ToString());
         (await host.LearningEvidence.GetDecisionAsync(learningId, proposedFrom, Ct)).ShouldBeNull("the opposing link is checked on every decision path, not only by the rebuild");
         host.Learnings.States.Single(s => s.LearningId == learningId).SupportingCount.ShouldBe(rebuilt.SupportingCount);
+    }
+
+    [Fact]
+    public async Task GivenACountedSupportThenAnOppositeLink_WhenTheAuthorIsBannedAndOverturned_ThenTheSupportStaysWithdrawn()
+    {
+        // Arrange: a counted supporting link, then a contradicting edge for the same retrospective (written by hand: the
+        // link handler refuses it), then a walk of the author that meets the conflict and withdraws the support.
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        (QxId author, Retrospective retrospective) = await FileRetrospectiveAsync(host);
+        QxResult<LearningContextState> linked = await host.SendAsync(new LinkLearningEvidence(author, learningId, retrospective.Id, EvidenceStance.Supports));
+        linked.IsSuccess.ShouldBeTrue(linked.Error?.ToString());
+        int supportingWhenLinked = linked.Value.SupportingCount;
+        await host.Edges.AddAsync(
+            new Edge(EdgeType.ContradictedBy, new NodeRef(NodeType.Learning, learningId), new NodeRef(NodeType.Retrospective, retrospective.Id), host.Time.GetUtcNow(), null), Ct);
+        NodeRef agent = new(NodeType.Agent, author);
+        await host.SendAsync(new QueueVisibilityRecompute(agent));
+        await host.DrainVisibilityAsync();
+        EvidenceDecision? afterConflict = await host.LearningEvidence.GetDecisionAsync(learningId, retrospective.Id, Ct);
+        int supportingAfterConflict = host.Learnings.States.Single(s => s.LearningId == learningId && s.Context.Hash == retrospective.Context.Hash).SupportingCount;
+
+        // Act: a ban and its overturn walk the author again, each with a later generation.
+        EnforcementAction ban = await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.AgentBan, "fund_extraction", [agent], DecisionMaker.Human, [TestHost.NewId()], null));
+        await host.DrainVisibilityAsync();
+        bool countedWhileBanned = (await host.LearningEvidence.GetDecisionAsync(learningId, retrospective.Id, Ct))!.Counted;
+        await host.OverturnAsync(ban);
+        await host.DrainVisibilityAsync();
+
+        // Assert
+        afterConflict.ShouldNotBeNull().Counted.ShouldBeFalse("the conflict withdraws the counted support");
+        supportingAfterConflict.ShouldBe(supportingWhenLinked - 1, "and the context's state follows");
+        countedWhileBanned.ShouldBeFalse();
+        (await host.LearningEvidence.GetDecisionAsync(learningId, retrospective.Id, Ct))!.Counted.ShouldBeFalse("an overturn does not count a retrospective linked both ways");
+        host.Learnings.States.Single(s => s.LearningId == learningId && s.Context.Hash == retrospective.Context.Hash).SupportingCount.ShouldBe(supportingAfterConflict);
     }
 
     [Fact]

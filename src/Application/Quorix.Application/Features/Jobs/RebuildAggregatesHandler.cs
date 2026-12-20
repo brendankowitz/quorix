@@ -5,7 +5,6 @@ using System.Text.Json;
 using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Learnings;
-using Quorix.Application.Reads;
 using Quorix.Application.Resolutions;
 using Quorix.Application.Results;
 using Quorix.Application.Visibility;
@@ -36,6 +35,7 @@ public sealed partial class RebuildAggregatesHandler(
     ListingReconciler listings,
     LearningStateService states,
     IJobCheckpointStore checkpoints,
+    TimeProvider timeProvider,
     ILogger<RebuildAggregatesHandler> logger,
     RebuildLimits? limits = null)
     : IRequestHandler<RebuildAggregates, QxResult<JobRun>>
@@ -59,11 +59,20 @@ public sealed partial class RebuildAggregatesHandler(
     public static QxError NotPaused { get; } = QxError.Conflict(
         "The aggregates rebuild is not safe under live traffic: pause publishing first (job publishing-pause), then run it again.");
 
+    /// <summary>The refusal while another execution holds the rebuild lease.</summary>
+    public static QxError Running { get; } = QxError.Conflict(
+        "Another aggregates rebuild is running: run one at a time. A lease left by an execution that stopped expires after 10 minutes.");
+
+    /// <summary>How long the rebuild lease lasts unless renewed; it is renewed before every storage page and save.</summary>
+    public static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(10);
+
     private const int PageSize = 50;
     private const int LinkPageSize = 100;
 
-    // Pages, empty ones included, read for the first counted row of a context with no saved state.
-    private const int MaxContextPages = 20;
+    // The lookup of a context with no saved state: its first counted row, supporting then contradicting.
+    private const int NoLookup = 0;
+    private const int SupportLookup = 1;
+    private const int ContradictLookup = 2;
 
     // The steps of a learning, in order.
     private const int ProposedStep = 0;
@@ -81,8 +90,32 @@ public sealed partial class RebuildAggregatesHandler(
             return QxResult.Failure<JobRun>(NotPaused);
         }
 
+        // Exclusive before anything is read or changed: overlapping executions would clear and count against each other.
+        Run run = new(_limits, Guid.NewGuid().ToString("N"));
+        if (!await maintenance.TryHoldRebuildLeaseAsync(run.Owner, timeProvider.GetUtcNow(), LeaseDuration, cancellationToken))
+        {
+            return QxResult.Failure<JobRun>(Running);
+        }
+
+        try
+        {
+            return await RunAsync(run, cancellationToken);
+        }
+        catch (LeaseLostException)
+        {
+            return QxResult.Failure<JobRun>(Running);
+        }
+        finally
+        {
+            // Best effort: a lease that is not released expires.
+            await maintenance.ReleaseRebuildLeaseAsync(run.Owner, CancellationToken.None);
+        }
+    }
+
+    private async Task<QxResult<JobRun>> RunAsync(Run run, CancellationToken cancellationToken)
+    {
         Versioned<string?>? saved = await checkpoints.GetAsync(Job, cancellationToken);
-        Run run = new(_limits) { Version = saved?.Version };
+        run.Version = saved?.Version;
         Position at = Position.Decode(saved?.Value) ?? Position.Start;
         if (at == Position.Start)
         {
@@ -112,6 +145,7 @@ public sealed partial class RebuildAggregatesHandler(
             if (next == Position.Finished)
             {
                 // Done: the next run is a new rebuild. Publishing stays paused until the operator resumes it.
+                await HoldLeaseAsync(run, cancellationToken);
                 await checkpoints.SaveAsync(Job, null, run.Version, cancellationToken);
                 LogFinished(logger, run.Processed, run.Failed);
                 return QxResult.Success(new JobRun(run.Processed, Finished: true));
@@ -124,7 +158,7 @@ public sealed partial class RebuildAggregatesHandler(
     // One clearing page; the position after it, saved.
     private async Task<Position> ClearPageAsync(Run run, Position at, CancellationToken cancellationToken)
     {
-        run.Pages++;
+        await PageAsync(run, cancellationToken);
         AggregateClearing page = await maintenance.ClearAggregatesAsync(_limits.ClearPageSize, at.Outer, cancellationToken);
         run.Cleared += page.Deleted;
         Position next = page.ContinuationToken is { } more ? at with { Outer = more } : Position.PhaseStart(Position.Theses);
@@ -149,7 +183,7 @@ public sealed partial class RebuildAggregatesHandler(
     {
         int size = at.Size > 0 ? at.Size : Math.Min(PageSize, run.ItemsLeft);
         at = at with { Size = size };
-        run.Pages++;
+        await PageAsync(run, cancellationToken);
         Page<QxId> page = await list(at.Outer, size, cancellationToken);
         for (int i = at.Skip; i < page.Items.Count; i++)
         {
@@ -273,7 +307,7 @@ public sealed partial class RebuildAggregatesHandler(
             }
 
             EdgeType stance = at.Step == SupportStep ? EdgeType.DerivedFrom : EdgeType.ContradictedBy;
-            run.Pages++;
+            await PageAsync(run, cancellationToken);
             Page<Edge> page = await edges.ListOutgoingAsync(from, stance, Math.Min(LinkPageSize, run.ItemsLeft), at.Inner, cancellationToken);
             foreach (Edge edge in page.Items)
             {
@@ -301,6 +335,8 @@ public sealed partial class RebuildAggregatesHandler(
             at = at with { Step = ContextsStep, Inner = null };
         }
 
+        // Every other context, a page at a time; a context with no saved state is found from its first counted row, and a
+        // run can stop inside that lookup.
         while (true)
         {
             if (!run.CanReadPage)
@@ -309,15 +345,41 @@ public sealed partial class RebuildAggregatesHandler(
                 return null;
             }
 
-            run.Pages++;
-            Page<string> page = await evidence.ListContextsAsync(learning.Id, Math.Min(LinkPageSize, run.ItemsLeft), at.Inner, cancellationToken);
-            foreach (string hash in page.Items)
+            int size = at.InnerSize > 0 ? at.InnerSize : Math.Min(LinkPageSize, run.ItemsLeft);
+            at = at with { InnerSize = size };
+            await PageAsync(run, cancellationToken);
+            Page<string> page = await evidence.ListContextsAsync(learning.Id, size, at.Inner, cancellationToken);
+            for (int k = at.InnerSkip; k < page.Items.Count; k++)
             {
-                run.Items++;
-                if (hash != learning.Context.Hash && await ContextOfAsync(run, learning.Id, hash, cancellationToken) is { } context)
+                string hash = page.Items[k];
+                if (at.Hash != hash)
                 {
-                    Refreshed(await states.RefreshAsync(learning, context, cancellationToken));
+                    if (!run.CanWork)
+                    {
+                        await SaveAsync(run, at with { InnerSkip = k, Hash = null, Lookup = NoLookup, LookupToken = null }, cancellationToken);
+                        return null;
+                    }
+
+                    run.Items++;
+                    at = at with { InnerSkip = k, Hash = hash, Lookup = NoLookup, LookupToken = null };
                 }
+
+                if (hash != learning.Context.Hash)
+                {
+                    (Context? context, at, bool stopped) = await ContextOfAsync(run, learning.Id, at, cancellationToken);
+                    if (stopped)
+                    {
+                        await SaveAsync(run, at, cancellationToken);
+                        return null;
+                    }
+
+                    if (context is not null)
+                    {
+                        Refreshed(await states.RefreshAsync(learning, context, cancellationToken));
+                    }
+                }
+
+                at = at with { InnerSkip = k + 1, Hash = null, Lookup = NoLookup, LookupToken = null };
             }
 
             if (page.ContinuationToken is not { } more)
@@ -325,7 +387,7 @@ public sealed partial class RebuildAggregatesHandler(
                 return at;
             }
 
-            at = at with { Inner = more };
+            at = at with { Inner = more, InnerSize = 0, InnerSkip = 0 };
         }
     }
 
@@ -354,47 +416,70 @@ public sealed partial class RebuildAggregatesHandler(
             : throw new InvalidOperationException(recorded.Error.Message);
     }
 
-    // The context a tally is kept for: from the saved state, or else from a retrospective counted in it.
-    private async Task<Context?> ContextOfAsync(Run run, QxId learningId, string hash, CancellationToken cancellationToken)
+    // The context of at.Hash, a tally kept for the learning: from the saved state, or else from a retrospective counted in
+    // it, read a page at a time from the lookup's saved stance and token. Every page is charged and checked against the
+    // page bound first; Stopped when the bound stopped the lookup, whose place is in the returned position.
+    private async Task<(Context? Context, Position At, bool Stopped)> ContextOfAsync(Run run, QxId learningId, Position at, CancellationToken cancellationToken)
     {
-        if (await learnings.GetStateAsync(learningId, hash, cancellationToken) is { } state)
+        string hash = at.Hash!;
+        if (at.Lookup == NoLookup)
         {
-            return state.Value.Context;
-        }
-
-        foreach (EdgeType stance in new[] { EdgeType.DerivedFrom, EdgeType.ContradictedBy })
-        {
-            // The first counted row, read across pages: a page may come back empty with more behind it. Its pages are
-            // charged too; a lookup may end a little past the page bound, by at most this many pages.
-            (IReadOnlyList<CountedEvidence> counted, bool cut) = await PageReads.HeadAsync(
-                (token, wanted) =>
-                {
-                    run.Pages++;
-                    return evidence.ListCountedAsync(learningId, hash, stance, wanted, token, cancellationToken);
-                },
-                1,
-                MaxContextPages);
-            if (cut)
+            if (await learnings.GetStateAsync(learningId, hash, cancellationToken) is { } state)
             {
-                throw new InvalidOperationException($"No counted row of context {hash} of learning {learningId} was found in {MaxContextPages} pages.");
+                return (state.Value.Context, at, false);
             }
 
-            if (counted.Count > 0 && await content.GetRetrospectiveAsync(counted[0].RetrospectiveId, cancellationToken) is { } retrospective)
-            {
-                return retrospective.Context;
-            }
+            at = at with { Lookup = SupportLookup, LookupToken = null };
         }
 
-        return null;
+        while (at.Lookup is SupportLookup or ContradictLookup)
+        {
+            if (!run.HasPages)
+            {
+                return (null, at, true);
+            }
+
+            await PageAsync(run, cancellationToken);
+            EdgeType stance = at.Lookup == SupportLookup ? EdgeType.DerivedFrom : EdgeType.ContradictedBy;
+            Page<CountedEvidence> page = await evidence.ListCountedAsync(learningId, hash, stance, 1, at.LookupToken, cancellationToken);
+            if (page.Items.Count > 0 && await content.GetRetrospectiveAsync(page.Items[0].RetrospectiveId, cancellationToken) is { } retrospective)
+            {
+                return (retrospective.Context, at, false);
+            }
+
+            // An empty page with a token is not the end of this stance's rows.
+            at = page.Items.Count == 0 && page.ContinuationToken is { } more
+                ? at with { LookupToken = more }
+                : at with { Lookup = at.Lookup + 1, LookupToken = null };
+        }
+
+        return (null, at, false);
+    }
+
+    // Charges one storage page to the run and checks the lease is still this execution's before the page's work.
+    private async Task PageAsync(Run run, CancellationToken cancellationToken)
+    {
+        run.Pages++;
+        await HoldLeaseAsync(run, cancellationToken);
+    }
+
+    // Renews the lease; an execution that lost it stops at once, without saving or changing anything more.
+    private async Task HoldLeaseAsync(Run run, CancellationToken cancellationToken)
+    {
+        if (!await maintenance.TryHoldRebuildLeaseAsync(run.Owner, timeProvider.GetUtcNow(), LeaseDuration, cancellationToken))
+        {
+            throw new LeaseLostException();
+        }
     }
 
     // Conditional on the position this run read or last saved, so two runs at once cannot both go on.
     private async Task SaveAsync(Run run, Position at, CancellationToken cancellationToken)
     {
+        await HoldLeaseAsync(run, cancellationToken);
         ConditionalWriteResult result = await checkpoints.SaveAsync(Job, at.Encode(), run.Version, cancellationToken);
         run.Version = result.Status == ConditionalWriteStatus.Updated
             ? result.Version
-            : throw new InvalidOperationException("Another aggregates rebuild moved the saved position; run one at a time.");
+            : throw new LeaseLostException();
     }
 
     /// <summary>
@@ -402,10 +487,26 @@ public sealed partial class RebuildAggregatesHandler(
     /// first) and size (<see cref="Size"/>, 0 until read), and how many of its items are done (<see cref="Skip"/>); the
     /// item in progress (<see cref="Item"/>) and its step: <see cref="Step"/> (a learning's), <see cref="Index"/> (a
     /// thesis's next version, or the next retrospective it was proposed from), <see cref="Inner"/> (the token of its edge
-    /// or context list), and whether a link of it conflicted so far (<see cref="Bad"/>). In the clear phase,
-    /// <see cref="Outer"/> is the clearing's token.
+    /// or context list), and whether a link of it conflicted so far (<see cref="Bad"/>). In a learning's context step,
+    /// <see cref="InnerSize"/> and <see cref="InnerSkip"/> place the context page, <see cref="Hash"/> is the context in
+    /// progress, and <see cref="Lookup"/> and <see cref="LookupToken"/> place the lookup of its first counted row. In the
+    /// clear phase, <see cref="Outer"/> is the clearing's token.
     /// </summary>
-    internal sealed record Position(string Phase, string? Outer, int Size, int Skip, string? Item, int Step, int Index, string? Inner, bool Bad)
+    internal sealed record Position(
+        string Phase,
+        string? Outer,
+        int Size,
+        int Skip,
+        string? Item,
+        int Step,
+        int Index,
+        string? Inner,
+        bool Bad,
+        int InnerSize = 0,
+        int InnerSkip = 0,
+        string? Hash = null,
+        int Lookup = 0,
+        string? LookupToken = null)
     {
         public const string Clear = "clear";
         public const string Theses = "theses";
@@ -418,9 +519,12 @@ public sealed partial class RebuildAggregatesHandler(
 
         public static Position PhaseStart(string phase) => new(phase, null, 0, 0, null, 0, 0, null, false);
 
-        public Position StartItem(QxId id) => this with { Item = id.ToString(), Step = 0, Index = 0, Inner = null, Bad = false };
+        public Position StartItem(QxId id) => ResetItem() with { Item = id.ToString() };
 
-        public Position EndItem(int skip) => this with { Skip = skip, Item = null, Step = 0, Index = 0, Inner = null, Bad = false };
+        public Position EndItem(int skip) => ResetItem() with { Skip = skip, Item = null };
+
+        private Position ResetItem() =>
+            this with { Step = 0, Index = 0, Inner = null, Bad = false, InnerSize = 0, InnerSkip = 0, Hash = null, Lookup = 0, LookupToken = null };
 
         public string Encode() => JsonSerializer.Serialize(this);
 
@@ -435,7 +539,7 @@ public sealed partial class RebuildAggregatesHandler(
 
             try
             {
-                return JsonSerializer.Deserialize<Position>(saved) is { Phase: Clear or Theses or Learnings, Size: >= 0, Skip: >= 0, Step: >= 0 and <= ContextsStep, Index: >= 0 } position
+                return JsonSerializer.Deserialize<Position>(saved) is { Phase: Clear or Theses or Learnings, Size: >= 0, Skip: >= 0, Step: >= 0 and <= ContextsStep, Index: >= 0, InnerSize: >= 0, InnerSkip: >= 0, Lookup: >= NoLookup and <= ContradictLookup + 1 } position
                     ? position
                     : null;
             }
@@ -447,8 +551,11 @@ public sealed partial class RebuildAggregatesHandler(
     }
 
     // What this run has done, against its bounds, and the version of the position it last saved.
-    private sealed class Run(RebuildLimits limits)
+    private sealed class Run(RebuildLimits limits, string owner)
     {
+        // This execution's lease owner id.
+        public string Owner { get; } = owner;
+
         public VersionToken? Version { get; set; }
 
         public int Processed { get; set; }
@@ -465,7 +572,18 @@ public sealed partial class RebuildAggregatesHandler(
 
         public bool CanWork => Items < limits.MaxItems;
 
-        public bool CanReadPage => CanWork && Pages < limits.MaxPages;
+        public bool HasPages => Pages < limits.MaxPages;
+
+        public bool CanReadPage => CanWork && HasPages;
+    }
+
+    // The lease was taken by another execution (this one's expired) or the saved position moved under this run.
+    private sealed class LeaseLostException : Exception
+    {
+        public LeaseLostException()
+            : base("Another aggregates rebuild holds the lease or moved the saved position; run one at a time.")
+        {
+        }
     }
 
     [LoggerMessage(EventId = 3023, Level = LogLevel.Error, Message = "Aggregates rebuild: thesis {ThesisId} failed on its own data; skipped, the rebuild goes on.")]

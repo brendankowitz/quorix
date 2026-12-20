@@ -41,6 +41,39 @@ public abstract class MaintenanceStoreContract
     }
 
     [Fact]
+    public async Task GivenARebuildLease_WhenTwoExecutionsAskForItRenewItLetItExpireAndReleaseIt_ThenOnlyOneHoldsItAtATime()
+    {
+        // Arrange
+        MaintenanceStores stores = await OwnStorageAsync();
+        IMaintenanceStore store = stores.Maintenance;
+        TimeSpan lease = TimeSpan.FromMinutes(10);
+        DateTimeOffset now = Samples.Now;
+
+        // Act
+        bool first = await store.TryHoldRebuildLeaseAsync("a", now, lease, Ct);
+        bool secondWhileHeld = await store.TryHoldRebuildLeaseAsync("b", now.AddMinutes(1), lease, Ct);
+        bool renewed = await store.TryHoldRebuildLeaseAsync("a", now.AddMinutes(9), lease, Ct);
+        bool secondBeforeRenewedExpiry = await store.TryHoldRebuildLeaseAsync("b", now.AddMinutes(12), lease, Ct);
+        await store.ReleaseRebuildLeaseAsync("b", Ct);
+        bool stillHeldAfterOthersRelease = !await store.TryHoldRebuildLeaseAsync("c", now.AddMinutes(13), lease, Ct);
+        bool secondAfterExpiry = await store.TryHoldRebuildLeaseAsync("b", now.AddMinutes(20), lease, Ct);
+        bool firstAfterLosingIt = await store.TryHoldRebuildLeaseAsync("a", now.AddMinutes(21), lease, Ct);
+        await store.ReleaseRebuildLeaseAsync("b", Ct);
+        bool firstAfterRelease = await store.TryHoldRebuildLeaseAsync("a", now.AddMinutes(22), lease, Ct);
+
+        // Assert
+        first.ShouldBeTrue();
+        secondWhileHeld.ShouldBeFalse("a live lease of another execution refuses");
+        renewed.ShouldBeTrue("the holder renews it");
+        secondBeforeRenewedExpiry.ShouldBeFalse("the renewal moved the expiry");
+        stillHeldAfterOthersRelease.ShouldBeTrue("only the holder releases it");
+        secondAfterExpiry.ShouldBeTrue("an expired lease can be taken");
+        firstAfterLosingIt.ShouldBeFalse("the former holder lost it");
+        firstAfterRelease.ShouldBeTrue("a released lease is free");
+        (await store.IsPublishingPausedAsync(Ct)).ShouldBeFalse("the lease is not the pause");
+    }
+
+    [Fact]
     public async Task GivenAggregatesOfEveryKind_WhenClearedPageByPageUntilNoTokenIsLeft_ThenEveryAggregateIsGoneAndThePauseIsKept()
     {
         // Arrange: track records on an agent and an instrument, a direction entry and counted evidence, over more

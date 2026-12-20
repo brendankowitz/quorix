@@ -37,4 +37,32 @@ public sealed class InMemoryMaintenanceStore(InMemoryDatabase database) : IMaint
             return Task.FromResult(new AggregateClearing(deleted, _db.AggregateRowCount > 0 ? "more" : null));
         }
     }
+
+    public Task<bool> TryHoldRebuildLeaseAsync(string owner, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(owner);
+        lock (_db.Gate)
+        {
+            if (_db.RebuildLease is { } held && held.Owner != owner && held.Until > now)
+            {
+                return Task.FromResult(false);
+            }
+
+            _db.RebuildLease = (owner, now + duration);
+            return Task.FromResult(true);
+        }
+    }
+
+    public Task ReleaseRebuildLeaseAsync(string owner, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            if (_db.RebuildLease?.Owner == owner)
+            {
+                _db.RebuildLease = null;
+            }
+
+            return Task.CompletedTask;
+        }
+    }
 }

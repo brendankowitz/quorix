@@ -83,9 +83,13 @@ public sealed partial class LearningStateService(
         {
             // Every decision path comes here (the link, the proposal's projection, the visibility walk and the
             // rebuild), so a retrospective linked both ways is never counted by any of them, even once no decision
-            // row is left for the store to compare against.
+            // row is left for the store to compare against. A decision counted before the opposite link landed is
+            // withdrawn first, so a later walk (a ban, say) cannot leave the learning resting on it.
+            QxResult<bool> withdrawn = await WithdrawAsync(learning, retrospective, cancellationToken);
             LogIntegrityAlert(logger, learning.Id, retrospective.Context.Hash, retrospective.Id);
-            return QxResult.Failure<Context>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
+            return withdrawn.IsSuccess
+                ? QxResult.Failure<Context>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."))
+                : QxResult.Failure<Context>(withdrawn.Error!);
         }
 
         (bool Counted, long Generation) decision = await DecideAsync(retrospective, cancellationToken);
@@ -108,9 +112,12 @@ public sealed partial class LearningStateService(
             if (written == AggregateWrite.Inconsistent)
             {
                 // The link handler reserves one stance per retrospective, so agents cannot cause this through the API:
-                // stored data disagrees with itself. Alert operators instead of computing a status from it.
+                // stored data disagrees with itself. The stored decision stops counting, and operators are alerted.
+                QxResult<bool> withdrawn = await WithdrawAsync(learning, retrospective, cancellationToken);
                 LogIntegrityAlert(logger, learning.Id, retrospective.Context.Hash, retrospective.Id);
-                return QxResult.Failure<Context>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
+                return withdrawn.IsSuccess
+                    ? QxResult.Failure<Context>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."))
+                    : QxResult.Failure<Context>(withdrawn.Error!);
             }
 
             (bool Counted, long Generation) now = await DecideAsync(retrospective, cancellationToken);
@@ -127,6 +134,44 @@ public sealed partial class LearningStateService(
         }
 
         return QxResult.Success(retrospective.Context);
+    }
+
+    /// <summary>
+    /// Takes a stored decision for a retrospective linked both ways out of the tally: the stored decision, with its own
+    /// stance and details, not counted, under the store's generation guard. Its generation is the contributor's current
+    /// one, or one past the stored decision's when that is the same (a same-generation decision the other way is
+    /// refused as stale), so an in-flight decision read before the opposite link landed cannot count it again. Every
+    /// later decision path refuses the retrospective before applying anything. The context's state is refreshed whenever
+    /// a decision is stored, so a retry after a lost state save still saves it.
+    /// </summary>
+    /// <returns>Success once nothing of it counts and the state is saved; <see cref="QxErrorCodes.Conflict"/> when the store or the state kept changing.</returns>
+    private async Task<QxResult<bool>> WithdrawAsync(Learning learning, Retrospective retrospective, CancellationToken cancellationToken)
+    {
+        for (int round = 0; round < MaxDecisionRounds; round++)
+        {
+            if (await evidence.GetDecisionAsync(learning.Id, retrospective.Id, cancellationToken) is not { } stored)
+            {
+                return QxResult.Success(false);
+            }
+
+            if (stored.Counted)
+            {
+                (_, long generation) = await DecideAsync(retrospective, cancellationToken);
+                AggregateWrite written = await evidence.ApplyAsync(
+                    stored with { Counted = false, Generation = Math.Max(generation, stored.Generation + 1) },
+                    cancellationToken);
+                if (written is not (AggregateWrite.Applied or AggregateWrite.Unchanged))
+                {
+                    // A newer decision landed meanwhile: read it again.
+                    continue;
+                }
+            }
+
+            QxResult<LearningContextState> refreshed = await RefreshAsync(learning, retrospective.Context, cancellationToken);
+            return refreshed.IsSuccess ? QxResult.Success(true) : QxResult.Failure<bool>(refreshed.Error!);
+        }
+
+        return QxResult.Failure<bool>(QxError.Conflict("The learning's evidence changed while a conflicting link was withdrawn; send the request again."));
     }
 
     // True when the learning is linked to the retrospective with the other stance as well: an opposite edge, or, for a

@@ -24,4 +24,15 @@ public interface IMaintenanceStore
     /// it passed is gone. Not safe while anything writes the aggregates; call it only while publishing is paused.
     /// </summary>
     Task<AggregateClearing> ClearAggregatesAsync(int max, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Takes or renews the exclusive aggregates rebuild lease for <paramref name="owner"/> (one execution's own id) until
+    /// <paramref name="now"/> plus <paramref name="duration"/>: granted when no lease is held, the held one has expired, or
+    /// <paramref name="owner"/> holds it. Conditional on the stored lease, so two executions never both hold it.
+    /// </summary>
+    /// <returns>True when <paramref name="owner"/> holds the lease until the new expiry; false while another holds it.</returns>
+    Task<bool> TryHoldRebuildLeaseAsync(string owner, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken);
+
+    /// <summary>Gives up the rebuild lease if <paramref name="owner"/> holds it; otherwise changes nothing.</summary>
+    Task ReleaseRebuildLeaseAsync(string owner, CancellationToken cancellationToken);
 }

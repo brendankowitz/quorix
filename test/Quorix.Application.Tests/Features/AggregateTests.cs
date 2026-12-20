@@ -12,6 +12,7 @@ using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Resolutions;
 using Quorix.Application.Results;
+using Quorix.Application.Tests.Fakes;
 using Quorix.Application.Tests.Features.AgentReads;
 using Quorix.Application.Views;
 using Quorix.Application.Writes;
@@ -519,6 +520,110 @@ public sealed class AggregateTests
         runs[^1].Finished.ShouldBeTrue();
         (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(agent);
         (await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct)).ShouldBe(evidence);
+    }
+
+    [Fact]
+    public async Task GivenAnotherExecutionHoldsTheRebuildLease_WhenTheRebuildRuns_ThenItIsRefusedUntilTheLeaseExpiresAndReleasesItsOwnAtTheEnd()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        (QxId agentId, Thesis thesis) = await PublishAsync(host);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        ResolutionTally incremental = await host.TrackRecords.GetAgentAsync(agentId, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        (await host.Maintenance.TryHoldRebuildLeaseAsync("other", host.Time.GetUtcNow(), RebuildAggregatesHandler.LeaseDuration, Ct)).ShouldBeTrue();
+
+        // Act
+        QxResult<JobRun> whileHeld = await host.SendAsync(new RebuildAggregates());
+        ResolutionTally untouched = await host.TrackRecords.GetAgentAsync(agentId, Ct);
+        Versioned<string?>? position = await host.Checkpoints.GetAsync(RebuildAggregatesHandler.Job, Ct);
+        host.Time.Advance(RebuildAggregatesHandler.LeaseDuration + TimeSpan.FromSeconds(1));
+        QxResult<JobRun> afterExpiry = await host.SendAsync(new RebuildAggregates());
+        bool freeAfterwards = await host.Maintenance.TryHoldRebuildLeaseAsync("next", host.Time.GetUtcNow(), RebuildAggregatesHandler.LeaseDuration, Ct);
+
+        // Assert
+        whileHeld.Error.ShouldBe(RebuildAggregatesHandler.Running);
+        untouched.ShouldBe(incremental, "a refused execution changes nothing");
+        position.ShouldBeNull("nor saves a position");
+        afterExpiry.IsSuccess.ShouldBeTrue(afterExpiry.Error?.ToString());
+        afterExpiry.Value.Finished.ShouldBeTrue();
+        freeAfterwards.ShouldBeTrue("an execution releases its lease when it ends");
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(incremental);
+    }
+
+    [Fact]
+    public async Task GivenAnExecutionWhoseLeaseIsTakenOverWhileItRuns_WhenItReachesItsNextPage_ThenItStopsWithoutSavingAndLeavesTheLeaseToTheOther()
+    {
+        // Arrange: the lease expires and another execution takes it while this one works on a learning, before it
+        // refreshes the learning's second context, whose saved state is gone.
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
+        Context weeks = learning.Context.With(ContextDimension.Horizon, "weeks");
+        Retrospective against = host.Content.Retrospectives.First() with { Id = TestHost.NewId(), OwnerId = TestHost.NewId(), Context = weeks, PublishedAt = host.Time.GetUtcNow() };
+        await host.Content.PublishRetrospectiveAsync(against, ContentHash.Of("{}"u8), Ct);
+        await host.LinkEvidenceAsync(learningId, against, EdgeType.ContradictedBy, Ct);
+        host.Learnings.ForgetState(learningId, weeks.Hash);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        host.Learnings.BeforeNextGetState = async () =>
+        {
+            host.Time.Advance(RebuildAggregatesHandler.LeaseDuration + TimeSpan.FromSeconds(1));
+            (await host.Maintenance.TryHoldRebuildLeaseAsync("other", host.Time.GetUtcNow(), RebuildAggregatesHandler.LeaseDuration, Ct)).ShouldBeTrue();
+        };
+
+        // Act
+        QxResult<JobRun> run = await host.SendAsync(new RebuildAggregates());
+        string? saved = (await host.Checkpoints.GetAsync(RebuildAggregatesHandler.Job, Ct))?.Value;
+
+        // Assert
+        run.Error.ShouldBe(RebuildAggregatesHandler.Running);
+        host.Learnings.States.ShouldNotContain(s => s.LearningId == learningId && s.Context.Hash == weeks.Hash, "it writes nothing once the lease is gone");
+        saved.ShouldNotBeNull().ShouldContain("\"learnings\"", Case.Sensitive, "the position saved before the takeover stands");
+        (await host.Maintenance.TryHoldRebuildLeaseAsync("third", host.Time.GetUtcNow(), RebuildAggregatesHandler.LeaseDuration, Ct)).ShouldBeFalse("the other execution still holds it");
+    }
+
+    [Fact]
+    public async Task GivenAContextLookupThatMeetsManyEmptyPages_WhenTheRebuildRunsWithASmallPageBound_ThenEachRunStopsInsideTheLookupAndTheNextResumesIt()
+    {
+        // Arrange: a learning with evidence in a second context whose saved state is gone, so the rebuild finds that
+        // context from its first counted row, behind more empty pages than one run may read.
+        TestHost? created = null;
+        EmptyCountedPagesEvidenceStore evidence = new(() => created!.LearningEvidence);
+        using TestHost host = created = new(b =>
+        {
+            b.RegisterInstance(Catalog);
+            b.RegisterInstance(new RebuildLimits(RebuildAggregatesHandler.MaxItemsPerRun, MaxPages: 10, ClearPageSize: 1_000));
+            b.RegisterInstance(evidence).As<ILearningEvidenceStore>();
+        });
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
+        Context weeks = learning.Context.With(ContextDimension.Horizon, "weeks");
+        Retrospective against = host.Content.Retrospectives.First() with { Id = TestHost.NewId(), OwnerId = TestHost.NewId(), Context = weeks, PublishedAt = host.Time.GetUtcNow() };
+        await host.Content.PublishRetrospectiveAsync(against, ContentHash.Of("{}"u8), Ct);
+        await host.LinkEvidenceAsync(learningId, against, EdgeType.ContradictedBy, Ct);
+        LearningContextState incremental = host.Learnings.States.Single(s => s.LearningId == learningId && s.Context.Hash == weeks.Hash);
+        host.Learnings.ForgetState(learningId, weeks.Hash);
+        evidence.EmptyContext = weeks.Hash;
+        evidence.EmptyPages = 25;
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        List<JobRun> runs = [];
+        do
+        {
+            QxResult<JobRun> run = await host.SendAsync(new RebuildAggregates());
+            run.IsSuccess.ShouldBeTrue(run.Error?.ToString());
+            runs.Add(run.Value);
+        }
+        while (!runs[^1].Finished && runs.Count < 30);
+
+        // Assert: 25 empty pages and the last supporting page, each read once across the runs, then the contradicting
+        // row that names the context.
+        runs[^1].Finished.ShouldBeTrue();
+        runs.Count.ShouldBeGreaterThan(3, "no run reads more than its page bound");
+        evidence.CountedReads.ShouldBe(26, "a resumed lookup continues from its saved token");
+        host.Learnings.States.Single(s => s.LearningId == learningId && s.Context.Hash == weeks.Hash).Status.ShouldBe(incremental.Status);
+        host.Learnings.States.Single(s => s.LearningId == learningId && s.Context.Hash == weeks.Hash).ContradictingCount.ShouldBe(incremental.ContradictingCount);
     }
 
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
