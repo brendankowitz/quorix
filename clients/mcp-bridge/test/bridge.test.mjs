@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import {
   Bridge,
   BRIDGE_ERROR,
+  IDEMPOTENCY_ARGUMENT,
   SseParser,
   TokenSource,
   clientAssertion,
@@ -21,6 +22,7 @@ import {
   headerValue,
   loadPrivateKey,
   parseArgs,
+  parseJson,
   parseOrigin,
   rawPublicKey,
   signRequest,
@@ -76,7 +78,8 @@ function bridgeWith(mcp, options = {}) {
   const fake = fakeFetch(mcp, options);
   const creds = credentials();
   const tokens = new TokenSource(creds, { fetchImpl: fake.fetchImpl, now: options.now });
-  const bridge = new Bridge({ credentials: creds, tokens, send: (m) => sent.push(m), log: silent, fetchImpl: fake.fetchImpl });
+  // Normalized as the host would read the line: exact numbers (JSON.rawJSON) become plain JSON values.
+  const bridge = new Bridge({ credentials: creds, tokens, send: (m) => sent.push(JSON.parse(JSON.stringify(m))), log: silent, fetchImpl: fake.fetchImpl });
   return { bridge, sent, tokens, ...fake };
 }
 
@@ -398,7 +401,9 @@ describe('Bridge', () => {
     await bridge.handleLine(JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'a' }, { jsonrpc: '2.0', id: 2, method: 'b' }]));
     assert.equal(sent[0].error.code, -32700);
     assert.equal(mcpCalls().length, 2);
-    assert.deepEqual(sent.slice(1).map((m) => m.id).sort(), [1, 2]);
+    assert.equal(sent.length, 2);
+    assert.ok(Array.isArray(sent[1]), 'a batch is answered with one array');
+    assert.deepEqual(sent[1].map((m) => m.id).sort(), [1, 2]);
   });
 
   it('aborts a request the host cancels and sends no answer for it', async () => {
@@ -454,6 +459,202 @@ describe('Bridge', () => {
     await bridge.close();
     assert.deepEqual(sent, [initResult, pushed]);
     assert.equal(gets, 2);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------
+// Review fixes: cancellation, stream errors, signature 401s, batches, exact numbers, operation keys
+// ------------------------------------------------------------------------------------------------------
+
+function never(call) {
+  return new Promise((_, reject) => call.signal.addEventListener('abort', () => reject(call.signal.reason)));
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+describe('Bridge cancellation', () => {
+  it('never sends a request cancelled in the same read, before it reached Quorix', async () => {
+    const { bridge, sent, mcpCalls } = bridgeWith(() => assert.fail('nothing is sent'));
+    const call = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: {} } }));
+    const cancel = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } }));
+    await Promise.all([call, cancel.catch(() => {})]);
+    assert.equal(mcpCalls().filter((c) => JSON.parse(c.body).method === 'tools/call').length, 0);
+    assert.deepEqual(sent.filter((m) => m.id === 1), []);
+  });
+
+  it('never sends a request cancelled while it waits for initialize', async () => {
+    let releaseInit;
+    const { bridge, sent, mcpCalls } = bridgeWith((call) => {
+      if (call.method === 'GET') return new Response(null, { status: 405 });
+      const message = JSON.parse(call.body);
+      if (message.method === 'initialize') return new Promise((resolve) => { releaseInit = () => resolve(json(initResult)); });
+      if (message.method === 'notifications/cancelled') return new Response(null, { status: 202 });
+      return assert.fail(`${message.method} must not be sent`);
+    });
+    const first = bridge.handleLine(JSON.stringify(init));
+    const call = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_propose_strategy' } }));
+    while (!releaseInit) await tick();
+    const cancel = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 2 } }));
+    releaseInit();
+    await Promise.all([first, call, cancel]);
+    await bridge.close();
+    assert.deepEqual(mcpCalls().filter((c) => c.method === 'POST').map((c) => JSON.parse(c.body).method), ['initialize', 'notifications/cancelled']);
+    assert.deepEqual(sent.map((m) => m.id), [1]);
+  });
+
+  it('never sends a request cancelled while its token is being taken', async () => {
+    let releaseToken;
+    const { bridge, sent, mcpCalls } = bridgeWith((call) => {
+      if (JSON.parse(call.body).method === 'notifications/cancelled') return new Response(null, { status: 202 });
+      return assert.fail('the cancelled call must not be sent');
+    }, { tokenAnswers: [() => new Promise((resolve) => { releaseToken = () => resolve(json({ access_token: 'qxat.t', expires_in: 900 })); })] });
+    const call = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'qx_propose_strategy' } }));
+    while (!releaseToken) await tick();
+    const cancel = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } }));
+    releaseToken();
+    await Promise.all([call, cancel]);
+    assert.deepEqual(mcpCalls().map((c) => JSON.parse(c.body).method), ['notifications/cancelled']);
+    assert.deepEqual(sent, []);
+  });
+});
+
+describe('Bridge answers', () => {
+  it('logs a stream that breaks after the answer was delivered, and sends no second answer', async () => {
+    const answer = { jsonrpc: '2.0', id: 4, result: { ok: true } };
+    const { bridge, sent } = bridgeWith(() => {
+      // The answer arrives, then the connection breaks (error() would drop chunks still queued, so pull them).
+      let pulls = 0;
+      const body = new ReadableStream({
+        pull(controller) {
+          if (pulls++ === 0) {
+            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(answer)}\n\n`));
+          } else {
+            controller.error(new TypeError('terminated'));
+          }
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    });
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'qx_propose_strategy' } }));
+    assert.deepEqual(sent, [answer]);
+  });
+
+  it('does not renew the token for a 401 that challenges the signature', async () => {
+    const problem = { status: 401, code: 'signature_invalid', detail: 'The signature does not verify; check the covered components and the target URI.' };
+    const { bridge, sent, calls, mcpCalls } = bridgeWith(() =>
+      new Response(JSON.stringify(problem), { status: 401, headers: { 'content-type': 'application/problem+json', 'www-authenticate': 'Signature' } }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'qx_propose_strategy' } }));
+    assert.equal(mcpCalls().length, 1);
+    assert.equal(calls.filter((c) => c.url.endsWith('/v1/oauth/token')).length, 1);
+    assert.match(sent[0].error.message, /401 signature_invalid/);
+  });
+
+  it('answers a batch with one array of the requests\' answers, none for notifications, and refuses an empty batch', async () => {
+    const { bridge, sent } = bridgeWith((call) => {
+      const message = JSON.parse(call.body);
+      if (!('id' in message)) return new Response(null, { status: 202 });
+      if (message.id === 2) return new Response(JSON.stringify({ status: 500, detail: 'boom' }), { status: 500, headers: { 'content-type': 'application/problem+json' } });
+      return json({ jsonrpc: '2.0', id: message.id, result: {} });
+    });
+    await bridge.handleLine(JSON.stringify([
+      { jsonrpc: '2.0', id: 1, method: 'a' },
+      { jsonrpc: '2.0', method: 'notifications/x' },
+      { jsonrpc: '2.0', id: 2, method: 'b' },
+      42,
+    ]));
+    await bridge.handleLine('[]');
+    await bridge.handleLine(JSON.stringify([{ jsonrpc: '2.0', method: 'notifications/only' }]));
+    assert.equal(sent.length, 2, 'one array for the batch, one error for the empty batch, nothing for notifications only');
+    const [batch, empty] = sent;
+    assert.ok(Array.isArray(batch));
+    assert.deepEqual(batch.map((m) => m.id).sort(), [1, 2, null].sort());
+    assert.equal(batch.find((m) => m.id === 2).error.code, BRIDGE_ERROR);
+    assert.equal(batch.find((m) => m.id === null).error.code, -32600);
+    assert.deepEqual(empty, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'An empty batch is not a valid JSON-RPC request.' } });
+  });
+
+  it('relays numbers exactly as written, in ids, arguments and results, both ways', async () => {
+    const raw = [];
+    const fake = fakeFetch((call) => {
+      const text = call.body.toString('utf8');
+      assert.ok(text.includes('"id":12345678901234567890'), text);
+      assert.ok(text.includes('"delta":0.1000000000000000055511151231257827'), text);
+      return new Response('{"jsonrpc":"2.0","id":12345678901234567890,"result":{"delta":9007199254740.123456,"big":1e400}}', { headers: { 'content-type': 'application/json' } });
+    });
+    const creds = credentials();
+    const bridge = new Bridge({ credentials: creds, tokens: new TokenSource(creds, { fetchImpl: fake.fetchImpl }), send: (m) => raw.push(JSON.stringify(m)), log: silent, fetchImpl: fake.fetchImpl });
+    await bridge.handleLine('{"jsonrpc":"2.0","id":12345678901234567890,"method":"tools/call","params":{"name":"qx_propose_learning","arguments":{"delta":0.1000000000000000055511151231257827}}}');
+    assert.deepEqual(raw, ['{"jsonrpc":"2.0","id":12345678901234567890,"result":{"delta":9007199254740.123456,"big":1e400}}']);
+    assert.equal(JSON.stringify(parseJson('[1.10, -0e0, 2E+5]')), '[1.10,-0e0,2E+5]');
+  });
+});
+
+describe('Bridge operation keys', () => {
+  const tools = {
+    jsonrpc: '2.0', id: 1, result: {
+      tools: [
+        { name: 'qx_propose_strategy', annotations: { readOnlyHint: false }, inputSchema: { type: 'object', properties: { name: { type: 'string' } }, additionalProperties: false } },
+        { name: 'qx_whoami', annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: {} } },
+        { name: 'qx_own_key', inputSchema: { type: 'object', properties: { idempotency_key: { type: 'integer' } } } },
+      ],
+    },
+  };
+
+  function server(answerCall) {
+    return bridgeWith((call) => {
+      const message = JSON.parse(call.body);
+      return message.method === 'tools/list' ? json({ ...tools, id: message.id }) : answerCall(call, message);
+    });
+  }
+
+  it('offers idempotency_key on writing tools only, and leaves a server argument of that name alone', async () => {
+    const { bridge, sent } = server(() => assert.fail());
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const [write, read, own] = sent[0].result.tools;
+    assert.equal(write.inputSchema.properties[IDEMPOTENCY_ARGUMENT].type, 'string');
+    assert.equal(write.inputSchema.properties[IDEMPOTENCY_ARGUMENT].maxLength, 128);
+    assert.deepEqual(write.inputSchema.properties.name, { type: 'string' });
+    assert.equal(read.inputSchema.properties[IDEMPOTENCY_ARGUMENT], undefined);
+    assert.deepEqual(own.inputSchema.properties.idempotency_key, { type: 'integer' });
+  });
+
+  it('sends a chosen key as the Idempotency-Key, without the argument, so a host retry replays instead of writing twice', async () => {
+    const { bridge, mcpCalls } = server((call, message) => json({ jsonrpc: '2.0', id: message.id, result: {} }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    for (const id of [2, 3]) {
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name: 'x', idempotency_key: 'op-42' } } }));
+    }
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'qx_own_key', arguments: { idempotency_key: 7 } } }));
+    const [first, second, own] = mcpCalls().slice(1);
+    for (const call of [first, second]) {
+      assert.equal(call.headers['Idempotency-Key'], 'op-42');
+      assert.deepEqual(JSON.parse(call.body).params.arguments, { name: 'x' });
+      assertSigned(call);
+    }
+    assert.deepEqual(JSON.parse(own.body).params.arguments, { idempotency_key: 7 }, 'the server\'s own argument is passed through');
+    assert.notEqual(own.headers['Idempotency-Key'], 7);
+  });
+
+  it('refuses a malformed key without sending anything', async () => {
+    const { bridge, sent, mcpCalls } = server(() => assert.fail('nothing is sent'));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { idempotency_key: '' } } }));
+    assert.equal(mcpCalls().length, 0);
+    assert.equal(sent[0].error.code, -32602);
+  });
+
+  it('names the key to repeat a write with when its outcome is unknown, and not for a read or a failure before sending', async () => {
+    const { bridge, sent } = server((call, message) => (message.id === 4
+      ? new Response(null, { status: 503 })
+      : Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }))));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name: 'x' } } }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'qx_whoami', arguments: {} } }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name: 'x' } } }));
+    const [write, read, refused] = sent.slice(1);
+    assert.match(write.error.message, /may have been committed.*"idempotency_key": "[0-9a-f-]{36}"/);
+    assert.match(write.error.data.idempotency_key, /^[0-9a-f-]{36}$/);
+    assert.ok(!read.error.message.includes('idempotency_key'));
+    assert.ok(!refused.error.message.includes('idempotency_key'), 'a 503 answer is not ambiguous');
   });
 });
 

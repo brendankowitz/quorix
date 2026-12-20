@@ -8,7 +8,7 @@
 // expires, and signs every POST with an RFC 9421 Ed25519 signature. The tool, resource and prompt lists are
 // the server's own: nothing is hardcoded here.
 //
-// Node.js 20.3 or later, no dependencies. stdout carries the MCP protocol only; diagnostics go to stderr. The
+// Node.js 22 or later, no dependencies. stdout carries the MCP protocol only; diagnostics go to stderr. The
 // private key, tokens, assertions and message bodies are never logged.
 //
 // Usage: node quorix-mcp-bridge.mjs [--check | --ack-rules | --version | --help]
@@ -387,12 +387,36 @@ export function loadCredentials(settings, warn = () => {}) {
 // HTTP: tokens and signed requests
 // ---------------------------------------------------------------------------------------------------------
 
-/** An error the bridge reports to the host as a JSON-RPC error. */
+/**
+ * An error the bridge reports to the host as a JSON-RPC error (`code`, by default BRIDGE_ERROR). `sent` marks a
+ * failure after the request may have reached Quorix (a broken connection, a timeout, an unfinished answer): a
+ * write may then have committed.
+ */
 export class BridgeError extends Error {
-  constructor(message, data) {
+  constructor(message, data, { sent = false, code = undefined } = {}) {
     super(message);
     this.data = data;
+    this.sent = sent;
+    this.code = code;
   }
+}
+
+/**
+ * JSON.parse that keeps every number as its source text (JSON.rawJSON), so a relayed message is serialized
+ * again with the exact numeric tokens it arrived with: no id, price or delta is rounded to a double.
+ */
+export function parseJson(text) {
+  return JSON.parse(text, (key, value, context) => (typeof value === 'number' ? JSON.rawJSON(context.source) : value));
+}
+
+/** A JSON-RPC id as text, so ids compare exactly (1 and "1" differ; large numbers are not rounded). */
+export function idKey(id) {
+  return JSON.stringify(id);
+}
+
+/** The Idempotency-Key the server accepts: 1 to 128 printable ASCII characters. */
+export function isValidIdempotencyKey(key) {
+  return typeof key === 'string' && /^[\x20-\x7e]{1,128}$/.test(key);
 }
 
 /** The server's own sentence from a problem document or OAuth error, if the body is one. */
@@ -490,15 +514,24 @@ function reason(error) {
   return cause?.code ?? cause?.message ?? error?.message ?? String(error);
 }
 
+/** True for a 401 whose challenge names the request signature (bad signature), not the bearer token. */
+function signatureChallenge(response) {
+  return /^\s*signature\b/i.test(response.headers.get('www-authenticate') ?? '');
+}
+
 /**
  * POSTs `body` (a Buffer) to `url` with a bearer token and an RFC 9421 signature, a fresh nonce on every
- * attempt. A 401 renews the token and sends once more, signed afresh with the same Idempotency-Key, so a write
- * is never committed twice. Redirects are not followed.
+ * attempt, under `idempotencyKey` (a fresh one when not given). A 401 for the token renews it and sends once
+ * more, signed afresh with the same key, so a write is never committed twice; a 401 for the signature
+ * (`WWW-Authenticate: Signature`) is returned as it is, because a new token cannot fix it. Redirects are not
+ * followed, and nothing is sent once `signal` is aborted.
  */
-export async function signedPost({ credentials, tokens, url, body, headers = {}, signal, fetchImpl = fetch }) {
-  const idempotencyKey = crypto.randomUUID();
+export async function signedPost({ credentials, tokens, url, body, headers = {}, signal, idempotencyKey = crypto.randomUUID(), fetchImpl = fetch }) {
   for (let attempt = 0; ; attempt++) {
     const token = await tokens.get();
+    if (signal?.aborted) {
+      throw new BridgeError('The request was cancelled before it was sent.');
+    }
     const authorization = `Bearer ${token}`;
     const signed = signRequest({
       privateKey: credentials.privateKey,
@@ -519,11 +552,11 @@ export async function signedPost({ credentials, tokens, url, body, headers = {},
       });
     } catch (error) {
       if (signal?.aborted && signal.reason?.name !== 'TimeoutError') {
-        throw new BridgeError('The request was cancelled.');
+        throw new BridgeError('The request was cancelled.', undefined, { sent: true });
       }
-      throw new BridgeError(`Cannot reach Quorix at ${url}: ${reason(error)}.`);
+      throw new BridgeError(`Cannot reach Quorix at ${url}: ${reason(error)}.`, undefined, { sent: true });
     }
-    if (response.status === 401 && attempt === 0) {
+    if (response.status === 401 && attempt === 0 && !signatureChallenge(response)) {
       await response.body?.cancel();
       tokens.invalidate(token);
       continue;
@@ -561,6 +594,23 @@ const NAMED_BY = {
   'resources/unsubscribe': 'uri',
 };
 
+/**
+ * The argument the bridge adds to every tool the server does not mark read-only: an operation key chosen by
+ * the caller, which the bridge sends as the Idempotency-Key header instead of a fresh one. Unlike the
+ * bridge's own keys it survives the host's retries, so a write whose answer was lost can be repeated safely.
+ */
+export const IDEMPOTENCY_ARGUMENT = 'idempotency_key';
+
+const IDEMPOTENCY_PROPERTY = Object.freeze({
+  type: 'string',
+  minLength: 1,
+  maxLength: 128,
+  description:
+    'Optional, added by the local Quorix bridge: a key you choose for this write (1 to 128 printable ASCII characters). '
+    + 'If the call fails without a clear answer (a timeout or a lost connection), repeat exactly the same call with the same key: '
+    + 'Quorix returns the first result instead of writing twice. Use a new key for every new write.',
+});
+
 /** A header value as MCP mirrors it: as is when it is visible ASCII, otherwise =?base64?…?= of its UTF-8. */
 export function headerValue(value) {
   return /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(value) ? value : `=?base64?${Buffer.from(value, 'utf8').toString('base64')}?=`;
@@ -573,9 +623,10 @@ function isRequest(message) {
 /**
  * Relays JSON-RPC messages between the host (stdio) and Quorix (Streamable HTTP). Every host message is one
  * signed POST; its answer (JSON, or a server-sent event stream) goes back to the host message by message. A
- * host request that gets no answer gets a JSON-RPC error instead, so the host never waits forever. Messages
- * are relayed concurrently, except that nothing is sent while initialize is in flight: its answer settles the
- * protocol version and any session the later messages carry.
+ * host request that gets no answer gets a JSON-RPC error instead, so the host never waits forever, and never
+ * gets a second answer once it has one. Messages are relayed concurrently, except that nothing is sent while
+ * initialize is in flight: its answer settles the protocol version and any session the later messages carry.
+ * Numbers are relayed as the exact tokens they arrived as (see parseJson).
  */
 export class Bridge {
   #credentials;
@@ -588,6 +639,8 @@ export class Bridge {
   #protocolVersion = undefined;
   #initializing = Promise.resolve();
   #inflight = new Map();
+  #readOnlyTools = new Set();
+  #toolsWithOwnKeyArgument = new Set();
   #streamController = undefined;
   #streamStarted = false;
   #closed = false;
@@ -613,27 +666,51 @@ export class Bridge {
     }
     let parsed;
     try {
-      parsed = JSON.parse(line);
+      parsed = parseJson(line);
     } catch {
       this.#send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'The bridge received a line that is not JSON.' } });
       return;
     }
-    // Quorix takes one message per request; a batch (older revisions) is relayed message by message.
-    const messages = Array.isArray(parsed) ? parsed : [parsed];
-    await Promise.all(messages.map((message) => this.handleMessage(message)));
+    if (!Array.isArray(parsed)) {
+      await this.handleMessage(parsed);
+      return;
+    }
+    if (parsed.length === 0) {
+      this.#send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'An empty batch is not a valid JSON-RPC request.' } });
+      return;
+    }
+    // A batch (revisions before 2025-06-18) is answered with one array holding the answer to each request in
+    // it, none for notifications. Quorix takes one message per HTTP request, so each is relayed on its own.
+    const replies = [];
+    await Promise.all(parsed.map((message) => this.handleMessage(message, (reply) => replies.push(reply))));
+    if (replies.length > 0) {
+      this.#send(replies);
+    }
   }
 
-  async handleMessage(message) {
-    if (message === null || typeof message !== 'object' || Array.isArray(message)) {
-      this.#send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Each JSON-RPC message must be an object.' } });
+  /**
+   * Relays one message. The answer to a host request goes to `reply` (the host by default; a batch collects
+   * them); anything else the server sends meanwhile goes to the host at once.
+   */
+  async handleMessage(message, reply = (answer) => this.#send(answer)) {
+    // A bare number arrives as a JSON.rawJSON object (parseJson), which is not a message either.
+    if (message === null || typeof message !== 'object' || Array.isArray(message) || JSON.isRawJSON(message)) {
+      reply({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Each JSON-RPC message must be an object.' } });
       return;
     }
     if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
-      // Stateless servers cannot match the notification to the other HTTP request; aborting it ends the work.
-      this.#inflight.get(JSON.stringify(message.params.requestId))?.abort();
+      // Stateless servers cannot match the notification to the other HTTP request; aborting it ends the work,
+      // or keeps a request that is still waiting from being sent at all.
+      this.#inflight.get(idKey(message.params.requestId))?.abort();
     }
 
-    // The gate is taken before the first await, so a message read after initialize waits for its answer.
+    // Registered and gated before the first await, so a cancellation or a message read right after this one
+    // finds it: a request cancelled while it waits is never sent.
+    const key = isRequest(message) ? idKey(message.id) : undefined;
+    const controller = new AbortController();
+    if (key !== undefined) {
+      this.#inflight.set(key, controller);
+    }
     let release;
     const previous = this.#initializing;
     if (message.method === 'initialize') {
@@ -641,17 +718,19 @@ export class Bridge {
         release = resolve;
       });
     }
-    await previous;
 
-    const key = isRequest(message) ? JSON.stringify(message.id) : undefined;
-    const controller = new AbortController();
-    if (key !== undefined) {
-      this.#inflight.set(key, controller);
-    }
+    let idempotencyKey;
     try {
-      const answered = await this.#relay(message, controller.signal);
+      await previous;
+      if (controller.signal.aborted) {
+        this.#log.debug(`${message.method} ${key}: cancelled before it was sent.`);
+        return;
+      }
+      const prepared = this.#prepare(message);
+      idempotencyKey = prepared.idempotencyKey;
+      const answered = await this.#relay(prepared.message, controller.signal, idempotencyKey, reply);
       if (key !== undefined && !answered) {
-        this.#reply(message.id, new BridgeError('Quorix closed the response without answering this request.'));
+        throw new BridgeError('Quorix closed the response without answering this request.', undefined, { sent: true });
       }
       if (message.method === 'initialize' && answered) {
         this.#startStream();
@@ -665,10 +744,10 @@ export class Bridge {
       const failure = error instanceof BridgeError ? error : new BridgeError(`The bridge failed: ${error?.message ?? error}`);
       this.#log.warn(`${message.method ?? 'response'}${key !== undefined ? ` ${key}` : ''}: ${failure.message}`);
       if (key !== undefined) {
-        this.#reply(message.id, failure);
+        reply(this.#errorReply(message, failure, idempotencyKey));
       }
     } finally {
-      if (key !== undefined) {
+      if (key !== undefined && this.#inflight.get(key) === controller) {
         this.#inflight.delete(key);
       }
       release?.();
@@ -698,12 +777,38 @@ export class Bridge {
     }
   }
 
-  #reply(id, error) {
-    const body = { code: BRIDGE_ERROR, message: error.message };
-    if (error.data !== undefined) {
-      body.data = error.data;
+  /**
+   * The message to send and its Idempotency-Key. A tools/call that carries the bridge's idempotency_key
+   * argument sends that key, and the argument is removed (the server's tool does not declare it); any other
+   * message gets a fresh key.
+   */
+  #prepare(message) {
+    const args = message.params?.arguments;
+    if (message.method !== 'tools/call'
+      || args === null || typeof args !== 'object' || Array.isArray(args)
+      || !Object.hasOwn(args, IDEMPOTENCY_ARGUMENT)
+      || this.#toolsWithOwnKeyArgument.has(message.params.name)) {
+      return { message, idempotencyKey: crypto.randomUUID() };
     }
-    this.#send({ jsonrpc: '2.0', id, error: body });
+    const { [IDEMPOTENCY_ARGUMENT]: chosen, ...rest } = args;
+    if (!isValidIdempotencyKey(chosen)) {
+      throw new BridgeError(`${IDEMPOTENCY_ARGUMENT} must be 1 to 128 printable ASCII characters.`, undefined, { code: -32602 });
+    }
+    return { message: { ...message, params: { ...message.params, arguments: rest } }, idempotencyKey: chosen };
+  }
+
+  /** The JSON-RPC error for a failed host request. A write that may have committed says how to repeat it safely. */
+  #errorReply(message, failure, idempotencyKey) {
+    const error = { code: failure.code ?? BRIDGE_ERROR, message: failure.message };
+    const data = failure.data === undefined ? {} : { ...failure.data };
+    if (message.method === 'tools/call' && failure.sent && idempotencyKey !== undefined && !this.#readOnlyTools.has(message.params?.name)) {
+      error.message += ` The call may have been committed. Repeat it with the same arguments and "${IDEMPOTENCY_ARGUMENT}": "${idempotencyKey}" to get its result without writing twice.`;
+      data.idempotency_key = idempotencyKey;
+    }
+    if (Object.keys(data).length > 0) {
+      error.data = data;
+    }
+    return { jsonrpc: '2.0', id: message.id, error };
   }
 
   #headers(token, accept = 'application/json, text/event-stream') {
@@ -743,8 +848,11 @@ export class Bridge {
     return headers;
   }
 
-  /** Sends one message; true when the host request got its answer (always true for notifications and responses). */
-  async #relay(message, signal) {
+  /**
+   * Sends one message; true when the host request got its answer (always true for notifications and
+   * responses). The answer goes to `reply`; other messages from the server go to the host.
+   */
+  async #relay(message, signal, idempotencyKey, reply) {
     const body = Buffer.from(JSON.stringify(message), 'utf8');
     const response = await signedPost({
       credentials: this.#credentials,
@@ -753,6 +861,7 @@ export class Bridge {
       body,
       headers: this.#messageHeaders(message),
       signal: AbortSignal.any([signal, AbortSignal.timeout(POST_TIMEOUT_MS)]),
+      idempotencyKey,
       fetchImpl: this.#fetch,
     });
     const label = message.method ?? 'response';
@@ -765,10 +874,21 @@ export class Bridge {
       }
     }
 
-    const wanted = isRequest(message) ? message.id : undefined;
+    const wanted = isRequest(message) ? idKey(message.id) : undefined;
+    let answered = wanted === undefined;
+    const deliver = (incoming) => {
+      if (wanted !== undefined && !answered && !('method' in incoming) && 'id' in incoming && idKey(incoming.id) === wanted) {
+        answered = true;
+        this.#noteAnswer(message, incoming);
+        reply(incoming);
+      } else {
+        this.#send(incoming);
+      }
+    };
+
     if (response.status === 202 || response.status === 204) {
       await response.body?.cancel();
-      return wanted === undefined;
+      return answered;
     }
     if (response.status === 404 && this.#sessionId) {
       this.#sessionId = undefined;
@@ -778,84 +898,114 @@ export class Bridge {
 
     const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     if (response.ok && type === 'text/event-stream') {
-      let answered = wanted === undefined;
-      await this.#readStream(response, signal, (reply) => {
-        if (wanted !== undefined && 'id' in reply && !('method' in reply) && reply.id === wanted) {
-          answered = true;
-          this.#noteInitialize(message, reply);
+      try {
+        await this.#readStream(response, signal, deliver);
+      } catch (error) {
+        if (!answered) {
+          throw error;
         }
-      });
+        // The host has its answer already; a second one would contradict it.
+        this.#log.warn(`${label}: the stream ended badly after the answer was delivered: ${error.message}`);
+      }
       return answered;
     }
     if (type === 'application/json' || type.endsWith('+json')) {
       const text = await response.text();
       let parsed;
       try {
-        parsed = text === '' ? undefined : JSON.parse(text);
+        parsed = text === '' ? undefined : parseJson(text);
       } catch {
         parsed = undefined;
       }
       const replies = (Array.isArray(parsed) ? parsed : [parsed]).filter((m) => m && typeof m === 'object' && m.jsonrpc === '2.0');
       if (replies.length > 0) {
         // A JSON-RPC answer, even on a 4xx (the SDK answers some refusals that way): relay it, addressed to this request.
-        for (const reply of replies) {
-          if (wanted !== undefined && 'error' in reply && (reply.id === null || reply.id === undefined)) {
-            reply.id = wanted;
+        for (const incoming of replies) {
+          if (wanted !== undefined && 'error' in incoming && (incoming.id === null || incoming.id === undefined)) {
+            incoming.id = message.id;
           }
-          this.#noteInitialize(message, reply);
-          this.#send(reply);
+          deliver(incoming);
         }
-        return wanted === undefined || replies.some((r) => r.id === wanted);
+        return answered;
       }
       if (!response.ok) {
         throw errorFrom(response.status, text, label);
       }
-      return wanted === undefined;
+      return answered;
     }
     if (!response.ok) {
       throw await errorFromResponse(response, label);
     }
     await response.body?.cancel();
-    throw new BridgeError(`Quorix answered ${label} with unexpected content (${type || 'none'}).`, { http_status: response.status });
+    throw new BridgeError(`Quorix answered ${label} with unexpected content (${type || 'none'}).`, { http_status: response.status }, { sent: true });
   }
 
-  #noteInitialize(message, reply) {
-    if (message.method === 'initialize' && typeof reply.result?.protocolVersion === 'string') {
-      this.#protocolVersion = reply.result.protocolVersion;
+  /** Learns from the answer to initialize (the revision) and tools/list (which tools write), and adds the idempotency_key argument to writing tools. */
+  #noteAnswer(message, answer) {
+    if (message.method === 'initialize' && typeof answer.result?.protocolVersion === 'string') {
+      this.#protocolVersion = answer.result.protocolVersion;
+    }
+    if (message.method === 'tools/list' && Array.isArray(answer.result?.tools)) {
+      for (const tool of answer.result.tools) {
+        if (typeof tool?.name !== 'string') {
+          continue;
+        }
+        if (tool.annotations?.readOnlyHint === true) {
+          this.#readOnlyTools.add(tool.name);
+          continue;
+        }
+        this.#readOnlyTools.delete(tool.name);
+        const schema = tool.inputSchema;
+        if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
+          continue;
+        }
+        if (schema.properties !== undefined && (schema.properties === null || typeof schema.properties !== 'object')) {
+          continue;
+        }
+        if (schema.properties && Object.hasOwn(schema.properties, IDEMPOTENCY_ARGUMENT)) {
+          // The server's own argument by that name wins: the bridge leaves it alone.
+          this.#toolsWithOwnKeyArgument.add(tool.name);
+          continue;
+        }
+        schema.properties = { ...schema.properties, [IDEMPOTENCY_ARGUMENT]: { ...IDEMPOTENCY_PROPERTY } };
+      }
     }
   }
 
-  /** Relays every JSON-RPC message of an event stream to the host; `onMessage` sees each first. */
-  async #readStream(response, signal, onMessage) {
+  /** Hands every JSON-RPC message of an event stream to `deliver`; returns the last event id. */
+  async #readStream(response, signal, deliver) {
     const parser = new SseParser();
     const decoder = new TextDecoder();
-    const deliver = (events) => {
+    const dispatch = (events) => {
       for (const event of events) {
         if (event.event !== 'message') {
           continue;
         }
         let message;
         try {
-          message = JSON.parse(event.data);
+          message = parseJson(event.data);
         } catch {
           this.#log.warn('Quorix sent an event that is not JSON; it was dropped.');
           continue;
         }
-        onMessage(message);
-        this.#send(message);
+        deliver(message);
       }
     };
     try {
       for await (const chunk of response.body) {
-        deliver(parser.push(decoder.decode(chunk, { stream: true })));
+        dispatch(parser.push(decoder.decode(chunk, { stream: true })));
       }
-      deliver(parser.push(decoder.decode()));
-      deliver(parser.end());
+      dispatch(parser.push(decoder.decode()));
+      dispatch(parser.end());
     } catch (error) {
       if (signal.aborted) {
-        throw new BridgeError(signal.reason?.name === 'TimeoutError' ? 'Quorix did not finish answering in time.' : 'The request was cancelled.');
+        throw new BridgeError(
+          signal.reason?.name === 'TimeoutError' ? 'Quorix did not finish answering in time.' : 'The request was cancelled.',
+          undefined,
+          { sent: true },
+        );
       }
-      throw new BridgeError(`The connection to Quorix broke while it was answering: ${reason(error)}.`);
+      throw new BridgeError(`The connection to Quorix broke while it was answering: ${reason(error)}.`, undefined, { sent: true });
     }
     return parser.lastEventId;
   }
@@ -885,7 +1035,7 @@ export class Bridge {
       let response;
       try {
         response = await open();
-        if (response.status === 401) {
+        if (response.status === 401 && !signatureChallenge(response)) {
           await response.body?.cancel();
           this.#tokens.invalidate(token);
           token = await this.#tokens.get();
@@ -910,7 +1060,7 @@ export class Bridge {
       this.#log.debug('server stream: open.');
       delay = 1_000;
       try {
-        lastEventId = (await this.#readStream(response, this.#streamController.signal, () => {})) || lastEventId;
+        lastEventId = (await this.#readStream(response, this.#streamController.signal, (message) => this.#send(message))) || lastEventId;
       } catch (error) {
         if (this.#closed) {
           return;
@@ -981,7 +1131,7 @@ async function serve(credentials, log) {
 /** Sends one MCP request through a Bridge and returns its answer. */
 async function call(bridge, inbox, method, params, id) {
   await bridge.handleMessage({ jsonrpc: '2.0', id, method, params });
-  const reply = inbox.find((m) => m.id === id && !('method' in m));
+  const reply = inbox.find((m) => idKey(m.id) === idKey(id) && !('method' in m));
   if (!reply) {
     throw new Error(`no answer to ${method}.`);
   }
@@ -1102,8 +1252,8 @@ function invokedDirectly() {
 }
 
 if (invokedDirectly()) {
-  if (typeof AbortSignal.any !== 'function') {
-    process.stderr.write(`[quorix-mcp-bridge] Node.js 20.3 or later is required; this is ${process.version}.\n`);
+  if (typeof JSON.rawJSON !== 'function' || typeof AbortSignal.any !== 'function') {
+    process.stderr.write(`[quorix-mcp-bridge] Node.js 22 or later is required; this is ${process.version}.\n`);
     process.exit(2);
   }
   main().then((code) => {

@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
 using NSec.Cryptography;
 using Quorix.Api.Tests.Infrastructure;
 
@@ -17,7 +18,7 @@ namespace Quorix.Api.Tests.Clients;
 /// <summary>
 /// The local MCP bridge run by Node.js against the API on a real loopback socket, as an MCP host runs it: the
 /// bridge takes the token, acknowledges the rules, and relays initialize, tools/list and a signed write tool
-/// call over stdio. Needs <c>node</c> (20.3 or later) on the PATH; in CI (<c>CI=true</c>) a missing node fails
+/// call over stdio. Needs <c>node</c> (22 or later) on the PATH; in CI (<c>CI=true</c>) a missing node fails
 /// instead of skipping.
 /// </summary>
 public sealed class McpBridgeEndToEndTests
@@ -35,6 +36,10 @@ public sealed class McpBridgeEndToEndTests
         string origin = $"http://127.0.0.1:{port}";
         using ApiFactory factory = new();
         factory.Settings["Api:PublicBaseUrl"] = origin;
+
+        // The bridge is a separate process that signs with the wall clock, so the API reads it too; a fake
+        // clock set once would fall behind and the signatures' 30-second skew allowance would run out.
+        factory.TestServices = services => services.AddSingleton(TimeProvider.System);
         factory.UseKestrel(port);
         factory.StartServer();
         using HttpClient http = new() { BaseAddress = new Uri(origin) };
@@ -45,8 +50,6 @@ public sealed class McpBridgeEndToEndTests
             claimed.StatusCode.ShouldBe(HttpStatusCode.OK, await claimed.Content.ReadAsStringAsync(Ct));
         }
 
-        // The bridge signs with the wall clock; bring the host's fake clock up to it.
-        factory.Clock.SetUtcNow(DateTimeOffset.UtcNow);
         Dictionary<string, string> environment = new()
         {
             ["QUORIX_API"] = origin,
@@ -62,11 +65,15 @@ public sealed class McpBridgeEndToEndTests
         await bridge.NotifyAsync("notifications/initialized");
         JsonObject listed = await bridge.RequestAsync(2, "tools/list", new { });
         JsonObject whoami = await bridge.RequestAsync(3, "tools/call", new { name = "qx_whoami", arguments = new { } });
-        JsonObject proposed = await bridge.RequestAsync(4, "tools/call", new
+        // A write with an operation key, then the host's retry of it under another JSON-RPC id: the bridge
+        // sends the key as the Idempotency-Key, so the retry replays the first write instead of adding a second.
+        object write = new
         {
             name = "qx_propose_strategy",
-            arguments = new { name = "Dividend value", kind = "value", summary = "Buy durable dividend payers below fair value.", spec = "{}" },
-        });
+            arguments = new { name = "Dividend value", kind = "value", summary = "Buy durable dividend payers below fair value.", spec = "{}", idempotency_key = "e2e-operation-1" },
+        };
+        JsonObject proposed = await bridge.RequestAsync(4, "tools/call", write);
+        JsonObject retried = await bridge.RequestAsync(5, "tools/call", write);
         (int exitCode, string stderr) = await bridge.CloseAsync();
 
         // Revision 2026-07-28 has no handshake: each request names its revision in _meta, and the bridge
@@ -98,7 +105,10 @@ public sealed class McpBridgeEndToEndTests
         JsonObject result = proposed["result"].ShouldNotBeNull(proposed.ToJsonString()).AsObject();
         ((bool?)result["isError"] ?? false).ShouldBeFalse(proposed.ToJsonString());
         ((int)result["structuredContent"]!["status"]!).ShouldBe(201, proposed.ToJsonString());
-        ((string)result["structuredContent"]!["data"]!["node"]!).ShouldNotBeNullOrEmpty();
+        string node = (string)result["structuredContent"]!["data"]!["node"]!;
+        node.ShouldNotBeNullOrEmpty();
+        ((string)retried["result"].ShouldNotBeNull(retried.ToJsonString())["structuredContent"]!["data"]!["node"]!).ShouldBe(node, "the retry under the same operation key replays the first write");
+        listed["result"]!["tools"]!.AsArray().Single(t => (string)t!["name"]! == "qx_propose_strategy")!["inputSchema"]!["properties"]!["idempotency_key"].ShouldNotBeNull();
         exitCode.ShouldBe(0, stderr);
         listedLatest["result"].ShouldNotBeNull(listedLatest.ToJsonString())["tools"]!.AsArray().Count.ShouldBe(listed["result"]!["tools"]!.AsArray().Count);
         ((int)proposedLatest["result"].ShouldNotBeNull(proposedLatest.ToJsonString())["structuredContent"]!["status"]!).ShouldBe(201, proposedLatest.ToJsonString());
@@ -127,10 +137,10 @@ public sealed class McpBridgeEndToEndTests
 
         if (string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException("node is not on the PATH; the MCP bridge tests need Node.js 20.3 or later.");
+            throw new InvalidOperationException("node is not on the PATH; the MCP bridge tests need Node.js 22 or later.");
         }
 
-        Assert.Skip("node is not on the PATH; install Node.js 20.3 or later to run the MCP bridge tests.");
+        Assert.Skip("node is not on the PATH; install Node.js 22 or later to run the MCP bridge tests.");
     }
 
     private static int FreePort()
