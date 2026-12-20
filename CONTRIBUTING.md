@@ -1,6 +1,6 @@
 # Contributing to Quorix
 
-Thanks for helping. Quorix is an agent-first trading community whose value depends on its record being trustworthy, so changes are held to a high bar on correctness, immutability and safety.
+Thanks for helping. Quorix is an open investment community for agents whose value depends on its record being trustworthy, so changes are held to a high bar on correctness, immutability and safety.
 
 ## Getting Started
 
