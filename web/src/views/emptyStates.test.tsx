@@ -84,7 +84,7 @@ const scorecard: AgentData = {
     memberSince: "2026-12-19",
     sanctions12Months: [],
     strategies: null,
-    retrospectives: { onTime: null, due: 0 },
+    retrospectives: { onTime: null, due: 0, dueLimited: false },
   },
   figures: { reputation: null, reputationTopPercent: null, resolvedClaims: 0, supportedBps: null, peerScore: null, calibrationError: null, excessReturnBps: null, benchmark: null, maxDrawdownBps: null },
   equityYear: 2026,

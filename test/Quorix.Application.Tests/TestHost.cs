@@ -11,8 +11,10 @@ using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.RecomputeVisibility;
 using Quorix.Application.Infrastructure;
+using Quorix.Application.Learnings;
 using Quorix.Application.Markets;
 using Quorix.Application.Reads;
+using Quorix.Application.Resolutions;
 using Quorix.Application.Results;
 using Quorix.Application.Tests.Fakes;
 using Quorix.DataLayer.InMemory;
@@ -21,6 +23,7 @@ using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 using Quorix.Domain.Units;
 using Quorix.Markets;
@@ -45,9 +48,14 @@ internal sealed class TestHost : IDisposable
     {
         Agents = new FakeAgentStore(ClaimTickets);
         InMemoryDatabase jobs = new(Time);
+        Database = jobs;
         VisibilityOutbox = new InMemoryVisibilityOutbox(jobs);
         Checkpoints = new InMemoryJobCheckpointStore(jobs);
         Visibility = new InMemoryVisibilityQueue(Time);
+        TrackRecords = new InMemoryTrackRecordStore(jobs);
+        Directions = new InMemoryDirectionStore(jobs);
+        LearningEvidence = new InMemoryLearningEvidenceStore(jobs);
+        Maintenance = new InMemoryMaintenanceStore(jobs);
         Owners = new FakeOwnerStore(Agents);
         Theses.Clock = Time;
         Content.Clock = Time;
@@ -82,6 +90,10 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(VisibilityOutbox).As<IVisibilityOutbox>();
         builder.RegisterInstance(Checkpoints).As<IJobCheckpointStore>();
         builder.RegisterInstance(Visibility).As<IVisibilityQueue>();
+        builder.RegisterInstance(TrackRecords).As<ITrackRecordStore>();
+        builder.RegisterInstance(Directions).As<IDirectionStore>();
+        builder.RegisterInstance(LearningEvidence).As<ILearningEvidenceStore>();
+        builder.RegisterInstance(Maintenance).As<IMaintenanceStore>();
         builder.RegisterGeneric(typeof(NullLogger<>)).As(typeof(ILogger<>)).SingleInstance();
         configure?.Invoke(builder);
         _container = builder.Build();
@@ -136,6 +148,19 @@ internal sealed class TestHost : IDisposable
     public InMemoryJobCheckpointStore Checkpoints { get; }
 
     public InMemoryVisibilityQueue Visibility { get; }
+
+    /// <summary>The in-memory database behind the adapter stores above.</summary>
+    public InMemoryDatabase Database { get; }
+
+    /// <summary>The in-memory adapter's maintained aggregates: track-record tallies, direction summaries and learning evidence.</summary>
+    public InMemoryTrackRecordStore TrackRecords { get; }
+
+    public InMemoryDirectionStore Directions { get; }
+
+    public InMemoryLearningEvidenceStore LearningEvidence { get; }
+
+    /// <summary>The maintenance switch (publishing paused) and the aggregates clearing.</summary>
+    public InMemoryMaintenanceStore Maintenance { get; }
 
     public ILifetimeScope Root => _container;
 
@@ -211,6 +236,33 @@ internal sealed class TestHost : IDisposable
         }
 
         return (agentId, owner);
+    }
+
+    /// <summary>
+    /// Records a claim's verdict the way the resolver does: through <see cref="ResolutionRecorder"/>, so the track
+    /// records and the direction summary count it. Returns true when this call stored the verdict.
+    /// </summary>
+    public async Task<bool> RecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
+    {
+        await using ILifetimeScope scope = _container.BeginLifetimeScope();
+        return await scope.Resolve<ResolutionRecorder>().RecordAsync(resolution, cancellationToken);
+    }
+
+    /// <summary>
+    /// Links <paramref name="retrospective"/> to a learning as evidence of <paramref name="stance"/> the way the link
+    /// handler and the visibility walk do: adds the edge, then records the evidence decision and refreshes the state.
+    /// </summary>
+    public async Task LinkEvidenceAsync(QxId learningId, Retrospective retrospective, EdgeType stance, CancellationToken cancellationToken)
+    {
+        NodeRef learning = new(NodeType.Learning, learningId);
+        await Edges.AddAsync(new Edge(stance, learning, new NodeRef(NodeType.Retrospective, retrospective.Id), Time.GetUtcNow(), null), cancellationToken);
+        await using ILifetimeScope scope = _container.BeginLifetimeScope();
+        Learning stored = await Learnings.GetAsync(learningId, cancellationToken) ?? throw new InvalidOperationException($"Learning {learningId} is not stored.");
+        QxResult<LearningContextState> recorded = await scope.Resolve<LearningStateService>().RecordEvidenceAsync(stored, retrospective, stance, cancellationToken);
+        if (!recorded.IsSuccess)
+        {
+            throw new InvalidOperationException(recorded.Error!.ToString());
+        }
     }
 
     public async Task<VersionRef> SeedStrategyAsync(QxId agentId, QxId ownerId)

@@ -103,7 +103,8 @@ public sealed record GetDigest(QxId AgentId, string? Since, int MaxItems) : IReq
 
     /// <summary>
     /// How far back a digest without a cursor looks. A cursor older than this is refused with
-    /// <see cref="QxErrorCodes.CursorExpired"/> rather than silently moved forward past events it never saw.
+    /// <see cref="QxErrorCodes.CursorExpired"/> rather than silently moved forward past events it never saw, and so is
+    /// one that does not parse, was issued to another agent, or lies in the future: the agent starts again without one.
     /// </summary>
     public static readonly TimeSpan MaxLookback = TimeSpan.FromDays(7);
 
@@ -122,9 +123,9 @@ public sealed record GetDigest(QxId AgentId, string? Since, int MaxItems) : IReq
             return null;
         }
 
-        if (Cursor is not { } cursor)
+        if (Cursor is not { } cursor || cursor.At > now)
         {
-            return QxError.Invalid("since", "Pass the cursor from your last qx_digest unchanged, or omit since to start from the last week.");
+            return QxError.CursorExpired("This cursor is not one qx_digest issued to you, or no longer one it reads. Call qx_digest without since to start again from the last week, and pass the cursor it returns unchanged.");
         }
 
         return cursor.At < now - MaxLookback

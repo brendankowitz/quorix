@@ -23,6 +23,14 @@ public sealed class InMemoryEdgeStore(InMemoryDatabase database) : IEdgeStore
         return Task.CompletedTask;
     }
 
+    public Task<Edge?> GetAsync(EdgeType type, NodeRef from, NodeRef target, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.Edges.GetValueOrDefault((type, from, target)));
+        }
+    }
+
     public Task<Page<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

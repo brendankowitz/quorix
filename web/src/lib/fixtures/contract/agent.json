@@ -20,7 +20,8 @@
     },
     "retrospectives": {
       "onTime": 47,
-      "due": 49
+      "due": 49,
+      "dueLimited": false
     }
   },
   "figures": {

@@ -223,22 +223,66 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task<IReadOnlyList<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, CancellationToken cancellationToken)
+    public Task<Page<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
-            IEnumerable<RetrospectiveDue> owed = Owed.Concat(_exits.Select(e => new RetrospectiveDue(e.Key, RetroTrigger.Exit, e.Value)));
-            return Task.FromResult<IReadOnlyList<RetrospectiveDue>>([.. owed
+            IEnumerable<RetrospectiveDue> owed = Owed.Concat(_exits.Select(e => new RetrospectiveDue(e.Key, RetroTrigger.Exit, e.Value)))
                 .Where(d => d.OwedSince <= asOf && _versions.TryGetValue(d.Thesis, out (Thesis Thesis, ContentHash Hash) v) && v.Thesis.AgentId == agentId)
                 .GroupBy(d => d.Thesis)
-                .Select(g => g.MinBy(d => d.OwedSince)!)]);
+                .Select(g => g.MinBy(d => d.OwedSince)!);
+            return Task.FromResult(FakePaging.Read(owed.Select(d => (Key(d.OwedSince, d.Thesis), d)), limit, continuationToken));
         }
     }
+
+    public async Task<RetrospectiveDue?> GetAwaitingRetrospectiveAsync(VersionRef thesis, DateTimeOffset asOf, CancellationToken cancellationToken)
+    {
+        Thesis? stored = await GetAsync(thesis.Id, thesis.Version, cancellationToken);
+        if (stored is null)
+        {
+            return null;
+        }
+
+        Page<RetrospectiveDue> all = await ListAwaitingRetrospectiveAsync(stored.AgentId, asOf, int.MaxValue, null, cancellationToken);
+        return all.Items.FirstOrDefault(d => d.Thesis == thesis);
+    }
+
+    /// <summary>When positive, the next that many thesis ID pages come back empty with a token that resumes where they began.</summary>
+    public int EmptyIdPages { get; set; }
+
+    /// <summary>How many thesis ID pages were read.</summary>
+    public int IdPageReads { get; private set; }
+
+    public Task<Page<QxId>> ListThesisIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            IdPageReads++;
+            if (EmptyIdPages > 0)
+            {
+                EmptyIdPages--;
+                return Task.FromResult(new Page<QxId>([], EmptyPageToken + continuationToken));
+            }
+
+            while (continuationToken?.StartsWith(EmptyPageToken, StringComparison.Ordinal) == true)
+            {
+                continuationToken = continuationToken[EmptyPageToken.Length..] is { Length: > 0 } resumed ? resumed : null;
+            }
+
+            return Task.FromResult(FakePaging.Read(_versions.Keys.Select(v => v.Id).Distinct().Select(id => (id.ToString(), id)), limit, continuationToken));
+        }
+    }
+
+    private static string Key(DateTimeOffset at, VersionRef thesis) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{at.UtcTicks:D19}:{thesis.Id}:{thesis.Version:D6}");
 
     /// <summary>How many trigger-history reads have been made.</summary>
     public int TriggerReads => Volatile.Read(ref _triggerReads);
 
     private int _triggerReads;
+
+    public async Task<IReadOnlyList<RetrospectiveTrigger>> ListVersionTriggersAsync(VersionRef thesis, CancellationToken cancellationToken) =>
+        [.. (await ListRetrospectiveTriggersAsync(thesis.Id, thesis.Version, cancellationToken)).Where(t => t.Thesis == thesis)];
 
     public Task<IReadOnlyList<RetrospectiveTrigger>> ListRetrospectiveTriggersAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
@@ -252,6 +296,88 @@ internal sealed class FakeThesisStore : IThesisStore
                 .OrderBy(t => t.Thesis.Version)
                 .ThenBy(t => t.Trigger)]);
         }
+    }
+
+    /// <summary>The retrospective log, from <see cref="Triggers"/>: one entry per trigger, at <see cref="RetrospectiveTrigger.Logged"/>.</summary>
+    /// <summary>
+    /// When positive, the next that many <see cref="ListRetrospectiveLogAsync"/> pages come back empty with a token that
+    /// resumes where the empty page began, as a service page cut short by a partition boundary or a timeout does.
+    /// </summary>
+    public int EmptyLogPages { get; set; }
+
+    private const string EmptyPageToken = "empty:";
+
+    /// <summary>
+    /// When positive, a read of the log from its start answers that many empty pages in a row, each with a token to the
+    /// next, every time it is read from the start: a stretch of the log the service always pages through empty.
+    /// </summary>
+    public int EmptyLogRun { get; set; }
+
+    private const string EmptyRunToken = "run:";
+
+    public Task<Page<RetrospectiveLogEntry>> ListRetrospectiveLogAsync(QxId agentId, string fromKey, DateTimeOffset through, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (EmptyLogPages > 0)
+            {
+                EmptyLogPages--;
+                return Task.FromResult(new Page<RetrospectiveLogEntry>([], EmptyPageToken + continuationToken));
+            }
+
+            if (continuationToken is { Length: > 0 } given && !char.IsAsciiDigit(given[0])
+                && !given.StartsWith(EmptyRunToken, StringComparison.Ordinal) && !given.StartsWith(EmptyPageToken, StringComparison.Ordinal))
+            {
+                // A token this list never returned (a log key starts with its time), refused as a store refuses one.
+                throw new ArgumentException("The continuation token is not one this list returned.", nameof(continuationToken));
+            }
+
+            int run = continuationToken is null ? 0
+                : continuationToken.StartsWith(EmptyRunToken, StringComparison.Ordinal) ? int.Parse(continuationToken[EmptyRunToken.Length..], System.Globalization.CultureInfo.InvariantCulture)
+                : EmptyLogRun;
+            if (run < EmptyLogRun)
+            {
+                return Task.FromResult(new Page<RetrospectiveLogEntry>([], EmptyRunToken + (run + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            }
+
+            if (continuationToken?.StartsWith(EmptyRunToken, StringComparison.Ordinal) == true)
+            {
+                continuationToken = null;
+            }
+
+            while (continuationToken?.StartsWith(EmptyPageToken, StringComparison.Ordinal) == true)
+            {
+                continuationToken = continuationToken[EmptyPageToken.Length..] is { Length: > 0 } resumed ? resumed : null;
+            }
+
+            string first = fromKey;
+            string past = RetrospectiveLogEntry.KeyAfter(through);
+            IEnumerable<(string, RetrospectiveLogEntry)> entries = Triggers
+                .GroupBy(t => (t.Thesis, t.Trigger))
+                .Select(g => g.First())
+                .Where(t => _versions.Keys.Any(v => v.Id == t.Thesis.Id && _versions[v].Thesis.AgentId == agentId))
+                .Select(t => new RetrospectiveLogEntry(t.Thesis, t.Trigger, t.At, t.Logged))
+                .Select(e => (e.Key, e))
+                .Where(e => string.CompareOrdinal(e.Key, first) >= 0 && string.CompareOrdinal(e.Key, past) < 0);
+            return Task.FromResult(FakePaging.Read(entries, limit, continuationToken));
+        }
+    }
+
+    /// <summary>When positive, the next that many <see cref="RepairRetrospectiveLogAsync"/> calls fail, as a repair exhausting its retries does.</summary>
+    public int FailNextLogRepairs { get; set; }
+
+    public Task RepairRetrospectiveLogAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (FailNextLogRepairs > 0)
+            {
+                FailNextLogRepairs--;
+                throw new InvalidOperationException("The retrospective log repair exhausted its retries.");
+            }
+        }
+
+        return Task.CompletedTask;
     }
 
     public Task<bool> TryStampEntryAsync(VersionRef thesis, PriceObservation entry, CancellationToken cancellationToken)

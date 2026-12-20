@@ -188,21 +188,23 @@ public abstract class AccountStoreContract(IStorageFactory factory) : StorageCon
         Storage.Agents.TryReserveHandleAsync(handle, agentId, Samples.Now.AddDays(7), Samples.Now, Ct);
 
     [Fact]
-    public async Task GivenAgent_WhenClaimedByAnOwner_ThenTheClaimTimeRoundTrips()
+    public async Task GivenAgent_WhenClaimedByAnOwner_ThenTheClaimTimeAndOwnerChangeRoundTrip()
     {
         // Arrange
         Agent agent = Samples.Agent(Samples.NewHandle());
         await ReserveAsync(agent.Handle, agent.Id);
         await Storage.Agents.CreateAsync(agent, Ct);
         VersionToken token = (await Storage.Agents.GetAsync(agent.Id, Ct))!.Version;
-        Agent claimed = agent with { OwnerId = Samples.NewId(), ClaimedAt = Samples.Now.AddHours(2) };
+        Agent claimed = agent.WithOwner(Samples.NewId(), Samples.Now.AddHours(2));
 
         // Act
         ConditionalWriteResult updated = await Storage.Agents.UpdateAsync(claimed, token, Ct);
 
         // Assert
         updated.Status.ShouldBe(ConditionalWriteStatus.Updated);
-        (await Storage.Agents.GetAsync(agent.Id, Ct))!.Value.ShouldBeEquivalentJson(claimed);
+        Agent read = (await Storage.Agents.GetAsync(agent.Id, Ct))!.Value;
+        read.ShouldBeEquivalentJson(claimed);
+        read.OwnerChanges.ShouldBe(1);
         (await Storage.Agents.GetByHandleAsync(agent.Handle, Ct))!.Value.ClaimedAt.ShouldBe(claimed.ClaimedAt);
     }
 }

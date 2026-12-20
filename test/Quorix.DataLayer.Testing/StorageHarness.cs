@@ -54,6 +54,14 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required IJobCheckpointStore JobCheckpoints { get; init; }
 
+    public required ITrackRecordStore TrackRecords { get; init; }
+
+    public required IDirectionStore Directions { get; init; }
+
+    public required ILearningEvidenceStore LearningEvidence { get; init; }
+
+    public required IMaintenanceStore Maintenance { get; init; }
+
     /// <summary>A queue used by this test only, poisoning after <see cref="QueueMaxDequeueCount"/> deliveries.</summary>
     public required IAcceptedQueue Accepted { get; init; }
 

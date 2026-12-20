@@ -64,7 +64,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         await Should.ThrowAsync<RequestFailedException>(() => new AzureContentStore(new StorageTables(faulty, fixture.Prefix)).PublishRetrospectiveAsync(retrospective, hash, Ct));
         (await storage.Content.GetRetrospectiveAsync(retrospective.Id, Ct)).ShouldNotBeNull();
         DateTimeOffset afterExpiry = thesis.ExpiresAt.AddDays(1);
-        (await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, afterExpiry, Ct)).ShouldNotBeEmpty();
+        (await storage.Theses.AllAwaitingAsync(thesis.AgentId, afterExpiry, Ct)).ShouldNotBeEmpty();
 
         // Act
         QxResult<ReplayOutcome> result = await ReplayAsync(storage, new AcceptedWrite(new NodeRef(NodeType.Retrospective, retrospective.Id), null, hash, Samples.Now));
@@ -72,7 +72,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         // Assert
         result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
         result.Value.ShouldBe(ReplayOutcome.Completed);
-        (await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, afterExpiry, Ct)).ShouldBeEmpty();
+        (await storage.Theses.AllAwaitingAsync(thesis.AgentId, afterExpiry, Ct)).ShouldBeEmpty();
     }
 
     private static Task<QxResult<ReplayOutcome>> ReplayAsync(StorageHarness storage, AcceptedWrite message)
@@ -82,13 +82,14 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         EnforcementService enforcement = new(
             storage.Enforcement, storage.Agents, storage.Owners, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
         StandingReader standing = new(storage.Agents, storage.Enforcement, clock);
+        ListingReconciler listings = new(storage.Theses, storage.Directions, storage.TrackRecords, storage.VisibilityOutbox, standing, clock);
         ReplayAcceptedWriteHandler handler = new(
             storage.Theses,
             storage.Strategies,
             storage.Content,
             storage.Learnings,
-            new Projector(storage.Edges, storage.Due, new ListingReconciler(storage.Theses, storage.VisibilityOutbox, standing, clock)),
-            new LearningStateService(storage.Learnings, storage.Edges, storage.Content, standing, storage.Enforcement, clock, NullLogger<LearningStateService>.Instance),
+            new Projector(storage.Edges, storage.Due, listings),
+            new LearningStateService(storage.Learnings, storage.LearningEvidence, storage.Content, storage.Edges, standing, storage.Enforcement, storage.VisibilityOutbox, clock, NullLogger<LearningStateService>.Instance),
             storage.Log,
             storage.Accepted,
             enforcement,

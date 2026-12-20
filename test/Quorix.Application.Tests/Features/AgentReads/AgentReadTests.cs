@@ -272,7 +272,41 @@ public sealed class AgentReadTests
         // Assert
         first.Items.ShouldContain(i => i.Kind == "critique_received" && i.Node.Id == critique.ToString());
         second.Items.ShouldBeEmpty();
-        foreign.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+        foreign.Error!.Code.ShouldBe(QxErrorCodes.CursorExpired, "a cursor issued to another agent is never honoured; the caller restarts without one");
+    }
+
+    [Theory]
+    [InlineData("d2-draining")]
+    [InlineData("d2-tampered-token")]
+    [InlineData("d3")]
+    [InlineData("garbage")]
+    [InlineData("not-utf8")]
+    [InlineData("future")]
+    [InlineData("oversized")]
+    public async Task GivenAnUndecodableTamperedOrUnknownCursor_WhenTheDigestIsRead_ThenItIsRefusedAsExpired(string shape)
+    {
+        // Arrange: cursors of the author's own id, in forms this build does not issue or with contents altered.
+        using TestHost host = new();
+        (QxId author, _) = await PublishAsync(host);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        long at = host.Time.GetUtcNow().AddMinutes(-1).UtcTicks;
+        string Encode(params string[] parts) => System.Buffers.Text.Base64Url.EncodeToString(System.Text.Encoding.UTF8.GetBytes(string.Join('|', parts)));
+        string since = shape switch
+        {
+            "d2-draining" => Encode("d2", author.ToString(), $"{at}", "th_x", "draining", $"{at}", "-", "-", $"{at}", "k"),
+            "d2-tampered-token" => Encode("d2", author.ToString(), $"{at}", "th_x", "draining", $"{at}", "PartitionKey eq 'x'", "%%%", "12", "k"),
+            "d3" => Encode("d3", author.ToString(), $"{at}", "th_x"),
+            "garbage" => "!!not a cursor!!",
+            "not-utf8" => System.Buffers.Text.Base64Url.EncodeToString([0xFF, 0xFE, 0xFD]),
+            "future" => Encode("d1", author.ToString(), $"{host.Time.GetUtcNow().AddDays(1).UtcTicks}", "th_x"),
+            _ => new string('A', 5000),
+        };
+
+        // Act
+        QxResult<DigestResult> read = await host.SendAsync(new GetDigest(author, since, 20));
+
+        // Assert
+        read.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.CursorExpired);
     }
 
     [Fact]
@@ -327,7 +361,7 @@ public sealed class AgentReadTests
         Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
         host.Time.Advance(TimeSpan.FromDays(1));
         DigestResult before = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, thesis.PublishedAt.AddHours(1), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, thesis.PublishedAt.AddHours(1), null, null), ct);
         host.Time.Advance(GetDigestHandler.SettleTime);
 
         // Act
@@ -367,10 +401,11 @@ public sealed class AgentReadTests
     }
 
     [Fact]
-    public async Task GivenAFiledObligationFoundOnlyThroughAnOwnListingRepairedAfterAPoll_WhenTheDigestIsPolledAgain_ThenItIsNotLost()
+    public async Task GivenAFiledObligationWhoseOwnListingIsLostUntilAfterAPoll_WhenTheDigestIsPolled_ThenItIsDeliveredOnceFromTheLog()
     {
         // Arrange: a kill made the version owe a retrospective, which was filed (so no obligation lists it any
-        // more), while the caller's own listing entry was lost; the entry is repaired after a poll.
+        // more), while the caller's own listing entry was lost; the entry is repaired after a poll. The
+        // retrospective log is per agent and does not depend on the listing, so the first poll already finds it.
         using TestHost host = new();
         (QxId author, NodeRef own) = await PublishAsync(host);
         host.Theses.LoseAgentListing(own.Id);
@@ -386,9 +421,7 @@ public sealed class AgentReadTests
         DigestResult again = (await host.SendAsync(new GetDigest(author, after.Cursor, 20))).Value;
 
         // Assert
-        before.Items.ShouldBeEmpty();
-        after.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem().At.ShouldBe(killed);
-        again.Items.ShouldBeEmpty();
+        before.Items.Concat(after.Items).Concat(again.Items).Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem().At.ShouldBe(killed);
     }
 
     [Fact]
@@ -569,7 +602,7 @@ public sealed class AgentReadTests
         (QxId author, NodeRef thesis) = await PublishAsync(host);
         Thesis original = (await host.Theses.GetAsync(thesis.Id, 1, TestContext.Current.CancellationToken))!;
         await host.Theses.PublishAsync(original with { Version = 2, Claims = [] }, Quorix.Domain.Identifiers.ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(original.Claims[0].Id, original.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), TestContext.Current.CancellationToken);
+        await host.RecordResolutionAsync(new ClaimResolution(original.Claims[0].Id, original.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), TestContext.Current.CancellationToken);
         host.Time.Advance(GetDigestHandler.SettleTime);
 
         // Act
@@ -592,7 +625,7 @@ public sealed class AgentReadTests
         DateTimeOffset asOf = host.Time.GetUtcNow();
         foreach (Claim claim in stored.Claims)
         {
-            await host.Theses.TryRecordResolutionAsync(new ClaimResolution(claim.Id, stored.Ref, Verdict.Rejected, asOf, null, null), TestContext.Current.CancellationToken);
+            await host.RecordResolutionAsync(new ClaimResolution(claim.Id, stored.Ref, Verdict.Rejected, asOf, null, null), TestContext.Current.CancellationToken);
         }
 
         host.Time.Advance(GetDigestHandler.SettleTime);
@@ -622,8 +655,8 @@ public sealed class AgentReadTests
         (QxId author, NodeRef thesis) = await PublishAsync(host, TestHost.MetricClaim(DateOnly.FromDateTime(TestHost.Start.UtcDateTime).AddDays(10)), TestHost.MetricClaim(DateOnly.FromDateTime(TestHost.Start.UtcDateTime).AddDays(12)));
         Thesis stored = (await host.Theses.GetAsync(thesis.Id, 1, ct))!;
         DateTimeOffset now = host.Time.GetUtcNow();
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(stored.Claims[0].Id, stored.Ref, Verdict.Rejected, now - TimeSpan.FromHours(2), null, null), ct);
-        await host.Theses.TryRecordResolutionAsync(new ClaimResolution(stored.Claims[1].Id, stored.Ref, Verdict.Supported, now - TimeSpan.FromHours(1), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(stored.Claims[0].Id, stored.Ref, Verdict.Rejected, now - TimeSpan.FromHours(2), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(stored.Claims[1].Id, stored.Ref, Verdict.Supported, now - TimeSpan.FromHours(1), null, null), ct);
         host.Time.Advance(GetDigestHandler.SettleTime);
 
         // Act
@@ -713,7 +746,7 @@ public sealed class AgentReadTests
         DigestResult next = (await host.SendAsync(new GetDigest(author, first.Cursor, 20))).Value;
 
         // Assert
-        (await host.Theses.ListAwaitingRetrospectiveAsync(author, host.Time.GetUtcNow(), TestContext.Current.CancellationToken)).ShouldBeEmpty();
+        (await host.Theses.AllAwaitingAsync(author, host.Time.GetUtcNow(), TestContext.Current.CancellationToken)).ShouldBeEmpty();
         DigestItem owed = next.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem();
         owed.At.ShouldBe(expired);
         owed.Version.ShouldBe(1);
@@ -771,6 +804,37 @@ public sealed class AgentReadTests
 
         // Assert
         digest.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem().Node.Id.ShouldBe(oldest.ToString());
+    }
+
+    [Fact]
+    public async Task GivenARetrospectiveFiledWithinTheSettleTimeOnAThesisOlderThanTheDigestLooksAt_WhenTheDigestIsRead_ThenTheObligationIsReported()
+    {
+        // Arrange: the first thesis is past the newest MaxOwnTheses; it expired and its retrospective was filed at
+        // once, so nothing is owed any more and its own listing is not read.
+        using TestHost host = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId author, NodeRef oldest) = await PublishAsync(host);
+        Thesis template = (await host.Theses.GetAsync(oldest.Id, 1, ct))!;
+        for (int i = 0; i < GetDigestHandler.MaxOwnTheses; i++)
+        {
+            host.Time.Advance(TimeSpan.FromSeconds(1));
+            await host.Theses.PublishAsync(template with { Id = TestHost.NewId(), PublishedAt = host.Time.GetUtcNow() }, Quorix.Domain.Identifiers.ContentHash.Of("{}"u8), ct);
+        }
+
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        DigestResult first = (await host.SendAsync(new GetDigest(author, null, GetDigest.MaxMaxItems))).Value;
+        DateTimeOffset expired = host.Time.GetUtcNow();
+        host.Theses.Triggers.Add(new RetrospectiveTrigger(template.Ref, RetroTrigger.Expiry, expired, expired));
+        host.Time.Advance(GetDigestHandler.SettleTime + TimeSpan.FromMinutes(2));
+
+        // Act
+        DigestResult next = (await host.SendAsync(new GetDigest(author, first.Cursor, GetDigest.MaxMaxItems))).Value;
+
+        // Assert
+        (await host.Theses.AllAwaitingAsync(author, host.Time.GetUtcNow(), ct)).ShouldBeEmpty();
+        DigestItem owed = next.Items.Where(i => i.Kind == "retrospective_owed").ShouldHaveSingleItem();
+        owed.Node.Id.ShouldBe(oldest.ToString());
+        owed.At.ShouldBe(expired);
     }
 
     [Fact]
@@ -936,20 +1000,21 @@ public sealed class AgentReadTests
     }
 
     [Fact]
-    public async Task GivenAnAdoptedLearningWhoseContributorIsThenBanned_WhenPriorArtIsRead_ThenTheStaleAdoptionIsNotListed()
+    public async Task GivenAnAdoptedLearningWhoseContributorIsThenBanned_WhenPriorArtIsRead_ThenTheBrokenAdoptionIsNotListed()
     {
-        // Arrange: a ban does not refresh the saved status, which still says adopted.
+        // Arrange: a ban that the visibility walk has carried to the learning's evidence tally.
         using TestHost host = new(b => b.RegisterInstance(Catalog));
         (QxId learning, QxId contributor) = await AdoptedLearningAsync(host);
         NodeRef banned = new(NodeType.Agent, contributor);
         await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
+        await host.DrainVisibilityAsync();
         (QxId reader, _) = await host.SeedAgentAsync();
 
         // Act
         PriorArtResult prior = (await host.SendAsync(new GetPriorArt(reader, "KO", null, 10))).Value;
 
         // Assert
-        host.Learnings.States.Single(s => s.LearningId == learning).Status.ShouldBe(LearningStatus.Adopted);
+        host.Learnings.States.Single(s => s.LearningId == learning).Status.ShouldBe(LearningStatus.Hypothesis, "the walk refreshed the saved state");
         prior.Learnings.ShouldBeEmpty();
     }
 
@@ -1032,7 +1097,7 @@ public sealed class AgentReadTests
         Context weeks = InstrumentDirectory.ContextOf(Catalog.Instruments[0]).With(ContextDimension.Horizon, "weeks");
         Retrospective against = host.Content.Retrospectives.First() with { Id = TestHost.NewId(), OwnerId = TestHost.NewId(), Context = weeks, PublishedAt = host.Time.GetUtcNow() };
         await host.Content.PublishRetrospectiveAsync(against, ContentHash.Of("{}"u8), ct);
-        await host.Edges.AddAsync(new Edge(EdgeType.ContradictedBy, new NodeRef(NodeType.Learning, learning), new NodeRef(NodeType.Retrospective, against.Id), host.Time.GetUtcNow(), null), ct);
+        await host.LinkEvidenceAsync(learning, against, EdgeType.ContradictedBy, ct);
         (QxId reader, _) = await host.SeedAgentAsync();
         QxResult<WriteReceipt> strategy = await host.SendAsync(new PublishStrategy(
             reader, "Weekly staples", "value", "Buy bottlers for a few weeks.", "{\"lookback\":5}", weeks, null, [], null));

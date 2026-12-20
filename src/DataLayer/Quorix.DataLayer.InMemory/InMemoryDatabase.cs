@@ -90,6 +90,12 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<VersionRef, DateTimeOffset> Exits { get; } = [];
 
+    /// <summary>
+    /// The places an unreviewed version's obligation was listed at before a late kill or exit moved it earlier, as the
+    /// Azure index keeps them: each is listed too, with the current obligation, until the version is reviewed.
+    /// </summary>
+    internal HashSet<(VersionRef Thesis, DateTimeOffset OwedSince)> ObligationPointers { get; } = [];
+
     internal Dictionary<QxId, SortedDictionary<int, (Strategy Strategy, ContentHash Hash)>> Strategies { get; } = [];
 
     internal Dictionary<(QxId Strategy, string ContextHash), (StrategyScorecard Scorecard, VersionToken Token)> Scorecards { get; } = [];
@@ -132,6 +138,32 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, NetworkSanction> NetworkSanctions { get; } = [];
 
+    /// <summary>Each agent's resolution tally (track record).</summary>
+    internal Dictionary<QxId, ResolutionTally> AgentTallies { get; } = [];
+
+    /// <summary>Each agent's resolution tally on one instrument, with the visibility decision applied to it.</summary>
+    internal Dictionary<(InstrumentRef Instrument, QxId Agent), (ResolutionTally Tally, bool Hidden, long Generation)> InstrumentAgentTallies { get; } = [];
+
+    /// <summary>Each instrument's resolution tally over the agents shown there.</summary>
+    internal Dictionary<InstrumentRef, ResolutionTally> InstrumentTallies { get; } = [];
+
+    /// <summary>Each thesis's direction entry on its instrument (the per-owner direction summary).</summary>
+    internal Dictionary<(InstrumentRef Instrument, QxId Thesis), DirectionEntry> Directions { get; } = [];
+
+    /// <summary>Each linked retrospective's evidence decision, by learning and retrospective.</summary>
+    internal Dictionary<(QxId Learning, QxId Retrospective), EvidenceDecision> EvidenceDecisions { get; } = [];
+
+    /// <summary>
+    /// Each claim's contribution to the agent's tally (instrument null) or to the agent's tally on an instrument.
+    /// </summary>
+    internal Dictionary<(InstrumentRef? Instrument, QxId Agent, VersionRef Thesis, QxId Claim), ClaimContribution> Contributions { get; } = [];
+
+    /// <summary>True while publishing is paused for maintenance (<see cref="IMaintenanceStore"/>).</summary>
+    internal bool PublishingPaused { get; set; }
+
+    /// <summary>The aggregates rebuild lease: its holder and expiry.</summary>
+    internal (string Owner, DateTimeOffset Until)? RebuildLease { get; set; }
+
     internal Dictionary<(string Pool, int Slot), (InstanceSlotLease Lease, VersionToken Token)> InstanceSlots { get; } = [];
 
     // Sanctions that may be in force: not lifted and not yet pruned after expiry.
@@ -139,6 +171,34 @@ public sealed class InMemoryDatabase
 
     /// <summary>Lifted sanction ID to the ID of the lift that ended it.</summary>
     internal Dictionary<QxId, QxId> NetworkSanctionLifts { get; } = [];
+
+    // Every aggregate row. Call under the gate.
+    internal int AggregateRowCount =>
+        AgentTallies.Count + InstrumentAgentTallies.Count + InstrumentTallies.Count + Contributions.Count + Directions.Count + EvidenceDecisions.Count;
+
+    internal int ClearAggregateRows(int max)
+    {
+        int deleted = 0;
+        deleted += Take(AgentTallies, max - deleted);
+        deleted += Take(InstrumentAgentTallies, max - deleted);
+        deleted += Take(InstrumentTallies, max - deleted);
+        deleted += Take(Contributions, max - deleted);
+        deleted += Take(Directions, max - deleted);
+        deleted += Take(EvidenceDecisions, max - deleted);
+        return deleted;
+
+        static int Take<TKey, TValue>(Dictionary<TKey, TValue> rows, int wanted)
+            where TKey : notnull
+        {
+            TKey[] keys = [.. rows.Keys.Take(Math.Max(wanted, 0))];
+            foreach (TKey key in keys)
+            {
+                rows.Remove(key);
+            }
+
+            return keys.Length;
+        }
+    }
 
     /// <summary>A new concurrency token. Call under <see cref="Gate"/>.</summary>
     internal VersionToken NextToken() => new((++_lastToken).ToString(CultureInfo.InvariantCulture));

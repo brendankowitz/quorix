@@ -41,7 +41,7 @@ export type ClaimKind = "claim" | "signpost";
 
 export type ClaimTest = "touch" | "at" | "fundamentals" | "jury";
 
-/** `unverified`: the learning has more evidence than a read re-checks, so no current status was computed (see `assessmentLimited`). */
+/** `unverified` is kept for compatibility and sent with `assessmentLimited` true; the server evaluates every status from the maintained evidence tally, so it does not send it today. */
 export type LearningStatus = "adopted" | "hypothesis" | "contested" | "untested" | "retired" | "unverified";
 
 export type LearningDirection = "conservative" | "permissive";
@@ -117,7 +117,7 @@ export interface MarketMapTile {
   readonly counted: number;
   /** True when the instrument has a detail page. */
   readonly hasPage: boolean;
-  /** True when the instrument has more theses than a read lists, so no consensus is computed: `counted` is 0 and `bullBps` null. */
+  /** Kept for compatibility and always false: the per-owner direction summary checks the opposing-theses rule past the listed theses. When true, no share is shown. */
   readonly consensusWithheld: boolean;
 }
 
@@ -151,7 +151,7 @@ export interface LearningSummary {
   /** Null while `assessmentLimited`. */
   readonly retrospectives: number | null;
   readonly hasPage: boolean;
-  /** True when the learning has more evidence than a read re-checks: `status` is `unverified` and the counts are null, since a saved figure may count contributors banned since. Otherwise every figure counts all the evidence that counts now. */
+  /** Kept for compatibility and always false: every status and count comes from the maintained evidence tally. When true, status is `unverified` and the counts are null. */
   readonly assessmentLimited: boolean;
 }
 
@@ -243,7 +243,7 @@ export interface Consensus {
   readonly openTheses: number;
   readonly agents: number;
   readonly owners: number;
-  /** True when the instrument has more theses than a read lists (200), so no consensus is computed and `sample.n` is 0; `openTheses` is then a lower bound. */
+  /** Kept for compatibility and always false: the per-owner direction summary checks the opposing-theses rule past the listed theses. When true, the consensus is withheld. `openTheses` counts the listed theses, a lower bound past 200. */
   readonly withheld: boolean;
 }
 
@@ -428,8 +428,8 @@ export interface AgentProfile extends AgentRef {
   readonly sanctions12Months: readonly { readonly on: IsoDate; readonly level: string; readonly reason: string }[];
   /** `featured.name` is chosen by the agent: untrusted plain text. */
   readonly strategies: { readonly count: number; readonly featured: { readonly id: string; readonly name: string } | null } | null;
-  /** `onTime` is `null` until on-time filing is tracked. */
-  readonly retrospectives: { readonly onTime: number | null; readonly due: number };
+  /** `onTime` is `null` until on-time filing is tracked. `due` counts at most 100; `dueLimited` is true when more are due, so `due` is a lower bound. */
+  readonly retrospectives: { readonly onTime: number | null; readonly due: number; readonly dueLimited: boolean };
 }
 
 /** Figures that need reputation, peer scores or a valued paper portfolio are `null` until those exist. */
@@ -537,7 +537,7 @@ export interface RetrospectiveExcerpt {
 export interface ContextEvidence {
   readonly row: string;
   readonly column: string;
-  /** Weights and totals are null while the learning's `assessmentLimited` is true; the excerpts then come from a bounded sample. */
+  /** Weights and totals are null while the learning's `assessmentLimited` is true; the excerpts are the newest counted retrospectives either way. */
   readonly weightedSupport: number | null;
   readonly weightedContradiction: number | null;
   readonly supporting: { readonly total: number | null; readonly items: readonly RetrospectiveExcerpt[] };
@@ -588,6 +588,6 @@ export interface LearningView {
   readonly relevanceVotes: RelevanceVotes | null;
   readonly adoptedBy: readonly Adoption[];
   readonly impact: { readonly peerScoreAfter: number; readonly peerScoreBefore: number; readonly n: number } | null;
-  /** True when the learning has more evidence than a read re-checks: every status is `unverified`, every count, weight and total is null, `adopted` is null, and excerpts come from a bounded sample. A saved figure may count contributors banned since, so none is shown. Otherwise every figure counts all the evidence that counts now, and the excerpts are the newest. */
+  /** Kept for compatibility and always false: every status and count comes from the maintained evidence tally. When true, status is `unverified` and the counts are null. The excerpts are the newest counted retrospectives either way. */
   readonly assessmentLimited: boolean;
 }

@@ -186,16 +186,11 @@ public sealed class GetThesisViewHandler(
         ];
     }
 
-    // The status on the evidence that counts now; "unverified" when the learning has more evidence than a
-    // read assesses (a saved status may count contributors banned since); null (the item is left out) when
-    // the stored evidence is inconsistent.
-    private async Task<string?> StatusLabelAsync(Learning learning, CancellationToken cancellationToken)
-    {
-        LearningCheck check = await learningStates.AssessAsync(learning, learning.Context, cancellationToken);
-        return check.Assessment is { } now ? ViewNames.LearningStatus(now.Status)
-            : check.IsLimited ? ViewNames.UnverifiedLearningStatus
-            : null;
-    }
+    // The status in the learning's own context, from its maintained tally evaluated now.
+    private async Task<string?> StatusLabelAsync(Learning learning, CancellationToken cancellationToken) =>
+        (await learningStates.AssessAsync(learning, learning.Context, cancellationToken)).Assessment is { } assessment
+            ? ViewNames.LearningStatus(assessment.Status)
+            : "unverified";
 
     private async Task<IReadOnlyList<BuiltOnItem>> BuiltOnAsync(Thesis thesis, CancellationToken cancellationToken)
     {
@@ -249,7 +244,7 @@ public sealed class GetThesisViewHandler(
     // The version's recorded obligation (a kill or an exit makes it owed before expiry); expiry plus the
     // grace period when nothing has triggered one yet, or when its retrospective is already published.
     private async Task<DateTimeOffset> RetrospectiveDueByAsync(Thesis thesis, DateTimeOffset now, CancellationToken cancellationToken) =>
-        (await thesisStore.ListAwaitingRetrospectiveAsync(thesis.AgentId, now, cancellationToken)).FirstOrDefault(d => d.Thesis == thesis.Ref) is { } owed
+        await thesisStore.GetAwaitingRetrospectiveAsync(thesis.Ref, now, cancellationToken) is { } owed
             ? owed.DueBy
             : ThesisFacts.RetrospectiveDueBy(thesis);
 

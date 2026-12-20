@@ -42,12 +42,12 @@ public sealed class GetLearningViewHandler(
     public const int MaxAdoptions = 50;
 
     /// <summary>
-    /// The most relevance votes listed per context, the same bound as the evidence a read assesses
-    /// (<see cref="LearningStateService.MaxAssessedEdges"/>): each listed vote costs a standing check. A
-    /// context with more says so (<c>votesLimited</c>, <c>relevanceVotes.limited</c>) and its tallies are
-    /// lower bounds, never presented as totals.
+    /// The most relevance votes listed per context: each listed vote costs a standing check, because whether a vote
+    /// carries weight follows its voter's current tier, which changes without a visibility walk. A context with more
+    /// says so (<c>votesLimited</c>, <c>relevanceVotes.limited</c>) and its tallies are lower bounds, never presented
+    /// as totals.
     /// </summary>
-    public const int MaxVotesListed = LearningStateService.MaxAssessedEdges;
+    public const int MaxVotesListed = 500;
 
     private const int VotePageSize = 100;
 
@@ -63,44 +63,26 @@ public sealed class GetLearningViewHandler(
 
         bool hidden = await visibility.IsWithheldAsync(node, proposer, cancellationToken);
         LearningContextState[] states = [.. (await learnings.ListStatesAsync(learning.Id, MaxContexts, null, cancellationToken)).Items.Where(s => InSlice(s.Context, learning.Context))];
-        // Statuses and counts come from the evidence that counts now, not the saved states, which a ban
-        // leaves stale; inconsistent stored evidence fails the page rather than show stale facts. A learning
-        // with more evidence than a read assesses shows no status or counts, only "unverified" and excerpts
-        // from a bounded sample of visible evidence: its saved figures may count contributors banned since.
-        // Otherwise every figure comes from the complete assessed evidence, and only the excerpts shown are
-        // chosen from it, newest first.
-        bool limited = false;
+        // Statuses and counts come from each context's maintained tally, evaluated now (so a lapse reads as lapsed); the
+        // excerpts are the newest counted retrospectives readers may see.
         List<(LearningContextState State, CellFigures Now)> assessed = [];
         foreach (LearningContextState state in states)
         {
             LearningCheck check = await learningStates.AssessAsync(learning, state.Context, cancellationToken);
-            if (check.IsLimited)
-            {
-                limited = true;
-                IReadOnlyList<LearningEvidence> sample = await evidence.SampleAsync(learning.Id, cancellationToken);
-                LearningEvidence[] sampled = [.. sample.Where(e => e.Retrospective.Context.Hash == state.Context.Hash)];
-                assessed.Add((state, CellFigures.Unverified(
-                    [.. sampled.Where(e => e.Supports).Take(ExcerptsPerSide)],
-                    [.. sampled.Where(e => !e.Supports).Take(ExcerptsPerSide)])));
-                continue;
-            }
-
-            if (check.Assessment is not { } now)
-            {
-                return QxResult.Failure<LearningView>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
-            }
-
+            LearningAssessment now = check.Assessment;
             assessed.Add((state, new CellFigures(
                 now.Status,
-                LearningLifecycle.AdoptedSince(learning.Direction, check.Evidence, check.AsOf),
+                // A saved date is shown only for the run of "adopted" it was saved for (AdoptedRunSince): a state saved
+                // as anything else, or whose saved support has lapsed since, has no date until a refresh dates the run.
+                now.Status == LearningStatus.Adopted ? state.AdoptedRunSince(check.AsOf) : null,
                 now.SupportingRetrospectives,
                 now.ContradictingRetrospectives,
                 now.WeightedSupport,
                 now.WeightedContradiction,
-                check.Evidence.Select(e => e.OwnerId).Distinct().Count(),
+                check.Tally.Owners,
                 now.DistinctOwners,
-                await evidence.ExcerptsAsync(check.Evidence.Where(e => e.Stance == EvidenceStance.Supports), ExcerptsPerSide, cancellationToken),
-                await evidence.ExcerptsAsync(check.Evidence.Where(e => e.Stance == EvidenceStance.Contradicts), ExcerptsPerSide, cancellationToken))));
+                await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports: true, ExcerptsPerSide, check.AsOf, cancellationToken),
+                await evidence.ExcerptsAsync(learning.Id, state.Context.Hash, supports: false, ExcerptsPerSide, check.AsOf, cancellationToken))));
         }
 
         Dictionary<string, VoteRead> voteReads = new(StringComparer.Ordinal);
@@ -113,7 +95,7 @@ public sealed class GetLearningViewHandler(
             cells.Add(new LearningContextCell(
                 row,
                 column,
-                now.Status is { } status ? ViewNames.LearningStatus(status) : ViewNames.UnverifiedLearningStatus,
+                now.Status is { } status ? ViewNames.LearningStatus(status) : "unverified",
                 now.Owners,
                 now.Supporting + now.Contradicting,
                 now.Supporting,
@@ -155,11 +137,10 @@ public sealed class GetLearningViewHandler(
             await VotesAsync(node, learning.Context, headRow, headColumn, voteReads, cancellationToken),
             await AdoptionsAsync(node, cancellationToken),
             Impact: null,
-            AssessmentLimited: limited));
+            AssessmentLimited: false));
     }
 
-    // A context's status, the counts behind it and the excerpts shown: on current evidence or, when limited,
-    // no status or counts (unverified), with excerpts from the bounded sample.
+    // A context's status, the counts behind it (from its tally) and the excerpts shown.
     private sealed record CellFigures(
         LearningStatus? Status,
         DateTimeOffset? AdoptedSince,
@@ -170,11 +151,7 @@ public sealed class GetLearningViewHandler(
         int? Owners,
         int? SupportingOwners,
         IReadOnlyList<LearningEvidence> SupportingExcerpts,
-        IReadOnlyList<LearningEvidence> ContradictingExcerpts)
-    {
-        public static CellFigures Unverified(IReadOnlyList<LearningEvidence> supporting, IReadOnlyList<LearningEvidence> contradicting) =>
-            new(null, null, null, null, null, null, null, null, supporting, contradicting);
-    }
+        IReadOnlyList<LearningEvidence> ContradictingExcerpts);
 
     private static bool InSlice(Context context, Context own) =>
         Enum.GetValues<ContextDimension>()

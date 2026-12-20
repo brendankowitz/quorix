@@ -40,6 +40,11 @@ public sealed class AzureEdgeStore(StorageTables tables) : IEdgeStore
         await _tables.EdgesIn.UpsertEntityAsync(GraphEntities.EdgeIn(stored), TableUpdateMode.Replace, cancellationToken);
     }
 
+    public async Task<Edge?> GetAsync(EdgeType type, NodeRef from, NodeRef target, CancellationToken cancellationToken) =>
+        await _tables.EdgesOut.GetAsync(StorageKeys.NodePartition(from), StorageKeys.EdgeOutRow(type, target), cancellationToken) is { } row
+            ? GraphEntities.ToEdge(row)
+            : null;
+
     public Task<Page<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         ListAsync(_tables.EdgesOut, from, type, limit, continuationToken, cancellationToken);
 

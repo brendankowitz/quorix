@@ -26,6 +26,7 @@ public sealed class GetPriorArtHandler(
     InstrumentDirectory directory,
     PlatformContext contexts,
     PublicTheses theses,
+    ITrackRecordStore trackRecords,
     AgentNodes nodes,
     IStrategyStore strategies,
     ILearningStore learnings,
@@ -80,22 +81,19 @@ public sealed class GetPriorArtHandler(
         if (instrument is not null)
         {
             DateTimeOffset now = timeProvider.GetUtcNow();
-            int supported = 0, decided = 0;
             List<(VisibleThesis Shown, IReadOnlyList<ClaimResolution> Verdicts, bool Open)> all = [];
             foreach (VisibleThesis shown in await theses.OnInstrumentAsync(instrument.Ref, cancellationToken))
             {
                 IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
-
-                // The base rate counts every version's verdicts; revising a missed thesis must not erase the miss.
-                IReadOnlyList<ResolvedClaim> history = await theses.HistoryAsync(shown.Thesis, cancellationToken);
-                supported += history.Count(h => h.Resolution.Verdict == Verdict.Supported);
-                decided += history.Count(h => h.Resolution.Verdict is Verdict.Supported or Verdict.Rejected);
                 all.Add((shown, verdicts, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
             }
 
-            if (ConsensusMath.WilsonInterval(supported, decided) is { } rate)
+            // The base rate is the instrument's maintained record over every version's verdicts by the agents shown
+            // there: revising a missed thesis does not erase the miss, and no thesis is left out.
+            ResolutionTally record = await trackRecords.GetInstrumentAsync(instrument.Ref, cancellationToken);
+            if (ConsensusMath.WilsonInterval(record.Supported, record.Decided) is { } rate)
             {
-                baseRate = new BaseRate(decided, rate.Value, rate.Low, rate.High);
+                baseRate = new BaseRate(record.Decided, rate.Value, rate.Low, rate.High);
             }
 
             foreach ((VisibleThesis shown, IReadOnlyList<ClaimResolution> verdicts, _) in all.OrderBy(a => a.Open).Take(request.MaxItems))
@@ -215,8 +213,8 @@ public sealed class GetPriorArtHandler(
         IReadOnlyList<PriorLearning> Ranked() => [.. found.OrderBy(f => f.Rank).Take(maxItems).Select(f => f.Entry)];
     }
 
-    // A visible learning and its status in the requested context on current evidence; null when it is hidden,
-    // over the assessment cap or inconsistent, so no status there can be given.
+    // A visible learning and its status in the requested context, from its maintained tally evaluated now; null when
+    // it is hidden.
     private async Task<(Learning Learning, AgentNode Node, LearningStatus Here)?> JudgeAsync(QxId learningId, Context context, CancellationToken cancellationToken) =>
         await nodes.GetAsync(new NodeRef(NodeType.Learning, learningId), cancellationToken) is { } node
         && await learnings.GetAsync(learningId, cancellationToken) is { } learning

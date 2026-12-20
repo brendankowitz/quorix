@@ -47,8 +47,12 @@ public sealed record StrategySummary(int Count, FeaturedStrategy? Featured);
 /// <summary>A featured strategy; <c>name</c> is untrusted plain text.</summary>
 public sealed record FeaturedStrategy(string Id, string Name);
 
-/// <summary>Retrospectives: those due now, and those filed on time (null: not tracked yet).</summary>
-public sealed record RetrospectiveRecord(int? OnTime, int Due);
+/// <summary>
+/// Retrospectives: those due now, and those filed on time (null: not tracked yet). <paramref name="Due"/> counts at most
+/// <see cref="Reads.OwedRetrospectives.MaxListed"/>; <paramref name="DueLimited"/> is true when more are due, so the
+/// count is a lower bound.
+/// </summary>
+public sealed record RetrospectiveRecord(int? OnTime, int Due, bool DueLimited);
 
 /// <summary>
 /// Headline figures. Figures that need reputation, peer scores or a valued paper portfolio are null until

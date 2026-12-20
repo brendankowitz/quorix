@@ -37,7 +37,7 @@ public static class ThesisFacts
     /// <summary>
     /// The claims a list shows a thesis's state by: every claim and signpost, never a kill criterion, whose
     /// verdict closes the thesis. Lists' statuses and their verdict counts both use these and agree. Track
-    /// records do not: kill criteria are scored like any other claim (<see cref="PublicTheses.HistoryAsync"/>).
+    /// records do not: kill criteria are scored like any other claim (<see cref="ResolutionTally"/>).
     /// </summary>
     public static IEnumerable<Claim> JudgedClaims(Thesis thesis)
     {

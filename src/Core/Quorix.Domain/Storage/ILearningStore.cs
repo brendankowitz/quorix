@@ -16,6 +16,13 @@ public interface ILearningStore
     /// <summary>Reads a learning, or null.</summary>
     Task<Learning?> GetAsync(QxId learningId, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// One page of every stored learning, in no set order, for the rebuild jobs. A page may be empty while a token is
+    /// returned. Storage contract: a filtered scan of the head rows, so a page costs one service call.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
+    Task<Page<QxId>> ListLearningIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken);
+
     /// <summary>The status in one context with its concurrency token, or null when never evaluated there.</summary>
     Task<Versioned<LearningContextState>?> GetStateAsync(QxId learningId, string contextHash, CancellationToken cancellationToken);
 

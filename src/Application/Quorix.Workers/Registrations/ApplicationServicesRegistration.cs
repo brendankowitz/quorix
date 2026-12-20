@@ -3,6 +3,7 @@
 
 using Autofac;
 using Quorix.Application.Configuration;
+using Quorix.Application.Features.Jobs;
 using Quorix.Application.Infrastructure;
 using Quorix.Domain.Identifiers;
 using Quorix.Workers.Configuration;
@@ -55,6 +56,25 @@ public static class ApplicationServicesRegistration
                 ? page
                 : throw new InvalidOperationException("Onboarding:ClaimPage is not configured; the claim job needs the same value as the API."),
         }).SingleInstance();
+
+        // The aggregates rebuild's lease outlives the job's replica timeout, given here from the same value.
+        builder.Register(_ => RebuildLimitsFrom(configuration)).SingleInstance();
         return builder;
+    }
+
+    /// <summary>
+    /// The aggregates rebuild's bounds, with the job's replica timeout from <c>AggregatesRebuild:TimeoutSeconds</c>
+    /// (infra/main.bicep sets it from the value it gives the job's <c>replicaTimeout</c>), or the deployed default.
+    /// </summary>
+    public static RebuildLimits RebuildLimitsFrom(IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        int? seconds = configuration.GetValue<int?>("AggregatesRebuild:TimeoutSeconds");
+        return seconds switch
+        {
+            null => RebuildLimits.Default,
+            > 0 => RebuildLimits.Default with { JobTimeout = TimeSpan.FromSeconds(seconds.Value) },
+            _ => throw new InvalidOperationException("AggregatesRebuild:TimeoutSeconds must be a positive number of seconds: the aggregates-rebuild job's replicaTimeout."),
+        };
     }
 }

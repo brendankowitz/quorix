@@ -45,6 +45,20 @@ namespace Quorix.Application.Features.AgentReads;
 /// <see cref="MaxInstruments"/>, <see cref="MaxVersions"/> and the critique cap); when any bound cut
 /// something off, <see cref="DigestResult.SourcesLimited"/> says so rather than omitting it silently.
 /// </para>
+/// <para>
+/// Retrospectives owed come from the agent's append-only retrospective log (<see cref="IThesisStore.ListRetrospectiveLogAsync"/>):
+/// one entry per trigger,
+/// keyed by the time it became readable, read in key order from the cursor, at most <see cref="GetDigest.MaxMaxItems"/>
+/// plus one a call (reading on through short or empty service pages, at most <c>MaxLogPages</c> of them; a call that
+/// read only empty pages returns its position with the log's token, so the next resumes the scan there). An entry's
+/// time is its event's ordering time, so the log and the other events merge in one order; when the log goes on past
+/// what was read, nothing past its last entry read is returned and the cursor stops there (or stays where it was when
+/// nothing was read), so no entry is passed over. The log is never rewritten (a filed retrospective removes nothing from it), so no source moves between
+/// pages. A version owes one retrospective however many triggers it has: an entry is delivered only when it is the
+/// entry of the version's first history row (each history row names its entry's time), so a version killed before it
+/// expires is delivered once, at the kill, and an entry whose history row was never written (a writer stopped between
+/// the two; its replay logs the trigger again) or was written by a racing writer is passed over.
+/// </para>
 /// </summary>
 public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThesisStore store, TimeProvider timeProvider)
     : IRequestHandler<GetDigest, QxResult<DigestResult>>
@@ -57,6 +71,9 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
 
     /// <summary>Most versions per own thesis whose resolutions are looked at, newest first.</summary>
     public const int MaxVersions = 20;
+
+    /// <summary>Most service pages of the retrospective log one digest call reads.</summary>
+    private const int MaxLogPages = 10;
 
     /// <summary>
     /// How long after it was seen an event is held back: <see cref="ReplayAcceptedWriteHandler.AbandonAfter"/>,
@@ -77,9 +94,9 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
 
         // A cursor is never older than the lookback here: an older one was refused as expired above.
         DigestCursor from = request.Cursor ?? new(request.AgentId, now - GetDigest.MaxLookback, string.Empty);
+        DateTimeOffset settled = now - SettleTime;
 
         List<Event> events = [];
-        Dictionary<QxId, int> triggerSources = [];
         Dictionary<QxId, DateTimeOffset> ownListedAt = [];
         IReadOnlyList<VisibleThesis> mine = await theses.ByAgentAsync(request.AgentId, cancellationToken);
         bool limited = theses.IsCut(request.AgentId) || mine.Count > MaxOwnTheses;
@@ -102,7 +119,6 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             limited |= theses.IsCut(thesis);
             int oldest = Math.Max(1, shown.Thesis.Version - MaxVersions + 1);
             limited |= oldest > 1;
-            triggerSources[shown.Thesis.Id] = oldest;
 
             // One range read per thesis for every version's verdicts. A run stamps every claim it resolves with
             // one instant, so one event per version and instant, seen when its last verdict was first stored: a
@@ -113,40 +129,6 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             {
                 DateTimeOffset stored = run.Max(r => r.ListedAt);
                 events.Add(new Event(run.Key.At, Latest(run.Key.At, Latest(ownListed, stored)), ResolvedKind, thesis, run.Key.Version));
-            }
-        }
-
-        // Retrospectives owed come from the durable trigger history, which keeps a trigger after the
-        // retrospective is filed, so one filed within the settle time is still reported. The history of every
-        // own thesis looked at is read, and of any older thesis that owes one now (that read also writes any
-        // history an obligation projected before the history existed is missing, visible from then on).
-        HashSet<VersionRef> owedNow = [];
-        foreach (RetrospectiveDue owed in await store.ListAwaitingRetrospectiveAsync(request.AgentId, now, cancellationToken))
-        {
-            owedNow.Add(owed.Thesis);
-            triggerSources[owed.Thesis.Id] = Math.Min(triggerSources.GetValueOrDefault(owed.Thesis.Id, owed.Thesis.Version), owed.Thesis.Version);
-        }
-
-        foreach ((QxId thesisId, int fromVersion) in triggerSources)
-        {
-            // A version's obligation is one event, at the trigger that was first both due and readable: each
-            // trigger's ordering time is the later of its own time and when its projection first landed, which
-            // no repair moves. A trigger projected later is readable later, so it can never sort before one
-            // already delivered; it only replaces one not delivered yet (an expiry still in the future).
-            // The store writes a trigger's history row only after its obligation row, so a thesis found through
-            // the obligation list was discoverable there no later than the history row's VisibleAt. One found
-            // through the caller's own listing is also no earlier than that listing.
-            DateTimeOffset discovered = ownListedAt.GetValueOrDefault(thesisId, DateTimeOffset.MinValue);
-            foreach (IGrouping<int, RetrospectiveTrigger> version in (await store.ListRetrospectiveTriggersAsync(thesisId, fromVersion, cancellationToken)).GroupBy(t => t.Thesis.Version))
-            {
-                RetrospectiveTrigger first = version.MinBy(t => (Latest(t.At, t.VisibleAt), t.At))!;
-                DateTimeOffset seen = Latest(first.At, first.VisibleAt);
-                NodeRef node = new(NodeType.Thesis, thesisId);
-                events.Add(new Event(first.At, Latest(seen, discovered), "retrospective_owed", node, version.Key));
-                if (owedNow.Contains(new VersionRef(thesisId, version.Key)))
-                {
-                    events.Add(new Event(first.At, seen, "retrospective_owed", node, version.Key));
-                }
             }
         }
 
@@ -198,17 +180,21 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             limited |= theses.IsCut(instrument);
         }
 
-        DateTimeOffset settled = now - SettleTime;
+        // An event found through several paths was first discoverable through the earliest of them.
+        List<Event> ordered = [.. events
+            .GroupBy(e => e.Key)
+            .Select(g => g.MinBy(e => e.Seen)!)
+            .Where(e => e.Seen <= settled && After(e, from))];
+        DigestCursor? horizon = await AddLoggedOwedEventsAsync(request, from, settled, ordered, cancellationToken);
+
         List<DigestItem> items = [];
         DigestCursor last = from;
         bool truncated = false;
-        // An event found through several paths was first discoverable through the earliest of them.
-        foreach (Event e in events
-            .GroupBy(e => e.Key)
-            .Select(g => g.MinBy(e => e.Seen)!)
-            .Where(e => e.Seen <= settled && After(e, from))
+        foreach (Event e in ordered
+            .Where(e => horizon is not { } h || !After(e, h))
             .OrderBy(e => e.Seen)
-            .ThenBy(e => e.Key, StringComparer.Ordinal))
+            .ThenBy(e => e.Key, StringComparer.Ordinal)
+            .ThenBy(e => e.Trigger))
         {
             if (items.Count == request.MaxItems)
             {
@@ -216,12 +202,20 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
                 break;
             }
 
-            if (await nodes.GetAsync(e.Node, e.Version, cancellationToken) is { } shown)
+            if (!e.Repeat && await nodes.GetAsync(e.Node, e.Version, cancellationToken) is { } shown)
             {
                 items.Add(new DigestItem(e.Key, e.Kind, e.At, e.Version, shown));
             }
 
             last = new DigestCursor(request.AgentId, e.Seen, e.Key);
+        }
+
+        if (!truncated && horizon is { } stop)
+        {
+            // The log page was cut: everything up to its last entry is passed over, nothing past it is, and the caller
+            // pages on from there.
+            truncated = true;
+            last = stop;
         }
 
         // Every event up to the settled time has now been passed over, so a complete page moves the cursor
@@ -233,6 +227,89 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
         }
 
         return QxResult.Success(new DigestResult(items, last.ToString(), truncated, limited));
+    }
+
+    // Owed retrospectives from the log: the entries after the cursor up to the settled time, at most one more than a page
+    // can return. Each is an event at its logged time; only the entry of the version's first history row is returned,
+    // every other is a repeat, passed over. Returns the last entry read when the log goes on past it (the page's horizon).
+    private async Task<DigestCursor?> AddLoggedOwedEventsAsync(GetDigest request, DigestCursor from, DateTimeOffset settled, List<Event> ordered, CancellationToken cancellationToken)
+    {
+        // A service page may be short, even empty, while it returns a token: read on, within a bound, until one more
+        // entry than a page returns has been read or the log ends. A cursor that stopped in a run of empty pages carries
+        // the log's token, so the scan resumes where the last call left it rather than reading those pages again.
+        List<RetrospectiveLogEntry> read = [];
+        string? token = from.LogToken;
+        int pages = 0;
+        while (true)
+        {
+            Page<RetrospectiveLogEntry> page;
+            try
+            {
+                page = await store.ListRetrospectiveLogAsync(request.AgentId, LogKeyAfter(from), settled, request.MaxItems + 1 - read.Count, token, cancellationToken);
+            }
+            catch (ArgumentException) when (token is not null && pages == 0)
+            {
+                // Not a token of this agent's log (forged, or from a store since replaced): scan from the position.
+                token = null;
+                pages++;
+                continue;
+            }
+
+            read.AddRange(page.Items);
+            token = page.ContinuationToken;
+            if (token is null || read.Count > request.MaxItems || ++pages >= MaxLogPages)
+            {
+                break;
+            }
+        }
+
+        if (token is not null && read.Count == 0)
+        {
+            // Nothing read yet the log goes on: keep the position, so no unread entry is passed over, with the log's
+            // token, so the next call reads on from here.
+            return @from with { LogToken = token };
+        }
+
+        Dictionary<VersionRef, RetrospectiveTrigger[]> histories = [];
+        Event? lastEntry = null;
+        foreach (RetrospectiveLogEntry entry in read)
+        {
+            if (!histories.TryGetValue(entry.Thesis, out RetrospectiveTrigger[]? history))
+            {
+                history = [.. await store.ListVersionTriggersAsync(entry.Thesis, cancellationToken)];
+                histories[entry.Thesis] = history;
+            }
+
+            // Delivered only as the version's first history row: a later trigger of the version is a repeat, and so is
+            // an entry whose history row was never written (the writer stopped after the log row; its replay logs the
+            // trigger again, at the time its history row then carries) or was written by a racing writer at its own time.
+            bool repeat = history.Length == 0 || history.Min(t => (t.Logged, t.Trigger)) != (entry.LoggedAt, entry.Trigger);
+            Event e = new(entry.At, entry.LoggedAt, OwedKind, new NodeRef(NodeType.Thesis, entry.Thesis.Id), entry.Thesis.Version) { Trigger = entry.Trigger, Repeat = repeat };
+            lastEntry = e;
+            if (After(e, from))
+            {
+                ordered.Add(e);
+            }
+        }
+
+        return token is not null && lastEntry is { } cut ? new DigestCursor(request.AgentId, cut.Seen, cut.Key) : null;
+    }
+
+    // The first log key after the cursor: an owed event's key orders like its entry's key within one time (thesis, then
+    // version), and every other kind sorts wholly before or after the owed kind.
+    private static string LogKeyAfter(DigestCursor from)
+    {
+        string[] parts = from.LastNode.Split('~');
+        if (parts is [OwedKind, string node, string version, _]
+            && NodeRef.TryParse(node, out NodeRef thesis)
+            && int.TryParse(version, NumberStyles.None, CultureInfo.InvariantCulture, out int number))
+        {
+            return RetrospectiveLogEntry.KeyAfter(from.At, new VersionRef(thesis.Id, number));
+        }
+
+        return string.CompareOrdinal(from.LastNode, OwedKind) < 0
+            ? RetrospectiveLogEntry.KeyFrom(from.At)
+            : RetrospectiveLogEntry.KeyAfter(from.At);
     }
 
     private static bool After(Event e, DigestCursor cursor) =>
@@ -252,6 +329,12 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
     /// </summary>
     private sealed record Event(DateTimeOffset At, DateTimeOffset Seen, string Kind, NodeRef Node, int? Version)
     {
+        /// <summary>The trigger of an owed event read from the log, which orders its version's entries at one time.</summary>
+        public RetroTrigger? Trigger { get; init; }
+
+        /// <summary>A log entry whose version has an earlier entry: passed over, never returned.</summary>
+        public bool Repeat { get; init; }
+
         public string Key { get; } = string.Join(
             '~',
             Kind,
@@ -261,4 +344,6 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
     }
 
     private const string ResolvedKind = "claim_resolved";
+
+    private const string OwedKind = "retrospective_owed";
 }

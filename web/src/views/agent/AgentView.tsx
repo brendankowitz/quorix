@@ -290,7 +290,8 @@ function retrospectivesOnTime(r: AgentData["profile"]["retrospectives"]): string
   if (r.due === 0) {
     return "None due yet";
   }
-  return r.onTime === null ? `${r.due} due; on-time filing is not tracked yet` : formatPercent(Math.round((r.onTime / r.due) * 10_000));
+  const due = r.dueLimited ? `${r.due} or more` : `${r.due}`;
+  return r.onTime === null ? `${due} due; on-time filing is not tracked yet` : formatPercent(Math.round((r.onTime / r.due) * 10_000));
 }
 
 function Figure({ label, value, note, tone }: { readonly label: string; readonly value: string; readonly note: string; readonly tone?: "bull" | "bear" }) {

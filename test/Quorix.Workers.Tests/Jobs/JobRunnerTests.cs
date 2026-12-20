@@ -18,6 +18,8 @@ public sealed class JobRunnerTests
     [InlineData(WorkerJobs.VisibilityRecompute, null)]
     [InlineData(WorkerJobs.VisibilityRecompute, "th_01J9Z3K4M5N6P")]
     [InlineData(WorkerJobs.VisibilityRecompute, "not a reference")]
+    [InlineData(WorkerJobs.AggregatesRebuild, "now")]
+    [InlineData(WorkerJobs.PublishingPause, "true")]
     public async Task GivenAnUnknownJobOrArgument_WhenRun_ThenItExitsWithTheUsageCodeAndDoesNothing(string name, string? argument)
     {
         // Arrange
@@ -64,6 +66,28 @@ public sealed class JobRunnerTests
         // Assert
         code.ShouldBe(JobRunner.Succeeded);
         host.Logs.Entries.ShouldContain(e => e.EventId == 4020);
+    }
+
+    [Fact]
+    public async Task GivenPublishingNotPaused_WhenTheAggregatesRebuildRuns_ThenItIsRefusedUntilPublishingIsPausedAndThenSucceeds()
+    {
+        // Arrange
+        using WorkerHost host = new(job: true);
+        JobRunner runner = host.Resolve<JobRunner>();
+
+        // Act
+        int refused = await runner.RunAsync(WorkerJobs.AggregatesRebuild, [], Ct);
+        int paused = await runner.RunAsync(WorkerJobs.PublishingPause, [], Ct);
+        bool whilePaused = await host.Resolve<IMaintenanceStore>().IsPublishingPausedAsync(Ct);
+        int rebuilt = await runner.RunAsync(WorkerJobs.AggregatesRebuild, [], Ct);
+        int resumed = await runner.RunAsync(WorkerJobs.PublishingResume, [], Ct);
+
+        // Assert
+        refused.ShouldBe(JobRunner.Failed);
+        host.Logs.Entries.ShouldContain(e => e.EventId == 4021, "the refusal is logged with its code");
+        (paused, rebuilt, resumed).ShouldBe((JobRunner.Succeeded, JobRunner.Succeeded, JobRunner.Succeeded));
+        whilePaused.ShouldBeTrue();
+        (await host.Resolve<IMaintenanceStore>().IsPublishingPausedAsync(Ct)).ShouldBeFalse();
     }
 
     [Fact]

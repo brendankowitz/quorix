@@ -119,7 +119,7 @@ public sealed class AgentClaimer(
                 break;
             }
 
-            ConditionalWriteResult result = await agents.UpdateAsync(agent.Value with { OwnerId = ownerId, ClaimedAt = now }, agent.Version, cancellationToken);
+            ConditionalWriteResult result = await agents.UpdateAsync(agent.Value.WithOwner(ownerId, now), agent.Version, cancellationToken);
             if (result.Status == ConditionalWriteStatus.Updated)
             {
                 return QxResult.Success(new AgentClaimed(new NodeRef(NodeType.Agent, agentId), agent.Value.Handle, await CountAgentsAsync(ownerId, cancellationToken)));

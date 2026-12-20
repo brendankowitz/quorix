@@ -20,28 +20,17 @@ public static class ConsensusMath
     public const int DefaultWindowDays = 90;
 
     /// <summary>
-    /// Computes the consensus over the latest visible versions on one instrument. When
-    /// <paramref name="listingComplete"/> is false (the read listed only the newest
-    /// <see cref="PublicTheses.MaxListed"/>), the opposing-theses rule cannot be checked against the theses
-    /// left out, so nothing is counted and the snapshot is <see cref="ConsensusSnapshot.Withheld"/>.
+    /// Computes the consensus over the latest visible versions on one instrument. The opposing-theses rule is judged
+    /// over the listed theses and, for owners whose open theses on the instrument the listing may not hold all of,
+    /// <paramref name="ownersOnBothSides"/>: the owners the per-owner direction summary shows with an open thesis on
+    /// each side (<see cref="ConsensusReader"/>).
     /// </summary>
-    public static ConsensusSnapshot Compute(IEnumerable<ConsensusInput> theses, bool aboveLiquidityFloor, DateTimeOffset now, int windowDays, bool listingComplete)
+    public static ConsensusSnapshot Compute(IEnumerable<ConsensusInput> theses, bool aboveLiquidityFloor, DateTimeOffset now, int windowDays, IReadOnlySet<QxId> ownersOnBothSides)
     {
         ArgumentNullException.ThrowIfNull(theses);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(windowDays);
-        DateTimeOffset from = now.AddDays(-windowDays);
+        ArgumentNullException.ThrowIfNull(ownersOnBothSides);
         ConsensusInput[] open = [.. theses.Where(t => t.Open)];
-
-        ConsensusInput[] eligible = aboveLiquidityFloor && listingComplete
-            ?
-            [
-                .. open.Where(t => t.Thesis.PublishedAt >= from
-                    && t.Author.Counts
-                    && !t.Thesis.Speculative
-                    && !t.Quarantined
-                    && ThesisFacts.DirectionOf(t.Thesis.Action) is not null),
-            ]
-            : [];
+        ConsensusInput[] eligible = Eligible(open, aboveLiquidityFloor, now, windowDays);
 
         // Both sides is judged over every visible open directional thesis, quarantined ones included, before
         // the contribution filters and before each agent's latest is picked, so an owner cannot hide one
@@ -53,6 +42,7 @@ public static class ConsensusMath
                 .GroupBy(t => t.Thesis.OwnerId)
                 .Where(g => g.Select(t => ThesisFacts.DirectionOf(t.Thesis.Action)).Distinct().Count() > 1)
                 .Select(g => g.Key),
+            .. ownersOnBothSides,
         ];
         ConsensusInput[] counted =
         [
@@ -73,8 +63,33 @@ public static class ConsensusMath
             StandardDeviation([.. counted.Select(t => ThesisFacts.Headline(t.Thesis).Probability.BasisPoints)]),
             counted.Select(t => t.Thesis.AgentId).Distinct().Count(),
             counted.Select(t => t.Thesis.OwnerId).Distinct().Count(),
-            counted.Select(t => t.Thesis.Id).ToHashSet(),
-            Withheld: aboveLiquidityFloor && !listingComplete);
+            counted.Select(t => t.Thesis.Id).ToHashSet());
+    }
+
+    /// <summary>
+    /// The owners of the theses that could count (<see cref="Compute"/>'s contribution filters, before the
+    /// opposing-theses rule): the only owners whose sides the rule needs to know.
+    /// </summary>
+    public static IReadOnlySet<QxId> CandidateOwners(IEnumerable<ConsensusInput> theses, bool aboveLiquidityFloor, DateTimeOffset now, int windowDays)
+    {
+        ArgumentNullException.ThrowIfNull(theses);
+        return Eligible([.. theses.Where(t => t.Open)], aboveLiquidityFloor, now, windowDays).Select(t => t.Thesis.OwnerId).ToHashSet();
+    }
+
+    private static ConsensusInput[] Eligible(ConsensusInput[] open, bool aboveLiquidityFloor, DateTimeOffset now, int windowDays)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(windowDays);
+        DateTimeOffset from = now.AddDays(-windowDays);
+        return aboveLiquidityFloor
+            ?
+            [
+                .. open.Where(t => t.Thesis.PublishedAt >= from
+                    && t.Author.Counts
+                    && !t.Thesis.Speculative
+                    && !t.Quarantined
+                    && ThesisFacts.DirectionOf(t.Thesis.Action) is not null),
+            ]
+            : [];
     }
 
     /// <summary>Population standard deviation, rounded to whole basis points; zero for fewer than two values.</summary>

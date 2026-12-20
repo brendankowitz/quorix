@@ -189,6 +189,60 @@ public sealed class VisibilityWalkTests
     }
 
     [Fact]
+    public async Task GivenAStandingThatChangesInEveryRoundOfTheRebuildsReconciliation_WhenTheRebuildFinishes_ThenTheAuthorIsLeftMarkedForTheSweep()
+    {
+        // Arrange: publishing paused, and before each of the rebuild's decisions another enforcement action lands.
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        await PublishManyAsync(host, agent, owner, 1);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        NodeRef subject = new(NodeType.Agent, agent);
+        EnforcementAction? first = null;
+        Func<Task>[] changes =
+        [
+            async () => first = await host.ApplySanctionAsync(Ban(subject)),
+            async () => await host.OverturnAsync(first!),
+            async () => await host.ApplySanctionAsync(Ban(subject)),
+        ];
+        int round = 0;
+        async Task ChangeThenRearm()
+        {
+            await changes[round++]();
+            host.Theses.BeforeNextListingDecision = round < changes.Length ? ChangeThenRearm : null;
+        }
+
+        host.Theses.BeforeNextListingDecision = ChangeThenRearm;
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildAggregates())).Value;
+
+        // Assert
+        run.Finished.ShouldBeTrue();
+        round.ShouldBe(Visibility.ListingReconciler.MaxRounds);
+        (await host.VisibilityOutbox.GetAsync(subject, null, Ct)).ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task GivenAListingThatHoldsALaterOpposingDecision_WhenTheRebuildReconcilesTheThesis_ThenTheRefusalIsNotCountedAsReconciled()
+    {
+        // Arrange: the listing already holds a hide at a later generation than the author's standing gives, so the
+        // stores refuse the rebuild's restore as stale in every round.
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        QxId id = (await PublishManyAsync(host, agent, owner, 1)).Single();
+        Thesis thesis = (await host.Theses.GetAsync(id, null, Ct))!;
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        await host.Theses.SetInstrumentListingVisibilityAsync(thesis, true, long.MaxValue - 1, Ct);
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildAggregates())).Value;
+
+        // Assert: the refusal leaves the author marked, so the sweep settles it.
+        run.Finished.ShouldBeTrue();
+        (await host.VisibilityOutbox.GetAsync(new NodeRef(NodeType.Agent, agent), null, Ct)).ShouldNotBeNull();
+    }
+
+    [Fact]
     public async Task GivenAStandingThatChangesInEveryRoundOfAReplaysReconciliation_WhenTheRoundsRunOut_ThenTheAuthorIsLeftMarkedAndTheSweepSettlesIt()
     {
         // Arrange: before each of the replay's decisions another enforcement action lands: ban, overturn, ban.
@@ -503,7 +557,7 @@ public sealed class VisibilityWalkTests
     }
 
     [Fact]
-    public async Task GivenAContributorStandingCachedAsBannedInTheScope_WhenTheLearningIsRefreshedAfterTheOverturn_ThenTheRefreshReadsTheStandingAgain()
+    public async Task GivenAContributorStandingCachedAsBannedInTheScope_WhenTheEvidenceIsRecordedAfterTheOverturn_ThenTheDecisionReadsTheStandingAgain()
     {
         // Arrange
         using TestHost host = new();
@@ -517,10 +571,31 @@ public sealed class VisibilityWalkTests
 
         // Act
         await host.OverturnAsync(ban);
-        QxResult<LearningContextState> refreshed = await service.RefreshAsync((await host.Learnings.GetAsync(learningId, Ct))!, context, Ct);
+        Retrospective retrospective = host.Content.Retrospectives.Single(r => r.AgentId == contributor);
+        QxResult<LearningContextState> refreshed = await service.RecordEvidenceAsync((await host.Learnings.GetAsync(learningId, Ct))!, retrospective, EdgeType.DerivedFrom, Ct);
 
         // Assert
         refreshed.Value.SupportingCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task GivenATallyThatHoldsALaterOpposingDecision_WhenTheEvidenceIsRecordedAgain_ThenTheRefusalIsNotCountedAsSettled()
+    {
+        // Arrange: the tally already holds "not counted" at a later generation than the contributor's standing gives.
+        using TestHost host = new();
+        (QxId learningId, QxId contributor, _) = await LinkedLearningAsync(host);
+        Retrospective retrospective = host.Content.Retrospectives.Single(r => r.AgentId == contributor);
+        await host.LearningEvidence.ApplyAsync(
+            new EvidenceDecision(learningId, retrospective.Context.Hash, retrospective.Id, EdgeType.DerivedFrom, retrospective.OwnerId, retrospective.Instrument, RetroEvidence.PeriodOf(retrospective.PublishedAt), retrospective.PublishedAt, Counted: false, long.MaxValue - 1),
+            Ct);
+        await using Autofac.ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        Quorix.Application.Learnings.LearningStateService service = Autofac.ResolutionExtensions.Resolve<Quorix.Application.Learnings.LearningStateService>(scope);
+
+        // Act
+        await service.RecordEvidenceAsync((await host.Learnings.GetAsync(learningId, Ct))!, retrospective, EdgeType.DerivedFrom, Ct);
+
+        // Assert: the contributor is left to a walk rather than reported settled.
+        (await host.VisibilityOutbox.GetAsync(new NodeRef(NodeType.Agent, contributor), null, Ct)).ShouldNotBeNull();
     }
 
     [Fact]

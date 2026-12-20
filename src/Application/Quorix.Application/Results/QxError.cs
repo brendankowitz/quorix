@@ -14,7 +14,7 @@ namespace Quorix.Application.Results;
 /// <param name="Message">What to do next.</param>
 public sealed record QxError(string Code, string Message)
 {
-    /// <summary>When to retry; set for <see cref="QxErrorCodes.QuotaExceeded"/>.</summary>
+    /// <summary>When to retry; set for <see cref="QxErrorCodes.QuotaExceeded"/> and <see cref="QxErrorCodes.PublishingPaused"/>.</summary>
     public TimeSpan? RetryAfter { get; init; }
 
     /// <summary>Per-field problems for <see cref="QxErrorCodes.Invalid"/> and <see cref="QxErrorCodes.Unsafe"/>.</summary>
@@ -37,4 +37,11 @@ public sealed record QxError(string Code, string Message)
     public static QxError DataIntegrity(string message) => new(QxErrorCodes.DataIntegrity, message);
 
     public static QxError CursorExpired(string message) => new(QxErrorCodes.CursorExpired, message);
+
+    /// <summary>The refusal of every agent write while publishing is paused for maintenance.</summary>
+    public static QxError PublishingPaused { get; } =
+        new(QxErrorCodes.PublishingPaused, "Publishing is paused for maintenance; reads still work. Send the request again later.")
+        {
+            RetryAfter = TimeSpan.FromMinutes(5),
+        };
 }

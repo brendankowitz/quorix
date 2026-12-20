@@ -123,6 +123,15 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation(Samples.Unique(), "value"), Ct);
         await storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Agent, agent.Id), null, true, Samples.Now, Ct);
 
+        await storage.JobCheckpoints.SaveAsync("job-" + Samples.Unique(8), "position", null, Ct);
+        await storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Agent, agent.Id), null, true, Samples.Now, Ct);
+        ClaimContribution verdict = ClaimContribution.Full(Verdict.Supported, thesis.Claims[0].Probability);
+        await storage.TrackRecords.ApplyToAgentAsync(agent.Id, new VersionRef(thesis.Id, 1), thesis.Claims[0].Id, verdict, Ct);
+        await storage.TrackRecords.ApplyToInstrumentAsync(thesis.Instrument, agent.Id, new VersionRef(thesis.Id, 1), thesis.Claims[0].Id, verdict, false, 0, Ct);
+        await storage.Directions.ApplyAsync(new DirectionEntry(thesis.Instrument, thesis.Id, 1, owner.Id, MarketSide.Bull, thesis.ExpiresAt, false, false, 0), Ct);
+        await storage.LearningEvidence.ApplyAsync(
+            new EvidenceDecision(learning.Id, context.Hash, Samples.NewId(), EdgeType.DerivedFrom, owner.Id, thesis.Instrument, 8_105, Samples.Now, true, 0), Ct);
+
         List<string> offenders = [];
         foreach (string name in TableNames.All)
         {

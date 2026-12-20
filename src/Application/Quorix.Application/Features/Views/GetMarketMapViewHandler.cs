@@ -22,6 +22,7 @@ public sealed class GetMarketMapViewHandler(
     InstrumentDirectory directory,
     PlatformContext contexts,
     PublicTheses theses,
+    ConsensusReader consensusReader,
     ILearningStore learnings,
     LearningStateService learningStates,
     ReadVisibility visibility,
@@ -82,7 +83,7 @@ public sealed class GetMarketMapViewHandler(
                 }
             }
 
-            ConsensusSnapshot consensus = ConsensusMath.Compute(inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays, listingComplete: !theses.IsCut(instrument.Ref));
+            ConsensusSnapshot consensus = await consensusReader.ComputeAsync(instrument.Ref, inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays, cancellationToken);
             if (consensus.OpenTheses > 0)
             {
                 bool any = consensus.Counted > 0;
@@ -95,7 +96,7 @@ public sealed class GetMarketMapViewHandler(
                     consensus.OpenTheses,
                     consensus.Counted,
                     HasPage: true,
-                    ConsensusWithheld: consensus.Withheld));
+                    consensus.Withheld));
             }
         }
 
@@ -136,27 +137,25 @@ public sealed class GetMarketMapViewHandler(
                 {
                     if (summaries.Count >= MaxLearnings || !seen.Add(state.LearningId)
                         || await learnings.GetAsync(state.LearningId, cancellationToken) is not { } learning
-                        || await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } proposer
-                        || await learningStates.AssessAsync(learning, state.Context, cancellationToken) is not { } check
-                        || (check.Assessment is null && !check.IsLimited))
+                        || await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } proposer)
                     {
-                        // An assessment that fails (inconsistent stored evidence, operators alerted) is left out, not
-                        // shown stale. One with more evidence than a read assesses is listed as unverified, with no
-                        // counts: its saved figures may count contributors banned since.
                         continue;
                     }
+
+                    // Status and counts from the context's maintained tally, evaluated now.
+                    LearningCheck check = await learningStates.AssessAsync(learning, state.Context, cancellationToken);
 
                     bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Learning, learning.Id), proposer, cancellationToken);
                     summaries.Add(new LearningSummary(
                         new NodeRef(NodeType.Learning, learning.Id).ToString(),
                         quarantined ? string.Empty : learning.Condition,
                         ViewNames.Agent(proposer, quarantined),
-                        check.Assessment is { } now ? ViewNames.LearningStatus(now.Status) : ViewNames.UnverifiedLearningStatus,
+                        ViewNames.LearningStatus(check.Assessment.Status),
                         contexts.Describe(state.Context),
-                        check.Assessment is null ? null : check.Evidence.Select(e => e.OwnerId).Distinct().Count(),
-                        check.Assessment is { } assessed ? assessed.SupportingRetrospectives + assessed.ContradictingRetrospectives : null,
+                        check.Tally.Owners,
+                        check.Assessment.SupportingRetrospectives + check.Assessment.ContradictingRetrospectives,
                         HasPage: true,
-                        AssessmentLimited: check.IsLimited));
+                        AssessmentLimited: false));
                 }
 
                 token = page.ContinuationToken;

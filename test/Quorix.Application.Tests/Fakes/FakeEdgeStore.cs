@@ -37,11 +37,28 @@ internal sealed class FakeEdgeStore : IEdgeStore
 
     private int _outgoingListed;
 
-    public Task<Page<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Edge?> GetAsync(EdgeType type, NodeRef from, NodeRef target, CancellationToken cancellationToken)
     {
+        lock (_gate)
+        {
+            return Task.FromResult(_edges.GetValueOrDefault((type, from, target)));
+        }
+    }
+
+    /// <summary>When set, runs once before the next outgoing listing of its edge type, to interleave another request.</summary>
+    public (EdgeType Type, Func<Task> Run)? BeforeNextListOutgoing { get; set; }
+
+    public async Task<Page<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        if (BeforeNextListOutgoing is { } before && before.Type == type)
+        {
+            BeforeNextListOutgoing = null;
+            await before.Run();
+        }
+
         Page<Edge> page = Paged([.. All.Where(e => e.From == from && (type is null || e.Type == type))], limit, continuationToken);
         Interlocked.Add(ref _outgoingListed, page.Items.Count);
-        return Task.FromResult(page);
+        return page;
     }
 
     public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>

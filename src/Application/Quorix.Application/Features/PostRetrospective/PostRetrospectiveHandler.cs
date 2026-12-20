@@ -44,8 +44,7 @@ public sealed class PostRetrospectiveHandler(
             return Fail(QxError.Invalid("tested_claims", "List only claims of this thesis version."));
         }
 
-        IReadOnlyList<RetrospectiveDue> owed = await theses.ListAwaitingRetrospectiveAsync(request.AgentId, now, cancellationToken);
-        RetrospectiveDue? due = owed.FirstOrDefault(d => d.Thesis == thesis.Ref);
+        RetrospectiveDue? due = await theses.GetAwaitingRetrospectiveAsync(thesis.Ref, now, cancellationToken);
         if (due is null)
         {
             return Fail(QxError.Conflict("No retrospective is owed for this version: one is owed after it expires, a kill criterion is met or you exit, and only once."));

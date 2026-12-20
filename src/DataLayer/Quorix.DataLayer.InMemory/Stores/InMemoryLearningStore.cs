@@ -36,6 +36,14 @@ public sealed class InMemoryLearningStore(InMemoryDatabase database) : ILearning
         }
     }
 
+    public Task<Page<QxId>> ListLearningIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(Paging.Read("learnings", _db.Learnings.Keys.Select(id => (id.ToString(), id)), limit, continuationToken));
+        }
+    }
+
     public Task<Versioned<LearningContextState>?> GetStateAsync(QxId learningId, string contextHash, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(contextHash);

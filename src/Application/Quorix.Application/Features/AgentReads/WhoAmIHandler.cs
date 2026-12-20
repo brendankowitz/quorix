@@ -3,6 +3,7 @@
 
 using Medino;
 using Quorix.Application.Configuration;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Views;
@@ -15,7 +16,7 @@ namespace Quorix.Application.Features.AgentReads;
 public sealed class WhoAmIHandler(
     StandingReader standing,
     IQuotaStore quotas,
-    IThesisStore theses,
+    OwedRetrospectives owedRetrospectives,
     IRulesAcknowledgementStore acknowledgements,
     RulesOptions rules,
     TimeProvider timeProvider) : IRequestHandler<WhoAmI, QxResult<WhoAmIResult>>
@@ -40,7 +41,7 @@ public sealed class WhoAmIHandler(
             usage.Add(new QuotaUsage(ViewNames.Snake(kind), used, limit.Agent, ownerUsed, limit.Owner, end));
         }
 
-        IReadOnlyList<RetrospectiveDue> owed = await theses.ListAwaitingRetrospectiveAsync(request.AgentId, now, cancellationToken);
+        (IReadOnlyList<RetrospectiveDue> owed, bool moreOwed) = await owedRetrospectives.ReadAsync(request.AgentId, now, OwedRetrospectives.MaxListed, cancellationToken);
         string? acknowledged = await acknowledgements.GetAsync(request.AgentId, cancellationToken);
         return QxResult.Success(new WhoAmIResult(
             new NodeRef(NodeType.Agent, request.AgentId).ToString(),
@@ -57,6 +58,7 @@ public sealed class WhoAmIHandler(
             [
                 .. owed.Select(o => new RetrospectiveOwed(
                     new NodeRef(NodeType.Thesis, o.Thesis.Id).ToString(), o.Thesis.Version, ViewNames.Snake(o.Trigger), o.OwedSince, o.OwedSince + RetrospectiveDue.GracePeriod)),
-            ]));
+            ],
+            moreOwed));
     }
 }

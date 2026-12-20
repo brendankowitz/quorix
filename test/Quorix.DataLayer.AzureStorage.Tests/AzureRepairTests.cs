@@ -335,14 +335,65 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         await storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(thesis.Ref, thesis.AgentId), Samples.Hash("r"), Ct);
         string partition = StorageKeys.ObjectPartition(thesis.AgentId);
         string row = StorageKeys.ThesisVersionRow(thesis.Ref);
-        await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, row) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks }, cancellationToken: Ct);
+        string index = StorageKeys.ObligationRow(thesis.ExpiresAt.UtcTicks, thesis.Ref);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, row) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks, ["ix"] = true }, cancellationToken: Ct);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, index) { ["th"] = $"{thesis.Id}:1" }, cancellationToken: Ct);
 
         // Act
-        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
 
         // Assert
         due.ShouldBeEmpty();
         (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, row, cancellationToken: Ct)).HasValue.ShouldBeFalse();
+        (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, index, cancellationToken: Ct)).HasValue.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenAStrayIndexRowOfAReviewedVersion_WhenItIsReadByPointAndThenListed_ThenOnlyTheListingRemovesIt()
+    {
+        // Arrange: a crash between the review's two deletions left the index row without its obligation row.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        await storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(thesis.Ref, thesis.AgentId), Samples.Hash("r"), Ct);
+        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
+        string index = StorageKeys.ObligationRow(thesis.ExpiresAt.UtcTicks, thesis.Ref);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, index) { ["th"] = $"{thesis.Id}:1" }, cancellationToken: Ct);
+        DateTimeOffset after = thesis.ExpiresAt.AddDays(1);
+
+        // Act
+        RetrospectiveDue? read = await storage.Theses.GetAwaitingRetrospectiveAsync(thesis.Ref, after, Ct);
+        bool keptByPointRead = (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, index, cancellationToken: Ct)).HasValue;
+        IReadOnlyList<RetrospectiveDue> listed = await storage.Theses.AllAwaitingAsync(thesis.AgentId, after, Ct);
+
+        // Assert
+        read.ShouldBeNull();
+        keptByPointRead.ShouldBeTrue("a point read deletes by key only what it was listed through, and scans nothing");
+        listed.ShouldBeEmpty();
+        (await fixture.Tables.ByAgent.GetEntityIfExistsAsync<TableEntity>(partition, index, cancellationToken: Ct)).HasValue.ShouldBeFalse("the listing removes the stray it meets");
+    }
+
+    [Fact]
+    public async Task GivenAnIndexRowReadJustBeforeALateKillMovedItEarlier_WhenItIsChecked_ThenTheVersionIsListedWithItsCurrentObligation()
+    {
+        // Arrange: the listing holds the index row at the expiry; meanwhile a late kill moved the obligation earlier, in
+        // one transaction writing the earlier index row (already behind the scan, so not in it) and deleting this one.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        string partition = StorageKeys.ObjectPartition(thesis.AgentId);
+        DateTimeOffset killed = Samples.Now.AddDays(1);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(
+            new TableEntity(partition, StorageKeys.ThesisVersionRow(thesis.Ref)) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks, ["k"] = killed.UtcTicks, ["ix"] = true, ["hx"] = true, ["hk"] = true },
+            TableUpdateMode.Replace,
+            Ct);
+        await fixture.Tables.ByAgent.DeleteEntityAsync(partition, StorageKeys.ObligationRow(killed.UtcTicks, thesis.Ref), cancellationToken: Ct);
+
+        // Act
+        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+
+        // Assert: listed where the scan met it, not dropped on the assumption that its new key was already read.
+        due.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, killed)]);
     }
 
     [Fact]
@@ -362,10 +413,10 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
 
         // Act
-        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+        IReadOnlyList<RetrospectiveDue> due = await storage.Theses.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
         IReadOnlyList<RetrospectiveTrigger> repaired = await storage.Theses.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
         await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
-        await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
+        await storage.Theses.AllAwaitingAsync(thesis.AgentId, thesis.ExpiresAt.AddDays(1), Ct);
         IReadOnlyList<RetrospectiveTrigger> again = await storage.Theses.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
 
         // Assert
@@ -382,7 +433,8 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     [Fact]
     public async Task GivenAKillVerdictWhoseProjectionWasLost_WhenTheVerdictIsRecordedAgain_ThenTheKillIsVisibleFromTheRepairNotFromThePublication()
     {
-        // Arrange: the verdict row landed, then the process stopped before the kill was projected.
+        // Arrange: the verdict row landed, then the process stopped before the kill was projected: the obligation row
+        // and its index row still show only the expiry.
         await using StorageHarness storage = await fixture.CreateAsync();
         Thesis thesis = Samples.Thesis();
         await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
@@ -391,6 +443,8 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         string partition = StorageKeys.ObjectPartition(thesis.AgentId);
         string row = StorageKeys.ThesisVersionRow(thesis.Ref);
         await fixture.Tables.ByAgent.UpsertEntityAsync(new TableEntity(partition, row) { ["th"] = $"{thesis.Id}:1", ["x"] = thesis.ExpiresAt.UtcTicks, ["hx"] = true }, TableUpdateMode.Replace, Ct);
+        await fixture.Tables.ByAgent.DeleteEntityAsync(partition, StorageKeys.ObligationRow(kill.ResolvedAt.UtcTicks, thesis.Ref), cancellationToken: Ct);
+        await fixture.Tables.ByAgent.UpsertEntityAsync(ObligationIndex.Row(partition, thesis.ExpiresAt.UtcTicks, thesis.Ref), TableUpdateMode.Replace, Ct);
         await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.TriggerRow(1, RetroTrigger.KillCriterionMet), cancellationToken: Ct);
         DateTimeOffset lost = (await fixture.Tables.ByAgent.GetEntityAsync<TableEntity>(partition, row, cancellationToken: Ct)).Value.Timestamp!.Value;
         await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
@@ -405,7 +459,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         killed.At.ShouldBe(kill.ResolvedAt);
         killed.VisibleAt.ShouldBeGreaterThan(lost);
         killed.VisibleAt.ShouldBeGreaterThan(history.Single(t => t.Trigger == RetroTrigger.Expiry).VisibleAt);
-        (await storage.Theses.ListAwaitingRetrospectiveAsync(thesis.AgentId, kill.ResolvedAt.AddDays(1), Ct)).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, kill.ResolvedAt)]);
+        (await storage.Theses.AllAwaitingAsync(thesis.AgentId, kill.ResolvedAt.AddDays(1), Ct)).ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, kill.ResolvedAt)]);
     }
 
     [Fact]
@@ -433,6 +487,35 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenADecisionLandingWhileAnAsOfTallyReadsItsLaterRows_WhenTheTallyIsRead_ThenItIsReadAgainAndCountsOnlyWhatPrecedesAsOf()
+    {
+        // Arrange: one decision before the as-of time and one after; the as-of read's second request (the later rows) is
+        // held while another decision after the as-of time lands.
+        QxId learning = Samples.NewId();
+        DateTimeOffset asOf = Samples.Now;
+        AzureLearningEvidenceStore store = new(fixture.Tables);
+        await store.ApplyAsync(Decision(learning, asOf.AddDays(-1)), Ct);
+        await store.ApplyAsync(Decision(learning, asOf.AddDays(1)), Ct);
+        LearningEvidenceTally expected = (await store.GetTallyAsync(learning, "CTX", asOf, Ct))!;
+        (TableServiceClient gated, NthRequestGate gate) = NthRequestGate.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Aggregates, 2);
+        AzureLearningEvidenceStore reading = new(new StorageTables(gated, fixture.Prefix));
+
+        // Act
+        Task<LearningEvidenceTally?> read = reading.GetTallyAsync(learning, "CTX", asOf, Ct);
+        await gate.Reached.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await store.ApplyAsync(Decision(learning, asOf.AddDays(2)), Ct);
+        gate.Release();
+        LearningEvidenceTally? tally = await read;
+
+        // Assert
+        tally.ShouldNotBeNull().Owners.ShouldBe(expected.Owners);
+        tally.ShouldBe((await store.GetTallyAsync(learning, "CTX", asOf, Ct))!);
+    }
+
+    private static EvidenceDecision Decision(QxId learning, DateTimeOffset at) =>
+        new(learning, "CTX", Samples.NewId(), EdgeType.DerivedFrom, Samples.NewId(), InstrumentRef.Create("NYSE", "KO"), 8_105, at, true, 1);
+
+    [Fact]
     public async Task GivenAMissingTable_WhenInsertingIfAbsent_ThenTheFaultPropagatesInsteadOfReadingAsAlreadyExists()
     {
         // Only 409 EntityAlreadyExists means "exists"; a missing table (404 TableNotFound) is a fault.
@@ -441,6 +524,30 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
 
         RequestFailedException error = await Should.ThrowAsync<RequestFailedException>(() => new AzureEndorsementStore(missing).TryAddAsync(Samples.Endorsement(target), Ct));
         error.Status.ShouldBe(404);
+    }
+
+    [Fact]
+    public async Task GivenTransactionsThatLoseARaceOrHitAMissingTable_WhenSubmitted_ThenOnlyTheLostRacesReadAsFalse()
+    {
+        // Arrange
+        TableClient table = fixture.Tables.Jobs;
+        string partition = "submit" + Samples.Unique(8);
+        TableEntity stored = new(partition, "a");
+        await table.AddEntityAsync(stored, Ct);
+        TableEntity current = (await table.GetEntityAsync<TableEntity>(partition, "a", cancellationToken: Ct)).Value;
+        await table.UpdateEntityAsync(new TableEntity(partition, "a") { ["v"] = 1 }, current.ETag, TableUpdateMode.Merge, Ct);
+        TableClient missing = fixture.Clients.Tables.GetTableClient("missing" + Samples.Unique(8));
+
+        // Act
+        bool exists = await table.TrySubmitAsync([new TableTransactionAction(TableTransactionActionType.Add, new TableEntity(partition, "a"))], Ct);
+        bool stale = await table.TrySubmitAsync([new TableTransactionAction(TableTransactionActionType.UpdateMerge, new TableEntity(partition, "a"), current.ETag)], Ct);
+        bool gone = await table.TrySubmitAsync([new TableTransactionAction(TableTransactionActionType.UpdateMerge, new TableEntity(partition, "b"), ETag.All)], Ct);
+        RequestFailedException outage = await Should.ThrowAsync<RequestFailedException>(
+            () => missing.TrySubmitAsync([new TableTransactionAction(TableTransactionActionType.Add, new TableEntity(partition, "a"))], Ct));
+
+        // Assert
+        (exists, stale, gone).ShouldBe((false, false, false));
+        outage.Status.ShouldBe(404, "a missing table is an outage, never a lost race");
     }
 
     private static IEnumerable<string> Partitions(Context context) =>

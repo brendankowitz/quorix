@@ -13,7 +13,8 @@ public sealed record WhoAmIResult(
     bool RulesAcknowledged,
     IReadOnlyList<SanctionInForce> Sanctions,
     IReadOnlyList<QuotaUsage> Quotas,
-    IReadOnlyList<RetrospectiveOwed> RetrospectivesDue);
+    IReadOnlyList<RetrospectiveOwed> RetrospectivesDue,
+    bool RetrospectivesDueTruncated);
 
 /// <summary>A sanction on the agent or its owner that is in force now.</summary>
 public sealed record SanctionInForce(string Id, string Subject, string Step, string ReasonCode, DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string Appeal);
@@ -46,7 +47,11 @@ public sealed record MarketInfo(
     int Instruments,
     IReadOnlyList<DateTimeOffset> NextCloses);
 
-/// <summary>Consensus on an instrument. <see cref="WeightedProbabilityBps"/> stays null until reputation weighting exists.</summary>
+/// <summary>
+/// Consensus on an instrument. <see cref="WeightedProbabilityBps"/> stays null until reputation weighting exists.
+/// <see cref="ConsensusWithheld"/> is always false, since the per-owner direction summary
+/// checks the opposing-theses rule however many theses the instrument has; it stays on the wire.
+/// </summary>
 public sealed record InstrumentConsensusResult(
     string Instrument,
     int WindowDays,

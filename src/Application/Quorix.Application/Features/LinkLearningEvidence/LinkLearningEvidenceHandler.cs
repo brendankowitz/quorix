@@ -16,17 +16,18 @@ namespace Quorix.Application.Features.LinkLearningEvidence;
 /// <remarks>
 /// A retrospective counts one way only. The stance is reserved in storage per (learning, retrospective)
 /// pair before the edge is written, so concurrent links with opposite stances cannot both land; a crash
-/// after the reservation is completed by retrying the same stance. The edge check covers pairs linked
-/// before reservations existed, and a learning's own <see cref="Learning.DerivedFrom"/> fixes those
-/// retrospectives as supporting.
+/// after the reservation is completed by retrying the same stance. Pairs linked before reservations existed are
+/// checked through their evidence decision, or, when none is recorded yet, through the opposite edge itself; a learning's own <see cref="Learning.DerivedFrom"/>
+/// fixes those retrospectives as supporting. The edge and its decision are written under a durable obligation
+/// (<see cref="EvidenceLinks"/>), so a crash between them is finished by the scheduled sweep.
 /// </remarks>
 public sealed class LinkLearningEvidenceHandler(
     ILearningStore learnings,
     NodeReader nodes,
     IContentStore content,
     IEdgeStore edges,
-    LearningStateService states,
-    TimeProvider timeProvider) : IRequestHandler<LinkLearningEvidence, QxResult<LearningContextState>>
+    ILearningEvidenceStore evidence,
+    EvidenceLinks links) : IRequestHandler<LinkLearningEvidence, QxResult<LearningContextState>>
 {
     public async Task<QxResult<LearningContextState>> HandleAsync(LinkLearningEvidence request, CancellationToken cancellationToken)
     {
@@ -55,8 +56,13 @@ public sealed class LinkLearningEvidenceHandler(
 
         // A retrospective the learning was derived from supports it by definition; the learning is
         // immutable and readable before its edges are projected, so this needs no reservation.
+        // A link recorded before the stance reservation existed has its decision row once the rebuild has reached the
+        // learning; until then the opposite edge itself is the record, one point read either way.
         bool derivedFrom = learning.DerivedFrom.Contains(retrospective.Id);
-        if ((derivedFrom && wanted != EdgeType.DerivedFrom) || await IsLinkedAsync(from, to, opposite, cancellationToken))
+        EvidenceDecision? decided = await evidence.GetDecisionAsync(learning.Id, retrospective.Id, cancellationToken);
+        if ((derivedFrom && wanted != EdgeType.DerivedFrom)
+            || decided?.Stance == opposite
+            || (decided is null && await edges.GetAsync(opposite, from, to, cancellationToken) is not null))
         {
             return Fail(OppositeStance());
         }
@@ -66,26 +72,7 @@ public sealed class LinkLearningEvidenceHandler(
             return Fail(OppositeStance());
         }
 
-        await edges.AddAsync(new Edge(wanted, from, to, timeProvider.GetUtcNow(), null), cancellationToken);
-        return await states.RefreshAsync(learning, retrospective.Context, cancellationToken);
-    }
-
-    private async Task<bool> IsLinkedAsync(NodeRef from, NodeRef to, EdgeType type, CancellationToken cancellationToken)
-    {
-        string? token = null;
-        do
-        {
-            Page<Edge> page = await edges.ListOutgoingAsync(from, type, 100, token, cancellationToken);
-            if (page.Items.Any(e => e.To == to))
-            {
-                return true;
-            }
-
-            token = page.ContinuationToken;
-        }
-        while (token is not null);
-
-        return false;
+        return await links.WriteAsync(learning, retrospective, wanted, cancellationToken);
     }
 
     private static QxError OppositeStance() =>

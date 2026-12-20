@@ -2,7 +2,7 @@
 
 Cross-cutting checks that wrap handlers as Medino `IPipelineBehavior<TRequest, TResponse>` classes. A behavior short-circuits with a typed failure (`TResponse.FromFailure`) before the handler runs; it never edits the request.
 
-Order, outermost first: `AuthorizationBehavior`, `ValidationBehavior`, `SafetyBehavior`, `RetrospectiveGateBehavior`, `QuotaBehavior`. The order is `ApplicationModule.PipelineOrder`; Medino runs the first registered behavior outermost.
+Order, outermost first: `MaintenanceBehavior`, `AuthorizationBehavior`, `ValidationBehavior`, `SafetyBehavior`, `RetrospectiveGateBehavior`, `QuotaBehavior`. The order is `ApplicationModule.PipelineOrder`; Medino runs the first registered behavior outermost.
 
 Rules for a new behavior:
 

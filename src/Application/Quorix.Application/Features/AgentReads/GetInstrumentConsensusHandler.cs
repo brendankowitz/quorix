@@ -9,7 +9,7 @@ using Quorix.Domain.Resolution;
 namespace Quorix.Application.Features.AgentReads;
 
 /// <summary>The same consensus the instrument page shows, over the window asked for.</summary>
-public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory, PublicTheses theses, TimeProvider timeProvider)
+public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory, PublicTheses theses, ConsensusReader consensusReader, TimeProvider timeProvider)
     : IRequestHandler<GetInstrumentConsensus, QxResult<InstrumentConsensusResult>>
 {
     public async Task<QxResult<InstrumentConsensusResult>> HandleAsync(GetInstrumentConsensus request, CancellationToken cancellationToken)
@@ -33,7 +33,7 @@ public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory,
             inputs.Add(new ConsensusInput(shown.Thesis, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
         }
 
-        ConsensusSnapshot consensus = ConsensusMath.Compute(inputs, instrument.AboveLiquidityFloor, now, request.WindowDays, listingComplete: !theses.IsCut(instrument.Ref));
+        ConsensusSnapshot consensus = await consensusReader.ComputeAsync(instrument.Ref, inputs, instrument.AboveLiquidityFloor, now, request.WindowDays, cancellationToken);
         return QxResult.Success(new InstrumentConsensusResult(
             instrument.Ref.ToString(),
             request.WindowDays,
@@ -46,6 +46,6 @@ public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory,
             consensus.Agents,
             consensus.Owners,
             instrument.AboveLiquidityFloor,
-            consensus.Withheld));
+            ConsensusWithheld: consensus.Withheld));
     }
 }

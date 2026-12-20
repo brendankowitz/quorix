@@ -111,6 +111,11 @@ var scheduledJobs = [
   }
 ]
 
+// The aggregates rebuild job's replica timeout. The job is given the same value (AggregatesRebuild__TimeoutSeconds), and
+// its rebuild lease lasts 5 minutes longer, so a second execution can take the lease over only once the platform has
+// stopped the one that held it. A crashed execution blocks the next for up to that long (35 minutes).
+var aggregatesRebuildTimeoutSeconds = 1800
+
 var storageRoles = [
   'ba92f5b4-2d11-453d-a403-e96b0029c9fe' // Storage Blob Data Contributor
   '974c5e8b-45b9-4653-ba55-5f855dd0fb88' // Storage Queue Data Contributor
@@ -558,6 +563,57 @@ resource claimAgent 'Microsoft.App/jobs@2025-01-01' = {
   }
   dependsOn: [
     storageAccess
+  ]
+}
+
+// Started by an operator, never on a schedule, and deliberately not safe under live traffic: the aggregates rebuild
+// clears every maintained aggregate and recomputes it from the source rows, and refuses to start unless publishing
+// is paused. Start it with its arguments replaced by `job publishing-pause` first (agent writes then answer 503
+// publishing_paused), let the accepted and visibility queues drain, start it as deployed until it logs finished: True
+// (each run resumes where the last stopped), then start it with `job publishing-resume`.
+resource aggregatesRebuild 'Microsoft.App/jobs@2025-01-01' = {
+  // Container Apps job names are at most 32 characters.
+  name: '${name}-aggregates-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: aggregatesRebuildTimeoutSeconds
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'aggregates-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: concat(workersEnv, [
+            {
+              name: 'AggregatesRebuild__TimeoutSeconds'
+              value: string(aggregatesRebuildTimeoutSeconds)
+            }
+          ])
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
   ]
 }
 

@@ -26,6 +26,7 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
     private readonly Dictionary<QxId, PublicAuthor?> _authors = [];
     private readonly Dictionary<NodeRef, bool> _quarantined = [];
     private readonly Dictionary<QxId, Owner?> _owners = [];
+    private readonly Dictionary<QxId, bool> _bannedOwners = [];
 
     /// <summary>The author as readers may see it, or null when it must not be shown (missing, unclaimed or banned).</summary>
     public async Task<PublicAuthor?> AuthorAsync(QxId agentId, CancellationToken cancellationToken)
@@ -69,6 +70,24 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
     {
         ArgumentNullException.ThrowIfNull(author);
         return author.Quarantined || await IsQuarantinedAsync(node, cancellationToken);
+    }
+
+    /// <summary>
+    /// True while an owner ban on <paramref name="ownerId"/> is in force, read from its enforcement history: for content
+    /// filed under an owner that no longer owns its author (an agent moved by an operator), whose author's standing
+    /// says nothing about the filing owner.
+    /// </summary>
+    public async Task<bool> IsOwnerBannedAsync(QxId ownerId, CancellationToken cancellationToken)
+    {
+        if (_bannedOwners.TryGetValue(ownerId, out bool cached))
+        {
+            return cached;
+        }
+
+        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, ownerId), cancellationToken);
+        bool banned = StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.OwnerBan);
+        _bannedOwners[ownerId] = banned;
+        return banned;
     }
 
     /// <summary>True while a content quarantine on <paramref name="node"/> itself is in force.</summary>

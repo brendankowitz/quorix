@@ -98,7 +98,10 @@ public static class StorageKeys
     /// <c>Theses</c>: one insert-only row per version and retrospective trigger, the durable trigger history.
     /// Its service <c>Timestamp</c> is when the trigger's projection first landed.
     /// </summary>
-    public static string TriggerRow(int version, RetroTrigger trigger) => $"{VersionRow(version)}:due:{((int)trigger).ToString(CultureInfo.InvariantCulture)}";
+    public static string TriggerRow(int version, RetroTrigger trigger) => $"{TriggerRowPrefix(version)}{((int)trigger).ToString(CultureInfo.InvariantCulture)}";
+
+    /// <summary>The prefix every <see cref="TriggerRow"/> of one version shares.</summary>
+    public static string TriggerRowPrefix(int version) => $"{VersionRow(version)}:due:";
 
     /// <summary>True for a <see cref="TriggerRow"/> key, with its version and trigger.</summary>
     public static bool TryParseTriggerRow(string rowKey, out int version, out RetroTrigger trigger)
@@ -173,6 +176,25 @@ public static class StorageKeys
 
     /// <summary>Prefix of the <see cref="ThesisVersionRow"/> rows.</summary>
     public const string ThesisVersionPrefix = "tv:";
+
+    /// <summary>
+    /// <c>ByAgent</c>: the obligation index, one row per unreviewed version with a trigger time, keyed by its earliest
+    /// trigger so the versions owed at a time are one range of keys. Kept in one transaction with its <see cref="ThesisVersionRow"/>.
+    /// </summary>
+    public static string ObligationRow(long owedTicks, VersionRef thesis) =>
+        string.Create(CultureInfo.InvariantCulture, $"{ObligationPrefix}{owedTicks:D19}:{thesis.Id}:{thesis.Version:D6}");
+
+    /// <summary>Prefix of the <see cref="ObligationRow"/> rows.</summary>
+    public const string ObligationPrefix = "td:";
+
+    /// <summary>
+    /// <c>ByAgent</c>: one row per entry of the agent's append-only retrospective log, keyed by
+    /// <see cref="Domain.Storage.RetrospectiveLogEntry.Key"/> (logged time, thesis, version, trigger). Insert-only, never removed.
+    /// </summary>
+    public static string RetrospectiveLogRow(string entryKey) => RetrospectiveLogPrefix + entryKey;
+
+    /// <summary>Prefix of the <see cref="RetrospectiveLogRow"/> rows.</summary>
+    public const string RetrospectiveLogPrefix = "rl:";
 
     /// <summary><c>ByInstrument</c>: the instrument key. <c>/</c> is not allowed in a key, so it is written as <c>!</c>, which no symbol contains.</summary>
     public static string InstrumentPartition(InstrumentRef instrument) => instrument.ToString().Replace('/', '!');

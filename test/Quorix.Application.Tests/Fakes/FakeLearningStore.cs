@@ -14,6 +14,7 @@ internal sealed class FakeLearningStore : ILearningStore
     private readonly Dictionary<QxId, (Learning Learning, ContentHash Hash)> _learnings = [];
     private readonly Dictionary<(QxId, string), Versioned<LearningContextState>> _states = [];
     private readonly Dictionary<(QxId, QxId), EdgeType> _stances = [];
+    private int _idPageReads;
     private int _contextPages;
 
     public IReadOnlyCollection<LearningContextState> States { get { lock (_gate) { return [.. _states.Values.Select(v => v.Value)]; } } }
@@ -40,11 +41,26 @@ internal sealed class FakeLearningStore : ILearningStore
         }
     }
 
+    /// <summary>How many learning ID pages were read.</summary>
+    public int IdPageReads => Volatile.Read(ref _idPageReads);
+
+    public Task<Page<QxId>> ListLearningIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _idPageReads);
+        lock (_gate)
+        {
+            return Task.FromResult(FakePaging.Read(_learnings.Keys.Select(id => (id.ToString(), id)), limit, continuationToken));
+        }
+    }
+
     /// <summary>When set, runs once before the next <see cref="GetStateAsync"/> reads, to interleave another request.</summary>
     public Func<Task>? BeforeNextGetState { get => _beforeNextGetState; set => _beforeNextGetState = value; }
 
     /// <summary>When set, runs once before the next <see cref="SaveStateAsync"/> writes, to interleave another request.</summary>
     public Func<Task>? BeforeNextSaveState { get => _beforeNextSaveState; set => _beforeNextSaveState = value; }
+
+    /// <summary>When positive, the next that many <see cref="SaveStateAsync"/> calls are refused as if another save won the race.</summary>
+    public int RefuseNextSaves { get; set; }
 
     private Func<Task>? _beforeNextGetState;
     private Func<Task>? _beforeNextSaveState;
@@ -65,6 +81,15 @@ internal sealed class FakeLearningStore : ILearningStore
     public Task<Page<LearningContextState>> ListStatesAsync(QxId learningId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         Task.FromResult(new Page<LearningContextState>([.. States.Where(s => s.LearningId == learningId)], null));
 
+    /// <summary>Removes a saved state, as if it had never been saved; for tests.</summary>
+    public void ForgetState(QxId learningId, string contextHash)
+    {
+        lock (_gate)
+        {
+            _states.Remove((learningId, contextHash));
+        }
+    }
+
     public async Task<ConditionalWriteResult> SaveStateAsync(LearningContextState state, VersionToken? expected, CancellationToken cancellationToken)
     {
         if (Interlocked.Exchange(ref _beforeNextSaveState, null) is { } before)
@@ -74,6 +99,12 @@ internal sealed class FakeLearningStore : ILearningStore
 
         lock (_gate)
         {
+            if (RefuseNextSaves > 0)
+            {
+                RefuseNextSaves--;
+                return ConditionalWriteResult.PreconditionFailed;
+            }
+
             (QxId, string) key = (state.LearningId, state.Context.Hash);
             bool exists = _states.TryGetValue(key, out Versioned<LearningContextState>? current);
             if ((expected is null && exists) || (expected is { } token && (!exists || current!.Version != token)))

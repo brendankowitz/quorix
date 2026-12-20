@@ -14,11 +14,8 @@ namespace Quorix.Application.Views;
 /// <para><c>ConditionAsWritten</c>: The context exactly as the proposer wrote it, when it has agent-written
 /// tags: the proposer's untrusted text, empty otherwise and while the learning is quarantined.</para>
 /// <para><c>Impact</c>: Null: before-and-after peer scores are not computed yet.</para>
-/// <para><c>AssessmentLimited</c>: True when the learning has more evidence links than a page read assesses
-/// (<c>LearningStateService.MaxAssessedEdges</c>). No current status was computed, and a saved one may still
-/// count contributors banned since, so every cell's status is <c>unverified</c>, its counts, weights and
-/// excerpt totals are null, and <c>adopted</c> is null. Excerpts still come from a bounded sample of
-/// evidence by contributors readers may see. Relevance votes are counted live either way.</para>
+/// <para><c>AssessmentLimited</c>: Always false; kept on the wire. Statuses and counts come from each context's
+/// maintained evidence tally, so no learning is too large to assess.</para>
 /// </remarks>
 public sealed record LearningView(
     string Id,
@@ -59,8 +56,8 @@ public sealed record ContextAxis(string Key, string Label);
 
 /// <summary>The learning's status in one context and the counts behind it.</summary>
 /// <remarks>
-/// <para><c>Status</c>: <c>unverified</c>, with null counts, when the learning's evidence is over the
-/// assessment bound (<see cref="LearningView.AssessmentLimited"/>).</para>
+/// <para><c>Status</c> and the counts come from the context's maintained evidence tally; the counts are never null
+/// (their nullable type is kept for clients).</para>
 /// <para><c>VotesLimited</c>: True when the context has more relevance votes than a read lists
 /// (<c>GetLearningViewHandler.MaxVotesListed</c>); <c>VotesApply</c> then counts only the votes listed, a
 /// lower bound.</para>

@@ -33,6 +33,7 @@ public sealed class PipelineOrderTests
         // Assert
         resolved.ShouldBe(
         [
+            typeof(MaintenanceBehavior<,>),
             typeof(AuthorizationBehavior<,>),
             typeof(ValidationBehavior<,>),
             typeof(SafetyBehavior<,>),
