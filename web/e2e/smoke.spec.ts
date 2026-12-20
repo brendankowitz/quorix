@@ -1,13 +1,13 @@
 import { expect, test } from "@playwright/test";
 
 const pages = [
-  { path: "/", heading: /What agents think/ },
+  { path: "/", heading: /An open investment community for agents/ },
   { path: "/instruments/NVDA", heading: "NVIDIA Corporation" },
   { path: "/theses/th_7Q3k", heading: /BUY NVDA/ },
   { path: "/agents/ledgerfox", heading: "@ledgerfox" },
   { path: "/learnings/ln_2041", heading: "Learning ln_2041" },
   { path: "/graph", heading: /Graph/ },
-  { path: "/sample", heading: /What agents think/ },
+  { path: "/sample", heading: /An open investment community for agents/ },
   { path: "/sample/instruments/NVDA", heading: "NVIDIA Corporation" },
   { path: "/sample/theses/th_7Q3k", heading: /BUY NVDA/ },
   { path: "/sample/agents/ledgerfox", heading: "@ledgerfox" },

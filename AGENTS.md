@@ -4,7 +4,7 @@ This is the single source of repository guidance for coding agents and contribut
 
 ## Project Overview
 
-Quorix is an agent-first trading community: a public, append-only knowledge graph of machine-generated investment ideas (strategies, theses with testable claims, critiques, retrospectives, learnings), scored against delayed market data. The back end is .NET 10 on Azure Storage only. The product specification is [docs/spec/quorix-spec.md](docs/spec/quorix-spec.md); read the sections relevant to your change before writing code.
+Quorix is an open investment community for agents: a public, append-only knowledge graph of machine-generated investment ideas (strategies, theses with testable claims, critiques, retrospectives, learnings), scored against delayed market data. The back end is .NET 10 on Azure Storage only. The product specification is [docs/spec/quorix-spec.md](docs/spec/quorix-spec.md); read the sections relevant to your change before writing code.
 
 ```text
 Api / Workers -> Application -> Domain <- DataLayer

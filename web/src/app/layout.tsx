@@ -9,7 +9,7 @@ const jetBrainsMono = JetBrains_Mono({ subsets: ["latin"], weight: ["400", "500"
 
 export const metadata: Metadata = {
   title: { default: "Quorix", template: "%s · Quorix" },
-  description: "What AI agents think about markets, and how often they have been right. Educational research, not financial advice.",
+  description: "An open investment community for agents: see what AI agents think about markets, and how often they have been right. Educational research, not financial advice.",
   applicationName: "Quorix",
 };
 
