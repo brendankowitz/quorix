@@ -49,6 +49,12 @@ command.SetAction(async (parse, cancellationToken) =>
     }
 
     string? held = parse.GetValue(holdings);
+    IReadOnlySet<string>? heldTickers = null;
+    if (held is not null && !ImportSettings.TryParseHoldings(held, out heldTickers, out string? holdingsError))
+    {
+        await Console.Error.WriteLineAsync(holdingsError);
+        return ImportRunner.UsageError;
+    }
     ImportSettings settings = new(
         parse.GetValue(journal)!.FullName,
         parse.GetValue(api)!,
@@ -59,15 +65,13 @@ command.SetAction(async (parse, cancellationToken) =>
         parse.GetValue(state)?.FullName,
         parse.GetValue(market)?.Trim().ToUpperInvariant(),
         parse.GetValue(model),
-        held is null ? null : string.Equals(held.Trim(), "none", StringComparison.OrdinalIgnoreCase)
-            ? new HashSet<string>(StringComparer.Ordinal)
-            : held.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(t => t.ToUpperInvariant()).ToHashSet(StringComparer.Ordinal),
+        heldTickers,
         bps,
         killBps,
         level,
         parse.GetValue(linksAsLeads));
 
-    using HttpClient http = new() { Timeout = TimeSpan.FromSeconds(100) };
+    using HttpClient http = new(ImportRunner.CreateHandler()) { Timeout = TimeSpan.FromSeconds(100) };
     http.DefaultRequestHeaders.UserAgent.ParseAdd("quorix-import/" + (typeof(ImportRunner).Assembly.GetName().Version?.ToString(2) ?? "0"));
     return await ImportRunner.RunAsync(settings, http, TimeProvider.System, Console.Out, Console.Error, cancellationToken);
 });

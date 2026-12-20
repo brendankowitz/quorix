@@ -178,7 +178,10 @@ public static partial class RetroMapper
     [GeneratedRegex(@"^\s*\|?\s*:?-{3,}")]
     private static partial Regex TableRule();
 
-    /// <summary>A template placeholder such as <c>&lt;yes / no&gt;</c> or <c>&lt;date&gt;</c>.</summary>
-    [GeneratedRegex(@"<[^<>\n]{1,80}>")]
+    /// <summary>
+    /// A template placeholder such as <c>&lt;yes / no&gt;</c> or <c>&lt;date&gt;</c>: a letter right after the
+    /// bracket, so a comparison such as <c>P/E &lt; 15 and ROE &gt; 12%</c> is prose, not a placeholder.
+    /// </summary>
+    [GeneratedRegex(@"<[A-Za-z][^<>\n]{0,79}>")]
     private static partial Regex TemplatePlaceholder();
 }

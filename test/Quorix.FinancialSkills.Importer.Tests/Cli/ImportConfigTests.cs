@@ -27,4 +27,51 @@ public sealed class ImportConfigTests
         // Assert
         refused.Message.ShouldStartWith(member);
     }
+
+    [Theory]
+    [InlineData("""{"markets": {"KO": "NYSE", "ko": "NASDAQ"}}""")]
+    [InlineData("""{"markets": {"KO": "NYSE", " KO ": "NYSE"}}""")]
+    public async Task GivenTwoMarketKeysForOneTicker_WhenLoaded_ThenItIsAFormatErrorNotACrashLater(string json)
+    {
+        using TemporaryJournal folder = new TemporaryJournal().Write("quorix-import.json", json);
+
+        FormatException refused = await Should.ThrowAsync<FormatException>(() => ImportConfig.LoadAsync(Path.Combine(folder.Root, "quorix-import.json"), TestContext.Current.CancellationToken));
+
+        refused.Message.ShouldContain("names the same ticker as another key (KO)");
+    }
+
+    [Fact]
+    public async Task GivenMarketKeysAndCodesInAnyCase_WhenLoaded_ThenTheyAreNormalised()
+    {
+        using TemporaryJournal folder = new TemporaryJournal().Write("quorix-import.json", """{"markets": {" ko ": "nyse"}}""");
+
+        ImportConfig config = await ImportConfig.LoadAsync(Path.Combine(folder.Root, "quorix-import.json"), TestContext.Current.CancellationToken);
+
+        config.Markets!.ShouldBe(new Dictionary<string, string> { ["KO"] = "NYSE" });
+    }
+
+    [Theory]
+    [InlineData("none", new string[0])]
+    [InlineData(" NONE ", new string[0])]
+    [InlineData("ko, msft", new[] { "KO", "MSFT" })]
+    [InlineData("", null)]
+    [InlineData(" ", null)]
+    [InlineData(",", null)]
+    [InlineData("KO,,MSFT", null)]
+    [InlineData("KO,none", null)]
+    public void GivenAHoldingsValue_WhenParsed_ThenOnlyAnExplicitNoneMeansNone(string text, string[]? expected)
+    {
+        bool parsed = ImportSettings.TryParseHoldings(text, out IReadOnlySet<string>? holdings, out string? error);
+
+        if (expected is null)
+        {
+            parsed.ShouldBeFalse();
+            error!.ShouldContain("exactly none");
+        }
+        else
+        {
+            parsed.ShouldBeTrue();
+            holdings!.Order(StringComparer.Ordinal).ShouldBe(expected);
+        }
+    }
 }

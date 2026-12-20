@@ -21,6 +21,7 @@ namespace Quorix.FinancialSkills.Importer.Mapping;
 /// <param name="Reason">Why the item is published, deferred or invalid.</param>
 /// <param name="Warnings">What was converted or not carried over; the item is still sent.</param>
 /// <param name="Errors">Why the item cannot be sent; non-empty exactly when the status is invalid.</param>
+/// <param name="SendBy">For a planned thesis: the last moment it may be sent before its claim checks are stale; null when they cannot go stale.</param>
 public sealed record PlannedWrite(
     string Key,
     WriteKind Kind,
@@ -32,4 +33,5 @@ public sealed record PlannedWrite(
     PlanStatus Status,
     string? Reason,
     ImmutableArray<ImportWarning> Warnings,
-    ImmutableArray<ImportWarning> Errors);
+    ImmutableArray<ImportWarning> Errors,
+    DateTimeOffset? SendBy = null);

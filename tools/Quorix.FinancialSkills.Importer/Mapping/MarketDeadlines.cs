@@ -38,6 +38,12 @@ public sealed class MarketDeadlines
     /// <summary>The close a thesis accepted now takes its entry price from; a claim must resolve strictly after it.</summary>
     public DateTimeOffset EntryClose { get; }
 
+    /// <summary>
+    /// The last moment a write planned with this calendar may be sent: from then on a write may be accepted after
+    /// <see cref="EntryClose"/>, so the server would take the next close and the planned claims' checks no longer hold.
+    /// </summary>
+    public DateTimeOffset SendBy => EntryClose - AcceptanceMargin;
+
     /// <summary>The market codes Quorix runs.</summary>
     public static IReadOnlyCollection<string> Codes => Registry.Codes;
 
@@ -60,7 +66,7 @@ public sealed class MarketDeadlines
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
         {
-            refusal = $"The {market} calendar has no close after {now:yyyy-MM-dd}; Quorix cannot accept a thesis on it yet.";
+            refusal = $"The {market} calendar has no close after {Invariant.Minute(now)} UTC; Quorix cannot accept a thesis on it yet.";
             return false;
         }
     }

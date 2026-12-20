@@ -35,7 +35,7 @@ public static partial class ThesisMapper
     public const int MaxHorizonDays = 3_650;
 
     /// <summary>A mapped thesis: the request when every error is absent, the journal claim keys in claim order, and what was reported.</summary>
-    public sealed record Result(ThesisRequest? Request, string Family, ImmutableArray<string> ClaimKeys, ImmutableArray<ImportWarning> Warnings, ImmutableArray<ImportWarning> Errors);
+    public sealed record Result(ThesisRequest? Request, string Family, ImmutableArray<string> ClaimKeys, ImmutableArray<ImportWarning> Warnings, ImmutableArray<ImportWarning> Errors, DateTimeOffset? SendBy = null);
 
     public static Result Map(JournalPrediction prediction, IEnumerable<JournalAmendment> amendments, ImportOptions options, VersionDto strategy)
     {
@@ -126,7 +126,7 @@ public static partial class ThesisMapper
                 speculative,
                 body,
                 evidence.IsEmpty ? null : evidence);
-        return new Result(request, speculative ? SpeculativeFamily : ValueFamily, [.. claims.Select(x => x.Key)], [.. c.Warnings], [.. c.Errors]);
+        return new Result(request, speculative ? SpeculativeFamily : ValueFamily, [.. claims.Select(x => x.Key)], [.. c.Warnings], [.. c.Errors], calendar?.SendBy);
     }
 
     /// <summary>A decimal string with at most six decimal places and no trailing zeros, or null when it needs more.</summary>
@@ -156,7 +156,7 @@ public static partial class ThesisMapper
     {
         public List<ImportWarning> Warnings { get; } = [.. prediction.Warnings];
 
-        public List<ImportWarning> Errors { get; } = [];
+        public List<ImportWarning> Errors { get; } = [.. prediction.Errors];
 
         public void Warn(string path, string message) => Warnings.Add(new ImportWarning(prediction.File, path, message));
 
@@ -341,7 +341,7 @@ public static partial class ThesisMapper
                         }
 
                         level = entry * (1 + target);
-                        Warn($"{path}.metric", $"Converted: a total return of {Format(target)} from priceAtCall {Format(entry)} is the price {Format(level)}; Quorix measures return from its own entry price, so the claim is published as that price, which is the same condition.");
+                        Warn($"{path}.metric", $"Converted: a totalReturn (a price return, no dividends, in the journal) of {Format(target)} from priceAtCall {Format(entry)} is the price {Format(level)}; Quorix measures return from its own entry price, so the claim is published as that price, which is the same condition.");
                     }
 
                     ClaimTest test = written switch
@@ -408,7 +408,7 @@ public static partial class ThesisMapper
 
             if (!sameCloses)
             {
-                Warn($"{path}.test", $"Converted: a touch claim counts closes from the call on {prediction.MadeAt:yyyy-MM-dd}, and Quorix counts them from its entry close, so it is published for a jury with the journal's window.");
+                Warn($"{path}.test", $"Converted: a touch claim counts closes from the call on {Invariant.Day(prediction.MadeAt)}, and Quorix counts them from its entry close, so it is published for a jury with the journal's window.");
                 return Condition(path, label, kind, by, deadline, text, negated => ClaimCondition.Price(prediction.Ticker, op, level, test, prediction.MadeAt, by, negated));
             }
 
@@ -467,7 +467,7 @@ public static partial class ThesisMapper
             }
 
             return Open(path, review, calendar, out DateTimeOffset deadline)
-                ? Jury(path, ClaimKind.Kill, review, deadline, $"Kill criterion met by {review:yyyy-MM-dd}: {prediction.KillCriteria[index].Trim()}")
+                ? Jury(path, ClaimKind.Kill, review, deadline, $"Kill criterion met by {Invariant.Day(review)}: {prediction.KillCriteria[index].Trim()}")
                 : null;
         }
 
@@ -479,11 +479,11 @@ public static partial class ThesisMapper
                 deadline = default;
                 if (by <= options.Today)
                 {
-                    Warn(path, $"Not imported: its deadline {by:yyyy-MM-dd} has passed; Quorix rejects retroactive claims and does not score backtests.");
+                    Warn(path, $"Not imported: its deadline {Invariant.Day(by)} has passed; Quorix rejects retroactive claims and does not score backtests.");
                 }
                 else
                 {
-                    Error($"{path}.by", $"The market calendar does not cover {by:yyyy-MM-dd}, so Quorix cannot accept the claim; it is not published without it.");
+                    Error($"{path}.by", $"The market calendar does not cover {Invariant.Day(by)}, so Quorix cannot accept the claim; it is not published without it.");
                 }
 
                 return false;
@@ -492,7 +492,7 @@ public static partial class ThesisMapper
             deadline = instant;
             if (instant <= calendar.EntryClose)
             {
-                Warn(path, $"Not imported: its deadline {by:yyyy-MM-dd} resolves at or before the entry close Quorix would take ({calendar.EntryClose:yyyy-MM-dd HH:mm} UTC); Quorix rejects claims whose outcome is known or decided on the entry price.");
+                Warn(path, $"Not imported: its deadline {Invariant.Day(by)} resolves at or before the entry close Quorix would take ({Invariant.Minute(calendar.EntryClose)} UTC); Quorix rejects claims whose outcome is known or decided on the entry price.");
                 return false;
             }
 
@@ -590,6 +590,10 @@ public static partial class ThesisMapper
                 {
                     Warn($"inputs.files[{i}]", $"Not imported: the path is over {ContentLimits.EvidenceNoteMaxLength} characters.");
                 }
+                else if (evidence.Count >= ContentLimits.MaxEvidencePerObject)
+                {
+                    Warn($"inputs.files[{i}]", $"Not imported: Quorix allows {ContentLimits.MaxEvidencePerObject} evidence items per thesis and this is past the limit.");
+                }
                 else
                 {
                     evidence.Add(($"inputs.files[{i}]", new EvidenceDto(EvidenceKind.Dataset, "sha256:" + file.Sha256, file.Path)));
@@ -600,7 +604,7 @@ public static partial class ThesisMapper
             {
                 string value = amendment.Value is { } v ? Format(v) : "blanked (null)";
                 string path = $"{amendment.File}#amendments[{amendment.Index}]";
-                string figure = $"{amendment.Ticker} FY{amendment.FiscalYear} {amendment.Field} amendment dated {amendment.Date:yyyy-MM-dd}";
+                string figure = $"{amendment.Ticker} FY{amendment.FiscalYear} {amendment.Field} amendment dated {Invariant.Day(amendment.Date)}";
 
                 // Links are allowed only in URL evidence: each link in the source becomes its own item and the
                 // metric reference names it, so the figure is never cited without its source.
@@ -629,7 +633,7 @@ public static partial class ThesisMapper
                     continue;
                 }
 
-                string reference = $"{amendment.Ticker} FY{amendment.FiscalYear} {amendment.Field} = {value}; source: {source}; dated {amendment.Date:yyyy-MM-dd}";
+                string reference = $"{amendment.Ticker} FY{amendment.FiscalYear} {amendment.Field} = {value}; source: {source}; dated {Invariant.Day(amendment.Date)}";
                 string? note = amendment.Note?.Trim();
                 if (note is not null && ContentLimits.CharacterCount(note) > ContentLimits.EvidenceNoteMaxLength)
                 {
@@ -643,22 +647,24 @@ public static partial class ThesisMapper
                     continue;
                 }
 
+                // The figure and its source links are cited together or not at all.
+                if (evidence.Count + 1 + links.Count > ContentLimits.MaxEvidencePerObject)
+                {
+                    Warn(path, $"Not imported: the amendment needs {1 + links.Count} evidence items with its source links, and Quorix allows {ContentLimits.MaxEvidencePerObject} per thesis, of which {evidence.Count} are taken.");
+                    continue;
+                }
+
                 evidence.Add((path, new EvidenceDto(EvidenceKind.Metric, reference, note)));
                 evidence.AddRange(links.Select(l => (path, l)));
             }
 
-            foreach ((string path, _) in evidence.Skip(ContentLimits.MaxEvidencePerObject))
-            {
-                Warn(path, $"Not imported: Quorix allows {ContentLimits.MaxEvidencePerObject} evidence items per thesis and this is past the limit.");
-            }
-
-            return [.. evidence.Take(ContentLimits.MaxEvidencePerObject).Select(e => e.Item)];
+            return [.. evidence.Select(e => e.Item)];
         }
 
         private string Origin()
         {
             StringBuilder origin = new($"Imported from financial-skills prediction {prediction.Id}");
-            origin.Append(CultureInfo.InvariantCulture, $" ({prediction.Kind ?? "unspecified kind"}, action {prediction.Action ?? "unspecified"}), made {prediction.MadeAt:yyyy-MM-dd}");
+            origin.Append(CultureInfo.InvariantCulture, $" ({prediction.Kind ?? "unspecified kind"}, action {prediction.Action ?? "unspecified"}), made {Invariant.Day(prediction.MadeAt)}");
             if (prediction.PriceAtCall is { } price)
             {
                 origin.Append(CultureInfo.InvariantCulture, $" at price {Format(price)}");
@@ -676,7 +682,7 @@ public static partial class ThesisMapper
 
             if (prediction.ReviewBy is { } review)
             {
-                origin.Append(CultureInfo.InvariantCulture, $"; review by {review:yyyy-MM-dd}");
+                origin.Append(CultureInfo.InvariantCulture, $"; review by {Invariant.Day(review)}");
             }
 
             return origin.Append('.').ToString();
@@ -684,5 +690,5 @@ public static partial class ThesisMapper
 
     }
 
-    private static string Format(decimal value) => (value / 1.000000000000000000000000000000000m).ToString(CultureInfo.InvariantCulture);
+    private static string Format(decimal value) => Invariant.Number(value);
 }

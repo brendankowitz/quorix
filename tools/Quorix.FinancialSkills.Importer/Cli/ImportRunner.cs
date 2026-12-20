@@ -61,15 +61,20 @@ public static class ImportRunner
         using (credentials)
         {
             string origin = settings.Api.GetLeftPart(UriPartial.Authority);
-            string statePath = settings.StatePath ?? Path.Combine(settings.JournalDirectory, ".quorix-import", "state.json");
+            string statePath = settings.StatePath ?? Path.Combine(settings.JournalDirectory, StateFolder, "state.json");
             StateFile state;
             try
             {
+                if (settings.StatePath is null)
+                {
+                    RefuseLinksInStateFolder(Path.Combine(settings.JournalDirectory, StateFolder));
+                }
+
                 state = await StateFile.OpenAsync(statePath, origin, credentials?.AgentId ?? settings.AgentId, exclusive: !dryRun, cancellationToken);
             }
-            catch (InvalidOperationException exception)
+            catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException)
             {
-                await error.WriteLineAsync(exception.Message);
+                await error.WriteLineAsync(exception is InvalidOperationException ? exception.Message : $"The import state at {statePath} cannot be opened for writing ({exception.Message}); pass --state with a writable path.");
                 return UsageError;
             }
 
@@ -78,7 +83,7 @@ public static class ImportRunner
                 ImportOptions options = new(
                     timeProvider.GetUtcNow(),
                     settings.Market,
-                    (config.Markets ?? new Dictionary<string, string>()).ToDictionary(m => m.Key.Trim().ToUpperInvariant(), m => m.Value, StringComparer.Ordinal),
+                    config.Markets ?? new Dictionary<string, string>(),
                     settings.Model,
                     settings.Holdings,
                     settings.DefaultProbabilityBps,
@@ -124,6 +129,34 @@ public static class ImportRunner
                     + (report.StoppedBecause is null ? string.Empty : $" Stopped early: {report.StoppedBecause}."));
                 return report.Count(ItemOutcome.Failed) > 0 ? SomeFailed : Success;
             }
+        }
+    }
+
+    /// <summary>
+    /// The HTTP handler for a run. Redirects are not followed: a redirected write or token request would carry
+    /// the agent's assertion, token or a saved body to a location the <c>--api</c> check never saw; the
+    /// redirect is reported as the answer instead.
+    /// </summary>
+    public static HttpMessageHandler CreateHandler() => new SocketsHttpHandler { AllowAutoRedirect = false };
+
+    /// <summary>The folder inside the journal that holds the default state file.</summary>
+    public const string StateFolder = ".quorix-import";
+
+    /// <summary>
+    /// The journal is supplied input, so the state folder it holds is refused when it, or anything in it, is a
+    /// link: the importer creates, replaces and deletes files there.
+    /// </summary>
+    private static void RefuseLinksInStateFolder(string folder)
+    {
+        DirectoryInfo directory = new(folder);
+        if (directory.LinkTarget is not null)
+        {
+            throw new InvalidOperationException($"{folder} is a link; the import state is written only inside the journal. Remove the link, or pass --state with a path outside the journal.");
+        }
+
+        if (directory.Exists && directory.EnumerateFileSystemInfos().FirstOrDefault(e => e.LinkTarget is not null) is { } link)
+        {
+            throw new InvalidOperationException($"{link.FullName} is a link; the import state folder holds only the importer's own files. Remove it, or pass --state with a path outside the journal.");
         }
     }
 

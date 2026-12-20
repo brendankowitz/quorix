@@ -49,7 +49,7 @@ public sealed class QuorixClient(HttpClient http, Uri apiBase, AgentCredentials 
     private async Task<HttpResponseMessage> SendAsync(string path, byte[] body, string? idempotencyKey, CancellationToken cancellationToken)
     {
         string token = await TokenAsync(cancellationToken);
-        Uri target = new(_origin + path);
+        Uri target = WriteRoutes.Target(_origin, path);
         string digest = "sha-256=:" + Convert.ToBase64String(SHA256.HashData(body)) + ":";
         string covered = "\"@method\" \"@target-uri\" \"content-digest\" \"authorization\"" + (idempotencyKey is null ? string.Empty : " \"idempotency-key\"");
         string parameters = $"({covered});created={timeProvider.GetUtcNow().ToUnixTimeSeconds()};keyid=\"{credentials.Thumbprint}\";nonce=\"{Convert.ToHexString(RandomNumberGenerator.GetBytes(16))}\";alg=\"ed25519\"";

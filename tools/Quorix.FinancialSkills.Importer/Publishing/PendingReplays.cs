@@ -1,7 +1,6 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
-using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using Quorix.FinancialSkills.Importer.Mapping;
 
@@ -29,15 +28,29 @@ public static class PendingReplays
             return plan;
         }
 
-        // A replayed write's dependencies were published before it was first sent, so one whose journal item is
-        // gone goes first; one still planned keeps its place.
-        ImmutableArray<PlannedWrite> items =
-        [
-            .. replays.Values.Where(r => !plan.Items.Any(i => i.Key == r.Key)).OrderBy(r => r.Key, StringComparer.Ordinal),
-            .. plan.Items.Select(i => replays.TryGetValue(i.Key, out PlannedWrite? replay) ? replay : i),
-        ];
-        return plan with { Items = items };
+        // A replay still planned keeps its place. One whose journal item is gone joins the end of its own phase
+        // (strategies, retrospectives, theses, learnings), so a pending thesis still waits behind the ready
+        // retrospectives that clear an overdue-retrospective gate.
+        List<PlannedWrite> items = [.. plan.Items.Select(i => replays.TryGetValue(i.Key, out PlannedWrite? replay) ? replay : i)];
+        foreach (PlannedWrite orphan in replays.Values.Where(r => !plan.Items.Any(i => i.Key == r.Key)).OrderBy(r => r.Key, StringComparer.Ordinal))
+        {
+            int phase = Phase(orphan.Kind);
+            int at = items.FindLastIndex(i => Phase(i.Kind) <= phase) + 1;
+            items.Insert(at, orphan);
+        }
+
+        return plan with { Items = [.. items] };
     }
+
+    /// <summary>The send phase of a kind, in <see cref="JournalMapper"/>'s order.</summary>
+    private static int Phase(WriteKind kind) => kind switch
+    {
+        WriteKind.Strategy => 0,
+        WriteKind.Retrospective => 1,
+        WriteKind.Thesis => 2,
+        WriteKind.Learning => 3,
+        _ => 4,
+    };
 
     private static PlannedWrite Replay(string key, StateEntry entry, PlannedWrite? planned) =>
         new(

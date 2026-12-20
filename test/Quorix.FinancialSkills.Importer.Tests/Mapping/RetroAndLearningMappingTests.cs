@@ -268,6 +268,60 @@ public sealed class RetroAndLearningMappingTests
         repeat.Reason!.ShouldContain("has the id L1");
     }
 
+    [Fact]
+    public async Task GivenALearningCitingARetroThatIsNotOnQuorix_WhenMapped_ThenTheDroppedCitationIsAWarning()
+    {
+        // Arrange
+        using TemporaryJournal journal = new TemporaryJournal().Write("learnings.md", """
+            | Id | Statement | Status | Evidence (retro ids) |
+            |---|---|---|---|
+            | L1 | Raise RR by 1 point for staples | hypothesis | 2027-01-20-KO, 2027-02-01-PEP |
+            """);
+        Dictionary<string, PublishedItem> published = new() { ["retro:2027-01-20-KO:KO-2026-12-21-p1"] = new PublishedItem("rt_01J9Z3K4M5N6P", 1, Journals.Now, new Dictionary<string, string>()) };
+
+        // Act
+        PlannedWrite learning = Journals.Item(Journals.Plan(await journal.ReadAsync(), Journals.Options(learnings: L1), published), "learning:L1");
+
+        // Assert
+        learning.Status.ShouldBe(PlanStatus.Ready);
+        learning.Body!["derived_from"]!.AsArray().Select(d => (string)d!).ShouldBe(["rt_01J9Z3K4M5N6P"]);
+        learning.Warnings.ShouldContain(w => w.Path == "line 3" && w.Message.Contains("retrospective 2027-02-01-PEP", StringComparison.Ordinal), string.Join(" | ", learning.Warnings.Select(w => $"{w.Path}: {w.Message}")));
+    }
+
+    [Fact]
+    public async Task GivenACompletedComparisonAndATemplatePlaceholder_WhenMapped_ThenOnlyThePlaceholderLineIsLeftOut()
+    {
+        // Arrange
+        using TemporaryJournal journal = OpenPrediction(new TemporaryJournal()).Write(
+            "retros/2027-01-20-KO.md",
+            Retro("| c1 | price ge 75 | REJECTED | 72 |", "- Screen: P/E < 15 and ROE > 12% held at the call.\n- Survivorship: <yes / no>"));
+
+        // Act
+        PlannedWrite retro = Journals.Item(Journals.Plan(await journal.ReadAsync(), published: PublishedP1()), "retro:2027-01-20-KO:KO-2026-12-21-p1");
+
+        // Assert
+        retro.Status.ShouldBe(PlanStatus.Ready, string.Join(" | ", retro.Errors.Select(e => e.Message)));
+        string body = (string)retro.Body!["body"]!;
+        body.ShouldContain("Screen: P/E < 15 and ROE > 12% held at the call.");
+        body.ShouldNotContain("Survivorship");
+    }
+
+    [Fact]
+    public async Task GivenABareUrlEndingASentence_WhenMapped_ThenTheFullStopStaysInTheProseAndOutOfTheUrl()
+    {
+        // Arrange
+        using TemporaryJournal journal = OpenPrediction(new TemporaryJournal()).Write(
+            "retros/2027-01-20-KO.md",
+            Retro("| c1 | price ge 75 | REJECTED | 72 |", "- Filing: https://www.sec.gov/x. Also (https://www.sec.gov/y), done."));
+
+        // Act
+        PlannedWrite retro = Journals.Item(Journals.Plan(await journal.ReadAsync(), published: PublishedP1()), "retro:2027-01-20-KO:KO-2026-12-21-p1");
+
+        // Assert
+        retro.Body!["evidence"]!.AsArray().Select(e => (string)e!["ref"]!).ShouldBe(["https://www.sec.gov/x", "https://www.sec.gov/y"]);
+        ((string)retro.Body!["body"]!).ShouldContain("Filing: [evidence 1]. Also ([evidence 2]), done.");
+    }
+
     private static readonly WriteKind[] SendOrder = [WriteKind.Strategy, WriteKind.Retrospective, WriteKind.Thesis, WriteKind.Learning, WriteKind.File];
 
     private static TemporaryJournal OpenPrediction(TemporaryJournal journal) => journal.Write("predictions/KO-2026-12-21-p1.json", """

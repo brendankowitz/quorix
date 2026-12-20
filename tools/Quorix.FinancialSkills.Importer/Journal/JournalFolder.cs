@@ -8,15 +8,14 @@ namespace Quorix.FinancialSkills.Importer.Journal;
 /// <summary>
 /// The journal folder, read only inside itself: a file is opened only when its real path, with every link in
 /// it resolved, lies inside the folder's real path, and on Linux the opened handle is checked again, so a link
-/// swapped in between the check and the open is caught as well. Every failure is a reason, never an exception.
+/// swapped in between the check and the open is caught as well. A folder is listed only when its real path
+/// lies inside as well, so the names of files outside never reach the report. Paths are compared ordinally on
+/// every platform: a case-insensitive comparison would let a sibling such as <c>JOURNAL</c> pass for
+/// <c>journal</c> on a case-sensitive volume. Every failure is a reason, never an exception.
 /// </summary>
 public sealed class JournalFolder
 {
     private const int MaxLinkHops = 32;
-
-    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
-        ? StringComparison.OrdinalIgnoreCase
-        : StringComparison.Ordinal;
 
     private readonly string _realRoot;
 
@@ -47,16 +46,8 @@ public sealed class JournalFolder
     {
         ArgumentNullException.ThrowIfNull(path);
         stream = null;
-        string full = Path.GetFullPath(Path.Combine(Root, path));
-        if (!Inside(full, Root))
+        if (!TryLocate(path, out string? real, out problem))
         {
-            problem = "the file is outside the journal folder";
-            return false;
-        }
-
-        if (RealPath(full) is not { } real || !Inside(real, _realRoot))
-        {
-            problem = "the path leads outside the journal folder through a link";
             return false;
         }
 
@@ -104,8 +95,15 @@ public sealed class JournalFolder
             return [];
         }
 
+        if (folder.Length > 0 && !TryLocate(folder, out _, out problem))
+        {
+            return [];
+        }
+
         try
         {
+            // Listed under its own path, so reported names stay relative to the journal; each file is located
+            // again when it is opened.
             return [.. Directory.EnumerateFiles(directory, pattern, SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal)];
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -115,8 +113,41 @@ public sealed class JournalFolder
         }
     }
 
+    /// <summary>The real path of <paramref name="path"/> when it and its real path are inside the journal; otherwise why not.</summary>
+    private bool TryLocate(string path, [NotNullWhen(true)] out string? real, [NotNullWhen(false)] out string? problem)
+    {
+        real = null;
+        string full;
+        try
+        {
+            full = Path.GetFullPath(Path.Combine(Root, path));
+            if (!Inside(full, Root))
+            {
+                problem = "the path is outside the journal folder";
+                return false;
+            }
+
+            real = RealPath(full);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            problem = "the path is not a valid file path";
+            return false;
+        }
+
+        if (real is null || !Inside(real, _realRoot))
+        {
+            real = null;
+            problem = "the path leads outside the journal folder through a link";
+            return false;
+        }
+
+        problem = null;
+        return true;
+    }
+
     private static bool Inside(string path, string root) =>
-        path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar, PathComparison);
+        path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar, StringComparison.Ordinal);
 
     /// <summary>The path with every link in it resolved, or null when the links loop or cannot be read.</summary>
     private static string? RealPath(string path, int hops = 0)

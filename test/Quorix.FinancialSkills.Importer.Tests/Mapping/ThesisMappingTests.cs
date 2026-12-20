@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Quorix.FinancialSkills.Importer.Journal;
 using Quorix.FinancialSkills.Importer.Mapping;
@@ -361,7 +362,7 @@ public sealed class ThesisMappingTests
         // Assert
         JsonNode claim = thesis.Body!["claims"]![0]!;
         ((string)claim["metric"]!).ShouldBe("text");
-        ((string)claim["text"]!).ShouldBe("KO total return from 61 minus SPY total return from 600 (both from 2026-12-21) to the last close on or before 2027-12-20 > 0");
+        ((string)claim["text"]!).ShouldBe("KO price return (no dividends) from 61 minus SPY price return (no dividends) from 600 (both from 2026-12-21) to the last close on or before 2027-12-20 > 0");
     }
 
     [Fact]
@@ -377,12 +378,41 @@ public sealed class ThesisMappingTests
         JsonArray claims = thesis.Body!["claims"]!.AsArray();
         ((string)claims[1]!["metric"]!).ShouldBe("text");
         claims[1]!["op"].ShouldBeNull();
-        ((string)claims[1]!["text"]!).ShouldBe("KO total return from 61.2 minus SPY total return from 590.1 (both from 2026-12-18) to the last close on or before 2027-12-18 > 0", "with the journal's wording it would not fit, so the condition alone is published");
+        ((string)claims[1]!["text"]!).ShouldBe("KO price return (no dividends) from 61.2 minus SPY price return (no dividends) from 590.1 (both from 2026-12-18) to the last close on or before 2027-12-18 > 0", "with the journal's wording it would not fit, so the condition alone is published");
         thesis.Warnings.ShouldContain(w => w.Path == "claims[1].text" && w.Message.StartsWith("Not imported: the claim's wording", StringComparison.Ordinal));
         ((string)claims[2]!["metric"]!).ShouldBe("text");
         ((string)claims[2]!["text"]!).ShouldBe("NROE is above RR (10%) in the latest fiscal year ending by 2027-03-31 (decided on: nroe > 0.1 in the latest fiscal year ending after 2026-12-18 and on or before 2027-03-31)");
         thesis.Warnings.ShouldContain(w => w.Path == "claims[1].metric" && w.Message.Contains("baselines", StringComparison.Ordinal));
         thesis.Warnings.ShouldContain(w => w.Path == "claims[2].metric" && w.Message.Contains("nroe", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenAnOwnerLocaleWithOtherNumberSymbols_WhenMapped_ThenPublishedWordingIsCultureInvariant()
+    {
+        // Arrange: a culture whose decimal separator and minus sign differ from the wire's.
+        ValueJournal journal = await Journals.FixtureAsync();
+        CultureInfo local = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+        local.NumberFormat.NumberDecimalSeparator = ",";
+        local.NumberFormat.NegativeSign = "~";
+        CultureInfo previous = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = local;
+        try
+        {
+            // Act
+            ImportPlan plan = Journals.Plan(journal);
+
+            // Assert
+            string bodies = string.Join("\n", plan.Items.Where(i => i.Body is not null).Select(i => i.Body!.ToJsonString()));
+            bodies.ShouldContain("72.4");
+            bodies.ShouldContain("61.2");
+            bodies.ShouldNotContain("72,4");
+            bodies.ShouldNotContain("61,2");
+            Journals.Item(plan, "thesis:KO-2026-12-18-a1").Body!["evidence"]!.ToJsonString().ShouldContain("unusualItems = -2;");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
     }
 
     [Fact]

@@ -20,7 +20,7 @@ public static partial class EvidenceLinks
     private static readonly EvidenceLinkPolicy Policy = new(new EvidenceLinkPolicyOptions());
 
     /// <summary>A Markdown link <c>[label](url)</c>, an autolink <c>&lt;url&gt;</c> or a bare URL; groups <c>label</c> and <c>url</c>.</summary>
-    [GeneratedRegex(@"\[(?<label>[^\]\n]*)\]\(\s*(?<url>[a-z][a-z0-9+.\-]*://[^\s)]+)\s*\)|<(?<url>[a-z][a-z0-9+.\-]*://[^\s>]+)>|(?<url>\b[a-z][a-z0-9+.\-]*://[^\s)>\]|]+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\[(?<label>[^\]\n]*)\]\(\s*(?<url>[a-z][a-z0-9+.\-]*://[^\s)]+)\s*\)|<(?<url>[a-z][a-z0-9+.\-]*://[^\s>]+)>|(?<url>\b[a-z][a-z0-9+.\-]*://[^\s)>\]|]*[^\s)>\]|.,;:!?'""])", RegexOptions.IgnoreCase)]
     public static partial Regex Link();
 
     /// <summary>The URL as evidence; or why it cannot be cited (the server's reason, or that it needs the lead mark).</summary>

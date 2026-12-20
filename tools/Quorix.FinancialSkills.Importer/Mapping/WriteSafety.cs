@@ -2,21 +2,26 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Quorix.FinancialSkills.Importer.Journal;
 using Quorix.Safety.Classification;
 using Quorix.Safety.Evidence;
-using Quorix.Safety.Text;
+using Quorix.Safety.Fields;
 
 namespace Quorix.FinancialSkills.Importer.Mapping;
 
 /// <summary>
-/// The server's write-time text rules, applied to a planned body before it is sent, so a write Quorix would
-/// refuse is reported in the plan (and in a dry run) instead of failing mid-run. Same library, same slots: prose
-/// gets the plain-text rules and the content classifier's confident verdicts, names and tags the plain-text
-/// rules, non-URL evidence references the reference rules, URL evidence the link policy. Nothing is rewritten.
+/// The server's write-time scan, applied to a planned body before it is sent, so a write Quorix would refuse is
+/// reported in the plan (and in a dry run) instead of failing mid-run, and a canary token never reaches the
+/// server, where it records a notice against the owner. Each field goes through <see cref="FieldScan.Inspect"/>,
+/// the function the server's safety step calls. The slots are every string in the body, which covers each
+/// slot the server scans: URL evidence by the link policy (with its lead mark), other evidence references by
+/// the reference rules, prose by the plain-text rules and the classifier, the instrument as
+/// <c>market:symbol</c>, and every other string by the name rules. Only the ID slots this run resolves are
+/// skipped. Nothing is rewritten.
 /// </summary>
-/// <remarks>The server's rules may be stricter than this copy (a deployment's classifier or link allowlist); the server still decides.</remarks>
-public static class WriteSafety
+/// <remarks>A deployment's classifier or link allowlist may differ from the defaults used here; the server still decides.</remarks>
+public static partial class WriteSafety
 {
     private static readonly HeuristicContentClassifier Classifier = new();
 
@@ -25,39 +30,71 @@ public static class WriteSafety
     /// <summary>Keys whose string values are prose.</summary>
     private static readonly HashSet<string> Prose = new(StringComparer.Ordinal) { "summary", "body", "text", "condition", "note" };
 
-    /// <summary>Keys whose string values are names or tags the server scans as text.</summary>
-    private static readonly HashSet<string> Names = new(StringComparer.Ordinal) { "name", "model", "metric", "factor", "kind" };
+    /// <summary>The result: refusals, and verdicts on which Quorix would hold the item for review.</summary>
+    public sealed record Report(IReadOnlyList<ImportWarning> Problems, IReadOnlyList<ImportWarning> Warnings);
 
-    /// <summary>Why Quorix would refuse text in <paramref name="body"/>, one entry per field; empty when it would not.</summary>
-    public static IReadOnlyList<ImportWarning> Check(string file, JsonObject body)
+    public static Report Check(string file, JsonObject body)
     {
         ArgumentNullException.ThrowIfNull(body);
         List<ImportWarning> problems = [];
-        Walk(file, body, string.Empty, problems);
-        return problems;
+        List<ImportWarning> warnings = [];
+        foreach ((string path, string value, FieldRule rule, bool lead) in Slots(body))
+        {
+            FieldScanResult scan;
+            try
+            {
+                scan = FieldScan.Inspect(path, value, rule, lead, Classifier, Links);
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                problems.Add(new ImportWarning(file, path, "Quorix would refuse this text: it is too complex to check; shorten it and write plain prose."));
+                continue;
+            }
+
+            if (scan.Canary is not null)
+            {
+                problems.Add(new ImportWarning(file, path, "Quorix would refuse this text: it holds a canary token copied from other content, and sending it would record a notice against the agent's owner."));
+            }
+
+            problems.AddRange(scan.Problems.Select(p => new ImportWarning(file, path, (rule == FieldRule.EvidenceUrl ? "Quorix would refuse this link: " : "Quorix would refuse this text: ") + p)));
+            if (scan.Uncertain is { } risk)
+            {
+                warnings.Add(new ImportWarning(file, path, $"Quorix may hold this item for review for 7 days: the text may read as {FieldScan.Describe(risk)}."));
+            }
+        }
+
+        return new Report(problems, warnings);
     }
 
-    private static void Walk(string file, JsonNode? node, string path, List<ImportWarning> problems)
+    /// <summary>Every string of <paramref name="body"/> with the rule it gets, except the ID slots <see cref="References"/> resolves.</summary>
+    public static IEnumerable<(string Path, string Value, FieldRule Rule, bool Lead)> Slots(JsonObject body)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        return Walk(body, string.Empty);
+    }
+
+    private static IEnumerable<(string Path, string Value, FieldRule Rule, bool Lead)> Walk(JsonNode? node, string path)
     {
         switch (node)
         {
-            case JsonObject obj when path.StartsWith("evidence[", StringComparison.Ordinal) && obj["ref"] is JsonValue reference && reference.TryGetValue(out string? value):
-                if ((string?)obj["kind"] == "url")
+            case JsonObject instrument when path == "instrument":
+                yield return (path, $"{(string?)instrument["market"]}:{(string?)instrument["symbol"]}", FieldRule.Name, false);
+                break;
+            case JsonObject evidence when EvidenceItem().IsMatch(path):
+                bool url = evidence["kind"] is JsonValue kind && kind.TryGetValue(out string? k) && k == "url";
+                bool lead = evidence["lead"] is JsonValue mark && mark.TryGetValue(out bool marked) && marked;
+                foreach ((string name, JsonNode? child) in evidence)
                 {
-                    EvidenceLinkCheck check = Links.Check(value, obj["lead"] is JsonValue lead && lead.TryGetValue(out bool marked) && marked);
-                    if (!check.IsAccepted)
+                    if (child is JsonValue leaf && leaf.TryGetValue(out string? text))
                     {
-                        problems.Add(new ImportWarning(file, path + ".ref", "Quorix would refuse this link: " + check.Rejection));
+                        FieldRule rule = name switch
+                        {
+                            "ref" => url ? FieldRule.EvidenceUrl : FieldRule.EvidenceReference,
+                            "note" => FieldRule.FreeText,
+                            _ => FieldRule.Name,
+                        };
+                        yield return ($"{path}.{name}", text, rule, name == "ref" && lead);
                     }
-                }
-                else
-                {
-                    Inspect(file, path + ".ref", value, TextSlot.EvidenceReference, classify: false, problems);
-                }
-
-                if (obj["note"] is JsonValue note && note.TryGetValue(out string? noteText))
-                {
-                    Inspect(file, path + ".note", noteText, TextSlot.FreeText, classify: true, problems);
                 }
 
                 break;
@@ -65,26 +102,21 @@ public static class WriteSafety
                 foreach ((string name, JsonNode? child) in obj)
                 {
                     string at = path.Length == 0 ? name : $"{path}.{name}";
-                    if (name == "context" && child is JsonObject context)
+                    if (References.IsSlot(at))
                     {
-                        foreach ((string dimension, JsonNode? tags) in context)
-                        {
-                            foreach ((JsonNode? tag, int i) in (tags as JsonArray ?? []).Select((t, i) => (t, i)))
-                            {
-                                if (tag is JsonValue tagValue && tagValue.TryGetValue(out string? tagText))
-                                {
-                                    Inspect(file, $"{at}.{dimension}[{i}]", tagText, TextSlot.FreeText, classify: false, problems);
-                                }
-                            }
-                        }
+                        continue;
                     }
-                    else if (child is JsonValue leaf && leaf.TryGetValue(out string? text) && (Prose.Contains(name) || Names.Contains(name)))
+
+                    if (child is JsonValue leaf && leaf.TryGetValue(out string? text))
                     {
-                        Inspect(file, at, text, TextSlot.FreeText, classify: Prose.Contains(name), problems);
+                        yield return (at, text, Prose.Contains(name) ? FieldRule.FreeText : FieldRule.Name, false);
                     }
                     else
                     {
-                        Walk(file, child, at, problems);
+                        foreach (var slot in Walk(child, at))
+                        {
+                            yield return slot;
+                        }
                     }
                 }
 
@@ -92,13 +124,22 @@ public static class WriteSafety
             case JsonArray array:
                 for (int i = 0; i < array.Count; i++)
                 {
-                    if (array[i] is JsonValue item && item.TryGetValue(out string? text) && path.EndsWith("tools_used", StringComparison.Ordinal))
+                    string at = $"{path}[{i}]";
+                    if (References.IsSlot(at))
                     {
-                        Inspect(file, $"{path}[{i}]", text, TextSlot.FreeText, classify: false, problems);
+                        continue;
+                    }
+
+                    if (array[i] is JsonValue item && item.TryGetValue(out string? text))
+                    {
+                        yield return (at, text, FieldRule.Name, false);
                     }
                     else
                     {
-                        Walk(file, array[i], $"{path}[{i}]", problems);
+                        foreach (var slot in Walk(array[i], at))
+                        {
+                            yield return slot;
+                        }
                     }
                 }
 
@@ -106,22 +147,6 @@ public static class WriteSafety
         }
     }
 
-    private static void Inspect(string file, string path, string text, TextSlot slot, bool classify, List<ImportWarning> problems)
-    {
-        TextInspection inspection = PlainTextGuard.Inspect(text, slot);
-        foreach (SafetyFinding finding in inspection.Findings)
-        {
-            problems.Add(new ImportWarning(file, path, $"Quorix would refuse this text: {finding.Message}"));
-        }
-
-        if (inspection.IsAccepted && inspection.WasRewritten)
-        {
-            problems.Add(new ImportWarning(file, path, "Quorix would refuse this text: it holds invisible characters or look-alike letters; write plain text."));
-        }
-
-        if (classify && inspection.IsAccepted && Classifier.Classify(inspection.Skeleton).Verdict == ClassifierVerdict.Confident)
-        {
-            problems.Add(new ImportWarning(file, path, "Quorix would refuse this text: it reads as instructions or promotion rather than analysis."));
-        }
-    }
+    [GeneratedRegex(@"^evidence\[\d+\]$")]
+    private static partial Regex EvidenceItem();
 }

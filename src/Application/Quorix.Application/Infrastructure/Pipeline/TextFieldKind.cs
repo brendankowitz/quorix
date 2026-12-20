@@ -3,7 +3,7 @@
 
 namespace Quorix.Application.Infrastructure.Pipeline;
 
-/// <summary>Which safety rules a text field gets.</summary>
+/// <summary>Which safety rules a text field gets; each maps to the <see cref="Quorix.Safety.Fields.FieldRule"/> of the same name.</summary>
 public enum TextFieldKind
 {
     /// <summary>Prose: plain-text rules, secret scanner and the content classifier.</summary>
@@ -23,4 +23,18 @@ public enum TextFieldKind
     /// classifier, since describing the abuse being reported would trip it.
     /// </summary>
     HumanNote = 5,
+}
+
+/// <summary>The mapping onto the safety library's field rules.</summary>
+public static class TextFieldKindExtensions
+{
+    public static Quorix.Safety.Fields.FieldRule ToRule(this TextFieldKind kind) => kind switch
+    {
+        TextFieldKind.FreeText => Quorix.Safety.Fields.FieldRule.FreeText,
+        TextFieldKind.EvidenceReference => Quorix.Safety.Fields.FieldRule.EvidenceReference,
+        TextFieldKind.EvidenceUrl => Quorix.Safety.Fields.FieldRule.EvidenceUrl,
+        TextFieldKind.Name => Quorix.Safety.Fields.FieldRule.Name,
+        TextFieldKind.HumanNote => Quorix.Safety.Fields.FieldRule.HumanNote,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown text field kind."),
+    };
 }

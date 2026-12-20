@@ -186,8 +186,12 @@ public static class JournalReader
                 return null;
             }
 
+            // A field of the record format that is present but malformed is an error, never read as absent: absent
+            // fields get defaults (by from reviewBy, the test from the op, no kill criteria), so reading a typo as
+            // absence would publish an immutable thesis that says something else.
             List<ImportWarning> warnings = [];
-            Fields fields = new(relative, string.Empty, record, warnings);
+            List<ImportWarning> errors = [];
+            Fields fields = new(relative, string.Empty, record, errors);
             string? id = fields.String("id");
             string? ticker = fields.String("ticker");
             DateOnly? madeAt = fields.Date("madeAt");
@@ -211,15 +215,18 @@ public static class JournalReader
                 int index = 0;
                 foreach (JsonElement claim in claimArray.EnumerateArray())
                 {
-                    claims.Add(ReadClaim(relative, index++, claim, warnings));
+                    if (ReadClaim(relative, index++, claim, warnings, errors) is { } read)
+                    {
+                        claims.Add(read);
+                    }
                 }
             }
-            else if (record.TryGetProperty("claims", out _))
+            else if (record.TryGetProperty("claims", out JsonElement notArray) && notArray.ValueKind != JsonValueKind.Null)
             {
-                warnings.Add(new ImportWarning(relative, "claims", "Not imported: claims must be an array."));
+                errors.Add(Malformed(relative, "claims", "an array of claim objects"));
             }
 
-            (ImmutableArray<KeyValuePair<string, string>> inputs, ImmutableArray<JournalFileRef> files) = await ReadInputsAsync(root, relative, record, warnings, cancellationToken);
+            (ImmutableArray<KeyValuePair<string, string>> inputs, ImmutableArray<JournalFileRef> files) = await ReadInputsAsync(root, relative, record, errors, cancellationToken);
             return new JournalPrediction(
                 relative,
                 id!,
@@ -238,17 +245,22 @@ public static class JournalReader
                 fields.Strings("killCriteria"),
                 inputs,
                 files,
-                [.. warnings]);
+                [.. warnings],
+                [.. errors]);
         }
     }
 
-    private static JournalClaim ReadClaim(string file, int index, JsonElement claim, List<ImportWarning> warnings)
+    /// <summary>The error for a field that is present but not of its format's type.</summary>
+    private static ImportWarning Malformed(string file, string path, string expected) =>
+        new(file, path, $"The value must be {expected}; the record is not published with it read as absent, because an absent field gets a default and the thesis would say something else.");
+
+    private static JournalClaim? ReadClaim(string file, int index, JsonElement claim, List<ImportWarning> warnings, List<ImportWarning> errors)
     {
         string path = $"claims[{index}]";
         if (claim.ValueKind != JsonValueKind.Object)
         {
-            warnings.Add(new ImportWarning(file, path, "Not imported: a claim must be a JSON object."));
-            return new JournalClaim(index, null, null, null, null, null, null, null);
+            errors.Add(Malformed(file, path, "a claim object"));
+            return null;
         }
 
         foreach (JsonProperty property in claim.EnumerateObject().Where(p => !ClaimFields.Contains(p.Name, StringComparer.Ordinal)))
@@ -256,12 +268,12 @@ public static class JournalReader
             warnings.Add(new ImportWarning(file, $"{path}.{property.Name}", "Not imported: the field is not part of the claim format."));
         }
 
-        Fields fields = new(file, path, claim, warnings);
+        Fields fields = new(file, path, claim, errors);
         return new JournalClaim(index, fields.String("id"), fields.String("text"), fields.String("metric"), fields.String("op"), fields.Number("target"), fields.Date("by"), fields.String("test"));
     }
 
     private static async Task<(ImmutableArray<KeyValuePair<string, string>> Inputs, ImmutableArray<JournalFileRef> Files)> ReadInputsAsync(
-        JournalFolder root, string file, JsonElement record, List<ImportWarning> warnings, CancellationToken cancellationToken)
+        JournalFolder root, string file, JsonElement record, List<ImportWarning> errors, CancellationToken cancellationToken)
     {
         if (!record.TryGetProperty("inputs", out JsonElement inputs) || inputs.ValueKind == JsonValueKind.Null)
         {
@@ -270,7 +282,7 @@ public static class JournalReader
 
         if (inputs.ValueKind != JsonValueKind.Object)
         {
-            warnings.Add(new ImportWarning(file, "inputs", "Not imported: inputs must be an object."));
+            errors.Add(Malformed(file, "inputs", "an object"));
             return ([], []);
         }
 
@@ -278,7 +290,13 @@ public static class JournalReader
         ImmutableArray<JournalFileRef>.Builder files = ImmutableArray.CreateBuilder<JournalFileRef>();
         foreach (JsonProperty input in inputs.EnumerateObject())
         {
-            if (input.Name == "files" && input.Value.ValueKind == JsonValueKind.Array)
+            if (input.Name == "files" && input.Value.ValueKind != JsonValueKind.Array)
+            {
+                errors.Add(Malformed(file, "inputs.files", "an array of paths"));
+                continue;
+            }
+
+            if (input.Name == "files")
             {
                 int index = 0;
                 foreach (JsonElement entry in input.Value.EnumerateArray())
@@ -289,7 +307,7 @@ public static class JournalReader
                     }
                     else
                     {
-                        warnings.Add(new ImportWarning(file, $"inputs.files[{index}]", "Not imported: a file entry must be a path string."));
+                        errors.Add(Malformed(file, $"inputs.files[{index}]", "a path string"));
                     }
 
                     index++;
@@ -357,7 +375,8 @@ public static class JournalReader
                     continue;
                 }
 
-                Fields fields = new(relative, path, entry, fileWarnings);
+                List<ImportWarning> entryProblems = [];
+                Fields fields = new(relative, path, entry, entryProblems);
                 foreach (JsonProperty property in entry.EnumerateObject().Where(p => !AmendmentFields.Contains(p.Name, StringComparer.Ordinal)))
                 {
                     fileWarnings.Add(new ImportWarning(relative, $"{path}.{property.Name}", "Not imported: the field is not part of the amendment format."));
@@ -377,13 +396,19 @@ public static class JournalReader
                 DateOnly? date = fields.Date("date");
                 bool hasValue = entry.TryGetProperty("value", out JsonElement value);
                 decimal? number = fields.Number("value");
-                if (fiscalYear is null || field is null || source is null || date is null || !hasValue || (value.ValueKind != JsonValueKind.Null && number is null))
+                string? note = fields.String("note");
+                if (entryProblems.Count > 0)
+                {
+                    // An amendment is cited whole or not at all.
+                    fileWarnings.AddRange(entryProblems.Select(p => p with { Message = "Not imported: the amendment, because " + p.Message[0..1].ToLowerInvariant() + p.Message[1..] }));
+                }
+                else if (fiscalYear is null || field is null || source is null || date is null || !hasValue || (value.ValueKind != JsonValueKind.Null && number is null))
                 {
                     fileWarnings.Add(new ImportWarning(relative, path, "Not imported: an amendment needs fy, field, value (a number or null), source and date."));
                 }
                 else
                 {
-                    amendments.Add(new JournalAmendment(relative, index, ticker.Trim().ToUpperInvariant(), fiscalYear, field, number, source, date.Value, fields.String("note")));
+                    amendments.Add(new JournalAmendment(relative, index, ticker.Trim().ToUpperInvariant(), fiscalYear, field, number, source, date.Value, note));
                 }
 
                 index++;
@@ -393,8 +418,8 @@ public static class JournalReader
         }
     }
 
-    /// <summary>Typed reads of one JSON object's fields; a value of the wrong type is reported and read as absent.</summary>
-    private readonly struct Fields(string file, string path, JsonElement element, List<ImportWarning> warnings)
+    /// <summary>Typed reads of one JSON object's fields; a value of the wrong type is recorded in <paramref name="problems"/>.</summary>
+    private readonly struct Fields(string file, string path, JsonElement element, List<ImportWarning> problems)
     {
         public string? String(string name)
         {
@@ -436,14 +461,10 @@ public static class JournalReader
                 return null;
             }
 
+            // Only the journal's own form: a timestamp would need a time zone to name a trading day.
             if (DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly date))
             {
                 return date;
-            }
-
-            if (DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset instant))
-            {
-                return DateOnly.FromDateTime(instant.UtcDateTime);
             }
 
             Report(name, "a date (yyyy-mm-dd)");
@@ -457,21 +478,21 @@ public static class JournalReader
                 return [];
             }
 
-            if (value.ValueKind == JsonValueKind.Array && value.EnumerateArray().All(e => e.ValueKind == JsonValueKind.String))
+            if (value.ValueKind == JsonValueKind.Array && value.EnumerateArray().All(e => e.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(e.GetString())))
             {
-                return [.. value.EnumerateArray().Select(e => e.GetString()!).Where(s => !string.IsNullOrWhiteSpace(s))];
+                return [.. value.EnumerateArray().Select(e => e.GetString()!)];
             }
 
-            if (value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } single)
+            if (value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()))
             {
-                return [single];
+                return [value.GetString()!];
             }
 
-            Report(name, "an array of strings");
+            Report(name, "an array of non-empty strings");
             return [];
         }
 
         private void Report(string name, string expected) =>
-            warnings.Add(new ImportWarning(file, path.Length == 0 ? name : $"{path}.{name}", $"Not imported: the value must be {expected}."));
+            problems.Add(Malformed(file, path.Length == 0 ? name : $"{path}.{name}", expected));
     }
 }

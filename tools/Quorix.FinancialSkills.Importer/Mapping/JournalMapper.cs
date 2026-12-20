@@ -7,6 +7,8 @@ using Quorix.Domain.Content;
 using Quorix.FinancialSkills.Importer.Journal;
 using Quorix.FinancialSkills.Importer.Wire;
 
+using Quorix.FinancialSkills.Importer.Publishing;
+
 namespace Quorix.FinancialSkills.Importer.Mapping;
 
 /// <summary>
@@ -22,10 +24,10 @@ namespace Quorix.FinancialSkills.Importer.Mapping;
 /// </remarks>
 public static class JournalMapper
 {
-    public const string ThesesPath = "/v1/theses";
-    public const string StrategiesPath = "/v1/strategies";
-    public const string RetrospectivesPath = "/v1/retrospectives";
-    public const string LearningsPath = "/v1/learnings";
+    public const string ThesesPath = WriteRoutes.Theses;
+    public const string StrategiesPath = WriteRoutes.Strategies;
+    public const string RetrospectivesPath = WriteRoutes.Retrospectives;
+    public const string LearningsPath = WriteRoutes.Learnings;
 
     public static string StrategyKey(string family) => "strategy:" + family;
 
@@ -69,7 +71,7 @@ public static class JournalMapper
                 continue;
             }
 
-            theses.Add(Checked(new PlannedWrite(key, WriteKind.Thesis, prediction.File, ThesesPath, Body(result.Request), dependsOn is null ? [] : [dependsOn], result.ClaimKeys, PlanStatus.Ready, null, result.Warnings, [])));
+            theses.Add(Checked(new PlannedWrite(key, WriteKind.Thesis, prediction.File, ThesesPath, Body(result.Request), dependsOn is null ? [] : [dependsOn], result.ClaimKeys, PlanStatus.Ready, null, result.Warnings, [], result.SendBy)));
         }
 
         foreach (JournalAmendment amendment in journal.Amendments.Where(a => !journal.Predictions.Any(p => p.Ticker == a.Ticker && a.Date <= p.MadeAt)))
@@ -233,8 +235,10 @@ public static class JournalMapper
 
             List<string> derived = [];
             List<string> dependsOn = [];
+            List<string> missing = [];
             foreach (string retroStem in learning.RetroIds)
             {
+                int before = derived.Count;
                 foreach (PublishedItem retro in published.Where(p => p.Key.StartsWith($"retro:{retroStem}:", StringComparison.Ordinal)).OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Value))
                 {
                     derived.Add(retro.Node);
@@ -245,12 +249,23 @@ public static class JournalMapper
                     derived.Add(References.Node(retro.Key));
                     dependsOn.Add(retro.Key);
                 }
+
+                if (derived.Count == before)
+                {
+                    missing.Add(retroStem);
+                }
             }
 
             if (derived.Count == 0)
             {
                 items.Add(Deferred(key, WriteKind.Learning, File, "None of its evidence retrospectives is on Quorix yet; a learning is derived from at least one of your own. Run the import again once one is published."));
                 continue;
+            }
+
+            // A published learning's derivation is fixed, so a citation left out now is left out for good.
+            foreach (string stem in missing)
+            {
+                warnings.Add(new ImportWarning(File, path, $"Not imported: the citation of retrospective {stem}, which is not on Quorix and not ready in this run; the learning is published derived from the others and will not cite it later. Publish that retrospective first if it must be cited."));
             }
 
             if (derived.Count > ContentLimits.MaxListItems)
@@ -270,16 +285,16 @@ public static class JournalMapper
     /// <summary>The ready item, or the item refused with the fields Quorix's text rules would reject.</summary>
     private static PlannedWrite Checked(PlannedWrite item)
     {
-        IReadOnlyList<ImportWarning> problems = WriteSafety.Check(item.Source.Length == 0 ? item.Key : item.Source, item.Body!);
-        return problems.Count == 0
-            ? item
-            : item with { Body = null, DependsOn = [], Status = PlanStatus.Invalid, Reason = Summary(problems), Errors = [.. problems] };
+        WriteSafety.Report report = WriteSafety.Check(item.Source.Length == 0 ? item.Key : item.Source, item.Body!);
+        return report.Problems.Count == 0
+            ? item with { Warnings = [.. item.Warnings, .. report.Warnings] }
+            : item with { Body = null, DependsOn = [], Status = PlanStatus.Invalid, Reason = Summary(report.Problems), Errors = [.. report.Problems], Warnings = [.. item.Warnings, .. report.Warnings] };
     }
 
     private static JsonObject Body<T>(T request) => JsonSerializer.SerializeToNode(request, WireJson.Options)!.AsObject();
 
     private static PlannedWrite Done(string key, WriteKind kind, string source, PublishedItem item) =>
-        new(key, kind, source, string.Empty, null, [], [], PlanStatus.Published, $"Published as {item.Node} on {item.AcceptedAt:yyyy-MM-dd}.", [], []);
+        new(key, kind, source, string.Empty, null, [], [], PlanStatus.Published, $"Published as {item.Node} on {Invariant.Day(DateOnly.FromDateTime(item.AcceptedAt.UtcDateTime))}.", [], []);
 
     private static PlannedWrite Deferred(string key, WriteKind kind, string source, string reason) =>
         new(key, kind, source, string.Empty, null, [], [], PlanStatus.Deferred, reason, [], []);

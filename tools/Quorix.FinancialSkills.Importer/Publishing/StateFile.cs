@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Quorix.FinancialSkills.Importer.Mapping;
@@ -49,6 +50,7 @@ public sealed class StateFile : IDisposable
     {
         ArgumentNullException.ThrowIfNull(path);
         string full = System.IO.Path.GetFullPath(path);
+        RefuseLinks(full);
         FileStream? lockStream = null;
         if (exclusive)
         {
@@ -106,17 +108,45 @@ public sealed class StateFile : IDisposable
 
     public void Dispose() => _lock?.Dispose();
 
+    /// <summary>
+    /// Refuses a state folder, state file or lock file that is a link: the importer writes, replaces and deletes
+    /// them, and following a link would do that to a file elsewhere.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">One of them is a link.</exception>
+    public static void RefuseLinks(string statePath)
+    {
+        string full = System.IO.Path.GetFullPath(statePath);
+        string folder = System.IO.Path.GetDirectoryName(full)!;
+        foreach ((string candidate, bool isFolder) in new[] { (folder, true), (full, false), (full + ".lock", false) })
+        {
+            FileSystemInfo info = isFolder ? new DirectoryInfo(candidate) : new FileInfo(candidate);
+            if (info.LinkTarget is not null)
+            {
+                throw new InvalidOperationException($"{candidate} is a link; the import state is written only to real files. Remove the link, or pass --state with a path that is not one.");
+            }
+        }
+    }
+
     private async Task SaveAsync(CancellationToken cancellationToken)
     {
-        string temporary = _path + ".tmp";
-        await using (FileStream stream = new(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+        // A fresh, unpredictable name created exclusively: an existing file or link of that name is never opened.
+        string temporary = $"{_path}.{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8))}.tmp";
+        try
         {
-            await JsonSerializer.SerializeAsync(stream, _document, WireJson.Printed, cancellationToken);
-            await stream.FlushAsync(cancellationToken);
-            stream.Flush(flushToDisk: true);
-        }
+            await using (FileStream stream = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                await JsonSerializer.SerializeAsync(stream, _document, WireJson.Printed, cancellationToken);
+                await stream.FlushAsync(cancellationToken);
+                stream.Flush(flushToDisk: true);
+            }
 
-        File.Move(temporary, _path, overwrite: true);
+            File.Move(temporary, _path, overwrite: true);
+        }
+        catch
+        {
+            File.Delete(temporary);
+            throw;
+        }
     }
 
     /// <exception cref="InvalidOperationException">The file is damaged; the message says how to recover without publishing twice.</exception>
@@ -130,7 +160,7 @@ public sealed class StateFile : IDisposable
             document = await JsonSerializer.DeserializeAsync<Document>(stream, WireJson.Options, cancellationToken);
             problem = document is null ? "it holds null"
                 : document.Items is null || document.Api is null || document.Agent is null ? "it lacks api, agent or items"
-                : document.Items.FirstOrDefault(i => !Valid(i.Value)).Key is { } bad ? $"its entry {bad} is incomplete"
+                : document.Items.FirstOrDefault(i => !Valid(i.Value)).Key is { } bad ? $"its entry {bad} is incomplete or names a route the importer does not write to"
                 : null;
         }
         catch (JsonException exception)
@@ -148,11 +178,16 @@ public sealed class StateFile : IDisposable
                 $"The import state file {full} is damaged: {problem}. Restore it from a backup or version control and run again. Do not delete it: without it the next run publishes every item again, and writes sent more than 24 hours ago would be duplicated.");
     }
 
+    /// <summary>
+    /// A published entry needs its node and a non-empty Quorix id for every claim key, since later retrospectives
+    /// name claims through them; a pending entry needs one of the importer's own routes, its key and a JSON body.
+    /// </summary>
     private static bool Valid(StateEntry? entry) => entry switch
     {
         null => false,
-        { Status: StateEntry.Published } => entry.Node is not null && entry.AcceptedAt is not null && entry.ClaimKeys is not null,
-        { Status: StateEntry.Pending } => entry.Body is not null && entry.IdempotencyKey is not null && entry.Path is not null && entry.ClaimKeys is not null && IsObject(entry.Body),
+        { Status: StateEntry.Published } => !string.IsNullOrEmpty(entry.Node) && entry.AcceptedAt is not null && entry.ClaimKeys is not null
+            && entry.ClaimKeys.All(k => entry.Claims is not null && entry.Claims.TryGetValue(k, out string? id) && !string.IsNullOrEmpty(id)),
+        { Status: StateEntry.Pending } => entry.Body is not null && !string.IsNullOrEmpty(entry.IdempotencyKey) && WriteRoutes.IsKnown(entry.Path) && entry.ClaimKeys is not null && IsObject(entry.Body),
         _ => false,
     };
 

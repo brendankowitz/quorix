@@ -38,13 +38,24 @@ public sealed record ImportConfig(
         }
 
         config ??= Empty;
+
+        // Tickers and market codes are matched trimmed and upper-cased, as the journal's tickers are read; two
+        // keys that normalise alike would be one ticker with two markets.
+        Dictionary<string, string> markets = new(StringComparer.Ordinal);
         foreach ((string ticker, string? market) in config.Markets ?? new Dictionary<string, string>())
         {
-            if (string.IsNullOrWhiteSpace(market))
+            if (string.IsNullOrWhiteSpace(market) || string.IsNullOrWhiteSpace(ticker))
             {
-                throw new FormatException($"markets.{ticker} must be a market code such as NYSE.");
+                throw new FormatException($"markets.{ticker} must be a market code such as NYSE, keyed by a ticker.");
+            }
+
+            if (!markets.TryAdd(ticker.Trim().ToUpperInvariant(), market.Trim().ToUpperInvariant()))
+            {
+                throw new FormatException($"markets.{ticker} names the same ticker as another key ({ticker.Trim().ToUpperInvariant()}); keep one.");
             }
         }
+
+        config = config with { Markets = markets };
 
         foreach ((string family, StrategyVersion? strategy) in config.Strategies ?? new Dictionary<string, StrategyVersion>())
         {

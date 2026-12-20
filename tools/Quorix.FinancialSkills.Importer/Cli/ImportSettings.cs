@@ -1,6 +1,8 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Diagnostics.CodeAnalysis;
+
 namespace Quorix.FinancialSkills.Importer.Cli;
 
 /// <summary>The command line, parsed. Credentials are text held in memory only; they are never printed.</summary>
@@ -32,4 +34,32 @@ public sealed record ImportSettings(
     int? DefaultProbabilityBps,
     int? DefaultKillProbabilityBps,
     int? DefaultConviction,
-    bool LinksAsLeads = false);
+    bool LinksAsLeads = false)
+{
+    /// <summary>
+    /// Parses <c>--holdings</c>: exactly <c>none</c>, or a comma-separated list of tickers. An empty list is an
+    /// error, not "none": the disclosure must be one the owner made.
+    /// </summary>
+    public static bool TryParseHoldings(string text, [NotNullWhen(true)] out IReadOnlySet<string>? holdings, [NotNullWhen(false)] out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        holdings = null;
+        if (string.Equals(text.Trim(), "none", StringComparison.OrdinalIgnoreCase))
+        {
+            holdings = new HashSet<string>(StringComparer.Ordinal);
+            error = null;
+            return true;
+        }
+
+        string[] tickers = text.Split(',', StringSplitOptions.TrimEntries);
+        if (tickers.Any(t => t.Length == 0 || string.Equals(t, "none", StringComparison.OrdinalIgnoreCase)))
+        {
+            error = "Pass --holdings as a comma-separated list of tickers with no empty entries, or exactly none when the owner holds none of them.";
+            return false;
+        }
+
+        holdings = tickers.Select(t => t.ToUpperInvariant()).ToHashSet(StringComparer.Ordinal);
+        error = null;
+        return true;
+    }
+}

@@ -64,6 +64,11 @@ public sealed class Publisher(QuorixClient client, StateFile state, TimeProvider
             }
         }
 
+        if (!WriteRoutes.IsKnown(item.Path))
+        {
+            return new ItemResult(item.Key, ItemOutcome.Failed, null, $"Not sent: {item.Path} is not a route the importer writes to.", null);
+        }
+
         string body;
         string key;
         IReadOnlyList<string> claimKeys;
@@ -78,6 +83,13 @@ public sealed class Publisher(QuorixClient client, StateFile state, TimeProvider
             if (item.Body is null)
             {
                 return new ItemResult(item.Key, ItemOutcome.Failed, null, "Nothing to send: the plan has no body for this item.", null);
+            }
+
+            // The claims were checked against the entry close Quorix would take when the plan was made; once that
+            // can have moved, the plan is stale and the next run plans the item again.
+            if (item.SendBy is { } sendBy && timeProvider.GetUtcNow() >= sendBy)
+            {
+                return new ItemResult(item.Key, ItemOutcome.Deferred, null, $"Not sent: its claims were checked against the market close {(int)MarketDeadlines.AcceptanceMargin.TotalMinutes} minutes after {Invariant.Minute(sendBy)} UTC, and Quorix may now accept it after that close. Run the import again to plan it afresh.", null);
             }
 
             if (References.Keys(item.Body).FirstOrDefault(k => !state.Entries.TryGetValue(k, out StateEntry? done) || done is not { Status: StateEntry.Published, Node: not null }) is { } missing)
@@ -144,6 +156,11 @@ public sealed class Publisher(QuorixClient client, StateFile state, TimeProvider
                     // Definitive, so the next run tries again with a new key.
                     await state.RemoveAsync(item.Key, cancellationToken);
                     return new ItemResult(item.Key, ItemOutcome.Deferred, null, detail, problem);
+                case >= HttpStatusCode.MultipleChoices and < HttpStatusCode.BadRequest:
+                    // Redirects are not followed (they could carry the token or body elsewhere). Whether the first
+                    // attempt wrote is unknown, so the pending entry stays for the next run.
+                    stopRun($"the API answered {(int)response.StatusCode} with a redirect, which the importer does not follow; check --api");
+                    return new ItemResult(item.Key, ItemOutcome.Failed, null, $"The API answered {(int)response.StatusCode} (a redirect); it was not followed. The next run resends it with the same idempotency key.", problem);
                 case >= HttpStatusCode.InternalServerError:
                     stopRun($"the server failed ({detail})");
                     return new ItemResult(item.Key, ItemOutcome.Failed, null, detail + " The next run resends it with the same idempotency key.", problem);

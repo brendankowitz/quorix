@@ -27,6 +27,7 @@ namespace Quorix.FinancialSkills.Importer.Journal;
 /// <param name="Inputs">The scalar <c>inputs</c> entries, rendered as written (lists and objects are reported, not kept).</param>
 /// <param name="InputFiles">The <c>inputs.files</c> entries, hashed when the file exists inside the journal.</param>
 /// <param name="Warnings">Fields of this record that were read but cannot be carried over.</param>
+/// <param name="Errors">Fields of the record format that are present but malformed; the record is not published while there are any.</param>
 public sealed record JournalPrediction(
     string File,
     string Id,
@@ -45,4 +46,5 @@ public sealed record JournalPrediction(
     ImmutableArray<string> KillCriteria,
     ImmutableArray<KeyValuePair<string, string>> Inputs,
     ImmutableArray<JournalFileRef> InputFiles,
-    ImmutableArray<ImportWarning> Warnings);
+    ImmutableArray<ImportWarning> Warnings,
+    ImmutableArray<ImportWarning> Errors);

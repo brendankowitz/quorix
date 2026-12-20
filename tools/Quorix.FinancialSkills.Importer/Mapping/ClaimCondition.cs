@@ -1,7 +1,6 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
-using System.Globalization;
 using Quorix.Domain.Nodes;
 
 namespace Quorix.FinancialSkills.Importer.Mapping;
@@ -48,14 +47,14 @@ internal static class ClaimCondition
     }
 
     public static string ExcessReturn(string ticker, decimal entry, string benchmark, decimal benchmarkEntry, DateOnly madeAt, ComparisonOp op, decimal target, DateOnly by, bool negated) =>
-        $"{ticker} total return from {Number(entry)} minus {benchmark} total return from {Number(benchmarkEntry)} (both from {Date(madeAt)}) to the last close on or before {Date(by)} {Symbol(op, negated)} {Number(target)}";
+        $"{ticker} price return (no dividends) from {Number(entry)} minus {benchmark} price return (no dividends) from {Number(benchmarkEntry)} (both from {Date(madeAt)}) to the last close on or before {Date(by)} {Symbol(op, negated)} {Number(target)}";
 
     public static string Fundamental(string metric, ComparisonOp op, decimal target, DateOnly madeAt, DateOnly by, bool negated) =>
         $"{metric} {Symbol(op, negated)} {Number(target)} in the latest fiscal year ending after {Date(madeAt)} and on or before {Date(by)}";
 
-    public static string Number(decimal value) => (value / 1.000000000000000000000000000000000m).ToString(CultureInfo.InvariantCulture);
+    private static string Number(decimal value) => Invariant.Number(value);
 
-    private static string Date(DateOnly date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private static string Date(DateOnly date) => Invariant.Day(date);
 
     private static string Symbol(ComparisonOp op, bool negated) => (negated, op) switch
     {

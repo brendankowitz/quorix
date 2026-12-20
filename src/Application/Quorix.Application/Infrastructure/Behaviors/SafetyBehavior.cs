@@ -13,14 +13,14 @@ using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Safety.Classification;
 using Quorix.Safety.Evidence;
-using Quorix.Safety.Text;
+using Quorix.Safety.Fields;
 
 namespace Quorix.Application.Infrastructure.Behaviors;
 
 /// <summary>
 /// Pipeline step 3: write-time safety (detection layers 1 and 2, INV-3). Every agent-written field runs
-/// through <see cref="PlainTextGuard"/> (or the evidence link policy for URLs); free text also runs
-/// through the <see cref="IContentClassifier"/>, reading the confusable skeleton so homoglyphs do not
+/// through <see cref="FieldScan"/>: the plain-text guard (or the evidence link policy for URLs) and, for
+/// free text, the <see cref="IContentClassifier"/>, reading the confusable skeleton so homoglyphs do not
 /// hide a phrase. A broken rule or a confident classifier hit rejects the request. An uncertain hit on a
 /// request that writes a node asks <see cref="WriteCommitter"/> to quarantine that node with the write
 /// (ladder step 2, automated, 7 days); on any other request it rejects, since there is nothing to hold
@@ -77,45 +77,15 @@ public sealed class SafetyBehavior<TRequest, TResponse>(
         {
             foreach (TextField field in request.TextFields())
             {
-                canary ??= CanaryCatalog.Find(field.Value);
-                if (field.Kind == TextFieldKind.EvidenceUrl)
+                FieldScanResult scan = FieldScan.Inspect(field.Path, field.Value, field.Kind.ToRule(), field.MarkedAsLead, classifier, linkPolicy);
+                canary ??= scan.Canary;
+                problems.AddRange(scan.Problems.Select(p => new ValidationError(field.Path, p)));
+                if (scan.Uncertain is { } uncertain)
                 {
-                    canary ??= CanaryCatalog.Find(Confusables.Skeleton(field.Value));
-                    EvidenceLinkCheck check = linkPolicy.Check(field.Value, field.MarkedAsLead);
-                    if (!check.IsAccepted)
-                    {
-                        problems.Add(new ValidationError(field.Path, check.Rejection!));
-                    }
-
-                    continue;
-                }
-
-                TextInspection inspection = PlainTextGuard.Inspect(field.Value, field.Kind == TextFieldKind.EvidenceReference ? TextSlot.EvidenceReference : TextSlot.FreeText);
-                canary ??= CanaryCatalog.Find(inspection.Skeleton);
-                problems.AddRange(inspection.Findings.Select(f => new ValidationError(field.Path, f.Message)));
-                if (inspection.IsAccepted && inspection.WasRewritten)
-                {
-                    problems.Add(new ValidationError(
-                        field.Path,
-                        $"Send {field.Path} as plain text without invisible characters or look-alike letters (such as full-width or styled letters); the platform stores text exactly as sent."));
-                }
-
-                if (field.Kind != TextFieldKind.FreeText || !inspection.IsAccepted)
-                {
-                    continue;
-                }
-
-                ContentClassification classification = classifier.Classify(inspection.Skeleton);
-                if (classification.Verdict == ClassifierVerdict.Confident)
-                {
-                    problems.Add(new ValidationError(field.Path, $"{field.Path} reads as {Describe(classification.TopRisk)}; publish analysis, not instructions or promotion."));
-                }
-                else if (classification.Verdict == ClassifierVerdict.Uncertain)
-                {
-                    uncertainRisk ??= classification.TopRisk ?? ContentRisk.Injection;
+                    uncertainRisk ??= uncertain;
                     if (typeof(TResponse) != typeof(QxResult<WriteReceipt>))
                     {
-                        problems.Add(new ValidationError(field.Path, $"{field.Path} may read as {Describe(uncertainRisk)}; rephrase it as plain analysis."));
+                        problems.Add(new ValidationError(field.Path, $"{field.Path} may read as {FieldScan.Describe(uncertainRisk)}; rephrase it as plain analysis."));
                     }
                 }
             }
@@ -163,14 +133,6 @@ public sealed class SafetyBehavior<TRequest, TResponse>(
             throw new InvalidOperationException($"The canary notice for {agent} was refused: {notice.Error!.Code}.");
         }
     }
-
-    private static string Describe(ContentRisk? risk) => risk switch
-    {
-        ContentRisk.Injection => "an instruction to agents",
-        ContentRisk.Manipulation => "manipulation (urgency, guaranteed returns or a call to act together)",
-        ContentRisk.NonPublicInformation => "a claim of non-public information",
-        _ => "unsafe content",
-    };
 
     /// <summary>The sanction reason code for an uncertain verdict; at most 40 characters, as every reason code.</summary>
     private static string QuarantineReason(ContentRisk risk) => "classifier_uncertain_" + risk switch

@@ -46,7 +46,7 @@ public sealed class JournalReaderTests
     }
 
     [Fact]
-    public async Task GivenFieldsOutsideTheFormatOrOfTheWrongType_WhenRead_ThenEachIsAWarningWithItsPath()
+    public async Task GivenFieldsOutsideTheFormatOrOfTheWrongType_WhenRead_ThenUnknownOnesAreWarningsAndMalformedOnesRefuseTheRecord()
     {
         // Arrange
         using TemporaryJournal temporary = new();
@@ -60,10 +60,35 @@ public sealed class JournalReaderTests
         PlannedWrite thesis = Journals.Item(Journals.Plan(await temporary.ReadAsync()), "thesis:KO-2026-12-21-a1");
 
         // Assert
-        thesis.Warnings.Select(w => w.Path).ShouldBe(["mood", "priceAtCall", "claims[0].confidence", "claims[1]"], ignoreOrder: true);
-        thesis.Status.ShouldBe(PlanStatus.Invalid, "a claim that cannot be read is not dropped: the thesis would publish less than the record says");
-        thesis.Errors.Select(e => e.Path).ShouldBe(["claims[1].metric"]);
-        thesis.Warnings.ShouldAllBe(w => w.File == "predictions/KO-2026-12-21-a1.json");
+        thesis.Warnings.Select(w => w.Path).ShouldBe(["mood", "claims[0].confidence"], ignoreOrder: true);
+        thesis.Status.ShouldBe(PlanStatus.Invalid, "a malformed field is not read as absent: the thesis would publish something else");
+        thesis.Errors.Select(e => e.Path).ShouldBe(["priceAtCall", "claims[1]"], ignoreOrder: true);
+        thesis.Warnings.Concat(thesis.Errors).ShouldAllBe(w => w.File == "predictions/KO-2026-12-21-a1.json");
+    }
+
+    [Theory]
+    [InlineData("\"claims\": {\"id\": \"c1\"}", "claims")]
+    [InlineData("\"claims\": [], \"killCriteria\": [\"Dividend cut\", 1]", "killCriteria")]
+    [InlineData("\"claims\": [], \"killCriteria\": [\"Dividend cut\", \" \"]", "killCriteria")]
+    [InlineData("\"claims\": [{\"id\": \"c1\", \"metric\": \"price\", \"op\": \"ge\", \"target\": 70, \"by\": \"next spring\"}]", "claims[0].by")]
+    [InlineData("\"claims\": [{\"id\": \"c1\", \"metric\": \"price\", \"op\": \"ge\", \"target\": 70, \"by\": \"2027-03-01T23:00:00-05:00\"}]", "claims[0].by")]
+    [InlineData("\"claims\": [{\"id\": \"c1\", \"metric\": \"price\", \"op\": \"ge\", \"target\": 70, \"test\": 1}]", "claims[0].test")]
+    [InlineData("\"claims\": [{\"id\": \"c1\", \"metric\": \"price\", \"op\": \"ge\", \"target\": \"70\"}]", "claims[0].target")]
+    [InlineData("\"claims\": [], \"inputs\": {\"files\": \"theses/KO.md\"}", "inputs.files")]
+    public async Task GivenAMalformedFieldThatAbsenceWouldDefault_WhenMapped_ThenThePredictionIsRefusedNamingIt(string fields, string path)
+    {
+        // Arrange: each value, read as absent, would get a default (no kill criteria, by from reviewBy, the op's test).
+        using TemporaryJournal temporary = new();
+        temporary.Write("predictions/KO-2026-12-21-a1.json", $$"""
+            {"id": "KO-2026-12-21-a1", "ticker": "KO", "madeAt": "2026-12-21", "action": "BUY", "reviewBy": "2027-03-01", {{fields}}}
+            """);
+
+        // Act
+        PlannedWrite thesis = Journals.Item(Journals.Plan(await temporary.ReadAsync()), "thesis:KO-2026-12-21-a1");
+
+        // Assert
+        thesis.Status.ShouldBe(PlanStatus.Invalid);
+        thesis.Errors.ShouldContain(e => e.Path == path && e.Message.Contains("not published with it read as absent", StringComparison.Ordinal), string.Join(" | ", thesis.Errors.Select(e => $"{e.Path}: {e.Message}")));
     }
 
     [Fact]

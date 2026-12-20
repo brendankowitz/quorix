@@ -27,6 +27,13 @@ public static class References
         return key is not null;
     }
 
+    /// <summary>
+    /// True for a node-ID slot of a request body (<c>strategy.id</c>, <c>thesis.id</c>, <c>derived_from[i]</c>):
+    /// the only places a reference is resolved, and IDs the server does not scan as text.
+    /// </summary>
+    public static bool IsSlot(string path) =>
+        path is "strategy.id" or "thesis.id" || (path.StartsWith("derived_from[", StringComparison.Ordinal) && path.EndsWith(']'));
+
     /// <summary>The item keys <paramref name="body"/> refers to in its node-reference slots.</summary>
     public static IReadOnlyList<string> Keys(JsonObject body)
     {

@@ -159,6 +159,130 @@ public sealed class PublisherTests : IDisposable
     }
 
     [Theory]
+    [InlineData("""{"status": "pending", "path": "@collector.example/v1/theses", "idempotency_key": "fsi-1", "body": "{}", "claim_keys": [], "updated_at": "2026-12-21T15:00:00Z"}""")]
+    [InlineData("""{"status": "pending", "path": "//collector.example/v1/theses", "idempotency_key": "fsi-1", "body": "{}", "claim_keys": [], "updated_at": "2026-12-21T15:00:00Z"}""")]
+    [InlineData("""{"status": "pending", "path": "/v1/theses/../oauth/token", "idempotency_key": "fsi-1", "body": "{}", "claim_keys": [], "updated_at": "2026-12-21T15:00:00Z"}""")]
+    [InlineData("""{"status": "published", "path": "/v1/theses", "node": "th_01J9Z3K4M5N6P", "version": 1, "accepted_at": "2026-12-21T15:00:00Z", "claim_keys": ["c1"], "updated_at": "2026-12-21T15:00:00Z"}""")]
+    [InlineData("""{"status": "published", "path": "/v1/theses", "node": "th_01J9Z3K4M5N6P", "version": 1, "accepted_at": "2026-12-21T15:00:00Z", "claim_keys": ["c1"], "claims": {"c1": ""}, "updated_at": "2026-12-21T15:00:00Z"}""")]
+    public async Task GivenAStateEntryOutsideWhatTheImporterWrites_WhenRun_ThenTheStateIsDamagedAndNothingIsSent(string entry)
+    {
+        // A pending path off the importer's routes would send the token and body elsewhere; a published thesis
+        // without its claim ids would make every later retrospective unresolvable.
+        using TemporaryJournal journal = SinglePrediction(new TemporaryJournal());
+        (AgentCredentials credentials, string key) = await _api.ReadyAgentAsync();
+        using (credentials)
+        {
+            journal.Write(".quorix-import/state.json", $$$"""{"format_version": 1, "api": "{{{QuorixApi.Origin.GetLeftPart(UriPartial.Authority)}}}", "agent": "{{{credentials.AgentId}}}", "items": {"thesis:x": {{{entry}}}}}""");
+            using CountingHandler counting = new(_api.Handler());
+            using HttpClient http = new(counting);
+
+            Run run = await RunAsync(journal.Root, credentials.AgentId, key, http);
+
+            run.Exit.ShouldBe(ImportRunner.UsageError, run.Error);
+            run.Error.ShouldContain("is damaged");
+            counting.Sent.ShouldBe(0);
+        }
+    }
+
+    [Theory]
+    [InlineData("folder")]
+    [InlineData("state.json")]
+    [InlineData("state.json.lock")]
+    [InlineData("state.json.tmp")]
+    public async Task GivenAStateFolderHoldingALink_WhenRun_ThenItRefusesBeforeWritingAnything(string linked)
+    {
+        using TemporaryJournal outside = new TemporaryJournal().Write("victim.json", "keep me");
+        using TemporaryJournal journal = SinglePrediction(new TemporaryJournal());
+        string folder = Path.Combine(journal.Root, ImportRunner.StateFolder);
+        if (linked == "folder")
+        {
+            Directory.CreateSymbolicLink(folder, outside.Root);
+        }
+        else
+        {
+            Directory.CreateDirectory(folder);
+            File.CreateSymbolicLink(Path.Combine(folder, linked), Path.Combine(outside.Root, "victim.json"));
+        }
+
+        (AgentCredentials credentials, string key) = await _api.ReadyAgentAsync();
+        using (credentials)
+        {
+            Run run = await RunAsync(journal.Root, credentials.AgentId, key);
+
+            run.Exit.ShouldBe(ImportRunner.UsageError, run.Error);
+            run.Error.ShouldContain("is a link");
+            (await File.ReadAllTextAsync(Path.Combine(outside.Root, "victim.json"), TestContext.Current.CancellationToken)).ShouldBe("keep me");
+            Directory.EnumerateFileSystemEntries(outside.Root).ShouldBe([Path.Combine(outside.Root, "victim.json")]);
+        }
+    }
+
+    [Fact]
+    public async Task GivenAStatePathThatCannotBeCreated_WhenRun_ThenItIsAUsageErrorNotACrash()
+    {
+        using TemporaryJournal journal = SinglePrediction(new TemporaryJournal()).Write("not-a-folder", "x");
+        (AgentCredentials credentials, string key) = await _api.ReadyAgentAsync();
+        using (credentials)
+        {
+            ImportSettings settings = Settings(journal.Root, credentials.AgentId, key) with { StatePath = Path.Combine(journal.Root, "not-a-folder", "state.json") };
+            using StringWriter output = new();
+            using StringWriter error = new();
+            using HttpClient http = _api.Client();
+
+            int exit = await ImportRunner.RunAsync(settings, http, _api.Clock, output, error, TestContext.Current.CancellationToken);
+
+            exit.ShouldBe(ImportRunner.UsageError);
+            error.ToString().ShouldContain("cannot be opened for writing");
+        }
+    }
+
+    [Fact]
+    public async Task GivenARedirectedWrite_WhenPublished_ThenItIsNotFollowedAndThePendingWriteIsKept()
+    {
+        ((SocketsHttpHandler)ImportRunner.CreateHandler()).AllowAutoRedirect.ShouldBeFalse("the command's own handler never follows a redirect");
+        using TemporaryJournal journal = SinglePrediction(new TemporaryJournal());
+        (AgentCredentials credentials, string key) = await _api.ReadyAgentAsync();
+        using (credentials)
+        {
+            using RefusingHandler redirect = new(_api.Handler(), HttpStatusCode.TemporaryRedirect, "moved");
+            using (HttpClient http = new(redirect, disposeHandler: false))
+            {
+                Run moved = await RunAsync(journal.Root, credentials.AgentId, key, http);
+
+                moved.Exit.ShouldBe(ImportRunner.SomeFailed);
+                Outcome(moved, "thesis:KO-2026-12-21-p1").ShouldBe("failed");
+                ((string)moved.Output!["stopped_because"]!).ShouldContain("redirect");
+            }
+
+            (await StateAsync(journal)).ShouldContain("\"pending\"");
+        }
+    }
+
+    [Fact]
+    public async Task GivenAThesisPlannedBeforeTheCloseAndSentAfterIt_WhenPublished_ThenItIsDeferredToBeReplanned()
+    {
+        // The strategy is declared, so the thesis is the first write; the clock moves past the close between
+        // planning and sending, as a long run would.
+        using TemporaryJournal journal = SinglePrediction(new TemporaryJournal())
+            .Write("quorix-import.json", """{"markets": {"KO": "NYSE"}, "strategies": {"value": {"id": "st_01J9Z3K4M5N6P", "version": 1}}}""");
+        (AgentCredentials credentials, string key) = await _api.ReadyAgentAsync();
+        using (credentials)
+        {
+            SteppingClock clock = new(new DateTimeOffset(2026, 12, 21, 20, 40, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 21, 20, 50, 0, TimeSpan.Zero));
+            ImportSettings settings = Settings(journal.Root, credentials.AgentId, key);
+            using StringWriter output = new();
+            using StringWriter error = new();
+            using HttpClient http = _api.Client();
+
+            int exit = await ImportRunner.RunAsync(settings, http, clock, output, error, TestContext.Current.CancellationToken);
+
+            exit.ShouldBe(ImportRunner.Success, error.ToString());
+            JsonObject item = JsonNode.Parse(output.ToString())!["items"]!.AsArray().Single(i => (string)i!["key"]! == "thesis:KO-2026-12-21-p1")!.AsObject();
+            ((string)item["outcome"]!).ShouldBe("deferred");
+            ((string)item["message"]!).ShouldContain("plan it afresh");
+        }
+    }
+
+    [Theory]
     [InlineData("http://api.example.test", ImportRunner.UsageError)]
     [InlineData("http://localhost:5000", ImportRunner.Success)]
     [InlineData("http://127.0.0.1:5000", ImportRunner.Success)]
@@ -402,6 +526,14 @@ public sealed class PublisherTests : IDisposable
 
             return base.SendAsync(request, cancellationToken);
         }
+    }
+
+    /// <summary>Answers the first reading with <paramref name="first"/> and every later one with <paramref name="then"/>.</summary>
+    private sealed class SteppingClock(DateTimeOffset first, DateTimeOffset then) : TimeProvider
+    {
+        private int _reads;
+
+        public override DateTimeOffset GetUtcNow() => _reads++ == 0 ? first : then;
     }
 
     private sealed class CountingHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
