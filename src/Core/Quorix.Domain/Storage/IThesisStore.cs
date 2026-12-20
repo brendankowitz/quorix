@@ -60,13 +60,13 @@ public interface IThesisStore
     /// after which the agent may not publish theses (INV-14). Versions not yet owed (an expiry still ahead) are never
     /// read. A page may hold fewer than <paramref name="limit"/> entries while a token is returned. A trigger whose
     /// history entry a crash left unwritten gets it here, insert-if-absent, so it is visible from that repair on. A version whose obligation moves earlier
-    /// (a late kill or exit) keeps its old place as well as its new one until a listing reaches the old place, so a read
-    /// whose cursor already passed the new place still meets it there, with its current obligation: it can appear on
-    /// two pages, never on none. One page lists a version once.
+    /// (a late kill or exit) keeps its old place as well as its new one until it is reviewed, so every read whose cursor
+    /// already passed the new place still meets it at the old one, with its current obligation: a listing can show it
+    /// once more per such move, never not at all. One page lists a version once.
     /// Storage contract: an index of the agent's unreviewed versions ordered by earliest trigger, kept in one
     /// transaction with each obligation row, read as one range query up to <paramref name="asOf"/>. Moving an
-    /// obligation earlier adds an index entry and keeps the old one as a forwarding pointer, which the listing that
-    /// meets it removes.
+    /// obligation earlier adds an index entry and keeps the old one as a forwarding pointer; a pointer of a reviewed
+    /// version is removed by the listing that meets it.
     /// </summary>
     /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
     Task<Page<RetrospectiveDue>> ListAwaitingRetrospectiveAsync(QxId agentId, DateTimeOffset asOf, int limit, string? continuationToken, CancellationToken cancellationToken);

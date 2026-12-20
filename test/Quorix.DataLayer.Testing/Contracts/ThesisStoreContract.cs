@@ -348,10 +348,10 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
-    public async Task GivenALateKillMovesAnUnlistedVersionBehindTheCursor_WhenTheListingContinues_ThenTheVersionIsStillListed()
+    public async Task GivenALateKillMovesAVersionBehindOneReadersCursor_WhenAnotherReaderPassesItsOldPlaceFirst_ThenTheFirstReaderStillListsIt()
     {
-        // Arrange: three versions owed from expiries on days 10, 15 and 20, listed one a page; after the first page,
-        // a kill moves the last version's obligation to day 5, behind where the listing stands.
+        // Arrange: three versions owed from expiries on days 10, 15 and 20. Reader A reads one page and stops at day 10;
+        // then a kill moves the last version's obligation to day 5, behind A; then reader B reads everything, past day 20.
         QxId agent = Samples.NewId();
         Thesis first = Samples.Thesis(agent) with { ExpiresAt = Samples.Now.AddDays(10) };
         Thesis second = Samples.Thesis(agent) with { ExpiresAt = Samples.Now.AddDays(15) };
@@ -363,34 +363,40 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
 
         DateTimeOffset asOf = Samples.Now.AddDays(30);
         Page<RetrospectiveDue> page = await Store.ListAwaitingRetrospectiveAsync(agent, asOf, 1, null, Ct);
-        List<RetrospectiveDue> listed = [.. page.Items];
+        List<RetrospectiveDue> readerA = [.. page.Items];
         RetrospectiveDue killed = new(moved.Ref, RetroTrigger.KillCriterionMet, Samples.Now.AddDays(5));
         await Store.TryRecordResolutionAsync(new ClaimResolution(moved.KillCriteria.Single().Id, moved.Ref, Verdict.Supported, killed.OwedSince, null, null), Ct);
+        IReadOnlyList<RetrospectiveDue> readerB = await Store.AllAwaitingAsync(agent, asOf, Ct);
 
         // Act
         string? token = page.ContinuationToken;
         for (int pages = 0; token is not null && pages < 10; pages++)
         {
             page = await Store.ListAwaitingRetrospectiveAsync(agent, asOf, 1, token, Ct);
-            listed.AddRange(page.Items);
+            readerA.AddRange(page.Items);
             token = page.ContinuationToken;
         }
 
-        IReadOnlyList<RetrospectiveDue> afresh = await Store.AllAwaitingAsync(agent, asOf, Ct);
+        await Storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(moved.Ref, agent), Samples.Hash("r"), Ct);
+        IReadOnlyList<RetrospectiveDue> afterReview = await Store.AllAwaitingAsync(agent, asOf, Ct);
+        IReadOnlyList<RetrospectiveDue> again = await Store.AllAwaitingAsync(agent, asOf, Ct);
 
         // Assert
-        listed.ShouldBe(
+        readerA.ShouldBe(
         [
             new RetrospectiveDue(first.Ref, RetroTrigger.Expiry, first.ExpiresAt),
             new RetrospectiveDue(second.Ref, RetroTrigger.Expiry, second.ExpiresAt),
             killed,
-        ], "the moved version is met at its old place, with its current obligation");
-        afresh.ShouldBe(
+        ], "the moved version is met at its old place, with its current obligation, though reader B passed it first");
+        readerB.ShouldBe(
         [
             killed,
             new RetrospectiveDue(first.Ref, RetroTrigger.Expiry, first.ExpiresAt),
             new RetrospectiveDue(second.Ref, RetroTrigger.Expiry, second.ExpiresAt),
-        ], "a listing that reached the old place removed it, so the next lists the version once");
+            killed,
+        ], "a full read meets the version at its new place and once more at its one pointer");
+        afterReview.ShouldNotContain(d => d.Thesis == moved.Ref, "a reviewed version owes nothing, wherever it is met");
+        again.ShouldBe(afterReview);
     }
 
     [Fact]

@@ -105,30 +105,26 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         {
             HashSet<VersionRef> reviewed = [.. _db.Retrospectives.Values.Select(r => r.Retrospective.Thesis)];
             _db.ObligationPointers.RemoveWhere(p => reviewed.Contains(p.Thesis));
-            List<(string, (RetrospectiveDue Due, (VersionRef, DateTimeOffset)? Pointer))> due = [.. _db.Theses.Values
+            List<(string, RetrospectiveDue)> due = [.. _db.Theses.Values
                 .SelectMany(v => v.Values)
                 .Select(v => v.Thesis)
                 .Where(t => t.AgentId == agentId && !reviewed.Contains(t.Ref))
                 .Select(t => Owed(t, asOf))
                 .OfType<RetrospectiveDue>()
-                .Select(d => (DueKey(d.OwedSince, d.Thesis), (d, ((VersionRef, DateTimeOffset)?)null)))];
-            foreach ((VersionRef thesis, DateTimeOffset owedSince) pointer in _db.ObligationPointers.Where(p => p.OwedSince <= asOf))
+                .Select(d => (DueKey(d.OwedSince, d.Thesis), d))];
+            foreach ((VersionRef thesis, DateTimeOffset owedSince) in _db.ObligationPointers.Where(p => p.OwedSince <= asOf))
             {
-                if (Find(pointer.thesis.Id, pointer.thesis.Version) is { } stored && stored.AgentId == agentId && Owed(stored, asOf) is { } current)
+                // A forwarding pointer: listed at its old place too, with the current obligation, until reviewed.
+                if (Find(thesis.Id, thesis.Version) is { } stored && stored.AgentId == agentId && Owed(stored, asOf) is { } current)
                 {
-                    due.Add((DueKey(pointer.owedSince, pointer.thesis), (current, pointer)));
+                    due.Add((DueKey(owedSince, thesis), current));
                 }
             }
 
-            Page<(RetrospectiveDue Due, (VersionRef, DateTimeOffset)? Pointer)> page = Paging.Read($"awaiting:{agentId}", due, limit, continuationToken);
+            Page<RetrospectiveDue> page = Paging.Read($"awaiting:{agentId}", due, limit, continuationToken);
             List<RetrospectiveDue> listed = [];
-            foreach ((RetrospectiveDue owed, (VersionRef, DateTimeOffset)? pointer) in page.Items)
+            foreach (RetrospectiveDue owed in page.Items)
             {
-                if (pointer is { } met)
-                {
-                    _db.ObligationPointers.Remove(met);
-                }
-
                 if (!listed.Exists(d => d.Thesis == owed.Thesis))
                 {
                     listed.Add(owed);

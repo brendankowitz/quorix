@@ -114,6 +114,10 @@ public sealed partial class RebuildAggregatesHandler(
         Versioned<string?>? saved = await checkpoints.GetAsync(Job, cancellationToken);
         run.Version = saved?.Version;
         Position at = Position.Decode(saved?.Value) ?? Position.Start;
+
+        // The totals of the executions before this one in the same rebuild; a new rebuild starts them at zero.
+        run.PriorProcessed = at.Processed;
+        run.PriorFailed = at.Failed;
         if (at == Position.Start)
         {
             // A new rebuild: saved before anything is cleared, so a run that stops while clearing resumes clearing.
@@ -144,7 +148,7 @@ public sealed partial class RebuildAggregatesHandler(
                 // Done: the next run is a new rebuild. Publishing stays paused until the operator resumes it.
                 await HoldLeaseAsync(run, cancellationToken);
                 await checkpoints.SaveAsync(Job, null, run.Version, cancellationToken);
-                LogFinished(logger, run.Processed, run.Failed);
+                LogFinished(logger, run.PriorProcessed + run.Processed, run.PriorFailed + run.Failed);
                 return QxResult.Success(new JobRun(run.Processed, Finished: true));
             }
 
@@ -480,7 +484,8 @@ public sealed partial class RebuildAggregatesHandler(
     private async Task SaveAsync(Run run, Position at, CancellationToken cancellationToken)
     {
         await HoldLeaseAsync(run, cancellationToken);
-        ConditionalWriteResult result = await checkpoints.SaveAsync(Job, at.Encode(), run.Version, cancellationToken);
+        Position totals = at with { Processed = run.PriorProcessed + run.Processed, Failed = run.PriorFailed + run.Failed };
+        ConditionalWriteResult result = await checkpoints.SaveAsync(Job, totals.Encode(), run.Version, cancellationToken);
         run.Version = result.Status == ConditionalWriteStatus.Updated
             ? result.Version
             : throw new LeaseLostException();
@@ -494,7 +499,9 @@ public sealed partial class RebuildAggregatesHandler(
     /// or context list), and whether a link of it conflicted so far (<see cref="Bad"/>). In a learning's context step,
     /// <see cref="InnerSize"/> and <see cref="InnerSkip"/> place the context page, <see cref="Hash"/> is the context in
     /// progress, and <see cref="Lookup"/> and <see cref="LookupToken"/> place the lookup of its first counted row. In the
-    /// clear phase, <see cref="Outer"/> is the clearing's token.
+    /// clear phase, <see cref="Outer"/> is the clearing's token. A saved position also holds the rebuild's totals so far,
+    /// over every execution (<see cref="Processed"/> items and <see cref="Failed"/> not settled), which the finishing log
+    /// line reports; only the save sets them.
     /// </summary>
     internal sealed record Position(
         string Phase,
@@ -510,7 +517,9 @@ public sealed partial class RebuildAggregatesHandler(
         int InnerSkip = 0,
         string? Hash = null,
         int Lookup = 0,
-        string? LookupToken = null)
+        string? LookupToken = null,
+        int Processed = 0,
+        int Failed = 0)
     {
         public const string Clear = "clear";
         public const string Theses = "theses";
@@ -543,7 +552,7 @@ public sealed partial class RebuildAggregatesHandler(
 
             try
             {
-                return JsonSerializer.Deserialize<Position>(saved) is { Phase: Clear or Theses or Learnings, Size: >= 0, Skip: >= 0, Step: >= 0 and <= ContextsStep, Index: >= 0, InnerSize: >= 0, InnerSkip: >= 0, Lookup: >= NoLookup and <= ContradictLookup + 1 } position
+                return JsonSerializer.Deserialize<Position>(saved) is { Phase: Clear or Theses or Learnings, Size: >= 0, Skip: >= 0, Step: >= 0 and <= ContextsStep, Index: >= 0, InnerSize: >= 0, InnerSkip: >= 0, Lookup: >= NoLookup and <= ContradictLookup + 1, Processed: >= 0, Failed: >= 0 } position
                     ? position
                     : null;
             }
@@ -569,6 +578,11 @@ public sealed partial class RebuildAggregatesHandler(
         public int Pages { get; set; }
 
         public int Failed { get; set; }
+
+        // The rebuild's totals saved by the executions before this one.
+        public int PriorProcessed { get; set; }
+
+        public int PriorFailed { get; set; }
 
         public int Cleared { get; set; }
 
@@ -602,6 +616,6 @@ public sealed partial class RebuildAggregatesHandler(
     [LoggerMessage(EventId = 3036, Level = LogLevel.Information, Message = "Aggregates rebuild: cleared {Cleared} aggregate rows; recomputing from the source rows.")]
     private static partial void LogCleared(ILogger logger, int cleared);
 
-    [LoggerMessage(EventId = 3037, Level = LogLevel.Warning, Message = "Aggregates rebuild finished: {Processed} theses and learnings, {Failed} not settled (logged above). Publishing is still paused; resume it with job publishing-resume.")]
+    [LoggerMessage(EventId = 3037, Level = LogLevel.Warning, Message = "Aggregates rebuild finished: {Processed} theses and learnings, {Failed} not settled (logged above, across every execution of this rebuild). Publishing is still paused; resume it with job publishing-resume.")]
     private static partial void LogFinished(ILogger logger, int processed, int failed);
 }

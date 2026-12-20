@@ -23,7 +23,7 @@ namespace Quorix.Application.Features.Jobs;
 /// <see cref="RebuildAggregatesHandler.MaxPagesPerRun"/> storage pages, so a rerun resumes where the last stopped, inside
 /// a large thesis or learning too (a step may be done twice: every step is idempotent). Once the walk completes the
 /// position is cleared, so the next run starts over with a fresh clear. An item that fails on its own data, or whose
-/// writes did not settle, is logged (events 3023, 3024, 3034) and counted in the finishing log line; fix it and run the
+/// writes did not settle, is logged (events 3023, 3024, 3034) and counted in the finishing log line, over every execution of the rebuild (the totals are saved with the position); fix it and run the
 /// rebuild again.
 /// <para>
 /// One execution at a time: each takes an exclusive lease (<see cref="Domain.Storage.IMaintenanceStore.TryHoldRebuildLeaseAsync"/>)

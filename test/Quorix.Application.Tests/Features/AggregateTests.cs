@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Autofac;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Configuration;
 using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
@@ -624,6 +625,68 @@ public sealed class AggregateTests
         evidence.CountedReads.ShouldBe(26, "a resumed lookup continues from its saved token");
         host.Learnings.States.Single(s => s.LearningId == learningId && s.Context.Hash == weeks.Hash).Status.ShouldBe(incremental.Status);
         host.Learnings.States.Single(s => s.LearningId == learningId && s.Context.Hash == weeks.Hash).ContradictingCount.ShouldBe(incremental.ContradictingCount);
+    }
+
+    [Fact]
+    public async Task GivenAnItemFailsInAnExecutionThatStopsAtItsBudget_WhenALaterExecutionFinishes_ThenTheFinishingLineCountsThatFailure()
+    {
+        // Arrange: two learnings, the first state read of the rebuild fails, and an item budget so small that the
+        // execution that meets the failure stops before the other learning is rebuilt.
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(Catalog);
+            b.RegisterInstance(new RebuildLimits(MaxItems: 1, MaxPages: RebuildAggregatesHandler.MaxPagesPerRun, ClearPageSize: 1_000));
+            b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>();
+        });
+        await AgentReadTests.AdoptedLearningAsync(host);
+        await AgentReadTests.AdoptedLearningAsync(host);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        int failedInRun = -1;
+        List<JobRun> runs = [];
+        host.Learnings.BeforeNextGetState = () =>
+        {
+            failedInRun = runs.Count;
+            throw new InvalidOperationException("The learning's state could not be read.");
+        };
+
+        // Act
+        do
+        {
+            QxResult<JobRun> run = await host.SendAsync(new RebuildAggregates());
+            run.IsSuccess.ShouldBeTrue(run.Error?.ToString());
+            runs.Add(run.Value);
+        }
+        while (!runs[^1].Finished && runs.Count < 50);
+
+        // Assert
+        runs[^1].Finished.ShouldBeTrue();
+        failedInRun.ShouldBeGreaterThanOrEqualTo(0);
+        failedInRun.ShouldBeLessThan(runs.Count - 1, "the failure was met by an execution before the one that finished");
+        logger.Entries.ShouldContain(e => e.EventId.Id == 3024);
+        logger.Entries.Single(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled");
+    }
+
+    [Fact]
+    public async Task GivenAFinishedRebuildThatCountedAFailure_WhenANewRebuildRuns_ThenItsFinishingLineStartsCountingAgain()
+    {
+        // Arrange
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(Catalog);
+            b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>();
+        });
+        await AgentReadTests.AdoptedLearningAsync(host);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        host.Learnings.BeforeNextGetState = () => throw new InvalidOperationException("The learning's state could not be read.");
+        (await host.SendAsync(new RebuildAggregates())).Value.Finished.ShouldBeTrue();
+
+        // Act
+        (await host.SendAsync(new RebuildAggregates())).Value.Finished.ShouldBeTrue();
+
+        // Assert
+        logger.Entries.Where(e => e.EventId.Id == 3037).Select(e => e.Message.Contains(", 1 not settled", StringComparison.Ordinal)).ShouldBe([true, false]);
     }
 
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));

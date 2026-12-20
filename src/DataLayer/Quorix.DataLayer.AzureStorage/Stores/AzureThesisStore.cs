@@ -510,7 +510,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
     /// <summary>
     /// Sets a trigger time on the version's <c>ByAgent</c> row, keeping the earliest time under concurrent
     /// writers, and adds its obligation index row at the new earliest time in the same transaction, keeping the old
-    /// index row as a forwarding pointer until a listing meets it. It never sets the recorded flag:
+    /// index row as a forwarding pointer until the version is reviewed. It never sets the recorded flag:
     /// that follows the history row (<see cref="MarkRecordedAsync"/>).
     /// </summary>
     private async Task MergeEarliestAsync(VersionRef thesis, QxId agentId, string property, long ticks, CancellationToken cancellationToken)
@@ -537,7 +537,8 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             ];
 
             // A row at an earlier key is added and the old one kept, as a forwarding pointer: a listing whose cursor
-            // already passed the new key still meets the version at the old one, which that listing then removes.
+            // already passed the new key still meets the version at the old one. One pointer per move, removed once the
+            // version is reviewed.
             if (await _tables.ByAgent.TrySubmitAsync(actions, cancellationToken))
             {
                 return;
@@ -582,6 +583,12 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         if (await IsReviewedAsync(thesis, cancellationToken))
         {
             await ObligationIndex.RemoveAsync(_tables.ByAgent, row, cancellationToken);
+            if (index is not null)
+            {
+                // A forwarding pointer of the reviewed version, removed like any stray index row.
+                await _tables.ByAgent.DeleteIfUnchangedAsync(index, cancellationToken);
+            }
+
             return null;
         }
 
@@ -591,15 +598,11 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             await MarkRecordedAsync(row.PartitionKey, row.RowKey, property, cancellationToken);
         }
 
-        if (index is not null && ObligationIndex.Earliest(row) is { } earliest && index.RowKey != StorageKeys.ObligationRow(earliest, thesis))
-        {
-            // A forwarding pointer: the row a late trigger left at the old key when it added one at an earlier key. This
-            // scan may have passed the new key before it was written, so the version is listed here with its current
-            // obligation rather than assumed listed there; a reader that met it there too sees it twice, never not at
-            // all. The pointer has done its job once a listing meets it.
-            await _tables.ByAgent.DeleteIfUnchangedAsync(index, cancellationToken);
-        }
-
+        // An index row at another key than the version's earliest trigger is a forwarding pointer, the row a late trigger
+        // left at the old key when it added one at an earlier key. Any reader's scan may have passed the new key before it
+        // was written, so the version is listed here too, with its current obligation, and the pointer is kept for the
+        // next reader until the version is reviewed (then the listing that meets it removes it, as any stray). A reader
+        // that met the version at both keys sees it twice, never not at all: once more per move.
         List<RetrospectiveDue> triggers = [];
         AddTrigger(triggers, thesis, RetroTrigger.Expiry, Values.OptionalTime(row, "x"), asOf);
         AddTrigger(triggers, thesis, RetroTrigger.KillCriterionMet, Values.OptionalTime(row, "k"), asOf);
