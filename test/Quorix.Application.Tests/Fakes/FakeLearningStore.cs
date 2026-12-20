@@ -14,6 +14,7 @@ internal sealed class FakeLearningStore : ILearningStore
     private readonly Dictionary<QxId, (Learning Learning, ContentHash Hash)> _learnings = [];
     private readonly Dictionary<(QxId, string), Versioned<LearningContextState>> _states = [];
     private readonly Dictionary<(QxId, QxId), EdgeType> _stances = [];
+    private int _idPageReads;
     private int _contextPages;
 
     public IReadOnlyCollection<LearningContextState> States { get { lock (_gate) { return [.. _states.Values.Select(v => v.Value)]; } } }
@@ -40,8 +41,12 @@ internal sealed class FakeLearningStore : ILearningStore
         }
     }
 
+    /// <summary>How many learning ID pages were read.</summary>
+    public int IdPageReads => Volatile.Read(ref _idPageReads);
+
     public Task<Page<QxId>> ListLearningIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref _idPageReads);
         lock (_gate)
         {
             return Task.FromResult(FakePaging.Read(_learnings.Keys.Select(id => (id.ToString(), id)), limit, continuationToken));

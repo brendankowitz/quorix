@@ -58,6 +58,31 @@ public sealed class EvidenceAndDigestTests
     }
 
     [Fact]
+    public async Task GivenARebuildThatLeftARetrospectiveLinkedBothWaysUncounted_WhenAVisibilityWalkReachesTheRetrospective_ThenItIsStillNotCounted()
+    {
+        // Arrange: the rebuild leaves no decision row for the retrospective linked both ways, so nothing in the tally
+        // tells a later decision path that it conflicts.
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        QxId proposedFrom = (await host.Learnings.GetAsync(learningId, Ct))!.DerivedFrom.Single();
+        await host.Edges.AddAsync(
+            new Edge(EdgeType.ContradictedBy, new NodeRef(NodeType.Learning, learningId), new NodeRef(NodeType.Retrospective, proposedFrom), host.Time.GetUtcNow(), null), Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        await RunUntilFinishedAsync(host, new RebuildAggregates());
+        LearningContextState rebuilt = host.Learnings.States.Single(s => s.LearningId == learningId);
+        QxId author = host.Content.Retrospectives.Single(r => r.Id == proposedFrom).AgentId;
+
+        // Act: a walk of the retrospective's author records the evidence of every learning linked to it again.
+        QxResult<JobRun> queued = await host.SendAsync(new QueueVisibilityRecompute(new NodeRef(NodeType.Agent, author)));
+        await host.DrainVisibilityAsync();
+
+        // Assert
+        queued.IsSuccess.ShouldBeTrue(queued.Error?.ToString());
+        (await host.LearningEvidence.GetDecisionAsync(learningId, proposedFrom, Ct)).ShouldBeNull("the opposing link is checked on every decision path, not only by the rebuild");
+        host.Learnings.States.Single(s => s.LearningId == learningId).SupportingCount.ShouldBe(rebuilt.SupportingCount);
+    }
+
+    [Fact]
     public async Task GivenAnOppositeEdgeWithNoDecisionYet_WhenTheRetrospectiveIsLinkedTheOtherWay_ThenTheLinkIsRefused()
     {
         // Arrange: a supporting edge written before decisions existed (the rebuild has not reached the learning).

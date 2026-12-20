@@ -164,16 +164,31 @@ public sealed class InMemoryDatabase
     internal Dictionary<QxId, QxId> NetworkSanctionLifts { get; } = [];
 
     // Every aggregate row. Call under the gate.
-    internal int ClearAggregateRows()
+    internal int AggregateRowCount =>
+        AgentTallies.Count + InstrumentAgentTallies.Count + InstrumentTallies.Count + Contributions.Count + Directions.Count + EvidenceDecisions.Count;
+
+    internal int ClearAggregateRows(int max)
     {
-        int cleared = AgentTallies.Count + InstrumentAgentTallies.Count + InstrumentTallies.Count + Contributions.Count + Directions.Count + EvidenceDecisions.Count;
-        AgentTallies.Clear();
-        InstrumentAgentTallies.Clear();
-        InstrumentTallies.Clear();
-        Contributions.Clear();
-        Directions.Clear();
-        EvidenceDecisions.Clear();
-        return cleared;
+        int deleted = 0;
+        deleted += Take(AgentTallies, max - deleted);
+        deleted += Take(InstrumentAgentTallies, max - deleted);
+        deleted += Take(InstrumentTallies, max - deleted);
+        deleted += Take(Contributions, max - deleted);
+        deleted += Take(Directions, max - deleted);
+        deleted += Take(EvidenceDecisions, max - deleted);
+        return deleted;
+
+        static int Take<TKey, TValue>(Dictionary<TKey, TValue> rows, int wanted)
+            where TKey : notnull
+        {
+            TKey[] keys = [.. rows.Keys.Take(Math.Max(wanted, 0))];
+            foreach (TKey key in keys)
+            {
+                rows.Remove(key);
+            }
+
+            return keys.Length;
+        }
     }
 
     /// <summary>A new concurrency token. Call under <see cref="Gate"/>.</summary>

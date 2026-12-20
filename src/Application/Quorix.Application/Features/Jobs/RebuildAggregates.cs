@@ -17,11 +17,14 @@ namespace Quorix.Application.Features.Jobs;
 /// and its derived-from and contradicted-by links) under each contributor's standing now, then refreshes the saved
 /// state of its own context and of every context it has evidence in.</item>
 /// </list>
-/// The position is saved after each page, and a run stops after <see cref="RebuildAggregatesHandler.MaxItemsPerRun"/>
-/// items or <see cref="RebuildAggregatesHandler.MaxPagesPerRun"/> pages, so a rerun resumes where the last stopped
-/// (an item may be done twice: every step is idempotent). Once the walk completes the position is cleared, so the
-/// next run starts over with a fresh clear. An item that fails on its own data, or whose writes did not settle, is
-/// logged (events 3023, 3024, 3034) and counted in the finishing log line; fix it and run the rebuild again.
+/// Clearing is a phase of its own, a page at a time. The position (phase, outer page, and the step inside an item a run
+/// stopped in) is saved after each page and whenever a run stops, and a run stops once it has done
+/// <see cref="RebuildAggregatesHandler.MaxItemsPerRun"/> units of item work or read
+/// <see cref="RebuildAggregatesHandler.MaxPagesPerRun"/> storage pages, so a rerun resumes where the last stopped, inside
+/// a large thesis or learning too (a step may be done twice: every step is idempotent). Once the walk completes the
+/// position is cleared, so the next run starts over with a fresh clear. An item that fails on its own data, or whose
+/// writes did not settle, is logged (events 3023, 3024, 3034) and counted in the finishing log line; fix it and run the
+/// rebuild again.
 /// <para>
 /// Deliberately not safe under live traffic: it deletes what writers maintain, so anything that writes the aggregates
 /// while it runs may be lost or counted against a cleared row. Pause publishing first and let the accepted and

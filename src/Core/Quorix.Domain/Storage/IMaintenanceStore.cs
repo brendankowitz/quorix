@@ -17,9 +17,11 @@ public interface IMaintenanceStore
     Task SetPublishingPausedAsync(bool paused, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Deletes up to about <paramref name="max"/> maintained aggregate rows (track-record tallies and contribution rows,
-    /// direction entries, learning evidence decisions, tallies and their rows) and returns how many it found to delete: 0
-    /// once none is left, so a caller repeats it until then. Not safe while anything writes the aggregates; call it only while publishing is paused.
+    /// Reads one storage page of maintained aggregate rows (track-record tallies and contribution rows, direction
+    /// entries, learning evidence decisions, tallies and their rows), at most <paramref name="max"/> of them, from
+    /// <paramref name="continuationToken"/> (null for the start), and deletes them. The page may be empty and still
+    /// carry a token. Repeat with the returned token until it is null: the scan has then reached the end, and every row
+    /// it passed is gone. Not safe while anything writes the aggregates; call it only while publishing is paused.
     /// </summary>
-    Task<int> ClearAggregatesAsync(int max, CancellationToken cancellationToken);
+    Task<AggregateClearing> ClearAggregatesAsync(int max, string? continuationToken, CancellationToken cancellationToken);
 }

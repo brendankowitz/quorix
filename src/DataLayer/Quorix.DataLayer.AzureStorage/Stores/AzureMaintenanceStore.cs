@@ -20,6 +20,9 @@ public sealed class AzureMaintenanceStore(StorageTables tables, TimeProvider? ti
     private const string PublishingRow = "publishing";
     private const int MaxActions = 100;
 
+    // Every row: partition keys are never empty.
+    private static readonly string EveryRow = TableClient.CreateQueryFilter($"PartitionKey gt {string.Empty}");
+
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
@@ -39,35 +42,32 @@ public sealed class AzureMaintenanceStore(StorageTables tables, TimeProvider? ti
         }
     }
 
-    public async Task<int> ClearAggregatesAsync(int max, CancellationToken cancellationToken)
+    public async Task<AggregateClearing> ClearAggregatesAsync(int max, string? continuationToken, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(max, 1);
 
-        // The first non-empty page from the start of the table: a scan may answer with empty pages that still carry a
-        // continuation, so those are followed rather than read as the end.
-        List<TableEntity> rows = [];
-        AsyncPageable<TableEntity> query = _tables.Aggregates.QueryAsync<TableEntity>(maxPerPage: max, select: ["PartitionKey", "RowKey"], cancellationToken: cancellationToken);
-        await foreach (Azure.Page<TableEntity> page in query.AsPages(pageSizeHint: max))
-        {
-            if (page.Values.Count > 0)
-            {
-                rows.AddRange(page.Values);
-                break;
-            }
-        }
-
-        foreach (IGrouping<string, TableEntity> partition in rows.GroupBy(r => r.PartitionKey, StringComparer.Ordinal))
+        // One service page of the whole table. A scan across partitions may answer with an empty page that still
+        // carries a token; the caller follows it, page by page. Deleting the rows of a page does not move the token,
+        // which points past them.
+        Domain.Storage.Page<TableEntity> page = await _tables.Aggregates.QueryFilteredPageAsync(EveryRow, "aggregates-clear", max, continuationToken, cancellationToken);
+        foreach (IGrouping<string, TableEntity> partition in page.Items.GroupBy(r => r.PartitionKey, StringComparer.Ordinal))
         {
             foreach (TableEntity[] chunk in partition.Chunk(MaxActions))
             {
-                // Unconditional: nothing else writes while publishing is paused, and a row already gone only fails this
-                // transaction, whose rows the next call reads again.
-                await _tables.Aggregates.TrySubmitAsync(
-                    [.. chunk.Select(r => new TableTransactionAction(TableTransactionActionType.Delete, new TableEntity(r.PartitionKey, r.RowKey), ETag.All))],
-                    cancellationToken);
+                // Unconditional: nothing else writes while publishing is paused. A transaction fails as a whole when one
+                // of its rows is already gone, so its rows are then deleted one by one: the scan does not pass them again.
+                if (!await _tables.Aggregates.TrySubmitAsync(
+                        [.. chunk.Select(r => new TableTransactionAction(TableTransactionActionType.Delete, new TableEntity(r.PartitionKey, r.RowKey), ETag.All))],
+                        cancellationToken))
+                {
+                    foreach (TableEntity row in chunk)
+                    {
+                        await _tables.Aggregates.DeleteIfExistsAsync(row.PartitionKey, row.RowKey, cancellationToken);
+                    }
+                }
             }
         }
 
-        return rows.Count;
+        return new AggregateClearing(page.Items.Count, page.ContinuationToken);
     }
 }

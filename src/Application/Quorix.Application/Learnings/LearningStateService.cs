@@ -39,6 +39,7 @@ public sealed partial class LearningStateService(
     ILearningStore learnings,
     ILearningEvidenceStore evidence,
     IContentStore content,
+    IEdgeStore edges,
     StandingReader standing,
     IEnforcementStore enforcement,
     IVisibilityOutbox outbox,
@@ -78,6 +79,15 @@ public sealed partial class LearningStateService(
     {
         ArgumentNullException.ThrowIfNull(learning);
         ArgumentNullException.ThrowIfNull(retrospective);
+        if (await LinkedBothWaysAsync(learning, retrospective, stance, cancellationToken))
+        {
+            // Every decision path comes here (the link, the proposal's projection, the visibility walk and the
+            // rebuild), so a retrospective linked both ways is never counted by any of them, even once no decision
+            // row is left for the store to compare against.
+            LogIntegrityAlert(logger, learning.Id, retrospective.Context.Hash, retrospective.Id);
+            return QxResult.Failure<Context>(QxError.DataIntegrity("This learning's evidence is inconsistent in storage; operators have been alerted. Try again later."));
+        }
+
         (bool Counted, long Generation) decision = await DecideAsync(retrospective, cancellationToken);
         bool settled = false;
         for (int round = 0; round < MaxDecisionRounds && !settled; round++)
@@ -119,15 +129,17 @@ public sealed partial class LearningStateService(
         return QxResult.Success(retrospective.Context);
     }
 
-    /// <summary>
-    /// Raises the evidence integrity alert (event 3001) for a retrospective the learning's stored links count both ways
-    /// (found by the aggregates rebuild, which then leaves the learning's state as it is).
-    /// </summary>
-    public void ReportInconsistent(Learning learning, Retrospective retrospective)
+    // True when the learning is linked to the retrospective with the other stance as well: an opposite edge, or, for a
+    // contradiction, the learning's own DerivedFrom (which its projection records as support without an edge).
+    private async Task<bool> LinkedBothWaysAsync(Learning learning, Retrospective retrospective, EdgeType stance, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(learning);
-        ArgumentNullException.ThrowIfNull(retrospective);
-        LogIntegrityAlert(logger, learning.Id, retrospective.Context.Hash, retrospective.Id);
+        if (stance == EdgeType.ContradictedBy && learning.DerivedFrom.Contains(retrospective.Id))
+        {
+            return true;
+        }
+
+        EdgeType opposite = stance == EdgeType.DerivedFrom ? EdgeType.ContradictedBy : EdgeType.DerivedFrom;
+        return await edges.GetAsync(opposite, new NodeRef(NodeType.Learning, learning.Id), new NodeRef(NodeType.Retrospective, retrospective.Id), cancellationToken) is not null;
     }
 
     /// <summary>

@@ -41,7 +41,7 @@ public abstract class MaintenanceStoreContract
     }
 
     [Fact]
-    public async Task GivenAggregatesOfEveryKind_WhenClearedInSmallCallsUntilNoneIsFound_ThenEveryAggregateIsGoneAndThePauseIsKept()
+    public async Task GivenAggregatesOfEveryKind_WhenClearedPageByPageUntilNoTokenIsLeft_ThenEveryAggregateIsGoneAndThePauseIsKept()
     {
         // Arrange: track records on an agent and an instrument, a direction entry and counted evidence, over more
         // rows than one call clears.
@@ -63,19 +63,24 @@ public abstract class MaintenanceStoreContract
         await stores.Maintenance.SetPublishingPausedAsync(true, Ct);
 
         // Act
-        List<int> found = [];
-        for (int call = 0; call < 50; call++)
+        List<int> deleted = [];
+        string? token = null;
+        for (int call = 0; call < 200; call++)
         {
-            found.Add(await stores.Maintenance.ClearAggregatesAsync(3, Ct));
-            if (found[^1] == 0)
+            AggregateClearing page = await stores.Maintenance.ClearAggregatesAsync(3, token, Ct);
+            deleted.Add(page.Deleted);
+            token = page.ContinuationToken;
+            if (token is null)
             {
                 break;
             }
         }
 
         // Assert
-        found[^1].ShouldBe(0, "clearing ends with a call that finds nothing");
-        found.Sum().ShouldBeGreaterThanOrEqualTo(4);
+        token.ShouldBeNull("clearing ends with a page that has no token");
+        deleted.ShouldAllBe(d => d <= 3, "a page holds at most the rows asked for");
+        deleted.Count.ShouldBeGreaterThan(1, "more rows than one page were cleared, following the token");
+        deleted.Sum().ShouldBeGreaterThanOrEqualTo(4);
         (await stores.TrackRecords.GetAgentAsync(agent, Ct)).ShouldBe(ResolutionTally.Empty);
         (await stores.TrackRecords.GetInstrumentAsync(Ko, Ct)).ShouldBe(ResolutionTally.Empty);
         (await stores.Directions.GetOwnerAsync(Ko, owner, Ct)).ShouldBe(OwnerDirections.None);

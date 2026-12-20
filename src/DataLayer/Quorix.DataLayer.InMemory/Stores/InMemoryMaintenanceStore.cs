@@ -27,13 +27,14 @@ public sealed class InMemoryMaintenanceStore(InMemoryDatabase database) : IMaint
         }
     }
 
-    public Task<int> ClearAggregatesAsync(int max, CancellationToken cancellationToken)
+    public Task<AggregateClearing> ClearAggregatesAsync(int max, string? continuationToken, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(max, 1);
         lock (_db.Gate)
         {
-            // All at once: the bound only limits the work of one call in the Azure adapter.
-            return Task.FromResult(_db.ClearAggregateRows());
+            // Every call deletes from the start, so the token only says that rows may remain.
+            int deleted = _db.ClearAggregateRows(max);
+            return Task.FromResult(new AggregateClearing(deleted, _db.AggregateRowCount > 0 ? "more" : null));
         }
     }
 }

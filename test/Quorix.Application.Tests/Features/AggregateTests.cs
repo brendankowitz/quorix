@@ -271,7 +271,7 @@ public sealed class AggregateTests
         string incremental = await SnapshotAsync(host, agents, owner, learning, weeks);
 
         // Act: dropped first, so the test sees that the rebuild restores something, then rebuilt (it clears again).
-        while (await host.Maintenance.ClearAggregatesAsync(100, Ct) > 0)
+        for (string? token = null; (token = (await host.Maintenance.ClearAggregatesAsync(100, token, Ct)).ContinuationToken) is not null;)
         {
         }
 
@@ -373,11 +373,152 @@ public sealed class AggregateTests
         int firstReads = host.Theses.IdPageReads - before;
         JobRun second = (await host.SendAsync(new RebuildAggregates())).Value;
 
-        // Assert: the first run reads its bound of pages and saves its position; the second resumes past them.
+        // Assert: the first run reads its bound of pages, the clearing's one included, and saves its position; the
+        // second resumes past them.
         first.Finished.ShouldBeFalse();
-        firstReads.ShouldBe(RebuildAggregatesHandler.MaxPagesPerRun);
+        firstReads.ShouldBe(RebuildAggregatesHandler.MaxPagesPerRun - 1);
         second.Finished.ShouldBeTrue();
         second.Processed.ShouldBeGreaterThanOrEqualTo(host.Theses.AllVersions.Select(t => t.Id).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task GivenExactlyTheItemBoundOfThesesAndFiftyLearnings_WhenTheRebuildRuns_ThenTheFirstRunStopsAtTheBoundWithTheLearningsPending()
+    {
+        // Arrange: single-version theses up to exactly the item bound, and 50 learnings.
+        using TestHost host = CatalogHost();
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
+        for (int i = 1; i < 50; i++)
+        {
+            await host.Learnings.PublishAsync(learning with { Id = TestHost.NewId() }, ContentHash.Of("{}"u8), Ct);
+        }
+
+        Thesis template = host.Theses.AllVersions.First();
+        while (host.Theses.AllVersions.Count < RebuildAggregatesHandler.MaxItemsPerRun)
+        {
+            await host.Theses.PublishAsync(template with { Id = TestHost.NewId(), Version = 1 }, ContentHash.Of("{}"u8), Ct);
+        }
+
+        int theses = host.Theses.AllVersions.Select(t => t.Id).Distinct().Count();
+        LearningEvidenceTally? incremental = await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        int learningPages = host.Learnings.IdPageReads;
+        JobRun first = (await host.SendAsync(new RebuildAggregates())).Value;
+        int learningPagesInFirst = host.Learnings.IdPageReads - learningPages;
+        LearningEvidenceTally? afterFirst = await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct);
+        JobRun second = (await host.SendAsync(new RebuildAggregates())).Value;
+
+        // Assert: the bound is reached exactly at the last thesis, so the learnings are left for the next run.
+        host.Theses.AllVersions.Count.ShouldBe(RebuildAggregatesHandler.MaxItemsPerRun, "one unit of item work per version");
+        first.Finished.ShouldBeFalse();
+        first.Processed.ShouldBe(theses);
+        learningPagesInFirst.ShouldBe(0, "the learnings phase does not start once the item bound is reached");
+        afterFirst.ShouldBeNull("the learnings' evidence is not rebuilt yet");
+        second.Finished.ShouldBeTrue();
+        second.Processed.ShouldBe(50);
+        (await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct)).ShouldBe(incremental);
+    }
+
+    [Fact]
+    public async Task GivenThePageBoundReachedAtTheEndOfTheTheses_WhenTheRebuildRuns_ThenTheLearningsPhaseStartsOnlyInTheNextRun()
+    {
+        // Arrange: one clearing page and one page of theses use up the page bound.
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(Catalog);
+            b.RegisterInstance(new RebuildLimits(RebuildAggregatesHandler.MaxItemsPerRun, MaxPages: 2, ClearPageSize: 1_000));
+        });
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
+        LearningEvidenceTally? incremental = await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        int learningPages = host.Learnings.IdPageReads;
+        JobRun first = (await host.SendAsync(new RebuildAggregates())).Value;
+        int learningPagesInFirst = host.Learnings.IdPageReads - learningPages;
+        await RunUntilFinishedAsync(host, new RebuildAggregates());
+
+        // Assert
+        first.Finished.ShouldBeFalse();
+        first.Processed.ShouldBe(host.Theses.AllVersions.Select(t => t.Id).Distinct().Count());
+        learningPagesInFirst.ShouldBe(0, "a run whose page bound is used up does not read the next phase's first page");
+        (await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct)).ShouldBe(incremental);
+    }
+
+    [Fact]
+    public async Task GivenALearningWithMoreLinksThanOneRunWorksThrough_WhenTheRebuildRunsRepeatedly_ThenEachRunResumesInsideItAndEveryLinkIsReadOnce()
+    {
+        // Arrange: a learning with more linked retrospectives (most of them gone) than one run's item bound.
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(Catalog);
+            b.RegisterInstance(new RebuildLimits(MaxItems: 10, RebuildAggregatesHandler.MaxPagesPerRun, ClearPageSize: 1_000));
+        });
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
+        NodeRef from = new(NodeType.Learning, learningId);
+        for (int i = 0; i < 35; i++)
+        {
+            await host.Edges.AddAsync(new Edge(EdgeType.DerivedFrom, from, new NodeRef(NodeType.Retrospective, TestHost.NewId()), host.Time.GetUtcNow(), null), Ct);
+        }
+
+        int links = host.Edges.All.Count(e => e.From == from);
+        LearningEvidenceTally? incremental = await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        int listed = host.Edges.OutgoingListed;
+        List<JobRun> runs = [];
+        do
+        {
+            runs.Add((await host.SendAsync(new RebuildAggregates())).Value);
+        }
+        while (!runs[^1].Finished && runs.Count < 50);
+
+        // Assert: a restart of the learning in each run would list its first links again, and never finish.
+        runs[^1].Finished.ShouldBeTrue();
+        runs.Count.ShouldBeGreaterThan(links / 10);
+        (host.Edges.OutgoingListed - listed).ShouldBe(links, "each link page is read once, resumed from its saved token");
+        (await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct)).ShouldBe(incremental);
+    }
+
+    [Fact]
+    public async Task GivenMoreAggregateRowsThanOneRunClears_WhenTheRebuildRunsRepeatedly_ThenTheClearingResumesAndTheThesesStartOnlyOnceItEnds()
+    {
+        // Arrange: clearing pages of two rows, two pages a run.
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(Catalog);
+            b.RegisterInstance(new RebuildLimits(RebuildAggregatesHandler.MaxItemsPerRun, MaxPages: 2, ClearPageSize: 2));
+        });
+        (QxId agentId, Thesis thesis) = await PublishAsync(host);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
+        ResolutionTally agent = await host.TrackRecords.GetAgentAsync(agentId, Ct);
+        LearningEvidenceTally? evidence = await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        int thesisPages = host.Theses.IdPageReads;
+        JobRun first = (await host.SendAsync(new RebuildAggregates())).Value;
+        int thesisPagesInFirst = host.Theses.IdPageReads - thesisPages;
+        List<JobRun> runs = [first];
+        while (!runs[^1].Finished && runs.Count < 200)
+        {
+            runs.Add((await host.SendAsync(new RebuildAggregates())).Value);
+        }
+
+        // Assert
+        first.Finished.ShouldBeFalse();
+        first.Processed.ShouldBe(0);
+        thesisPagesInFirst.ShouldBe(0, "the theses phase waits until the clearing has ended");
+        runs[^1].Finished.ShouldBeTrue();
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(agent);
+        (await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct)).ShouldBe(evidence);
     }
 
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
