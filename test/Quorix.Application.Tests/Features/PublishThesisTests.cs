@@ -2,11 +2,14 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Reflection;
+using Autofac;
 using CsCheck;
+using Quorix.Application.Configuration;
 using Quorix.Application.Content;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
+using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -37,6 +40,55 @@ public sealed class PublishThesisTests
         host.Log.All.ShouldHaveSingleItem().Node.ShouldBe(result.Value.Node);
         host.Edges.All.ShouldContain(e => e.Type == EdgeType.Applies && e.From == result.Value.Node);
         host.DueClaims.All.ShouldHaveSingleItem().ClaimId.ShouldBe(stored.Claims[0].Id);
+    }
+
+    [Fact]
+    public async Task GivenAListedInstrumentAndNoContext_WhenPublished_ThenTheThesisTakesTheInstrumentsMarketAndAssetClass()
+    {
+        // Arrange
+        using TestHost host = new(b => b.RegisterInstance(DefaultMarketCatalog.Create()));
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+
+        // Act
+        QxResult<WriteReceipt> result = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        host.Theses.AllVersions.ShouldHaveSingleItem().Context.ToString().ShouldBe("market=US;asset_class=equity");
+    }
+
+    [Fact]
+    public async Task GivenAListedInstrumentAndAnAuthoredMarket_WhenPublished_ThenTheAuthorsTagIsKeptAndOnlyTheEmptyDimensionIsFilled()
+    {
+        // Arrange
+        using TestHost host = new(b => b.RegisterInstance(DefaultMarketCatalog.Create()));
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        ThesisContent content = host.Thesis(strategy) with { Context = Context.Any.With(ContextDimension.Market, "ASX") };
+
+        // Act
+        QxResult<WriteReceipt> result = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, content));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        host.Theses.AllVersions.ShouldHaveSingleItem().Context.ToString().ShouldBe("market=ASX;asset_class=equity");
+    }
+
+    [Fact]
+    public async Task GivenAnUnlistedInstrument_WhenPublished_ThenTheContextIsLeftAsWritten()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+
+        // Act
+        QxResult<WriteReceipt> result = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        host.Theses.AllVersions.ShouldHaveSingleItem().Context.ShouldBe(Context.Any);
     }
 
     [Fact]

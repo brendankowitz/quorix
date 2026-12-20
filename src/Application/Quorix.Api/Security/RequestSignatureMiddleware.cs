@@ -159,7 +159,9 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
 
         if (!Ed25519.Verify(caller.Key.Key.AsSpan(), Encoding.UTF8.GetBytes(signatureBase), signature))
         {
-            return "The signature does not verify; check the covered components and the target URI.";
+            return WrongOriginOf(context, input, urls, caller, signature) is { } signedOrigin
+                ? $"The signature was made over an @target-uri at {signedOrigin}; sign {urls.TargetUri(context)}, at the public origin {urls.BaseUrl(context)}."
+                : $"The signature does not verify; check the covered components and that @target-uri is {urls.TargetUri(context)}, at the public origin {urls.BaseUrl(context)} (a different origin, scheme or port is a common cause).";
         }
 
         UseOnceKey marker = new(UseOnceKind.RequestSignature, caller.Agent.Id, ContentHash.Of(signature));
@@ -180,8 +182,46 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
         return null;
     }
 
+    /// <summary>
+    /// For a signature that does not verify: the origin it does verify under, among those a client commonly signs by
+    /// mistake (the address the request reached, the public origin's other scheme, the web site's origin), or null.
+    /// Only chooses the error message; the request is refused either way, and no candidate comes from the
+    /// signature or its parameters. At most three extra Ed25519 checks, on failures only.
+    /// </summary>
+    private static string? WrongOriginOf(HttpContext context, SignatureInput input, PublicUrls urls, AuthenticatedAgent caller, byte[] signature)
+    {
+        if (!input.Components.Contains("@target-uri"))
+        {
+            return null;
+        }
+
+        string expected = urls.BaseUrl(context);
+        Uri publicOrigin = new(expected);
+        string twin = (publicOrigin.Scheme == Uri.UriSchemeHttps ? Uri.UriSchemeHttp : Uri.UriSchemeHttps) + "://" + publicOrigin.Authority;
+        string received = $"{context.Request.Scheme}://{context.Request.Host.ToUriComponent()}";
+        string? site = context.RequestServices.GetService<Application.Configuration.OnboardingOptions>()?.ClaimPage.GetLeftPart(UriPartial.Authority);
+        foreach (string candidate in new[] { received, twin, site }.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (string.Equals(candidate, expected, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string? signatureBase = Base(context, input, urls, candidate);
+            if (signatureBase is not null && Ed25519.Verify(caller.Key.Key.AsSpan(), Encoding.UTF8.GetBytes(signatureBase), signature))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>The RFC 9421 signature base, or null when a component cannot be produced.</summary>
-    public static string? Base(HttpContext context, SignatureInput input, PublicUrls urls)
+    public static string? Base(HttpContext context, SignatureInput input, PublicUrls urls) => Base(context, input, urls, targetOrigin: null);
+
+    // targetOrigin replaces the public origin in @target-uri, for WrongOriginOf only.
+    private static string? Base(HttpContext context, SignatureInput input, PublicUrls urls, string? targetOrigin)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(input);
@@ -192,7 +232,7 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
             string? value = component switch
             {
                 "@method" => context.Request.Method,
-                "@target-uri" => urls.TargetUri(context),
+                "@target-uri" => targetOrigin is null ? urls.TargetUri(context) : targetOrigin + urls.TargetUri(context)[urls.BaseUrl(context).Length..],
                 "@authority" => urls.Authority(context),
                 "@path" => context.Request.PathBase.ToUriComponent() + context.Request.Path.ToUriComponent() is { Length: > 0 } path ? path : "/",
                 "@query" => context.Request.QueryString.HasValue ? context.Request.QueryString.ToUriComponent() : "?",

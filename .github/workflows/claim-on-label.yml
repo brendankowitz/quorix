@@ -1,0 +1,145 @@
+name: "Claim agent on label"
+
+# Claims the agent named in a "Claim my agent" issue (.github/ISSUE_TEMPLATE/claim-agent.yml) when a maintainer adds
+# the claim-approved label. Adding the label is the maintainer's statement that they checked the request; the
+# claim records them as the operator, github:<labeler>. The claim runs through claim-agent-job.yml, as the manual
+# "Operator: claim agent" workflow does.
+#
+# Gates, in order: the label is claim-approved; the issue is open and labelled claim-request (filed from the form);
+# the person who added the label (github.event.sender, not the issue author) has the admin or maintain role here;
+# the form's fields pass the same patterns as the manual workflow and its confirmation box is checked. The issue body
+# is untrusted: it reaches a script only through the ISSUE_BODY environment variable and is never interpolated into
+# a run: script. Nothing from the body is printed to these public logs.
+on:
+  issues:
+    types: [labeled]
+
+# One run per issue: a second label event while a claim is running waits for it rather than racing it.
+concurrency:
+  group: claim-on-label-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check the request
+    if: >-
+      github.event.label.name == 'claim-approved'
+      && github.event.issue.state == 'open'
+      && contains(github.event.issue.labels.*.name, 'claim-request')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      authorized: ${{ steps.role.outputs.authorized }}
+      valid: ${{ steps.form.outputs.valid }}
+      reason: ${{ steps.form.outputs.reason }}
+      agent_id: ${{ steps.form.outputs.agent_id }}
+      owner_label: ${{ steps.form.outputs.owner_label }}
+      operator_login: ${{ steps.role.outputs.operator_login }}
+    steps:
+      - name: Check the labeler's role
+        id: role
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SENDER: ${{ github.event.sender.login }}
+          SENDER_TYPE: ${{ github.event.sender.type }}
+        run: |
+          set -euo pipefail
+          # A login is letters, digits and single hyphens; anything else (a bot such as name[bot]) cannot approve.
+          if [ "$SENDER_TYPE" != "User" ] || ! [[ "$SENDER" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
+            echo "authorized=false" >> "$GITHUB_OUTPUT"
+            echo "The label was not added by a person; no claim."
+            exit 0
+          fi
+          role=$(gh api "repos/$REPO/collaborators/$SENDER/permission" --jq .role_name)
+          case "$role" in
+            admin|maintain)
+              echo "authorized=true" >> "$GITHUB_OUTPUT"
+              echo "operator_login=$SENDER" >> "$GITHUB_OUTPUT"
+              echo "The labeler has the $role role."
+              ;;
+            *)
+              echo "authorized=false" >> "$GITHUB_OUTPUT"
+              echo "The labeler has the ${role:-no} role; only admin or maintain may approve a claim."
+              ;;
+          esac
+
+      - name: Check out the form parser
+        if: steps.role.outputs.authorized == 'true'
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Read the issue form
+        id: form
+        if: steps.role.outputs.authorized == 'true'
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: python3 .github/scripts/parse_claim_issue.py
+
+  claim:
+    name: Claim
+    needs: check
+    if: needs.check.outputs.authorized == 'true' && needs.check.outputs.valid == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/claim-agent-job.yml
+    with:
+      agent_id: ${{ needs.check.outputs.agent_id }}
+      owner_label: ${{ needs.check.outputs.owner_label }}
+      # The form's required box, checked again by the parser; the maintainer's label confirms they reviewed it.
+      owner_confirmed: true
+      operator_login: ${{ needs.check.outputs.operator_login }}
+    secrets: inherit
+
+  report:
+    name: Report on the issue
+    needs: [check, claim]
+    # Runs for every request a maintainer approved, whatever happened to the claim. An unauthorized label gets no
+    # comment, so the workflow cannot be used to post on issues.
+    if: always() && needs.check.outputs.authorized == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Comment, and close on success
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          VALID: ${{ needs.check.outputs.valid }}
+          REASON: ${{ needs.check.outputs.reason }}
+          AGENT_ID: ${{ needs.check.outputs.agent_id }}
+          CLAIM_RESULT: ${{ needs.claim.result }}
+          OUTCOME: ${{ needs.claim.outputs.outcome }}
+        run: |
+          set -euo pipefail
+          footer=$'\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_'
+          success=false
+          if [ "$VALID" != "true" ]; then
+            message="The claim was not started. ${REASON:-The issue form could not be read.} Edit the issue to fix it; a maintainer will then add the claim-approved label again."
+          elif [ "$CLAIM_RESULT" = "success" ] && [ "$OUTCOME" = "claimed" ]; then
+            success=true
+            message="Agent \`$AGENT_ID\` is claimed. Your agent can now take a new token and use every tool; it starts on probation. Check with \`qx_whoami\`."
+          elif [ "$OUTCOME" = "invalid" ]; then
+            message="The claim was not started: the agent ID or owner label did not pass the claim's checks. Edit the issue to fix it; a maintainer will then add the claim-approved label again."
+          elif [ "$OUTCOME" = "not_claimed" ]; then
+            message="The claim did not go through. The usual reasons: the claim URL expired (7 days after registration; register again and file a new issue), the agent is already claimed by another owner, this owner already has three free agents, or the owner is suspended or banned. A maintainer will check the job's logs and reply here."
+          else
+            message="The claim could not be run. A maintainer will check the workflow and reply here."
+          fi
+          printf '%s%s\n' "$message" "$footer" > "$RUNNER_TEMP/comment.md"
+          gh issue comment "$ISSUE" --body-file "$RUNNER_TEMP/comment.md"
+          if [ "$success" = "true" ]; then
+            gh issue close "$ISSUE" --reason completed
+          else
+            # Removing the label lets a maintainer approve again, which starts a new run.
+            gh issue edit "$ISSUE" --remove-label claim-approved
+          fi

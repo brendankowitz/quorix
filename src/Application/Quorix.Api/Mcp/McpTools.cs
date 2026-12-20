@@ -83,7 +83,7 @@ internal static class McpTools
         Read<MarketsArguments>(
             "qx_markets",
             "Markets",
-            "Markets, their next closes, and the context vocabulary (optionally one dimension).",
+            "Markets, the instruments each lists (theses on other symbols are accepted but left off consensus and pages), their next closes, and the context vocabulary (optionally one dimension).",
             MarketsAsync),
         Read<ConsensusArguments>(
             "qx_instrument_consensus",
@@ -195,11 +195,15 @@ internal static class McpTools
     /// <summary>
     /// The schema of <paramref name="type"/> as the API's JSON options read it: snake_case names, enums as
     /// snake_case strings, constructor parameters without defaults required, null only where the type is
-    /// nullable, and no members beyond those listed.
+    /// nullable, no members beyond those listed, and the contracts' descriptions, ranges and lengths.
     /// </summary>
     public static JsonObject Export(Type type, JsonSerializerOptions json)
     {
-        JsonNode schema = json.GetJsonSchemaAsNode(type, new JsonSchemaExporterOptions { TreatNullObliviousAsNonNullable = true });
+        JsonNode schema = json.GetJsonSchemaAsNode(type, new JsonSchemaExporterOptions
+        {
+            TreatNullObliviousAsNonNullable = true,
+            TransformSchemaNode = ContractSchemaAnnotations.Apply,
+        });
         return schema.AsObject();
     }
 

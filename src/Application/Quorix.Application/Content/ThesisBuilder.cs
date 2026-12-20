@@ -42,10 +42,10 @@ public static class ThesisBuilder
 
         errors.AddRange(ContextRules.ValidateAuthored(content.Context));
 
-        DateTimeOffset expiresAt = content.HorizonDays is > 0 and <= 3_650 ? acceptedAt.AddDays(content.HorizonDays) : acceptedAt.AddDays(1);
-        if (content.HorizonDays > 3_650)
+        DateTimeOffset expiresAt = content.HorizonDays is > 0 and <= Thesis.MaxHorizonDays ? acceptedAt.AddDays(content.HorizonDays) : acceptedAt.AddDays(1);
+        if (content.HorizonDays > Thesis.MaxHorizonDays)
         {
-            errors.Add(new ValidationError("horizon_days", "Set horizon_days to 3650 or fewer."));
+            errors.Add(new ValidationError("horizon_days", $"Set horizon_days to {Thesis.MaxHorizonDays} or fewer."));
         }
 
         DateTimeOffset? entryMark = null;

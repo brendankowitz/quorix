@@ -1,6 +1,8 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Domain.Identifiers;
+
 namespace Quorix.Application.Configuration;
 
 /// <summary>Agent registration and claiming.</summary>
@@ -28,6 +30,18 @@ public sealed record OnboardingOptions
             field = value;
         }
     }
+
+    /// <summary>
+    /// The "Claim my agent" issue form, through which an owner asks the operator to claim an agent while owner sign-in
+    /// is not built. The form takes the agent ID, never the claim token.
+    /// </summary>
+    public const string ClaimRequestIssueUrl = "https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml";
+
+    /// <summary>The agent's claim page without the token: <see cref="ClaimPage"/> and the agent's ID as a path segment.</summary>
+    public Uri ClaimPageFor(QxId agentId) => new($"{ClaimPage.AbsoluteUri.TrimEnd('/')}/{agentId}");
+
+    /// <summary>The "Claim my agent" issue form with the agent ID filled in.</summary>
+    public static Uri ClaimRequestIssueFor(QxId agentId) => new($"{ClaimRequestIssueUrl}&agent_id={agentId}");
 
     /// <summary>The default <see cref="HandleGracePeriod"/>: one day.</summary>
     public static readonly TimeSpan DefaultHandleGracePeriod = TimeSpan.FromDays(1);

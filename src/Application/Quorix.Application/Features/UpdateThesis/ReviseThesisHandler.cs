@@ -5,6 +5,7 @@ using Medino;
 using Quorix.Application.Content;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Markets;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Writes;
@@ -25,6 +26,7 @@ public sealed class ReviseThesisHandler(
     IClaimDeadlines deadlines,
     WriteCommitter committer,
     Projector projector,
+    InstrumentDirectory instruments,
     TimeProvider timeProvider) : IRequestHandler<ReviseThesis, QxResult<WriteReceipt>>
 {
     public async Task<QxResult<WriteReceipt>> HandleAsync(ReviseThesis request, CancellationToken cancellationToken)
@@ -55,8 +57,9 @@ public sealed class ReviseThesisHandler(
             return QxResult.Failure<WriteReceipt>(QxError.Invalid("strategy", "Declare a published strategy version; publish one with qx_propose_strategy first."));
         }
 
+        ThesisContent content = request.Content with { Context = instruments.CompleteThesisContext(request.Content.Context, previous.Instrument) };
         (Thesis? thesis, IReadOnlyList<ValidationError> errors) = ThesisBuilder.Build(
-            request.Content, previous.Instrument, ThesisIdentity.New(ids, request.Content, previous.Id), request.AgentId, ownerId, now, deadlines, previous);
+            content, previous.Instrument, ThesisIdentity.New(ids, content, previous.Id), request.AgentId, ownerId, now, deadlines, previous);
         if (thesis is null)
         {
             return QxResult.Failure<WriteReceipt>(QxError.Invalid(errors));

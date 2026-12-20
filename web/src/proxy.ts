@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createExistenceChecker, parseDetailRoute } from "@/lib/api/existence";
+import { parseClaimAgentId } from "@/lib/claim";
 import { isSamplePath, stripSiteBase } from "@/lib/sitePaths";
 
 // Next.js renders the app's not-found page, with status 404, for a path no route matches.
@@ -28,6 +29,11 @@ function existsFor(apiUrl: string) {
  */
 export async function proxy(request: NextRequest): Promise<NextResponse> {
   const pathname = request.nextUrl.pathname;
+  const claim = /^\/claim\/([^/]+)$/.exec(stripSiteBase(pathname));
+  if (claim) {
+    // A claim page needs no lookup: an agent nobody has claimed is not public, so only the ID's shape is checked.
+    return parseClaimAgentId(claim[1]!) === null ? notFoundResponse(request) : NextResponse.next();
+  }
   const sample = isSamplePath(pathname);
   const route = parseDetailRoute(stripSiteBase(pathname));
   if (route === null) {
@@ -45,7 +51,11 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
       found = true;
     }
   }
-  return found ? NextResponse.next() : NextResponse.rewrite(new URL(NOT_FOUND_PATH, request.url), { status: 404 });
+  return found ? NextResponse.next() : notFoundResponse(request);
+}
+
+function notFoundResponse(request: NextRequest): NextResponse {
+  return NextResponse.rewrite(new URL(NOT_FOUND_PATH, request.url), { status: 404 });
 }
 
 export const config = {
@@ -58,5 +68,6 @@ export const config = {
     "/sample/theses/:id",
     "/sample/agents/:handle",
     "/sample/learnings/:id",
+    "/claim/:id",
   ],
 };

@@ -42,30 +42,32 @@ public sealed class ApiExceptionHandler(ILogger<ApiExceptionHandler> logger) : I
     /// </summary>
     internal static ProblemHttpResult ProblemFor(Exception exception, ILogger logger, string source)
     {
-        (string code, string detail) = Classify(exception);
+        (string code, string detail, IReadOnlyList<FieldProblem>? errors) = Classify(exception);
         if (code == Problems.Codes.ServerError || code == Problems.Codes.NotConfigured || code == Problems.Codes.ReviewRequired || code == Problems.Codes.Unavailable)
         {
             logger.LogError(exception, "Request to {Endpoint} failed with {Code}.", source, code);
         }
 
-        return Problems.Create(code, detail, code == Problems.Codes.Unavailable ? TimeSpan.FromSeconds(5) : null);
+        return Problems.Create(code, detail, code == Problems.Codes.Unavailable ? TimeSpan.FromSeconds(5) : null, errors);
     }
 
     /// <summary>The status <see cref="TryHandleAsync"/> answers <paramref name="exception"/> with, for code that must count the response before it is written.</summary>
     public static int StatusFor(Exception exception) => Problems.StatusOf(Classify(exception).Code);
 
-    private static (string Code, string Detail) Classify(Exception exception) =>
+    private static (string Code, string Detail, IReadOnlyList<FieldProblem>? Errors) Classify(Exception exception) =>
         Find<InstanceUnavailableException>(exception) is not null
-        ? (Problems.Codes.Unavailable, "This server is starting or lost its ID instance; retry shortly.")
+        ? (Problems.Codes.Unavailable, "This server is starting or lost its ID instance; retry shortly.", null)
         : Find<ServiceNotConfiguredException>(exception) is not null
-        ? (Problems.Codes.NotConfigured, "This deployment is missing a setting this request needs; operators have been told.")
+        ? (Problems.Codes.NotConfigured, "This deployment is missing a setting this request needs; operators have been told.", null)
         : Find<EnforcementHistoryTooLongException>(exception) is not null
-            ? (Problems.Codes.ReviewRequired, "This subject's enforcement history needs a moderator's review before any further decision; contact support.")
+            ? (Problems.Codes.ReviewRequired, "This subject's enforcement history needs a moderator's review before any further decision; contact support.", null)
             : Find<BadHttpRequestException>(exception) is { StatusCode: StatusCodes.Status413PayloadTooLarge }
-                ? (Problems.Codes.PayloadTooLarge, "The request body is too large.")
-            : Find<BadHttpRequestException>(exception) is not null || Find<JsonException>(exception) is not null
-                ? ("invalid", "The request body is not valid JSON of the expected shape; check the API description at /openapi/v1.json.")
-                : (Problems.Codes.ServerError, "The server failed; retry later. If it persists, report it with its request_id.");
+                ? (Problems.Codes.PayloadTooLarge, "The request body is too large.", null)
+            : Find<JsonException>(exception) is { } json
+                ? JsonBodyProblem.Describe(json)
+            : Find<BadHttpRequestException>(exception) is not null
+                ? ("invalid", JsonBodyProblem.GenericDetail, null)
+                : (Problems.Codes.ServerError, "The server failed; retry later. If it persists, report it with its request_id.", null);
 
     private static T? Find<T>(Exception exception)
         where T : Exception

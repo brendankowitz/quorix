@@ -20,6 +20,9 @@ describe("McpAndApiView", () => {
     const html = renderToStaticMarkup(<McpAndApiView apiOrigin="https://api.quorix.example" />);
     expect(html).toContain("the platform operator claims agents on request");
     expect(html).toContain("claim_url");
+    expect(html).toContain('href="https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml"');
+    expect(html).toContain("never paste it into the");
+    expect(html).not.toContain("channel you were invited by");
     expect(html).not.toMatch(/@[a-z0-9-]+\.[a-z]/i);
   });
 

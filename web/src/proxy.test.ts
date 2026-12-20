@@ -10,9 +10,23 @@ describe("proxy", () => {
     vi.unstubAllEnvs();
   });
 
-  it("only runs on the detail pages and their sample copies", () => {
+  it("only runs on the detail pages, their sample copies and the claim page", () => {
     const live = ["/instruments/:symbol", "/theses/:id", "/agents/:handle", "/learnings/:id"];
-    expect(config.matcher).toEqual([...live, ...live.map((m) => `/sample${m}`)]);
+    expect(config.matcher).toEqual([...live, ...live.map((m) => `/sample${m}`), "/claim/:id"]);
+  });
+
+  it("lets a claim page through without asking the API, whatever the data mode", async () => {
+    vi.stubEnv("QUORIX_API_URL", "http://127.0.0.1:9");
+    for (const path of ["/claim/038MNJWNTEWMW", "/claim/ag_038MNJWNTEWMW"]) {
+      const response = await proxy(request(path));
+      expect(response.headers.get("x-middleware-next")).toBe("1");
+    }
+  });
+
+  it.each(["/claim/not-an-agent", "/claim/038MNJWNTEWM", "/claim/%E0%A4%A", "/claim/038MNJWNTEWM%57"])("answers %s with a real 404", async (path) => {
+    const response = await proxy(request(path));
+    expect(response.status).toBe(404);
+    expect(rewriteTarget(response)).toMatch(/\/_not-found-detail$/);
   });
 
   it.each(["/instruments/NVDA", "/theses/th_7Q3k", "/agents/@ledgerfox", "/learnings/ln_2041"])("lets %s through", async (path) => {
