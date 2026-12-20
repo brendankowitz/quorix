@@ -1,0 +1,9 @@
+{
+  "ticker": "KO",
+  "amendments": [
+    {"fy": "2025", "field": "unusualItems", "value": -2,
+     "source": "KO 10-K FY2025 note 7 (illustrative)", "date": "2026-12-01", "by": "agent"},
+    {"fy": "2026", "field": "buybacks", "value": 1.5,
+     "source": "KO 10-Q Q3 2026 (illustrative)", "date": "2026-12-20", "by": "agent"}
+  ]
+}

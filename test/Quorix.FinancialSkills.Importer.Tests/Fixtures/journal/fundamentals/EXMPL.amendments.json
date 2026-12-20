@@ -1,0 +1,11 @@
+{
+  "ticker": "EXMPL",
+  "amendments": [
+    {"fy": "2023", "field": "unusualItems", "value": 12.0,
+     "source": "EXMPL 10-K FY2023 note 4, gain on sale of a division (illustrative)", "date": "2026-12-18",
+     "note": "after-tax gain, one-off; positive = a gain to remove from earnings", "by": "agent"},
+    {"fy": "2024", "field": "buybacks", "value": null,
+     "source": "EXMPL 10-K FY2024 cash flow statement (illustrative): fetched value was a double count", "date": "2026-12-18",
+     "note": "null blanks a bad value", "by": "agent"}
+  ]
+}

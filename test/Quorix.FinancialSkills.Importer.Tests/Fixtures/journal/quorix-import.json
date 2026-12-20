@@ -1,0 +1,6 @@
+{
+  "markets": {"KO": "NYSE", "MSFT": "NASDAQ", "EXMPL": "NASDAQ"},
+  "learnings": {
+    "L1": {"parameter": "required_return", "delta": "0.01", "direction": "conservative", "context": {"sector": ["consumer_staples"]}}
+  }
+}

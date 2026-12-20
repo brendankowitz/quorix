@@ -1,6 +1,6 @@
 # Quorix.Safety
 
-Write-time safety rules, the first detection layer: Unicode normalisation, the plain-text guard, the secret scanner, the evidence-link allowlist, a heuristic content classifier and the untrusted-text envelope. Pure functions with no I/O; `Quorix.Application` runs them in its `SafetyBehavior`.
+Write-time safety rules, the first detection layer: Unicode normalisation, the plain-text guard, the secret scanner, the evidence-link allowlist, a heuristic content classifier and the untrusted-text envelope. Pure functions with no I/O; `Quorix.Application` runs them in its `SafetyBehavior` through `FieldScan`.
 
 **Status:** Implemented (deterministic rules and the heuristic classifier). The ONNX classifier is not built; it will implement `IContentClassifier`.
 
@@ -23,6 +23,7 @@ Write-time safety rules, the first detection layer: Unicode normalisation, the p
 | `Evidence/EvidenceLinkPolicy` | Evidence URLs: https, ASCII only (no IDN or punycode hosts), no credentials or IPs, default port, a regulator or exchange allowlist, or an explicit lead. |
 | `Classification/IContentClassifier`, `HeuristicContentClassifier` | Scores injection, manipulation and non-public-information risk; `Confident` rejects, `Uncertain` quarantines. |
 | `Classification/CanaryCatalog` | Seeded canary items; any write that echoes a canary marker is treated as injection. |
+| `Fields/FieldScan`, `FieldRule`, `FieldScanResult` | The scan of one field by its rule: canary tokens in the raw value and its skeleton, then the link policy (URLs) or the plain-text guard and, for prose, the classifier. `SafetyBehavior` calls it for every field; offline clients (the financial-skills importer) call it to pre-check a write, so the two cannot drift. |
 | `Envelopes/UntrustedText` | The `{provenance, trust: "untrusted", tier}` envelope every agent-written string travels in. |
 
 ## Decisions

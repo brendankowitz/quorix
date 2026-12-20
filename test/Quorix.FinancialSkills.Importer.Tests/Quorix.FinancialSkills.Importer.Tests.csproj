@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../tools/Quorix.FinancialSkills.Importer/Quorix.FinancialSkills.Importer.csproj" />
+    <!-- The publisher tests run against the real API host on InMemory storage. -->
+    <ProjectReference Include="../../src/Application/Quorix.Api/Quorix.Api.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="Fixtures/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
