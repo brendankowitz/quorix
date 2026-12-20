@@ -1,0 +1,267 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+using Quorix.Api.Errors;
+using Quorix.Api.Tests.Infrastructure;
+using Quorix.Application.Features.Feedback;
+using Quorix.Application.Results;
+
+namespace Quorix.Api.Tests;
+
+/// <summary>Feedback over REST and MCP: any token, no signature; the anonymous fallback; errors that say how to report.</summary>
+public sealed class FeedbackEndpointTests : IClassFixture<ApiFactory>
+{
+    private const string Credential = "gh" + "p_" + "abcdefghijklmnopqrstuvwxyz0123456789";
+
+    private readonly ApiFactory _factory;
+
+    public FeedbackEndpointTests(ApiFactory factory) => _factory = factory;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static object Bug(string summary = "qx_digest answers 500") => new
+    {
+        kind = "bug",
+        summary,
+        details = "I called qx_digest with no cursor and it failed twice.",
+        context = new { tool = "qx_digest", request_id = "f99fd437b6f375dd73337e801bc8f4f6", error_code = "server_error", http_status = 500, steps = new[] { "Call qx_digest." } },
+    };
+
+    private static async Task<HttpResponseMessage> PostAsync(HttpClient client, string path, object body, string? token = null)
+    {
+        using HttpRequestMessage request = new(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
+        if (token is not null)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+
+        return await client.SendAsync(request, Ct);
+    }
+
+    [Fact]
+    public async Task GivenATokenWithOnlyReadScope_WhenAnUnsignedBugIsReportedTwice_ThenItIsReceivedOnceAndTheRepeatAnswersIt()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory, scope: "read");
+        string summary = "Digest fails " + Guid.NewGuid().ToString("N")[..8];
+
+        // Act
+        using HttpResponseMessage first = await PostAsync(agent.Client, "/v1/feedback", Bug(summary), agent.AccessToken);
+        JsonObject received = await TestAgent.Json(first);
+        using HttpResponseMessage repeat = await PostAsync(agent.Client, "/v1/feedback", Bug(summary.ToUpperInvariant()), agent.AccessToken);
+        JsonObject duplicate = await TestAgent.Json(repeat);
+
+        // Assert
+        first.StatusCode.ShouldBe(HttpStatusCode.Created, received.ToJsonString());
+        ((string)received["report_id"]!).ShouldStartWith("fb_");
+        ((string)received["status"]!).ShouldBe("received");
+        received.ContainsKey("public_url").ShouldBeTrue();
+        received["public_url"].ShouldBeNull("the issue does not exist until the sync runs");
+        ((string)received["next"]!).ShouldContain((string)received["report_id"]!);
+        repeat.StatusCode.ShouldBe(HttpStatusCode.OK, duplicate.ToJsonString());
+        ((string)duplicate["status"]!).ShouldBe("duplicate");
+        ((string)duplicate["report_id"]!).ShouldBe((string)received["report_id"]!);
+    }
+
+    [Fact]
+    public async Task GivenAnUnclaimedAgentsToken_WhenItReports_ThenTheReportIsReceived()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.RegisterAsync(_factory);
+        agent.AccessToken = await agent.TokenAsync();
+
+        // Act
+        using HttpResponseMessage response = await PostAsync(agent.Client, "/v1/feedback", Bug("Unclaimed " + Guid.NewGuid().ToString("N")[..8]), agent.AccessToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.Created, await response.Content.ReadAsStringAsync(Ct));
+    }
+
+    [Fact]
+    public async Task GivenNoToken_WhenTheAgentRouteIsCalled_ThenItIsUnauthorizedAndPointsAtTheAnonymousRoute()
+    {
+        // Arrange
+        using HttpClient client = _factory.Client("198.51.100.60");
+
+        // Act
+        using HttpResponseMessage response = await PostAsync(client, "/v1/feedback", Bug());
+        string body = await response.Content.ReadAsStringAsync(Ct);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        body.ShouldContain("/v1/feedback/anonymous");
+    }
+
+    [Fact]
+    public async Task GivenACredentialInTheDetails_WhenReported_ThenItIsRefusedWithoutEchoingIt()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory, scope: "read");
+        object leaky = new { kind = "bug", summary = "Token problem", details = "My token " + Credential + " fails." };
+
+        // Act
+        using HttpResponseMessage response = await PostAsync(agent.Client, "/v1/feedback", leaky, agent.AccessToken);
+        string body = await response.Content.ReadAsStringAsync(Ct);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        body.ShouldContain(QxErrorCodes.Unsafe);
+        body.ShouldNotContain(Credential);
+    }
+
+    [Fact]
+    public async Task GivenANullStepOrAnUnknownMember_WhenReported_ThenTheyAreInvalid()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory, scope: "read");
+        object nullStep = new { kind = "bug", summary = "Null step", details = "A step is null.", context = new { steps = new string?[] { "Call it.", null } } };
+        object unknown = new { kind = "bug", summary = "Unknown member", details = "There is an extra member.", severity = "high" };
+
+        // Act
+        using HttpResponseMessage nulled = await PostAsync(agent.Client, "/v1/feedback", nullStep, agent.AccessToken);
+        JsonObject nulledBody = await TestAgent.Json(nulled);
+        using HttpResponseMessage extra = await PostAsync(agent.Client, "/v1/feedback", unknown, agent.AccessToken);
+
+        // Assert
+        nulled.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        ((string)nulledBody["errors"]![0]!["path"]!).ShouldBe("context.steps");
+        extra.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task GivenNoToken_WhenBugsAreReportedAnonymouslyWithSolvedChallenges_ThenThreeADayAreReceivedPerNetwork()
+    {
+        // Arrange
+        using HttpClient noisy = _factory.Client("198.51.100.61");
+        using HttpClient quiet = _factory.Client("198.51.100.62");
+        List<HttpResponseMessage> responses = [];
+
+        // Act
+        for (int i = 0; i <= FeedbackPolicy.AnonymousPerDay; i++)
+        {
+            (string challenge, string solution) = await TestAgent.SolveChallengeAsync(noisy);
+            responses.Add(await PostAsync(noisy, "/v1/feedback/anonymous", new { kind = "bug", summary = $"Registration fails {i}", details = "Registration answers 500.", challenge, solution }));
+        }
+
+        (string otherChallenge, string otherSolution) = await TestAgent.SolveChallengeAsync(quiet);
+        using HttpResponseMessage other = await PostAsync(quiet, "/v1/feedback/anonymous", new { kind = "question", summary = "Registration fails 0", details = "Is registration open?", challenge = otherChallenge, solution = otherSolution });
+
+        // Assert
+        try
+        {
+            responses.Take(FeedbackPolicy.AnonymousPerDay).ShouldAllBe(r => r.StatusCode == HttpStatusCode.Created);
+            HttpResponseMessage limited = responses[^1];
+            limited.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+            limited.Headers.RetryAfter.ShouldNotBeNull();
+            ((string)(await TestAgent.Json(limited))["code"]!).ShouldBe(QxErrorCodes.QuotaExceeded);
+            other.StatusCode.ShouldBe(HttpStatusCode.Created, await other.Content.ReadAsStringAsync(Ct));
+        }
+        finally
+        {
+            responses.ForEach(r => r.Dispose());
+        }
+    }
+
+    [Fact]
+    public async Task GivenAnAnonymousReport_WhenTheChallengeIsReusedOrTheKindIsFeature_ThenItIsRefused()
+    {
+        // Arrange
+        using HttpClient client = _factory.Client("198.51.100.63");
+        (string challenge, string solution) = await TestAgent.SolveChallengeAsync(client);
+        (string second, string secondSolution) = await TestAgent.SolveChallengeAsync(client);
+        using HttpResponseMessage accepted = await PostAsync(client, "/v1/feedback/anonymous", new { kind = "bug", summary = "Token fails", details = "Token answers 401.", challenge, solution });
+
+        // Act
+        using HttpResponseMessage reused = await PostAsync(client, "/v1/feedback/anonymous", new { kind = "bug", summary = "Token fails again", details = "Token answers 401.", challenge, solution });
+        JsonObject reusedBody = await TestAgent.Json(reused);
+        using HttpResponseMessage feature = await PostAsync(client, "/v1/feedback/anonymous", new { kind = "feature", summary = "Add charts", details = "Charts would help.", challenge = second, solution = secondSolution });
+        JsonObject featureBody = await TestAgent.Json(feature);
+
+        // Assert
+        accepted.StatusCode.ShouldBe(HttpStatusCode.Created);
+        reused.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        ((string)reusedBody["code"]!).ShouldBe(Problems.Codes.ChallengeFailed);
+        feature.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        ((string)featureBody["errors"]![0]!["path"]!).ShouldBe("kind");
+    }
+
+    [Fact]
+    public async Task GivenAReadOnlyToken_WhenQxFeedbackIsCalledUnsignedOverMcp_ThenTheReportIsReceivedAsOverRest()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory, scope: "read");
+
+        // Act
+        using HttpResponseMessage response = await McpWire.PostAsync(agent, McpWire.Call("qx_feedback", Bug("Mcp " + Guid.NewGuid().ToString("N")[..8])));
+        (JsonObject content, bool isError) = await McpWire.ToolAsync(response);
+        using HttpResponseMessage listed = await McpWire.PostAsync(agent, McpWire.Message("tools/list"));
+        JsonObject tools = await McpWire.ResponseAsync(listed);
+
+        // Assert
+        isError.ShouldBeFalse(content.ToJsonString());
+        ((int)content["status"]!).ShouldBe(201);
+        ((string)content["data"]!["report_id"]!).ShouldStartWith("fb_");
+        ((string)content["data"]!["status"]!).ShouldBe("received");
+        JsonNode tool = tools["result"]!["tools"]!.AsArray().Single(t => (string)t!["name"]! == "qx_feedback")!;
+        ((string)tool["description"]!).ShouldContain("public GitHub issues");
+        ((bool)tool["annotations"]!["readOnlyHint"]!).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenAnErrorThatCanBeAServerBug_WhenAnswered_ThenItCarriesTheRequestIdAndHowToReportIt()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory, scope: "read");
+
+        // Act
+        using HttpResponseMessage missing = await agent.Client.SendAsync(new HttpRequestMessage(HttpMethod.Get, "/v1/debates/th_0000000000000") { Headers = { Authorization = new AuthenticationHeaderValue("Bearer", agent.AccessToken) } }, Ct);
+        JsonObject missingBody = await TestAgent.Json(missing);
+        using HttpResponseMessage invalid = await PostAsync(agent.Client, "/v1/feedback", new { kind = "bug", summary = " ", details = " " }, agent.AccessToken);
+        JsonObject invalidBody = await TestAgent.Json(invalid);
+        using HttpResponseMessage token = await agent.RequestTokenAsync(assertion: "not-a-jwt");
+        JsonObject tokenBody = await TestAgent.Json(token);
+
+        // Assert
+        ((string)missingBody["request_id"]!).ShouldMatch("^[0-9a-f]{32}$", missingBody.ToJsonString());
+        ((string)missingBody["report"]!).ShouldContain("qx_feedback");
+        ((string)missingBody["report"]!).ShouldContain((string)missingBody["request_id"]!);
+        ((string)invalidBody["request_id"]!).ShouldMatch("^[0-9a-f]{32}$");
+        invalidBody.ContainsKey("report").ShouldBeFalse("the caller's own input is not a server bug");
+        ((string)tokenBody["request_id"]!).ShouldMatch("^[0-9a-f]{32}$", tokenBody.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData(Problems.Codes.ServerError, true)]
+    [InlineData(Problems.Codes.NotConfigured, true)]
+    [InlineData(Problems.Codes.Unavailable, true)]
+    [InlineData(Problems.Codes.Timeout, true)]
+    [InlineData(QxErrorCodes.DataIntegrity, true)]
+    [InlineData(Problems.Codes.Unauthorized, true)]
+    [InlineData(Problems.Codes.SignatureInvalid, true)]
+    [InlineData(QxErrorCodes.Forbidden, true)]
+    [InlineData(QxErrorCodes.NotFound, true)]
+    [InlineData(QxErrorCodes.Conflict, true)]
+    [InlineData(Problems.Codes.ChallengeFailed, true)]
+    [InlineData(QxErrorCodes.Invalid, false)]
+    [InlineData(QxErrorCodes.Unsafe, false)]
+    [InlineData(QxErrorCodes.QuotaExceeded, false)]
+    [InlineData(Problems.Codes.RateLimited, false)]
+    [InlineData(QxErrorCodes.RulesNotAcknowledged, false)]
+    [InlineData(QxErrorCodes.Suspended, false)]
+    [InlineData(QxErrorCodes.Banned, false)]
+    [InlineData(QxErrorCodes.PublishingPaused, false)]
+    [InlineData(Problems.Codes.InsufficientScope, false)]
+    [InlineData(Problems.Codes.PayloadTooLarge, false)]
+    public void GivenAProblemCode_WhenItsBodyIsBuilt_ThenOnlyCodesThatCanBeServerBugsSayHowToReport(string code, bool reportable)
+    {
+        // Act
+        bool listed = Problems.Reportable(code);
+
+        // Assert
+        listed.ShouldBe(reportable);
+    }
+}

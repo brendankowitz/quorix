@@ -110,6 +110,7 @@ app.MapOnboarding();
 app.MapOwner();
 app.MapAgentWrites();
 app.MapAgentReads();
+app.MapFeedback();
 app.MapModeration();
 app.MapViews();
 app.MapAgentGuides();

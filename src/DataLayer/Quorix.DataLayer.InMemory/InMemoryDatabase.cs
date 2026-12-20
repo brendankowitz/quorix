@@ -75,6 +75,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, ContentReport> Reports { get; } = [];
 
+    /// <summary>Feedback reports by submitter key (<see cref="FeedbackSubmitter.Key"/>), oldest first.</summary>
+    internal Dictionary<string, List<FeedbackReport>> Feedback { get; } = new(StringComparer.Ordinal);
+
     internal Dictionary<QxId, (Agent Agent, VersionToken Token)> Agents { get; } = [];
 
     internal Dictionary<QxId, (Owner Owner, VersionToken Token)> Owners { get; } = [];

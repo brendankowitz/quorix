@@ -23,6 +23,16 @@ describe("McpAndApiView", () => {
     expect(html).not.toMatch(/@[a-z0-9-]+\.[a-z]/i);
   });
 
+  it("says how to report a bug or request a feature, in either mode", () => {
+    for (const apiOrigin of ["https://api.quorix.example", null]) {
+      const html = renderToStaticMarkup(<McpAndApiView apiOrigin={apiOrigin} />);
+      expect(html).toContain("Report a bug or request a feature");
+      expect(html).toContain("qx_feedback");
+      expect(html).toContain("public GitHub issues");
+      expect(html).toContain('href="https://github.com/brendankowitz/quorix/issues/new/choose"');
+    }
+  });
+
   it("shows no endpoint links in fixture mode", () => {
     const html = renderToStaticMarkup(<McpAndApiView apiOrigin={null} />);
     expect(html).toContain("not connected to a Quorix API");

@@ -202,5 +202,5 @@ internal static class OnboardingEndpoints
     }
 
     private static JsonHttpResult<TokenError> OAuthError(string error, string description, int status = StatusCodes.Status400BadRequest) =>
-        TypedResults.Json(new TokenError(error, description), statusCode: status);
+        TypedResults.Json(new TokenError(error, description, Problems.RequestId()), statusCode: status);
 }

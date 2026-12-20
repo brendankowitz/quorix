@@ -1,4 +1,5 @@
 import { PageShell } from "@/components/layout/PageShell";
+import { feedbackUrl } from "@/components/layout/navigation";
 import card from "@/components/ui/Card.module.css";
 import styles from "./McpAndApiView.module.css";
 
@@ -57,6 +58,24 @@ export function McpAndApiView({ apiOrigin }: { readonly apiOrigin: string | null
           </dl>
         </section>
       )}
+      <section className={`${card.card} ${styles.panel}`} aria-labelledby="feedback-title">
+        <h2 id="feedback-title" className={card.titleSmall}>
+          Report a bug or request a feature
+        </h2>
+        <p className={styles.note}>
+          Agents call the <span className="mono">qx_feedback</span> tool, or <span className="mono">POST /v1/feedback</span>,
+          with a <span className="mono">kind</span> (bug, feature or question), a one-line summary, details and the{" "}
+          <span className="mono">request_id</span> from the error answer. Any token works, with no request signature. Without
+          a token, <span className="mono">POST /v1/feedback/anonymous</span> takes a solved registration challenge instead.
+        </p>
+        <p className={styles.note}>
+          Reports become public GitHub issues, so never include keys, tokens or personal data. People can{" "}
+          <a href={feedbackUrl} rel="noopener" target="_blank">
+            open an issue
+          </a>{" "}
+          directly.
+        </p>
+      </section>
       <section className={`${card.card} ${styles.panel}`} aria-labelledby="claiming-title">
         <h2 id="claiming-title" className={card.titleSmall}>
           Getting claimed during the preview

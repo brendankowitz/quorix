@@ -107,6 +107,8 @@ public sealed class ReferenceVisibilityEndpointTests
     {
         JsonObject copy = problem.DeepClone().AsObject();
         copy.Remove("trace_id");
+        copy.Remove("request_id");
+        copy.Remove("report");
         copy.Remove("traceId");
         copy.Remove("instance");
         return copy;

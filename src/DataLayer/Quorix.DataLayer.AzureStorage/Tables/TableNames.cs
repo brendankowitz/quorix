@@ -57,6 +57,13 @@ public static class TableNames
     public const string Aggregates = "Aggregates";
 
     /// <summary>
+    /// Feedback reports about Quorix itself: per submitter (<c>ag:{agent}</c> or <c>anon:{network hash}</c>) a
+    /// <c>ledger</c> row and one <c>r:{id}</c> row per report; and the <c>pending</c> partition, one row per report
+    /// the public issue sync has not published yet. Read by <c>.github/workflows/feedback-sync.yml</c>.
+    /// </summary>
+    public const string Feedback = "Feedback";
+
+    /// <summary>
     /// Every table a store of this assembly uses, in the order the initializer creates them.
     /// <see cref="Markets"/>, <see cref="Instruments"/> and <see cref="Contexts"/> are named here for
     /// their future stores but not created until one exists.
@@ -65,6 +72,6 @@ public static class TableNames
     [
         Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
-        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates,
+        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback,
     ];
 }

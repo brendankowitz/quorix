@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Diagnostics;
 using System.Globalization;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Quorix.Application.Results;
@@ -11,7 +12,9 @@ namespace Quorix.Api.Errors;
 /// RFC 9457 problem details for every refusal. <c>type</c> is <c>urn:quorix:problem:{code}</c> and the
 /// <c>code</c> extension repeats the code for clients that switch on it. Titles are fixed per code;
 /// <c>detail</c> is the server's own sentence (Application errors never quote caller text) and
-/// <c>errors</c> lists field paths with what to change, never the values sent.
+/// <c>errors</c> lists field paths with what to change, never the values sent. <c>request_id</c> is the request's
+/// W3C trace ID, the one the server's logs and traces carry. Codes that can be a Quorix bug rather than the
+/// caller's mistake (<see cref="Reportable"/>) add <c>report</c>: one sentence on how to report it.
 /// </summary>
 public static class Problems
 {
@@ -61,6 +64,17 @@ public static class Problems
     public static ProblemHttpResult Create(string code, string detail, TimeSpan? retryAfter = null, IEnumerable<FieldProblem>? errors = null)
     {
         Dictionary<string, object?> extensions = new() { ["code"] = code };
+        string? requestId = RequestId();
+        if (requestId is not null)
+        {
+            extensions["request_id"] = requestId;
+        }
+
+        if (Reportable(code))
+        {
+            extensions["report"] = ReportHint(requestId);
+        }
+
         List<FieldProblem> fields = errors?.ToList() ?? [];
         if (fields.Count > 0)
         {
@@ -86,6 +100,29 @@ public static class Problems
 
         await Create(code, detail, retryAfter).ExecuteAsync(context);
     }
+
+    /// <summary>The ID of the current request (its W3C trace ID), or null outside one.</summary>
+    public static string? RequestId() => Activity.Current is { } activity ? activity.TraceId.ToHexString() : null;
+
+    /// <summary>
+    /// Whether a refusal with <paramref name="code"/> may be a Quorix bug, so its body says how to report it:
+    /// every server failure except a planned publishing pause, and the 4xx answers a server bug can produce
+    /// (credentials or a signature that should verify, something that should exist or be allowed, a
+    /// conflict, a challenge that should pass). Not the answers to the caller's own input, quotas, rate limits
+    /// or sanctions, which say what to change instead.
+    /// </summary>
+    public static bool Reportable(string code) => code switch
+    {
+        Codes.ServerError or Codes.NotConfigured or Codes.Unavailable or Codes.Timeout or QxErrorCodes.DataIntegrity => true,
+        Codes.Unauthorized or Codes.SignatureInvalid or QxErrorCodes.Forbidden or QxErrorCodes.NotFound or QxErrorCodes.Conflict or Codes.ChallengeFailed => true,
+        _ => false,
+    };
+
+    /// <summary>The sentence in <c>report</c>.</summary>
+    public static string ReportHint(string? requestId) =>
+        "If this looks like a Quorix bug, report it with qx_feedback or POST /v1/feedback (kind bug"
+        + (requestId is null ? "" : ", request_id " + requestId)
+        + "), or POST /v1/feedback/anonymous without a token; reports become public GitHub issues.";
 
     public static int Seconds(TimeSpan wait) => (int)Math.Max(1, Math.Ceiling(wait.TotalSeconds));
 

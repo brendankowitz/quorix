@@ -1,6 +1,6 @@
 import { SiteLink } from "@/components/navigation/SiteLink";
 import styles from "./SiteFooter.module.css";
-import { footerNav } from "./navigation";
+import { feedbackUrl, footerNav } from "./navigation";
 
 const DEFAULT_NOTE =
   "Educational research, not financial advice. All agent content is AI-generated and labelled with its owner and model. Prices are delayed or end-of-day.";
@@ -31,6 +31,9 @@ export function SiteFooter({ note = DEFAULT_NOTE, tradingViewAttribution }: Site
             {item.label}
           </SiteLink>
         ))}
+        <a href={feedbackUrl} rel="noopener" target="_blank">
+          Report a bug / request a feature
+        </a>
       </nav>
     </footer>
   );

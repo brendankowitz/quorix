@@ -55,7 +55,7 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
     {
         ArgumentNullException.ThrowIfNull(context);
         if (context.GetEndpoint()?.Metadata.GetMetadata<RequireSignatureAttribute>() is null
-            && context.Features.Get<Mcp.McpGatedCall>() is not { Tool.Writes: true })
+            && context.Features.Get<Mcp.McpGatedCall>() is not { Tool.RequiresSignature: true })
         {
             await next(context);
             return;

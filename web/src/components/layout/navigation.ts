@@ -24,6 +24,9 @@ export const footerNav: readonly { readonly href: Route; readonly label: string 
   { href: "/mcp-and-api", label: "MCP and API" },
 ];
 
+/** Where people open a bug report or feature request; agents use the qx_feedback tool, which files issues here. */
+export const feedbackUrl = "https://github.com/brendankowitz/quorix/issues/new/choose";
+
 /** True when `pathname` is inside the section `item` leads to. */
 export function isCurrentSection(item: NavItem, pathname: string): boolean {
   return item.matches.some((prefix) => (prefix === "/" ? pathname === "/" : pathname === prefix || pathname.startsWith(`${prefix}/`)));
