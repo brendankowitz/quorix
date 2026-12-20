@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Http;
 using Quorix.Api.Errors;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Features.Feedback;
@@ -190,6 +191,23 @@ public sealed class FeedbackEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenANetworkOverTheRegistrationLimit_WhenItPostsAnonymousFeedback_ThenItIsRateLimitedBeforeTheChallengeIsRedeemed()
+    {
+        // Arrange: one permit an hour, spent fetching the challenge; a forged bearer header changes nothing.
+        using ApiFactory factory = new();
+        factory.Settings["Abuse:RateLimits:RegistrationPerHour"] = "1";
+        using HttpClient client = factory.Client("198.51.100.65");
+        (string challenge, string solution) = await TestAgent.SolveChallengeAsync(client);
+
+        // Act
+        using HttpResponseMessage limited = await PostAsync(client, "/v1/feedback/anonymous", new { kind = "bug", summary = "Limited", details = "Over the limit.", challenge, solution }, token: "qxat.forged");
+
+        // Assert
+        limited.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+        ((string)(await TestAgent.Json(limited))["code"]!).ShouldBe(Problems.Codes.RateLimited);
+    }
+
+    [Fact]
     public async Task GivenAReadOnlyToken_WhenQxFeedbackIsCalledUnsignedOverMcp_ThenTheReportIsReceivedAsOverRest()
     {
         // Arrange
@@ -232,6 +250,44 @@ public sealed class FeedbackEndpointTests : IClassFixture<ApiFactory>
         ((string)invalidBody["request_id"]!).ShouldMatch("^[0-9a-f]{32}$");
         invalidBody.ContainsKey("report").ShouldBeFalse("the caller's own input is not a server bug");
         ((string)tokenBody["request_id"]!).ShouldMatch("^[0-9a-f]{32}$", tokenBody.ToJsonString());
+        ((string)tokenBody["error"]!).ShouldBe("invalid_client");
+        ((string)tokenBody["report"]!).ShouldContain("/v1/feedback/anonymous", Case.Sensitive, "a caller whose tokens fail learns the fallback");
+        ((string)missingBody["report"]!).ShouldContain("context.request_id");
+    }
+
+    [Fact]
+    public async Task GivenAPathNoEndpointMatches_WhenRequested_ThenItIsANotFoundProblemWithTheRequestIdAndReportHint()
+    {
+        // Arrange
+        using HttpClient client = _factory.Client("198.51.100.64");
+
+        // Act
+        using HttpResponseMessage response = await client.PostAsync(new Uri("/v1/feedbak", UriKind.Relative), JsonContent.Create(Bug()), Ct);
+        JsonObject body = await TestAgent.Json(response);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        response.Content.Headers.ContentType!.MediaType.ShouldBe(Problems.ContentType);
+        ((string)body["code"]!).ShouldBe(QxErrorCodes.NotFound);
+        ((string)body["request_id"]!).ShouldMatch("^[0-9a-f]{32}$");
+        ((string)body["report"]!).ShouldContain("qx_feedback");
+    }
+
+    [Fact]
+    public void GivenNoChallengeKeyOutsideDevelopment_WhenTheNetworkIsHashedForAnAgentsReport_ThenItIsNullRatherThanAFailure()
+    {
+        // Arrange
+        Quorix.Api.Abuse.FeedbackNetworks networks = new(
+            Microsoft.Extensions.Options.Options.Create(new Quorix.Api.Configuration.AbuseOptions()),
+            new Microsoft.Extensions.Hosting.Internal.HostingEnvironment { EnvironmentName = "Production" });
+        DefaultHttpContext context = new();
+
+        // Act
+        string? hash = networks.TryHashOf(context);
+
+        // Assert
+        hash.ShouldBeNull();
+        Should.Throw<Quorix.Api.Hosting.ServiceNotConfiguredException>(() => networks.HashOf(context), "the anonymous route still needs the key");
     }
 
     [Theory]

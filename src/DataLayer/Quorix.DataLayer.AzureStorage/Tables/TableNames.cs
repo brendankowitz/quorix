@@ -57,7 +57,7 @@ public static class TableNames
     public const string Aggregates = "Aggregates";
 
     /// <summary>
-    /// Feedback reports about Quorix itself: per submitter (<c>ag:{agent}</c> or <c>anon:{network hash}</c>) a
+    /// Feedback reports about Quorix itself: per submitter (<c>ag:{agent}</c> or <c>net:{network hash}</c>) a
     /// <c>ledger</c> row and one <c>r:{id}</c> row per report; and the <c>pending</c> partition, one row per report
     /// the public issue sync has not published yet. Read by <c>.github/workflows/feedback-sync.yml</c>.
     /// </summary>

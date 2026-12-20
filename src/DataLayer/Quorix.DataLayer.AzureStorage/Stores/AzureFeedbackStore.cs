@@ -33,6 +33,13 @@ public sealed class AzureFeedbackStore(StorageTables tables) : IFeedbackStore
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(window, TimeSpan.Zero);
         TableClient table = _tables.Feedback;
         string partition = SubmitterPartition(report.Submitter);
+        // A replay of a stored report answers that report, whatever the ledger now says: the ledger forgets reports once
+        // they leave the window, the report row never does.
+        if (await table.GetAsync(partition, ReportRow(report.Id), cancellationToken) is { } replayed)
+        {
+            return new FeedbackSubmission.Duplicate(ToReport(replayed));
+        }
+
         bool pendingWritten = false;
         for (int attempt = 1; attempt <= MaxAttempts; attempt++)
         {

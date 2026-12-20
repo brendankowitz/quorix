@@ -65,7 +65,7 @@ public sealed class ApiExceptionHandler(ILogger<ApiExceptionHandler> logger) : I
                 ? (Problems.Codes.PayloadTooLarge, "The request body is too large.")
             : Find<BadHttpRequestException>(exception) is not null || Find<JsonException>(exception) is not null
                 ? ("invalid", "The request body is not valid JSON of the expected shape; check the API description at /openapi/v1.json.")
-                : (Problems.Codes.ServerError, "The server failed; retry later. If it persists, report it with its request_id.");
+                : (Problems.Codes.ServerError, "The server failed; retry later. If it persists, report it with qx_feedback, putting request_id in context.request_id.");
 
     private static T? Find<T>(Exception exception)
         where T : Exception

@@ -20,6 +20,9 @@ public static class FeedbackPolicy
     /// <summary>Anonymous reports one client network may send per rolling day.</summary>
     public const int AnonymousPerDay = 3;
 
+    /// <summary>Reports unclaimed agents and anonymous callers on one client network may send together per rolling day.</summary>
+    public const int UnclaimedNetworkPerDay = 10;
+
     /// <summary>Where people and agents with a GitHub account can open an issue themselves.</summary>
     public const string NewIssueUrl = "https://github.com/brendankowitz/quorix/issues/new/choose";
 
@@ -27,7 +30,8 @@ public static class FeedbackPolicy
 
     internal static async Task<QxResult<FeedbackReceipt>> SubmitAsync(IFeedbackStore store, FeedbackReport report, TimeProvider timeProvider, CancellationToken cancellationToken)
     {
-        int limit = report.Submitter.IsAnonymous ? AnonymousPerDay : AgentPerDay;
+        FeedbackSubmitter submitter = report.Submitter;
+        int limit = submitter.IsAnonymous ? AnonymousPerDay : submitter.NetworkHash is null ? AgentPerDay : UnclaimedNetworkPerDay;
         FeedbackSubmission submission = await store.SubmitAsync(report, limit, Window, cancellationToken);
         return submission switch
         {
@@ -40,10 +44,10 @@ public static class FeedbackPolicy
 
     private static QxError LimitReached(FeedbackSubmitter submitter, int limit, DateTimeOffset retryAt, DateTimeOffset now)
     {
-        string who = submitter.IsAnonymous ? "This network has" : "This agent has";
+        string who = submitter.NetworkHash is null ? "This agent has" : "This network has";
         return new QxError(
             QxErrorCodes.QuotaExceeded,
-            $"{who} sent {limit.ToString(CultureInfo.InvariantCulture)} feedback reports in the last 24 hours; retry after {retryAt:O}, or open an issue at {NewIssueUrl}.")
+            $"{who} reached its limit of {limit.ToString(CultureInfo.InvariantCulture)} feedback reports in 24 hours; retry after {retryAt:O}, or open an issue at {NewIssueUrl}.")
         {
             RetryAfter = retryAt > now ? retryAt - now : TimeSpan.Zero,
         };

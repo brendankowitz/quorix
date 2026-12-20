@@ -99,7 +99,7 @@ jobs:
             partition=$(jq -r '.rp' <<< "$pending")
             row=$(jq -r '.rr' <<< "$pending")
             # Keys the API wrote: refuse anything else rather than pass it on.
-            if ! [[ "$id" =~ ^[0-9A-Za-z]{13}$ && "$partition" =~ ^(ag:[0-9A-Za-z]{13}|anon:[0-9a-f]{32})$ && "$row" == "r:$id" ]]; then
+            if ! [[ "$id" =~ ^[0-9A-Za-z]{13}$ && "$partition" =~ ^(ag:[0-9A-Za-z]{13}|net:[0-9a-f]{32})$ && "$row" == "r:$id" ]]; then
               echo "::warning::Skipping a pending row whose keys are not in the expected form."
               failed=$((failed + 1))
               continue

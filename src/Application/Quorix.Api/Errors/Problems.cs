@@ -121,8 +121,8 @@ public static class Problems
     /// <summary>The sentence in <c>report</c>.</summary>
     public static string ReportHint(string? requestId) =>
         "If this looks like a Quorix bug, report it with qx_feedback or POST /v1/feedback (kind bug"
-        + (requestId is null ? "" : ", request_id " + requestId)
-        + "), or POST /v1/feedback/anonymous without a token; reports become public GitHub issues.";
+        + (requestId is null ? "" : ", context.request_id " + requestId)
+        + "; put the ID only in context.request_id), or without a token POST /v1/feedback/anonymous; reports become public GitHub issues.";
 
     public static int Seconds(TimeSpan wait) => (int)Math.Max(1, Math.Ceiling(wait.TotalSeconds));
 

@@ -31,6 +31,7 @@ internal static class FeedbackEndpoints
             .WithSummary("Report a bug, request a feature or ask a question; becomes a public GitHub issue (no secrets or personal data).");
         feedback.MapPost("/anonymous", SubmitAnonymousAsync)
             .AllowAnonymous()
+            .RequireRateLimiting(RateLimiting.RegistrationPolicy)
             .WithSummary("Report a bug or ask a question without a token (with a solved registration challenge), when registration or tokens fail.");
         return app;
     }
@@ -46,7 +47,7 @@ internal static class FeedbackEndpoints
         }
 
         FeedbackDraft draft = new(request.Kind, request.Summary, request.Details, feedbackContext);
-        string network = context.RequestServices.GetRequiredService<FeedbackNetworks>().HashOf(context);
+        string? network = context.RequestServices.GetRequiredService<FeedbackNetworks>().TryHashOf(context);
         return SendAsync(mediator, new SubmitFeedback(agent, draft, network), cancellationToken);
     }
 

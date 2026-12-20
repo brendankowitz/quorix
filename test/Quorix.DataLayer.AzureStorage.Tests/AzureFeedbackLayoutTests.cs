@@ -24,7 +24,7 @@ public sealed class AzureFeedbackLayoutTests(AzuriteFixture fixture)
     {
         // Arrange
         AzureFeedbackStore store = new(fixture.Tables);
-        FeedbackSubmitter agent = FeedbackSubmitter.Agent(Samples.NewId(), Samples.NewHandle(), Samples.Unique(32));
+        FeedbackSubmitter agent = FeedbackSubmitter.UnclaimedAgent(Samples.NewId(), Samples.NewHandle(), Samples.Unique(32));
         FeedbackReport report = new(
             Samples.NewId(), FeedbackKind.Bug, "qx_digest repeats an item", "The same item came twice.",
             new FeedbackContext("qx_digest", "4bf92f3577b34da6a3ce929d0e0e4736", "server_error", 500, Samples.Now, ["Call qx_digest twice."]),
@@ -36,7 +36,7 @@ public sealed class AzureFeedbackLayoutTests(AzuriteFixture fixture)
         TableEntity row = (await fixture.Tables.Feedback.GetEntityAsync<TableEntity>(pending.GetString("rp"), pending.GetString("rr"), cancellationToken: Ct)).Value;
 
         // Assert
-        pending.GetString("rp").ShouldBe("ag:" + agent.AgentId);
+        pending.GetString("rp").ShouldBe("net:" + agent.NetworkHash);
         pending.GetString("rr").ShouldBe("r:" + report.Id);
         row.GetString("rf").ShouldBe("fb_" + report.Id);
         row.GetInt32("k").ShouldBe(1);
@@ -84,7 +84,7 @@ public sealed class AzureFeedbackLayoutTests(AzuriteFixture fixture)
     {
         // Arrange: the merge the workflow makes, with the CLI's type annotation applied or not.
         AzureFeedbackStore store = new(fixture.Tables);
-        FeedbackSubmitter agent = FeedbackSubmitter.Agent(Samples.NewId(), Samples.NewHandle(), Samples.Unique(32));
+        FeedbackSubmitter agent = FeedbackSubmitter.Agent(Samples.NewId(), Samples.NewHandle());
         FeedbackReport report = new(Samples.NewId(), FeedbackKind.Feature, "Add a markets filter", "Filter by market.", FeedbackContext.None, agent, Samples.Now);
         await store.SubmitAsync(report, 10, Day, Ct);
         TableEntity synced = new("ag:" + agent.AgentId, "r:" + report.Id)

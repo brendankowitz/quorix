@@ -65,10 +65,12 @@ internal static class FeedbackEntities
     public static FeedbackReport ToReport(TableEntity row)
     {
         ArgumentNullException.ThrowIfNull(row);
-        string networkHash = Values.String(row, "nh");
+        string? networkHash = row.GetString("nh");
         FeedbackSubmitter submitter = Values.OptionalId(row, "a") is { } agent
-            ? FeedbackSubmitter.Agent(agent, Handle.TryParse(Values.String(row, "hd"), out Handle handle) ? handle : throw Values.Malformed(row, "hd"), networkHash)
-            : FeedbackSubmitter.Anonymous(networkHash);
+            ? (Handle.TryParse(Values.String(row, "hd"), out Handle handle) ? handle : throw Values.Malformed(row, "hd")) is var h && networkHash is null
+                ? FeedbackSubmitter.Agent(agent, h)
+                : FeedbackSubmitter.UnclaimedAgent(agent, h, networkHash)
+            : FeedbackSubmitter.Anonymous(networkHash ?? throw Values.Malformed(row, "nh"));
         ImmutableArray<string> steps = row.GetString("sp") is { } json
             ? [.. JsonSerializer.Deserialize<string[]>(json) ?? throw Values.Malformed(row, "sp")]
             : [];

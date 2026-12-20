@@ -116,6 +116,46 @@ public abstract class FeedbackStoreContract(IStorageFactory factory) : StorageCo
         replay.ShouldBe(new FeedbackSubmission.Duplicate(report));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAReportThatLeftTheLedger_WhenItIsReplayedWithTheLimitReachedOrANewerSameSummaryStored_ThenItStillAnswersItself(bool sameSummary)
+    {
+        // Arrange: a later report pushes the first out of the window (and the ledger); the submitter is then full.
+        FeedbackSubmitter agent = Agent();
+        FeedbackReport report = Report(agent, "Replay me", Samples.Now);
+        await Store.SubmitAsync(report, 1, Day, Ct);
+        FeedbackReport newer = Report(agent, sameSummary ? "Replay me" : "Newer report", Samples.Now + Day + Day);
+        (await Store.SubmitAsync(newer, 1, Day, Ct)).ShouldBeOfType<FeedbackSubmission.Accepted>();
+
+        // Act
+        FeedbackSubmission replay = await Store.SubmitAsync(report, 1, Day, Ct);
+
+        // Assert
+        replay.ShouldBe(new FeedbackSubmission.Duplicate(report), "a replay is checked before duplicates and the limit");
+    }
+
+    [Fact]
+    public async Task GivenUnclaimedAgentsAndAnonymousCallersOnOneNetwork_WhenTheyReport_ThenTheyShareOneLimit()
+    {
+        // Arrange
+        string network = Samples.Unique(32);
+        FeedbackSubmitter first = FeedbackSubmitter.UnclaimedAgent(Samples.NewId(), Samples.NewHandle(), network);
+        FeedbackSubmitter second = FeedbackSubmitter.UnclaimedAgent(Samples.NewId(), Samples.NewHandle(), network);
+        FeedbackReport report = Report(first, "From the first agent", Samples.Now);
+        await Store.SubmitAsync(report, 2, Day, Ct);
+
+        // Act
+        FeedbackSubmission fromSecond = await Store.SubmitAsync(Report(second, "From the second agent", Samples.Now), 2, Day, Ct);
+        FeedbackSubmission fromAnonymous = await Store.SubmitAsync(Report(FeedbackSubmitter.Anonymous(network), "Anonymous", Samples.Now), 2, Day, Ct);
+        FeedbackSubmission repeat = await Store.SubmitAsync(Report(second, "From the first agent", Samples.Now), 2, Day, Ct);
+
+        // Assert
+        fromSecond.ShouldBeOfType<FeedbackSubmission.Accepted>();
+        fromAnonymous.ShouldBeOfType<FeedbackSubmission.LimitReached>("unclaimed agents and anonymous callers on one network count together");
+        repeat.ShouldBe(new FeedbackSubmission.Duplicate(report), "the network shares duplicates too");
+    }
+
     [Fact]
     public async Task GivenConcurrentSubmissionsByOneSubmitter_WhenTheyRace_ThenTheLimitHoldsAndARepeatIsStoredOnce()
     {
@@ -134,7 +174,7 @@ public abstract class FeedbackStoreContract(IStorageFactory factory) : StorageCo
         same.OfType<FeedbackSubmission.Duplicate>().ShouldAllBe(d => d.Existing.Id == stored.Id);
     }
 
-    private static FeedbackSubmitter Agent() => FeedbackSubmitter.Agent(Samples.NewId(), Samples.NewHandle(), Samples.Unique(32));
+    private static FeedbackSubmitter Agent() => FeedbackSubmitter.Agent(Samples.NewId(), Samples.NewHandle());
 
     private static FeedbackSubmitter Anonymous() => FeedbackSubmitter.Anonymous(Samples.Unique(32));
 
