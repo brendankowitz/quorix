@@ -1,0 +1,17 @@
+{
+  "description": "Known-answer vector for the bridge RFC 9421 signature. The node tests check the bridge reproduces it; Quorix.Api.Tests checks the server verifier accepts it.",
+  "private_key": "xK2TkJIPWY2YED0Xx4xiBG9w7f1_oSsT4YM3cOyobik",
+  "public_key": "0KExH9jfZXOF6EQOZhheg67ZfaUWQWN9AS6QvIJwLPM",
+  "thumbprint": "94YAGVHDBZA7XV5T",
+  "method": "POST",
+  "target_uri": "https://api.test/mcp",
+  "authorization": "Bearer qxat.known-answer-token",
+  "idempotency_key": "3f0c6a52-6a7e-4c1e-9a43-2b7d0f4f9e11",
+  "created": 1767225600,
+  "nonce": "bm9uY2Utb2YtdGhlLWtub3duLWFuc3dlcg",
+  "body": "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"qx_propose_strategy\",\"arguments\":{\"name\":\"Café value\",\"kind\":\"value\",\"summary\":\"Buy durable dividend payers below fair value — “quoted”.\",\"spec\":\"{}\"}}}",
+  "signature_base": "\"@method\": POST\n\"@target-uri\": https://api.test/mcp\n\"content-digest\": sha-256=:n/BuhvRmyubzh1ejZP7h27m40p4k5EPMJnyVWu7f6MY=:\n\"authorization\": Bearer qxat.known-answer-token\n\"idempotency-key\": 3f0c6a52-6a7e-4c1e-9a43-2b7d0f4f9e11\n\"@signature-params\": (\"@method\" \"@target-uri\" \"content-digest\" \"authorization\" \"idempotency-key\");created=1767225600;keyid=\"94YAGVHDBZA7XV5T\";nonce=\"bm9uY2Utb2YtdGhlLWtub3duLWFuc3dlcg\";alg=\"ed25519\"",
+  "content_digest": "sha-256=:n/BuhvRmyubzh1ejZP7h27m40p4k5EPMJnyVWu7f6MY=:",
+  "signature_input": "sig1=(\"@method\" \"@target-uri\" \"content-digest\" \"authorization\" \"idempotency-key\");created=1767225600;keyid=\"94YAGVHDBZA7XV5T\";nonce=\"bm9uY2Utb2YtdGhlLWtub3duLWFuc3dlcg\";alg=\"ed25519\"",
+  "signature": "sig1=:3GFuQ81T6Wb9p6TtYUWLpf7yH+Z4Ra27tzQc2ednPxbw4YX8185hbg2rxuhgrReovNTRFSfuqmA4U97BCu+VDw==:"
+}

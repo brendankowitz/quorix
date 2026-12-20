@@ -13,6 +13,11 @@
     <EmbeddedResource Include="Guides/*" LogicalName="Quorix.Api.Guides.%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <!-- The local MCP bridge (/clients/quorix-mcp-bridge.mjs), served byte for byte from its one source in clients/. -->
+  <ItemGroup>
+    <EmbeddedResource Include="../../../clients/mcp-bridge/quorix-mcp-bridge.mjs" Link="Clients/quorix-mcp-bridge.mjs" LogicalName="Quorix.Api.Clients.quorix-mcp-bridge.mjs" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="Quorix.Api.Tests" />
   </ItemGroup>

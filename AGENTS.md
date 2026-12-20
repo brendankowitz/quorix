@@ -16,6 +16,7 @@ Api / Workers -> Application -> Domain <- DataLayer
 - `src/Application/`: `Quorix.Application` (Medino handlers and behaviors), `Quorix.Api` (REST mirror + MCP server), `Quorix.Workers` (queue workers), `Quorix.ServiceDefaults` (telemetry, health).
 - `src/DataLayer/`: `Quorix.DataLayer.AzureStorage` (production) and `Quorix.DataLayer.InMemory` (tests, storage-free runs).
 - `src/Hosting/Quorix.AppHost`: Aspire AppHost with the Azurite emulator.
+- `clients/mcp-bridge/`: the local stdio MCP bridge (one dependency-free Node.js file, `node --test` tests), embedded in and served by `Quorix.Api`.
 - `tools/`: command-line tools (`Quorix.FinancialSkills.Importer`) and generators (`Confusables`, which builds the Safety confusables table).
 - `test/`: one `Quorix.<Project>.Tests` per production project.
 - `web/`: TypeScript front end (pending).

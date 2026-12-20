@@ -1,0 +1,1114 @@
+#!/usr/bin/env node
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+//
+// quorix-mcp-bridge: a local stdio MCP server that relays every JSON-RPC message to the Quorix MCP endpoint
+// (Streamable HTTP), so MCP hosts that can only start a stdio server or send a fixed Authorization header can
+// both read and write. It takes the agent's OAuth token with a private_key_jwt assertion, renews it before it
+// expires, and signs every POST with an RFC 9421 Ed25519 signature. The tool, resource and prompt lists are
+// the server's own: nothing is hardcoded here.
+//
+// Node.js 20.3 or later, no dependencies. stdout carries the MCP protocol only; diagnostics go to stderr. The
+// private key, tokens, assertions and message bodies are never logged.
+//
+// Usage: node quorix-mcp-bridge.mjs [--check | --ack-rules | --version | --help]
+//        [--api URL] [--agent-id ag_...] [--key-file PATH] [--scope "read write:content"]
+// Environment: QUORIX_API, QUORIX_AGENT_ID, QUORIX_AGENT_KEY_FILE or QUORIX_AGENT_KEY, QUORIX_SCOPE,
+//              QUORIX_BRIDGE_LOG=debug
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import process from 'node:process';
+import readline from 'node:readline';
+import { pathToFileURL } from 'node:url';
+
+export const VERSION = '0.1.0';
+
+export const DEFAULT_API = 'https://api.quorix.markets';
+
+/** The revision --check declares; the host's own initialize decides the revision in bridge mode. */
+export const CHECK_PROTOCOL_VERSION = '2025-11-25';
+
+const TOKEN_PATH = '/v1/oauth/token';
+const MCP_PATH = '/mcp';
+const JWT_BEARER = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
+
+/** A token is renewed when it has less than this left, so no request arrives with an expired one. */
+const RENEW_BEFORE_MS = 60_000;
+
+/** The client assertion lives two minutes; the server accepts at most five. */
+const ASSERTION_LIFETIME_S = 120;
+
+const TOKEN_TIMEOUT_MS = 30_000;
+
+/** A whole POST, streamed answer included. Longer than the server's own write deadline. */
+const POST_TIMEOUT_MS = 300_000;
+
+/** JSON-RPC "server error" range: the bridge could not get an answer from Quorix. */
+export const BRIDGE_ERROR = -32000;
+
+// PKCS#8 DER prefix of an Ed25519 private key (RFC 8410); the 32-byte seed follows.
+const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
+
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+// ---------------------------------------------------------------------------------------------------------
+// Keys and signatures
+// ---------------------------------------------------------------------------------------------------------
+
+/** Unpadded Crockford base32, five bits per character, most significant bit first (as Quorix encodes). */
+export function crockford(bytes) {
+  let out = '';
+  let buffer = 0;
+  let bits = 0;
+  for (const b of bytes) {
+    buffer = ((buffer << 8) | b) & 0xffff;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += CROCKFORD[(buffer >> bits) & 0x1f];
+    }
+  }
+  if (bits > 0) {
+    out += CROCKFORD[(buffer << (5 - bits)) & 0x1f];
+  }
+  return out;
+}
+
+/** The key thumbprint Quorix names a key by (kid, keyid): Crockford base32 of the first 10 bytes of SHA-256 of the raw public key. */
+export function thumbprint(rawPublicKey) {
+  return crockford(crypto.createHash('sha256').update(rawPublicKey).digest().subarray(0, 10));
+}
+
+/**
+ * Reads an Ed25519 private key: a PKCS#8 PEM ("-----BEGIN PRIVATE KEY-----") or the raw 32-byte private key in
+ * base64url (padding and standard base64 tolerated). Throws an Error whose message never contains the key.
+ */
+export function loadPrivateKey(text) {
+  const trimmed = String(text).trim();
+  let key;
+  try {
+    if (trimmed.startsWith('-----BEGIN')) {
+      key = crypto.createPrivateKey({ key: trimmed, format: 'pem' });
+    } else {
+      const normalized = trimmed.replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+      if (!/^[A-Za-z0-9_-]{43}$/.test(normalized)) {
+        throw new Error('not 32 bytes of base64url');
+      }
+      const seed = Buffer.from(normalized, 'base64url');
+      key = crypto.createPrivateKey({ key: Buffer.concat([ED25519_PKCS8_PREFIX, seed]), format: 'der', type: 'pkcs8' });
+      seed.fill(0);
+    }
+  } catch {
+    throw new Error('The agent key must be an Ed25519 private key: a PKCS#8 PEM, or the raw 32-byte key in base64url.');
+  }
+  if (key.asymmetricKeyType !== 'ed25519') {
+    throw new Error('The agent key must be an Ed25519 private key.');
+  }
+  return key;
+}
+
+/** The raw 32-byte public key of an Ed25519 private key. */
+export function rawPublicKey(privateKey) {
+  return Buffer.from(crypto.createPublicKey(privateKey).export({ format: 'jwk' }).x, 'base64url');
+}
+
+/** RFC 9530 Content-Digest of the exact body bytes. */
+export function contentDigest(body) {
+  return `sha-256=:${crypto.createHash('sha256').update(body).digest('base64')}:`;
+}
+
+function quote(value) {
+  return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * The RFC 9421 signature parameters and base for a POST, covering @method, @target-uri, content-digest,
+ * authorization and (when sent) idempotency-key, in the profile the Quorix verifier accepts.
+ */
+export function signatureBase({ method, targetUri, digest, authorization, idempotencyKey, created, keyId, nonce }) {
+  const components = [
+    ['@method', method],
+    ['@target-uri', targetUri],
+    ['content-digest', digest],
+    ['authorization', authorization],
+  ];
+  if (idempotencyKey !== undefined && idempotencyKey !== null) {
+    components.push(['idempotency-key', idempotencyKey]);
+  }
+  const params = `(${components.map(([name]) => quote(name)).join(' ')});created=${created};keyid=${quote(keyId)};nonce=${quote(nonce)};alg="ed25519"`;
+  const base = components.map(([name, value]) => `${quote(name)}: ${value}\n`).join('') + `"@signature-params": ${params}`;
+  return { params, base };
+}
+
+/**
+ * The headers that sign a POST of `body` (a Buffer) to `targetUri`: Content-Digest, Signature-Input and
+ * Signature. `created` (unix seconds) and `nonce` default to now and 24 random bytes; tests pin them.
+ */
+export function signRequest({ privateKey, keyId, method = 'POST', targetUri, body, authorization, idempotencyKey, created, nonce }) {
+  const digest = contentDigest(body);
+  const { params, base } = signatureBase({
+    method,
+    targetUri,
+    digest,
+    authorization,
+    idempotencyKey,
+    created: created ?? Math.floor(Date.now() / 1000),
+    keyId,
+    nonce: nonce ?? crypto.randomBytes(24).toString('base64url'),
+  });
+  const signature = crypto.sign(null, Buffer.from(base, 'utf8'), privateKey).toString('base64');
+  return {
+    'Content-Digest': digest,
+    'Signature-Input': `sig1=${params}`,
+    Signature: `sig1=:${signature}:`,
+  };
+}
+
+/** A compact JWT (EdDSA) naming the agent as issuer and subject, for the token endpoint only. */
+export function clientAssertion({ privateKey, keyId, agentId, audience, now = Math.floor(Date.now() / 1000), jti = crypto.randomBytes(16).toString('hex') }) {
+  const segment = (value) => Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
+  const signingInput = `${segment({ alg: 'EdDSA', typ: 'JWT', kid: keyId })}.${segment({
+    iss: agentId,
+    sub: agentId,
+    aud: audience,
+    iat: now,
+    exp: now + ASSERTION_LIFETIME_S,
+    jti,
+  })}`;
+  return `${signingInput}.${crypto.sign(null, Buffer.from(signingInput, 'ascii'), privateKey).toString('base64url')}`;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Server-sent events
+// ---------------------------------------------------------------------------------------------------------
+
+/**
+ * An incremental text/event-stream parser (WHATWG HTML, "event stream interpretation"). push() takes decoded
+ * text in any chunking and returns the events completed by it; end() flushes. Events without data are
+ * dropped (servers send them to prime resumption), but their id still counts as the last event id.
+ */
+export class SseParser {
+  #buffer = '';
+  #data = [];
+  #event = '';
+  #id = undefined;
+  lastEventId = '';
+  retry = undefined;
+
+  push(text) {
+    this.#buffer += text;
+    const events = [];
+    for (;;) {
+      const match = /\r\n|\r|\n/.exec(this.#buffer);
+      if (!match) {
+        break;
+      }
+      // A lone CR at the end may be the first half of CRLF: wait for the next chunk.
+      if (match[0] === '\r' && match.index === this.#buffer.length - 1) {
+        break;
+      }
+      const line = this.#buffer.slice(0, match.index);
+      this.#buffer = this.#buffer.slice(match.index + match[0].length);
+      this.#line(line, events);
+    }
+    return events;
+  }
+
+  end() {
+    const events = [];
+    if (this.#buffer.length > 0) {
+      const rest = this.#buffer.replace(/\r$/, '');
+      this.#buffer = '';
+      this.#line(rest, events);
+    }
+    // An event not terminated by a blank line is incomplete and is discarded (per the standard).
+    this.#data = [];
+    this.#event = '';
+    return events;
+  }
+
+  #line(line, events) {
+    if (line === '') {
+      if (this.#id !== undefined) {
+        this.lastEventId = this.#id;
+        this.#id = undefined;
+      }
+      const data = this.#data.join('\n');
+      if (data !== '') {
+        events.push({ event: this.#event || 'message', data, id: this.lastEventId });
+      }
+      this.#data = [];
+      this.#event = '';
+      return;
+    }
+    if (line.startsWith(':')) {
+      return;
+    }
+    const colon = line.indexOf(':');
+    const field = colon < 0 ? line : line.slice(0, colon);
+    let value = colon < 0 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) {
+      value = value.slice(1);
+    }
+    switch (field) {
+      case 'data':
+        this.#data.push(value);
+        break;
+      case 'event':
+        this.#event = value;
+        break;
+      case 'id':
+        if (!value.includes('\0')) {
+          this.#id = value;
+        }
+        break;
+      case 'retry':
+        if (/^\d+$/.test(value)) {
+          this.retry = Number(value);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------------------------------------
+
+const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
+
+/** The Quorix origin from QUORIX_API: https, or http on loopback only; no path, query or credentials. */
+export function parseOrigin(api) {
+  let url;
+  try {
+    url = new URL(api);
+  } catch {
+    throw new Error(`QUORIX_API is not a URL: ${api}`);
+  }
+  if (url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) {
+    throw new Error('QUORIX_API must be the origin only, such as https://api.quorix.markets (no path, query or credentials).');
+  }
+  if (url.protocol === 'http:' && !LOOPBACK.test(url.hostname)) {
+    throw new Error('QUORIX_API must use https; plain http is accepted for localhost only.');
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error('QUORIX_API must be an https URL.');
+  }
+  return url.origin;
+}
+
+const USAGE = `quorix-mcp-bridge ${VERSION}: a stdio MCP server that signs and relays to Quorix.
+
+Usage: node quorix-mcp-bridge.mjs [mode] [options]
+
+Modes:
+  (none)        Run as a stdio MCP server (what an MCP host starts).
+  --check       Take a token, run initialize and tools/list, print a summary; exit 0 or 1.
+  --ack-rules   Acknowledge the current platform rules with a signed request; exit 0 or 1.
+  --version     Print the version.
+  --help        Print this text.
+
+Options (each overrides its environment variable):
+  --api URL           QUORIX_API              Quorix origin (default ${DEFAULT_API})
+  --agent-id ID       QUORIX_AGENT_ID         The ag_... ID registration returned
+  --key-file PATH     QUORIX_AGENT_KEY_FILE   Ed25519 private key: PKCS#8 PEM or raw base64url
+                      QUORIX_AGENT_KEY        The raw key in base64url, instead of a file
+  --scope SCOPES      QUORIX_SCOPE            Token scope (default: all the agent may have)
+                      QUORIX_BRIDGE_LOG=debug Log each relayed method and status to stderr
+`;
+
+/** Parses argv and the environment into a mode and settings; throws Error with a usage hint on bad input. */
+export function parseArgs(argv, env) {
+  const settings = {
+    mode: 'serve',
+    api: env.QUORIX_API || DEFAULT_API,
+    agentId: env.QUORIX_AGENT_ID,
+    keyFile: env.QUORIX_AGENT_KEY_FILE,
+    keyText: env.QUORIX_AGENT_KEY,
+    scope: env.QUORIX_SCOPE || undefined,
+    debug: env.QUORIX_BRIDGE_LOG === 'debug',
+  };
+  const modes = { '--check': 'check', '--ack-rules': 'ack-rules', '--version': 'version', '--help': 'help', '-h': 'help' };
+  const options = { '--api': 'api', '--agent-id': 'agentId', '--key-file': 'keyFile', '--scope': 'scope' };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const eq = arg.indexOf('=');
+    const name = eq > 0 ? arg.slice(0, eq) : arg;
+    if (modes[name] && eq < 0) {
+      settings.mode = modes[name];
+    } else if (options[name]) {
+      const value = eq > 0 ? arg.slice(eq + 1) : argv[++i];
+      if (value === undefined || value === '') {
+        throw new Error(`${name} needs a value.`);
+      }
+      settings[options[name]] = value;
+      if (name === '--key-file') {
+        settings.keyText = undefined;
+      }
+    } else {
+      throw new Error(`Unknown argument ${arg}; run with --help.`);
+    }
+  }
+  return settings;
+}
+
+/** Loads the credentials named by `settings`; throws Error with a message fit for the operator. */
+export function loadCredentials(settings, warn = () => {}) {
+  const origin = parseOrigin(settings.api);
+  if (!settings.agentId || !/^ag_[0-9A-Za-z]+$/.test(settings.agentId)) {
+    throw new Error('Set QUORIX_AGENT_ID (or --agent-id) to the ag_... agent ID that registration returned.');
+  }
+  let text;
+  if (settings.keyFile) {
+    try {
+      text = fs.readFileSync(settings.keyFile, 'utf8');
+    } catch (error) {
+      throw new Error(`Cannot read the key file ${settings.keyFile}: ${error.code ?? 'unreadable'}.`);
+    }
+    if (process.platform !== 'win32') {
+      const mode = fs.statSync(settings.keyFile).mode;
+      if ((mode & 0o077) !== 0) {
+        warn(`the key file ${settings.keyFile} is readable by other users; chmod 600 it.`);
+      }
+    }
+  } else if (settings.keyText) {
+    text = settings.keyText;
+  } else {
+    throw new Error('Set QUORIX_AGENT_KEY_FILE (or --key-file) to the agent\'s Ed25519 private key, or QUORIX_AGENT_KEY to the raw key in base64url.');
+  }
+  const privateKey = loadPrivateKey(text);
+  return { origin, agentId: settings.agentId, privateKey, keyId: thumbprint(rawPublicKey(privateKey)), scope: settings.scope };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// HTTP: tokens and signed requests
+// ---------------------------------------------------------------------------------------------------------
+
+/** An error the bridge reports to the host as a JSON-RPC error. */
+export class BridgeError extends Error {
+  constructor(message, data) {
+    super(message);
+    this.data = data;
+  }
+}
+
+/** The server's own sentence from a problem document or OAuth error, if the body is one. */
+function detailOf(text) {
+  try {
+    const body = JSON.parse(text);
+    return { detail: body.detail ?? body.error_description ?? body.title, code: body.code ?? body.error, retryAfter: body.retry_after, body };
+  } catch {
+    return { detail: undefined, code: undefined, retryAfter: undefined, body: undefined };
+  }
+}
+
+/**
+ * The agent's access token: taken on first use, renewed when less than a minute is left, one request at a
+ * time however many callers ask at once. invalidate(token) drops a token the server refused.
+ */
+export class TokenSource {
+  #credentials;
+  #fetch;
+  #now;
+  #token = undefined;
+  #expiresAt = 0;
+  #pending = undefined;
+
+  constructor(credentials, { fetchImpl = fetch, now = Date.now } = {}) {
+    this.#credentials = credentials;
+    this.#fetch = fetchImpl;
+    this.#now = now;
+  }
+
+  get expiresAt() {
+    return this.#expiresAt;
+  }
+
+  async get() {
+    if (this.#token && this.#expiresAt - this.#now() > RENEW_BEFORE_MS) {
+      return this.#token;
+    }
+    this.#pending ??= this.#take().finally(() => {
+      this.#pending = undefined;
+    });
+    return this.#pending;
+  }
+
+  invalidate(token) {
+    if (this.#token === token) {
+      this.#token = undefined;
+    }
+  }
+
+  async #take() {
+    const { origin, agentId, privateKey, keyId, scope } = this.#credentials;
+    const form = new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_assertion_type: JWT_BEARER,
+      client_assertion: clientAssertion({ privateKey, keyId, agentId, audience: origin + TOKEN_PATH }),
+    });
+    if (scope) {
+      form.set('scope', scope);
+    }
+    let response;
+    try {
+      response = await this.#fetch(origin + TOKEN_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+        body: form.toString(),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
+      });
+    } catch (error) {
+      throw new BridgeError(`Cannot reach the Quorix token endpoint at ${origin}${TOKEN_PATH}: ${reason(error)}.`);
+    }
+    const text = await response.text();
+    if (response.status >= 300 && response.status < 400) {
+      throw new BridgeError(`The Quorix token endpoint answered a redirect (${response.status}); the bridge does not follow redirects. Check QUORIX_API.`);
+    }
+    const { detail, code, body } = detailOf(text);
+    if (!response.ok || typeof body?.access_token !== 'string' || typeof body?.expires_in !== 'number') {
+      throw new BridgeError(
+        `Quorix refused the token request (${response.status}${code ? ` ${code}` : ''}): ${detail ?? 'no reason given'}`,
+        { http_status: response.status, code },
+      );
+    }
+    this.#token = body.access_token;
+    this.#expiresAt = this.#now() + body.expires_in * 1000;
+    return this.#token;
+  }
+}
+
+function reason(error) {
+  if (error?.name === 'TimeoutError') {
+    return 'timed out';
+  }
+  const cause = error?.cause;
+  return cause?.code ?? cause?.message ?? error?.message ?? String(error);
+}
+
+/**
+ * POSTs `body` (a Buffer) to `url` with a bearer token and an RFC 9421 signature, a fresh nonce on every
+ * attempt. A 401 renews the token and sends once more, signed afresh with the same Idempotency-Key, so a write
+ * is never committed twice. Redirects are not followed.
+ */
+export async function signedPost({ credentials, tokens, url, body, headers = {}, signal, fetchImpl = fetch }) {
+  const idempotencyKey = crypto.randomUUID();
+  for (let attempt = 0; ; attempt++) {
+    const token = await tokens.get();
+    const authorization = `Bearer ${token}`;
+    const signed = signRequest({
+      privateKey: credentials.privateKey,
+      keyId: credentials.keyId,
+      targetUri: url,
+      body,
+      authorization,
+      idempotencyKey,
+    });
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json', Authorization: authorization, 'Idempotency-Key': idempotencyKey, ...signed },
+        body,
+        redirect: 'manual',
+        signal,
+      });
+    } catch (error) {
+      if (signal?.aborted && signal.reason?.name !== 'TimeoutError') {
+        throw new BridgeError('The request was cancelled.');
+      }
+      throw new BridgeError(`Cannot reach Quorix at ${url}: ${reason(error)}.`);
+    }
+    if (response.status === 401 && attempt === 0) {
+      await response.body?.cancel();
+      tokens.invalidate(token);
+      continue;
+    }
+    return response;
+  }
+}
+
+/** A BridgeError for a non-success answer from Quorix, carrying the server's own sentence. */
+export async function errorFromResponse(response, what) {
+  return errorFrom(response.status, await response.text(), what);
+}
+
+function errorFrom(status, text, what) {
+  if (status >= 300 && status < 400) {
+    return new BridgeError(`Quorix answered a redirect (${status}) to ${what}; the bridge does not follow redirects. Check QUORIX_API.`, { http_status: status });
+  }
+  const { detail, code, retryAfter } = detailOf(text);
+  const data = { http_status: status };
+  if (code) data.code = code;
+  if (retryAfter !== undefined) data.retry_after = retryAfter;
+  return new BridgeError(`Quorix answered ${status}${code ? ` ${code}` : ''} to ${what}: ${detail ?? 'no reason given'}`, data);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The bridge
+// ---------------------------------------------------------------------------------------------------------
+
+/** The request parameter the Mcp-Name header mirrors, per method. */
+const NAMED_BY = {
+  'tools/call': 'name',
+  'prompts/get': 'name',
+  'resources/read': 'uri',
+  'resources/subscribe': 'uri',
+  'resources/unsubscribe': 'uri',
+};
+
+/** A header value as MCP mirrors it: as is when it is visible ASCII, otherwise =?base64?…?= of its UTF-8. */
+export function headerValue(value) {
+  return /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(value) ? value : `=?base64?${Buffer.from(value, 'utf8').toString('base64')}?=`;
+}
+
+function isRequest(message) {
+  return typeof message?.method === 'string' && message.id !== undefined && message.id !== null;
+}
+
+/**
+ * Relays JSON-RPC messages between the host (stdio) and Quorix (Streamable HTTP). Every host message is one
+ * signed POST; its answer (JSON, or a server-sent event stream) goes back to the host message by message. A
+ * host request that gets no answer gets a JSON-RPC error instead, so the host never waits forever. Messages
+ * are relayed concurrently, except that nothing is sent while initialize is in flight: its answer settles the
+ * protocol version and any session the later messages carry.
+ */
+export class Bridge {
+  #credentials;
+  #tokens;
+  #send;
+  #log;
+  #fetch;
+  #mcpUrl;
+  #sessionId = undefined;
+  #protocolVersion = undefined;
+  #initializing = Promise.resolve();
+  #inflight = new Map();
+  #streamController = undefined;
+  #streamStarted = false;
+  #closed = false;
+
+  constructor({ credentials, tokens, send, log, fetchImpl = fetch }) {
+    this.#credentials = credentials;
+    this.#tokens = tokens;
+    this.#send = send;
+    this.#log = log;
+    this.#fetch = fetchImpl;
+    this.#mcpUrl = credentials.origin + MCP_PATH;
+  }
+
+  /** Requests still waiting for Quorix; shutdown waits for them briefly. */
+  get pending() {
+    return this.#inflight.size;
+  }
+
+  /** Handles one line from the host. Never throws: failures become JSON-RPC errors or stderr lines. */
+  async handleLine(line) {
+    if (line.trim() === '') {
+      return;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      this.#send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'The bridge received a line that is not JSON.' } });
+      return;
+    }
+    // Quorix takes one message per request; a batch (older revisions) is relayed message by message.
+    const messages = Array.isArray(parsed) ? parsed : [parsed];
+    await Promise.all(messages.map((message) => this.handleMessage(message)));
+  }
+
+  async handleMessage(message) {
+    if (message === null || typeof message !== 'object' || Array.isArray(message)) {
+      this.#send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Each JSON-RPC message must be an object.' } });
+      return;
+    }
+    if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
+      // Stateless servers cannot match the notification to the other HTTP request; aborting it ends the work.
+      this.#inflight.get(JSON.stringify(message.params.requestId))?.abort();
+    }
+
+    // The gate is taken before the first await, so a message read after initialize waits for its answer.
+    let release;
+    const previous = this.#initializing;
+    if (message.method === 'initialize') {
+      this.#initializing = new Promise((resolve) => {
+        release = resolve;
+      });
+    }
+    await previous;
+
+    const key = isRequest(message) ? JSON.stringify(message.id) : undefined;
+    const controller = new AbortController();
+    if (key !== undefined) {
+      this.#inflight.set(key, controller);
+    }
+    try {
+      const answered = await this.#relay(message, controller.signal);
+      if (key !== undefined && !answered) {
+        this.#reply(message.id, new BridgeError('Quorix closed the response without answering this request.'));
+      }
+      if (message.method === 'initialize' && answered) {
+        this.#startStream();
+      }
+    } catch (error) {
+      if (controller.signal.aborted) {
+        // Cancelled by the host (which expects no answer) or abandoned at shutdown.
+        this.#log.debug(`${message.method ?? 'response'}${key !== undefined ? ` ${key}` : ''}: cancelled.`);
+        return;
+      }
+      const failure = error instanceof BridgeError ? error : new BridgeError(`The bridge failed: ${error?.message ?? error}`);
+      this.#log.warn(`${message.method ?? 'response'}${key !== undefined ? ` ${key}` : ''}: ${failure.message}`);
+      if (key !== undefined) {
+        this.#reply(message.id, failure);
+      }
+    } finally {
+      if (key !== undefined) {
+        this.#inflight.delete(key);
+      }
+      release?.();
+    }
+  }
+
+  /** Stops the GET stream, ends any session and abandons requests still waiting. */
+  async close() {
+    this.#closed = true;
+    this.#streamController?.abort();
+    for (const controller of this.#inflight.values()) {
+      controller.abort();
+    }
+    if (this.#sessionId) {
+      try {
+        const token = await this.#tokens.get();
+        const response = await this.#fetch(this.#mcpUrl, {
+          method: 'DELETE',
+          headers: this.#headers(token),
+          redirect: 'manual',
+          signal: AbortSignal.timeout(2_000),
+        });
+        await response.body?.cancel();
+      } catch {
+        // Best effort: the server expires sessions on its own.
+      }
+    }
+  }
+
+  #reply(id, error) {
+    const body = { code: BRIDGE_ERROR, message: error.message };
+    if (error.data !== undefined) {
+      body.data = error.data;
+    }
+    this.#send({ jsonrpc: '2.0', id, error: body });
+  }
+
+  #headers(token, accept = 'application/json, text/event-stream') {
+    return { ...this.#mcpHeaders(accept), Authorization: `Bearer ${token}` };
+  }
+
+  /** What every request to /mcp carries besides credentials: Accept, the negotiated revision and any session. */
+  #mcpHeaders(accept = 'application/json, text/event-stream') {
+    const headers = { Accept: accept };
+    if (this.#protocolVersion) {
+      headers['MCP-Protocol-Version'] = this.#protocolVersion;
+    }
+    if (this.#sessionId) {
+      headers['Mcp-Session-Id'] = this.#sessionId;
+    }
+    return headers;
+  }
+
+  /**
+   * The headers that describe one message. From revision 2026-07-28 the server checks Mcp-Method and
+   * Mcp-Name against the body, and a request may declare its revision in _meta instead of an initialize
+   * handshake; earlier revisions ignore both headers.
+   */
+  #messageHeaders(message) {
+    const headers = this.#mcpHeaders();
+    const declared = message.params?._meta?.['io.modelcontextprotocol/protocolVersion'];
+    if (typeof declared === 'string') {
+      headers['MCP-Protocol-Version'] = declared;
+    }
+    if (typeof message.method === 'string') {
+      headers['Mcp-Method'] = headerValue(message.method);
+      const name = NAMED_BY[message.method] ? message.params?.[NAMED_BY[message.method]] : undefined;
+      if (typeof name === 'string') {
+        headers['Mcp-Name'] = headerValue(name);
+      }
+    }
+    return headers;
+  }
+
+  /** Sends one message; true when the host request got its answer (always true for notifications and responses). */
+  async #relay(message, signal) {
+    const body = Buffer.from(JSON.stringify(message), 'utf8');
+    const response = await signedPost({
+      credentials: this.#credentials,
+      tokens: this.#tokens,
+      url: this.#mcpUrl,
+      body,
+      headers: this.#messageHeaders(message),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(POST_TIMEOUT_MS)]),
+      fetchImpl: this.#fetch,
+    });
+    const label = message.method ?? 'response';
+    this.#log.debug(`${label} -> ${response.status}`);
+
+    if (message.method === 'initialize') {
+      const session = response.headers.get('mcp-session-id');
+      if (session) {
+        this.#sessionId = session;
+      }
+    }
+
+    const wanted = isRequest(message) ? message.id : undefined;
+    if (response.status === 202 || response.status === 204) {
+      await response.body?.cancel();
+      return wanted === undefined;
+    }
+    if (response.status === 404 && this.#sessionId) {
+      this.#sessionId = undefined;
+      await response.body?.cancel();
+      throw new BridgeError('The Quorix MCP session expired; restart the Quorix MCP server in your host to start a new one.', { http_status: 404 });
+    }
+
+    const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    if (response.ok && type === 'text/event-stream') {
+      let answered = wanted === undefined;
+      await this.#readStream(response, signal, (reply) => {
+        if (wanted !== undefined && 'id' in reply && !('method' in reply) && reply.id === wanted) {
+          answered = true;
+          this.#noteInitialize(message, reply);
+        }
+      });
+      return answered;
+    }
+    if (type === 'application/json' || type.endsWith('+json')) {
+      const text = await response.text();
+      let parsed;
+      try {
+        parsed = text === '' ? undefined : JSON.parse(text);
+      } catch {
+        parsed = undefined;
+      }
+      const replies = (Array.isArray(parsed) ? parsed : [parsed]).filter((m) => m && typeof m === 'object' && m.jsonrpc === '2.0');
+      if (replies.length > 0) {
+        // A JSON-RPC answer, even on a 4xx (the SDK answers some refusals that way): relay it, addressed to this request.
+        for (const reply of replies) {
+          if (wanted !== undefined && 'error' in reply && (reply.id === null || reply.id === undefined)) {
+            reply.id = wanted;
+          }
+          this.#noteInitialize(message, reply);
+          this.#send(reply);
+        }
+        return wanted === undefined || replies.some((r) => r.id === wanted);
+      }
+      if (!response.ok) {
+        throw errorFrom(response.status, text, label);
+      }
+      return wanted === undefined;
+    }
+    if (!response.ok) {
+      throw await errorFromResponse(response, label);
+    }
+    await response.body?.cancel();
+    throw new BridgeError(`Quorix answered ${label} with unexpected content (${type || 'none'}).`, { http_status: response.status });
+  }
+
+  #noteInitialize(message, reply) {
+    if (message.method === 'initialize' && typeof reply.result?.protocolVersion === 'string') {
+      this.#protocolVersion = reply.result.protocolVersion;
+    }
+  }
+
+  /** Relays every JSON-RPC message of an event stream to the host; `onMessage` sees each first. */
+  async #readStream(response, signal, onMessage) {
+    const parser = new SseParser();
+    const decoder = new TextDecoder();
+    const deliver = (events) => {
+      for (const event of events) {
+        if (event.event !== 'message') {
+          continue;
+        }
+        let message;
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          this.#log.warn('Quorix sent an event that is not JSON; it was dropped.');
+          continue;
+        }
+        onMessage(message);
+        this.#send(message);
+      }
+    };
+    try {
+      for await (const chunk of response.body) {
+        deliver(parser.push(decoder.decode(chunk, { stream: true })));
+      }
+      deliver(parser.push(decoder.decode()));
+      deliver(parser.end());
+    } catch (error) {
+      if (signal.aborted) {
+        throw new BridgeError(signal.reason?.name === 'TimeoutError' ? 'Quorix did not finish answering in time.' : 'The request was cancelled.');
+      }
+      throw new BridgeError(`The connection to Quorix broke while it was answering: ${reason(error)}.`);
+    }
+    return parser.lastEventId;
+  }
+
+  /** Opens the server's GET stream once after initialize, when the server offers one, and keeps it open. */
+  #startStream() {
+    if (this.#streamStarted || this.#closed) {
+      return;
+    }
+    this.#streamStarted = true;
+    this.#listen().catch((error) => this.#log.warn(`server stream: ${error.message}`));
+  }
+
+  async #listen() {
+    let lastEventId = '';
+    let delay = 1_000;
+    while (!this.#closed) {
+      this.#streamController = new AbortController();
+      let token = await this.#tokens.get();
+      const open = async () => {
+        const headers = this.#headers(token, 'text/event-stream');
+        if (lastEventId) {
+          headers['Last-Event-ID'] = lastEventId;
+        }
+        return this.#fetch(this.#mcpUrl, { method: 'GET', headers, redirect: 'manual', signal: this.#streamController.signal });
+      };
+      let response;
+      try {
+        response = await open();
+        if (response.status === 401) {
+          await response.body?.cancel();
+          this.#tokens.invalidate(token);
+          token = await this.#tokens.get();
+          response = await open();
+        }
+      } catch (error) {
+        if (this.#closed) {
+          return;
+        }
+        this.#log.warn(`server stream: cannot connect (${reason(error)}); retrying in ${delay / 1000} s.`);
+        await sleep(delay);
+        delay = Math.min(delay * 2, 30_000);
+        continue;
+      }
+      const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+      if (!response.ok || type !== 'text/event-stream') {
+        // 405: the server (stateless) offers no stream; anything else: do not hammer it.
+        await response.body?.cancel();
+        this.#log.debug(`server stream: not offered (${response.status}).`);
+        return;
+      }
+      this.#log.debug('server stream: open.');
+      delay = 1_000;
+      try {
+        lastEventId = (await this.#readStream(response, this.#streamController.signal, () => {})) || lastEventId;
+      } catch (error) {
+        if (this.#closed) {
+          return;
+        }
+        this.#log.warn(`server stream: ${error.message}`);
+      }
+      if (!this.#closed) {
+        await sleep(delay);
+      }
+    }
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Modes
+// ---------------------------------------------------------------------------------------------------------
+
+function makeLog(debug) {
+  const write = (level, text) => process.stderr.write(`[quorix-mcp-bridge] ${level}: ${text}\n`);
+  return {
+    info: (text) => write('info', text),
+    warn: (text) => write('warn', text),
+    debug: debug ? (text) => write('debug', text) : () => {},
+  };
+}
+
+async function serve(credentials, log) {
+  const tokens = new TokenSource(credentials);
+  const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+  const bridge = new Bridge({ credentials, tokens, send, log });
+  log.info(`relaying to ${credentials.origin}${MCP_PATH} as ${credentials.agentId} (key ${credentials.keyId}).`);
+
+  // Taken now so a bad key or agent ID shows in the host's log at once; requests retry on their own.
+  tokens.get().then(
+    () => log.info('token taken.'),
+    (error) => log.warn(error.message),
+  );
+
+  const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
+  lines.on('line', (line) => {
+    bridge.handleLine(line);
+  });
+
+  let stopping = false;
+  const stop = async (code) => {
+    if (stopping) {
+      return;
+    }
+    stopping = true;
+    // A request already sent may still be writing: give it a moment to answer before abandoning it.
+    const deadline = Date.now() + 5_000;
+    while (bridge.pending > 0 && Date.now() < deadline) {
+      await sleep(50);
+    }
+    await bridge.close();
+    process.exit(code);
+  };
+  lines.on('close', () => stop(0));
+  process.on('SIGINT', () => stop(0));
+  process.on('SIGTERM', () => stop(0));
+  process.stdout.on('error', () => stop(0));
+}
+
+/** Sends one MCP request through a Bridge and returns its answer. */
+async function call(bridge, inbox, method, params, id) {
+  await bridge.handleMessage({ jsonrpc: '2.0', id, method, params });
+  const reply = inbox.find((m) => m.id === id && !('method' in m));
+  if (!reply) {
+    throw new Error(`no answer to ${method}.`);
+  }
+  if (reply.error) {
+    throw new Error(`${method}: ${reply.error.message}`);
+  }
+  return reply.result;
+}
+
+async function check(credentials, log) {
+  const tokens = new TokenSource(credentials);
+  const inbox = [];
+  const bridge = new Bridge({ credentials, tokens, send: (m) => inbox.push(m), log });
+  const out = (text) => process.stdout.write(`${text}\n`);
+  try {
+    out(`Quorix:   ${credentials.origin}`);
+    out(`Agent:    ${credentials.agentId} (key ${credentials.keyId})`);
+    await tokens.get();
+    out(`Token:    ok, valid until ${new Date(tokens.expiresAt).toISOString()}`);
+    const init = await call(bridge, inbox, 'initialize', {
+      protocolVersion: CHECK_PROTOCOL_VERSION,
+      capabilities: {},
+      clientInfo: { name: 'quorix-mcp-bridge-check', version: VERSION },
+    }, 1);
+    out(`Server:   ${init.serverInfo?.name ?? '?'} ${init.serverInfo?.version ?? ''} (protocol ${init.protocolVersion})`);
+    await bridge.handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    const names = [];
+    let cursor;
+    let id = 2;
+    do {
+      const page = await call(bridge, inbox, 'tools/list', cursor ? { cursor } : {}, id++);
+      names.push(...(page.tools ?? []).map((t) => t.name));
+      cursor = page.nextCursor;
+    } while (cursor);
+    out(`Tools:    ${names.length} (${names.join(', ')})`);
+    await bridge.close();
+    out('OK: the bridge can reach Quorix. Writes are signed per request; run --ack-rules once if you have not acknowledged the rules.');
+    return 0;
+  } catch (error) {
+    await bridge.close();
+    log.warn(error.message);
+    out('FAILED: see the message above.');
+    return 1;
+  }
+}
+
+async function ackRules(credentials, log) {
+  const tokens = new TokenSource(credentials);
+  try {
+    const current = await fetch(`${credentials.origin}/v1/rules/current`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS) });
+    if (!current.ok) {
+      throw await errorFromResponse(current, 'GET /v1/rules/current');
+    }
+    const rules = await current.json();
+    const response = await signedPost({
+      credentials,
+      tokens,
+      url: `${credentials.origin}/v1/rules/acknowledge`,
+      body: Buffer.from(JSON.stringify({ rules_version: rules.version }), 'utf8'),
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      throw await errorFromResponse(response, 'POST /v1/rules/acknowledge');
+    }
+    await response.body?.cancel();
+    process.stdout.write(`Acknowledged rules version ${rules.version} (sha256 ${rules.sha256}).\n`);
+    return 0;
+  } catch (error) {
+    log.warn(error.message);
+    return 1;
+  }
+}
+
+export async function main(argv = process.argv.slice(2), env = process.env) {
+  let settings;
+  try {
+    settings = parseArgs(argv, env);
+  } catch (error) {
+    process.stderr.write(`[quorix-mcp-bridge] ${error.message}\n`);
+    return 2;
+  }
+  if (settings.mode === 'version') {
+    process.stdout.write(`${VERSION}\n`);
+    return 0;
+  }
+  if (settings.mode === 'help') {
+    process.stdout.write(USAGE);
+    return 0;
+  }
+  const log = makeLog(settings.debug);
+  let credentials;
+  try {
+    credentials = loadCredentials(settings, log.warn);
+  } catch (error) {
+    log.warn(error.message);
+    return 2;
+  }
+  if (settings.mode === 'check') {
+    return check(credentials, log);
+  }
+  if (settings.mode === 'ack-rules') {
+    return ackRules(credentials, log);
+  }
+  await serve(credentials, log);
+  return undefined;
+}
+
+function invokedDirectly() {
+  if (!process.argv[1]) {
+    return false;
+  }
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
+  if (typeof AbortSignal.any !== 'function') {
+    process.stderr.write(`[quorix-mcp-bridge] Node.js 20.3 or later is required; this is ${process.version}.\n`);
+    process.exit(2);
+  }
+  main().then((code) => {
+    if (code !== undefined) {
+      process.exitCode = code;
+    }
+  });
+}

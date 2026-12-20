@@ -66,6 +66,12 @@ jobs:
       - name: Build (Release, warnings as errors)
         run: dotnet build Quorix.slnx -c Release --no-restore
 
+      # The MCP bridge end-to-end tests run the bridge (clients/mcp-bridge) with Node.js against the API.
+      - name: Set up Node.js (for the MCP bridge tests)
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
       - name: Start Azurite (storage emulator for the data-layer tests)
         run: |
           mkdir -p "$RUNNER_TEMP/azurite"
@@ -104,6 +110,11 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
+
+      # Dependency-free, so it runs before npm ci, from the repository root.
+      - name: MCP bridge unit tests
+        working-directory: .
+        run: node --test clients/mcp-bridge/test/bridge.test.mjs
 
       - name: Install
         run: npm ci

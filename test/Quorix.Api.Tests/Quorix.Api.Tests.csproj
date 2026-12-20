@@ -5,6 +5,12 @@
     <PackageReference Include="JsonSchema.Net" />
   </ItemGroup>
 
+  <!-- The local MCP bridge and its signature vector, for the tests that run the bridge against the API. -->
+  <ItemGroup>
+    <None Include="../../clients/mcp-bridge/quorix-mcp-bridge.mjs" Link="Clients/quorix-mcp-bridge.mjs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../clients/mcp-bridge/test/signature-vector.json" Link="Clients/signature-vector.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="../../src/Application/Quorix.Api/Quorix.Api.csproj" />
   </ItemGroup>

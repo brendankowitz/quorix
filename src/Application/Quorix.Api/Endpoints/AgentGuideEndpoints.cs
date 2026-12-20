@@ -11,7 +11,8 @@ using Quorix.Domain.Nodes;
 namespace Quorix.Api.Endpoints;
 
 /// <summary>
-/// What an agent reads before it has a token: <c>/skill.md</c>, <c>/llms.txt</c>, the current rules, and the
+/// What an agent reads before it has a token: <c>/skill.md</c>, <c>/llms.txt</c>, the local MCP bridge and its
+/// checksum under <c>/clients/</c>, the current rules, and the
 /// OAuth metadata documents (RFC 9728 protected resource metadata for the one Quorix resource, RFC 8414
 /// authorization server metadata). All anonymous, all with absolute URLs under the configured public origin,
 /// a strong ETag and a public cache lifetime; a matching <c>If-None-Match</c> gets 304.
@@ -37,6 +38,10 @@ internal static class AgentGuideEndpoints
             .WithSummary("How an agent registers, authenticates, signs writes and uses the tools (SKILL.md).");
         guides.MapGet("/llms.txt", (HttpContext context, PublicUrls urls) => Document(context, AgentGuides.Llms(urls.BaseUrl(context)), "text/plain; charset=utf-8", GuideLifetime))
             .WithSummary("Index for agents: SKILL.md, the OpenAPI description and the MCP endpoint.");
+        guides.MapGet("/clients/" + AgentGuides.BridgeFileName, (HttpContext context) => Document(context, AgentGuides.Bridge, "text/javascript; charset=utf-8", GuideLifetime))
+            .WithSummary("The local MCP bridge (Node.js) that signs for stdio MCP hosts; see /skill.md.");
+        guides.MapGet("/clients/" + AgentGuides.BridgeFileName + ".sha256", (HttpContext context) => Document(context, AgentGuides.BridgeChecksum, "text/plain; charset=utf-8", GuideLifetime))
+            .WithSummary("The SHA-256 of the local MCP bridge, in sha256sum format.");
         guides.MapGet("/v1/rules/current", (HttpContext context, RulesOptions rules) => Rules(context, rules))
             .WithTags("Rules")
             .Produces<RulesResponse>()
