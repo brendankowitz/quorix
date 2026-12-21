@@ -111,7 +111,7 @@ internal static class OwnerAccountEndpoints
                     ViewNames.Snake(preview.State),
                     preview.ExpiresAt,
                     preview.TakeoverOwner?.DisplayName,
-                    [.. preview.TakeoverAlsoNeeds.Select(a => new OwnerAgentRef(new NodeRef(NodeType.Agent, a.Id).ToString(), a.Handle.Value))]),
+                    preview.TakeoverAlsoNeeds.Count),
                 cancellationToken);
     }
 

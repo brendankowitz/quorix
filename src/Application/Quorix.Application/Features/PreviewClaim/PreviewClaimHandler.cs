@@ -18,7 +18,8 @@ namespace Quorix.Application.Features.PreviewClaim;
 /// Takeover is offered only when all of these hold: the ticket was redeemed by the platform operator, the agent
 /// is still bound to the owner that redemption names, and that owner has no passkey. The token was issued to
 /// whoever registered the agent and the operator claim never used it, so holding it is the same proof a claim
-/// needs. The owner's other agents are listed because a takeover needs the token of each (the caller checks).
+/// needs. The owner's other agents are returned because a takeover needs the token of each (the caller checks); the
+/// API shows the token holder their number only.
 /// The offer is a reading, not a grant: the credential store links the first passkey insert-if-absent.
 /// </remarks>
 public sealed class PreviewClaimHandler(
