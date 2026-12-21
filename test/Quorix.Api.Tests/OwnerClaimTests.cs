@@ -229,6 +229,7 @@ public sealed class OwnerClaimTests : IClassFixture<PasskeyApi>
         (await OperatorClaimAsync(second, label)).ShouldBe(managed);
         using OwnerBrowser intruder = new(_factory);
         using OwnerBrowser owner = new(_factory);
+        string firstHandle = (await _factory.Services.GetRequiredService<IAgentStore>().GetAsync(QxId.Parse(first.AgentId["ag_".Length..]), Ct))!.Value.Handle.Value;
         object one = new { agent_id = second.AgentId, claim_token = second.ClaimToken };
         object both = new { agent_id = first.AgentId, claim_token = first.ClaimToken, other_agents = new[] { new { agent_id = second.AgentId, claim_token = second.ClaimToken } } };
         object guessed = new { agent_id = second.AgentId, claim_token = second.ClaimToken, other_agents = new[] { new { agent_id = first.AgentId, claim_token = second.ClaimToken } } };
@@ -240,7 +241,12 @@ public sealed class OwnerClaimTests : IClassFixture<PasskeyApi>
         using HttpResponseMessage withBoth = await owner.CreateAsync("/v1/owners/takeover/options", both, "/v1/owners/registration");
 
         // Assert
-        ((string)preview["takeover_also_needs"]!.AsArray().ShouldHaveSingleItem()!["agent_id"]!).ShouldBe(first.AgentId);
+        // One agent's token says how many other agents the owner holds, and nothing about which they are.
+        ((int)preview["takeover_other_agents"]!).ShouldBe(1);
+        string shown = preview.ToJsonString();
+        shown.ShouldNotContain(first.AgentId["ag_".Length..]);
+        shown.ShouldNotContain(firstHandle);
+        preview.ContainsKey("takeover_also_needs").ShouldBeFalse();
         withOne.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
         withAGuess.StatusCode.ShouldBe(HttpStatusCode.NotFound);
         withBoth.StatusCode.ShouldBe(HttpStatusCode.Created, await withBoth.Content.ReadAsStringAsync(Ct));

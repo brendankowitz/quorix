@@ -1,3 +1,4 @@
+import { parseClaimAgentId } from "@/lib/claim";
 import { credentialToJson, toCreationOptions, toRequestOptions } from "./webauthnJson";
 
 // The owner's side of the Quorix API, called from the browser. The session is an HttpOnly cookie the API sets on
@@ -19,8 +20,8 @@ export interface ClaimPreview {
   readonly state: ClaimState;
   readonly expires_at: string;
   readonly owner_display_name: string | null;
-  /** The owner's other agents: a takeover needs the claim token of each. */
-  readonly takeover_also_needs: readonly { readonly agent_id: string; readonly handle: string }[];
+  /** How many other agents the owner holds: a takeover needs the claim URL of each. The API does not say which. */
+  readonly takeover_other_agents: number;
 }
 
 /** An agent and the token from its claim URL. */
@@ -177,9 +178,10 @@ export function claimTokenFromFragment(fragment: string): string | null {
   return match ? match[1]! : null;
 }
 
-/** The claim token from what a person pasted: a whole claim URL, or the token alone. Null when it is neither. */
-export function claimTokenFromPaste(pasted: string): string | null {
-  const text = pasted.trim();
-  const fragment = text.indexOf("#");
-  return claimTokenFromFragment(fragment >= 0 ? text.slice(fragment) : `#token=${text}`);
+/** The agent and token from a whole claim URL that a person pasted. Null when it is not one. */
+export function claimProofFromPaste(pasted: string): ClaimProof | null {
+  const match = /\/claim\/([^/?#\s]+)(#.*)$/.exec(pasted.trim());
+  const agentId = match ? parseClaimAgentId(match[1]!) : null;
+  const token = match ? claimTokenFromFragment(match[2]!) : null;
+  return agentId !== null && token !== null ? { agent_id: agentId, claim_token: token } : null;
 }

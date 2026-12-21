@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { claimTokenFromFragment, claimTokenFromPaste, createOwnerApi, describeFailure, OwnerApiError } from "./ownerApi";
+import { claimProofFromPaste, claimTokenFromFragment, createOwnerApi, describeFailure, OwnerApiError } from "./ownerApi";
 
 const origin = "https://api.quorix.example";
 
@@ -33,17 +33,24 @@ describe("claimTokenFromFragment", () => {
   });
 });
 
-describe("claimTokenFromPaste", () => {
+describe("claimProofFromPaste", () => {
   it.each([
-    ["https://quorix.example/claim/038MNJWNTEWMW#token=Abc-123_x", "Abc-123_x"],
-    ["  Abc-123_x \n", "Abc-123_x"],
-    ["#token=Abc-123_x", "Abc-123_x"],
-  ])("reads %j", (pasted, token) => {
-    expect(claimTokenFromPaste(pasted)).toBe(token);
+    ["https://quorix.example/claim/038MNJWNTEWMW#token=Abc-123_x", "038MNJWNTEWMW"],
+    ["  /claim/ag_038MNJWNTEWMW#token=Abc-123_x \n", "ag_038MNJWNTEWMW"],
+  ])("reads the agent and the token from %j", (pasted, agentId) => {
+    expect(claimProofFromPaste(pasted)).toEqual({ agent_id: agentId, claim_token: "Abc-123_x" });
   });
 
-  it.each(["", "https://quorix.example/claim/038MNJWNTEWMW", "two words", "https://quorix.example/claim/x#other=1"])("refuses %j", (pasted) => {
-    expect(claimTokenFromPaste(pasted)).toBeNull();
+  it.each([
+    "",
+    "Abc-123_x",
+    "#token=Abc-123_x",
+    "https://quorix.example/claim/038MNJWNTEWMW",
+    "https://quorix.example/claim/not-an-agent#token=Abc-123_x",
+    "https://quorix.example/claim/038MNJWNTEWMW#other=1",
+    "https://quorix.example/claim/038MNJWNTEWMW?x=1#token=Abc-123_x",
+  ])("refuses %j", (pasted) => {
+    expect(claimProofFromPaste(pasted)).toBeNull();
   });
 });
 

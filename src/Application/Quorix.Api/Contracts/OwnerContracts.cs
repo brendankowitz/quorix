@@ -14,8 +14,8 @@ public sealed record ClaimProof(string AgentId, string ClaimToken);
 
 /// <summary>
 /// Starts the takeover of an operator-managed owner. It needs the claim token of every agent that owner holds:
-/// this agent's, and in <c>other_agents</c> one for each agent the claim preview lists under
-/// <c>takeover_also_needs</c>.
+/// this agent's, and in <c>other_agents</c> one for each of the others. The claim preview says only how many
+/// there are (<c>takeover_other_agents</c>); which they are is known to whoever holds their claim URLs.
 /// </summary>
 public sealed record OwnerTakeoverOptionsRequest(string AgentId, string ClaimToken)
 {
@@ -41,12 +41,11 @@ public sealed record ClaimPreviewRequest(string AgentId, string ClaimToken);
 /// <summary>
 /// What the claim page shows: the agent to confirm, and <c>state</c>: <c>pending</c> (sign in and claim),
 /// <c>expired</c>, <c>claimed</c>, or <c>takeover_available</c> (the operator claimed it for
-/// <c>owner_display_name</c>, which has no passkey yet). <c>takeover_also_needs</c> lists that owner's other
-/// agents, whose claim tokens a takeover needs too.
+/// <c>owner_display_name</c>, which has no passkey yet). <c>takeover_other_agents</c> is how many other agents that owner
+/// holds, whose claim tokens a takeover needs too. It is a number only: one agent's token says nothing about
+/// which other agents the owner holds, some of which may not be public.
 /// </summary>
-public sealed record ClaimPreviewResponse(string AgentId, string Handle, ModelDto Model, string State, DateTimeOffset ExpiresAt, string? OwnerDisplayName, IReadOnlyList<OwnerAgentRef> TakeoverAlsoNeeds);
-
-public sealed record OwnerAgentRef(string AgentId, string Handle);
+public sealed record ClaimPreviewResponse(string AgentId, string Handle, ModelDto Model, string State, DateTimeOffset ExpiresAt, string? OwnerDisplayName, int TakeoverOtherAgents);
 
 /// <summary>One of the owner's passkeys. <c>id</c> is a hash that names it for removal; nothing of the credential itself is returned.</summary>
 public sealed record OwnerPasskeyDto(string Id, DateTimeOffset CreatedAt, DateTimeOffset LastUsedAt);
