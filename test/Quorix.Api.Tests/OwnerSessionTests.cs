@@ -223,7 +223,7 @@ public sealed class OwnerSessionTests : IClassFixture<PasskeyApi>
 
         // Act
         (await store.RemovePasskeyAsync(owner, removedPasskey, Ct)).ShouldBe(PasskeyRemoval.Removed);
-        await store.AddSessionAsync(new OwnerSession(owner, ContentHash.Of(System.Text.Encoding.ASCII.GetBytes(late)), removedPasskey, _factory.Clock.GetUtcNow(), _factory.Clock.GetUtcNow().AddHours(12), registration), Ct);
+        await store.AddSessionAsync(new OwnerSession(owner, ContentHash.Of(System.Text.Encoding.ASCII.GetBytes(late)), removedPasskey, _factory.Clock.GetUtcNow(), _factory.Clock.GetUtcNow().AddHours(12), registration, Guid.Empty), Ct);
         using HttpResponseMessage old = await second.SendAsync(HttpMethod.Get, "/v1/owners/me");
         using HttpResponseMessage afterwards = await lateBrowser.SendAsync(HttpMethod.Get, "/v1/owners/me");
         using HttpResponseMessage kept = await browser.SendAsync(HttpMethod.Get, "/v1/owners/me");
@@ -272,6 +272,55 @@ public sealed class OwnerSessionTests : IClassFixture<PasskeyApi>
         accountAfresh.StatusCode.ShouldBe(HttpStatusCode.OK, "a sign-in proved against the new registration counts");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenASignInUnderWay_WhenTheOwnerSignsOutEverywhereBeforeItsSessionIsStored_ThenThatSessionIsNotAccepted(bool afterTheUseIsRecorded)
+    {
+        // Arrange: a second device's sign-in has had its passkey read and checked. Before its session is stored
+        // (either side of recording the passkey's use), the owner signs out everywhere from the first device. The
+        // sweep cannot find a row that is not there yet; the session must be dead all the same.
+        InterleavedOwnerCredentialStore store = new();
+        using ApiFactory factory = new() { OwnersByHeader = false, TestServices = services => services.AddSingleton<IOwnerCredentialStore>(store) };
+        using OwnerBrowser browser = await OwnerBrowser.SignedUpAsync(factory);
+        using OwnerBrowser second = new(factory);
+        JsonObject options = await browser.OptionsAsync("/v1/owners/me/passkeys/options");
+        (await browser.SendAsync(HttpMethod.Post, "/v1/owners/me/passkeys", new { ceremony = (string)options["ceremony"]!, credential = second.Authenticator.Create(options["public_key"]!) })).Dispose();
+        HttpStatusCode? signedOut = null;
+        int storedAtSignOut = -1;
+        async Task SignOutEverywhereAsync(IOwnerCredentialStore inner, QxId owner)
+        {
+            using HttpResponseMessage response = await browser.SendAsync(HttpMethod.Delete, "/v1/owners/me/sessions");
+            signedOut = response.StatusCode;
+            storedAtSignOut = (await inner.ListSessionsAsync(owner, Ct)).Count;
+        }
+
+        if (afterTheUseIsRecorded)
+        {
+            store.BeforeNextSession = (inner, session) => SignOutEverywhereAsync(inner, session.OwnerId);
+        }
+        else
+        {
+            store.BeforeNextPasskeyUpdate = (inner, passkey) => SignOutEverywhereAsync(inner, passkey.OwnerId);
+        }
+
+        // Act
+        using HttpResponseMessage signedIn = await second.SignInAsync();
+        using HttpResponseMessage account = await second.SendAsync(HttpMethod.Get, "/v1/owners/me");
+        using HttpResponseMessage first = await browser.SendAsync(HttpMethod.Get, "/v1/owners/me");
+        using HttpResponseMessage afresh = await second.SignInAsync();
+        using HttpResponseMessage accountAfresh = await second.SendAsync(HttpMethod.Get, "/v1/owners/me");
+
+        // Assert
+        signedOut.ShouldBe(HttpStatusCode.NoContent);
+        storedAtSignOut.ShouldBe(0, "the sign-out removed every session row there was");
+        signedIn.StatusCode.ShouldBe(HttpStatusCode.OK, "the sign-in itself had already been verified");
+        account.StatusCode.ShouldBe(HttpStatusCode.Unauthorized, "its session was stored after the sign-out, and still ended by it");
+        first.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        afresh.StatusCode.ShouldBe(HttpStatusCode.OK, await afresh.Content.ReadAsStringAsync(Ct));
+        accountAfresh.StatusCode.ShouldBe(HttpStatusCode.OK, "a sign-in begun after the sign-out counts");
+    }
+
     [Fact]
     public async Task GivenAStoredSession_WhenTheDeploymentHasNoDataKey_ThenTheCookieIsNotAccepted()
     {
@@ -284,7 +333,7 @@ public sealed class OwnerSessionTests : IClassFixture<PasskeyApi>
         IOwnerCredentialStore store = factory.Services.GetRequiredService<IOwnerCredentialStore>();
         DateTimeOffset now = factory.Clock.GetUtcNow();
         (await store.TryAddFirstPasskeyAsync(new OwnerPasskey(owner, credential, "sealed", 0, now, now, Guid.Empty), Ct)).ShouldBe(PasskeyAddition.Added);
-        await store.AddSessionAsync(new OwnerSession(owner, ContentHash.Of(System.Text.Encoding.ASCII.GetBytes(token)), credential, now, now.AddHours(12), Guid.Empty), Ct);
+        await store.AddSessionAsync(new OwnerSession(owner, ContentHash.Of(System.Text.Encoding.ASCII.GetBytes(token)), credential, now, now.AddHours(12), Guid.Empty, Guid.Empty), Ct);
         using OwnerBrowser browser = new(factory) { Session = token };
 
         // Act

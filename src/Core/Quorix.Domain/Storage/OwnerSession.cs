@@ -17,4 +17,9 @@ namespace Quorix.Domain.Storage;
 /// The <see cref="OwnerPasskey.Registration"/> of the passkey as it was verified at sign-in. The session works only
 /// while the stored passkey still carries it.
 /// </param>
-public sealed record OwnerSession(QxId OwnerId, ContentHash TokenHash, ContentHash CredentialHash, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt, Guid PasskeyRegistration);
+/// <param name="Generation">
+/// The owner's session generation (<see cref="IOwnerCredentialStore.GetSessionGenerationAsync"/>) as it was read
+/// before the sign-in's passkey was checked. Signing out everywhere replaces the owner's value, so the session
+/// works only while the two are equal.
+/// </param>
+public sealed record OwnerSession(QxId OwnerId, ContentHash TokenHash, ContentHash CredentialHash, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt, Guid PasskeyRegistration, Guid Generation);

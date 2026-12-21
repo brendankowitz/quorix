@@ -202,6 +202,23 @@ public sealed class InMemoryOwnerCredentialStore(InMemoryDatabase database) : IO
         return PasskeyAddition.Added;
     }
 
+    public Task<Guid> GetSessionGenerationAsync(QxId ownerId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.OwnerSessionGenerations.GetValueOrDefault(ownerId));
+        }
+    }
+
+    public Task AdvanceSessionGenerationAsync(QxId ownerId, Guid value, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            _db.OwnerSessionGenerations[ownerId] = value;
+            return Task.CompletedTask;
+        }
+    }
+
     public Task MarkChangeAsync(QxId ownerId, OwnerChange change, DateTimeOffset at, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
