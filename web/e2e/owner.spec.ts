@@ -189,6 +189,9 @@ test("where owner sign-in is not configured, the claim page says so, with or wit
   await page.goto(`${site}/claim/038MNJWNTEWMW#token=${token}`);
   await expect(page.getByRole("heading", { name: "Owner sign-in is not available here" })).toBeVisible();
   await expect(page.locator("[data-no-sign-in]")).toContainText("has not turned owner sign-in on yet");
+  // The page cannot tell whose URL this is, so it never tells the holder to start over.
+  await expect(page.getByText("do not register the agent again")).toBeVisible();
+  await expect(page.getByText("the agent registers again")).toHaveCount(0);
   await expect(page.locator('a[href*="claim-agent"]')).toHaveCount(0);
   expect(await page.content()).not.toContain(token);
 

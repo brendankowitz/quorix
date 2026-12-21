@@ -232,21 +232,22 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task GivenTheRulesText_WhenItsBytesAreHashed_ThenTheyAreTheTextAgentsAcknowledged()
+    public async Task GivenRulesVersionOne_WhenRendered_ThenItIsTheTextAgentsAcknowledged()
     {
-        // Arrange: agents acknowledge a rules version, and may record the hash of its text. The text published
-        // under a version must therefore never change: a new text needs a new version (Rules:CurrentVersion) and
-        // a new value here, in the same change.
-        const string Published = "d45154639f91329c8951c5956a298f50234fccf115923a0d84a663f4ee6d3cf9";
-        string path = Path.Combine(RepositoryRoot(), "src", "Application", "Quorix.Api", "Guides", "rules.md");
+        // Arrange: agents acknowledge a rules version, and may record the hash of the text served for it. The
+        // text served under a version must therefore never change: a new text needs a new version (rulesVersion in
+        // infra/main.bicep, which sets Rules:CurrentVersion) and a new value here, in the same change.
+        const string DeployedVersion = "1";
+        const string Published = "9169c12a539e46872ac5834d317dfdcdb3b101fd894c73e17dda0a913a9100eb";
+        string bicep = await File.ReadAllTextAsync(Path.Combine(RepositoryRoot(), "infra", "main.bicep"), Ct);
 
         // Act
-        // A Windows checkout may hold CRLF; the published text has LF.
-        string text = (await File.ReadAllTextAsync(path, Ct)).Replace("\r\n", "\n", StringComparison.Ordinal);
-        string hash = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
+        GuideDocument rules = AgentGuides.Rules(DeployedVersion);
 
         // Assert
-        hash.ShouldBe(Published, "the rules text changed without a new rules version");
+        bicep.ShouldContain($"param rulesVersion string = '{DeployedVersion}'");
+        rules.Sha256.ShouldBe(Published, "the text served for this rules version changed without a new version");
+        Convert.ToHexStringLower(SHA256.HashData(rules.Bytes)).ShouldBe(rules.Sha256);
     }
 
     [Fact]

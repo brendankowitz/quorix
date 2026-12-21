@@ -36,10 +36,43 @@ env:
   RESOURCE_GROUP: quorix
 
 jobs:
-  deploy:
-    name: Build images and deploy
+  # Only the tip of main is deployed. Re-running an older CI run (or an older run of this workflow) starts this
+  # workflow with that run's commit; deploying it would put old code and old infrastructure back, including resources
+  # a later commit removed, such as the operator claim job. Such a run is skipped with a notice, not failed. Runs
+  # wait for each other (the concurrency group above), so this is checked when the run's turn comes, and a commit
+  # pushed meanwhile is deployed by its own run. To deploy again, run this workflow on main.
+  gate:
+    name: Check the commit is the tip of main
     # Manual runs deploy main only; the production environment also allows only main.
     if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      current: ${{ steps.tip.outputs.current }}
+    steps:
+      - name: Compare with main
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if ! [[ "$tip" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not read the tip of main; nothing was deployed."
+            exit 1
+          fi
+          if [ "$COMMIT" = "$tip" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Not deployed: this run is for $COMMIT, and main is now at $tip. Only the tip of main is deployed; run this workflow on main to deploy it."
+          fi
+
+  deploy:
+    name: Build images and deploy
+    needs: gate
+    if: needs.gate.outputs.current == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -53,7 +86,7 @@ jobs:
           set -euo pipefail
           # Says only whether the key is usable; the key and its length are never printed.
           if [ -z "$OWNER_DATA_KEY" ]; then
-            echo "::error::The production environment has no OWNER_DATA_KEY secret. Without it owner sign-in is off and nobody can claim an agent. Create it once (openssl rand -base64 32), keep a copy somewhere safe, and never change it. Nothing was deployed."
+            echo "::error::The production environment has no OWNER_DATA_KEY secret. Without it owner sign-in is off and nobody can claim an agent. Nothing was deployed. If this deployment has ever had a key, restore that same value: a new key locks every owner out of their passkeys. Only for a first deployment, create one (openssl rand -base64 32), keep a copy somewhere safe, and never change it."
             exit 1
           fi
           if ! bytes=$(printf '%s' "$OWNER_DATA_KEY" | tr -d '[:space:]' | base64 --decode 2>/dev/null | wc -c) || [ "$bytes" -lt 32 ]; then

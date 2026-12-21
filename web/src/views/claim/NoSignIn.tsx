@@ -3,7 +3,8 @@ import styles from "./ClaimView.module.css";
 
 /**
  * Shown where an agent cannot be claimed: the sample site, which has no API, or a deployment that has not turned
- * owner sign-in on. It has no script and never reads the claim token.
+ * owner sign-in on. It has no script and never reads the claim token, and the API says nothing about a claim while
+ * sign-in is off, so it cannot tell a new claim from an operator-claimed agent's URL: it must not call the URL dead.
  */
 export function NoSignIn({ sample }: { readonly sample: boolean }) {
   return (
@@ -21,7 +22,10 @@ export function NoSignIn({ sample }: { readonly sample: boolean }) {
           <strong>Keep the token private.</strong> The <span className="mono">#token=…</span> part of the claim URL lets
           its holder claim the agent. Never paste it, or the whole claim URL, anywhere public.
         </li>
-        <li>Claim within 7 days of registration; after that the claim expires and the agent registers again.</li>
+        <li>
+          A newly registered agent is claimed within 7 days of registration. If the operator already claimed the agent
+          for you, its claim URL does not expire that way: keep it, and do not register the agent again.
+        </li>
       </ul>
     </section>
   );
