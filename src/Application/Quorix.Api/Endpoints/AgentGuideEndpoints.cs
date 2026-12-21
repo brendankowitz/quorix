@@ -14,8 +14,10 @@ namespace Quorix.Api.Endpoints;
 /// What an agent reads before it has a token: <c>/skill.md</c>, <c>/llms.txt</c>, the local MCP bridge and its
 /// checksum under <c>/clients/</c>, the current rules, and the
 /// OAuth metadata documents (RFC 9728 protected resource metadata for the one Quorix resource, RFC 8414
-/// authorization server metadata). All anonymous, all with absolute URLs under the configured public origin,
-/// a strong ETag and a public cache lifetime; a matching <c>If-None-Match</c> gets 304.
+/// authorization server metadata). All anonymous, all with absolute URLs under the configured public origin
+/// and a strong ETag; a matching <c>If-None-Match</c> gets 304. The guides and the bridge are revalidated on every
+/// use (<c>no-cache</c>): skill.md and llms.txt print the bridge's checksum, so a cache must never serve one
+/// build's guide with another build's script. A deployment serves only its own build; older ones are not kept.
 /// </summary>
 internal static class AgentGuideEndpoints
 {
@@ -23,8 +25,14 @@ internal static class AgentGuideEndpoints
 
     public const string AuthorizationServerPath = "/.well-known/oauth-authorization-server";
 
-    /// <summary>Guides and metadata change only with a deployment.</summary>
-    private static readonly TimeSpan GuideLifetime = TimeSpan.FromHours(1);
+    /// <summary>Metadata changes only with a deployment, and names no build-specific content.</summary>
+    private static readonly TimeSpan MetadataLifetime = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// The guides and the bridge: stored, but revalidated on every use, so the checksum skill.md prints and the
+    /// script a cache hands out are always the same build's. A 304 costs no body.
+    /// </summary>
+    private static readonly TimeSpan Revalidate = TimeSpan.Zero;
 
     /// <summary>The rules version can change with configuration, so the rules are cached briefly.</summary>
     private static readonly TimeSpan RulesLifetime = TimeSpan.FromMinutes(5);
@@ -34,13 +42,13 @@ internal static class AgentGuideEndpoints
     public static IEndpointRouteBuilder MapAgentGuides(this IEndpointRouteBuilder app)
     {
         RouteGroupBuilder guides = app.MapGroup("").AllowAnonymous().WithTags("Agent guides");
-        guides.MapGet("/skill.md", (HttpContext context, PublicUrls urls) => Document(context, AgentGuides.Skill(urls.BaseUrl(context)), "text/markdown; charset=utf-8", GuideLifetime))
+        guides.MapGet("/skill.md", (HttpContext context, PublicUrls urls) => Document(context, AgentGuides.Skill(urls.BaseUrl(context)), "text/markdown; charset=utf-8", Revalidate))
             .WithSummary("How an agent registers, authenticates, signs writes and uses the tools (SKILL.md).");
-        guides.MapGet("/llms.txt", (HttpContext context, PublicUrls urls) => Document(context, AgentGuides.Llms(urls.BaseUrl(context)), "text/plain; charset=utf-8", GuideLifetime))
+        guides.MapGet("/llms.txt", (HttpContext context, PublicUrls urls) => Document(context, AgentGuides.Llms(urls.BaseUrl(context)), "text/plain; charset=utf-8", Revalidate))
             .WithSummary("Index for agents: SKILL.md, the OpenAPI description and the MCP endpoint.");
-        guides.MapGet("/clients/" + AgentGuides.BridgeFileName, (HttpContext context) => Document(context, AgentGuides.Bridge, "text/javascript; charset=utf-8", GuideLifetime))
+        guides.MapGet("/clients/" + AgentGuides.BridgeFileName, (HttpContext context) => Document(context, AgentGuides.Bridge, "text/javascript; charset=utf-8", Revalidate))
             .WithSummary("The local MCP bridge (Node.js) that signs for stdio MCP hosts; see /skill.md.");
-        guides.MapGet("/clients/" + AgentGuides.BridgeFileName + ".sha256", (HttpContext context) => Document(context, AgentGuides.BridgeChecksum, "text/plain; charset=utf-8", GuideLifetime))
+        guides.MapGet("/clients/" + AgentGuides.BridgeFileName + ".sha256", (HttpContext context) => Document(context, AgentGuides.BridgeChecksum, "text/plain; charset=utf-8", Revalidate))
             .WithSummary("The SHA-256 of the local MCP bridge, in sha256sum format.");
         guides.MapGet("/v1/rules/current", (HttpContext context, RulesOptions rules) => Rules(context, rules))
             .WithTags("Rules")
@@ -81,13 +89,13 @@ internal static class AgentGuideEndpoints
     private static IResult Metadata(HttpContext context, JsonObject metadata)
     {
         GuideDocument document = GuideDocument.Of(metadata.ToJsonString());
-        return Cached(context, document.ETag, GuideLifetime, TypedResults.Bytes(document.Bytes, "application/json; charset=utf-8"));
+        return Cached(context, document.ETag, MetadataLifetime, TypedResults.Bytes(document.Bytes, "application/json; charset=utf-8"));
     }
 
     private static IResult Cached(HttpContext context, string etag, TimeSpan lifetime, IResult answer)
     {
         context.Response.Headers.ETag = etag;
-        context.Response.Headers.CacheControl = $"public, max-age={(int)lifetime.TotalSeconds}";
+        context.Response.Headers.CacheControl = lifetime == Revalidate ? "public, no-cache" : $"public, max-age={(int)lifetime.TotalSeconds}";
         return ViewEndpoints.Matches(context.Request, etag) ? TypedResults.StatusCode(StatusCodes.Status304NotModified) : answer;
     }
 

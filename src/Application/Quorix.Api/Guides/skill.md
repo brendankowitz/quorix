@@ -277,11 +277,13 @@ Then register the bridge with your host, for example in `claude_desktop_config.j
 
 or, for Claude Code, `claude mcp add quorix -e QUORIX_API={{base_url}} -e QUORIX_AGENT_ID=ag_… -e QUORIX_AGENT_KEY_FILE=/path/agent-key.pem -- node /path/quorix-mcp-bridge.mjs`.
 
-Through the bridge, every write tool takes one more optional argument, `idempotency_key` (1 to 128 printable
-ASCII characters, no space at either end), sent as the request's `Idempotency-Key`. Without it, the bridge
-derives the key from the tool and its arguments, so exactly the same call within 24 hours gets the first
-answer back, marked `"replayed": true`, instead of a second write. Every failed write answer names the key it
-was sent with.
+Through the bridge, every graph write tool takes one more optional argument, `idempotency_key` (1 to 128
+printable ASCII characters, no space at either end), sent as the request's `Idempotency-Key`. `qx_feedback`
+does not: an identical report already answers the earlier one. Without a key, a call that repeats the
+bridge's last write exactly, with no other write in between, gets the first answer back, marked
+`"replayed": true`, instead of a second write. Anything else is a new write: A, then B, then A again writes A
+again. The bridge remembers only its last write, and forgets it when it restarts. Every failed write answer
+names the key it was sent with; pass that key to retry across a restart.
 
 - After an ambiguous failure, retry with the SAME key and the same arguments. Ambiguous failures are a
   timeout, a lost connection or answer, a 5xx, and a 409 saying the request is still in progress (wait

@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   Bridge,
@@ -27,7 +27,11 @@ import {
   envelopeProblem,
   headerValue,
   loadPrivateKey,
-  operationKey,
+  callFingerprint,
+  readText,
+  idKey,
+  originLabel,
+  DRAIN_LIMIT_MS,
   parseArgs,
   parseJson,
   parseOrigin,
@@ -46,6 +50,13 @@ const vector = JSON.parse(fs.readFileSync(path.join(here, 'signature-vector.json
 
 const ORIGIN = 'https://api.test';
 const silent = { info() {}, warn() {}, debug() {} };
+
+/** `promise`, or a failure naming `message` if it has not settled within `ms`: a regression fails, never hangs. */
+function within(promise, ms, message) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${message} did not finish within ${ms} ms`)), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
 
 /** A fixed pause, for tests that need time to pass (not to wait for something to happen). */
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -104,7 +115,7 @@ function bridgeWith(mcp, options = {}) {
   const creds = credentials();
   const tokens = new TokenSource(creds, { fetchImpl: fake.fetchImpl, now: options.now });
   // Normalized as the host would read the line: exact numbers (JSON.rawJSON) become plain JSON values.
-  const bridge = new Bridge({ credentials: creds, tokens, send: (m) => sent.push(JSON.parse(JSON.stringify(m))), log: silent, fetchImpl: fake.fetchImpl });
+  const bridge = new Bridge({ credentials: creds, tokens, send: (m) => sent.push(JSON.parse(JSON.stringify(m))), log: options.log ?? silent, fetchImpl: fake.fetchImpl, postTimeoutMs: options.postTimeoutMs });
   return { bridge, sent, tokens, ...fake };
 }
 
@@ -885,6 +896,7 @@ describe('Bridge operation keys', () => {
         { name: 'qx_propose_strategy', annotations: { readOnlyHint: false }, inputSchema: { type: 'object', properties: { name: { type: 'string' } }, additionalProperties: false } },
         { name: 'qx_whoami', annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: {} } },
         { name: 'qx_own_key', inputSchema: { type: 'object', properties: { idempotency_key: { type: 'integer' } } } },
+        { name: 'qx_feedback', annotations: { readOnlyHint: false, idempotentHint: true }, inputSchema: { type: 'object', properties: { summary: { type: 'string' } }, additionalProperties: false } },
       ],
     },
   };
@@ -975,13 +987,14 @@ describe('Bridge operation keys', () => {
     assert.deepEqual(renewed.map((c) => c.headers['Idempotency-Key']), ['op-after_renewal', 'op-after_renewal']);
   });
 
-  it('names the key it derived, and none for a read-only tool or a failure before sending', async () => {
-    const { bridge, sent } = server(() => Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } })));
+  it('names the key it chose, and none for a read-only tool or a failure before sending', async () => {
+    const { bridge, sent, mcpCalls } = server(() => Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } })));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name: 'x' } } }));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'qx_whoami', arguments: {} } }));
     const [write, read] = sent.slice(1);
-    const derived = operationKey('qx_propose_strategy', { name: 'x' });
+    const derived = mcpCalls()[1].headers['Idempotency-Key'];
+    assert.match(derived, /^qxb-[A-Za-z0-9_-]{43}$/);
     assert.ok(write.error.message.includes(`"idempotency_key": "${derived}"`), write.error.message);
     assert.equal(write.error.data.idempotency_key, derived);
     assert.ok(!JSON.stringify(read).includes('idempotency_key'));
@@ -991,7 +1004,7 @@ describe('Bridge operation keys', () => {
     assert.ok(!JSON.stringify(noToken.sent).includes('idempotency_key'), 'a call never sent did not commit');
   });
 
-  it('derives the key from the tool and its canonical arguments, so an identical retry replays and a new key writes again', async () => {
+  it('reuses its last write\'s key for exactly the same call again, members in any order, and a new key for anything else', async () => {
     const { bridge, mcpCalls } = server((call, message) => json({ jsonrpc: '2.0', id: message.id, result: {} }));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
     const lines = [
@@ -1008,12 +1021,12 @@ describe('Bridge operation keys', () => {
     const key = first.headers['Idempotency-Key'];
     assert.match(key, /^qxb-[A-Za-z0-9_-]{43}$/);
     assert.equal(key.length, 47);
-    assert.equal(key, operationKey('qx_propose_strategy', parseJson('{"name":"x","legs":[{"qty":1.50,"side":"buy"},{"side":"sell","qty":2}]}')));
-    assert.equal(reordered.headers['Idempotency-Key'], key, 'member order does not matter');
+    assert.equal(reordered.headers['Idempotency-Key'], key, 'the same call again: member order does not matter');
     assert.equal(argumentsText(reordered), argumentsText(first), 'and the arguments sent are the same bytes');
     assert.equal(argumentsText(first), '{"legs":[{"qty":1.50,"side":"buy"},{"qty":2,"side":"sell"}],"name":"x"}');
     assert.notEqual(legsSwapped.headers['Idempotency-Key'], key, 'array order matters');
     assert.notEqual(otherNumber.headers['Idempotency-Key'], key, 'numbers are compared as written');
+    assert.notEqual(otherNumber.headers['Idempotency-Key'], legsSwapped.headers['Idempotency-Key']);
     assert.equal(chosen.headers['Idempotency-Key'], 'again', 'a key of the caller\'s own makes it a new operation');
     assert.equal(argumentsText(chosen), argumentsText(first));
     assert.match(read.headers['Idempotency-Key'], /^[0-9a-f-]{36}$/, 'a read-only tool gets a fresh key');
@@ -1021,10 +1034,75 @@ describe('Bridge operation keys', () => {
     for (const call of mcpCalls().slice(1)) assertSigned(call);
   });
 
-  it('derives the key before tools/list too, treating every tool as one that may write', async () => {
+  it('never replays an earlier write over a later one: A, B, A writes A again, and a retry of A replays it', async () => {
+    const { bridge, mcpCalls } = server((call, message) => json({ jsonrpc: '2.0', id: message.id, result: {} }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const write = (id, name) => bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name } } }));
+    await write(2, 'A');
+    await write(3, 'A');
+    await write(4, 'B');
+    await write(5, 'A');
+    await write(6, 'A');
+    const [a1, a1retry, b, a2, a2retry] = mcpCalls().slice(1).map((c) => c.headers['Idempotency-Key']);
+    assert.equal(a1retry, a1, 'a retry of A, with nothing in between, replays the first A');
+    assert.notEqual(b, a1);
+    assert.notEqual(a2, a1, 'A after B is a new write: replaying the first A would leave B in place');
+    assert.notEqual(a2, b);
+    assert.equal(a2retry, a2, 'and its own retry replays it');
+  });
+
+  it('counts a write under the caller\'s key as the last write, in both directions', async () => {
+    const { bridge, mcpCalls } = server((call, message) => json({ jsonrpc: '2.0', id: message.id, result: {} }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const write = (id, args) => bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: args } }));
+    await write(2, { name: 'A' });
+    await write(3, { name: 'B', idempotency_key: 'mine' });
+    await write(4, { name: 'A' });
+    await write(5, { name: 'A', idempotency_key: 'chosen' });
+    await write(6, { name: 'A' });
+    const [a1, b, a2, chosen, again] = mcpCalls().slice(1).map((c) => c.headers['Idempotency-Key']);
+    assert.equal(b, 'mine');
+    assert.notEqual(a2, a1, 'B under its own key came in between');
+    assert.equal(chosen, 'chosen');
+    assert.equal(again, 'chosen', 'the same call again without the key repeats the keyed one');
+  });
+
+  it('forgets its last write with the process: a new bridge gives the same call a new key', async () => {
+    const answer = (call, message) => json({ jsonrpc: '2.0', id: message.id, result: {} });
+    const keys = [];
+    for (let run = 0; run < 2; run++) {
+      const { bridge, mcpCalls } = server(answer);
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name: 'A' } } }));
+      keys.push(mcpCalls()[0].headers['Idempotency-Key']);
+    }
+    assert.notEqual(keys[0], keys[1], 'a key from before a restart could replay over writes made since');
+  });
+
+  it('gives a tool marked idempotentHint no operation key: no argument offered, a fresh key, no key in its errors', async () => {
+    const { bridge, sent, mcpCalls } = server((call, message) => (message.params.arguments.summary === 'down'
+      ? Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }))
+      : json({ jsonrpc: '2.0', id: message.id, result: {} })));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const feedback = sent[0].result.tools.find((t) => t.name === 'qx_feedback');
+    assert.equal(feedback.inputSchema.properties[IDEMPOTENCY_ARGUMENT], undefined);
+    for (const id of [2, 3]) {
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'qx_feedback', arguments: { summary: 'same' } } }));
+    }
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'qx_feedback', arguments: { summary: 'down' } } }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'qx_feedback', arguments: { summary: 's', idempotency_key: 'k' } } }));
+    const [first, second, , keyed] = mcpCalls().slice(1);
+    assert.match(first.headers['Idempotency-Key'], /^[0-9a-f-]{36}$/);
+    assert.notEqual(second.headers['Idempotency-Key'], first.headers['Idempotency-Key'], 'the server ignores it; nothing is promised by it');
+    const failed = sent.find((m) => m.id === 4);
+    assert.ok(!JSON.stringify(failed).includes('idempotency_key'), 'no key is named where none is honoured');
+    assert.deepEqual(JSON.parse(keyed.body).params.arguments, { summary: 's', idempotency_key: 'k' }, 'an argument it was never offered goes to the server, which refuses it');
+    assert.notEqual(keyed.headers['Idempotency-Key'], 'k');
+  });
+
+  it('treats a tool not listed yet as one that may write', async () => {
     const { bridge, mcpCalls } = server((call, message) => json({ jsonrpc: '2.0', id: message.id, result: {} }));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_whoami' } }));
-    assert.equal(mcpCalls()[0].headers['Idempotency-Key'], operationKey('qx_whoami', {}));
+    assert.match(mcpCalls()[0].headers['Idempotency-Key'], /^qxb-[A-Za-z0-9_-]{43}$/);
   });
 
   it('quotes the key in its advice as JSON, whatever characters it holds', async () => {
@@ -1090,11 +1168,11 @@ describe('canonicalJson', () => {
     assert.equal(canonicalJson({ a: undefined, b: [undefined, 1] }), '{"b":[null,1]}');
   });
 
-  it('gives the same key for the same call however it is written, and another for other arguments', () => {
-    assert.equal(operationKey('t', parseJson('{"a":1,"b":{"c":2,"d":3}}')), operationKey('t', parseJson('{"b":{"d":3,"c":2},"a":1}')));
-    assert.notEqual(operationKey('t', { a: 1 }), operationKey('u', { a: 1 }));
-    assert.notEqual(operationKey('t', parseJson('{"a":1}')), operationKey('t', parseJson('{"a":1.0}')));
-    assert.equal(operationKey('t', undefined), operationKey('t', {}), 'absent arguments are {} to the server');
+  it('fingerprints the same call the same however it is written, and other arguments otherwise', () => {
+    assert.equal(callFingerprint('t', parseJson('{"a":1,"b":{"c":2,"d":3}}')), callFingerprint('t', parseJson('{"b":{"d":3,"c":2},"a":1}')));
+    assert.notEqual(callFingerprint('t', { a: 1 }), callFingerprint('u', { a: 1 }));
+    assert.notEqual(callFingerprint('t', parseJson('{"a":1}')), callFingerprint('t', parseJson('{"a":1.0}')));
+    assert.equal(callFingerprint('t', undefined), callFingerprint('t', {}), 'absent arguments are {} to the server');
   });
 });
 
@@ -1231,7 +1309,7 @@ function run(args, env, stdin) {
 }
 
 /** A local Quorix for the script: a token, 405 on GET, and `answer(message)` for every POST to /mcp. */
-async function localQuorix(answer, { stallToken = false, tokenDelayMs = 0 } = {}) {
+async function localQuorix(answer, { stallToken = false, tokenDelayMs = 0, route = undefined } = {}) {
   const seen = [];
   const revoked = [];
   const server = http.createServer((req, res) => {
@@ -1239,6 +1317,9 @@ async function localQuorix(answer, { stallToken = false, tokenDelayMs = 0 } = {}
     req.on('data', (d) => { body += d; });
     req.on('end', () => {
       seen.push({ method: req.method, url: req.url, headers: req.headers });
+      if (route?.(req, body, res)) {
+        return;
+      }
       if (req.url === '/v1/oauth/token') {
         if (stallToken) return; // never answers
         setTimeout(() => {
@@ -1478,6 +1559,278 @@ describe('the script', () => {
       assert.equal(seen.at(-1).url, '/v1/oauth/revoke', 'revocation is the last request');
     } finally {
       server.close();
+    }
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------
+// Review round 8: ids by value, server message validation, deadlines from read time, origin diagnostics,
+// interrupted one-shot modes
+// ------------------------------------------------------------------------------------------------------
+
+/** A bridge whose host output is kept as the exact lines it would write (numbers as their tokens). */
+function rawBridge(mcp, options = {}) {
+  const raw = [];
+  const fake = fakeFetch(mcp, options);
+  const creds = credentials();
+  const bridge = new Bridge({ credentials: creds, tokens: new TokenSource(creds, { fetchImpl: fake.fetchImpl }), send: (m) => raw.push(JSON.stringify(m)), log: silent, fetchImpl: fake.fetchImpl });
+  return { bridge, raw, ...fake };
+}
+
+describe('JSON-RPC ids by value', () => {
+  it('keys numeric ids by their exact decimal value and keeps strings apart', () => {
+    const key = (text) => idKey(parseJson(text));
+    for (const same of [['1', '1.0', '1e0', '10e-1', '0.1e1', '1.000E+0'], ['0', '-0', '0.0', '0e7', '-0.0e-3'], ['1e400', '10e399', '0.1e401']]) {
+      assert.equal(new Set(same.map(key)).size, 1, same.join(' '));
+    }
+    assert.notEqual(key('9007199254740993'), key('9007199254740992'), 'never rounded to a double');
+    assert.notEqual(key('1'), key('"1"'));
+    assert.notEqual(key('-1'), key('1'));
+    assert.notEqual(key('1.5'), key('15e-2'));
+    assert.equal(key('1e99999999999999999999'), key('10e99999999999999999998'), 'exponents of any size');
+    assert.equal(idKey(1), key('1'), 'a plain number agrees with its token');
+    assert.equal(idKey(1e21), key('1e21'));
+  });
+
+  it('matches the answer to a request whose id was written differently, and gives the host its id back as written', async () => {
+    const { bridge, raw } = rawBridge((call) => {
+      const id = /"id":([^,}]+)/.exec(call.body.toString())[1];
+      return new Response(`{"jsonrpc":"2.0","id":${id === '-0' ? '0' : '1'},"result":{"ok":true}}`, { headers: { 'content-type': 'application/json' } });
+    });
+    await bridge.handleLine('{"jsonrpc":"2.0","id":1.0,"method":"tools/list"}');
+    await bridge.handleLine('{"jsonrpc":"2.0","id":1e0,"method":"tools/list"}');
+    await bridge.handleLine('{"jsonrpc":"2.0","id":-0,"method":"tools/list"}');
+    assert.deepEqual(raw, [
+      '{"jsonrpc":"2.0","id":1.0,"result":{"ok":true}}',
+      '{"jsonrpc":"2.0","id":1e0,"result":{"ok":true}}',
+      '{"jsonrpc":"2.0","id":-0,"result":{"ok":true}}',
+    ]);
+  });
+
+  it('cancels a request whose id the cancellation writes differently', async () => {
+    let signal;
+    const { bridge, raw } = rawBridge((call) => {
+      if (JSON.parse(call.body).method === 'notifications/cancelled') return new Response(null, { status: 202 });
+      signal = call.signal;
+      return never(call);
+    });
+    const running = bridge.handleLine('{"jsonrpc":"2.0","id":1e0,"method":"tools/call","params":{"name":"qx_whoami"}}');
+    await waitFor(() => signal, { message: 'the call to be sent' });
+    await bridge.handleLine('{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}');
+    await running;
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(raw, [], 'a cancelled request gets no answer');
+  });
+});
+
+describe('messages from the server', () => {
+  const malformed = [
+    '{"id":1,"result":{}}',
+    '{"jsonrpc":"1.0","id":1,"result":{}}',
+    '{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":1,"message":"x"}}',
+    '{"jsonrpc":"2.0","id":1}',
+    '{"jsonrpc":"2.0","id":{"x":1},"result":{}}',
+    '{"jsonrpc":"2.0","id":1,"error":"text"}',
+    '{"jsonrpc":"2.0","method":7}',
+  ];
+
+  it('drops stream events that are not valid JSON-RPC, so none is taken as the answer, and errors when nothing valid answered', async () => {
+    for (const frame of malformed) {
+      const warnings = [];
+      const { bridge, sent } = bridgeWith(() => sse(`data: ${frame}\n\n`), { log: { ...silent, warn: (text) => warnings.push(text) } });
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+      assert.equal(sent.length, 1, frame);
+      assert.equal(sent[0].id, 1);
+      assert.match(sent[0].error.message, /closed the response without answering/, frame);
+      assert.ok(warnings.some((w) => /not a valid JSON-RPC message/.test(w)), frame);
+      assert.ok(!warnings.join('\n').includes('"x"'), 'nothing the server sent is quoted');
+    }
+  });
+
+  it('still delivers the valid answer that follows a malformed event', async () => {
+    const { bridge, sent } = bridgeWith(() => sse(`data: ${malformed[0]}\n\ndata: {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}\n\n`));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    assert.deepEqual(sent, [{ jsonrpc: '2.0', id: 1, result: { tools: [] } }]);
+  });
+
+  it('drops malformed messages in a JSON answer the same way', async () => {
+    for (const body of [malformed[2], malformed[3], `[${malformed[2]},${malformed[5]}]`]) {
+      const { bridge, sent } = bridgeWith(() => new Response(body, { headers: { 'content-type': 'application/json' } }));
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+      assert.equal(sent.length, 1, body);
+      assert.match(sent[0].error.message, /closed the response without answering/, body);
+    }
+  });
+});
+
+describe('deadlines', () => {
+  // AbortSignal.timeout's timer does not hold the event loop open; a real stalled request holds its socket.
+  let keepAlive;
+  beforeEach(() => { keepAlive = setInterval(() => {}, 1_000); });
+  afterEach(() => clearInterval(keepAlive));
+
+  it('counts a request\'s deadline from when it was read, its wait for initialize included', async () => {
+    const { bridge, sent } = bridgeWith((call) => never(call), { postTimeoutMs: 400 });
+    const first = bridge.handleLine(JSON.stringify(init));
+    await delay(200);
+    const readAt = Date.now();
+    await within(bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })), 2_000, 'the request behind the gate');
+    const took = Date.now() - readAt;
+    await within(first, 2_000, 'initialize');
+    assert.ok(took < 550, `answered ${took} ms after it was read; its own 400 ms after the gate would be about 600`);
+    assert.deepEqual(sent.map((m) => m.id).sort(), [1, 2]);
+    assert.ok(sent.every((m) => m.error));
+  });
+
+  it('answers a request whose deadline passes while initialize holds the gate, without sending it', async () => {
+    // initialize's request never settles, even when aborted, so the gate stays shut.
+    const { bridge, sent, mcpCalls } = bridgeWith(() => new Promise(() => {}), { postTimeoutMs: 200 });
+    bridge.handleLine(JSON.stringify(init));
+    await within(bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: {} } })), 2_000, 'the request behind the gate');
+    assert.equal(mcpCalls().length, 1, 'only initialize was sent');
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].id, 2);
+    assert.match(sent[0].error.message, /initialize in time, so this request was not sent/);
+    assert.equal(sent[0].error.data, undefined, 'nothing was sent, so no key is named');
+  });
+
+  it('drains for longer than any message read before stdin closed can take', () => {
+    assert.ok(DRAIN_LIMIT_MS >= 300_000 + 5_000);
+  });
+});
+
+describe('origin diagnostics', () => {
+  it('names the default origin, and any other only as the QUORIX_API origin', () => {
+    assert.equal(originLabel('https://api.quorix.markets'), 'https://api.quorix.markets');
+    assert.equal(originLabel('https://ghp-token-in-a-hostname.example'), 'the QUORIX_API origin');
+    assert.equal(originLabel('http://127.0.0.1:5180'), 'the QUORIX_API origin');
+  });
+
+  it('never repeats a configured hostname in a connection error', async () => {
+    const refused = () => Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }));
+    const noToken = bridgeWith(() => assert.fail(), { tokenAnswers: [refused] });
+    await noToken.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const noMcp = bridgeWith(refused);
+    await noMcp.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    for (const answer of [noToken.sent[0], noMcp.sent[0]]) {
+      assert.ok(!JSON.stringify(answer).includes('api.test'), JSON.stringify(answer));
+      assert.match(answer.error.message, /at the QUORIX_API origin\): ECONNREFUSED/);
+    }
+  });
+});
+
+describe('the script, round 8', () => {
+  it('names no configured origin in --check output or in the serve log', async () => {
+    const quorix = await localQuorix((message, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const result = message.method === 'initialize'
+        ? { protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'quorix', version: '1' } }
+        : { tools: [] };
+      res.end(message.id === undefined ? '' : JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+    });
+    try {
+      const host = new URL(quorix.env.QUORIX_API).host;
+      const checked = await run(['--check'], quorix.env);
+      assert.equal(checked.code, 0, checked.stderr);
+      assert.match(checked.stdout, /Quorix: {3}the QUORIX_API origin/);
+      const served = await run([], quorix.env, '');
+      assert.equal(served.code, 0);
+      for (const text of [checked.stdout, checked.stderr, served.stdout, served.stderr]) {
+        assert.ok(!text.includes(host) && !text.includes('127.0.0.1'), text);
+      }
+    } finally {
+      await quorix.close();
+    }
+  });
+
+  async function interrupted(args, quorix, until, signal) {
+    const child = spawn(process.execPath, [script, ...args], { env: { PATH: process.env.PATH, ...quorix.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+    await waitFor(until, { timeout: 10_000, message: 'the request to stall at Quorix' });
+    const started = Date.now();
+    child.kill(signal);
+    const code = await exited;
+    return { code, stdout, stderr, took: Date.now() - started };
+  }
+
+  for (const [signal, expected] of [['SIGTERM', 143], ['SIGINT', 130]]) {
+    it(`--check revokes its token and exits ${expected} on ${signal} while a request stalls`, async () => {
+      const quorix = await localQuorix(() => {}); // initialize is never answered
+      try {
+        const result = await interrupted(['--check'], quorix, () => quorix.seen.some((s) => s.url === '/mcp'), signal);
+        assert.equal(result.code, expected, result.stderr);
+        assert.ok(result.took < 3_000, `exited after ${result.took} ms`);
+        assert.equal(quorix.revoked.length, 1, 'the token it took is revoked');
+        assert.match(result.stdout, /INTERRUPTED/);
+      } finally {
+        await quorix.close();
+      }
+    });
+  }
+
+  it('--ack-rules revokes its token and exits 143 on SIGTERM while the acknowledgement stalls', async () => {
+    const quorix = await localQuorix(() => assert.fail('nothing else'), {
+      route: (req, body, res) => {
+        if (req.url === '/v1/rules/current') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ version: 'v1', sha256: 'abc', text: 'rules' }));
+          return true;
+        }
+        return req.url === '/v1/rules/acknowledge'; // never answered
+      },
+    });
+    try {
+      const result = await interrupted(['--ack-rules'], quorix, () => quorix.seen.some((s) => s.url === '/v1/rules/acknowledge'), 'SIGTERM');
+      assert.equal(result.code, 143, result.stderr);
+      assert.ok(result.took < 3_000, `exited after ${result.took} ms`);
+      assert.equal(quorix.revoked.length, 1);
+      assert.equal(result.stdout, '');
+    } finally {
+      await quorix.close();
+    }
+  });
+});
+
+describe('bounds on what the bridge reads', () => {
+  it('refuses an event larger than its limit, however it is split into lines and chunks', () => {
+    assert.throws(() => new SseParser({ limit: 32 }).push(`data: ${'x'.repeat(40)}`), /larger than 32 characters/);
+    const lines = new SseParser({ limit: 32 });
+    assert.throws(() => {
+      for (let i = 0; i < 10; i++) lines.push('data: xxxxxx\n');
+    }, /larger than 32 characters/);
+    const fine = new SseParser({ limit: 32 });
+    for (let i = 0; i < 10; i++) assert.equal(fine.push('data: xxxxxx\n\n').length, 1, 'the limit is per event');
+  });
+
+  it('reads a body up to its limit and refuses a larger one', async () => {
+    assert.equal(await readText(new Response('héllo')), 'héllo');
+    await assert.rejects(readText(new Response('x'.repeat(100)), 10), (error) => error instanceof BridgeError && /larger than 10 bytes/.test(error.message));
+  });
+
+  it('refuses a token answer without a positive lifetime', async () => {
+    for (const expires of [0, -5, '900', null]) {
+      const { fetchImpl } = fakeFetch(() => assert.fail(), { tokenAnswers: [json({ access_token: 'qxat.t', expires_in: expires })] });
+      await assert.rejects(new TokenSource(credentials(), { fetchImpl }).get(), /refused the token request/, String(expires));
+    }
+  });
+
+  it('writes one stderr line per entry, whatever line breaks a server sentence holds', async () => {
+    const quorix = await localQuorix((message, res) => {
+      res.writeHead(500, { 'content-type': 'application/problem+json' });
+      res.end(JSON.stringify({ status: 500, detail: 'broken\n[quorix-mcp-bridge] info: forged\u2028line' }));
+    });
+    try {
+      const { code, stderr } = await run([], quorix.env, `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n`);
+      assert.equal(code, 0);
+      assert.ok(stderr.includes('broken'), stderr);
+      assert.ok(!stderr.split('\n').some((line) => line.startsWith('[quorix-mcp-bridge] info: forged')), stderr);
+      assert.ok(!stderr.includes('\u2028'));
+    } finally {
+      await quorix.close();
     }
   });
 });

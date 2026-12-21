@@ -94,8 +94,8 @@ public sealed class McpBridgeEndToEndTests
             ["name"] = "qx_propose_strategy",
             ["arguments"] = new JsonObject { ["name"] = "Quality growth", ["kind"] = "growth", ["summary"] = "Own compounders with durable returns on capital.", ["spec"] = "{}" },
         });
-        // The same write again without an operation key, its members in another order: the bridge derives the
-        // key from the tool and its canonical arguments, so Quorix replays the first write.
+        // The same write again without an operation key, its members in another order, with no write in between:
+        // the bridge reuses its last write's key, so Quorix replays the first write.
         JsonObject repeatedLatest = await stateless.RequestAsync(3, "tools/call", new JsonObject
         {
             ["arguments"] = new JsonObject { ["spec"] = "{}", ["summary"] = "Own compounders with durable returns on capital.", ["kind"] = "growth", ["name"] = "Quality growth" },

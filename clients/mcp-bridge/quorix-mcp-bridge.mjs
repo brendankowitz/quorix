@@ -55,6 +55,15 @@ const REVOKE_TIMEOUT_MS = 2_000;
 /** A whole POST, streamed answer included. Longer than the server's own write deadline. */
 const POST_TIMEOUT_MS = 300_000;
 
+/**
+ * The most the bridge reads of one answer: a JSON body, an error body or one server-sent event. Past it the
+ * answer is refused rather than buffered, so a misconfigured or hostile endpoint cannot exhaust memory.
+ */
+const MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+/** A token endpoint answer is a few hundred bytes. */
+const MAX_TOKEN_BODY_BYTES = 64 * 1024;
+
 /** JSON-RPC "server error" range: the bridge could not get an answer from Quorix. */
 export const BRIDGE_ERROR = -32000;
 
@@ -202,10 +211,17 @@ export function clientAssertion({ privateKey, keyId, agentId, audience, now = Ma
 export class SseParser {
   #buffer = '';
   #data = [];
+  #dataLength = 0;
+  #limit;
   #event = '';
   #id = undefined;
   lastEventId = '';
   retry = undefined;
+
+  /** `limit`: the most characters one event (its unfinished line and its data) may hold; past it push() throws. */
+  constructor({ limit = MAX_BODY_BYTES } = {}) {
+    this.#limit = limit;
+  }
 
   push(text) {
     this.#buffer += text;
@@ -223,6 +239,10 @@ export class SseParser {
       this.#buffer = this.#buffer.slice(match.index + match[0].length);
       this.#line(line, events);
     }
+    // What is left is one unfinished line: with the event's data so far, it may not exceed the limit.
+    if (this.#buffer.length + this.#dataLength > this.#limit) {
+      throw new BridgeError(`Quorix sent an event larger than ${this.#limit} characters; it was not read.`);
+    }
     return events;
   }
 
@@ -235,6 +255,7 @@ export class SseParser {
     }
     // An event not terminated by a blank line is incomplete and is discarded (per the standard).
     this.#data = [];
+    this.#dataLength = 0;
     this.#event = '';
     return events;
   }
@@ -250,6 +271,7 @@ export class SseParser {
         events.push({ event: this.#event || 'message', data, id: this.lastEventId });
       }
       this.#data = [];
+      this.#dataLength = 0;
       this.#event = '';
       return;
     }
@@ -264,6 +286,10 @@ export class SseParser {
     }
     switch (field) {
       case 'data':
+        this.#dataLength += value.length + 1;
+        if (this.#dataLength > this.#limit) {
+          throw new BridgeError(`Quorix sent an event larger than ${this.#limit} characters; it was not read.`);
+        }
         this.#data.push(value);
         break;
       case 'event':
@@ -330,6 +356,21 @@ Options (each overrides its environment variable):
   --scope SCOPES      QUORIX_SCOPE            Token scope (default: all the agent may have)
                       QUORIX_BRIDGE_LOG=debug Log each relayed method and status to stderr
 `;
+
+/**
+ * How a diagnostic names the Quorix origin: the default origin by name, any other only as "the QUORIX_API
+ * origin". An operator's hostname can carry anything (an internal name, a credential-shaped label), and
+ * diagnostics reach the host's log and the model, so it is never repeated.
+ */
+export function originLabel(origin) {
+  return origin === new URL(DEFAULT_API).origin ? origin : 'the QUORIX_API origin';
+}
+
+/** Where a request went, as a diagnostic may say it: the bridge's own path at originLabel(). */
+function destination(url) {
+  const { origin, pathname } = new URL(url);
+  return origin === new URL(DEFAULT_API).origin ? `${origin}${pathname}` : `${pathname} at the QUORIX_API origin`;
+}
 
 /** Parses argv and the environment into a mode and settings; throws Error with a usage hint on bad input. */
 export function parseArgs(argv, env) {
@@ -472,9 +513,31 @@ export function duplicateMembers(text) {
   return found;
 }
 
-/** A JSON-RPC id as text, so ids compare exactly (1 and "1" differ; large numbers are not rounded). */
+/**
+ * A JSON-RPC id as a key that compares ids by value, exactly: a string is itself ("1" and 1 differ), and a
+ * number is its decimal value in one canonical form, however it was written (1, 1.0, 1e0 and 10e-1 are the
+ * same id; so are 0 and -0), with no rounding to a double (9007199254740993 and 9007199254740992 differ).
+ * Response matching and cancellation both use it.
+ */
 export function idKey(id) {
-  return JSON.stringify(id);
+  if (typeof id === 'string') {
+    return `s:${id}`;
+  }
+  const text = JSON.isRawJSON(id) ? id.rawJSON : typeof id === 'number' && Number.isFinite(id) ? String(id) : undefined;
+  const number = text === undefined ? undefined : /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  if (number === null || number === undefined) {
+    return `j:${JSON.stringify(id)}`;
+  }
+  const [, sign, whole, fraction = '', exponent = '0'] = number;
+  let digits = (whole + fraction).replace(/^0+/, '');
+  let scale = BigInt(exponent) - BigInt(fraction.length);
+  if (digits === '') {
+    return 'n:0';
+  }
+  const trailing = digits.length - digits.replace(/0+$/, '').length;
+  digits = digits.slice(0, digits.length - trailing);
+  scale += BigInt(trailing);
+  return `n:${sign}${digits}e${scale}`;
 }
 
 /**
@@ -506,14 +569,16 @@ export function canonicalJson(value) {
 }
 
 /**
- * The operation key the bridge sends for a write tool called without an idempotency_key: derived from the tool
- * name and its canonical arguments, so exactly the same call made again (a retry after a timeout, a lost
- * answer, a restarted host) is the same operation, and Quorix returns its first answer instead of writing
- * twice. 47 characters: "qxb-" and the unpadded base64url SHA-256, inside the server's 1-128 printable ASCII.
+ * What makes two tool calls the same call: the tool name and its canonical arguments (absent arguments are {}),
+ * as an unpadded base64url SHA-256. Member order does not matter; every other difference does.
  */
-export function operationKey(toolName, args) {
-  const digest = crypto.createHash('sha256').update(`${JSON.stringify(toolName)}\n${canonicalJson(args ?? {})}`, 'utf8').digest('base64url');
-  return `qxb-${digest}`;
+export function callFingerprint(toolName, args) {
+  return crypto.createHash('sha256').update(`${JSON.stringify(toolName)}\n${canonicalJson(args ?? {})}`, 'utf8').digest('base64url');
+}
+
+/** A new operation key: "qxb-" and 32 random bytes in unpadded base64url, 47 characters. */
+export function newOperationKey() {
+  return `qxb-${crypto.randomBytes(32).toString('base64url')}`;
 }
 
 /** A JSON-RPC id as the bridge relays it: a string, or a number (a JSON.rawJSON token from parseJson). */
@@ -757,16 +822,19 @@ export class TokenSource {
         redirect: 'manual',
         signal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]),
       });
-      text = await response.text();
+      text = await readText(response, MAX_TOKEN_BODY_BYTES);
     } catch (error) {
+      if (error instanceof BridgeError) {
+        throw new BridgeError(error.message, undefined, { sent: false });
+      }
       const why = signal?.aborted ? 'cancelled at shutdown' : reason(error);
-      throw new BridgeError(`Cannot reach the Quorix token endpoint at ${origin}${TOKEN_PATH}: ${why}.`, undefined, { sent: false });
+      throw new BridgeError(`Cannot reach the Quorix token endpoint (${destination(origin + TOKEN_PATH)}): ${why}.`, undefined, { sent: false });
     }
     if (response.status >= 300 && response.status < 400) {
       throw new BridgeError(`The Quorix token endpoint answered a redirect (${response.status}); the bridge does not follow redirects. Check QUORIX_API.`, undefined, { sent: false });
     }
     const { detail, code, body } = detailOf(text);
-    if (!response.ok || typeof body?.access_token !== 'string' || typeof body?.expires_in !== 'number') {
+    if (!response.ok || typeof body?.access_token !== 'string' || !Number.isFinite(body?.expires_in) || body.expires_in <= 0) {
       throw new BridgeError(
         `Quorix refused the token request (${response.status}${code ? ` ${code}` : ''}): ${detail ?? 'no reason given'}`,
         { http_status: response.status, code },
@@ -799,6 +867,21 @@ function untilAborted(promise, signal) {
   });
 }
 
+/** Resolves when `promise` settles or `signal` aborts, whichever is first; never rejects. */
+function untilSettledOrAborted(promise, signal) {
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const done = () => {
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    signal.addEventListener('abort', done, { once: true });
+    promise.then(done, done);
+  });
+}
+
 /** Why a connection failed, as a system error code only (ECONNREFUSED, ENOTFOUND, ...): never free text. */
 function reason(error) {
   if (error?.name === 'TimeoutError') {
@@ -815,6 +898,27 @@ async function discard(response) {
   } catch {
     // Nothing to read, nothing to report.
   }
+}
+
+/**
+ * A response body as text (UTF-8, as Response.text() decodes it), reading at most `limit` bytes: a larger body
+ * is cancelled and refused with a BridgeError rather than buffered.
+ */
+export async function readText(response, limit = MAX_BODY_BYTES) {
+  if (!response.body) {
+    return '';
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > limit) {
+      // Leaving the loop cancels the rest of the body.
+      throw new BridgeError(`Quorix sent an answer larger than ${limit} bytes; it was not read.`, { http_status: response.status });
+    }
+    chunks.push(chunk);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
 /** True for a 401 whose challenge names the request signature (bad signature), not the bearer token. */
@@ -857,7 +961,7 @@ export async function signedPost({ credentials, tokens, url, body, headers = {},
       if (signal?.aborted && signal.reason?.name !== 'TimeoutError') {
         throw new BridgeError('The request was cancelled.');
       }
-      throw new BridgeError(`Cannot reach Quorix at ${url}: ${reason(error)}.`);
+      throw new BridgeError(`Cannot reach Quorix (${destination(url)}): ${reason(error)}.`);
     }
     if (response.status === 401 && !signatureChallenge(response)) {
       // Refused for the token, so that token is never sent again, whichever attempt this was. Only the first
@@ -874,7 +978,7 @@ export async function signedPost({ credentials, tokens, url, body, headers = {},
 
 /** A BridgeError for a non-success answer from Quorix, carrying the server's own sentence. */
 export async function errorFromResponse(response, what) {
-  return errorFrom(response.status, await response.text(), what);
+  return errorFrom(response.status, await readText(response), what);
 }
 
 function errorFrom(status, text, what) {
@@ -902,9 +1006,10 @@ const NAMED_BY = {
 };
 
 /**
- * The argument the bridge adds to every tool the server does not mark read-only: an operation key chosen by
- * the caller, which the bridge sends as the Idempotency-Key header instead of the one it derives from the
- * call (operationKey). Without it, exactly the same call is the same operation; with a new key, it is a new one.
+ * The argument the bridge adds to every tool that may write and is not idempotent by its arguments (neither
+ * readOnlyHint nor idempotentHint): an operation key chosen by the caller, sent as the Idempotency-Key header.
+ * Without it the bridge chooses the key (see Bridge#prepare): a call that repeats the bridge's last write
+ * exactly reuses that write's key, and any other gets a new one.
  */
 export const IDEMPOTENCY_ARGUMENT = 'idempotency_key';
 
@@ -915,8 +1020,8 @@ const IDEMPOTENCY_PROPERTY = Object.freeze({
   pattern: '^[!-~]([ -~]*[!-~])?$',
   description:
     'Optional, added by the local Quorix bridge: the operation key of this write (1 to 128 printable ASCII characters, no spaces at either end). '
-    + 'Without it, the bridge derives the key from the tool and its arguments, so repeating exactly the same call within 24 hours '
-    + 'returns the first answer instead of writing twice. After a timeout, a lost answer, a 5xx or a 409 "still in progress", '
+    + 'Without it, repeating exactly the same call as this bridge\'s last write, before any other write and before the bridge restarts, '
+    + 'returns the first answer instead of writing twice; anything else is a new write. After a timeout, a lost answer, a 5xx or a 409 "still in progress", '
     + 'retry with the same arguments and the SAME key. Pass a NEW key only to make the same write again on purpose, '
     + 'or to retry after fixing a refusal Quorix recorded (a 4xx it replays).',
 });
@@ -1022,13 +1127,17 @@ export class Bridge {
   #inflight = new Map();
   #active = new Set();
   #readOnlyTools = new Set();
+  #unkeyedTools = new Set();
   #toolsWithOwnKeyArgument = new Set();
+  #lastWrite = undefined;
+  #postTimeoutMs;
   #streamController = undefined;
   #streamStarted = false;
   #closed = false;
   #closing = undefined;
 
-  constructor({ credentials, tokens, send, log, fetchImpl = fetch }) {
+  constructor({ credentials, tokens, send, log, fetchImpl = fetch, postTimeoutMs = POST_TIMEOUT_MS }) {
+    this.#postTimeoutMs = postTimeoutMs;
     this.#credentials = credentials;
     this.#tokens = tokens;
     this.#send = send;
@@ -1128,6 +1237,10 @@ export class Bridge {
     // host can cancel them.
     const key = isRequest(message) ? idKey(message.id) : undefined;
     const controller = new AbortController();
+    // The whole message, its wait at the initialize gate included, is bounded from the moment it was read: so
+    // everything read before stdin closed has its answer, or its error, within POST_TIMEOUT_MS of that.
+    const deadline = AbortSignal.timeout(this.#postTimeoutMs);
+    const signal = AbortSignal.any([controller.signal, deadline]);
     this.#active.add(controller);
     if (key !== undefined) {
       this.#inflight.set(key, controller);
@@ -1153,14 +1266,17 @@ export class Bridge {
     const label = `${labelOf(message)}${key !== undefined ? logId(message.id) : ''}`;
     let idempotencyKey;
     try {
-      await previous;
+      await untilSettledOrAborted(previous, signal);
       if (controller.signal.aborted) {
         this.#log.debug(`${label}: cancelled before it was sent.`);
         return;
       }
+      if (deadline.aborted) {
+        throw new BridgeError('Quorix did not answer initialize in time, so this request was not sent.', undefined, { sent: false });
+      }
       const prepared = this.#prepare(message);
       idempotencyKey = prepared.idempotencyKey;
-      const answered = await this.#relay(prepared.message, prepared.body, controller.signal, idempotencyKey, answer);
+      const answered = await this.#relay(prepared.message, prepared.body, signal, idempotencyKey, answer);
       if (key !== undefined && !answered) {
         throw new BridgeError('Quorix closed the response without answering this request.');
       }
@@ -1217,11 +1333,16 @@ export class Bridge {
 
   /**
    * The message to send, its body and its Idempotency-Key. The body is the message as canonical JSON, so the
-   * same call is the same bytes whatever order the host wrote its members in. A tools/call that carries the
-   * bridge's idempotency_key argument sends that key, and the argument is removed (the server's tool does not
-   * declare it); any other call of a tool not known to be read-only sends the key derived from its name and
-   * arguments (operationKey); every other message gets a fresh key. Everything here happens before sending,
-   * so a failure is reported as one that wrote nothing.
+   * same call is the same bytes whatever order the host wrote its members in.
+   *
+   * A write (#isWrite) runs under an operation key. The caller's idempotency_key argument is that key, and the
+   * argument is removed (the server's tool does not declare it). Without one, a call that is exactly the bridge's
+   * last write again (callFingerprint) reuses that write's key, so a retry replays its first answer; any other
+   * call gets a new key. A key is never reused once a different write has been sent since: A, B, A writes A
+   * again rather than replaying the first A over B. The last write is kept in memory only, so after a restart
+   * every write gets a new key: a retry across a restart is deduplicated only if the host passes the key the
+   * bridge reported. Every other message gets a fresh key. Everything here happens before sending, so a failure
+   * is reported as one that wrote nothing.
    */
   #prepare(message) {
     const declared = declaredVersion(message);
@@ -1237,7 +1358,7 @@ export class Bridge {
         throw new BridgeError('tools/call needs params with a string "name" and, if any, an object of "arguments".', undefined, { code: -32602, sent: false });
       }
       const args = params.arguments;
-      if (args !== undefined && Object.hasOwn(args, IDEMPOTENCY_ARGUMENT) && !this.#toolsWithOwnKeyArgument.has(params.name)) {
+      if (args !== undefined && Object.hasOwn(args, IDEMPOTENCY_ARGUMENT) && this.#isWrite(message)) {
         const { [IDEMPOTENCY_ARGUMENT]: key, ...rest } = args;
         if (!isValidIdempotencyKey(key)) {
           throw new BridgeError(
@@ -1256,14 +1377,27 @@ export class Bridge {
     } catch (error) {
       throw new BridgeError(`The bridge cannot relay this message: ${describeError(error)}.`, undefined, { code: -32600, sent: false });
     }
-    const idempotencyKey = chosen
-      ?? (this.#isWrite(outgoing) ? operationKey(outgoing.params.name, outgoing.params.arguments) : crypto.randomUUID());
+    if (!this.#isWrite(outgoing)) {
+      return { message: outgoing, body: Buffer.from(text, 'utf8'), idempotencyKey: crypto.randomUUID() };
+    }
+    const fingerprint = callFingerprint(outgoing.params.name, outgoing.params.arguments);
+    const idempotencyKey = chosen ?? (this.#lastWrite?.fingerprint === fingerprint ? this.#lastWrite.key : newOperationKey());
+    this.#lastWrite = { fingerprint, key: idempotencyKey };
     return { message: outgoing, body: Buffer.from(text, 'utf8'), idempotencyKey };
   }
 
-  /** A tools/call of a tool not known to be read-only: one that may write, and so runs under its operation key. */
+  /**
+   * A tools/call that runs under an operation key: one of a tool that may write and is not idempotent by its
+   * arguments. Read-only tools and those marked idempotentHint (qx_feedback: the same report again answers the
+   * first) are not; nor is a tool that declares its own idempotency_key argument, which the bridge leaves alone.
+   * A tool not listed yet is treated as a write.
+   */
   #isWrite(message) {
-    return message.method === 'tools/call' && isPlainObject(message.params) && !this.#readOnlyTools.has(message.params.name);
+    if (message.method !== 'tools/call' || !isPlainObject(message.params)) {
+      return false;
+    }
+    const { name } = message.params;
+    return !this.#readOnlyTools.has(name) && !this.#unkeyedTools.has(name) && !this.#toolsWithOwnKeyArgument.has(name);
   }
 
   /**
@@ -1370,7 +1504,7 @@ export class Bridge {
       url: this.#mcpUrl,
       body,
       headers: this.#messageHeaders(message),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(POST_TIMEOUT_MS)]),
+      signal,
       idempotencyKey,
       fetchImpl: this.#fetch,
     });
@@ -1389,6 +1523,8 @@ export class Bridge {
     const deliver = (incoming) => {
       if (wanted !== undefined && !answered && !Object.hasOwn(incoming, 'method') && Object.hasOwn(incoming, 'id') && idKey(incoming.id) === wanted) {
         answered = true;
+        // The same id by value; the host gets it back exactly as it wrote it (1e0 stays 1e0).
+        incoming.id = message.id;
         this.#noteAnswer(message, incoming);
         this.#annotateFailure(message, incoming, idempotencyKey);
         reply(incoming);
@@ -1421,20 +1557,27 @@ export class Bridge {
       return answered;
     }
     if (type === 'application/json' || type.endsWith('+json')) {
-      const text = await response.text();
+      const text = await readText(response);
       let parsed;
       try {
         parsed = text === '' ? undefined : parseJson(text);
       } catch {
         parsed = undefined;
       }
-      const replies = (Array.isArray(parsed) ? parsed : [parsed]).filter((m) => isPlainObject(m) && m.jsonrpc === '2.0');
+      const candidates = (Array.isArray(parsed) ? parsed : [parsed]).filter((m) => isPlainObject(m) && m.jsonrpc === '2.0');
+      for (const incoming of candidates) {
+        // An error not addressed to any request (the SDK answers some refusals that way, even on a 4xx) is
+        // this request's.
+        if (wanted !== undefined && Object.hasOwn(incoming, 'error') && !Object.hasOwn(incoming, 'method') && (incoming.id === null || incoming.id === undefined)) {
+          incoming.id = message.id;
+        }
+      }
+      const replies = candidates.filter((incoming) => envelopeProblem(incoming) === undefined);
+      if (replies.length < candidates.length) {
+        this.#log.warn('Quorix sent a message that is not valid JSON-RPC; it was dropped.');
+      }
       if (replies.length > 0) {
-        // A JSON-RPC answer, even on a 4xx (the SDK answers some refusals that way): relay it, addressed to this request.
         for (const incoming of replies) {
-          if (wanted !== undefined && 'error' in incoming && (incoming.id === null || incoming.id === undefined)) {
-            incoming.id = message.id;
-          }
           deliver(incoming);
         }
         return answered;
@@ -1461,11 +1604,18 @@ export class Bridge {
         if (typeof tool?.name !== 'string') {
           continue;
         }
+        this.#readOnlyTools.delete(tool.name);
+        this.#unkeyedTools.delete(tool.name);
+        this.#toolsWithOwnKeyArgument.delete(tool.name);
         if (tool.annotations?.readOnlyHint === true) {
           this.#readOnlyTools.add(tool.name);
           continue;
         }
-        this.#readOnlyTools.delete(tool.name);
+        if (tool.annotations?.idempotentHint === true) {
+          // Repeating it has no further effect, so it needs no operation key and is offered none.
+          this.#unkeyedTools.add(tool.name);
+          continue;
+        }
         const schemas = objectSchemas(tool.inputSchema);
         if (schemas.some((schema) => isPlainObject(schema.properties) && Object.hasOwn(schema.properties, IDEMPOTENCY_ARGUMENT))) {
           // The server's own argument by that name wins: the bridge leaves the tool alone.
@@ -1500,10 +1650,12 @@ export class Bridge {
           continue;
         }
         for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
-          if (isPlainObject(message)) {
+          // Checked like a host message, so a malformed one is never delivered, nor taken as the answer: the
+          // request then gets the bridge's own error when the stream ends.
+          if (envelopeProblem(message) === undefined) {
             deliver(message);
           } else {
-            this.#log.warn('Quorix sent an event that is not a JSON-RPC message; it was dropped.');
+            this.#log.warn('Quorix sent an event that is not a valid JSON-RPC message; it was dropped.');
           }
         }
       }
@@ -1519,6 +1671,9 @@ export class Bridge {
         throw new BridgeError(
           signal.reason?.name === 'TimeoutError' ? 'Quorix did not finish answering in time.' : 'The request was cancelled.',
         );
+      }
+      if (error instanceof BridgeError) {
+        throw error;
       }
       throw new BridgeError(`The connection to Quorix broke while it was answering: ${reason(error)}.`);
     }
@@ -1604,7 +1759,8 @@ function sleep(ms) {
 function makeLog(debug) {
   const write = (level, text) => {
     try {
-      process.stderr.write(`[quorix-mcp-bridge] ${level}: ${text}\n`);
+      // One line per entry: a server sentence with a line break or control character cannot forge another.
+      process.stderr.write(`[quorix-mcp-bridge] ${level}: ${String(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')}\n`);
     } catch {
       // A log line is never worth the bridge: stderr may be closed.
     }
@@ -1616,8 +1772,12 @@ function makeLog(debug) {
   };
 }
 
-/** How long, after stdin closes, the bridge waits for requests already read: the longest one may take. */
-const DRAIN_LIMIT_MS = POST_TIMEOUT_MS + 2 * TOKEN_TIMEOUT_MS + 5_000;
+/**
+ * How long, after stdin closes, the bridge waits for messages already read. Each is bounded by POST_TIMEOUT_MS
+ * from the moment it was read, its wait for initialize and for a token included, and the startup token request
+ * by TOKEN_TIMEOUT_MS; so every one has settled, with its answer or its error, before this runs out.
+ */
+export const DRAIN_LIMIT_MS = POST_TIMEOUT_MS + 10_000;
 
 /** How long requests aborted at shutdown get to finish. */
 const SHUTDOWN_GRACE_MS = 5_000;
@@ -1657,7 +1817,7 @@ async function serve(credentials, log) {
     });
   };
   const bridge = new Bridge({ credentials, tokens, send, log });
-  log.info(`relaying to ${credentials.origin}${MCP_PATH} as ${credentials.agentId} (key ${credentials.keyId}).`);
+  log.info(`relaying to ${destination(credentials.origin + MCP_PATH)} as ${credentials.agentId} (key ${credentials.keyId}).`);
 
   // Taken now so a bad key or agent ID shows in the host's log at once; requests retry on their own.
   // Tracked like a request: a normal end waits for it, so a token issued after stdin closed is still
@@ -1718,6 +1878,30 @@ async function serve(credentials, log) {
   process.stdout.on('error', abandon);
 }
 
+/**
+ * SIGINT and SIGTERM for the one-shot modes (--check, --ack-rules): the first calls `stop`, which aborts what is
+ * in flight so the mode's own cleanup revokes any token it holds, under a forced exit after ABANDON_LIMIT_MS; a
+ * second exits at once. `code` is the exit code the interruption calls for (130 or 143), undefined until one.
+ */
+function interruptible(stop) {
+  const state = { code: undefined };
+  const handler = (signal) => {
+    if (state.code !== undefined) {
+      process.exit(state.code);
+    }
+    state.code = signal === 'SIGINT' ? 130 : 143;
+    setTimeout(() => process.exit(state.code), ABANDON_LIMIT_MS).unref();
+    stop();
+  };
+  process.on('SIGINT', handler);
+  process.on('SIGTERM', handler);
+  state.dispose = () => {
+    process.off('SIGINT', handler);
+    process.off('SIGTERM', handler);
+  };
+  return state;
+}
+
 /** Sends one MCP request through a Bridge and returns its answer. */
 async function call(bridge, inbox, method, params, id) {
   await bridge.handleMessage({ jsonrpc: '2.0', id, method, params });
@@ -1736,8 +1920,11 @@ async function check(credentials, log) {
   const inbox = [];
   const bridge = new Bridge({ credentials, tokens, send: (m) => inbox.push(m), log });
   const out = (text) => process.stdout.write(`${text}\n`);
+  // An interruption closes the bridge: what is in flight is aborted (the token request too), and the catch
+  // below revokes whatever token was issued.
+  const interrupt = interruptible(() => bridge.close());
   try {
-    out(`Quorix:   ${credentials.origin}`);
+    out(`Quorix:   ${originLabel(credentials.origin)}`);
     out(`Agent:    ${credentials.agentId} (key ${credentials.keyId})`);
     await tokens.get();
     out(`Token:    ok, valid until ${new Date(tokens.expiresAt).toISOString()}`);
@@ -1759,21 +1946,38 @@ async function check(credentials, log) {
     out(`Tools:    ${names.length} (${names.join(', ')})`);
     await bridge.close();
     await tokens.revoke({ onFailure: (text) => log.warn(`${text} The token lapses on its own within 15 minutes.`) });
+    if (interrupt.code !== undefined) {
+      throw new OwnError('interrupted.');
+    }
     out('OK: the bridge can reach Quorix. Writes are signed per request; run --ack-rules once if you have not acknowledged the rules.');
     return 0;
   } catch (error) {
     await bridge.close();
     await tokens.revoke();
+    if (interrupt.code !== undefined) {
+      log.warn('interrupted; the token was revoked if one had been issued.');
+      out('INTERRUPTED.');
+      return interrupt.code;
+    }
     log.warn(describeError(error));
     out('FAILED: see the message above.');
     return 1;
+  } finally {
+    interrupt.dispose();
   }
 }
 
 async function ackRules(credentials, log) {
   const tokens = new TokenSource(credentials);
+  const stop = new AbortController();
+  // An interruption aborts the request in flight and the token request; the finally below revokes any token.
+  const interrupt = interruptible(() => {
+    stop.abort();
+    tokens.cancelPending();
+  });
+  const bounded = () => AbortSignal.any([AbortSignal.timeout(TOKEN_TIMEOUT_MS), stop.signal]);
   try {
-    const current = await fetch(`${credentials.origin}/v1/rules/current`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS) });
+    const current = await fetch(`${credentials.origin}/v1/rules/current`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: bounded() });
     if (!current.ok) {
       throw await errorFromResponse(current, 'GET /v1/rules/current');
     }
@@ -1789,7 +1993,7 @@ async function ackRules(credentials, log) {
       url: `${credentials.origin}/v1/rules/acknowledge`,
       body: Buffer.from(JSON.stringify({ rules_version: rules.version }), 'utf8'),
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
+      signal: bounded(),
     });
     if (!response.ok) {
       throw await errorFromResponse(response, 'POST /v1/rules/acknowledge');
@@ -1798,10 +2002,15 @@ async function ackRules(credentials, log) {
     process.stdout.write(`Acknowledged rules version ${rules.version} (sha256 ${rules.sha256}).\n`);
     return 0;
   } catch (error) {
+    if (interrupt.code !== undefined) {
+      log.warn('interrupted; the token was revoked if one had been issued.');
+      return interrupt.code;
+    }
     log.warn(describeError(error));
     return 1;
   } finally {
     await tokens.revoke({ onFailure: (text) => log.warn(`${text} The token lapses on its own within 15 minutes.`) });
+    interrupt.dispose();
   }
 }
 

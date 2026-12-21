@@ -318,6 +318,9 @@ public sealed class FeedbackEndpointTests : IClassFixture<ApiFactory>
         JsonNode tool = tools["result"]!["tools"]!.AsArray().Single(t => (string)t!["name"]! == "qx_feedback")!;
         ((string)tool["description"]!).ShouldContain("public GitHub issues");
         ((bool)tool["annotations"]!["readOnlyHint"]!).ShouldBeFalse();
+        ((bool)tool["annotations"]!["idempotentHint"]!).ShouldBeTrue("an identical report answers the earlier one, so no Idempotency-Key is needed or honoured");
+        JsonNode write = tools["result"]!["tools"]!.AsArray().Single(t => (string)t!["name"]! == "qx_propose_strategy")!;
+        ((bool)write["annotations"]!["idempotentHint"]!).ShouldBeFalse("a graph write without a key writes again");
     }
 
     [Fact]

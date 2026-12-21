@@ -49,11 +49,14 @@ public sealed class McpBridgeDownloadTests : IClassFixture<ApiFactory>
         script.StatusCode.ShouldBe(HttpStatusCode.OK);
         script.Content.Headers.ContentType!.ToString().ShouldBe("text/javascript; charset=utf-8");
         script.Headers.CacheControl!.Public.ShouldBeTrue();
-        script.Headers.CacheControl.MaxAge.ShouldNotBeNull();
+        script.Headers.CacheControl.NoCache.ShouldBeTrue("a cache revalidates it, so it never serves another build than the checksum in skill.md");
+        script.Headers.CacheControl.MaxAge.ShouldBeNull();
         served.ShouldBe(source, "served byte for byte, so the published checksum holds");
         revalidated.StatusCode.ShouldBe(HttpStatusCode.NotModified);
         checksum.StatusCode.ShouldBe(HttpStatusCode.OK);
         checksum.Content.Headers.ContentType!.ToString().ShouldBe("text/plain; charset=utf-8");
+        checksum.Headers.CacheControl!.NoCache.ShouldBeTrue();
+        checksum.Headers.ETag.ShouldNotBeNull();
         checksumText.ShouldBe($"{sha256}  quorix-mcp-bridge.mjs\n", "sha256sum -c reads this format");
         skill.ShouldContain(sha256);
         skill.ShouldContain("https://api.test/clients/quorix-mcp-bridge.mjs");

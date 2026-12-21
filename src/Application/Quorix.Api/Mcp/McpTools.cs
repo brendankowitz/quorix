@@ -37,6 +37,14 @@ internal sealed record McpToolSpec(
     /// </summary>
     public bool RequiresSignature { get; init; } = Writes;
 
+    /// <summary>
+    /// Whether calling it again with the same arguments has no further effect (MCP <c>idempotentHint</c>): every
+    /// read, and <c>qx_feedback</c>, which answers an identical report with the earlier one. Such a tool takes no
+    /// <c>Idempotency-Key</c>, so the local bridge offers it no operation key. Graph writes are not: the same
+    /// arguments without a key write again.
+    /// </summary>
+    public bool IdempotentByArguments { get; init; } = !Writes;
+
     /// <summary>A schema other than the one exported from <see cref="Arguments"/>; null for that one.</summary>
     public Func<JsonSerializerOptions, JsonObject>? Schema { get; init; }
 }
@@ -176,6 +184,7 @@ internal static class McpTools
             call => call.SendAsync(() => FeedbackEndpoints.SubmitAsync(call.Agent, call.Bind<FeedbackRequest>(), call.Http, call.Mediator, call.CancellationToken)))
         {
             RequiresSignature = false,
+            IdempotentByArguments = true,
         },
     ];
 
