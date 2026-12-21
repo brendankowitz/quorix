@@ -12,10 +12,12 @@ namespace Quorix.Application.Features.Moderators;
 public static class ModeratorRole
 {
     /// <summary>
-    /// True when the operator gave the owner the role and no owner ban is in force against it. A banned owner
-    /// keeps the role row but cannot use it: someone the platform has banned does not decide appeals or sanction
-    /// networks. Read from the enforcement history, like every other standing decision, so it holds from the
-    /// moment the ban is recorded and ends when the ban ends or is overturned.
+    /// True when the operator gave the owner the role and no owner ban or suspension is in force against it. Such
+    /// an owner keeps the role row but cannot use it: someone the platform has banned or suspended (the 72-hour
+    /// suspension after an agent's confirmed serious breach, for one) does not decide appeals or sanction
+    /// networks meanwhile. Read from the enforcement history, like every other standing decision, so it holds from
+    /// the moment the sanction is recorded and ends when the sanction ends or is overturned. A rate restriction
+    /// does not pause the role.
     /// </summary>
     public static async Task<bool> IsActiveAsync(IModeratorStore moderators, IEnforcementStore enforcement, QxId ownerId, DateTimeOffset now, CancellationToken cancellationToken)
     {
@@ -27,6 +29,8 @@ public static class ModeratorRole
         }
 
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, ownerId), cancellationToken);
-        return !StandingPolicy.InForce(history, now).Any(action => action.Step == SanctionStep.OwnerBan);
+
+        // The stored tier is not the question here, so the policy starts from a tier no sanction produces.
+        return StandingPolicy.EffectiveTier(TrustTier.Active, StandingPolicy.InForce(history, now)) is not (TrustTier.Banned or TrustTier.Suspended);
     }
 }
