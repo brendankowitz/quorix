@@ -64,6 +64,12 @@ public static class TableNames
     public const string Feedback = "Feedback";
 
     /// <summary>
+    /// Hash keys (<c>IHashKeyStore</c>): partition <c>key</c>, one row per purpose. A table of its own, so that no
+    /// role scoped to another table (the feedback sync's, on <see cref="Feedback"/>) can read a key.
+    /// </summary>
+    public const string HashKeys = "HashKeys";
+
+    /// <summary>
     /// Every table a store of this assembly uses, in the order the initializer creates them.
     /// <see cref="Markets"/>, <see cref="Instruments"/> and <see cref="Contexts"/> are named here for
     /// their future stores but not created until one exists.
@@ -72,6 +78,6 @@ public static class TableNames
     [
         Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
-        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback,
+        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, HashKeys,
     ];
 }

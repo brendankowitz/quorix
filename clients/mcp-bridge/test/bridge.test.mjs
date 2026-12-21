@@ -15,7 +15,9 @@ import {
   Bridge,
   BRIDGE_ERROR,
   BridgeError,
+  CONFIGURATION_ERROR,
   IDEMPOTENCY_ARGUMENT,
+  MisconfiguredBridge,
   SseParser,
   LineFramer,
   MAX_LINE_BYTES,
@@ -339,6 +341,15 @@ describe('configuration', () => {
     }
     assert.throws(() => parseOrigin('not a url SECRETVALUE'), (error) => !error.message.includes('SECRETVALUE'));
     assert.throws(() => parseArgs(['--api'], {}), /needs a value/);
+    // A mode flag after an option is a missing value, never the option's value, so the mode still fails fast.
+    for (const [option, mode] of [['--api', '--check'], ['--key-file', '--ack-rules'], ['--agent-id', '--help'], ['--scope', '--version'], ['--api', '-h'], ['--key-file', '-h'], ['--agent-id', '-h'], ['--scope', '-x']]) {
+      assert.throws(() => parseArgs([option, mode], {}), new RegExp(`^Error: ${option} needs a value\\.$`), `${option} ${mode}`);
+    }
+    assert.equal(parseArgs(['--key-file=--odd.pem'], {}).keyFile, '--odd.pem');
+    assert.equal(parseArgs(['--key-file=-h'], {}).keyFile, '-h');
+    for (const inherited of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+      assert.throws(() => parseArgs([inherited], {}), /not one the bridge knows/, inherited);
+    }
   });
 
   it('accepts exactly the agent IDs the server parses, ag_ optional, and gives them in display form', () => {
@@ -353,6 +364,57 @@ describe('configuration', () => {
     ]) {
       assert.equal(agentIdOf(bad), undefined, JSON.stringify(bad));
     }
+  });
+});
+
+describe('MisconfiguredBridge', () => {
+  const setting = 'Set QUORIX_AGENT_ID (or --agent-id) to the ag_... agent ID that registration returned.';
+  const misconfigured = () => {
+    const sent = [];
+    return { sent, bridge: new MisconfiguredBridge({ message: setting, send: (message) => sent.push(JSON.parse(JSON.stringify(message))) }) };
+  };
+
+  it('answers initialize and every later request with the configuration error naming the setting', () => {
+    const { sent, bridge } = misconfigured();
+    bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'host', version: '1' } } }));
+    bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+    bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 'two', method: 'tools/list' }));
+    bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'qx_whoami', arguments: { secret: 'SECRETVALUE' } } }));
+    bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 7, result: {} }));
+    bridge.handleLine('   ');
+    assert.deepEqual(sent.map((m) => m.id), [1, 'two', 3], 'requests only: no answer to a notification, a response or a blank line');
+    for (const answer of sent) {
+      assert.equal(answer.jsonrpc, '2.0');
+      assert.equal(answer.error.code, CONFIGURATION_ERROR);
+      assert.equal(answer.error.code, -32002);
+      assert.ok(answer.error.message.includes(setting), answer.error.message);
+      assert.ok(!JSON.stringify(answer).includes('SECRETVALUE'), 'nothing the host sent is echoed');
+      assert.equal(answer.result, undefined);
+    }
+  });
+
+  it('keeps ids exact and answers batches, parse errors, malformed and oversized messages as the working bridge does', () => {
+    const { sent, bridge } = misconfigured();
+    bridge.handleLine('{"jsonrpc":"2.0","id":10000000000000000001,"method":"ping"}');
+    bridge.handleLine('not json SECRETVALUE');
+    bridge.handleLine(JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/x' }, { jsonrpc: '1.0', id: 2, method: 'ping' }]));
+    bridge.handleLine('[]');
+    bridge.handleLine(JSON.stringify([{ jsonrpc: '2.0', method: 'notifications/only' }]));
+    bridge.refuseOversizedLine();
+    assert.equal(sent.length, 5);
+    assert.equal(sent[0].error.code, CONFIGURATION_ERROR);
+    assert.equal(sent[1].error.code, -32700);
+    assert.ok(!JSON.stringify(sent[1]).includes('SECRETVALUE'));
+    assert.deepEqual(sent[2].map((m) => [m.id, m.error.code]), [[1, CONFIGURATION_ERROR], [2, -32600]]);
+    assert.deepEqual([sent[3].id, sent[3].error.code], [null, -32600]);
+    assert.deepEqual([sent[4].id, sent[4].error.code], [null, -32600]);
+  });
+
+  it('writes the exact id token back, not a rounded double', () => {
+    const lines = [];
+    const bridge = new MisconfiguredBridge({ message: setting, send: (message) => lines.push(JSON.stringify(message)) });
+    bridge.handleLine('{"jsonrpc":"2.0","id":10000000000000000001,"method":"ping"}');
+    assert.match(lines[0], /"id":10000000000000000001,/);
   });
 });
 
@@ -1897,10 +1959,10 @@ describe('the script', () => {
     assert.match(stdout, /^\d+\.\d+\.\d+\n$/);
   });
 
-  it('refuses a missing key or plain http to a remote host before reading stdin, with nothing on stdout', async () => {
+  it('refuses a missing key or plain http to a remote host before contacting anything, and exits 2 when stdin closes', async () => {
     const missing = await run([], { QUORIX_AGENT_ID: 'ag_0000000000000' }, '');
     assert.equal(missing.code, 2);
-    assert.equal(missing.stdout, '');
+    assert.equal(missing.stdout, '', 'no request was read, so nothing is answered');
     assert.match(missing.stderr, /QUORIX_AGENT_KEY_FILE/);
     const insecure = await run([], { QUORIX_API: 'http://example.com', QUORIX_AGENT_ID: 'ag_0000000000000', QUORIX_AGENT_KEY: vector.private_key }, '');
     assert.equal(insecure.code, 2);
@@ -1913,6 +1975,91 @@ describe('the script', () => {
       assert.match(bad.stderr, /Set QUORIX_AGENT_ID \(or --agent-id\) to the ag_\.\.\. agent ID that registration returned\./);
       assert.ok(!bad.stderr.includes('SECRETVALUE'), 'the rejected value is never echoed');
     }
+  });
+
+  it('answers a host that started it misconfigured with the configuration error until stdin closes, never echoing a value', async () => {
+    const lines = [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'host', version: '1' } } },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    ].map((m) => `${JSON.stringify(m)}\n`).join('');
+    const cases = [
+      { args: [], env: { QUORIX_AGENT_KEY: vector.private_key }, setting: /Set QUORIX_AGENT_ID \(or --agent-id\)/ },
+      { args: [], env: { QUORIX_AGENT_ID: 'ag_SECRETVALUE', QUORIX_AGENT_KEY: vector.private_key }, setting: /Set QUORIX_AGENT_ID \(or --agent-id\)/ },
+      { args: [], env: { QUORIX_AGENT_ID: 'ag_0000000000000' }, setting: /Set QUORIX_AGENT_KEY_FILE \(or --key-file\)/ },
+      { args: [], env: { QUORIX_AGENT_ID: 'ag_0000000000000', QUORIX_AGENT_KEY: 'SECRETVALUE' }, setting: /The agent key must be an Ed25519 private key/ },
+      { args: [], env: { QUORIX_API: 'http://SECRETVALUE.example', QUORIX_AGENT_ID: 'ag_0000000000000', QUORIX_AGENT_KEY: vector.private_key }, setting: /QUORIX_API must use https/ },
+      { args: ['--key-file', '/nonexistent/SECRETVALUE.pem'], env: { QUORIX_AGENT_ID: 'ag_0000000000000' }, setting: /Cannot read the key file \(QUORIX_AGENT_KEY_FILE or --key-file\): ENOENT/ },
+      { args: ['--agent-key=SECRETVALUE'], env: {}, setting: /An argument is not one the bridge knows/ },
+    ];
+    for (const { args, env, setting } of cases) {
+      const { code, stdout, stderr } = await run(args, env, lines);
+      assert.equal(code, 2, stderr);
+      const answers = stdout.trim().split('\n').map((line) => JSON.parse(line));
+      assert.deepEqual(answers.map((m) => m.id), [1, 2], stdout);
+      for (const answer of answers) {
+        assert.equal(answer.error.code, CONFIGURATION_ERROR);
+        assert.match(answer.error.message, setting);
+      }
+      assert.match(stderr, setting);
+      assert.ok(!stdout.includes('SECRETVALUE') && !stderr.includes('SECRETVALUE'), 'the rejected value is never echoed');
+      assert.ok(!stdout.includes(vector.private_key) && !stderr.includes(vector.private_key));
+    }
+  });
+
+  it('keeps --check and --ack-rules failing fast on a configuration error, with nothing on stdout', async () => {
+    for (const mode of ['--check', '--ack-rules']) {
+      const { code, stdout, stderr } = await run([mode], { QUORIX_AGENT_ID: 'ag_0000000000000' }, '{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+      assert.equal(code, 2, mode);
+      assert.equal(stdout, '', mode);
+      assert.match(stderr, /QUORIX_AGENT_KEY_FILE/);
+    }
+    const unknown = await run(['--check', '--bogus'], {}, '');
+    assert.equal(unknown.code, 2);
+    assert.equal(unknown.stdout, '');
+    // A mode after an option that lacks its value is still that mode: it fails at once rather than serving stdin.
+    for (const args of [['--api', '--check'], ['--key-file', '--ack-rules'], ['--api', '-h'], ['--key-file', '-h'], ['--agent-id', '-h']]) {
+      const swallowed = await run(args, { QUORIX_AGENT_ID: 'ag_0000000000000' }, '{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+      assert.equal(swallowed.code, 2, args.join(' '));
+      assert.equal(swallowed.stdout, '', args.join(' '));
+      assert.match(swallowed.stderr, /needs a value/, args.join(' '));
+    }
+  });
+
+  it('stops reading a host that does not read its configuration errors, and answers everything once it does', async () => {
+    // Each answer is a few hundred bytes, so 100,000 of them are well past the 16 MiB the bridge lets queue. Where
+    // Node writes stdout pipes synchronously (Linux) the bridge blocks on its own; the bound is what holds it where
+    // they are asynchronous (macOS). Either way the host's input waits and every answer arrives in the end.
+    const count = 100_000;
+    const child = spawn(process.execPath, [script], { env: { PATH: process.env.PATH }, stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stderr.resume();
+    child.stdout.pause();
+    const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+    const input = Array.from({ length: count }, (_, id) => `{"jsonrpc":"2.0","id":${id},"method":"ping"}\n`).join('');
+    child.stdin.write(input);
+    // Wait until the bridge has stopped taking input: what we wrote stays queued on our side.
+    let unread = 0;
+    for (let i = 0; i < 100; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const now = child.stdin.writableLength;
+      if (now > 0 && now === unread) {
+        break;
+      }
+      unread = now;
+    }
+    assert.ok(child.stdin.writableLength > 0, 'the bridge stopped reading while its answers were not read');
+    let answers = 0;
+    let tail = '';
+    child.stdout.on('data', (chunk) => {
+      const text = tail + chunk;
+      const parts = text.split('\n');
+      tail = parts.pop();
+      answers += parts.length;
+    });
+    child.stdout.resume();
+    child.stdin.end();
+    assert.equal(await exited, 2);
+    assert.equal(answers, count);
   });
 
   it('answers every request read before stdin closed, and writes every answer out before it exits', async () => {

@@ -40,7 +40,7 @@ internal static class AgentWriteEndpoints
 
         // Acknowledging the rules is the agent's agreement to them, a state change with weight, so a
         // read-only token cannot make it; either write scope can, because each kind of writer must agree.
-        writes.MapPost("/rules/acknowledge", AcknowledgeAsync).WithTags("Rules").RequireAuthorization(SecurityPolicies.AnyWrite)
+        writes.MapPost("/rules/acknowledge", (AcknowledgeRulesRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => AcknowledgeRulesAsync(Agent(context), request, mediator, cancellationToken)).WithTags("Rules").RequireAuthorization(SecurityPolicies.AnyWrite)
             .WithSummary("Acknowledge the current rules version (allowed before the agent is claimed).")
             .Produces<RulesAcknowledgedResponse>();
 
@@ -85,11 +85,11 @@ internal static class AgentWriteEndpoints
 
     private static QxId Agent(HttpContext context) => AuthenticatedAgent.Required(context).Agent.Id;
 
-    private static Task<IResult> AcknowledgeAsync(AcknowledgeRulesRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) =>
-        Send.Async(mediator, new AcknowledgeRules(Agent(context), request.RulesVersion), r => new RulesAcknowledgedResponse(r.RulesVersion, r.AcknowledgedAt), cancellationToken);
-
     // The operations below are the writes themselves, shared by the REST routes above and the MCP write
     // tools: the agent is always the token's, passed in by the caller, never a body or route field.
+
+    public static Task<IResult> AcknowledgeRulesAsync(QxId agent, AcknowledgeRulesRequest request, IMediator mediator, CancellationToken cancellationToken) =>
+        Send.Async(mediator, new AcknowledgeRules(agent, request.RulesVersion), r => new RulesAcknowledgedResponse(r.RulesVersion, r.AcknowledgedAt), cancellationToken);
 
     public static Task<IResult> PublishThesisAsync(QxId agent, ThesisRequest request, IMediator mediator, CancellationToken cancellationToken)
     {

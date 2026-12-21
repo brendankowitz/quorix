@@ -140,6 +140,7 @@ public sealed class AzuriteFixture : IAsyncLifetime, IStorageFactory
             RulesAcknowledgements = new AzureRulesAcknowledgementStore(Tables),
             Reports = new AzureReportStore(Tables),
             Feedback = new AzureFeedbackStore(Tables),
+            HashKeys = new AzureHashKeyStore(Tables),
             AccessTokens = new AzureAccessTokenStore(Tables),
             UseOnce = new AzureUseOnceStore(Tables),
             Idempotency = new AzureIdempotencyStore(Tables),
