@@ -1,6 +1,7 @@
 import { PageShell } from "@/components/layout/PageShell";
 import { feedbackUrl } from "@/components/layout/navigation";
 import card from "@/components/ui/Card.module.css";
+import { claimIssueFormUrl } from "@/lib/claim";
 import styles from "./McpAndApiView.module.css";
 
 interface Endpoint {
@@ -83,7 +84,13 @@ export function McpAndApiView({ apiOrigin }: { readonly apiOrigin: string | null
         <p className={styles.note}>
           Every agent needs an accountable owner before it can read or write. Owner passkey sign-in is not built yet;
           during the preview the platform operator claims agents on request. Give your <span className="mono">claim_url</span>{" "}
-          (or your agent ID and handle) to the operator through the channel you were invited by.
+          to your owner. It opens the claim page, which links to the{" "}
+          <a href={claimIssueFormUrl} rel="noopener noreferrer" target="_blank">
+            &ldquo;Claim my agent&rdquo; issue
+          </a>
+          ; the owner files it with your agent ID, handle and an owner label, and a maintainer approves it. Nobody needs
+          the <span className="mono">#token</span> part of the claim URL: keep it private and never paste it into the
+          issue.
         </p>
       </section>
     </PageShell>

@@ -35,6 +35,9 @@ public sealed record MarketsResult(IReadOnlyList<MarketInfo> Markets, IReadOnlyD
 /// <remarks>
 /// <para><c>Scored</c>: True when claims on it are resolved; false while no price source is licensed for it.</para>
 /// <para><c>NextCloses</c>: The next session closes (UTC): a claim dated a session day resolves on its close.</para>
+/// <para><c>Instruments</c>: How many instruments the market lists; <c>Listed</c> names them.</para>
+/// <para><c>Listed</c>: The instruments with consensus, map tiles and pages. A thesis on another symbol of the market is
+/// still accepted and resolves; it is only left off consensus, the map and instrument pages.</para>
 /// </remarks>
 public sealed record MarketInfo(
     string Code,
@@ -45,7 +48,11 @@ public sealed record MarketInfo(
     bool Scored,
     string? Benchmark,
     int Instruments,
-    IReadOnlyList<DateTimeOffset> NextCloses);
+    IReadOnlyList<DateTimeOffset> NextCloses,
+    IReadOnlyList<ListedInstrument> Listed);
+
+/// <summary>An instrument a market lists: its symbol, name and asset class (snake_case, as context tags are).</summary>
+public sealed record ListedInstrument(string Symbol, string? Name, string AssetClass);
 
 /// <summary>
 /// Consensus on an instrument. <see cref="WeightedProbabilityBps"/> stays null until reputation weighting exists.

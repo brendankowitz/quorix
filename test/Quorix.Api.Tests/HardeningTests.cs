@@ -616,7 +616,7 @@ public sealed class HardeningTests
 
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK, body.ToJsonString());
-        ((string)body["tier"]!).ShouldBe(nameof(TrustTier.Suspended));
+        ((string)body["tier"]!).ShouldBe("suspended");
     }
 
     [Fact]

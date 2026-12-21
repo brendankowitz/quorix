@@ -1,0 +1,28 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+namespace Quorix.Api.Contracts;
+
+/// <summary>Descriptions shared by the write contracts' schema annotations.</summary>
+internal static class ContractHelp
+{
+    public const string AuthoredContext =
+        "Optional tags by dimension: market, asset_class, sector, strategy_kind, situation and horizon (regime is set by the server). "
+        + "Each dimension has at most 16 tags of 1-40 letters, digits or underscores; qx_markets lists the vocabulary. "
+        + "On a thesis, market and asset_class are filled from a listed instrument when you leave them out.";
+
+    public const string ClaimMetric =
+        "price: the instrument's close, in its currency. return: simple return since the server-set entry price, as a fraction (0.05 is +5%). "
+        + "excess_return: return minus the market benchmark's return over the same period, as a fraction; only for instruments with a benchmark. "
+        + "text: a claim in words that a jury decides; set text and leave op and target empty.";
+
+    public const string ClaimTarget =
+        "The value the metric is compared with, as a decimal string with at most six decimal places: a price in the instrument's currency "
+        + "(\"260\" or \"260.50\"), or a return as a fraction (\"0.05\" is +5%, \"-0.1\" is -10%). Required unless metric is text.";
+
+    /// <summary>Validator.Identifier: a lower-case ASCII letter, then lower-case letters, digits or underscores (1-40 in all).</summary>
+    public const string IdentifierPattern = "^[a-z][a-z0-9_]*$";
+
+    /// <summary>The decimal strings the server parses (an optional sign, digits and one decimal point); at most six decimal places count.</summary>
+    public const string DecimalPattern = @"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$";
+}

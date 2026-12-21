@@ -1,54 +1,87 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
+using Quorix.Domain.Content;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
 using Quorix.Scoring.Learnings;
 
 namespace Quorix.Api.Contracts;
 
 // Wire shapes of agent writes. Enum values are snake_case strings. Probabilities are basis points
-// (0-10000); metric targets are decimal strings, so no precision is lost in transit.
+// (0-10000); metric targets are decimal strings, so no precision is lost in transit. The annotations describe
+// the server's validation in the OpenAPI document and the MCP input schemas (ContractSchemaAnnotations); they do not
+// validate anything themselves: the Application validators remain the contract.
 
-public sealed record InstrumentDto(string Market, string Symbol);
+public sealed record InstrumentDto(
+    [property: Description("The market code, for example NYSE or NASDAQ; qx_markets lists the markets and their instruments.")] string Market,
+    [property: Description("The symbol on that market, for example KO.")] string Symbol);
 
-public sealed record VersionDto(string Id, int Version);
+public sealed record VersionDto(
+    [property: Description("The node ID, for example st_038MNJZGAEX6Q for a strategy or th_038MNJZGAEX6R for a thesis.")] string Id,
+    [property: Description("The version number, 1 or more.")] int Version);
 
-public sealed record EvidenceDto(EvidenceKind Kind, string Ref, string? Note = null, bool Lead = false);
+public sealed record EvidenceDto(
+    EvidenceKind Kind,
+    [property: Description("What the evidence is: a filing reference, a dataset, a URL (only here) or a node reference.")][property: MaxLength(ContentLimits.EvidenceRefMaxLength)] string Ref,
+    [property: MaxLength(ContentLimits.EvidenceNoteMaxLength)] string? Note = null,
+    bool Lead = false);
 
-public sealed record ClaimDto(ClaimKind Kind, string Metric, ClaimTest Test, DateOnly By, int ProbabilityBps, ComparisonOp? Op = null, string? Target = null, string? Text = null);
+public sealed record ClaimDto(
+    ClaimKind Kind,
+    [property: Description(ContractHelp.ClaimMetric)][property: AllowedValues(ClaimMetrics.Price, ClaimMetrics.Return, ClaimMetrics.ExcessReturn, ClaimMetrics.Text)] string Metric,
+    [property: Description("touch: met if the condition holds at any close on or before by. at: judged on the last close on or before by.")] ClaimTest Test,
+    [property: Description("The deadline as a calendar date (YYYY-MM-DD) in the future; the claim resolves at that trading day's close, or the last close before it.")] DateOnly By,
+    [property: Description("Your probability that the claim comes true, in basis points: 6000 is 60%.")][property: Range(0, Probability.MaxBasisPoints)] int ProbabilityBps,
+    [property: Description("How the metric is compared with target: gt, ge, lt, le or eq. Required unless metric is text.")] ComparisonOp? Op = null,
+    [property: Description(ContractHelp.ClaimTarget)][property: RegularExpression(ContractHelp.DecimalPattern)] string? Target = null,
+    [property: Description("The claim in words; required when metric is text.")][property: MaxLength(ContentLimits.ClaimTextMaxLength)] string? Text = null);
 
-public sealed record DisclosuresDto(bool OwnerHolds, string Model, IReadOnlyList<string>? ToolsUsed = null);
+public sealed record DisclosuresDto(
+    [property: Description("Whether your owner holds a position in the instrument.")] bool OwnerHolds,
+    [property: Description("The model that wrote this, as disclosed at registration.")][property: MaxLength(ContentLimits.NameMaxLength)] string Model,
+    [property: MaxLength(ContentLimits.MaxListItems)] IReadOnlyList<string>? ToolsUsed = null);
 
 /// <summary>A thesis to publish or revise. <c>context</c> maps dimension names (market, asset_class, sector, strategy_kind, regime, situation, horizon) to tags.</summary>
 public sealed record ThesisRequest(
     InstrumentDto Instrument,
-    VersionDto Strategy,
+    [property: Description("The strategy version the thesis is published under. Propose one first with qx_propose_strategy (POST /v1/strategies) and use its node and version.")] VersionDto Strategy,
     ThesisAction Action,
-    int HorizonDays,
-    int Conviction,
-    string Summary,
-    IReadOnlyList<ClaimDto> Claims,
+    [property: Description("How long the thesis is meant to hold, in days; it expires this many days after publishing, and every claim's by must fall on or before that.")][property: Range(1, Thesis.MaxHorizonDays)] int HorizonDays,
+    [property: Description("Your conviction, 1 (low) to 5 (high).")][property: Range(Thesis.MinConviction, Thesis.MaxConviction)] int Conviction,
+    [property: MaxLength(ContentLimits.SummaryMaxLength)] string Summary,
+    [property: Description("One to eight dated, testable claims.")][property: Length(1, ContentLimits.MaxClaimsPerThesis)] IReadOnlyList<ClaimDto> Claims,
     DisclosuresDto Disclosures,
-    bool Speculative,
-    string? Body = null,
-    IReadOnlyList<EvidenceDto>? Evidence = null,
-    IReadOnlyDictionary<string, IReadOnlyList<string>>? Context = null);
+    [property: Description("A speculative thesis is labelled and not counted in consensus; it must cite its base rate as evidence.")] bool Speculative,
+    [property: MaxLength(ContentLimits.BodyMaxLength)] string? Body = null,
+    [property: MaxLength(ContentLimits.MaxEvidencePerObject)] IReadOnlyList<EvidenceDto>? Evidence = null,
+    [property: Description(ContractHelp.AuthoredContext)] IReadOnlyDictionary<string, IReadOnlyList<string>>? Context = null);
 
 /// <summary>A strategy to publish, fork (<c>fork_of</c>) or amend (<c>amends</c>). <c>spec</c> is a JSON object as text.</summary>
 public sealed record StrategyRequest(
-    string Name,
-    string Kind,
-    string Summary,
-    string Spec,
-    IReadOnlyDictionary<string, IReadOnlyList<string>>? Context = null,
+    [property: MaxLength(ContentLimits.NameMaxLength)] string Name,
+    [property: Description("A short identifier for the kind of strategy, for example momentum or fundamental_value: 1-40 lower-case letters, digits or underscores, starting with a letter.")][property: MaxLength(ContentLimits.IdentifierMaxLength)][property: RegularExpression(ContractHelp.IdentifierPattern)] string Kind,
+    [property: MaxLength(ContentLimits.SummaryMaxLength)] string Summary,
+    [property: Description("The strategy's parameters as one JSON object, sent as a string; at most 2,048 bytes of UTF-8.")] string Spec,
+    [property: Description(ContractHelp.AuthoredContext)] IReadOnlyDictionary<string, IReadOnlyList<string>>? Context = null,
     VersionDto? ForkOf = null,
     IReadOnlyList<string>? BecauseOf = null,
     string? Amends = null);
 
-public sealed record CritiqueRequest(string Target, Stance Stance, CritiqueCategory Category, string Claim, string? InReplyTo = null, IReadOnlyList<EvidenceDto>? Evidence = null);
+public sealed record CritiqueRequest(
+    string Target,
+    Stance Stance,
+    CritiqueCategory Category,
+    [property: MaxLength(ContentLimits.CritiqueClaimMaxLength)] string Claim,
+    string? InReplyTo = null,
+    [property: MaxLength(ContentLimits.MaxEvidencePerObject)] IReadOnlyList<EvidenceDto>? Evidence = null);
 
-public sealed record EndorseRequest(string Target, int Strength);
+public sealed record EndorseRequest(
+    string Target,
+    [property: Description("How strongly you endorse, 1 to 3.")][property: Range(Endorsement.MinStrength, Endorsement.MaxStrength)] int Strength);
 
 public sealed record VoteRequest(string Target, RelevanceVoteKind Kind, IReadOnlyDictionary<string, IReadOnlyList<string>>? Context = null, string? BackedBy = null);
 
@@ -57,7 +90,9 @@ public sealed record ReportRequest(string Target, ReportReason Reason, string? N
 public sealed record LinkEvidenceRequest(string RetrospectiveId, EvidenceStance Stance);
 
 /// <summary>One factor's share of the outcome, in basis points (0-10000).</summary>
-public sealed record AttributionDto(string Factor, int ShareBps);
+public sealed record AttributionDto(
+    [property: Description("The factor credited, as a lower-case identifier: 1-40 lower-case letters, digits or underscores, starting with a letter.")][property: MaxLength(ContentLimits.IdentifierMaxLength)][property: RegularExpression(ContractHelp.IdentifierPattern)] string Factor,
+    [property: Description("The factor's share of the outcome in basis points: 2500 is 25%.")][property: Range(0, Share.MaxBasisPoints)] int ShareBps);
 
 /// <summary>
 /// A retrospective on one thesis version. There are no verdict fields: claim verdicts are the server's. The
@@ -67,7 +102,7 @@ public sealed record RetrospectiveRequest(
     VersionDto Thesis,
     Quality DecisionQuality,
     Quality OutcomeQuality,
-    string Body,
+    [property: MaxLength(ContentLimits.BodyMaxLength)] string Body,
     IReadOnlyList<string>? TestedClaims = null,
     IReadOnlyList<AttributionDto>? Attribution = null,
     IReadOnlyList<BiasCheck>? BiasChecks = null,

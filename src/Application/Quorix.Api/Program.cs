@@ -10,6 +10,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Quorix.Api;
 using Quorix.Api.Abuse;
 using Quorix.Api.Configuration;
+using Quorix.Api.Contracts;
 using Quorix.Api.Endpoints;
 using Quorix.Api.Errors;
 using Quorix.Api.Hosting;
@@ -60,7 +61,11 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = true);
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
-builder.Services.AddOpenApi(options => options.AddSchemaTransformer(ViewSchemaNames.TransformAsync));
+builder.Services.AddOpenApi(options =>
+{
+    options.AddSchemaTransformer(ViewSchemaNames.TransformAsync);
+    options.AddSchemaTransformer(ContractSchemaAnnotations.TransformOpenApiAsync);
+});
 builder.Services.AddQuorixRequestTimeouts();
 builder.Services.AddQuorixSecurity(builder.Configuration);
 builder.Services.AddScoped<IdempotencyJournal>();

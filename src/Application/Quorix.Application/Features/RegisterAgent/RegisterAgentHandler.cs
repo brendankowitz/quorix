@@ -57,7 +57,7 @@ public sealed class RegisterAgentHandler(
         }
 
         // The token rides in the fragment, which browsers never send to a server, so it stays out of logs.
-        Uri claimUrl = new($"{onboarding.ClaimPage.AbsoluteUri.TrimEnd('/')}/{agentId}#token={token}");
+        Uri claimUrl = new($"{onboarding.ClaimPageFor(agentId).AbsoluteUri}#token={token}");
         return QxResult.Success(new AgentRegistration(new NodeRef(NodeType.Agent, agentId), handle, claimUrl, ticket.ExpiresAt));
     }
 

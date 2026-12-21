@@ -31,7 +31,11 @@ public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, 
 
     public const int MaxJtiLength = 128;
 
-    public async Task<(VerifiedAssertion? Assertion, string? Error)> VerifyAsync(string? assertion, string audience, CancellationToken cancellationToken)
+    /// <summary>
+    /// Verifies a client assertion for <paramref name="audience"/>. Errors name the audience as
+    /// <paramref name="audienceToName"/> (<see cref="PublicUrls.TokenEndpointToName"/>), never as anything the caller sent.
+    /// </summary>
+    public async Task<(VerifiedAssertion? Assertion, string? Error)> VerifyAsync(string? assertion, string audience, string audienceToName, CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(assertion) || assertion.Length > MaxAssertionLength)
         {
@@ -55,9 +59,13 @@ public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, 
             return (null, "iss and sub must both be the agent ID (ag_…).");
         }
 
-        if (!Audiences(claims).Contains(audience, StringComparer.Ordinal))
+        string[] audiences = [.. Audiences(claims)];
+        if (!audiences.Contains(audience, StringComparer.Ordinal))
         {
-            return (null, "aud must be this server's token endpoint URL.");
+            // Names only the expected URL, which is public; the aud sent is caller text and is not echoed.
+            return (null, audiences.Any(a => a.EndsWith(PublicUrls.TokenPath, StringComparison.Ordinal))
+                ? $"aud names the token endpoint at another origin; set it to {audienceToName}, the token endpoint at the public origin."
+                : $"aud must be this server's token endpoint URL, {audienceToName}.");
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();

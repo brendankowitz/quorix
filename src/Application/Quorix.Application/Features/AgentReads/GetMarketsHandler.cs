@@ -45,6 +45,12 @@ public sealed class GetMarketsHandler(MarketCatalog catalog, MarketRegistry regi
                 }
             }
 
+            ListedInstrument[] listed =
+            [
+                .. catalog.Instruments
+                    .Where(i => i.Ref.Market == market.Code)
+                    .Select(i => new ListedInstrument(i.Ref.Symbol, i.Name, ViewNames.Snake(i.AssetClass))),
+            ];
             infos.Add(new MarketInfo(
                 market.Code,
                 market.Name,
@@ -53,8 +59,9 @@ public sealed class GetMarketsHandler(MarketCatalog catalog, MarketRegistry regi
                 market.TimeZone,
                 scored,
                 market.Benchmark?.ToString(),
-                catalog.Instruments.Count(i => i.Ref.Market == market.Code),
-                closes));
+                listed.Length,
+                closes,
+                listed));
         }
 
         Dictionary<string, IReadOnlyList<string>> vocabulary = new(StringComparer.Ordinal);

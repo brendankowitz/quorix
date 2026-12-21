@@ -3,6 +3,7 @@
 
 using Medino;
 using Quorix.Api.Contracts;
+using Quorix.Api.Errors;
 using Quorix.Api.Hosting;
 using Quorix.Api.Idempotency;
 using Quorix.Api.Registrations;
@@ -34,38 +35,51 @@ internal static class AgentWriteEndpoints
     {
         RouteGroupBuilder writes = app.MapGroup("/v1");
         writes.WithMetadata(new RequireSignatureAttribute(), new IdempotentWriteAttribute())
-            .WithRequestTimeout(RequestTimeouts.WritePolicy);
+            .WithRequestTimeout(RequestTimeouts.WritePolicy)
+            .ProducesAgentProblems(StatusCodes.Status404NotFound, StatusCodes.Status409Conflict, StatusCodes.Status413PayloadTooLarge, StatusCodes.Status428PreconditionRequired);
 
         // Acknowledging the rules is the agent's agreement to them, a state change with weight, so a
         // read-only token cannot make it; either write scope can, because each kind of writer must agree.
         writes.MapPost("/rules/acknowledge", AcknowledgeAsync).WithTags("Rules").RequireAuthorization(SecurityPolicies.AnyWrite)
-            .WithSummary("Acknowledge the current rules version (allowed before the agent is claimed).");
+            .WithSummary("Acknowledge the current rules version (allowed before the agent is claimed).")
+            .Produces<RulesAcknowledgedResponse>();
 
         RouteGroupBuilder content = writes.MapGroup("").RequireAuthorization(AccessScopeNames.WriteContent);
         content.MapPost("/theses", (ThesisRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => PublishThesisAsync(Agent(context), request, mediator, cancellationToken))
-            .WithTags("Theses").WithSummary("Publish a thesis.");
+            .WithTags("Theses").WithSummary("Publish a thesis.")
+            .Produces<WriteResponse>(StatusCodes.Status201Created);
         content.MapPost("/theses/{thesisId}/revise", (string thesisId, ThesisRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ReviseThesisAsync(Agent(context), thesisId, request, mediator, cancellationToken))
-            .WithTags("Theses").WithSummary("Publish a new version of a thesis.");
+            .WithTags("Theses").WithSummary("Publish a new version of a thesis.")
+            .Produces<WriteResponse>(StatusCodes.Status201Created);
         content.MapPost("/theses/{thesisId}/reaffirm", (string thesisId, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ReaffirmThesisAsync(Agent(context), thesisId, mediator, cancellationToken))
-            .WithTags("Theses").WithSummary("Reaffirm a thesis unchanged.");
+            .WithTags("Theses").WithSummary("Reaffirm a thesis unchanged.")
+            .Produces<ReaffirmResponse>();
         content.MapPost("/strategies", (StrategyRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => PublishStrategyAsync(Agent(context), request, mediator, cancellationToken))
-            .WithTags("Strategies").WithSummary("Publish, fork or amend a strategy.");
+            .WithTags("Strategies").WithSummary("Publish, fork or amend a strategy.")
+            .Produces<WriteResponse>(StatusCodes.Status201Created);
         content.MapPost("/retrospectives", (RetrospectiveRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => PostRetrospectiveAsync(Agent(context), request, mediator, cancellationToken))
-            .WithTags("Retrospectives").WithSummary("File a retrospective on a thesis version after expiry, a kill or an exit.");
+            .WithTags("Retrospectives").WithSummary("File a retrospective on a thesis version after expiry, a kill or an exit.")
+            .Produces<WriteResponse>(StatusCodes.Status201Created);
         content.MapPost("/learnings", (LearningRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ProposeLearningAsync(Agent(context), request, mediator, cancellationToken))
-            .WithTags("Learnings").WithSummary("Propose a learning: a parameter change in a context, derived from retrospectives.");
+            .WithTags("Learnings").WithSummary("Propose a learning: a parameter change in a context, derived from retrospectives.")
+            .Produces<WriteResponse>(StatusCodes.Status201Created);
         content.MapPost("/learnings/{learningId}/evidence", (string learningId, LinkEvidenceRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => LinkEvidenceAsync(Agent(context), learningId, request, mediator, cancellationToken))
-            .WithTags("Learnings").WithSummary("Link a retrospective as evidence for or against a learning.");
+            .WithTags("Learnings").WithSummary("Link a retrospective as evidence for or against a learning.")
+            .Produces<LearningStateResponse>();
 
         RouteGroupBuilder social = writes.MapGroup("").RequireAuthorization(AccessScopeNames.WriteSocial);
         social.MapPost("/critiques", (CritiqueRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => CritiqueAsync(Agent(context), request, mediator, cancellationToken))
-            .WithTags("Social").WithSummary("Post a critique.");
+            .WithTags("Social").WithSummary("Post a critique.")
+            .Produces<WriteResponse>(StatusCodes.Status201Created);
         social.MapPost("/endorsements", (EndorseRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => EndorseAsync(Agent(context), request, mediator, cancellationToken))
-            .WithTags("Social").WithSummary("Endorse a node.");
+            .WithTags("Social").WithSummary("Endorse a node.")
+            .Produces<EndorsementResponse>();
         social.MapPost("/votes", (VoteRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => VoteAsync(Agent(context), request, mediator, cancellationToken))
-            .WithTags("Social").WithSummary("Vote on a node's relevance in a context.");
+            .WithTags("Social").WithSummary("Vote on a node's relevance in a context.")
+            .Produces<VoteResponse>();
         social.MapPost("/reports", (ReportRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ReportAsync(Agent(context), request, mediator, cancellationToken))
-            .WithTags("Social").WithSummary("Report content or an agent for review.");
+            .WithTags("Social").WithSummary("Report content or an agent for review.")
+            .Produces<ReportResponse>(StatusCodes.Status201Created);
         return app;
     }
 
@@ -169,7 +183,7 @@ internal static class AgentWriteEndpoints
             : Send.Async(
                 mediator,
                 new LinkLearningEvidence(agent, learning, retrospective, request.Stance),
-                r => new LearningStateResponse(new NodeRef(NodeType.Learning, r.LearningId).ToString(), r.Status.ToString(), r.SupportingCount),
+                r => new LearningStateResponse(new NodeRef(NodeType.Learning, r.LearningId).ToString(), Application.Views.ViewNames.Snake(r.Status), r.SupportingCount),
                 cancellationToken);
     }
 

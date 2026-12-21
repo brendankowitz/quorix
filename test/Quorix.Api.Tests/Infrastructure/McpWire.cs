@@ -98,7 +98,8 @@ public static class McpWire
         return await McpClient.CreateAsync(transport, new McpClientOptions { ProtocolVersion = protocolVersion }, NullLoggerFactory.Instance, Ct);
     }
 
-    private static void Prepare(HttpRequestMessage request)
+    /// <summary>The headers every MCP POST carries.</summary>
+    public static void Prepare(HttpRequestMessage request)
     {
         request.Headers.Accept.ParseAdd("application/json, text/event-stream");
         request.Headers.Add("MCP-Protocol-Version", RawProtocolVersion);

@@ -78,6 +78,33 @@ public sealed class InstrumentDirectory(MarketCatalog catalog)
     }
 
     /// <summary>
+    /// A thesis's context with its instrument's place filled in: each of the market and asset-class dimensions the
+    /// author left empty takes the instrument's own tag (<see cref="ContextOf"/>), so its retrospectives and learning
+    /// evidence land in the context prior art reads for that instrument. Tags the author set are kept. An instrument
+    /// the catalog does not list has no known asset class, so its context is left as written.
+    /// </summary>
+    public Context CompleteThesisContext(Context authored, InstrumentRef instrument)
+    {
+        ArgumentNullException.ThrowIfNull(authored);
+        if (Find(instrument) is not { } listed)
+        {
+            return authored;
+        }
+
+        Context own = ContextOf(listed);
+        Context completed = authored;
+        foreach (ContextDimension dimension in (ReadOnlySpan<ContextDimension>)[ContextDimension.Market, ContextDimension.AssetClass])
+        {
+            if (completed[dimension].IsEmpty && !own[dimension].IsEmpty)
+            {
+                completed = completed.With(dimension, own[dimension]);
+            }
+        }
+
+        return completed;
+    }
+
+    /// <summary>
     /// The vocabulary's market tag for a market group (<c>CRYPTO</c> is <c>crypto_spot</c>), or null for a
     /// group the vocabulary has no tag for. The one place group codes and filters meet context tags.
     /// </summary>

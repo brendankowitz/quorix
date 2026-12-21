@@ -375,7 +375,7 @@ public sealed class ViewTests
         result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
         LearningView view = result.Value;
         view.Statement.ShouldBe("Bottlers after a volume miss");
-        view.Condition.ShouldBe("consumer staples");
+        view.Condition.ShouldBe("US · equity · consumer staples", "the thesis took its listed instrument's market and asset class");
         IReadOnlyList<RetrospectiveExcerpt> shown = [.. view.Evidence.SelectMany(e => e.Supporting.Items.Concat(e.Contradicting.Items))];
         shown.ShouldHaveSingleItem().RetrospectiveId.ShouldBe(new NodeRef(NodeType.Retrospective, proposerRetro).ToString());
         view.Impact.ShouldBeNull();
@@ -506,8 +506,9 @@ public sealed class ViewTests
     [Fact]
     public async Task GivenStatesWhoseMarketIsEmptyAndTheLiteralTagAny_WhenTheLearningPageIsRead_ThenEachHasItsOwnCellKeyAndLabel()
     {
-        // Arrange: an empty market dimension and one holding the tag "any" are different contexts.
-        using TestHost host = VocabularyHost();
+        // Arrange: an empty market dimension and one holding the tag "any" are different contexts. The catalog lists
+        // no instruments, so the thesis keeps its authored context with the market empty.
+        using TestHost host = new(b => b.RegisterInstance(new MarketCatalog { Vocabulary = DefaultMarketCatalog.Create().Vocabulary }));
         CancellationToken ct = TestContext.Current.CancellationToken;
         (QxId proposer, Thesis thesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
         QxId retro = (await host.SendAsync(LearningLoopTests.Retro(proposer, thesis))).Value.Node.Id;
@@ -576,7 +577,8 @@ public sealed class ViewTests
     public async Task GivenStatesInContextsThatDifferOutsideSectorAndMarket_WhenTheLearningPageIsRead_ThenTheGridShowsOnlyTheLearningsOwnSlice()
     {
         // Arrange: three more states; one differs from the learning's context only in market, two in horizon,
-        // and those two would share the grid cell of the learning's own context and of the market one.
+        // and those two would share the grid cell of the learning's own context and of the market one. The thesis
+        // is on a listed US equity, so the learning's own context already carries market US.
         using TestHost host = VocabularyHost();
         CancellationToken ct = TestContext.Current.CancellationToken;
         (QxId proposer, Thesis thesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
@@ -588,12 +590,12 @@ public sealed class ViewTests
             new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
             LearningDirection.Conservative,
             [retro]))).Value.Node.Id;
-        Domain.Contexts.Context us = thesis.Context.With(Domain.Contexts.ContextDimension.Market, "US");
+        Domain.Contexts.Context asx = thesis.Context.With(Domain.Contexts.ContextDimension.Market, "ASX");
         foreach (Domain.Contexts.Context context in new[]
         {
-            us,
+            asx,
             thesis.Context.With(Domain.Contexts.ContextDimension.Horizon, "weeks"),
-            us.With(Domain.Contexts.ContextDimension.Horizon, "weeks"),
+            asx.With(Domain.Contexts.ContextDimension.Horizon, "weeks"),
         })
         {
             await host.Learnings.SaveStateAsync(new LearningContextState(learningId, context, LearningStatus.Retired, 0, 4, "test", host.Time.GetUtcNow()), null, ct);
@@ -605,8 +607,8 @@ public sealed class ViewTests
         // Assert
         view.Cells.Count.ShouldBe(2);
         view.Cells.Select(c => (c.Row, c.Column)).Distinct().Count().ShouldBe(2);
-        view.Cells.Single(c => c.Column == PlatformContext.AnyKey).Status.ShouldBe("hypothesis");
-        view.Cells.Single(c => c.Column == "US").Status.ShouldBe("untested", "no evidence counts in that context, whatever the saved state says");
+        view.Cells.Single(c => c.Column == "US").Status.ShouldBe("hypothesis");
+        view.Cells.Single(c => c.Column == "ASX").Status.ShouldBe("untested", "no evidence counts in that context, whatever the saved state says");
         view.Evidence.Count.ShouldBe(2);
     }
 
