@@ -1,10 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
-using System.Security.Cryptography;
-using System.Text;
 using Quorix.Application.Configuration;
-using Quorix.Application.Features.RegisterAgent;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
@@ -137,7 +134,7 @@ public sealed class AgentClaimer(
     // The operator path needs no token: the operator job is its gate. Every other rule applies to both.
     private static bool Entitles(ClaimAuthority authority, AgentClaimTicket ticket) => authority switch
     {
-        ClaimAuthority.ClaimToken token => Matches(ticket.TokenHash, token.Token),
+        ClaimAuthority.ClaimToken token => ClaimTokens.Matches(ticket.TokenHash, token.Token),
         ClaimAuthority.PlatformOperator => true,
         _ => throw new InvalidOperationException($"Unknown claim authority {authority.GetType().Name}."),
     };
@@ -156,11 +153,6 @@ public sealed class AgentClaimer(
     }
 
     private static QxResult<AgentClaimed> Fail(QxError error) => QxResult.Failure<AgentClaimed>(error);
-
-    private static bool Matches(ContentHash stored, string token) =>
-        CryptographicOperations.FixedTimeEquals(
-            Encoding.ASCII.GetBytes(stored.Value),
-            Encoding.ASCII.GetBytes(RegisterAgentHandler.HashToken(token).Value));
 
     private async Task<int> CountAgentsAsync(QxId ownerId, CancellationToken cancellationToken)
     {

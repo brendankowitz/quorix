@@ -16,7 +16,8 @@ namespace Quorix.Api.Tests.Infrastructure;
 
 /// <summary>
 /// The API host on InMemory storage, run as Production so every fail-closed default applies. A fake
-/// clock drives tokens and signatures; owners and moderators are identified by test headers; the
+/// clock drives tokens and signatures; owners (unless <see cref="OwnersByHeader"/> is off) and moderators are
+/// identified by test headers; the
 /// connection's peer address comes from <see cref="PeerHeader"/> (a public address by default).
 /// </summary>
 public sealed class ApiFactory : WebApplicationFactory<Program>
@@ -27,6 +28,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     public const string ModeratorHeader = "X-Test-Moderator";
     public const string RulesVersion = "test-rules";
     public const int Difficulty = 6;
+    public const string RelyingPartyId = "quorix.test";
+    public const string WebOrigin = "https://quorix.test";
 
     private readonly Dictionary<string, string?> _settings;
 
@@ -48,6 +51,10 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             ["Abuse:RateLimits:RevokePerMinute"] = "10000",
             ["Abuse:AutoThrottle:Threshold"] = "10000",
             ["Abuse:TokenFailures:Threshold"] = "10000",
+            ["Owners:RelyingPartyId"] = RelyingPartyId,
+            ["Owners:WebOrigins:0"] = WebOrigin,
+            ["Owners:WebOrigins:1"] = "https://www.quorix.test",
+            ["Owners:DataKey"] = Convert.ToBase64String(Enumerable.Range(100, 32).Select(i => (byte)i).ToArray()),
         };
     }
 
@@ -56,13 +63,22 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
 
     public FakeTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow);
 
+    /// <summary>
+    /// When true (the default) an owner is whoever <see cref="OwnerHeader"/> names, so tests of other features
+    /// need no passkey. Set it to false, before the first client, to run the real session sign-in.
+    /// </summary>
+    public bool OwnersByHeader { get; set; } = true;
+
     /// <summary>Extra registrations (test doubles), applied before storage; set it before the first client.</summary>
     public Action<IServiceCollection>? TestServices { get; set; }
 
-    /// <summary>A client calling the API at its public origin (<see cref="BaseUrl"/>), or at <paramref name="origin"/>.</summary>
+    /// <summary>
+    /// A client calling the API at its public origin (<see cref="BaseUrl"/>), or at <paramref name="origin"/>. It
+    /// keeps no cookies: a test that needs the session cookie sends it itself (<see cref="OwnerBrowser"/>).
+    /// </summary>
     public HttpClient Client(string peer = "203.0.113.10", Uri? origin = null)
     {
-        HttpClient client = CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false, BaseAddress = origin ?? new Uri(BaseUrl) });
+        HttpClient client = CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false, HandleCookies = false, BaseAddress = origin ?? new Uri(BaseUrl) });
         client.DefaultRequestHeaders.Add(PeerHeader, peer);
         return client;
     }
@@ -76,7 +92,11 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         {
             services.AddSingleton<IStartupFilter, PeerAddressStartupFilter>();
             services.AddSingleton<TimeProvider>(Clock);
-            services.AddSingleton<IOwnerAuthenticator, HeaderOwnerAuthenticator>();
+            if (OwnersByHeader)
+            {
+                services.AddSingleton<IOwnerAuthenticator, HeaderOwnerAuthenticator>();
+            }
+
             services.AddSingleton<IModeratorAuthenticator, HeaderModeratorAuthenticator>();
             TestServices?.Invoke(services);
         });

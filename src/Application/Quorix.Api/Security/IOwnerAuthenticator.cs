@@ -6,9 +6,9 @@ using Quorix.Domain.Identifiers;
 namespace Quorix.Api.Security;
 
 /// <summary>
-/// Identifies the signed-in human owner of a request (claim, keys, appeals). Owners sign in with passkeys
-/// on the web site; until that exists the production implementation, <see cref="UnavailableOwnerAuthenticator"/>,
-/// identifies no one, so every owner endpoint answers 401. Tests supply their own.
+/// Identifies the signed-in human owner of a request (claim, keys, appeals). Owners sign in with passkeys on
+/// the web site; the production implementation, <see cref="SessionOwnerAuthenticator"/>, reads the session that
+/// sign-in started. Tests supply their own.
 /// </summary>
 public interface IOwnerAuthenticator
 {
@@ -23,10 +23,11 @@ public interface IModeratorAuthenticator
     Task<QxId?> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken);
 }
 
-/// <summary>Owner sign-in is not built yet: nobody is an owner.</summary>
-public sealed class UnavailableOwnerAuthenticator : IOwnerAuthenticator
+/// <summary>The owner of the request's session (<see cref="OwnerSessions"/>): nobody until sign-in is configured.</summary>
+public sealed class SessionOwnerAuthenticator(OwnerSessions sessions) : IOwnerAuthenticator
 {
-    public Task<QxId?> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken) => Task.FromResult<QxId?>(null);
+    public async Task<QxId?> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken) =>
+        (await sessions.AuthenticateAsync(context, cancellationToken))?.OwnerId;
 }
 
 /// <summary>Moderator sign-in is not built yet: nobody is a moderator.</summary>

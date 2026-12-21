@@ -2,8 +2,11 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 using Quorix.Api.Abuse;
 using Quorix.Api.Configuration;
 using Quorix.Api.Security;
@@ -67,8 +70,54 @@ internal static class SecurityRegistration
         services.AddSingleton<AutoThrottle>();
         services.AddSingleton<NetworkSanctionCache>();
         services.AddHostedService(sp => sp.GetRequiredService<NetworkSanctionCache>());
-        services.AddSingleton<IOwnerAuthenticator, UnavailableOwnerAuthenticator>();
+        services.AddQuorixOwnerSignIn(configuration);
         services.AddSingleton<IModeratorAuthenticator, UnavailableModeratorAuthenticator>();
         return services;
+    }
+
+    /// <summary>
+    /// Human sign-in: the site and its CORS policy, sealing, sessions, and ASP.NET Core's passkey handler over
+    /// our own stores. Identity's core services are registered only because the handler is built on
+    /// <see cref="UserManager{TUser}"/>; no Identity cookie, sign-in manager or user table is used.
+    /// </summary>
+    private static void AddQuorixOwnerSignIn(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.Configure<OwnerOptions>(configuration.GetSection(OwnerOptions.SectionName));
+        services.AddSingleton<OwnerSite>();
+        services.AddSingleton<OwnerDataProtector>();
+        services.AddSingleton<OwnerSessions>();
+        services.AddSingleton<OwnerContact>();
+        services.AddSingleton<IOwnerAuthenticator, SessionOwnerAuthenticator>();
+
+        services.AddIdentityCore<OwnerAccount>();
+        services.AddScoped<OwnerAccountStore>();
+        services.AddScoped<IUserStore<OwnerAccount>>(sp => sp.GetRequiredService<OwnerAccountStore>());
+        services.AddScoped<IPasskeyHandler<OwnerAccount>, PasskeyHandler<OwnerAccount>>();
+        services.AddScoped<OwnerPasskeys>();
+        services.AddOptions<IdentityPasskeyOptions>().Configure<OwnerSite>((passkeys, site) =>
+        {
+            // Fixed, never the request's host: the API is served from another host than the site.
+            passkeys.ServerDomain = site.RelyingPartyId;
+            passkeys.UserVerificationRequirement = "required";
+            passkeys.ResidentKeyRequirement = "required";
+            passkeys.AttestationConveyancePreference = "none";
+
+            // The exact origins only: the default also accepts every subdomain of the relying party ID.
+            passkeys.ValidateOrigin = origin => ValueTask.FromResult(!origin.CrossOrigin && site.IsOrigin(origin.Origin));
+        });
+
+        services.AddCors();
+        services.AddOptions<CorsOptions>().Configure<OwnerSite>((cors, site) => cors.AddPolicy(Endpoints.HumanCaller.SitePolicy, policy =>
+        {
+            // With no origin configured the policy allows none.
+            policy.WithOrigins([.. site.Origins])
+                .WithMethods(HttpMethods.Get, HttpMethods.Post, HttpMethods.Put, HttpMethods.Delete)
+                .WithHeaders(HeaderNames.ContentType)
+                .SetPreflightMaxAge(TimeSpan.FromMinutes(10));
+            if (site.Origins.Count > 0)
+            {
+                policy.AllowCredentials();
+            }
+        }));
     }
 }

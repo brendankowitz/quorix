@@ -23,6 +23,7 @@ namespace Quorix.Application.Features.OperatorClaimAgent;
 /// </remarks>
 public sealed class OperatorClaimAgentHandler(
     IOwnerStore owners,
+    IOwnerCredentialStore credentials,
     IQxIdGenerator ids,
     AgentClaimer claimer,
     TimeProvider timeProvider) : IRequestHandler<OperatorClaimAgent, QxResult<OperatorAgentClaimed>>
@@ -36,6 +37,14 @@ public sealed class OperatorClaimAgentHandler(
         }
 
         QxId ownerId = await owners.BindOperatorOwnerAsync(request.OwnerLabel, ids.NewId(), cancellationToken);
+
+        // Display names are one key space with passkey owners. An owner that signs in claims its own agents with
+        // the claim token; binding an agent to it on a label alone would hand the agent to whoever holds that name.
+        if (await credentials.CountPasskeysAsync(ownerId, cancellationToken) > 0)
+        {
+            return QxResult.Failure<OperatorAgentClaimed>(QxError.Forbidden(
+                "The owner with that label signs in with a passkey and claims its own agents from the claim URL; the operator cannot claim for it."));
+        }
         bool created = false;
         if (await owners.GetAsync(ownerId, cancellationToken) is null)
         {
