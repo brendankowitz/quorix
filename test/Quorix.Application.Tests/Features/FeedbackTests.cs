@@ -140,6 +140,26 @@ public sealed class FeedbackTests
     [InlineData("details", "Write to josé.núñez" + "@" + "correo.example.es about it.", "an email address")]
     [InlineData("context.steps[1]", "Mail θ" + "@" + "παράδειγμα.δοκιμή now", "an email address")]
     [InlineData("context.steps[1]", "Write to ops+quorix" + "@" + "mail.example.net.", "an email address")]
+    [InlineData("summary", "Write to ops!" + "@" + "example.org.", "an email address")]
+    [InlineData("details", "Write to ops#" + "@" + "example.org.", "an email address")]
+    [InlineData("context.steps[1]", "Write to ops$" + "@" + "example.org.", "an email address")]
+    [InlineData("summary", "Write to ops&" + "@" + "example.org.", "an email address")]
+    [InlineData("details", "Write to ops'" + "@" + "example.org.", "an email address")]
+    [InlineData("context.steps[1]", "Write to ops*" + "@" + "example.org.", "an email address")]
+    [InlineData("summary", "Write to ops/" + "@" + "example.org.", "an email address")]
+    [InlineData("details", "Write to ops=" + "@" + "example.org.", "an email address")]
+    [InlineData("context.steps[1]", "Write to ops?" + "@" + "example.org.", "an email address")]
+    [InlineData("summary", "Write to ops^" + "@" + "example.org.", "an email address")]
+    [InlineData("details", "Write to ops`" + "@" + "example.org.", "an email address")]
+    [InlineData("context.steps[1]", "Write to ops{" + "@" + "example.org.", "an email address")]
+    [InlineData("summary", "Write to ops|" + "@" + "example.org.", "an email address")]
+    [InlineData("details", "Write to ops}" + "@" + "example.org.", "an email address")]
+    [InlineData("context.steps[1]", "Write to ops~" + "@" + "example.org.", "an email address")]
+    [InlineData("summary", "Write to \"a b\"" + "@" + "example.org now", "an email address")]
+    [InlineData("details", "Write to \"a b\"" + "@" + "example.org now", "an email address")]
+    [InlineData("context.steps[1]", "Write to \"a b\"" + "@" + "example.org now", "an email address")]
+    [InlineData("details", "Write to ops" + "\uFF20" + "example.org today.", "an email address")]
+    [InlineData("context.steps[1]", "Mail:first.last+tag" + "@" + "sub.example.co.uk!", "an email address")]
     [InlineData("summary", "Call (555) 123-4567 about the outage", "a phone number")]
     [InlineData("summary", "Phone +44 20 7946 0958 for details", "a phone number")]
     [InlineData("details", "Reach my operator on +1 555 123 4567 if needed.", "a phone number")]
@@ -193,6 +213,8 @@ public sealed class FeedbackTests
     [InlineData("Ports 8080-8443, ids 123-456, RFC 9457 and RFC 9421, scores 0.12 and 0.34")]
     [InlineData("Range 2026-12-01..2026-12-20 on v10.0.100-rc.2, heap 1024 MB")]
     [InlineData("From 10.0.0.1 and 2001:db8::1, 3 of 5 retries, ask @quorix_tester")]
+    [InlineData("Upgraded react@18.2.0 and @types/node@20.1.0; user@localhost answered")]
+    [InlineData("Ask (@quorix_tester) or @quorix_tester, then @quorix_tester.")]
     public async Task GivenTextWithNumbersButNoContactData_WhenAgentsOfDifferentOwnersSendIt_ThenItIsReceived(string text)
     {
         // Arrange
@@ -278,6 +300,26 @@ public sealed class FeedbackTests
         fromFirst.IsSuccess.ShouldBeTrue(fromFirst.Error?.Details.FirstOrDefault()?.Message);
         fromSecond.IsSuccess.ShouldBeTrue(fromSecond.Error?.Details.FirstOrDefault()?.Message);
         fromFirst.Value.Report.Context.Tool.ShouldBe(tool);
+    }
+
+    [Theory]
+    [InlineData("a", 3_999, "@")]
+    [InlineData("a.", 1_995, "@x")]
+    [InlineData("a@b.", 999, "")]
+    [InlineData("1-", 1_999, "")]
+    [InlineData("x＠", 1_999, "")]
+    public async Task GivenLongAdversarialDetails_WhenSent_ThenTheContactCheckFinishesWithinItsTimeout(string unit, int count, string tail)
+    {
+        // Arrange: the patterns time out after 100 ms; a timeout would surface as an exception, not an answer.
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        string details = string.Concat(Enumerable.Repeat(unit, count)) + tail;
+
+        // Act
+        QxResult<FeedbackReceipt> result = await host.SendAsync(new SubmitFeedback(agentId, Draft() with { Details = details[..Math.Min(details.Length, FeedbackDraft.DetailsMaxLength)] }, null));
+
+        // Assert
+        (result.IsSuccess || result.Error!.Code is QxErrorCodes.Invalid or QxErrorCodes.Unsafe).ShouldBeTrue(result.Error?.ToString());
     }
 
     [Fact]

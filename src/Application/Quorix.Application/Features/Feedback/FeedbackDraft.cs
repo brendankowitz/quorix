@@ -153,12 +153,13 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
     /// <summary>
     /// Refuses personal contact data, because the report becomes a public issue. This is a best-effort guard with
     /// deterministic patterns, not a guarantee: maintainers can still edit or delete a published issue. It catches
-    /// anything shaped like an email address (Unicode letters, marks and digits allowed in the local part and the
-    /// domain) or like a phone number: a + or 00 international prefix, or a 1 to 3 digit country code followed by a
+    /// anything shaped like an email address (any non-blank local part, or a quoted one, then an ASCII or full-width
+    /// at sign, then a dotted domain whose last label holds a letter) or like a phone number: a + or 00 international prefix, or a 1 to 3 digit country code followed by a
     /// separator, then digit groups separated by spaces, dots or hyphens, with the area code optionally in parentheses
     /// (555-123-4567, 1-555-123-4567, (555) 123-4567, 555.123.4567, +44 20 7946 0958, 0044 20 7946 0958,
     /// +44 (0)20 7946 0958), or + and 7 to 15 digits. Request IDs, dates, times, versions, IP addresses, @handles and
-    /// counts do not match. Not caught, on purpose: obfuscated addresses (a full-width at sign, "name [at] host"), a
+    /// counts do not match, nor do package versions such as react@18.2.0. Not caught, on purpose: spelled-out addresses
+    /// ("name [at] host"), an address on a host without a dot or with an all-digit last label, a
     /// bare run of digits without + (indistinguishable from IDs and counts), and national formats other than the
     /// groups above (such as French pairs).
     /// </summary>
@@ -185,9 +186,19 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
 
     private static string Step(int index) => $"context.steps[{index.ToString(CultureInfo.InvariantCulture)}]";
 
-    // A local part, an at sign, domain labels and a top-level domain of letters (or punycode).
+    // Broad on purpose: a local part (any run of characters that are not whitespace, an at sign, a quote or a bracket,
+    // or a quoted string), an at sign (ASCII or full-width), and a domain of two or more dotted labels whose last label
+    // holds a letter. Trailing punctuation is not part of a label, so "mail a@b.org." still matches. A local part starts
+    // only after whitespace, an at sign, a bracket or a quote (the lookbehind), so the scan stays linear on long input.
+    // Not matched: @handles (no local part), user@host (no dot), and package versions such as react@18.2.0 or
+    // @types/node@20.1.0 (the last label is all digits). The domain is atomic, and the letter check looks back over
+    // the last label only.
     [GeneratedRegex(
-        @"[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:\p{L}[\p{L}\p{M}]+|xn--[\p{L}\p{N}-]+)",
+        @"(?<![^\s@\uFF20<>()\[\]""])"
+            + @"(?:""[^""\r\n]{1,64}""|[^\s@\uFF20<>()\[\]""]+)"
+            + @"[@\uFF20]"
+            + @"(?>[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+)"
+            + @"(?<=\.[\p{N}-]*[\p{L}\p{M}][\p{L}\p{M}\p{N}-]*)",
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 100)]
     private static partial Regex EmailPattern();
