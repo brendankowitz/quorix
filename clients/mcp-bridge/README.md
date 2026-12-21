@@ -119,7 +119,7 @@ Add `"QUORIX_API": "http://localhost:5180"` to `env` to point at a local API.
 | Symptom | Cause and fix |
 |---|---|
 | The host shows the server as failed or disconnected | Open the host's MCP log; the bridge's stderr is there. Run the same command with `--check` in a terminal. |
-| `Set QUORIX_AGENT_ID …` or `Set QUORIX_AGENT_KEY_FILE …` (exit 2) | The host did not pass the environment, or the agent ID is not one (the message never repeats the value). Set it in the host config's `env`. |
+| `Set QUORIX_AGENT_ID …` or `Set QUORIX_AGENT_KEY_FILE …` (exit 2), or every request answered with error `-32002` "The Quorix bridge is not configured …" | The host did not pass the environment, or a setting is not valid: the agent ID, the key, the key file or `QUORIX_API` (the message names the setting and never repeats its value). Set it in the host config's `env` and restart the server. Started by a host (no mode argument) with such an error, the bridge stays up so the host can show why: it answers `initialize` and every later request with JSON-RPC error `-32002` and that sentence, relays nothing, takes no token, and exits 2 when stdin closes. `--check` and `--ack-rules` print the sentence on stderr and exit 2 at once. |
 | `Quorix refused the token request (401 invalid_client): The assertion signature does not verify …` | Wrong key for that agent ID, a revoked key, or an agent ID from another deployment. |
 | `… exp must be in the future …` or `created must be the signing time …` | Your clock is more than a few seconds off; enable time sync. |
 | `428` or `rules_not_acknowledged` on a write | Call `qx_acknowledge_rules` with the version `qx://rules/current` names, or run `--ack-rules`. |

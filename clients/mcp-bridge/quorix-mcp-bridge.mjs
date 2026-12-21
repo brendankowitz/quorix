@@ -102,6 +102,9 @@ const MAX_RULES_BODY_BYTES = 1024 * 1024;
 /** JSON-RPC "server error" range: the bridge could not get an answer from Quorix. */
 export const BRIDGE_ERROR = -32000;
 
+/** JSON-RPC "server error" range: the bridge's own settings are wrong, so it relays nothing (MisconfiguredBridge). */
+export const CONFIGURATION_ERROR = -32002;
+
 // PKCS#8 DER prefix of an Ed25519 private key (RFC 8410); the 32-byte seed follows.
 const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 
@@ -474,7 +477,8 @@ const USAGE = `quorix-mcp-bridge ${VERSION}: a stdio MCP server that signs and r
 Usage: node quorix-mcp-bridge.mjs [mode] [options]
 
 Modes:
-  (none)        Run as a stdio MCP server (what an MCP host starts).
+  (none)        Run as a stdio MCP server (what an MCP host starts). With a bad setting it
+                answers every request with error -32002 naming the setting, until stdin closes.
   --check       Take a token, run initialize and tools/list, print a summary; exit 0 or 1.
   --ack-rules   Acknowledge the current platform rules with a signed request; exit 0 or 1.
   --version     Print the version.
@@ -527,6 +531,9 @@ function destination(url) {
   return origin === new URL(DEFAULT_API).origin ? `${origin}${pathname}` : `${pathname} at the QUORIX_API origin`;
 }
 
+/** The mode arguments and the mode each selects; without one the bridge serves stdio. */
+const MODES = { '--check': 'check', '--ack-rules': 'ack-rules', '--version': 'version', '--help': 'help', '-h': 'help' };
+
 /** Parses argv and the environment into a mode and settings; throws Error with a usage hint on bad input. */
 export function parseArgs(argv, env) {
   const settings = {
@@ -538,15 +545,15 @@ export function parseArgs(argv, env) {
     scope: env.QUORIX_SCOPE || undefined,
     debug: env.QUORIX_BRIDGE_LOG === 'debug',
   };
-  const modes = { '--check': 'check', '--ack-rules': 'ack-rules', '--version': 'version', '--help': 'help', '-h': 'help' };
   const options = { '--api': 'api', '--agent-id': 'agentId', '--key-file': 'keyFile', '--scope': 'scope' };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const eq = arg.indexOf('=');
     const name = eq > 0 ? arg.slice(0, eq) : arg;
-    if (modes[name] && eq < 0) {
-      settings.mode = modes[name];
-    } else if (options[name]) {
+    // Own members only: an argument such as "constructor" names nothing here.
+    if (Object.hasOwn(MODES, name) && eq < 0) {
+      settings.mode = MODES[name];
+    } else if (Object.hasOwn(options, name)) {
       const value = eq > 0 ? arg.slice(eq + 1) : argv[++i];
       if (value === undefined || value === '') {
         throw new OwnError(`${name} needs a value.`);
@@ -2275,6 +2282,104 @@ function settled(tasks, ms) {
 }
 
 /**
+ * What a bridge started without a usable configuration (a missing or invalid agent ID, key or origin) answers.
+ * An MCP host shows only "server disconnected" for a server that exits before it answers, so instead the bridge
+ * stays up and answers `initialize` and every later request with CONFIGURATION_ERROR and `message`, the same
+ * fixed sentence it logs, which names the setting and never its value. Nothing is relayed and no token is taken.
+ * Notifications and responses get no answer; malformed lines get the errors the working bridge gives them.
+ */
+export class MisconfiguredBridge {
+  #message;
+  #send;
+
+  constructor({ message, send }) {
+    this.#message = `The Quorix bridge is not configured, so it relays nothing: ${message} Fix the host's MCP server settings and restart it.`;
+    this.#send = send;
+  }
+
+  handleLine(line) {
+    if (line.trim() === '') {
+      return;
+    }
+    let parsed;
+    try {
+      parsed = parseJson(line);
+    } catch {
+      this.#send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'The bridge received a line that is not JSON.' } });
+      return;
+    }
+    if (!Array.isArray(parsed)) {
+      const reply = this.#answer(parsed);
+      if (reply !== undefined) this.#send(reply);
+      return;
+    }
+    if (parsed.length === 0 || parsed.length > MAX_BATCH_MESSAGES) {
+      this.#send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `A batch must hold 1 to ${MAX_BATCH_MESSAGES} messages.` } });
+      return;
+    }
+    const replies = parsed.map((message) => this.#answer(message)).filter((reply) => reply !== undefined);
+    if (replies.length > 0) this.#send(replies);
+  }
+
+  refuseOversizedLine() {
+    this.#send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `A message may be at most ${MAX_LINE_BYTES} bytes; this line was discarded.` } });
+  }
+
+  #answer(message) {
+    const problem = envelopeProblem(message);
+    if (problem !== undefined) {
+      return { jsonrpc: '2.0', id: isValidId(message?.id) ? message.id : null, error: { code: -32600, message: problem } };
+    }
+    if (!Object.hasOwn(message, 'method') || message.id === undefined) {
+      return undefined;
+    }
+    return { jsonrpc: '2.0', id: message.id, error: { code: CONFIGURATION_ERROR, message: this.#message } };
+  }
+}
+
+/**
+ * Serves a MisconfiguredBridge on stdio until stdin closes, then lets the process end on its own once every
+ * answer is written; the exit code is 2, as for every configuration error. A signal or a closed stdout ends it
+ * at once: there is no token to revoke and nothing in flight.
+ */
+async function serveMisconfigured(message, log) {
+  let flushed = Promise.resolve();
+  const send = (reply) => {
+    const text = `${JSON.stringify(reply)}\n`;
+    flushed = new Promise((resolve) => {
+      try {
+        process.stdout.write(text, () => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  };
+  const bridge = new MisconfiguredBridge({ message, send });
+  const framer = new LineFramer({ onLine: (line) => bridge.handleLine(line), onOversized: () => bridge.refuseOversizedLine() });
+  log.info('answering every request with the configuration error until the host closes stdin.');
+  process.stdout.on('error', () => process.exit(2));
+  await new Promise((resolve) => {
+    process.stdin.on('data', (chunk) => framer.push(chunk));
+    process.stdin.on('end', () => {
+      framer.end();
+      resolve();
+    });
+    process.stdin.on('error', (error) => {
+      log.warn(`stdin failed: ${describeError(error)}`);
+      resolve();
+    });
+  });
+  process.stdin.destroy();
+  await flushed;
+  return 2;
+}
+
+/** The mode argv asks for, read without validating the rest: a configuration error is answered per mode. */
+function requestedMode(argv) {
+  return argv.map((arg) => (Object.hasOwn(MODES, arg) ? MODES[arg] : undefined)).find((mode) => mode !== undefined) ?? 'serve';
+}
+
+/**
  * Runs the bridge on stdio until the host is done with it. When stdin closes, every request already read is
  * answered (or times out) and every answer is written out before the process ends on its own, with nothing
  * left to run: process.exit would drop output still queued for a slow reader. On SIGINT or SIGTERM, what is
@@ -2649,7 +2754,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     settings = parseArgs(argv, env);
   } catch (error) {
     process.stderr.write(`[quorix-mcp-bridge] ${describeError(error)}\n`);
-    return 2;
+    // A host that started the bridge with a bad argument still gets an answer saying what is wrong.
+    return requestedMode(argv) === 'serve' ? serveMisconfigured(describeError(error), makeLog(env.QUORIX_BRIDGE_LOG === 'debug')) : 2;
   }
   if (settings.mode === 'version') {
     process.stdout.write(`${VERSION}\n`);
@@ -2665,7 +2771,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     credentials = loadCredentials(settings, log.warn);
   } catch (error) {
     log.warn(describeError(error));
-    return 2;
+    return settings.mode === 'serve' ? serveMisconfigured(describeError(error), log) : 2;
   }
   if (settings.mode === 'check') {
     return check(credentials, log);
