@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Security.Cryptography;
 using Azure.Data.Tables;
 using Azure.Storage.Queues;
 using Azure.Storage.Queues.Models;
@@ -197,6 +198,9 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
             10,
             TimeSpan.FromDays(1),
             Ct);
+
+        // The HashKeys table too; insert-if-absent, so a key stored by an earlier test is kept.
+        await storage.HashKeys.GetOrAddAsync(HashKeyPurpose.FeedbackNetwork, RandomNumberGenerator.GetBytes(IHashKeyStore.KeyLength), Ct);
 
         await storage.JobCheckpoints.SaveAsync("job-" + Samples.Unique(8), "position", null, Ct);
         await storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Agent, agent.Id), null, true, Samples.Now, Ct);

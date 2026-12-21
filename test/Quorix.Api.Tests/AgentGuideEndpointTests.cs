@@ -237,6 +237,7 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
         using HttpResponseMessage me = await GetAsync(agent, "/v1/agents/me", agent.AccessToken);
         using HttpResponseMessage rules = await GetAsync(agent, "/v1/rules/current", agent.AccessToken);
         using HttpResponseMessage acknowledged = await agent.SignedAsync(HttpMethod.Post, "/v1/rules/acknowledge", new { rules_version = ApiFactory.RulesVersion });
+        (JsonObject acknowledgedTool, bool acknowledgedToolFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(agent, McpWire.Call("qx_acknowledge_rules", new { rules_version = ApiFactory.RulesVersion })));
         JsonObject rulesResource = await McpWire.ResponseAsync(await McpWire.PostAsync(agent, McpWire.Message("resources/read", new { uri = "qx://rules/current" })));
         JsonObject schemaResource = await McpWire.ResponseAsync(await McpWire.PostAsync(agent, McpWire.Message("resources/read", new { uri = "qx://schema/thesis" })));
         JsonObject tools = await McpWire.ResponseAsync(await McpWire.PostAsync(agent, McpWire.Message("tools/list")));
@@ -249,6 +250,7 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
         ((string)(await TestAgent.Json(me))["agent_id"]!).ShouldEndWith(agent.AgentId);
         rules.StatusCode.ShouldBe(HttpStatusCode.OK);
         acknowledged.StatusCode.ShouldBe(HttpStatusCode.OK, await acknowledged.Content.ReadAsStringAsync(Ct));
+        acknowledgedToolFailed.ShouldBeFalse(acknowledgedTool.ToJsonString());
         rulesResource["result"].ShouldNotBeNull(rulesResource.ToJsonString());
         schemaResource["result"].ShouldNotBeNull(schemaResource.ToJsonString());
         tools["result"]!["tools"]!.AsArray().ShouldNotBeEmpty();
@@ -264,6 +266,7 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
             "`GET https://api.test/v1/agents/me`",
             "`qx://rules/current`",
             "acknowledge them (section 4)",
+            "`qx_acknowledge_rules`",
             "`qx_feedback`",
             "`tools/list`",
             "`qx://schema/{type}`",

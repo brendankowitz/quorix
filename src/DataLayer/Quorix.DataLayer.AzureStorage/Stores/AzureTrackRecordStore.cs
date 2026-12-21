@@ -24,6 +24,7 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordStore
 {
     private const int MaxAttempts = 8;
+    private const int MaxBackOffMilliseconds = 100;
     private const string Total = "total";
     private const string ContributionPrefix = "m:";
 
@@ -54,7 +55,7 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
                 }
             }
 
-            ThrowIfExhausted(attempt, partition);
+            await RetryAfterAsync(attempt, partition, cancellationToken);
         }
     }
 
@@ -90,7 +91,7 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
                 }
             }
 
-            ThrowIfExhausted(attempt, partition);
+            await RetryAfterAsync(attempt, partition, cancellationToken);
         }
     }
 
@@ -130,7 +131,7 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
                 return AggregateWrite.Applied;
             }
 
-            ThrowIfExhausted(attempt, partition);
+            await RetryAfterAsync(attempt, partition, cancellationToken);
         }
     }
 
@@ -210,11 +211,16 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
 
     // Both a lost race and a snapshot that does not add up end an attempt; after the last one the tallies are taken to
     // be damaged (the aggregates rebuild clears and recomputes them), which jobs classify as the item's own failure.
-    private static void ThrowIfExhausted(int attempt, string partition)
+    // Between attempts a jittered pause, growing with each loss, spreads the writers of one partition apart: retried at
+    // once, an apply (three reads, then a transaction) keeps losing to a quicker writer of the same rows, such as a run
+    // of ban decisions, and could spend every attempt on a partition that is only busy, not damaged.
+    private static Task RetryAfterAsync(int attempt, string partition, CancellationToken cancellationToken)
     {
         if (attempt >= MaxAttempts)
         {
             throw new InvalidDataException($"The aggregate {partition} kept changing or disagrees with itself; the update is retried on redelivery, and the aggregates rebuild recomputes it.");
         }
+
+        return Task.Delay(Random.Shared.Next(1, Math.Min(MaxBackOffMilliseconds, 5 << attempt)), cancellationToken);
     }
 }

@@ -57,10 +57,12 @@ public sealed class McpCallGate(RequestDelegate next)
 
         if (call is not null)
         {
-            if (call.Tool.Scope is { } scope && !context.User.HasClaim(AgentTokenHandler.ScopeClaim, scope))
+            IReadOnlyList<string> scopes = call.Tool.Scopes;
+            if (scopes.Count > 0 && !scopes.Any(scope => context.User.HasClaim(AgentTokenHandler.ScopeClaim, scope)))
             {
-                context.Response.Headers.WWWAuthenticate = $"Bearer error=\"insufficient_scope\", scope=\"{scope}\"";
-                await Problems.WriteAsync(context, Problems.Codes.InsufficientScope, $"This tool needs the {scope} scope; request it at /v1/oauth/token.");
+                // Requesting every listed scope satisfies an any-of requirement, so the challenge names them all.
+                context.Response.Headers.WWWAuthenticate = $"Bearer error=\"insufficient_scope\", scope=\"{string.Join(' ', scopes)}\"";
+                await Problems.WriteAsync(context, Problems.Codes.InsufficientScope, $"This tool needs the {string.Join(" or ", scopes)} scope; request it at /v1/oauth/token.");
                 return;
             }
 

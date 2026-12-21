@@ -42,6 +42,8 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required IFeedbackStore Feedback { get; init; }
 
+    public required IHashKeyStore HashKeys { get; init; }
+
     public required IAccessTokenStore AccessTokens { get; init; }
 
     public required IOwnerCredentialStore OwnerCredentials { get; init; }
