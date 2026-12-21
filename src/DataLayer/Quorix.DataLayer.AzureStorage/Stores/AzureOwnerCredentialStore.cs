@@ -172,6 +172,7 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
             ["k"] = session.CredentialHash.Value,
             ["i"] = Values.Ticks(session.IssuedAt),
             ["x"] = Values.Ticks(session.ExpiresAt),
+            ["g"] = session.PasskeyRegistration.ToString("N"),
         };
         if (await Table.TryAddAsync(row, cancellationToken) is null)
         {
@@ -219,6 +220,7 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
         ["n"] = (long)passkey.SignCount,
         ["c"] = Values.Ticks(passkey.CreatedAt),
         ["u"] = Values.Ticks(passkey.LastUsedAt),
+        ["g"] = passkey.Registration.ToString("N"),
     };
 
     private static OwnerPasskey Read(QxId ownerId, TableEntity row) => new(
@@ -227,10 +229,14 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
         Values.String(row, "d"),
         checked((uint)Values.Long(row, "n")),
         Values.Time(row, "c"),
-        Values.Time(row, "u"));
+        Values.Time(row, "u"),
+        Registration(row));
 
     private static OwnerSession ReadSession(QxId ownerId, TableEntity row) =>
-        new(ownerId, Hash(row.RowKey, SessionPrefix), Values.Hash(row, "k"), Values.Time(row, "i"), Values.Time(row, "x"));
+        new(ownerId, Hash(row.RowKey, SessionPrefix), Values.Hash(row, "k"), Values.Time(row, "i"), Values.Time(row, "x"), Registration(row));
+
+    private static Guid Registration(TableEntity row) =>
+        Guid.TryParseExact(Values.String(row, "g"), "N", out Guid registration) ? registration : throw new InvalidDataException($"Row {row.RowKey} has no registration value.");
 
     private static ContentHash Hash(string rowKey, string prefix) =>
         ContentHash.TryParse(rowKey[prefix.Length..], out ContentHash hash) ? hash : throw new InvalidDataException($"Row key {rowKey} does not end in a hash.");

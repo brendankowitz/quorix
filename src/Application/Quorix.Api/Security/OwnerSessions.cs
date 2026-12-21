@@ -31,10 +31,16 @@ public sealed class OwnerSessions(IOwnerCredentialStore store, OwnerSite site, O
     // "qxos." + 13 + "." + 43.
     private const int TokenLength = 62;
 
-    /// <summary>Mints a session for an owner who just proved <paramref name="credentialHash"/>'s passkey, stores its hash and sets the cookie.</summary>
-    public async Task<OwnerSession> IssueAsync(QxId ownerId, ContentHash credentialHash, HttpContext context, CancellationToken cancellationToken)
+    /// <summary>
+    /// Mints a session for an owner who just proved <paramref name="passkey"/>, stores its hash and sets the cookie.
+    /// <paramref name="passkey"/> is the row the proof was checked against (or the row just registered), so the
+    /// session names that registration and no later one of the same credential.
+    /// </summary>
+    public async Task<OwnerSession> IssueAsync(OwnerPasskey passkey, HttpContext context, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(passkey);
         ArgumentNullException.ThrowIfNull(context);
+        QxId ownerId = passkey.OwnerId;
         DateTimeOffset now = timeProvider.GetUtcNow();
 
         // Housekeeping: an owner signs in rarely, so expired rows are cleared here instead of by a job.
@@ -47,7 +53,7 @@ public sealed class OwnerSessions(IOwnerCredentialStore store, OwnerSite site, O
         }
 
         string token = Prefix + ownerId + "." + Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
-        OwnerSession session = new(ownerId, Hash(token), credentialHash, now, now + options.Value.SessionLifetime);
+        OwnerSession session = new(ownerId, Hash(token), passkey.CredentialHash, now, now + options.Value.SessionLifetime, passkey.Registration);
         await store.AddSessionAsync(session, cancellationToken);
         context.Response.Cookies.Append(CookieName, token, Cookie(session.ExpiresAt));
         return session;
@@ -71,9 +77,10 @@ public sealed class OwnerSessions(IOwnerCredentialStore store, OwnerSite site, O
         }
 
         // The passkey row decides, not the clean-up after a removal: a session whose passkey is gone, or that a
-        // sign-in stored after the removal's sweep, is dead on its first request. A passkey stored again later
-        // under the same credential ID is a new registration, and starts no old session.
-        return await store.GetPasskeyAsync(ownerId, session.CredentialHash, cancellationToken) is { Value: { } passkey } && passkey.CreatedAt <= session.IssuedAt
+        // sign-in stored after the removal's sweep, is dead on its first request. The same credential registered
+        // again is another registration with another value, whenever that happened, so it revives no session
+        // and accepts none that the removed registration proved.
+        return await store.GetPasskeyAsync(ownerId, session.CredentialHash, cancellationToken) is { Value: { } passkey } && passkey.Registration == session.PasskeyRegistration
             ? session
             : null;
     }

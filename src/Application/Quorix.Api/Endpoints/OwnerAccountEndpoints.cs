@@ -34,7 +34,7 @@ internal static class OwnerAccountEndpoints
             .RequireRateLimiting(RateLimiting.TokenPolicy)
             .WithSummary("Start linking a first passkey to an operator-managed owner, with the claim token of one of its agents.");
         site.MapPost("/registration", CompleteRegistrationAsync)
-            .RequireRateLimiting(RateLimiting.RegistrationPolicy)
+            .RequireRateLimiting(RateLimiting.OwnerCompletionPolicy)
             .WithSummary("Complete a registration or takeover with the new passkey; signs the owner in.");
         site.MapPost("/session/options", BeginSignInAsync)
             .RequireRateLimiting(RateLimiting.TokenPolicy)

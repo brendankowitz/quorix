@@ -13,4 +13,8 @@ namespace Quorix.Domain.Storage;
 /// <param name="CredentialHash">The passkey that started it, so removing that passkey ends the session.</param>
 /// <param name="IssuedAt">When the owner signed in.</param>
 /// <param name="ExpiresAt">When it stops working.</param>
-public sealed record OwnerSession(QxId OwnerId, ContentHash TokenHash, ContentHash CredentialHash, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt);
+/// <param name="PasskeyRegistration">
+/// The <see cref="OwnerPasskey.Registration"/> of the passkey as it was verified at sign-in. The session works only
+/// while the stored passkey still carries it.
+/// </param>
+public sealed record OwnerSession(QxId OwnerId, ContentHash TokenHash, ContentHash CredentialHash, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt, Guid PasskeyRegistration);

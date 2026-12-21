@@ -231,12 +231,52 @@ public sealed class OwnerPasskeyTests : IClassFixture<PasskeyApi>
     }
 
     [Theory]
-    [InlineData("{\"ceremony\":\"x\"}")]
-    [InlineData("{\"ceremony\":\"x\",\"credential\":null}")]
-    [InlineData("{\"ceremony\":\"x\",\"credential\":\"text\"}")]
-    [InlineData("{\"credential\":{}}")]
+    [InlineData(",\"credential\":null")]
+    [InlineData(",\"credential\":\"text\"")]
+    [InlineData(",\"credential\":5")]
+    [InlineData(",\"credential\":[]")]
+    [InlineData(",\"credential\":{}")]
+    [InlineData(",\"credential\":{\"id\":5,\"response\":\"text\"}")]
+    [InlineData(",\"credential\":{\"id\":\"AA\",\"rawId\":\"AA\",\"type\":\"public-key\",\"response\":{}}")]
+    public async Task GivenAnUnspentCeremony_WhenItIsCompletedWithAMalformedCredential_ThenItIsRefusedNotAServerErrorAndTheCeremonyIsSpent(string credential)
+    {
+        // Arrange: each completion carries a ceremony this API just issued, so nothing but the credential is
+        // wrong and the refusal comes from the code that reads the credential.
+        using OwnerBrowser browser = await OwnerBrowser.SignedUpAsync(_factory);
+        browser.Session = null;
+        using OwnerBrowser fresh = new(_factory);
+        JsonObject signInOptions = await browser.OptionsAsync("/v1/owners/session/options");
+        JsonObject registrationOptions = await fresh.OptionsAsync("/v1/owners/registration/options", new { display_name = OwnerBrowser.NewName() });
+        string signInCeremony = (string)signInOptions["ceremony"]!;
+        string registrationCeremony = (string)registrationOptions["ceremony"]!;
+        using HttpRequestMessage signIn = Completion("/v1/owners/session", $"{{\"ceremony\":\"{signInCeremony}\"{credential}}}");
+        using HttpRequestMessage registration = Completion("/v1/owners/registration", $"{{\"ceremony\":\"{registrationCeremony}\"{credential}}}");
+
+        // Act
+        using HttpResponseMessage signedIn = await browser.Client.SendAsync(signIn, Ct);
+        using HttpResponseMessage registered = await fresh.Client.SendAsync(registration, Ct);
+        using HttpResponseMessage signInAgain = await browser.SendAsync(HttpMethod.Post, "/v1/owners/session", new { ceremony = signInCeremony, credential = browser.Authenticator.Get(signInOptions["public_key"]!) });
+        using HttpResponseMessage registerAgain = await fresh.SendAsync(HttpMethod.Post, "/v1/owners/registration", new { ceremony = registrationCeremony, credential = fresh.Authenticator.Create(registrationOptions["public_key"]!) });
+
+        // Assert
+        signedIn.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        registered.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        signedIn.Headers.Contains("Set-Cookie").ShouldBeFalse();
+        registered.Headers.Contains("Set-Cookie").ShouldBeFalse();
+
+        // The ceremony was opened and spent, which only a completion that got as far as the credential does.
+        signInAgain.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        registerAgain.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        browser.Session.ShouldBeNull();
+        fresh.Session.ShouldBeNull();
+    }
+
+    [Theory]
     [InlineData("{}")]
-    public async Task GivenACompletionWithoutACredentialObject_WhenItIsSent_ThenItIsRefusedNotAServerError(string body)
+    [InlineData("{\"ceremony\":\"x\"}")]
+    [InlineData("{\"credential\":{}}")]
+    [InlineData("{\"ceremony\":5,\"credential\":{}}")]
+    public async Task GivenACompletionWithoutACeremonyOrACredential_WhenItIsSent_ThenItIsRefusedNotAServerError(string body)
     {
         // Arrange
         using OwnerBrowser browser = new(_factory);
@@ -250,6 +290,92 @@ public sealed class OwnerPasskeyTests : IClassFixture<PasskeyApi>
         // Assert
         ((int)signedIn.StatusCode).ShouldBeInRange(400, 401);
         registered.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task GivenACeremonyTokenSpeltAnotherWay_WhenItIsReplayedAfterItsUse_ThenItIsRefused()
+    {
+        // Arrange: base64url text decodes the same with padding added, and with other characters whose extra
+        // bits are unused. Each spelling opens the same ceremony, so each must be the same single use.
+        using OwnerBrowser browser = await OwnerBrowser.SignedUpAsync(_factory);
+        browser.Session = null;
+        JsonObject options;
+        string ceremony;
+        List<string> spellings;
+        int issued = 0;
+        do
+        {
+            // A token whose length leaves no unused bits and needs no padding has one spelling only; ask again.
+            options = await browser.OptionsAsync("/v1/owners/session/options");
+            ceremony = (string)options["ceremony"]!;
+            spellings = OtherSpellings(ceremony);
+        }
+        while (spellings.Count == 0 && ++issued < 8);
+
+        JsonNode assertion = browser.Authenticator.Get(options["public_key"]!);
+
+        // Act
+        using HttpResponseMessage first = await browser.SendAsync(HttpMethod.Post, "/v1/owners/session", new { ceremony, credential = assertion });
+        browser.Session = null;
+        List<HttpStatusCode> replays = [];
+        foreach (string spelling in spellings.Take(4))
+        {
+            using HttpResponseMessage replay = await browser.SendAsync(HttpMethod.Post, "/v1/owners/session", new { ceremony = spelling, credential = assertion });
+            replays.Add(replay.StatusCode);
+        }
+
+        // Assert
+        first.StatusCode.ShouldBe(HttpStatusCode.OK, await first.Content.ReadAsStringAsync(Ct));
+        spellings.ShouldNotBeEmpty("the token has at least one other spelling to try");
+        replays.ShouldAllBe(status => status == HttpStatusCode.Unauthorized);
+        browser.Session.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenASignInVerified_WhenThePasskeyRowChangesBeforeItsUseIsRecorded_ThenNoSessionIsIssuedEvenWithoutACounter()
+    {
+        // Arrange: another request wrote the passkey's row after this sign-in's assertion was checked against it.
+        // The authenticator keeps no counter (zero), which used to let the sign-in through.
+        InterleavedOwnerCredentialStore store = new();
+        using ApiFactory factory = new() { OwnersByHeader = false, TestServices = services => services.AddSingleton<IOwnerCredentialStore>(store) };
+        using OwnerBrowser browser = await OwnerBrowser.SignedUpAsync(factory);
+        browser.Session = null;
+        store.BeforeNextPasskeyUpdate = async (inner, passkey) =>
+        {
+            Versioned<OwnerPasskey> stored = (await inner.GetPasskeyAsync(passkey.OwnerId, passkey.CredentialHash, Ct))!;
+            (await inner.UpdatePasskeyAsync(stored.Value with { LastUsedAt = stored.Value.LastUsedAt.AddSeconds(1) }, stored.Version, Ct)).Status.ShouldBe(ConditionalWriteStatus.Updated);
+        };
+
+        // Act
+        using HttpResponseMessage overtaken = await browser.SignInAsync();
+        string? afterOvertaken = browser.Session;
+        using HttpResponseMessage retried = await browser.SignInAsync();
+
+        // Assert
+        browser.Authenticator.Counter.ShouldBe(0u);
+        overtaken.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        afterOvertaken.ShouldBeNull();
+        retried.StatusCode.ShouldBe(HttpStatusCode.OK, await retried.Content.ReadAsStringAsync(Ct));
+    }
+
+    [Fact]
+    public async Task GivenTheLastRegistrationPermitWentOnTheOptions_WhenTheNewPasskeyIsSent_ThenTheRegistrationCompletes()
+    {
+        // Arrange: one registration an hour from this network. Starting the ceremony uses it.
+        using ApiFactory factory = new() { OwnersByHeader = false };
+        factory.Settings["Abuse:RateLimits:RegistrationPerHour"] = "1";
+        using OwnerBrowser browser = new(factory);
+        JsonObject options = await browser.OptionsAsync("/v1/owners/registration/options", new { display_name = OwnerBrowser.NewName() });
+
+        // Act
+        using HttpResponseMessage moreOptions = await browser.SendAsync(HttpMethod.Post, "/v1/owners/registration/options", new { display_name = OwnerBrowser.NewName() });
+        using HttpResponseMessage completed = await browser.SendAsync(HttpMethod.Post, "/v1/owners/registration", new { ceremony = (string)options["ceremony"]!, credential = browser.Authenticator.Create(options["public_key"]!) });
+        using HttpResponseMessage again = await browser.SendAsync(HttpMethod.Post, "/v1/owners/registration", new { ceremony = "x", credential = new { } });
+
+        // Assert: the passkey the browser created is linked, and completions have a bound of their own.
+        moreOptions.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+        completed.StatusCode.ShouldBe(HttpStatusCode.Created, await completed.Content.ReadAsStringAsync(Ct));
+        again.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
     }
 
     [Fact]
@@ -415,6 +541,37 @@ public sealed class OwnerPasskeyTests : IClassFixture<PasskeyApi>
 
         // Assert
         added.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+    }
+
+    /// <summary>Other texts that decode to the same bytes as the token's base64url part: padding, and last characters that differ only in unused bits.</summary>
+    private static List<string> OtherSpellings(string ceremony)
+    {
+        int start = ceremony.LastIndexOf('.') + 1;
+        byte[] bytes = System.Buffers.Text.Base64Url.DecodeFromChars(ceremony.AsSpan(start));
+        List<string> spellings = [];
+        if ((ceremony.Length - start) % 4 != 0)
+        {
+            spellings.Add(ceremony + new string('=', 4 - ((ceremony.Length - start) % 4)));
+        }
+
+        const string Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        foreach (char last in Alphabet.Where(c => c != ceremony[^1]))
+        {
+            string candidate = ceremony[..^1] + last;
+            try
+            {
+                if (System.Buffers.Text.Base64Url.DecodeFromChars(candidate.AsSpan(start)).AsSpan().SequenceEqual(bytes))
+                {
+                    spellings.Add(candidate);
+                }
+            }
+            catch (FormatException)
+            {
+                // A decoder that refuses this spelling leaves nothing to replay.
+            }
+        }
+
+        return spellings;
     }
 
     private static HttpRequestMessage Completion(string path, string body)

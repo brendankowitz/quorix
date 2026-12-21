@@ -28,13 +28,13 @@ public sealed class OwnerAccountStore(IOwnerCredentialStore credentials, OwnerDa
     /// <summary>The storage key of a credential ID.</summary>
     public static ContentHash CredentialHash(ReadOnlySpan<byte> credentialId) => ContentHash.Of(credentialId);
 
-    /// <summary>The row to store for a verified passkey.</summary>
-    public OwnerPasskey Seal(QxId ownerId, UserPasskeyInfo passkey, DateTimeOffset createdAt, DateTimeOffset lastUsedAt)
+    /// <summary>The row to store for a verified passkey: a new one with a fresh <paramref name="registration"/>, or a used one keeping its own.</summary>
+    public OwnerPasskey Seal(QxId ownerId, UserPasskeyInfo passkey, DateTimeOffset createdAt, DateTimeOffset lastUsedAt, Guid registration)
     {
         ArgumentNullException.ThrowIfNull(passkey);
         ContentHash hash = CredentialHash(passkey.CredentialId);
         StoredCredential stored = new(passkey.CredentialId, passkey.PublicKey, passkey.Transports, passkey.IsUserVerified, passkey.IsBackupEligible, passkey.IsBackedUp);
-        return new OwnerPasskey(ownerId, hash, protector.Seal(Purpose, Binding(ownerId, hash), JsonSerializer.SerializeToUtf8Bytes(stored)), passkey.SignCount, createdAt, lastUsedAt);
+        return new OwnerPasskey(ownerId, hash, protector.Seal(Purpose, Binding(ownerId, hash), JsonSerializer.SerializeToUtf8Bytes(stored)), passkey.SignCount, createdAt, lastUsedAt, registration);
     }
 
     public Task<OwnerAccount?> FindByIdAsync(string userId, CancellationToken cancellationToken) =>

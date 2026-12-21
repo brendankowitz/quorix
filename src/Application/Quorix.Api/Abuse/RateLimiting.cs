@@ -21,6 +21,13 @@ public static class RateLimiting
 {
     public const string RegistrationPolicy = "registration";
 
+    /// <summary>
+    /// Completing an owner registration or takeover, a window of its own with the registration limit: every
+    /// permit that issued creation options has a completion permit behind it, so the passkey a browser just
+    /// created is never left unlinkable because starting the ceremony used the last one.
+    /// </summary>
+    public const string OwnerCompletionPolicy = "owner-completion";
+
     public const string TokenPolicy = "token";
 
     /// <summary>Token revocation, a window of its own so that releasing tokens never uses up issuance.</summary>
@@ -36,6 +43,7 @@ public static class RateLimiting
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
             options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context => Caller(context, limits, autoThrottle));
             options.AddPolicy(RegistrationPolicy, context => Window("register:" + ClientNetwork.Key(context), limits.RegistrationPerHour, TimeSpan.FromHours(1)));
+            options.AddPolicy(OwnerCompletionPolicy, context => Window("owner-complete:" + ClientNetwork.Key(context), limits.RegistrationPerHour, TimeSpan.FromHours(1)));
             options.AddPolicy(TokenPolicy, context => Window("token:" + ClientNetwork.Key(context), limits.TokenPerMinute, TimeSpan.FromMinutes(1)));
             options.AddPolicy(RevocationPolicy, context => Window("revoke:" + ClientNetwork.Key(context), limits.RevokePerMinute, TimeSpan.FromMinutes(1)));
             options.OnRejected = async (rejected, cancellationToken) =>
