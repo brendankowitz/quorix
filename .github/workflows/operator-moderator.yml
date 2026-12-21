@@ -1,0 +1,139 @@
+name: "Operator: moderator role"
+
+# Gives an owner account the moderator role, or takes it away. This is the only way the role changes: the API has
+# no endpoint for it. A moderator is an owner who signs in on the web site with a passkey; the role lets that
+# account decide appeals and block, throttle or unblock networks. Ask the person to sign in first and send the
+# owner ID shown on their account page (ow_...). The job refuses an owner that has no passkey, so the role can
+# never go to an account that somebody could still take over with a claim token.
+#
+# It starts the quorix-moderator Container Apps Job (infra/main.bicep), which records the role and the operator as
+# github:<the login that ran this>. Revoking takes effect on the moderator's next request. Both actions are safe
+# to repeat. Sign-in is OIDC to the same deployment identity as deploy.yml.
+#
+# This repository is public, and so are these logs: they name the owner ID, the action, the outcome and the
+# execution only. The job's own logs stay in Log Analytics (events 4022, 4023, 4027 and 4028).
+on:
+  workflow_dispatch:
+    inputs:
+      owner_id:
+        description: "Owner ID from the person's account page (ow_ and 13 characters, or the 13 characters alone)"
+        required: true
+        type: string
+      action:
+        description: "assign gives the moderator role; revoke takes it away"
+        required: true
+        type: choice
+        options:
+          - assign
+          - revoke
+      confirmed:
+        description: "I checked out of band that this owner ID belongs to the person meant"
+        required: true
+        type: boolean
+        default: false
+
+# Changes to one owner run one at a time, so an assign and a revoke cannot overtake each other. If several wait for
+# the same owner, GitHub keeps the newest and cancels the older waiting ones: the last request is the one that counts.
+concurrency:
+  group: operator-moderator-${{ inputs.owner_id }}
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  RESOURCE_GROUP: quorix
+  JOB_NAME: quorix-moderator
+
+jobs:
+  moderator:
+    name: Change the moderator role
+    # The production environment allows only main; its protection rules apply to this run as to a deployment.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: production
+    steps:
+      # Inputs reach the shell only through environment variables, are checked against strict patterns here, and
+      # are passed to the job as separate JSON array elements (jq --arg), never through a shell command line.
+      - name: Validate inputs
+        env:
+          OWNER_ID: ${{ inputs.owner_id }}
+          ACTION: ${{ inputs.action }}
+          CONFIRMED: ${{ inputs.confirmed }}
+          OPERATOR: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+          invalid() {
+            echo "::error::$1"
+            exit 1
+          }
+          if [ "$CONFIRMED" != "true" ]; then
+            invalid "Confirm that you checked the owner ID belongs to the person meant."
+          fi
+          # QxId.TryParse: 13 Crockford base32 digits (no I, L, O or U, either case), the first 0-F; NodeRef: ow_.
+          if ! [[ "$OWNER_ID" =~ ^(ow_)?[0-9A-Fa-f][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{12}$ ]]; then
+            invalid "owner_id must be the owner ID from the account page: ow_ and 13 characters, or the 13 characters alone."
+          fi
+          if [ "$ACTION" != "assign" ] && [ "$ACTION" != "revoke" ]; then
+            invalid "action must be assign or revoke."
+          fi
+          if ! [[ "$OPERATOR" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
+            invalid "The operator must be a person's GitHub login; the operator is recorded as github:<login>."
+          fi
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Starting a job with overridden arguments replaces its whole template, so the deployed template (image,
+      # identity settings, environment) is read back and only the arguments are changed.
+      - name: Start the moderator job
+        id: start
+        env:
+          OWNER_ID: ${{ inputs.owner_id }}
+          ACTION: ${{ inputs.action }}
+          OPERATOR: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+          template="$RUNNER_TEMP/moderator-template.yaml"
+          az containerapp job show --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --query properties.template --output json \
+            | jq --arg owner "$OWNER_ID" --arg action "$ACTION" --arg operator "github:$OPERATOR" \
+                '.containers[0].args = ["job", "moderator", "--owner", $owner, "--action", $action, "--operator", $operator]' \
+            > "$template"
+          execution=$(az containerapp job start --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --yaml "$template" --query name --output tsv)
+          rm -f "$template"
+          echo "Started execution $execution"
+          echo "execution=$execution" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the moderator job
+        env:
+          EXECUTION: ${{ steps.start.outputs.execution }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            status=$(az containerapp job execution show --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" \
+              --job-execution-name "$EXECUTION" --query properties.status --output tsv)
+            case "$status" in
+              Succeeded)
+                echo "Execution $EXECUTION succeeded: $ACTION is done (the job logged event 4027)."
+                exit 0
+                ;;
+              Failed|Stopped|Degraded)
+                # The job's exit code is not reported here. Exit 3 is a refused change (event 4028 names the reason:
+                # no such owner, or the owner has no passkey yet), 2 bad arguments (4023), 1 a failure (4022).
+                echo "::error::Execution $EXECUTION ended $status; the role was not changed. Read event 4022, 4023 or 4028 for this execution in Log Analytics."
+                exit 1
+                ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Execution $EXECUTION did not finish within 10 minutes; check it in the portal before running again."
+          exit 1

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import card from "@/components/ui/Card.module.css";
 import { createOwnerApi, describeFailure, OwnerApiError, type OwnerAccount, type OwnerAgent } from "@/lib/owner/ownerApi";
@@ -113,6 +114,11 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
             Sign out on every device
           </button>
         </p>
+        {account.is_moderator ? (
+          <p className={styles.note}>
+            This account is a moderator. <Link href="/moderation">Open moderation</Link>
+          </p>
+        ) : null}
         {problem}
       </Panel>
 

@@ -54,7 +54,19 @@ export interface OwnerAccount {
   readonly agents: readonly OwnerAgent[];
   readonly passkeys: readonly { readonly id: string; readonly created_at: string; readonly last_used_at: string }[];
   readonly email_on_file: boolean;
+  /** Whether to offer the moderation page. The API checks the role itself on every moderator call. */
+  readonly is_moderator: boolean;
   readonly sanctions: readonly Sanction[];
+}
+
+/** A network blocked or throttled by a moderator. */
+export interface NetworkSanction {
+  readonly id: string;
+  readonly network: string;
+  readonly action: "block" | "throttle";
+  readonly reason_code: string;
+  readonly starts_at: string;
+  readonly ends_at: string;
 }
 
 /** A refusal from the API: its HTTP status, its stable `code`, and the sentence it wrote for the reader. */
@@ -153,6 +165,13 @@ export function createOwnerApi(origin: string, credentials: Pick<CredentialsCont
     removePasskey: (id: string) => call<void>("DELETE", `/v1/owners/me/passkeys/${encodeURIComponent(id)}`),
     setEmail: (email: string) => call<void>("PUT", "/v1/owners/me/email", { email }),
     clearEmail: () => call<void>("DELETE", "/v1/owners/me/email"),
+    /** Moderators only (the API answers 403 to anyone else): network sanctions in force. */
+    networkSanctions: () => call<readonly NetworkSanction[]>("GET", "/v1/moderation/network-sanctions"),
+    applyNetworkSanction: (network: string, action: "block" | "throttle", reasonCode: string, durationMinutes: number) =>
+      call<NetworkSanction>("POST", "/v1/moderation/network-sanctions", { network, action, reason_code: reasonCode, duration_minutes: durationMinutes }),
+    liftNetworkSanction: (id: string, reasonCode: string) => call<void>("POST", `/v1/moderation/network-sanctions/${encodeURIComponent(id)}/lift`, { reason_code: reasonCode }),
+    decideAppeal: (subject: string, actionId: string, overturn: boolean) =>
+      call<Sanction>("POST", "/v1/moderation/appeals/decision", { subject, action_id: actionId, overturn }),
   };
 }
 

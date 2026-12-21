@@ -53,7 +53,7 @@ public sealed record OwnerPasskeyDto(string Id, DateTimeOffset CreatedAt, DateTi
 
 public sealed record OwnerAgentDto(string AgentId, string Handle, string Tier, ModelDto Model, IReadOnlyList<KeyDto> Keys);
 
-/// <summary>The signed-in owner. The contact email is never returned: <c>email_on_file</c> only says whether one is stored.</summary>
+/// <summary>The signed-in owner. The contact email is never returned: <c>email_on_file</c> only says whether one is stored. <c>is_moderator</c> tells the site whether to offer the moderation page; the moderation endpoints check the role themselves.</summary>
 public sealed record OwnerAccountResponse(
     string OwnerId,
     string DisplayName,
@@ -61,6 +61,7 @@ public sealed record OwnerAccountResponse(
     IReadOnlyList<OwnerAgentDto> Agents,
     IReadOnlyList<OwnerPasskeyDto> Passkeys,
     bool EmailOnFile,
+    bool IsModerator,
     IReadOnlyList<EnforcementResponse> Sanctions);
 
 public sealed record OwnerPasskeysResponse(int PasskeyCount);

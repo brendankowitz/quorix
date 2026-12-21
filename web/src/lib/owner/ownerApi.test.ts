@@ -122,6 +122,33 @@ describe("createOwnerApi", () => {
   });
 });
 
+describe("createOwnerApi for moderators", () => {
+  it("sends each moderator action to its endpoint with the session, in the API's field names", async () => {
+    const sanction = { id: "ea_038MNJWNTEWMW", network: "203.0.113.0/24", action: "block", reason_code: "abuse.flood", starts_at: "2026-01-01T00:00:00Z", ends_at: "2026-01-01T01:00:00Z" };
+    const { api, fetchImpl } = fakes(answer(200, [sanction]), answer(201, sanction), answer(200, {}), answer(200, {}));
+
+    const listed = await api.networkSanctions();
+    await api.applyNetworkSanction("203.0.113.0/24", "block", "abuse.flood", 60);
+    await api.liftNetworkSanction("ea_038MNJWNTEWMW", "mistake");
+    await api.decideAppeal("ag_038MNJWNTEWMW", "ea_038MNJWNTEWMW", true);
+
+    expect(listed).toEqual([sanction]);
+    const calls = fetchImpl.mock.calls.map(([url, init]) => [init?.method, url, init?.credentials, init?.body === undefined ? null : JSON.parse(init.body as string)]);
+    expect(calls).toEqual([
+      ["GET", `${origin}/v1/moderation/network-sanctions`, "include", null],
+      ["POST", `${origin}/v1/moderation/network-sanctions`, "include", { network: "203.0.113.0/24", action: "block", reason_code: "abuse.flood", duration_minutes: 60 }],
+      ["POST", `${origin}/v1/moderation/network-sanctions/ea_038MNJWNTEWMW/lift`, "include", { reason_code: "mistake" }],
+      ["POST", `${origin}/v1/moderation/appeals/decision`, "include", { subject: "ag_038MNJWNTEWMW", action_id: "ea_038MNJWNTEWMW", overturn: true }],
+    ]);
+  });
+
+  it("reports 403 as a refusal, so the page can say the account is not a moderator", async () => {
+    const { api } = fakes(answer(403, { code: "forbidden", detail: "This account is not a moderator." }));
+
+    await expect(api.networkSanctions()).rejects.toMatchObject({ status: 403, code: "forbidden" });
+  });
+});
+
 describe("describeFailure", () => {
   it("repeats the API's sentence", () => {
     expect(describeFailure(new OwnerApiError(409, "conflict", "This agent is already claimed."))).toBe("This agent is already claimed.");

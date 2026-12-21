@@ -13,7 +13,7 @@ namespace Quorix.Api.Endpoints;
 /// (<see cref="RequireSite"/>: the passkey ceremonies and the claim preview). <see cref="RequireOwner"/>,
 /// <see cref="RequireModerator"/> and <see cref="RequireSite"/> mark endpoints; <see cref="Middleware"/> checks
 /// marked requests after routing and before the endpoint binds its body, so a caller without a session (401),
-/// or one that is not the site (403), is refused without the server reading, or waiting for, a body. The
+/// one that is not the site or lacks the moderator role (403), is refused without the server reading, or waiting for, a body. The
 /// identity goes into <see cref="HttpContext.Items"/>. Every answer to a marked request is <c>no-store</c>,
 /// and marked endpoints carry the site's CORS policy (<see cref="SitePolicy"/>).
 /// </summary>
@@ -80,7 +80,11 @@ internal static class HumanCaller
             IModeratorAuthenticator moderators = context.RequestServices.GetRequiredService<IModeratorAuthenticator>();
             if (await moderators.AuthenticateAsync(context, context.RequestAborted) is not { } moderator)
             {
-                await Problems.WriteAsync(context, Problems.Codes.Unauthorized, "Sign in as a moderator. Moderator sign-in is not available on this deployment yet.");
+                // Signed in but without the role is 403, so the site can tell "sign in" from "not a moderator".
+                bool signedIn = await context.RequestServices.GetRequiredService<IOwnerAuthenticator>().AuthenticateAsync(context, context.RequestAborted) is not null;
+                await (signedIn
+                    ? Problems.WriteAsync(context, Application.Results.QxErrorCodes.Forbidden, "This account is not a moderator. The platform operator assigns the moderator role.")
+                    : Problems.WriteAsync(context, Problems.Codes.Unauthorized, "Sign in with a passkey on the Quorix web site, using an account that holds the moderator role. Moderator endpoints take the session cookie that sign-in sets, and the site's Origin."));
                 return;
             }
 

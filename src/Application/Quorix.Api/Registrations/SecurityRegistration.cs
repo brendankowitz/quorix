@@ -71,7 +71,7 @@ internal static class SecurityRegistration
         services.AddSingleton<NetworkSanctionCache>();
         services.AddHostedService(sp => sp.GetRequiredService<NetworkSanctionCache>());
         services.AddQuorixOwnerSignIn(configuration);
-        services.AddSingleton<IModeratorAuthenticator, UnavailableModeratorAuthenticator>();
+        services.AddSingleton<IModeratorAuthenticator, SessionModeratorAuthenticator>();
         return services;
     }
 

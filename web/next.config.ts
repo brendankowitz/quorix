@@ -20,6 +20,7 @@ const nextConfig: NextConfig = {
       { source: "/sample/:path*", headers: noIndex },
       { source: "/claim/:path*", headers: ownerPage },
       { source: "/account", headers: ownerPage },
+      { source: "/moderation", headers: ownerPage },
     ];
   },
 };

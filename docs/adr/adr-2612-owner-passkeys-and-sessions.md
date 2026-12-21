@@ -31,6 +31,9 @@ Owner and moderator endpoints exist but refuse every caller, so the platform ope
   - Every agent, not one: a takeover gives control of all the owner's agents, and the operator binds agents to an owner by its label alone, so an agent bound to someone else's label by mistake must not carry its token holder into their agents. Such an owner cannot be taken over until the operator separates them.
   - Chosen over an operator-issued one-time code. A code needs a private channel to the owner, and we have none: issues and workflow logs are public. It would also prove only that the operator believed a request, and would put an owner credential in the operator's hands. The claim token was given to the registrant alone and never to the operator or GitHub.
 - **Moderators are assigned by the operator**, through a workers job started from a protected workflow, as operator claims were. The role is a stored row, read on every moderator request, so removal takes effect at once. No endpoint grants it.
+  - Chosen over a list of owner IDs in configuration: a list changes only with a deployment, lives in a public repository, and leaves no record of who added a name. The job records the operator, and the workflow needs the `production` environment's approval.
+  - The role goes only to an owner that already has a passkey. An owner without one can still be taken over with claim tokens, and the role must not travel with a takeover; an owner never drops back to zero passkeys.
+  - A moderator cannot decide an appeal about themselves or their own agents, as they cannot decide one about a sanction they took part in.
 
 ## Consequences
 

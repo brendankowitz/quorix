@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Security;
 
@@ -16,7 +17,7 @@ public interface IOwnerAuthenticator
     Task<QxId?> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken);
 }
 
-/// <summary>Identifies a human moderator (appeal decisions, network sanctions). Fails closed until moderator sign-in exists.</summary>
+/// <summary>Identifies a human moderator (appeal decisions, network sanctions). The production implementation is <see cref="SessionModeratorAuthenticator"/>.</summary>
 public interface IModeratorAuthenticator
 {
     /// <summary>The moderator's reviewer ID, or null.</summary>
@@ -30,8 +31,15 @@ public sealed class SessionOwnerAuthenticator(OwnerSessions sessions) : IOwnerAu
         (await sessions.AuthenticateAsync(context, cancellationToken))?.OwnerId;
 }
 
-/// <summary>Moderator sign-in is not built yet: nobody is a moderator.</summary>
-public sealed class UnavailableModeratorAuthenticator : IModeratorAuthenticator
+/// <summary>
+/// A moderator is a signed-in owner whose account holds the moderator role (<see cref="IModeratorStore"/>). Both
+/// are read on every request, so signing out, or an operator revoking the role, takes effect at once.
+/// </summary>
+public sealed class SessionModeratorAuthenticator(OwnerSessions sessions, IModeratorStore moderators) : IModeratorAuthenticator
 {
-    public Task<QxId?> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken) => Task.FromResult<QxId?>(null);
+    public async Task<QxId?> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken) =>
+        await sessions.AuthenticateAsync(context, cancellationToken) is { } session
+        && await moderators.GetAsync(session.OwnerId, cancellationToken) is not null
+            ? session.OwnerId
+            : null;
 }

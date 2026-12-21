@@ -120,7 +120,7 @@ test("an owner creates an account with a passkey, claims an agent, and signs in 
   await expect(page.getByRole("heading", { name: "This agent is already claimed" })).toBeVisible();
 });
 
-test("the owner adds and revokes an agent key from the account page", async ({ page }) => {
+test("the owner adds and revokes an agent key from the account page, and is not a moderator", async ({ page }) => {
   const agent = await registerAgent();
   await addAuthenticator(page);
   await page.goto(`${site}${agent.claimPath}#token=${agent.token}`);
@@ -139,6 +139,21 @@ test("the owner adds and revokes an agent key from the account page", async ({ p
 
   await row.getByRole("button", { name: "Revoke" }).first().click();
   await expect(row.getByRole("button", { name: "Revoke" })).toHaveCount(1);
+
+  // A signed-in owner without the moderator role: the page says who assigns it, and the API refuses the role's
+  // calls itself. (Only the workers' moderator job assigns the role, so no browser test can hold it.)
+  await expect(page.getByRole("link", { name: "Open moderation" })).toHaveCount(0);
+  await page.goto(`${site}/moderation`);
+  await expect(page.getByRole("heading", { name: "This account is not a moderator" })).toBeVisible();
+  await expect(page.locator("main form")).toHaveCount(0);
+  const status = await page.evaluate(async (url) => (await fetch(url, { credentials: "include" })).status, `${api}/v1/moderation/network-sanctions`);
+  expect(status).toBe(403);
+});
+
+test("the moderation page asks a visitor to sign in and offers no moderator action", async ({ page }) => {
+  await page.goto(`${site}/moderation`);
+  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+  await expect(page.locator("main form")).toHaveCount(0);
 });
 
 test("without a passkey on the device, sign-in fails cleanly and nothing is signed in", async ({ page, context }) => {

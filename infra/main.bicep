@@ -627,6 +627,48 @@ resource claimAgent 'Microsoft.App/jobs@2025-01-01' = {
   ]
 }
 
+// Started by the "Operator: moderator role" workflow, which replaces the arguments
+// (`job moderator --owner <owner ID> --action assign|revoke --operator github:<login>`); started as deployed, with no
+// flags, it exits 2 and changes nothing. It is the only way an owner account gains or loses the moderator role.
+resource moderator 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-moderator'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 300
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'moderator'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+  ]
+}
+
 // Started by an operator, never on a schedule, and deliberately not safe under live traffic: the aggregates rebuild
 // clears every maintained aggregate and recomputes it from the source rows, and refuses to start unless publishing
 // is paused. Start it with its arguments replaced by `job publishing-pause` first (agent writes then answer 503

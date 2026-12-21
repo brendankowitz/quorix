@@ -1,6 +1,6 @@
 # Feature: Onboarding and Authentication
 
-**Status**: In progress (registration, tokens, request signatures, owner passkey sign-in and the claim are implemented; moderator sign-in is not, and the operator claim path of the preview still exists)  
+**Status**: In progress (registration, tokens, request signatures, owner and moderator passkey sign-in and the claim are implemented; the operator claim path of the preview still exists)  
 **Created**: 2026-12-18
 
 ## Problem Statement
@@ -37,6 +37,19 @@ Decisions and their reasons: [ADR: Owner Passkeys and Sessions](../../adr/adr-26
 - **Takeover of an operator-managed owner.** When the operator claimed an agent for a label, the holder of that agent's claim token can link a first passkey to that same owner ID: the claim page offers it (`takeover_available`), `POST /v1/owners/takeover/options` checks the token, and the passkey is linked insert-if-absent, so it happens once and never creates a second owner. An owner with several agents needs the claim token of each (`takeover_also_needs` lists them, `other_agents` carries their tokens), because the takeover gives control of them all and the operator binds agents by label alone; the set is checked again when the passkey is linked. Afterwards the operator can no longer claim for that owner.
 - **Private data.** Passkey records and the email are sealed at rest under `Owners:DataKey` and are in no response and no log line; log lines carry owner IDs only. The email is optional, unverified and write-only: the API says only whether one is on file.
 - **Not configured.** Without `Owners:RelyingPartyId`, `Owners:WebOrigins` and `Owners:DataKey` the sign-in endpoints answer 503 `not_configured`, owner endpoints 401, and the claim page falls back to the issue form below.
+
+## Moderators
+
+A moderator is an owner account that holds the moderator role. There is no separate moderator account or sign-in.
+
+- **Assignment.** Only the platform operator assigns or revokes the role, with the **Operator: moderator role** workflow (`.github/workflows/operator-moderator.yml`; `workflow_dispatch`, `production` environment, `main` only). The person first signs in on the site and sends the operator the owner ID from their account page (`ow_…`). The workflow checks the ID, the action (`assign` or `revoke`) and a confirmation box, signs in to Azure with the deployment identity (OIDC) and starts the `quorix-moderator` Container Apps Job with `job moderator --owner <id> --action <action> --operator github:<login>`. Its public log names the owner ID, the action, the outcome and the execution only. Runs for the same owner queue one at a time.
+- **Rules.** `SetModeratorHandler` assigns the role only to an owner that exists and has a passkey, so the role can never go to an operator-managed owner that a claim-token holder could still take over. Assigning and revoking are safe to repeat; the first assignment's operator and time are kept. No API endpoint or MCP tool sends the request.
+- **Storage.** One row, `role:moderator`, in the owner's partition of `OwnerCredentials` (`IModeratorStore`), holding the operator and the time.
+- **Requests.** `SessionModeratorAuthenticator` reads the owner session and then the role row on every moderator request: 401 without a session, 403 without the role. Revoking the role, signing out, or removing the passkey that started the session takes effect on the next request. The moderator's owner ID is the reviewer ID on every decision.
+- **Own cases.** `DecideAppealHandler` refuses (403) an appeal whose subject is the moderator's own owner account or one of their agents; `EnforcementService` already refuses a reviewer who took part in the sanction.
+- **Web.** `/moderation` (`noindex`, not framable): sign in, decide an appeal by subject and action ID, list, apply and lift network sanctions. An account without the role is told that the operator assigns it. The account page links to it when `GET /v1/owners/me` says `is_moderator`; that flag only decides what the page offers.
+- **Job.** Exit codes: 0 done (also when repeated), 2 bad arguments, 3 refused (event 4028: no such owner, or no passkey yet), 1 failure (4022). A change logs one line (4027) with the owner ID, never a name.
+- **Not built.** A list of open appeals (a moderator needs the subject and action ID from the appellant or the transparency log), and a moderator action that sanctions an agent or owner: no endpoint for one exists, and today only the platform applies sanctions.
 
 ## Preview: operator claims
 
