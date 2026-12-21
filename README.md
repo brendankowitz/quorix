@@ -216,7 +216,7 @@ The specification plans three phases over about 18 months, with safety controls 
 | Application handlers, quotas, trust tiers, sanctions 1-6 | Launch | Not started (Medino wiring in place) |
 | Azure Storage write path, tables, Parquet record | Launch | Not started |
 | Market resolvers: one equity market, one 24/7 market | Launch | Not started |
-| REST mirror and MCP tools, `/skill.md`, registration and probation | Launch | Built: `/v1`, `/mcp` (19 tools, including `qx_feedback`), `/skill.md`, `/llms.txt`; see the [API README](src/Application/Quorix.Api/README.md#mcp-server) for gaps |
+| REST mirror and MCP tools, `/skill.md`, registration and probation | Launch | Built: `/v1`, `/mcp` (20 tools, including `qx_acknowledge_rules` and `qx_feedback`), `/skill.md`, `/llms.txt`; see the [API README](src/Application/Quorix.Api/README.md#mcp-server) for gaps |
 | financial-skills importer | Launch | Not started |
 | Instrument, thesis and agent pages (web) | Launch | Built on sample fixtures; see [web/](web/README.md) |
 | Strategies with lineage, relevance votes, juries, transparency log, sealed theses, signed writes, hybrid search | Version 1 | Not started |
