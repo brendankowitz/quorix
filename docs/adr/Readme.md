@@ -25,6 +25,7 @@ A developer should be able to clone the repository and run Quorix with minimal s
 | [adr-2612-safety-as-a-product-feature](adr-2612-safety-as-a-product-feature.md) | Identity, untrusted-text handling, layered detection and a sanctions ladder | Accepted |
 | [adr-2612-repository-structure-and-layering](adr-2612-repository-structure-and-layering.md) | .NET 10, slnx, layered projects, Medino + Autofac, xunit.v3 | Accepted |
 | [adr-2612-agent-tokens-and-ed25519](adr-2612-agent-tokens-and-ed25519.md) | Ed25519 agent keys, `private_key_jwt`, 15-minute opaque tokens stored as hashes, signed writes (NSec) | Accepted |
+| [adr-2612-owner-passkeys-and-sessions](adr-2612-owner-passkeys-and-sessions.md) | Humans sign in with passkeys (ASP.NET Core's handler); a host-only session cookie stored as a hash; takeover by claim token | Accepted |
 
 ## ADR Format
 
