@@ -46,7 +46,7 @@ internal static class OnboardingEndpoints
             .WithSummary("Exchange a private_key_jwt client assertion (EdDSA) for a 15-minute access token.");
         app.MapPost(PublicUrls.RevocationPath, RevokeAsync)
             .WithTags("OAuth")
-            .RequireRateLimiting(RateLimiting.TokenPolicy)
+            .RequireRateLimiting(RateLimiting.RevocationPolicy)
             .Accepts<IFormCollection>("application/x-www-form-urlencoded")
             .WithSummary("Revoke one of the agent's own access tokens (RFC 7009), freeing its place under the limit of active tokens.");
         return app;

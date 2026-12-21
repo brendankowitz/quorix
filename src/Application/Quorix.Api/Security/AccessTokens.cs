@@ -18,6 +18,9 @@ namespace Quorix.Api.Security;
 /// hash is what authenticates. Lookups are cached briefly per replica; revocation is enforced by the
 /// caller re-reading the agent on every request (the key must still be present and the agent not banned).
 /// An agent may also revoke one of its own tokens (<see cref="RevokeAsync"/>, RFC 7009), which frees its place.
+/// The revoking replica refuses the token at once and for good: a revocation generation, checked under the same
+/// lock as every cache publication, keeps a lookup that read the token before the delete from caching it afterwards.
+/// Other replicas may accept it until their own cache entry lapses (30 s at most).
 /// </summary>
 public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvider) : IDisposable
 {
@@ -33,7 +36,16 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
 
     private static readonly object Unknown = new();
 
+    private const int MaxReads = 3;
+
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 100_000 });
+
+    // Publishing a lookup and revoking are serialized per replica. Each revocation bumps the generation of its
+    // hash's stripe after the store delete; a lookup that saw the stripe move while it read the store does not
+    // publish what it read, so a read from before the delete can never be cached after it. Fixed memory, unlike
+    // per-token tombstones, which a full cache could refuse to hold.
+    private readonly Lock _publish = new();
+    private readonly long[] _revocations = new long[64];
 
     /// <summary>
     /// Mints and stores a token for <paramref name="audience"/>, the canonical resource identifier; null when
@@ -81,16 +93,41 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
         }
         else
         {
-            record = await store.GetAsync(agentId, hash, cancellationToken);
-            DateTimeOffset now = timeProvider.GetUtcNow();
-
-            // Unknown hashes are remembered too, so a forged token repeated in a flood costs one read.
-            // A token is stored before it is returned, so an unknown hash cannot become valid later.
-            // The cache runs on the system clock, so the lifetime is relative rather than a TimeProvider instant.
-            Remember(hash, record, record is null ? CacheFor : Min(record.ExpiresAt - now, CacheFor));
+            record = await ReadAndPublishAsync(agentId, hash, cancellationToken);
         }
 
         return record is not null && record.AgentId == agentId && record.ExpiresAt > timeProvider.GetUtcNow() ? record : null;
+    }
+
+    private async Task<AccessTokenRecord?> ReadAndPublishAsync(QxId agentId, ContentHash hash, CancellationToken cancellationToken)
+    {
+        int stripe = Stripe(hash);
+        for (int attempt = 1; ; attempt++)
+        {
+            long generation = Volatile.Read(ref _revocations[stripe]);
+            AccessTokenRecord? record = await store.GetAsync(agentId, hash, cancellationToken);
+            DateTimeOffset now = timeProvider.GetUtcNow();
+            lock (_publish)
+            {
+                if (_revocations[stripe] == generation)
+                {
+                    // Unknown hashes are remembered too, so a forged token repeated in a flood costs one read.
+                    // A token is stored before it is returned, so an unknown hash cannot become valid later.
+                    // The cache runs on the system clock, so the lifetime is relative rather than a TimeProvider instant.
+                    Remember(hash, record, record is null ? CacheFor : Min(record.ExpiresAt - now, CacheFor));
+                    return record;
+                }
+
+                if (attempt == MaxReads)
+                {
+                    // Revocations kept overlapping the read: answer it, uncached, as one concurrent with them.
+                    return record;
+                }
+            }
+
+            // A revocation on this stripe overlapped the read and may have been this token's. Its delete is done,
+            // so reading again sees it.
+        }
     }
 
     /// <summary>
@@ -108,9 +145,20 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
         }
 
         ContentHash hash = Hash(token);
-        bool removed = await store.TryRemoveAsync(agentId, hash, cancellationToken);
-        Remember(hash, null, CacheFor);
-        return removed;
+        try
+        {
+            return await store.TryRemoveAsync(agentId, hash, cancellationToken);
+        }
+        finally
+        {
+            // After the delete, or after a failure that may have deleted it all the same: any lookup still holding
+            // a read from before sees the stripe move, and this replica refuses the token from now on.
+            lock (_publish)
+            {
+                _revocations[Stripe(hash)]++;
+                Remember(hash, null, CacheFor);
+            }
+        }
     }
 
     public void Dispose() => _cache.Dispose();
@@ -137,4 +185,6 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
     }
 
     private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
+
+    private int Stripe(ContentHash hash) => (int)((uint)hash.GetHashCode() % (uint)_revocations.Length);
 }

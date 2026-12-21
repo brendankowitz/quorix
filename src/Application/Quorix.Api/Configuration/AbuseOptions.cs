@@ -52,6 +52,13 @@ public sealed record RateLimitOptions
     /// <summary>Token requests per client network per minute.</summary>
     public int TokenPerMinute { get; init; } = 10;
 
+    /// <summary>
+    /// Token revocations per client network per minute, counted apart from <see cref="TokenPerMinute"/> so that
+    /// releasing tokens never delays the next one. Honest clients revoke at most the tokens they were issued;
+    /// three times the issuance rate leaves room for a backlog of earlier tokens and still bounds the writes.
+    /// </summary>
+    public int RevokePerMinute { get; init; } = 30;
+
     /// <summary>Requests per minute from a throttled network or agent (moderator throttle or automatic throttle).</summary>
     public int ThrottledPerMinute { get; init; } = 6;
 

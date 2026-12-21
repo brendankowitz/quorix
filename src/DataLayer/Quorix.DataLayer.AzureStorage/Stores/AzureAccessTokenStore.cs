@@ -120,16 +120,21 @@ public sealed class AzureAccessTokenStore(StorageTables tables) : IAccessTokenSt
             }
 
             // The ledger lists expiries, not tokens: one entry with this token's expiry goes (another token
-            // with the same expiry is counted the same). No ledger yet: the count is the rows themselves.
+            // with the same expiry is counted the same). An agent without a ledger (its tokens predate it) gets
+            // one here, seeded from its other rows in the same transaction as the delete: an issuer seeding it
+            // at the same time from a scan that still saw this row conflicts with this Add, and one of the two
+            // retries against the ledger the other wrote, so the revoked token is never counted.
             TableEntity? ledger = await _tables.AccessTokens.GetAsync(partition, LedgerRow, cancellationToken);
-            List<TableTransactionAction> actions = [new(TableTransactionActionType.Delete, row, row.ETag)];
-            if (ledger is not null)
-            {
-                List<long> expiries = [.. ReadLedger(ledger)];
-                expiries.Remove(Values.Long(row, "x"));
-                TableEntity updated = new(partition, LedgerRow) { ["e"] = string.Join(' ', expiries.Select(x => x.ToString(CultureInfo.InvariantCulture))) };
-                actions.Insert(0, new(TableTransactionActionType.UpdateReplace, updated, ledger.ETag));
-            }
+            List<long> expiries = ledger is null
+                ? await ScanExpiriesAsync(partition, cancellationToken)
+                : [.. ReadLedger(ledger)];
+            expiries.Remove(Values.Long(row, "x"));
+            TableEntity updated = new(partition, LedgerRow) { ["e"] = string.Join(' ', expiries.Select(x => x.ToString(CultureInfo.InvariantCulture))) };
+            List<TableTransactionAction> actions =
+            [
+                ledger is null ? new(TableTransactionActionType.Add, updated) : new(TableTransactionActionType.UpdateReplace, updated, ledger.ETag),
+                new(TableTransactionActionType.Delete, row, row.ETag),
+            ];
 
             try
             {

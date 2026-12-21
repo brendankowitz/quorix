@@ -47,6 +47,24 @@ const vector = JSON.parse(fs.readFileSync(path.join(here, 'signature-vector.json
 const ORIGIN = 'https://api.test';
 const silent = { info() {}, warn() {}, debug() {} };
 
+/** A fixed pause, for tests that need time to pass (not to wait for something to happen). */
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Waits until predicate() is true, checking every few milliseconds; past the timeout it throws, naming what
+ * it waited for, so a regression fails fast with a reason instead of hanging the test run.
+ */
+async function waitFor(predicate, { timeout = 5_000, message }) {
+  const started = Date.now();
+  while (!predicate()) {
+    const waited = Date.now() - started;
+    if (waited >= timeout) {
+      throw new Error(`timed out waiting for ${message} (waited ${waited} ms)`);
+    }
+    await delay(waited < 50 ? 0 : 10);
+  }
+}
+
 function credentials() {
   const privateKey = loadPrivateKey(vector.private_key);
   return { origin: ORIGIN, agentId: 'ag_0000000000000', privateKey, keyId: vector.thumbprint, scope: undefined };
@@ -359,7 +377,7 @@ describe('TokenSource', () => {
     const cancelled = new AbortController();
     const mine = tokens.get(cancelled.signal);
     const theirs = tokens.get();
-    while (!tokenSignal) await tick();
+    await waitFor(() => tokenSignal, { message: 'the token request' });
     cancelled.abort();
     await assert.rejects(mine, (error) => error instanceof BridgeError && error.sent === false && /cancelled before it was sent/.test(error.message));
     assert.equal(tokenSignal.aborted, false, 'the other caller still waits for it');
@@ -399,7 +417,7 @@ describe('TokenSource', () => {
     const first = await tokens.get();
     now = 900_000 - 30_000;
     const renewing = tokens.get();
-    while (!refuse) await new Promise((r) => setImmediate(r));
+    await waitFor(() => refuse, { message: 'the renewal request' });
     tokens.invalidate(first);
     refuse();
     await assert.rejects(renewing, /unexpired tokens/);
@@ -546,7 +564,7 @@ describe('Bridge', () => {
       return new Promise((_, reject) => call.signal.addEventListener('abort', () => reject(call.signal.reason)));
     });
     const slow = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 'slow', method: 'tools/call', params: { name: 'qx_whoami' } }));
-    while (!signal) await new Promise((r) => setImmediate(r));
+    await waitFor(() => signal, { message: 'the slow call to be sent' });
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'slow' } }));
     await slow;
     assert.ok(signal.aborted);
@@ -565,7 +583,7 @@ describe('Bridge', () => {
     });
     const first = bridge.handleLine(JSON.stringify(init));
     const second = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
-    while (!releaseInit) await new Promise((r) => setImmediate(r));
+    await waitFor(() => releaseInit, { message: 'initialize to be sent' });
     assert.deepEqual(order, ['initialize:-']);
     releaseInit();
     await Promise.all([first, second]);
@@ -585,8 +603,7 @@ describe('Bridge', () => {
       return json(initResult);
     });
     await bridge.handleLine(JSON.stringify(init));
-    const deadline = Date.now() + 5_000;
-    while (gets < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => gets >= 2, { message: 'the stream to be reopened' });
     await bridge.close();
     assert.deepEqual(sent, [initResult, pushed]);
     assert.equal(gets, 2);
@@ -600,8 +617,6 @@ describe('Bridge', () => {
 function never(call) {
   return new Promise((_, reject) => call.signal.addEventListener('abort', () => reject(call.signal.reason)));
 }
-
-const tick = () => new Promise((r) => setImmediate(r));
 
 describe('Bridge cancellation', () => {
   it('never sends a request cancelled in the same read, before it reached Quorix', async () => {
@@ -624,7 +639,7 @@ describe('Bridge cancellation', () => {
     });
     const first = bridge.handleLine(JSON.stringify(init));
     const call = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_propose_strategy' } }));
-    while (!releaseInit) await tick();
+    await waitFor(() => releaseInit, { message: 'initialize to be sent' });
     const cancel = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 2 } }));
     releaseInit();
     await Promise.all([first, call, cancel]);
@@ -640,7 +655,7 @@ describe('Bridge cancellation', () => {
       return assert.fail('the cancelled call must not be sent');
     }, { tokenAnswers: [() => new Promise((resolve) => { releaseToken = () => resolve(json({ access_token: 'qxat.t', expires_in: 900 })); })] });
     const call = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'qx_propose_strategy' } }));
-    while (!releaseToken) await tick();
+    await waitFor(() => releaseToken, { message: 'the token request' });
     const cancel = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } }));
     releaseToken();
     await Promise.all([call, cancel]);
@@ -661,7 +676,7 @@ describe('Bridge shutdown and the initialize gate', () => {
       bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 'srv-1', result: {} })),
       bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' })),
     ];
-    while (signals.length < 3) await tick();
+    await waitFor(() => signals.length === 3, { message: 'all three messages to be sent' });
     assert.equal(bridge.pending, 3);
     await bridge.close();
     await Promise.all(running);
@@ -769,7 +784,7 @@ describe('Bridge answers', () => {
       return JSON.parse(call.body).method === 'initialize' ? json(initResult) : json({ jsonrpc: '2.0', id: JSON.parse(call.body).id, result: {} });
     });
     await bridge.handleLine(JSON.stringify(init));
-    while (gets < 2) await tick();
+    await waitFor(() => gets >= 2, { message: 'the second stream request' });
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
     await bridge.close();
     const tokenOf = (c) => c.headers?.Authorization;
@@ -784,7 +799,7 @@ describe('Bridge answers', () => {
     });
     const waiting = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
     const other = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
-    while (!tokenSignal) await tick();
+    await waitFor(() => tokenSignal, { message: 'the token request' });
     bridge.handleMessage({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } });
     await waiting;
     assert.equal(tokenSignal.aborted, false);
@@ -1216,7 +1231,7 @@ function run(args, env, stdin) {
 }
 
 /** A local Quorix for the script: a token, 405 on GET, and `answer(message)` for every POST to /mcp. */
-async function localQuorix(answer, { stallToken = false } = {}) {
+async function localQuorix(answer, { stallToken = false, tokenDelayMs = 0 } = {}) {
   const seen = [];
   const revoked = [];
   const server = http.createServer((req, res) => {
@@ -1226,8 +1241,10 @@ async function localQuorix(answer, { stallToken = false } = {}) {
       seen.push({ method: req.method, url: req.url, headers: req.headers });
       if (req.url === '/v1/oauth/token') {
         if (stallToken) return; // never answers
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ access_token: 'qxat.secret-token', token_type: 'Bearer', expires_in: 900 }));
+        setTimeout(() => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ access_token: 'qxat.secret-token', token_type: 'Bearer', expires_in: 900 }));
+        }, tokenDelayMs);
       } else if (req.url === '/v1/oauth/revoke') {
         revoked.push(new URLSearchParams(body));
         res.writeHead(200).end();
@@ -1278,7 +1295,7 @@ describe('the script', () => {
       const requests = Array.from({ length: 48 }, (_, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'qx_whoami', arguments: {} } }));
       child.stdin.end(`${requests.join('\n')}\n`);
       // The host reads nothing until well after every answer has arrived.
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await delay(1_000);
       child.stdout.resume();
       assert.equal(await exited, 0, stderr);
       const answers = stdout.trimEnd().split('\n').map((line) => JSON.parse(line));
@@ -1297,7 +1314,7 @@ describe('the script', () => {
       child.stdout.on('data', (d) => { stdout += d; });
       const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n`);
-      while (!quorix.seen.some((s) => s.url === '/mcp')) await new Promise((resolve) => setTimeout(resolve, 10));
+      await waitFor(() => quorix.seen.some((s) => s.url === '/mcp'), { message: 'the request to reach Quorix' });
       const started = Date.now();
       child.kill('SIGTERM');
       assert.equal(await exited, 0);
@@ -1322,7 +1339,7 @@ describe('the script', () => {
       child.stdout.on('data', (d) => { stdout += d; });
       const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
       child.stdin.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
-      while (!stdout.includes('"ok":true') || quorix.seen.filter((s) => s.url === '/mcp').length < 2) await new Promise((resolve) => setTimeout(resolve, 10));
+      await waitFor(() => stdout.includes('"ok":true') && quorix.seen.filter((s) => s.url === '/mcp').length >= 2, { message: 'the first answer and both requests' });
       const started = Date.now();
       child.kill('SIGTERM');
       assert.equal(await exited, 0);
@@ -1342,13 +1359,28 @@ describe('the script', () => {
       const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
       // stdin closes with a request waiting for the stalled token: the drain would wait out its 30 s timeout.
       child.stdin.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n`);
-      while (!quorix.seen.some((s) => s.url === '/v1/oauth/token')) await new Promise((resolve) => setTimeout(resolve, 10));
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await waitFor(() => quorix.seen.some((s) => s.url === '/v1/oauth/token'), { message: 'the token request' });
+      await delay(200);
       const started = Date.now();
       child.kill('SIGTERM');
       assert.equal(await exited, 0);
       assert.ok(Date.now() - started < 3_000, `exited after ${Date.now() - started} ms`);
       assert.equal(stdout, '');
+    } finally {
+      await quorix.close();
+    }
+  });
+
+  it('revokes the startup token even when stdin closes before the token arrives', async () => {
+    const quorix = await localQuorix(() => assert.fail('nothing is relayed'), { tokenDelayMs: 300 });
+    try {
+      // No messages at all: the only token is the one taken at startup, issued after stdin has closed.
+      const { code, stdout, stderr } = await run([], quorix.env, '');
+      assert.equal(code, 0, stderr);
+      assert.equal(stdout, '');
+      assert.equal(quorix.seen.filter((s) => s.url === '/v1/oauth/token').length, 1);
+      assert.equal(quorix.revoked.length, 1, 'the token issued after stdin closed is revoked, not left counted');
+      assert.equal(quorix.revoked[0].get('token'), 'qxat.secret-token');
     } finally {
       await quorix.close();
     }
@@ -1367,7 +1399,7 @@ describe('the script', () => {
       const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
       child.stdin.end(`${Array.from({ length: 4 }, (_, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list' })).join('\n')}\n`);
       // Longer than every bound the bridge used to put on this (5 s, then 5 s more).
-      await new Promise((resolve) => setTimeout(resolve, 11_000));
+      await delay(11_000);
       child.stdout.resume();
       assert.equal(await exited, 0);
       assert.equal(stdout.trimEnd().split('\n').map((line) => JSON.parse(line)).length, 4);

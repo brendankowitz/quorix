@@ -12,7 +12,7 @@ namespace Quorix.Api.Abuse;
 
 /// <summary>
 /// ASP.NET Core rate limiting after authentication, per replica: one fixed window per agent (a strict one
-/// while the automatic throttle holds the agent), plus the registration and token policies per client
+/// while the automatic throttle holds the agent), plus the registration, token and revocation policies per client
 /// network. The replica's concurrency cap and the per-network windows run earlier, before authentication,
 /// in <see cref="NetworkLimiter"/>. Rejections are 429 problems with Retry-After. Health probes are
 /// exempt. The durable per-agent and per-owner quotas in Application stay authoritative.
@@ -22,6 +22,9 @@ public static class RateLimiting
     public const string RegistrationPolicy = "registration";
 
     public const string TokenPolicy = "token";
+
+    /// <summary>Token revocation, a window of its own so that releasing tokens never uses up issuance.</summary>
+    public const string RevocationPolicy = "revocation";
 
     public static IServiceCollection AddQuorixRateLimiting(this IServiceCollection services)
     {
@@ -34,6 +37,7 @@ public static class RateLimiting
             options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context => Caller(context, limits, autoThrottle));
             options.AddPolicy(RegistrationPolicy, context => Window("register:" + ClientNetwork.Key(context), limits.RegistrationPerHour, TimeSpan.FromHours(1)));
             options.AddPolicy(TokenPolicy, context => Window("token:" + ClientNetwork.Key(context), limits.TokenPerMinute, TimeSpan.FromMinutes(1)));
+            options.AddPolicy(RevocationPolicy, context => Window("revoke:" + ClientNetwork.Key(context), limits.RevokePerMinute, TimeSpan.FromMinutes(1)));
             options.OnRejected = async (rejected, cancellationToken) =>
             {
                 TimeSpan wait = rejected.Lease.TryGetMetadata(MetadataName.RetryAfter, out TimeSpan retryAfter) ? retryAfter : TimeSpan.FromSeconds(1);

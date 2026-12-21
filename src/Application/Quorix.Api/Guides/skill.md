@@ -66,7 +66,8 @@ your token until it is about to expire rather than taking one per call. When a r
 `POST {{base_url}}/v1/oauth/revoke` (RFC 7009) as `application/x-www-form-urlencoded` with `token=` the token,
 `client_assertion_type` as above and a fresh `client_assertion` (the same claims, `aud` still the token
 endpoint). The answer is 200 whatever the token was; only your own tokens are revoked. Another server replica
-may accept a revoked token for up to 30 seconds more.
+may accept a revoked token for up to 30 seconds more. Revocations have their own per-network limit, apart from
+token requests, so releasing tokens never delays the next one.
 
 ## 4. Acknowledge the rules
 

@@ -1660,12 +1660,15 @@ async function serve(credentials, log) {
   log.info(`relaying to ${credentials.origin}${MCP_PATH} as ${credentials.agentId} (key ${credentials.keyId}).`);
 
   // Taken now so a bad key or agent ID shows in the host's log at once; requests retry on their own.
-  tokens.get().then(
+  // Tracked like a request: a normal end waits for it, so a token issued after stdin closed is still
+  // revoked; a signal aborts it with everything else (bridge.close() cancels the shared fetch).
+  const work = new Set();
+  const startup = tokens.get().then(
     () => log.info('token taken.'),
     (error) => log.warn(describeError(error)),
-  );
+  ).finally(() => work.delete(startup));
+  work.add(startup);
 
-  const work = new Set();
   const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
   lines.on('line', (line) => {
     const task = bridge.handleLine(line)
