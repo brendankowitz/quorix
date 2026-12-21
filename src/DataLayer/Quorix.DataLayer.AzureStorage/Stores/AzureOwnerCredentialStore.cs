@@ -28,6 +28,7 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
     private const string EmailRow = "email";
     private const string PasskeyPrefix = "pk:";
     private const string SessionPrefix = "s:";
+    private const string GenerationRow = "generation";
     private const int MaxAttempts = 64;
 
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
@@ -172,6 +173,7 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
             ["i"] = Values.Ticks(session.IssuedAt),
             ["x"] = Values.Ticks(session.ExpiresAt),
             ["g"] = session.PasskeyRegistration.ToString("N"),
+            ["e"] = session.Generation.ToString("N"),
         };
         if (await Table.TryAddAsync(row, cancellationToken) is null)
         {
@@ -232,10 +234,12 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
         Registration(row));
 
     private static OwnerSession ReadSession(QxId ownerId, TableEntity row) =>
-        new(ownerId, Hash(row.RowKey, SessionPrefix), Values.Hash(row, "k"), Values.Time(row, "i"), Values.Time(row, "x"), Registration(row));
+        new(ownerId, Hash(row.RowKey, SessionPrefix), Values.Hash(row, "k"), Values.Time(row, "i"), Values.Time(row, "x"), Registration(row), Value(row, "e"));
 
-    private static Guid Registration(TableEntity row) =>
-        Guid.TryParseExact(Values.String(row, "g"), "N", out Guid registration) ? registration : throw new InvalidDataException($"Row {row.RowKey} has no registration value.");
+    private static Guid Registration(TableEntity row) => Value(row, "g");
+
+    private static Guid Value(TableEntity row, string column) =>
+        Guid.TryParseExact(Values.String(row, column), "N", out Guid value) ? value : throw new InvalidDataException($"Row {row.RowKey} has no value in {column}.");
 
     private static ContentHash Hash(string rowKey, string prefix) =>
         ContentHash.TryParse(rowKey[prefix.Length..], out ContentHash hash) ? hash : throw new InvalidDataException($"Row key {rowKey} does not end in a hash.");
@@ -248,6 +252,12 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
     private async Task<bool> IndexedForAnotherAsync(OwnerPasskey passkey, CancellationToken cancellationToken) =>
         await Table.GetAsync(IndexPartition(passkey.CredentialHash), passkey.CredentialHash.Value, cancellationToken) is { } index
         && Values.Id(index, "o") != passkey.OwnerId;
+
+    public async Task<Guid> GetSessionGenerationAsync(QxId ownerId, CancellationToken cancellationToken) =>
+        await Table.GetAsync(StorageKeys.ObjectPartition(ownerId), GenerationRow, cancellationToken) is { } row ? Value(row, "g") : Guid.Empty;
+
+    public Task AdvanceSessionGenerationAsync(QxId ownerId, Guid value, CancellationToken cancellationToken) =>
+        Table.UpsertEntityAsync(new TableEntity(StorageKeys.ObjectPartition(ownerId), GenerationRow) { ["g"] = value.ToString("N") }, TableUpdateMode.Replace, cancellationToken);
 
     private static async Task BackOffAsync(int attempt, CancellationToken cancellationToken)
     {

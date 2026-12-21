@@ -303,9 +303,30 @@ public abstract class OwnerCredentialStoreContract(IStorageFactory factory) : St
         }
     }
 
+    [Fact]
+    public async Task GivenAnOwner_WhenItsSessionGenerationIsAdvanced_ThenOnlyThatOwnerReadsTheLatestValue()
+    {
+        // Arrange
+        QxId owner = Samples.NewId();
+        QxId other = Samples.NewId();
+        Guid first = Guid.NewGuid();
+        Guid second = Guid.NewGuid();
+
+        // Act
+        Guid before = await Store.GetSessionGenerationAsync(owner, Ct);
+        await Store.AdvanceSessionGenerationAsync(owner, first, Ct);
+        await Store.AdvanceSessionGenerationAsync(owner, second, Ct);
+
+        // Assert
+        before.ShouldBe(Guid.Empty);
+        (await Store.GetSessionGenerationAsync(owner, Ct)).ShouldBe(second);
+        (await Store.GetSessionGenerationAsync(other, Ct)).ShouldBe(Guid.Empty);
+        (await Store.ListSessionsAsync(owner, Ct)).ShouldBeEmpty();
+    }
+
     private static OwnerPasskey Passkey(QxId owner) =>
         new(owner, Samples.Hash(Guid.NewGuid().ToString()), "q1.k." + Guid.NewGuid().ToString("N"), 0, Now, Now, Guid.NewGuid());
 
     private static OwnerSession Session(QxId owner, DateTimeOffset expiresAt) =>
-        new(owner, Samples.Hash(Guid.NewGuid().ToString()), Samples.Hash("credential"), Now, expiresAt, Guid.NewGuid());
+        new(owner, Samples.Hash(Guid.NewGuid().ToString()), Samples.Hash("credential"), Now, expiresAt, Guid.NewGuid(), Guid.NewGuid());
 }

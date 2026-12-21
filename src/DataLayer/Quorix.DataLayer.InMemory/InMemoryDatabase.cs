@@ -148,6 +148,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<(QxId Owner, ContentHash Token), OwnerSession> OwnerSessions { get; } = [];
 
+    /// <summary>Each owner's session generation, once advanced.</summary>
+    internal Dictionary<QxId, Guid> OwnerSessionGenerations { get; } = [];
+
     /// <summary>Owners' sealed contact emails.</summary>
     internal Dictionary<QxId, string> OwnerEmails { get; } = [];
 

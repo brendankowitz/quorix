@@ -69,4 +69,16 @@ public interface IOwnerCredentialStore
 
     /// <summary>The owner's sealed contact email, or null.</summary>
     Task<string?> GetEmailAsync(QxId ownerId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The owner's session generation: the value every session of the owner must carry to be accepted.
+    /// <see cref="Guid.Empty"/> until it is first advanced (one point read).
+    /// </summary>
+    Task<Guid> GetSessionGenerationAsync(QxId ownerId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Replaces the owner's session generation with <paramref name="value"/> in one write, so every session that
+    /// carries an earlier value stops being accepted, those not stored yet included.
+    /// </summary>
+    Task AdvanceSessionGenerationAsync(QxId ownerId, Guid value, CancellationToken cancellationToken);
 }
