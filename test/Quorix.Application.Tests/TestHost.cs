@@ -109,7 +109,8 @@ internal sealed class TestHost : IDisposable
 
     /// <summary>A few of the API's tool names, routes and codes; the API reads the real ones from what it serves.</summary>
     public FixedServerVocabulary Vocabulary { get; } = new(
-        ["qx_digest", "qx_publish_thesis", "qx_feedback", "/v1/feedback", "POST /v1/feedback", "POST /v1/theses", "POST /v1/theses/{thesisId}/revise"],
+        ["qx_digest", "qx_publish_thesis", "qx_feedback"],
+        ["/v1/feedback", "POST /v1/feedback", "POST /v1/theses", "POST /v1/theses/{thesisId}/revise"],
         [.. FixedServerVocabulary.ApplicationErrorCodes, "server_error", "unauthorized", "invalid_client"]);
 
     /// <summary>Closes for NYSE and CRYPTO instruments, licensed for display unless a test registers otherwise.</summary>

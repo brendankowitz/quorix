@@ -132,6 +132,10 @@ public sealed class FeedbackEndpointTests : IClassFixture<ApiFactory>
 
         // Act and assert: read from the MCP tool list, the mapped routes and the code constants.
         vocabulary.IsTool("qx_feedback").ShouldBeTrue();
+        vocabulary.IsTool("qx_digest").ShouldBeTrue();
+        vocabulary.IsTool("QX_DIGEST").ShouldBeFalse("MCP tool names match exactly, as tools/call looks them up");
+        vocabulary.IsTool("post /v1/feedback/anonymous").ShouldBeTrue("HTTP methods match ignoring case");
+        vocabulary.IsTool("GET /V1/DEBATES/{TARGETID}").ShouldBeTrue("routing matches paths ignoring case");
         vocabulary.IsTool("qx_publish_thesis").ShouldBeTrue();
         vocabulary.IsTool("POST /v1/feedback/anonymous").ShouldBeTrue();
         vocabulary.IsTool("GET /v1/debates/{targetId}").ShouldBeTrue();
@@ -143,6 +147,7 @@ public sealed class FeedbackEndpointTests : IClassFixture<ApiFactory>
         vocabulary.IsErrorCode(Problems.Codes.RateLimited).ShouldBeTrue();
         vocabulary.IsErrorCode(QxErrorCodes.QuotaExceeded).ShouldBeTrue();
         vocabulary.IsErrorCode("invalid_client").ShouldBeTrue();
+        vocabulary.IsErrorCode("RATE_LIMITED").ShouldBeFalse("codes are written in lower case and match exactly");
         vocabulary.IsErrorCode("five_five_five_one_two_three_four").ShouldBeFalse();
     }
 

@@ -212,6 +212,8 @@ public sealed class FeedbackTests
 
     [Theory]
     [InlineData("context.tool", "555-123-4567")]
+    [InlineData("context.tool", "QX_DIGEST")]
+    [InlineData("context.tool", "Qx_Digest")]
     [InlineData("context.tool", "qx_digest 555 123 4567")]
     [InlineData("context.tool", "POST /v1/feedback/5551234567")]
     [InlineData("context.tool", "qx_digest_5551234567")]
@@ -224,6 +226,7 @@ public sealed class FeedbackTests
     [InlineData("context.error_code", "five_five_five_one_two_three_four")]
     [InlineData("context.error_code", "e5551234567")]
     [InlineData("context.error_code", "Server_Error")]
+    [InlineData("context.error_code", "SERVER_ERROR")]
     public async Task GivenAContextFieldThatIsNotOneOfTheServersOwnStrings_WhenAgentsOfDifferentOwnersOrAnonymousCallersSendIt_ThenItIsRefusedAtThatField(string path, string value)
     {
         // Arrange: these fields are published as they are, so they take only the server's own names and formats.
@@ -257,6 +260,7 @@ public sealed class FeedbackTests
     [InlineData("qx_digest", "f99fd437b6f375dd73337e801bc8f4f6", "server_error")]
     [InlineData("POST /v1/feedback", "4bf92f3577b34da6a3ce929d0e0e4736", "invalid_client")]
     [InlineData("post /v1/feedback", "0123456789abcdef0123456789abcdef", "unauthorized")]
+    [InlineData("POST /V1/FEEDBACK", "0123456789abcdef0123456789abcdee", "server_error")]
     [InlineData("POST /v1/theses/{thesisId}/revise", "00000000000000000000000000000001", "invalid")]
     public async Task GivenTheServersOwnToolsRequestIdsAndCodes_WhenAgentsOfDifferentOwnersSendThem_ThenTheReportIsReceived(string tool, string requestId, string errorCode)
     {

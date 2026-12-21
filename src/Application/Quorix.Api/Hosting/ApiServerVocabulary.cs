@@ -10,8 +10,9 @@ using Quorix.Application.Infrastructure.Pipeline;
 namespace Quorix.Api.Hosting;
 
 /// <summary>
-/// The server's own names, read from what it actually serves: the MCP tool list (<see cref="McpTools.All"/>), the
-/// route templates of every mapped endpoint, alone or after one of its methods (<c>POST /v1/theses</c>,
+/// The server's own names, read from what it actually serves: the MCP tool list (<see cref="McpTools.All"/>, matched
+/// exactly, as <see cref="McpTools.Find"/> does), the route templates of every mapped endpoint (matched ignoring case,
+/// as routing does), alone or after one of its methods (<c>POST /v1/theses</c>,
 /// <c>GET /v1/theses/{id}</c>; parameter constraints and defaults dropped, as the API documents them), and the
 /// error codes of <c>QxErrorCodes</c>, <see cref="Problems.Codes"/> and the OAuth token endpoint. Routes are read
 /// once, on first use, when every endpoint is mapped.
@@ -30,19 +31,19 @@ internal sealed class ApiServerVocabulary(EndpointDataSource endpoints) : IServe
 
     private static FixedServerVocabulary Build(EndpointDataSource endpoints)
     {
-        HashSet<string> tools = [.. McpTools.All.Select(t => t.Name)];
+        List<string> routes = [];
         foreach (RouteEndpoint endpoint in endpoints.Endpoints.OfType<RouteEndpoint>())
         {
             string template = Template(endpoint.RoutePattern);
-            tools.Add(template);
+            routes.Add(template);
             foreach (string method in endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? [])
             {
-                tools.Add(method + " " + template);
+                routes.Add(method + " " + template);
             }
         }
 
         string[] codes = [.. FixedServerVocabulary.ApplicationErrorCodes, .. FixedServerVocabulary.ConstantsOf(typeof(Problems.Codes)), .. OAuthErrors];
-        return new FixedServerVocabulary(tools, codes);
+        return new FixedServerVocabulary(McpTools.All.Select(t => t.Name), routes, codes);
     }
 
     /// <summary>The route as documented: a leading slash, parameters as <c>{name}</c> without constraints.</summary>

@@ -105,7 +105,7 @@ public sealed class ApplicationModule : Module
                         ?? throw new InvalidOperationException("Register an IInstanceIdSource, or QxIdGeneratorOptions with an InstanceId unique among running processes; there is no default.")))
             .As<IQxIdGenerator>()
             .SingleInstance();
-        builder.RegisterInstance(new FixedServerVocabulary([], FixedServerVocabulary.ApplicationErrorCodes)).As<IServerVocabulary>().PreserveExistingDefaults();
+        builder.RegisterInstance(new FixedServerVocabulary([], [], FixedServerVocabulary.ApplicationErrorCodes)).As<IServerVocabulary>().PreserveExistingDefaults();
         builder.RegisterType<HeuristicContentClassifier>().As<IContentClassifier>().SingleInstance();
         builder.Register(c => new EvidenceLinkPolicy(c.ResolveOptional<EvidenceLinkPolicyOptions>() ?? new EvidenceLinkPolicyOptions()))
             .AsSelf()
