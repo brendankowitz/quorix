@@ -92,6 +92,14 @@ public sealed class McpBridgeEndToEndTests
             ["name"] = "qx_propose_strategy",
             ["arguments"] = new JsonObject { ["name"] = "Quality growth", ["kind"] = "growth", ["summary"] = "Own compounders with durable returns on capital.", ["spec"] = "{}" },
         });
+        // The same write again without an operation key, its members in another order: the bridge derives the
+        // key from the tool and its canonical arguments, so Quorix replays the first write.
+        JsonObject repeatedLatest = await stateless.RequestAsync(3, "tools/call", new JsonObject
+        {
+            ["arguments"] = new JsonObject { ["spec"] = "{}", ["summary"] = "Own compounders with durable returns on capital.", ["kind"] = "growth", ["name"] = "Quality growth" },
+            ["name"] = "qx_propose_strategy",
+            ["_meta"] = meta.DeepClone(),
+        });
         (int statelessExitCode, string statelessStderr) = await stateless.CloseAsync();
 
         // Assert
@@ -115,6 +123,9 @@ public sealed class McpBridgeEndToEndTests
         exitCode.ShouldBe(0, stderr);
         listedLatest["result"].ShouldNotBeNull(listedLatest.ToJsonString())["tools"]!.AsArray().Count.ShouldBe(listed["result"]!["tools"]!.AsArray().Count);
         ((int)proposedLatest["result"].ShouldNotBeNull(proposedLatest.ToJsonString())["structuredContent"]!["status"]!).ShouldBe(201, proposedLatest.ToJsonString());
+        JsonNode repeated = repeatedLatest["result"].ShouldNotBeNull(repeatedLatest.ToJsonString())["structuredContent"]!;
+        ((bool?)repeated["replayed"] ?? false).ShouldBeTrue(repeatedLatest.ToJsonString());
+        ((string)repeated["data"]!["node"]!).ShouldBe((string)proposedLatest["result"]!["structuredContent"]!["data"]!["node"]!, "an identical call is the same operation");
         statelessExitCode.ShouldBe(0, statelessStderr);
         stderr.ShouldNotContain(environment["QUORIX_AGENT_KEY"]);
         stderr.ShouldNotContain("qxat.");

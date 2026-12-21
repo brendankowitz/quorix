@@ -415,6 +415,99 @@ export function idKey(id) {
 }
 
 /**
+ * `value` as JSON text in one canonical form: object members sorted by name (UTF-16 code units, as RFC 8785
+ * sorts them), recursively; array order kept; numbers as the exact tokens they arrived as (parseJson). The
+ * same value always gives the same text, however the host ordered its members, so the request Quorix hashes
+ * for idempotency and the operation key derived from it (operationKey) do not depend on member order. Members
+ * whose value has no JSON form (undefined) are left out, as JSON.stringify leaves them out. Throws RangeError
+ * for nesting too deep for the stack.
+ */
+export function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (JSON.isRawJSON(value)) {
+    return value.rawJSON;
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item) ?? 'null').join(',')}]`;
+  }
+  const members = [];
+  for (const name of Object.keys(value).sort()) {
+    const text = canonicalJson(value[name]);
+    if (text !== undefined) {
+      members.push(`${JSON.stringify(name)}:${text}`);
+    }
+  }
+  return `{${members.join(',')}}`;
+}
+
+/**
+ * The operation key the bridge sends for a write tool called without an idempotency_key: derived from the tool
+ * name and its canonical arguments, so exactly the same call made again (a retry after a timeout, a lost
+ * answer, a restarted host) is the same operation, and Quorix returns its first answer instead of writing
+ * twice. 47 characters: "qxb-" and the unpadded base64url SHA-256, inside the server's 1-128 printable ASCII.
+ */
+export function operationKey(toolName, args) {
+  const digest = crypto.createHash('sha256').update(`${JSON.stringify(toolName)}\n${canonicalJson(args ?? {})}`, 'utf8').digest('base64url');
+  return `qxb-${digest}`;
+}
+
+/** A JSON-RPC id as the bridge relays it: a string, or a number (a JSON.rawJSON token from parseJson). */
+function isValidId(id) {
+  return typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id)) || (id !== null && typeof id === 'object' && JSON.isRawJSON(id));
+}
+
+/**
+ * Why `message` is not a JSON-RPC 2.0 message the bridge can relay, or undefined when it is one. A request or
+ * notification has a string method, an id (if any) that is a string or a number, and params (if any) that are
+ * an object or an array; a response has a valid id (null only on an error) and exactly one of result or error.
+ */
+export function envelopeProblem(message) {
+  if (message === null || typeof message !== 'object' || Array.isArray(message) || JSON.isRawJSON(message)) {
+    return 'Each JSON-RPC message must be an object.';
+  }
+  if (message.jsonrpc !== '2.0') {
+    return 'Each JSON-RPC message must have "jsonrpc": "2.0".';
+  }
+  if (Object.hasOwn(message, 'method')) {
+    if (typeof message.method !== 'string' || message.method === '') {
+      return 'A JSON-RPC request\'s "method" must be a non-empty string.';
+    }
+    if (message.id !== undefined && !isValidId(message.id)) {
+      return 'A JSON-RPC request\'s "id" must be a string or a number.';
+    }
+    const { params } = message;
+    if (params !== undefined && (params === null || typeof params !== 'object' || JSON.isRawJSON(params))) {
+      return 'A JSON-RPC request\'s "params" must be an object or an array.';
+    }
+    return undefined;
+  }
+  const hasResult = Object.hasOwn(message, 'result');
+  const hasError = Object.hasOwn(message, 'error');
+  if (hasResult === hasError) {
+    return 'A JSON-RPC message needs a "method", or exactly one of "result" and "error".';
+  }
+  if (!(isValidId(message.id) || (hasError && message.id === null))) {
+    return 'A JSON-RPC response\'s "id" must be a string or a number.';
+  }
+  if (hasError && (message.error === null || typeof message.error !== 'object' || Array.isArray(message.error) || JSON.isRawJSON(message.error))) {
+    return 'A JSON-RPC response\'s "error" must be an object.';
+  }
+  return undefined;
+}
+
+/** An error's message as text, for a log line, whatever was thrown: never throws itself. */
+export function describeError(error) {
+  try {
+    const text = error instanceof Error ? error.message : String(error);
+    return text === '' ? 'unknown error' : text;
+  } catch {
+    return 'unknown error';
+  }
+}
+
+/**
  * An operation key the bridge accepts: 1 to 128 printable ASCII characters, starting and ending with a visible
  * one. The server allows spaces at either end, but an HTTP header loses them, and a key that does not survive
  * as sent would not match its retry.
@@ -601,8 +694,8 @@ const NAMED_BY = {
 
 /**
  * The argument the bridge adds to every tool the server does not mark read-only: an operation key chosen by
- * the caller, which the bridge sends as the Idempotency-Key header instead of a fresh one. Unlike the
- * bridge's own keys it survives the host's retries, so a write whose answer was lost can be repeated safely.
+ * the caller, which the bridge sends as the Idempotency-Key header instead of the one it derives from the
+ * call (operationKey). Without it, exactly the same call is the same operation; with a new key, it is a new one.
  */
 export const IDEMPOTENCY_ARGUMENT = 'idempotency_key';
 
@@ -612,9 +705,10 @@ const IDEMPOTENCY_PROPERTY = Object.freeze({
   maxLength: 128,
   pattern: '^[!-~]([ -~]*[!-~])?$',
   description:
-    'Optional, added by the local Quorix bridge: a key you choose for this write (1 to 128 printable ASCII characters, no spaces at either end). '
-    + 'If the call fails without a clear answer (a timeout or a lost connection), repeat exactly the same call with the same key: '
-    + 'Quorix returns the first result instead of writing twice. Use a new key for every new write.',
+    'Optional, added by the local Quorix bridge: the operation key of this write (1 to 128 printable ASCII characters, no spaces at either end). '
+    + 'Without it, the bridge derives the key from the tool and its arguments, so repeating exactly the same call within 24 hours '
+    + 'returns the first answer instead of writing twice: that is the safe retry after a timeout or a lost connection. '
+    + 'Pass a new key only to make the same write again on purpose, or to try again after changing what made Quorix refuse it.',
 });
 
 /** A header value as MCP mirrors it: as is when it is visible ASCII, otherwise =?base64?…?= of its UTF-8. */
@@ -626,7 +720,7 @@ export function headerValue(value) {
 const KEY_META = 'markets.quorix/idempotency_key';
 
 function retryAdvice(idempotencyKey) {
-  return `If you are not sure the call took effect, repeat it with the same arguments and "${IDEMPOTENCY_ARGUMENT}": "${idempotencyKey}": Quorix then returns the first result instead of writing twice.`;
+  return `If you are not sure the call took effect, repeat it with the same arguments and "${IDEMPOTENCY_ARGUMENT}": ${JSON.stringify(idempotencyKey)}: Quorix then returns the first result instead of writing twice.`;
 }
 
 function withAdvice(text, idempotencyKey) {
@@ -660,7 +754,12 @@ export function objectSchemas(schema, depth = 0, found = []) {
 }
 
 function isRequest(message) {
-  return typeof message?.method === 'string' && message.id !== undefined && message.id !== null;
+  return typeof message?.method === 'string' && isValidId(message.id);
+}
+
+/** What a log line calls a message: its method, or "response". */
+function labelOf(message) {
+  return typeof message?.method === 'string' ? message.method : 'response';
 }
 
 /**
@@ -687,6 +786,7 @@ export class Bridge {
   #streamController = undefined;
   #streamStarted = false;
   #closed = false;
+  #closing = undefined;
 
   constructor({ credentials, tokens, send, log, fetchImpl = fetch }) {
     this.#credentials = credentials;
@@ -736,12 +836,16 @@ export class Bridge {
    * them); anything else the server sends meanwhile goes to the host at once.
    */
   async handleMessage(message, reply = (answer) => this.#send(answer)) {
-    // A bare number arrives as a JSON.rawJSON object (parseJson), which is not a message either.
-    if (message === null || typeof message !== 'object' || Array.isArray(message) || JSON.isRawJSON(message)) {
-      reply({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Each JSON-RPC message must be an object.' } });
+    // Checked before anything reads the message, so no odd value reaches a log line, a header or Quorix. A
+    // bare number arrives as a JSON.rawJSON object (parseJson), which is not a message either.
+    const problem = envelopeProblem(message);
+    if (problem !== undefined) {
+      const id = message !== null && typeof message === 'object' && isValidId(message.id) ? message.id : null;
+      this.#log.warn(`refused a malformed message: ${problem}`);
+      reply({ jsonrpc: '2.0', id, error: { code: -32600, message: problem } });
       return;
     }
-    if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
+    if (message.method === 'notifications/cancelled' && isPlainObject(message.params) && message.params.requestId !== undefined) {
       // Stateless servers cannot match the notification to the other HTTP request; aborting it ends the work,
       // or keeps a request that is still waiting from being sent at all.
       this.#inflight.get(idKey(message.params.requestId))?.abort();
@@ -762,16 +866,17 @@ export class Bridge {
       });
     }
 
+    const label = `${labelOf(message)}${key !== undefined ? ` ${key}` : ''}`;
     let idempotencyKey;
     try {
       await previous;
       if (controller.signal.aborted) {
-        this.#log.debug(`${message.method} ${key}: cancelled before it was sent.`);
+        this.#log.debug(`${label}: cancelled before it was sent.`);
         return;
       }
       const prepared = this.#prepare(message);
       idempotencyKey = prepared.idempotencyKey;
-      const answered = await this.#relay(prepared.message, controller.signal, idempotencyKey, reply);
+      const answered = await this.#relay(prepared.message, prepared.body, controller.signal, idempotencyKey, reply);
       if (key !== undefined && !answered) {
         throw new BridgeError('Quorix closed the response without answering this request.');
       }
@@ -781,11 +886,11 @@ export class Bridge {
     } catch (error) {
       if (controller.signal.aborted) {
         // Cancelled by the host (which expects no answer) or abandoned at shutdown.
-        this.#log.debug(`${message.method ?? 'response'}${key !== undefined ? ` ${key}` : ''}: cancelled.`);
+        this.#log.debug(`${label}: cancelled.`);
         return;
       }
-      const failure = error instanceof BridgeError ? error : new BridgeError(`The bridge failed: ${error?.message ?? error}`);
-      this.#log.warn(`${message.method ?? 'response'}${key !== undefined ? ` ${key}` : ''}: ${failure.message}`);
+      const failure = error instanceof BridgeError ? error : new BridgeError(`The bridge failed: ${describeError(error)}`);
+      this.#log.warn(`${label}: ${failure.message}`);
       if (key !== undefined) {
         reply(this.#errorReply(message, failure, idempotencyKey));
       }
@@ -797,8 +902,13 @@ export class Bridge {
     }
   }
 
-  /** Stops the GET stream, ends any session and abandons requests still waiting. */
-  async close() {
+  /** Stops the GET stream, ends any session and abandons requests still waiting. Calling it again waits for the first call. */
+  close() {
+    this.#closing ??= this.#close();
+    return this.#closing;
+  }
+
+  async #close() {
     this.#closed = true;
     this.#streamController?.abort();
     for (const controller of this.#inflight.values()) {
@@ -821,35 +931,57 @@ export class Bridge {
   }
 
   /**
-   * The message to send and its Idempotency-Key. A tools/call that carries the bridge's idempotency_key
-   * argument sends that key, and the argument is removed (the server's tool does not declare it); any other
-   * message gets a fresh key.
+   * The message to send, its body and its Idempotency-Key. The body is the message as canonical JSON, so the
+   * same call is the same bytes whatever order the host wrote its members in. A tools/call that carries the
+   * bridge's idempotency_key argument sends that key, and the argument is removed (the server's tool does not
+   * declare it); any other call of a tool not known to be read-only sends the key derived from its name and
+   * arguments (operationKey); every other message gets a fresh key. Everything here happens before sending,
+   * so a failure is reported as one that wrote nothing.
    */
   #prepare(message) {
-    const args = message.params?.arguments;
-    if (message.method !== 'tools/call'
-      || args === null || typeof args !== 'object' || Array.isArray(args)
-      || !Object.hasOwn(args, IDEMPOTENCY_ARGUMENT)
-      || this.#toolsWithOwnKeyArgument.has(message.params.name)) {
-      return { message, idempotencyKey: crypto.randomUUID() };
+    let outgoing = message;
+    let chosen;
+    if (message.method === 'tools/call') {
+      const { params } = message;
+      if (!isPlainObject(params) || typeof params.name !== 'string' || (params.arguments !== undefined && !isPlainObject(params.arguments))) {
+        throw new BridgeError('tools/call needs params with a string "name" and, if any, an object of "arguments".', undefined, { code: -32602, sent: false });
+      }
+      const args = params.arguments;
+      if (args !== undefined && Object.hasOwn(args, IDEMPOTENCY_ARGUMENT) && !this.#toolsWithOwnKeyArgument.has(params.name)) {
+        const { [IDEMPOTENCY_ARGUMENT]: key, ...rest } = args;
+        if (!isValidIdempotencyKey(key)) {
+          throw new BridgeError(
+            `${IDEMPOTENCY_ARGUMENT} must be 1 to 128 printable ASCII characters, without spaces at either end.`,
+            undefined,
+            { code: -32602, sent: false },
+          );
+        }
+        chosen = key;
+        outgoing = { ...message, params: { ...params, arguments: rest } };
+      }
     }
-    const { [IDEMPOTENCY_ARGUMENT]: chosen, ...rest } = args;
-    if (!isValidIdempotencyKey(chosen)) {
-      throw new BridgeError(
-        `${IDEMPOTENCY_ARGUMENT} must be 1 to 128 printable ASCII characters, without spaces at either end.`,
-        undefined,
-        { code: -32602, sent: false },
-      );
+    let text;
+    try {
+      text = canonicalJson(outgoing);
+    } catch (error) {
+      throw new BridgeError(`The bridge cannot relay this message: ${describeError(error)}.`, undefined, { code: -32600, sent: false });
     }
-    return { message: { ...message, params: { ...message.params, arguments: rest } }, idempotencyKey: chosen };
+    const idempotencyKey = chosen
+      ?? (this.#isWrite(outgoing) ? operationKey(outgoing.params.name, outgoing.params.arguments) : crypto.randomUUID());
+    return { message: outgoing, body: Buffer.from(text, 'utf8'), idempotencyKey };
+  }
+
+  /** A tools/call of a tool not known to be read-only: one that may write, and so runs under its operation key. */
+  #isWrite(message) {
+    return message.method === 'tools/call' && isPlainObject(message.params) && !this.#readOnlyTools.has(message.params.name);
   }
 
   /**
-   * True when a failed call should name its operation key: a tools/call of a tool not known to be read-only.
-   * One rule for every failure, whatever its cause, so no outcome that may have committed loses the key.
+   * True when a failed call should name its operation key: a write (#isWrite) whose key is known. One rule for
+   * every failure, whatever its cause, so no outcome that may have committed loses the key.
    */
   #namesKey(message, idempotencyKey) {
-    return message.method === 'tools/call' && idempotencyKey !== undefined && !this.#readOnlyTools.has(message.params?.name);
+    return idempotencyKey !== undefined && this.#isWrite(message);
   }
 
   /** The JSON-RPC error for a failed host request. A write tool's error says how to repeat the call safely. */
@@ -875,22 +1007,27 @@ export class Bridge {
     if (!this.#namesKey(message, idempotencyKey)) {
       return;
     }
-    if (answer.error !== null && typeof answer.error === 'object') {
+    if (Object.hasOwn(answer, 'error')) {
+      if (!isPlainObject(answer.error)) {
+        // Not an error object: replaced by one that says what happened and keeps the key.
+        answer.error = { code: BRIDGE_ERROR, message: withAdvice('Quorix answered with a malformed error', idempotencyKey), data: { idempotency_key: idempotencyKey } };
+        return;
+      }
       const { data } = answer.error;
       if (data === undefined || data === null) {
         answer.error.data = { idempotency_key: idempotencyKey };
       } else if (typeof data === 'object' && !Array.isArray(data) && !JSON.isRawJSON(data)) {
         data.idempotency_key = idempotencyKey;
-      } else if (typeof answer.error.message === 'string') {
-        answer.error.message = withAdvice(answer.error.message, idempotencyKey);
+      } else {
+        answer.error.message = withAdvice(typeof answer.error.message === 'string' ? answer.error.message : 'Quorix answered with an error', idempotencyKey);
       }
       return;
     }
     const result = answer.result;
-    if (result !== null && typeof result === 'object' && result.isError === true) {
-      const meta = result._meta !== null && typeof result._meta === 'object' && !Array.isArray(result._meta) ? result._meta : {};
+    if (isPlainObject(result) && result.isError === true) {
+      const meta = isPlainObject(result._meta) ? result._meta : {};
       result._meta = { ...meta, [KEY_META]: idempotencyKey };
-      const note = { type: 'text', text: `Quorix MCP bridge: this call was sent with ${IDEMPOTENCY_ARGUMENT} "${idempotencyKey}". ${retryAdvice(idempotencyKey)}` };
+      const note = { type: 'text', text: `Quorix MCP bridge: this call was sent with ${IDEMPOTENCY_ARGUMENT} ${JSON.stringify(idempotencyKey)}. ${retryAdvice(idempotencyKey)}` };
       result.content = Array.isArray(result.content) ? [...result.content, note] : [note];
     }
   }
@@ -936,8 +1073,7 @@ export class Bridge {
    * Sends one message; true when the host request got its answer (always true for notifications and
    * responses). The answer goes to `reply`; other messages from the server go to the host.
    */
-  async #relay(message, signal, idempotencyKey, reply) {
-    const body = Buffer.from(JSON.stringify(message), 'utf8');
+  async #relay(message, body, signal, idempotencyKey, reply) {
     const response = await signedPost({
       credentials: this.#credentials,
       tokens: this.#tokens,
@@ -948,7 +1084,7 @@ export class Bridge {
       idempotencyKey,
       fetchImpl: this.#fetch,
     });
-    const label = message.method ?? 'response';
+    const label = labelOf(message);
     this.#log.debug(`${label} -> ${response.status}`);
 
     if (message.method === 'initialize') {
@@ -961,7 +1097,7 @@ export class Bridge {
     const wanted = isRequest(message) ? idKey(message.id) : undefined;
     let answered = wanted === undefined;
     const deliver = (incoming) => {
-      if (wanted !== undefined && !answered && !('method' in incoming) && 'id' in incoming && idKey(incoming.id) === wanted) {
+      if (wanted !== undefined && !answered && !Object.hasOwn(incoming, 'method') && Object.hasOwn(incoming, 'id') && idKey(incoming.id) === wanted) {
         answered = true;
         this.#noteAnswer(message, incoming);
         this.#annotateFailure(message, incoming, idempotencyKey);
@@ -990,7 +1126,7 @@ export class Bridge {
           throw error;
         }
         // The host has its answer already; a second one would contradict it.
-        this.#log.warn(`${label}: the stream ended badly after the answer was delivered: ${error.message}`);
+        this.#log.warn(`${label}: the stream ended badly after the answer was delivered: ${describeError(error)}`);
       }
       return answered;
     }
@@ -1002,7 +1138,7 @@ export class Bridge {
       } catch {
         parsed = undefined;
       }
-      const replies = (Array.isArray(parsed) ? parsed : [parsed]).filter((m) => m && typeof m === 'object' && m.jsonrpc === '2.0');
+      const replies = (Array.isArray(parsed) ? parsed : [parsed]).filter((m) => isPlainObject(m) && m.jsonrpc === '2.0');
       if (replies.length > 0) {
         // A JSON-RPC answer, even on a 4xx (the SDK answers some refusals that way): relay it, addressed to this request.
         for (const incoming of replies) {
@@ -1066,14 +1202,20 @@ export class Bridge {
         if (event.event !== 'message') {
           continue;
         }
-        let message;
+        let parsed;
         try {
-          message = parseJson(event.data);
+          parsed = parseJson(event.data);
         } catch {
           this.#log.warn('Quorix sent an event that is not JSON; it was dropped.');
           continue;
         }
-        deliver(message);
+        for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
+          if (isPlainObject(message)) {
+            deliver(message);
+          } else {
+            this.#log.warn('Quorix sent an event that is not a JSON-RPC message; it was dropped.');
+          }
+        }
       }
     };
     try {
@@ -1099,7 +1241,7 @@ export class Bridge {
       return;
     }
     this.#streamStarted = true;
-    this.#listen().catch((error) => this.#log.warn(`server stream: ${error.message}`));
+    this.#listen().catch((error) => this.#log.warn(`server stream: ${describeError(error)}`));
   }
 
   async #listen() {
@@ -1148,7 +1290,7 @@ export class Bridge {
         if (this.#closed) {
           return;
         }
-        this.#log.warn(`server stream: ${error.message}`);
+        this.#log.warn(`server stream: ${describeError(error)}`);
       }
       if (!this.#closed) {
         await sleep(delay);
@@ -1166,7 +1308,13 @@ function sleep(ms) {
 // ---------------------------------------------------------------------------------------------------------
 
 function makeLog(debug) {
-  const write = (level, text) => process.stderr.write(`[quorix-mcp-bridge] ${level}: ${text}\n`);
+  const write = (level, text) => {
+    try {
+      process.stderr.write(`[quorix-mcp-bridge] ${level}: ${text}\n`);
+    } catch {
+      // A log line is never worth the bridge: stderr may be closed.
+    }
+  };
   return {
     info: (text) => write('info', text),
     warn: (text) => write('warn', text),
@@ -1174,41 +1322,89 @@ function makeLog(debug) {
   };
 }
 
+/** How long, after stdin closes, the bridge waits for requests already read: the longest one may take. */
+const DRAIN_LIMIT_MS = POST_TIMEOUT_MS + 2 * TOKEN_TIMEOUT_MS + 5_000;
+
+/** How long requests abandoned at shutdown, and the last stdout write, get to finish. */
+const SHUTDOWN_GRACE_MS = 5_000;
+
+/** Resolves when every task in `tasks` has settled, or after `ms`, whichever comes first. */
+function settled(tasks, ms) {
+  return Promise.race([Promise.allSettled([...tasks]), sleep(ms)]);
+}
+
+/**
+ * Runs the bridge on stdio until the host is done with it. When stdin closes, every request already read is
+ * answered (or times out) and every answer is written out before the process ends; on SIGINT or SIGTERM,
+ * requests still waiting are abandoned (the host stops waiting for them) and what was written is flushed. The
+ * process then ends on its own, with nothing left to run, rather than by process.exit, which would drop
+ * output still queued for a slow reader.
+ */
 async function serve(credentials, log) {
   const tokens = new TokenSource(credentials);
-  const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+  let flushed = Promise.resolve();
+  const send = (message) => {
+    let text;
+    try {
+      text = `${JSON.stringify(message)}\n`;
+    } catch (error) {
+      log.warn(`could not write an answer: ${describeError(error)}`);
+      return;
+    }
+    // Writes complete in order, so the last one's callback means everything before it is out too.
+    flushed = new Promise((resolve) => {
+      try {
+        process.stdout.write(text, () => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  };
   const bridge = new Bridge({ credentials, tokens, send, log });
   log.info(`relaying to ${credentials.origin}${MCP_PATH} as ${credentials.agentId} (key ${credentials.keyId}).`);
 
   // Taken now so a bad key or agent ID shows in the host's log at once; requests retry on their own.
   tokens.get().then(
     () => log.info('token taken.'),
-    (error) => log.warn(error.message),
+    (error) => log.warn(describeError(error)),
   );
 
+  const work = new Set();
   const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
   lines.on('line', (line) => {
-    bridge.handleLine(line);
+    const task = bridge.handleLine(line)
+      .catch((error) => log.warn(`unexpected failure: ${describeError(error)}`))
+      .finally(() => work.delete(task));
+    work.add(task);
   });
 
   let stopping = false;
-  const stop = async (code) => {
+  const stop = async ({ abandon }) => {
     if (stopping) {
+      if (abandon) {
+        // A second signal: the host wants the process gone now.
+        process.exit(process.exitCode ?? 0);
+      }
       return;
     }
     stopping = true;
-    // A request already sent may still be writing: give it a moment to answer before abandoning it.
-    const deadline = Date.now() + 5_000;
-    while (bridge.pending > 0 && Date.now() < deadline) {
-      await sleep(50);
+    lines.close();
+    process.stdin.destroy();
+    if (!abandon) {
+      await settled(work, DRAIN_LIMIT_MS);
     }
     await bridge.close();
-    process.exit(code);
+    await settled(work, SHUTDOWN_GRACE_MS);
+    await Promise.race([flushed, sleep(SHUTDOWN_GRACE_MS)]);
+    process.exitCode ??= 0;
+    // Nothing should be left running; if something is, it does not keep the bridge alive for long.
+    setTimeout(() => process.exit(), SHUTDOWN_GRACE_MS).unref();
   };
-  lines.on('close', () => stop(0));
-  process.on('SIGINT', () => stop(0));
-  process.on('SIGTERM', () => stop(0));
-  process.stdout.on('error', () => stop(0));
+  lines.on('close', () => stop({ abandon: false }));
+  process.on('SIGINT', () => stop({ abandon: true }));
+  process.on('SIGTERM', () => stop({ abandon: true }));
+  // The host closed its end of stdout: no answer can reach it any more.
+  process.stdout.on('error', () => stop({ abandon: true }));
 }
 
 /** Sends one MCP request through a Bridge and returns its answer. */
@@ -1255,7 +1451,7 @@ async function check(credentials, log) {
     return 0;
   } catch (error) {
     await bridge.close();
-    log.warn(error.message);
+    log.warn(describeError(error));
     out('FAILED: see the message above.');
     return 1;
   }
@@ -1284,7 +1480,7 @@ async function ackRules(credentials, log) {
     process.stdout.write(`Acknowledged rules version ${rules.version} (sha256 ${rules.sha256}).\n`);
     return 0;
   } catch (error) {
-    log.warn(error.message);
+    log.warn(describeError(error));
     return 1;
   }
 }
@@ -1310,7 +1506,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   try {
     credentials = loadCredentials(settings, log.warn);
   } catch (error) {
-    log.warn(error.message);
+    log.warn(describeError(error));
     return 2;
   }
   if (settings.mode === 'check') {
@@ -1339,9 +1535,25 @@ if (invokedDirectly()) {
     process.stderr.write(`[quorix-mcp-bridge] Node.js 22 or later is required; this is ${process.version}.\n`);
     process.exit(2);
   }
-  main().then((code) => {
-    if (code !== undefined) {
-      process.exitCode = code;
+  // Nothing that fails in the background may end the bridge (Node ends the process on an unhandled rejection),
+  // and a closed stderr may not either.
+  process.stderr.on('error', () => {});
+  process.on('unhandledRejection', (error) => {
+    try {
+      process.stderr.write(`[quorix-mcp-bridge] warn: unexpected failure: ${describeError(error)}\n`);
+    } catch {
+      // stderr is gone; there is nowhere to say it.
     }
   });
+  main().then(
+    (code) => {
+      if (code !== undefined) {
+        process.exitCode = code;
+      }
+    },
+    (error) => {
+      process.stderr.write(`[quorix-mcp-bridge] ${describeError(error)}\n`);
+      process.exitCode = 1;
+    },
+  );
 }

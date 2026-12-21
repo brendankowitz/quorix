@@ -18,9 +18,13 @@ import {
   SseParser,
   TokenSource,
   clientAssertion,
+  canonicalJson,
   contentDigest,
+  describeError,
+  envelopeProblem,
   headerValue,
   loadPrivateKey,
+  operationKey,
   parseArgs,
   parseJson,
   parseOrigin,
@@ -358,7 +362,7 @@ describe('Bridge', () => {
   it('answers a JSON-RPC error with the server\'s reason when Quorix still refuses after renewing', async () => {
     const problem = { status: 400, code: 'signature_invalid', detail: 'The signature does not verify; check the covered components and the target URI.' };
     const { bridge, sent } = bridgeWith(() => new Response(JSON.stringify(problem), { status: 400, headers: { 'content-type': 'application/problem+json' } }));
-    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: {} }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'qx_whoami' } }));
     assert.equal(sent.length, 1);
     assert.equal(sent[0].id, 3);
     assert.equal(sent[0].error.code, BRIDGE_ERROR);
@@ -415,7 +419,7 @@ describe('Bridge', () => {
       signal = call.signal;
       return new Promise((_, reject) => call.signal.addEventListener('abort', () => reject(call.signal.reason)));
     });
-    const slow = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 'slow', method: 'tools/call', params: {} }));
+    const slow = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 'slow', method: 'tools/call', params: { name: 'qx_whoami' } }));
     while (!signal) await new Promise((r) => setImmediate(r));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'slow' } }));
     await slow;
@@ -687,19 +691,70 @@ describe('Bridge operation keys', () => {
     assert.deepEqual(renewed.map((c) => c.headers['Idempotency-Key']), ['op-after_renewal', 'op-after_renewal']);
   });
 
-  it('names a key it chose itself, and none for a read-only tool or a failure before sending', async () => {
+  it('names the key it derived, and none for a read-only tool or a failure before sending', async () => {
     const { bridge, sent } = server(() => Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } })));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name: 'x' } } }));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'qx_whoami', arguments: {} } }));
     const [write, read] = sent.slice(1);
-    assert.match(write.error.message, /"idempotency_key": "[0-9a-f-]{36}"/);
-    assert.match(write.error.data.idempotency_key, /^[0-9a-f-]{36}$/);
+    const derived = operationKey('qx_propose_strategy', { name: 'x' });
+    assert.ok(write.error.message.includes(`"idempotency_key": "${derived}"`), write.error.message);
+    assert.equal(write.error.data.idempotency_key, derived);
     assert.ok(!JSON.stringify(read).includes('idempotency_key'));
 
     const noToken = bridgeWith(() => assert.fail('nothing is sent'), { tokenAnswers: [json({ error: 'invalid_client', error_description: 'no' }, 401)] });
     await noToken.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: {} } }));
     assert.ok(!JSON.stringify(noToken.sent).includes('idempotency_key'), 'a call never sent did not commit');
+  });
+
+  it('derives the key from the tool and its canonical arguments, so an identical retry replays and a new key writes again', async () => {
+    const { bridge, mcpCalls } = server((call, message) => json({ jsonrpc: '2.0', id: message.id, result: {} }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const lines = [
+      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"qx_propose_strategy","arguments":{"name":"x","legs":[{"qty":1.50,"side":"buy"},{"side":"sell","qty":2}]}}}',
+      '{"params":{"arguments":{"legs":[{"side":"buy","qty":1.50},{"qty":2,"side":"sell"}],"name":"x"},"name":"qx_propose_strategy"},"method":"tools/call","id":3,"jsonrpc":"2.0"}',
+      '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"qx_propose_strategy","arguments":{"name":"x","legs":[{"side":"sell","qty":2},{"side":"buy","qty":1.50}]}}}',
+      '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"qx_propose_strategy","arguments":{"name":"x","legs":[{"qty":1.5,"side":"buy"},{"side":"sell","qty":2}]}}}',
+      '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"qx_propose_strategy","arguments":{"name":"x","legs":[{"qty":1.50,"side":"buy"},{"side":"sell","qty":2}],"idempotency_key":"again"}}}',
+      '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"qx_whoami","arguments":{"b":1,"a":2}}}',
+    ];
+    for (const line of lines) await bridge.handleLine(line);
+    const [first, reordered, legsSwapped, otherNumber, chosen, read] = mcpCalls().slice(1);
+    const argumentsText = (call) => /"arguments":(\{.*\}),"name"/.exec(call.body.toString())[1];
+    const key = first.headers['Idempotency-Key'];
+    assert.match(key, /^qxb-[A-Za-z0-9_-]{43}$/);
+    assert.equal(key.length, 47);
+    assert.equal(key, operationKey('qx_propose_strategy', parseJson('{"name":"x","legs":[{"qty":1.50,"side":"buy"},{"side":"sell","qty":2}]}')));
+    assert.equal(reordered.headers['Idempotency-Key'], key, 'member order does not matter');
+    assert.equal(argumentsText(reordered), argumentsText(first), 'and the arguments sent are the same bytes');
+    assert.equal(argumentsText(first), '{"legs":[{"qty":1.50,"side":"buy"},{"qty":2,"side":"sell"}],"name":"x"}');
+    assert.notEqual(legsSwapped.headers['Idempotency-Key'], key, 'array order matters');
+    assert.notEqual(otherNumber.headers['Idempotency-Key'], key, 'numbers are compared as written');
+    assert.equal(chosen.headers['Idempotency-Key'], 'again', 'a key of the caller\'s own makes it a new operation');
+    assert.equal(argumentsText(chosen), argumentsText(first));
+    assert.match(read.headers['Idempotency-Key'], /^[0-9a-f-]{36}$/, 'a read-only tool gets a fresh key');
+    assert.equal(argumentsText(read), '{"a":2,"b":1}');
+    for (const call of mcpCalls().slice(1)) assertSigned(call);
+  });
+
+  it('derives the key before tools/list too, treating every tool as one that may write', async () => {
+    const { bridge, mcpCalls } = server((call, message) => json({ jsonrpc: '2.0', id: message.id, result: {} }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_whoami' } }));
+    assert.equal(mcpCalls()[0].headers['Idempotency-Key'], operationKey('qx_whoami', {}));
+  });
+
+  it('quotes the key in its advice as JSON, whatever characters it holds', async () => {
+    const key = 'say "hi" \\ ok';
+    const { bridge, sent } = server((call, message) => (message.params.arguments.name === 'tool'
+      ? json({ jsonrpc: '2.0', id: message.id, result: { content: [], isError: true } })
+      : Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }))));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name: 'net', idempotency_key: key } } }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name: 'tool', idempotency_key: key } } }));
+    const quoted = `"idempotency_key": ${JSON.stringify(key)}`;
+    assert.ok(sent[1].error.message.includes(quoted), sent[1].error.message);
+    assert.ok(sent[2].result.content[0].text.includes(quoted), sent[2].result.content[0].text);
+    assert.equal(sent[2].result._meta['markets.quorix/idempotency_key'], key);
   });
 
   it('refuses empty, blank and space-padded keys before signing anything', async () => {
@@ -740,6 +795,109 @@ describe('Bridge operation keys', () => {
 });
 
 // ------------------------------------------------------------------------------------------------------
+// Canonical JSON and malformed input
+// ------------------------------------------------------------------------------------------------------
+
+describe('canonicalJson', () => {
+  it('sorts members recursively, keeps array order and every number token as written', () => {
+    const value = parseJson('{"b":[{"z":1,"y":[3,1]},2],"a":{"d":12345678901234567890,"c":1.10e2},"\u00e9":-0,"10":true,"2":null,"__proto__":"kept"}');
+    assert.equal(canonicalJson(value), '{"10":true,"2":null,"__proto__":"kept","a":{"c":1.10e2,"d":12345678901234567890},"b":[{"y":[3,1],"z":1},2],"\u00e9":-0}');
+    assert.equal(canonicalJson(parseJson('"x\\u2028"')), JSON.stringify('x\u2028'));
+    assert.equal(canonicalJson({ a: undefined, b: [undefined, 1] }), '{"b":[null,1]}');
+  });
+
+  it('gives the same key for the same call however it is written, and another for other arguments', () => {
+    assert.equal(operationKey('t', parseJson('{"a":1,"b":{"c":2,"d":3}}')), operationKey('t', parseJson('{"b":{"d":3,"c":2},"a":1}')));
+    assert.notEqual(operationKey('t', { a: 1 }), operationKey('u', { a: 1 }));
+    assert.notEqual(operationKey('t', parseJson('{"a":1}')), operationKey('t', parseJson('{"a":1.0}')));
+    assert.equal(operationKey('t', undefined), operationKey('t', {}), 'absent arguments are {} to the server');
+  });
+});
+
+describe('Bridge malformed input', () => {
+  const malformed = [
+    ['{"jsonrpc":"2.0","id":1,"method":5}', 1],
+    ['{"jsonrpc":"2.0","id":1,"method":""}', 1],
+    ['{"jsonrpc":"2.0","id":1,"method":{"toString":"x"}}', 1],
+    ['{"jsonrpc":"2.0","id":null,"method":"tools/list"}', null],
+    ['{"jsonrpc":"2.0","id":{"a":1},"method":"tools/list"}', null],
+    ['{"jsonrpc":"2.0","id":true,"method":"tools/list"}', null],
+    ['{"jsonrpc":"2.0","id":[1],"method":"tools/list"}', null],
+    ['{"jsonrpc":"2.0","id":"p","method":"tools/list","params":"x"}', 'p'],
+    ['{"jsonrpc":"2.0","id":"p","method":"tools/list","params":5}', 'p'],
+    ['{"jsonrpc":"2.0","id":"p","method":"tools/list","params":null}', 'p'],
+    ['{"id":2,"method":"tools/list"}', 2],
+    ['{"jsonrpc":"1.0","id":2,"method":"tools/list"}', 2],
+    ['{"jsonrpc":"2.0","id":3,"result":{},"error":{"code":1,"message":"m"}}', 3],
+    ['{"jsonrpc":"2.0","id":3}', 3],
+    ['{"jsonrpc":"2.0","id":{},"result":{}}', null],
+    ['{"jsonrpc":"2.0","id":null,"result":{}}', null],
+    ['{"jsonrpc":"2.0","id":4,"error":"bad"}', 4],
+    ['"text"', null],
+    ['7', null],
+    ['null', null],
+  ];
+
+  it('refuses a malformed envelope with -32600 before logging it as a request or sending anything', async () => {
+    const logged = [];
+    const sent = [];
+    const fake = fakeFetch(() => assert.fail('nothing is sent'));
+    const creds = credentials();
+    const log = { info() {}, warn: (text) => logged.push(text), debug: (text) => logged.push(text) };
+    const bridge = new Bridge({ credentials: creds, tokens: new TokenSource(creds, { fetchImpl: fake.fetchImpl }), send: (m) => sent.push(JSON.parse(JSON.stringify(m))), log, fetchImpl: fake.fetchImpl });
+    for (const [line] of malformed) await bridge.handleLine(line);
+    assert.equal(fake.calls.length, 0, 'no token is taken and nothing is sent');
+    assert.deepEqual(sent.map((m) => m.error.code), malformed.map(() => -32600));
+    assert.deepEqual(sent.map((m) => m.id), malformed.map(([, id]) => id), 'the id is echoed only when it is a valid one');
+    for (const reply of sent) assert.equal(reply.jsonrpc, '2.0');
+    assert.ok(logged.every((text) => text.startsWith('refused a malformed message')), logged.join('\n'));
+    assert.equal(envelopeProblem({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: [] }), undefined, 'params may be an array');
+    assert.equal(envelopeProblem({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'x' } }), undefined, 'an error may answer an unknown id');
+  });
+
+  it('refuses a tools/call without a string name or with arguments that are not an object, before sending', async () => {
+    const { bridge, sent, calls } = bridgeWith(() => assert.fail('nothing is sent'));
+    const params = [[], { name: 5 }, { arguments: {} }, { name: 't', arguments: [] }, { name: 't', arguments: 'x' }, { name: 't', arguments: null }];
+    for (const [index, p] of params.entries()) {
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: index, method: 'tools/call', params: p }));
+    }
+    assert.equal(calls.length, 0);
+    assert.deepEqual(sent.map((m) => m.error.code), params.map(() => -32602));
+    assert.ok(!JSON.stringify(sent).includes('idempotency_key'), 'nothing was sent, so no key is named');
+  });
+
+  it('refuses a message nested too deeply to read, without sending it or failing', async () => {
+    const { bridge, sent, calls } = bridgeWith(() => assert.fail('nothing is sent'));
+    const depth = 200_000;
+    await bridge.handleLine(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"a":${'['.repeat(depth)}${']'.repeat(depth)}}}`);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(sent.map((m) => [m.id, m.error.code]), [[null, -32700]]);
+  });
+
+  it('drops server events that are not messages, and still delivers the answer', async () => {
+    const answer = { jsonrpc: '2.0', id: 5, result: { ok: true } };
+    const { bridge, sent } = bridgeWith(() => sse(`data: "text"\n\ndata: 7\n\ndata: null\n\ndata: ${JSON.stringify(answer)}\n\n`));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list' }));
+    assert.deepEqual(sent, [answer]);
+  });
+
+  it('keeps the key on a write tool\'s answer whose error is not an object', async () => {
+    const { bridge, sent } = bridgeWith((call) => json({ jsonrpc: '2.0', id: JSON.parse(call.body).id, error: 'broken' }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { idempotency_key: 'op-6' } } }));
+    assert.equal(sent[0].error.data.idempotency_key, 'op-6');
+    assert.match(sent[0].error.message, /"idempotency_key": "op-6"/);
+  });
+
+  it('describes anything thrown without throwing itself', () => {
+    const hostile = { get message() { throw new Error('no'); }, toString() { throw new Error('no'); } };
+    assert.equal(describeError(new Error('boom')), 'boom');
+    assert.equal(describeError(undefined), 'undefined');
+    assert.equal(describeError(Object.create(null)), 'unknown error');
+    assert.equal(describeError(hostile), 'unknown error');
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------
 // The script as a host runs it
 // ------------------------------------------------------------------------------------------------------
 
@@ -753,6 +911,29 @@ function run(args, env, stdin) {
     child.on('close', (code) => resolve({ code, stdout, stderr }));
     if (stdin !== undefined) child.stdin.end(stdin);
   });
+}
+
+/** A local Quorix for the script: a token, 405 on GET, and `answer(message)` for every POST to /mcp. */
+async function localQuorix(answer) {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      seen.push({ method: req.method, url: req.url, headers: req.headers });
+      if (req.url === '/v1/oauth/token') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ access_token: 'qxat.secret-token', token_type: 'Bearer', expires_in: 900 }));
+      } else if (req.method === 'GET') {
+        res.writeHead(405).end();
+      } else {
+        answer(JSON.parse(body), res);
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const env = { QUORIX_API: `http://127.0.0.1:${server.address().port}`, QUORIX_AGENT_ID: 'ag_0000000000000', QUORIX_AGENT_KEY: vector.private_key };
+  return { seen, env, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
 }
 
 describe('the script', () => {
@@ -771,6 +952,53 @@ describe('the script', () => {
     assert.equal(insecure.code, 2);
     assert.match(insecure.stderr, /https/);
     assert.ok(!insecure.stderr.includes(vector.private_key));
+  });
+
+  it('answers every request read before stdin closed, and writes every answer out before it exits', async () => {
+    // 48 answers of 8 KiB each are far more than a pipe holds: they are still queued when the last arrives.
+    const quorix = await localQuorix((message, res) => setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'x'.repeat(8192) }] } }));
+    }, 100));
+    try {
+      const child = spawn(process.execPath, [script], { env: { PATH: process.env.PATH, ...quorix.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stderr.on('data', (d) => { stderr += d; });
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.stdout.pause();
+      const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+      const requests = Array.from({ length: 48 }, (_, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'qx_whoami', arguments: {} } }));
+      child.stdin.end(`${requests.join('\n')}\n`);
+      // The host reads nothing until well after every answer has arrived.
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      child.stdout.resume();
+      assert.equal(await exited, 0, stderr);
+      const answers = stdout.trimEnd().split('\n').map((line) => JSON.parse(line));
+      assert.deepEqual(answers.map((a) => a.id).sort((a, b) => a - b), Array.from({ length: 48 }, (_, id) => id));
+      for (const answer of answers) assert.equal(answer.result.content[0].text.length, 8192);
+    } finally {
+      await quorix.close();
+    }
+  });
+
+  it('abandons requests still waiting on SIGTERM and exits at once', async () => {
+    const quorix = await localQuorix(() => {});
+    try {
+      const child = spawn(process.execPath, [script], { env: { PATH: process.env.PATH, ...quorix.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stdout = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n`);
+      while (!quorix.seen.some((s) => s.url === '/mcp')) await new Promise((resolve) => setTimeout(resolve, 10));
+      const started = Date.now();
+      child.kill('SIGTERM');
+      assert.equal(await exited, 0);
+      assert.ok(Date.now() - started < 3_000, 'no wait for the abandoned request');
+      assert.equal(stdout, '', 'the host stopped waiting, so nothing is answered');
+    } finally {
+      await quorix.close();
+    }
   });
 
   it('serves stdio against a local server: protocol on stdout only, and no secret in the log', async () => {
