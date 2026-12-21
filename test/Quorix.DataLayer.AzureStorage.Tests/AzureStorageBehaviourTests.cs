@@ -196,6 +196,10 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.LearningEvidence.ApplyAsync(
             new EvidenceDecision(learning.Id, context.Hash, Samples.NewId(), EdgeType.DerivedFrom, owner.Id, thesis.Instrument, 8_105, Samples.Now, true, 0), Ct);
 
+        await storage.Feedback.SubmitAsync(
+            new FeedbackReport(Samples.NewId(), FeedbackKind.Bug, "Raw names", "What happened, and what was expected instead.", FeedbackContext.None, FeedbackSubmitter.Agent(agent.Id, Samples.NewHandle()), Samples.Now),
+            10, TimeSpan.FromDays(1), Ct);
+
         List<string> offenders = [];
         foreach (string name in TableNames.All)
         {

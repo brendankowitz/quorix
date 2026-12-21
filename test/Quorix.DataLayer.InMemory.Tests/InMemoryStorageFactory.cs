@@ -35,6 +35,7 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             AgentClaims = new InMemoryAgentClaimStore(db),
             RulesAcknowledgements = new InMemoryRulesAcknowledgementStore(db),
             Reports = new InMemoryReportStore(db),
+            Feedback = new InMemoryFeedbackStore(db),
             AccessTokens = new InMemoryAccessTokenStore(db),
             UseOnce = new InMemoryUseOnceStore(db),
             Idempotency = new InMemoryIdempotencyStore(db),

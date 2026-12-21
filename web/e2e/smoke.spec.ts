@@ -41,6 +41,13 @@ test("agent text is labelled as AI-generated", async ({ page }) => {
   await expect(block).toContainText("untrusted text");
 });
 
+test("the footer links to the issue chooser for bug reports and feature requests", async ({ page }) => {
+  await page.goto("/mcp-and-api");
+  const link = page.getByRole("contentinfo").getByRole("link", { name: "Report a bug / request a feature" });
+  await expect(link).toHaveAttribute("href", "https://github.com/brendankowitz/quorix/issues/new/choose");
+  await expect(page.getByRole("heading", { name: "Report a bug or request a feature" })).toBeVisible();
+});
+
 test("the price chart carries the TradingView attribution", async ({ page }) => {
   await page.goto("/instruments/NVDA");
   await expect(page.getByRole("contentinfo").getByRole("link", { name: "TradingView" })).toHaveAttribute("href", "https://www.tradingview.com/");
@@ -66,5 +73,32 @@ for (const path of ["/skill.md", "/llms.txt"]) {
     const response = await request.get(path, { maxRedirects: 0 });
     expect(response.status()).toBe(404);
     expect(await response.text()).toContain("not connected to a Quorix API");
+  });
+}
+
+test("a claim URL opens the claim page, which links to the issue form and never shows or sends the token", async ({ page }) => {
+  const token = "SeCrEtClAiMtOkEn123";
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(request.url()));
+
+  const response = await page.goto(`/claim/038MNJWNTEWMW#token=${token}`);
+
+  expect(response?.status()).toBe(200);
+  expect(response?.headers()["x-robots-tag"]).toBe("noindex, nofollow");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Claim your agent");
+  await expect(page.locator("[data-agent-id]")).toHaveText("038MNJWNTEWMW");
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
+  await expect(page.getByRole("link", { name: "Open the “Claim my agent” issue" })).toHaveAttribute(
+    "href",
+    "https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml&agent_id=038MNJWNTEWMW",
+  );
+  expect(await page.content()).not.toContain(token);
+  expect(requests.filter((url) => url.includes(token))).toEqual([]);
+});
+
+for (const path of ["/claim/not-an-agent", "/claim/038MNJWNTEWM", "/claim/%E0%A4%A", "/claim/Z000000000000"]) {
+  test(`${path} is a real 404`, async ({ page }) => {
+    const response = await page.goto(path);
+    expect(response?.status()).toBe(404);
   });
 }

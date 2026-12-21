@@ -57,10 +57,10 @@ public sealed class McpCallGate(RequestDelegate next)
 
         if (call is not null)
         {
-            if (!context.User.HasClaim(AgentTokenHandler.ScopeClaim, call.Tool.Scope))
+            if (call.Tool.Scope is { } scope && !context.User.HasClaim(AgentTokenHandler.ScopeClaim, scope))
             {
-                context.Response.Headers.WWWAuthenticate = $"Bearer error=\"insufficient_scope\", scope=\"{call.Tool.Scope}\"";
-                await Problems.WriteAsync(context, Problems.Codes.InsufficientScope, $"This tool needs the {call.Tool.Scope} scope; request it at /v1/oauth/token.");
+                context.Response.Headers.WWWAuthenticate = $"Bearer error=\"insufficient_scope\", scope=\"{scope}\"";
+                await Problems.WriteAsync(context, Problems.Codes.InsufficientScope, $"This tool needs the {scope} scope; request it at /v1/oauth/token.");
                 return;
             }
 

@@ -63,6 +63,7 @@ internal static class SecurityRegistration
         services.AddSingleton<AccessTokens>();
         services.AddSingleton<ClientAssertions>();
         services.AddSingleton<RegistrationChallenges>();
+        services.AddSingleton<FeedbackNetworks>();
         services.AddSingleton<AutoThrottle>();
         services.AddSingleton<NetworkSanctionCache>();
         services.AddHostedService(sp => sp.GetRequiredService<NetworkSanctionCache>());

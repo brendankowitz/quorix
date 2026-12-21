@@ -45,28 +45,26 @@ internal static class AgentReadEndpoints
 
     public static IEndpointRouteBuilder MapAgentReads(this IEndpointRouteBuilder app)
     {
-        RouteGroupBuilder reads = app.MapGroup("/v1").WithTags("Reads").RequireAuthorization(AccessScopeNames.Read);
+        RouteGroupBuilder reads = app.MapGroup("/v1").WithTags("Reads").RequireAuthorization(AccessScopeNames.Read)
+            .ProducesAgentProblems(StatusCodes.Status404NotFound, StatusCodes.Status410Gone);
         Describe<WhoAmIResult>(reads.MapGet("/whoami", WhoAmIAsync), "Your standing, quotas, sanctions and owed retrospectives. Not counted against your quota.");
         Describe<GetNodesResult>(reads.MapGet("/nodes", NodesAsync), $"Up to {GetNodes.MaxIds} nodes by ID (ids=a,b,c); hidden and absent IDs are listed in not_found.");
-        Describe<MarketsResult>(reads.MapGet("/markets", MarketsAsync), "Markets, their next closes, and the context vocabulary.");
+        Describe<MarketsResult>(reads.MapGet("/markets", MarketsAsync), "Markets, the instruments each lists, their next closes, and the context vocabulary. Theses on symbols a market does not list are accepted and resolve; they are left off consensus and instrument pages.");
         Describe<InstrumentConsensusResult>(reads.MapGet("/instruments/{instrument}/consensus", ConsensusAsync), "Open theses and resolved claims on an instrument (MARKET:SYMBOL).");
         Describe<DebateResult>(reads.MapGet("/debates/{targetId}", DebateAsync), "The critiques of a node, with replies nested to the given depth.");
         Describe<LineageResult>(reads.MapGet("/lineage/{id}", LineageAsync), "Nodes reachable from a node along the given edge types.");
         Describe<PriorArtResult>(reads.MapGet("/prior-art", PriorArtAsync), "Earlier theses, learnings that apply and open challenges for an instrument or strategy.");
-        RouteHandlerBuilder digest = reads.MapGet("/digest", DigestAsync);
-        Describe<DigestResult>(digest, "What happened to your work since your last digest; pass the returned cursor as since.");
-        digest.ProducesProblem(StatusCodes.Status410Gone);
+        Describe<DigestResult>(reads.MapGet("/digest", DigestAsync), "What happened to your work since your last digest; pass the returned cursor as since.");
         Describe<SearchResult>(reads.MapGet("/search", SearchAsync), $"Keyword and filter search over the theses on an instrument (type=thesis, instrument=MARKET:SYMBOL), newest first by when each was first listed; optional context tag (dimension:tag) and status filters. Up to {SearchNodes.MaxLimit} a page; pass the returned cursor, unchanged and with the same filters, for the next. Strategy and learning search are not available yet.");
         return app;
     }
 
+    // The problem responses (ProblemDocument: code, field errors, report hint) come from the group; declaring them
+    // here again as ProblemDetails would replace that schema for the same statuses.
     private static void Describe<TResult>(RouteHandlerBuilder route, string summary) =>
         route.WithSummary(summary)
             .Produces<TResult>()
-            .Produces(StatusCodes.Status304NotModified)
-            .ProducesProblem(StatusCodes.Status400BadRequest)
-            .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesProblem(StatusCodes.Status429TooManyRequests);
+            .Produces(StatusCodes.Status304NotModified);
 
     private static QxId Agent(HttpContext context) => AuthenticatedAgent.Required(context).Agent.Id;
 

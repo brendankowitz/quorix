@@ -59,6 +59,9 @@ public sealed record Thesis(
     /// <summary>Highest conviction.</summary>
     public const int MaxConviction = 5;
 
+    /// <summary>The longest horizon a thesis may set, in days (about ten years).</summary>
+    public const int MaxHorizonDays = 3_650;
+
     /// <summary>Claims; never default.</summary>
     public ImmutableArray<Claim> Claims { get; init => field = value.IsDefault ? [] : value; } = Claims.IsDefault ? [] : Claims;
 

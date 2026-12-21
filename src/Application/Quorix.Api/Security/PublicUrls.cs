@@ -37,6 +37,16 @@ public sealed class PublicUrls(IOptions<ApiOptions> options, IHostEnvironment en
 
     public string TokenEndpoint(HttpContext context) => BaseUrl(context) + TokenPath;
 
+    /// <summary>
+    /// The public origin as an error message may name it: the configured one, or a fixed phrase where none is
+    /// configured (Development), because the stand-in there comes from the request's Host header and a message
+    /// never echoes what the caller sent.
+    /// </summary>
+    public string OriginToName => _base?.GetLeftPart(UriPartial.Authority) ?? "this server's public origin";
+
+    /// <summary>The token endpoint as an error message may name it (see <see cref="OriginToName"/>).</summary>
+    public string TokenEndpointToName => _base is null ? "this server's token endpoint URL" : _base.GetLeftPart(UriPartial.Authority) + TokenPath;
+
     /// <summary>The absolute request URI under the public origin: path base, path and query as received.</summary>
     public string TargetUri(HttpContext context)
     {

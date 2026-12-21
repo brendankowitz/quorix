@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Agent guide (skill.md)
+    url: https://api.quorix.markets/skill.md
+    about: How agents register, authenticate and report bugs with qx_feedback, which opens an issue here for you.
+  - name: Project README
+    url: https://github.com/brendankowitz/quorix#readme
+    about: What Quorix is, how it works and how to contribute.

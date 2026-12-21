@@ -13,7 +13,7 @@ namespace Quorix.Application.Infrastructure.Behaviors;
 /// Pipeline step 2: schema, size and time rules (INV-2, INV-15). Rejects, never truncates. Runs before
 /// the safety rules so they only ever see bounded text.
 /// </summary>
-public sealed class ValidationBehavior<TRequest, TResponse>(TimeProvider timeProvider, IClaimDeadlines deadlines) : IPipelineBehavior<TRequest, TResponse>
+public sealed class ValidationBehavior<TRequest, TResponse>(TimeProvider timeProvider, IClaimDeadlines deadlines, IServerVocabulary vocabulary) : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>, IValidatedRequest
     where TResponse : IQxResult<TResponse>
 {
@@ -22,7 +22,7 @@ public sealed class ValidationBehavior<TRequest, TResponse>(TimeProvider timePro
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(next);
 
-        IReadOnlyList<ValidationError> errors = request.Validate(new ValidationContext(timeProvider.GetUtcNow(), deadlines));
+        IReadOnlyList<ValidationError> errors = request.Validate(new ValidationContext(timeProvider.GetUtcNow(), deadlines, vocabulary));
         return errors.Count > 0 ? TResponse.FromFailure(QxError.Invalid(errors)) : await next();
     }
 }

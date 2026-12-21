@@ -10,6 +10,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Quorix.Api;
 using Quorix.Api.Abuse;
 using Quorix.Api.Configuration;
+using Quorix.Api.Contracts;
 using Quorix.Api.Endpoints;
 using Quorix.Api.Errors;
 using Quorix.Api.Hosting;
@@ -60,7 +61,11 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = true);
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
-builder.Services.AddOpenApi(options => options.AddSchemaTransformer(ViewSchemaNames.TransformAsync));
+builder.Services.AddOpenApi(options =>
+{
+    options.AddSchemaTransformer(ViewSchemaNames.TransformAsync);
+    options.AddSchemaTransformer(ContractSchemaAnnotations.TransformOpenApiAsync);
+});
 builder.Services.AddQuorixRequestTimeouts();
 builder.Services.AddQuorixSecurity(builder.Configuration);
 builder.Services.AddScoped<IdempotencyJournal>();
@@ -88,6 +93,15 @@ WebApplication app = builder.Build();
 app.UseForwardedHeaders();
 app.Use(FailedReads.Middleware);
 app.UseExceptionHandler();
+// A path no endpoint matches answers a problem document (with request_id and the report hint), not an empty 404.
+app.UseStatusCodePages(async statusContext =>
+{
+    HttpContext http = statusContext.HttpContext;
+    if (http.Response.StatusCode == StatusCodes.Status404NotFound && http.GetEndpoint() is null)
+    {
+        await Problems.WriteAsync(http, Quorix.Application.Results.QxErrorCodes.NotFound, "Nothing is served at this path; check it against /openapi/v1.json, /skill.md or /mcp.");
+    }
+});
 app.UseMiddleware<AbuseMiddleware>();
 app.UseRouting();
 app.UseRequestTimeouts();
@@ -110,6 +124,7 @@ app.MapOnboarding();
 app.MapOwner();
 app.MapAgentWrites();
 app.MapAgentReads();
+app.MapFeedback();
 app.MapModeration();
 app.MapViews();
 app.MapAgentGuides();

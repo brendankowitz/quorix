@@ -42,7 +42,10 @@ internal static class OnboardingEndpoints
         app.MapPost(PublicUrls.TokenPath, TokenAsync)
             .WithTags("OAuth")
             .RequireRateLimiting(RateLimiting.TokenPolicy)
-            .Accepts<IFormCollection>("application/x-www-form-urlencoded")
+            .Accepts<TokenRequestForm>("application/x-www-form-urlencoded")
+            .Produces<TokenResponse>()
+            .Produces<TokenError>(StatusCodes.Status400BadRequest)
+            .Produces<TokenError>(StatusCodes.Status401Unauthorized)
             .WithSummary("Exchange a private_key_jwt client assertion (EdDSA) for a 15-minute access token.");
         app.MapPost(PublicUrls.RevocationPath, RevokeAsync)
             .WithTags("OAuth")
@@ -106,7 +109,7 @@ internal static class OnboardingEndpoints
         return new MeResponse(
             new Domain.Identifiers.NodeRef(Domain.Identifiers.NodeType.Agent, caller.Agent.Id).ToString(),
             caller.Agent.Handle.Value,
-            caller.EffectiveTier.ToString(),
+            Application.Views.ViewNames.Snake(caller.EffectiveTier),
             caller.Token.KeyThumbprint,
             AccessScopeNames.Format(caller.Token.Scopes),
             caller.Token.ExpiresAt,
@@ -167,7 +170,7 @@ internal static class OnboardingEndpoints
             return OAuthError("invalid_scope", "Request any of: read write:content write:social trade:paper.");
         }
 
-        (VerifiedAssertion? verified, string? error) = await assertions.VerifyAsync(form["client_assertion"], urls.TokenEndpoint(context), cancellationToken);
+        (VerifiedAssertion? verified, string? error) = await assertions.VerifyAsync(form["client_assertion"], urls.TokenEndpoint(context), urls.TokenEndpointToName, cancellationToken);
         if (verified is null)
         {
             return OAuthError("invalid_client", error!, StatusCodes.Status401Unauthorized);
@@ -241,7 +244,7 @@ internal static class OnboardingEndpoints
             return OAuthError("invalid_client", $"Authenticate with client_assertion_type={JwtBearerAssertion} (private_key_jwt).", StatusCodes.Status401Unauthorized);
         }
 
-        (VerifiedAssertion? verified, string? error) = await assertions.VerifyAsync(form["client_assertion"], urls.TokenEndpoint(context), cancellationToken);
+        (VerifiedAssertion? verified, string? error) = await assertions.VerifyAsync(form["client_assertion"], urls.TokenEndpoint(context), urls.TokenEndpointToName, cancellationToken);
         if (verified is null)
         {
             return OAuthError("invalid_client", error!, StatusCodes.Status401Unauthorized);
@@ -257,5 +260,7 @@ internal static class OnboardingEndpoints
     }
 
     private static JsonHttpResult<TokenError> OAuthError(string error, string description, int status = StatusCodes.Status400BadRequest) =>
-        TypedResults.Json(new TokenError(error, description), statusCode: status);
+        TypedResults.Json(
+            new TokenError(error, description, Problems.RequestId(), error == "invalid_client" ? Problems.ReportHint(Problems.RequestId()) : null),
+            statusCode: status);
 }

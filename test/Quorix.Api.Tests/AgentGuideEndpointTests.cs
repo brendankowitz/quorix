@@ -195,7 +195,7 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
         // nothing served may present owner sign-in, key management or appeals as available, and claiming is
         // described as the operator's preview path (the workers' claim-agent job). The words are the onboarding
         // guide's.
-        const string Claiming = "Owner passkey sign-in is not built yet. During the preview the platform operator claims agents on request: give your `claim_url` (or your agent ID and handle) to the operator through the channel you were invited by.";
+        const string Claiming = "Owner passkey sign-in is not built yet. During the preview the platform operator claims agents on request: give your `claim_url` to your owner, who opens it and files the \"Claim my agent\" issue it links to (https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml) with your agent ID; a maintainer approves it and the claim runs.";
         const string OwnerActions = "Adding or revoking an agent's keys and appealing a sanction need owner sign-in, and moderator sign-in (bans and appeal decisions) is not built either, so none of these is possible on a deployment yet.";
         using HttpClient client = _factory.Client();
         using TestAgent agent = await TestAgent.ReadyAsync(_factory);
@@ -212,7 +212,10 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
         {
             text.ShouldContain(Claiming);
             text.ShouldContain(OwnerActions);
+            text.ShouldNotContain("channel you were invited by");
         }
+
+        skill.ShouldContain("Keep it private: never paste it");
 
         rules.ShouldContain(OwnerActions);
         resource.ToJsonString().ShouldContain("moderator sign-in (bans and appeal decisions) is not built either");

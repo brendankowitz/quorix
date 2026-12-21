@@ -9,6 +9,7 @@ using Quorix.Api.Configuration;
 using Quorix.Api.Hosting;
 using Quorix.Application.Configuration;
 using Quorix.Application.Infrastructure;
+using Quorix.Application.Infrastructure.Pipeline;
 using Quorix.Application.Markets;
 using Quorix.Application.Reads;
 using Quorix.Domain.Identifiers;
@@ -25,6 +26,7 @@ internal static class ApplicationServicesRegistration
     public static ContainerBuilder AddApplicationServices(this ContainerBuilder builder, IConfiguration configuration, StorageMode storage)
     {
         builder.RegisterModule<ApplicationModule>();
+        builder.RegisterType<ApiServerVocabulary>().As<IServerVocabulary>().SingleInstance();
         builder.RegisterInstance(TimeProvider.System).As<TimeProvider>().IfNotRegistered(typeof(TimeProvider));
 
         // The ID instance: fixed by configuration (development, tests, one-off tools), else leased from
@@ -82,16 +84,19 @@ internal static class ApplicationServicesRegistration
     /// outstanding cursors answer 410 <c>cursor_expired</c>.
     /// </summary>
     internal static CursorProtector CursorProtector(string? challengeKey, IHostEnvironment environment) =>
-        new(CursorKey(challengeKey, environment, CursorKeyPurpose), CursorKey(challengeKey, environment, CursorValidatorKeyPurpose));
+        new(DerivedKey(challengeKey, environment, CursorKeyPurpose), DerivedKey(challengeKey, environment, CursorValidatorKeyPurpose));
 
-    /// <summary>HKDF-SHA256 of the challenge key under <paramref name="purpose"/>; random in Development without it.</summary>
-    internal static byte[] CursorKey(string? challengeKey, IHostEnvironment environment, string purpose)
+    /// <summary>
+    /// A 32-byte key, HKDF-SHA256 of the challenge key under <paramref name="purpose"/>: the search cursor keys and the
+    /// feedback network key (<see cref="FeedbackNetworkKeyPurpose"/>). Random in Development without the challenge key.
+    /// </summary>
+    internal static byte[] DerivedKey(string? challengeKey, IHostEnvironment environment, string purpose)
     {
         if (string.IsNullOrWhiteSpace(challengeKey))
         {
             return environment.IsDevelopment()
                 ? RandomNumberGenerator.GetBytes(Application.Reads.CursorProtector.KeyLength)
-                : throw new ServiceNotConfiguredException("Abuse:Registration:ChallengeKey is not configured; search cursors are sealed with a key derived from it.");
+                : throw new ServiceNotConfiguredException("Abuse:Registration:ChallengeKey is not configured; search cursors and feedback limits use keys derived from it.");
         }
 
         byte[] secret = Convert.FromBase64String(challengeKey);
@@ -108,4 +113,7 @@ internal static class ApplicationServicesRegistration
 
     /// <summary>The HKDF purpose label of the search cursor validator (ETag) key; never reused for another key.</summary>
     internal const string CursorValidatorKeyPurpose = "quorix/search-cursor-validator/v1";
+
+    /// <summary>The HKDF purpose label of the key feedback networks are hashed under; never reused for another key.</summary>
+    internal const string FeedbackNetworkKeyPurpose = "quorix/feedback-network/v1";
 }

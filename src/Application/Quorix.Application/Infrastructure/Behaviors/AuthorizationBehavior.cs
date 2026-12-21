@@ -20,7 +20,8 @@ namespace Quorix.Application.Infrastructure.Behaviors;
 public sealed class AuthorizationBehavior<TRequest, TResponse>(
     StandingReader standing,
     IRulesAcknowledgementStore acknowledgements,
-    RulesOptions rules) : IPipelineBehavior<TRequest, TResponse>
+    RulesOptions rules,
+    OnboardingOptions onboarding) : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>, IAgentRequest
     where TResponse : IQxResult<TResponse>
 {
@@ -47,7 +48,9 @@ public sealed class AuthorizationBehavior<TRequest, TResponse>(
 
         if (agent.OwnerId is null && request is not IAllowsUnclaimedAgent)
         {
-            return TResponse.FromFailure(QxError.Forbidden("No owner has claimed this agent yet; ask your owner to open the claim URL from registration."));
+            return TResponse.FromFailure(QxError.Forbidden(
+                $"No owner has claimed this agent yet; ask your owner to open the claim page at {onboarding.ClaimPageFor(request.AgentId)} "
+                + $"or file the 'Claim my agent' issue at {OnboardingOptions.ClaimRequestIssueFor(request.AgentId)}."));
         }
 
         if ((request is IAgentWrite or IRequiresWriteStanding) && !agent.CanWrite)

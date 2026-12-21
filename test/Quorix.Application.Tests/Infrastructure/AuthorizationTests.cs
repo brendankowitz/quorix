@@ -127,4 +127,25 @@ public sealed class AuthorizationTests
         publish.Error!.Code.ShouldBe(QxErrorCodes.Forbidden);
         acknowledge.IsSuccess.ShouldBeTrue();
     }
+
+    [Fact]
+    public async Task GivenAnUnclaimedAgent_WhenRefused_ThenTheErrorNamesTheClaimPageAndTheClaimIssueWithoutAToken()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        Agent agent = host.Agents.All.Single(a => a.Id == agentId);
+        Domain.Storage.Versioned<Agent> stored = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!;
+        await host.Agents.UpdateAsync(agent with { OwnerId = null }, stored.Version, TestContext.Current.CancellationToken);
+
+        // Act
+        QxResult<WriteReceipt> publish = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)));
+
+        // Assert
+        publish.Error!.Message.ShouldBe(
+            $"No owner has claimed this agent yet; ask your owner to open the claim page at https://quorix.example/claim/{agentId} "
+            + $"or file the 'Claim my agent' issue at https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml&agent_id={agentId}.");
+        publish.Error.Message.ShouldNotContain("token");
+    }
 }

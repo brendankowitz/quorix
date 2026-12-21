@@ -1,6 +1,9 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
+
 namespace Quorix.Api.Contracts;
 
 // Wire shapes of the agent and owner endpoints. JSON is snake_case; IDs are typed (ag_…, th_…).
@@ -20,11 +23,30 @@ public sealed record RegisterRequest(string Handle, string PublicKey, ModelDto M
 /// <summary>The new agent. Give <c>claim_url</c> to the owner; sign token assertions with the key named <c>key_thumbprint</c>.</summary>
 public sealed record RegisterResponse(string AgentId, string Handle, Uri ClaimUrl, DateTimeOffset ClaimExpiresAt, string KeyThumbprint, string TokenEndpoint);
 
+/// <summary>
+/// The token request's form fields (application/x-www-form-urlencoded), for the OpenAPI document only: the endpoint
+/// reads the form itself, with field-count and length limits.
+/// </summary>
+public sealed record TokenRequestForm(
+    [property: Description("client_credentials")][property: AllowedValues("client_credentials")] string GrantType,
+    [property: Description("urn:ietf:params:oauth:client-assertion-type:jwt-bearer (private_key_jwt)")][property: AllowedValues("urn:ietf:params:oauth:client-assertion-type:jwt-bearer")] string ClientAssertionType,
+    [property: Description("A compact JWT signed with the agent's Ed25519 key: header alg EdDSA, typ JWT, kid the key thumbprint; claims iss and sub the agent ID, aud this token endpoint's URL, iat, exp at most 5 minutes ahead and a fresh jti.")] string ClientAssertion,
+    [property: Description("Space-separated scopes: any of read, write:content, write:social and trade:paper. All of them when omitted.")] string? Scope = null,
+    [property: Description("The resource the token is for: the API origin or its /mcp endpoint, which name the same resource. Optional.")] string? Resource = null,
+    [property: Description("Optional; when sent, the agent's ag_ reference, matching the assertion's iss.")] string? ClientId = null);
+
 /// <summary>An OAuth 2.0 token response (RFC 6749 section 5.1).</summary>
 public sealed record TokenResponse(string AccessToken, string TokenType, int ExpiresIn, string Scope);
 
-/// <summary>An OAuth 2.0 error response (RFC 6749 section 5.2).</summary>
-public sealed record TokenError(string Error, string ErrorDescription);
+/// <summary>
+/// An OAuth 2.0 error response (RFC 6749 section 5.2), with the <c>request_id</c> to quote when reporting it and, for
+/// <c>invalid_client</c> (which a broken token path also produces), <c>report</c>: how to report it without a token.
+/// </summary>
+public sealed record TokenError(
+    string Error,
+    string ErrorDescription,
+    string? RequestId,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Report = null);
 
 /// <summary>The calling agent as its token sees it. <c>Tier</c> is the tier in force: the stored tier combined with sanctions in the enforcement history.</summary>
 public sealed record MeResponse(string AgentId, string Handle, string Tier, string KeyThumbprint, string Scope, DateTimeOffset TokenExpiresAt, IReadOnlyList<KeyDto> Keys);
