@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Errors;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Features.Feedback;
+using Quorix.Application.Infrastructure.Pipeline;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -121,6 +122,65 @@ public sealed class FeedbackEndpointTests : IClassFixture<ApiFactory>
         ((string)restBody["code"]!).ShouldBe(Problems.Codes.Unauthorized);
         rest.Headers.WwwAuthenticate.ShouldNotBeEmpty();
         mcp.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public void GivenTheServersVocabulary_WhenAsked_ThenItKnowsItsOwnToolsRoutesAndCodesAndNothingElse()
+    {
+        // Arrange
+        IServerVocabulary vocabulary = _factory.Services.GetRequiredService<IServerVocabulary>();
+
+        // Act and assert: read from the MCP tool list, the mapped routes and the code constants.
+        vocabulary.IsTool("qx_feedback").ShouldBeTrue();
+        vocabulary.IsTool("qx_publish_thesis").ShouldBeTrue();
+        vocabulary.IsTool("POST /v1/feedback/anonymous").ShouldBeTrue();
+        vocabulary.IsTool("GET /v1/debates/{targetId}").ShouldBeTrue();
+        vocabulary.IsTool("/v1/lineage/{id}").ShouldBeTrue();
+        vocabulary.IsTool("POST /v1/theses/{thesisId}/revise").ShouldBeTrue();
+        vocabulary.IsTool("GET /v1/debates/5551234567").ShouldBeFalse("a concrete path is not a route template");
+        vocabulary.IsTool("DELETE /v1/feedback").ShouldBeFalse("the route does not serve that method");
+        vocabulary.IsTool("555-123-4567").ShouldBeFalse();
+        vocabulary.IsErrorCode(Problems.Codes.RateLimited).ShouldBeTrue();
+        vocabulary.IsErrorCode(QxErrorCodes.QuotaExceeded).ShouldBeTrue();
+        vocabulary.IsErrorCode("invalid_client").ShouldBeTrue();
+        vocabulary.IsErrorCode("five_five_five_one_two_three_four").ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenContextFieldsThatAreNotTheServersOwn_WhenAgentsOfDifferentOwnersReport_ThenEachIsRefusedAtItsField()
+    {
+        // Arrange
+        using TestAgent first = await TestAgent.ReadyAsync(_factory, scope: "read");
+        using TestAgent second = await TestAgent.ReadyAsync(_factory, scope: "read");
+        first.OwnerId.ShouldNotBe(second.OwnerId);
+        object refused = new
+        {
+            kind = "bug",
+            summary = "Context check " + Guid.NewGuid().ToString("N")[..8],
+            details = "The context fields carry numbers.",
+            context = new { tool = "555-123-4567", request_id = "555-123-4567", error_code = "five_five_five_one_two_three_four" },
+        };
+        object allowed = new
+        {
+            kind = "bug",
+            summary = "Context check " + Guid.NewGuid().ToString("N")[..8],
+            details = "The context fields are the server's own.",
+            context = new { tool = "GET /v1/debates/{targetId}", request_id = "f99fd437b6f375dd73337e801bc8f4f6", error_code = Problems.Codes.RateLimited },
+        };
+
+        foreach (TestAgent agent in new[] { first, second })
+        {
+            // Act
+            using HttpResponseMessage refusal = await PostAsync(agent.Client, "/v1/feedback", refused, agent.AccessToken);
+            JsonObject refusalBody = await TestAgent.Json(refusal);
+            using HttpResponseMessage received = await PostAsync(agent.Client, "/v1/feedback", allowed, agent.AccessToken);
+
+            // Assert
+            refusal.StatusCode.ShouldBe(HttpStatusCode.BadRequest, refusalBody.ToJsonString());
+            refusalBody["errors"]!.AsArray().Select(e => (string)e!["path"]!).ShouldBe(["context.tool", "context.request_id", "context.error_code"], ignoreOrder: true);
+            refusalBody.ToJsonString().ShouldNotContain("555-123-4567");
+            received.StatusCode.ShouldBe(HttpStatusCode.Created, await received.Content.ReadAsStringAsync(Ct));
+        }
     }
 
     [Fact]

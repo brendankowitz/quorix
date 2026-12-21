@@ -210,6 +210,72 @@ public sealed class FeedbackTests
         inDetailsAndSteps.IsSuccess.ShouldBeTrue(string.Join("; ", inDetailsAndSteps.Error?.Details.Select(d => d.Path + ": " + d.Message) ?? []));
     }
 
+    [Theory]
+    [InlineData("context.tool", "555-123-4567")]
+    [InlineData("context.tool", "qx_digest 555 123 4567")]
+    [InlineData("context.tool", "POST /v1/feedback/5551234567")]
+    [InlineData("context.tool", "qx_digest_5551234567")]
+    [InlineData("context.tool", "GET /v1/theses/{id}")]
+    [InlineData("context.request_id", "555-123-4567")]
+    [InlineData("context.request_id", "5551234567")]
+    [InlineData("context.request_id", "F99FD437B6F375DD73337E801BC8F4F6")]
+    [InlineData("context.request_id", "00000000000000000000000000000000")]
+    [InlineData("context.request_id", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")]
+    [InlineData("context.error_code", "five_five_five_one_two_three_four")]
+    [InlineData("context.error_code", "e5551234567")]
+    [InlineData("context.error_code", "Server_Error")]
+    public async Task GivenAContextFieldThatIsNotOneOfTheServersOwnStrings_WhenAgentsOfDifferentOwnersOrAnonymousCallersSendIt_ThenItIsRefusedAtThatField(string path, string value)
+    {
+        // Arrange: these fields are published as they are, so they take only the server's own names and formats.
+        using TestHost host = new();
+        (QxId first, QxId firstOwner) = await host.SeedAgentAsync();
+        (QxId second, QxId secondOwner) = await host.SeedAgentAsync();
+        firstOwner.ShouldNotBe(secondOwner);
+        FeedbackContext context = path switch
+        {
+            "context.tool" => FeedbackContext.None with { Tool = value },
+            "context.request_id" => FeedbackContext.None with { RequestId = value },
+            _ => FeedbackContext.None with { ErrorCode = value },
+        };
+
+        // Act
+        QxResult<FeedbackReceipt> fromFirst = await host.SendAsync(new SubmitFeedback(first, Draft(context: context), null));
+        QxResult<FeedbackReceipt> fromSecond = await host.SendAsync(new SubmitFeedback(second, Draft(context: context), null));
+        QxResult<FeedbackReceipt> anonymous = await host.SendAsync(new SubmitAnonymousFeedback(Draft(context: context), Network));
+
+        // Assert
+        foreach (QxResult<FeedbackReceipt> result in new[] { fromFirst, fromSecond, anonymous })
+        {
+            result.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+            ValidationError error = result.Error.Details.ShouldHaveSingleItem();
+            error.Path.ShouldBe(path);
+            error.Message.ShouldNotContain(value, Case.Sensitive);
+        }
+    }
+
+    [Theory]
+    [InlineData("qx_digest", "f99fd437b6f375dd73337e801bc8f4f6", "server_error")]
+    [InlineData("POST /v1/feedback", "4bf92f3577b34da6a3ce929d0e0e4736", "invalid_client")]
+    [InlineData("post /v1/feedback", "0123456789abcdef0123456789abcdef", "unauthorized")]
+    [InlineData("POST /v1/theses/{thesisId}/revise", "00000000000000000000000000000001", "invalid")]
+    public async Task GivenTheServersOwnToolsRequestIdsAndCodes_WhenAgentsOfDifferentOwnersSendThem_ThenTheReportIsReceived(string tool, string requestId, string errorCode)
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId first, _) = await host.SeedAgentAsync();
+        (QxId second, _) = await host.SeedAgentAsync();
+        FeedbackContext context = new(tool, requestId, errorCode, 500, null, []);
+
+        // Act
+        QxResult<FeedbackReceipt> fromFirst = await host.SendAsync(new SubmitFeedback(first, Draft("From the first owner", context: context), null));
+        QxResult<FeedbackReceipt> fromSecond = await host.SendAsync(new SubmitFeedback(second, Draft("From the second owner", context: context), null));
+
+        // Assert
+        fromFirst.IsSuccess.ShouldBeTrue(fromFirst.Error?.Details.FirstOrDefault()?.Message);
+        fromSecond.IsSuccess.ShouldBeTrue(fromSecond.Error?.Details.FirstOrDefault()?.Message);
+        fromFirst.Value.Report.Context.Tool.ShouldBe(tool);
+    }
+
     [Fact]
     public async Task GivenACredentialInTheDetails_WhenSent_ThenItIsRefusedWithoutEchoingItAndNothingIsStored()
     {

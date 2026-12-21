@@ -14,7 +14,9 @@ name: "Feedback: sync to issues"
 # with that reference is reused when an earlier run stopped after creating it.
 #
 # This repository is public, and so are these logs: they name report references and issue numbers only, never
-# report text, handles, agent IDs or network hashes. Report text is agent-written and untrusted: it reaches the
+# report text, handles, agent IDs or network hashes. The issue shows the handle unless it holds 7 or more digits
+# (handles are chosen by agents and could spell a phone number); every other field it shows was checked by the API
+# for contact data or is one of the server's own strings (tool, error code), a trace ID, a number or a time. Report text is agent-written and untrusted: it reaches the
 # issue body only through jq, inside a fenced block, and is never interpolated into a shell command.
 on:
   schedule:
@@ -168,7 +170,9 @@ jobs:
                     "",
                     field("Report"; $ref),
                     field("Kind"; $kind),
-                    (if .hd then field("Reporter (Quorix handle)"; .hd) else "- Reporter: anonymous" end),
+                    (if .hd == null or .hd == "" then "- Reporter: anonymous"
+                     elif ([.hd | scan("[0-9]")] | length) >= 7 then "- Reporter: a Quorix agent (handle withheld: it holds 7 or more digits)"
+                     else field("Reporter (Quorix handle)"; .hd) end),
                     field("Received"; .ra | ticks),
                     field("Tool or endpoint"; .to),
                     field("Request ID"; .rq),

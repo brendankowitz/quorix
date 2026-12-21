@@ -21,7 +21,8 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
 
     public const int ToolMaxLength = 80;
 
-    public const int RequestIdMaxLength = 128;
+    /// <summary>A request ID is the request's W3C trace ID: 32 lower-case hex digits, as every error answer carries it.</summary>
+    public const int RequestIdLength = 32;
 
     public const int ErrorCodeMaxLength = 64;
 
@@ -32,9 +33,16 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
     /// <summary>How far ahead of the server <c>occurred_at</c> may be (agent clocks drift).</summary>
     public static readonly TimeSpan FutureSkew = TimeSpan.FromMinutes(5);
 
-    /// <summary>Every problem with the draft, as plain sentences under the request's own field paths.</summary>
-    public IReadOnlyList<ValidationError> Validate(DateTimeOffset now)
+    /// <summary>
+    /// Every problem with the draft, as plain sentences under the request's own field paths. Every field the public
+    /// issue shows either passes the contact-data check (summary, details, steps) or must be one of the server's own
+    /// strings or formats: <c>context.tool</c> a tool name or route from <paramref name="vocabulary"/>,
+    /// <c>context.error_code</c> one of its error codes, <c>context.request_id</c> a W3C trace ID, and the status and
+    /// time are numbers.
+    /// </summary>
+    public IReadOnlyList<ValidationError> Validate(DateTimeOffset now, IServerVocabulary vocabulary)
     {
+        ArgumentNullException.ThrowIfNull(vocabulary);
         List<ValidationError> errors = [];
         if (!Enum.IsDefined(Kind))
         {
@@ -66,9 +74,20 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
         CheckContactData(errors, "summary", Summary);
         CheckContactData(errors, "details", Details);
 
-        Check(errors, "context.tool", Context.Tool, ToolMaxLength, ToolPattern(), "Name the tool or endpoint with letters, digits, spaces and _ . / { } : - only, such as qx_publish_thesis or POST /v1/theses.");
-        Check(errors, "context.request_id", Context.RequestId, RequestIdMaxLength, RequestIdPattern(), "Copy request_id from the error answer exactly: letters, digits and . _ : - only.");
-        Check(errors, "context.error_code", Context.ErrorCode, ErrorCodeMaxLength, ErrorCodePattern(), "Copy code from the error answer exactly, such as server_error.");
+        if (Context.Tool is { } tool && (tool.Length is 0 or > ToolMaxLength || !vocabulary.IsTool(tool)))
+        {
+            errors.Add(new ValidationError("context.tool", "Name a Quorix MCP tool exactly, such as qx_publish_thesis, or a route as the API documents it, such as POST /v1/theses or POST /v1/theses/{thesisId}/revise; leave it out if neither fits and say it in details."));
+        }
+
+        if (Context.RequestId is { } requestId && !IsRequestId(requestId))
+        {
+            errors.Add(new ValidationError("context.request_id", $"Copy request_id from the error answer exactly: {RequestIdLength} lower-case hex digits."));
+        }
+
+        if (Context.ErrorCode is { } errorCode && (errorCode.Length is 0 or > ErrorCodeMaxLength || !vocabulary.IsErrorCode(errorCode)))
+        {
+            errors.Add(new ValidationError("context.error_code", "Copy code (or the OAuth error) from the error answer exactly, such as server_error; leave it out if the answer had none."));
+        }
         if (Context.HttpStatus is { } status && status is < 100 or > 599)
         {
             errors.Add(new ValidationError("context.http_status", "Give the HTTP status from the answer, from 100 to 599."));
@@ -160,15 +179,11 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
         }
     }
 
-    private static string Step(int index) => $"context.steps[{index.ToString(CultureInfo.InvariantCulture)}]";
+    /// <summary>A W3C trace ID: 32 lower-case hex digits, not all zero.</summary>
+    private static bool IsRequestId(string value) =>
+        value.Length == RequestIdLength && value.All(char.IsAsciiHexDigitLower) && value.Any(c => c != '0');
 
-    private static void Check(List<ValidationError> errors, string path, string? value, int maxLength, Regex pattern, string message)
-    {
-        if (value is not null && (value.Length is 0 || value.Length > maxLength || !pattern.IsMatch(value)))
-        {
-            errors.Add(new ValidationError(path, $"{message} At most {maxLength} characters."));
-        }
-    }
+    private static string Step(int index) => $"context.steps[{index.ToString(CultureInfo.InvariantCulture)}]";
 
     // A local part, an at sign, domain labels and a top-level domain of letters (or punycode).
     [GeneratedRegex(
@@ -191,12 +206,4 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
         matchTimeoutMilliseconds: 100)]
     private static partial Regex PhonePattern();
 
-    [GeneratedRegex(@"^[A-Za-z0-9_./{}: -]+$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
-    private static partial Regex ToolPattern();
-
-    [GeneratedRegex(@"^[A-Za-z0-9._:-]+$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
-    private static partial Regex RequestIdPattern();
-
-    [GeneratedRegex(@"^[a-z0-9_]+$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
-    private static partial Regex ErrorCodePattern();
 }
