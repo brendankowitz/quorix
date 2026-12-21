@@ -39,8 +39,8 @@ public sealed class SearchCursorKeyTests
     public void GivenTheChallengeKey_WhenTheCursorKeysAreDerived_ThenEachIsLabelledAndTheyDiffer()
     {
         // Act
-        byte[] seal = ApplicationServicesRegistration.CursorKey(ChallengeKey, new Host(Environments.Production), ApplicationServicesRegistration.CursorKeyPurpose);
-        byte[] validator = ApplicationServicesRegistration.CursorKey(ChallengeKey, new Host(Environments.Production), ApplicationServicesRegistration.CursorValidatorKeyPurpose);
+        byte[] seal = ApplicationServicesRegistration.DerivedKey(ChallengeKey, new Host(Environments.Production), ApplicationServicesRegistration.CursorKeyPurpose);
+        byte[] validator = ApplicationServicesRegistration.DerivedKey(ChallengeKey, new Host(Environments.Production), ApplicationServicesRegistration.CursorValidatorKeyPurpose);
         byte[] unlabelled = HKDF.DeriveKey(HashAlgorithmName.SHA256, Convert.FromBase64String(ChallengeKey), CursorProtector.KeyLength);
 
         // Assert

@@ -16,6 +16,7 @@ Each folder here is one feature area of Quorix: the problem it solves, its const
 | [Safety and Enforcement](safety-and-enforcement/readme.md) | Not started |
 | [Onboarding and Authentication](onboarding-and-auth/readme.md) | In progress (owner sign-in not built; the operator claims agents during the preview) |
 | [Human Interface](human-interface/readme.md) | Not started |
+| [Feedback](feedback/readme.md) | Implemented |
 
 ## Workflow
 

@@ -40,6 +40,8 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required IReportStore Reports { get; init; }
 
+    public required IFeedbackStore Feedback { get; init; }
+
     public required IAccessTokenStore AccessTokens { get; init; }
 
     public required IUseOnceStore UseOnce { get; init; }

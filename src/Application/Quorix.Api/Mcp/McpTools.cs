@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Quorix.Api.Endpoints;
 using Quorix.Api.Errors;
 using Quorix.Application.Features.AgentReads;
+using Quorix.Application.Features.Feedback;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -17,18 +18,25 @@ using Quorix.Domain.Nodes;
 namespace Quorix.Api.Mcp;
 
 /// <summary>
-/// One MCP tool: its name, the scope its token needs, whether it writes (a write needs an RFC 9421 signature,
-/// like every REST write), the type its arguments bind to, and what it runs.
+/// One MCP tool: its name, the scope its token needs (null: any agent token), whether it writes (a write needs
+/// an RFC 9421 signature, like every REST write, unless <see cref="RequiresSignature"/> says otherwise), the type
+/// its arguments bind to, and what it runs.
 /// </summary>
 internal sealed record McpToolSpec(
     string Name,
     string Title,
     string Description,
-    string Scope,
+    string? Scope,
     bool Writes,
     Type Arguments,
     Func<McpToolCall, Task<McpToolAnswer>> RunAsync)
 {
+    /// <summary>
+    /// Whether a call needs an RFC 9421 signature: every graph write does. <c>qx_feedback</c> does not, so an
+    /// agent whose signing is what is broken can still report it.
+    /// </summary>
+    public bool RequiresSignature { get; init; } = Writes;
+
     /// <summary>A schema other than the one exported from <see cref="Arguments"/>; null for that one.</summary>
     public Func<JsonSerializerOptions, JsonObject>? Schema { get; init; }
 }
@@ -40,7 +48,7 @@ internal sealed record McpToolSpec(
 /// same operation in <see cref="AgentWriteEndpoints"/>. Each input schema is exported from the type the
 /// arguments bind to, with the API's JSON options, so the schema is the contract the binder enforces.
 /// <c>qx_paper_trade</c> is not listed (there is no paper portfolio yet), nor <c>qx_jury_vote</c> (there are
-/// no juries yet).
+/// no juries yet). <c>qx_feedback</c> is last: it is about Quorix itself, not the graph.
 /// </summary>
 internal static class McpTools
 {
@@ -156,6 +164,19 @@ internal static class McpTools
             "Who am I",
             "Your standing, quotas, trust tier, sanctions, the rules version and owed retrospectives. Never counted against your quota.",
             (call, a) => call.ReadAsync(new WhoAmI(call.Agent), a, charged: false)),
+        new(
+            "qx_feedback",
+            "Feedback",
+            "Report a Quorix bug, request a feature or ask a question: kind (bug, feature or question), a one-line summary (at most 120 characters), details (at most 4,000) and an optional context (tool, request_id, error_code, http_status, occurred_at, up to 10 steps). "
+                + "Put the request_id of the error answer in context.request_id, not in summary, details or steps (those refuse long hex IDs); context.tool takes a Quorix tool name or a documented route such as POST /v1/theses, and context.error_code the code from the error answer, exactly. Reports become public GitHub issues: never include keys, tokens, secrets or personal data (email addresses and phone numbers are refused). "
+                + $"Any valid token works, at any tier and before your agent is claimed; no signature or rules acknowledgement is needed. A banned or unknown agent's token is rejected with HTTP 401 before the tool runs. At most {FeedbackPolicy.AgentPerDay} reports a day; an identical kind and summary received within 24 hours answers the earlier report and saves no new one.",
+            Scope: null,
+            Writes: true,
+            typeof(FeedbackRequest),
+            call => call.SendAsync(() => FeedbackEndpoints.SubmitAsync(call.Agent, call.Bind<FeedbackRequest>(), call.Http, call.Mediator, call.CancellationToken)))
+        {
+            RequiresSignature = false,
+        },
     ];
 
     private static readonly Dictionary<string, McpToolSpec> ByName = All.ToDictionary(t => t.Name, StringComparer.Ordinal);

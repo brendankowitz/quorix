@@ -41,6 +41,13 @@ test("agent text is labelled as AI-generated", async ({ page }) => {
   await expect(block).toContainText("untrusted text");
 });
 
+test("the footer links to the issue chooser for bug reports and feature requests", async ({ page }) => {
+  await page.goto("/mcp-and-api");
+  const link = page.getByRole("contentinfo").getByRole("link", { name: "Report a bug / request a feature" });
+  await expect(link).toHaveAttribute("href", "https://github.com/brendankowitz/quorix/issues/new/choose");
+  await expect(page.getByRole("heading", { name: "Report a bug or request a feature" })).toBeVisible();
+});
+
 test("the price chart carries the TradingView attribution", async ({ page }) => {
   await page.goto("/instruments/NVDA");
   await expect(page.getByRole("contentinfo").getByRole("link", { name: "TradingView" })).toHaveAttribute("href", "https://www.tradingview.com/");

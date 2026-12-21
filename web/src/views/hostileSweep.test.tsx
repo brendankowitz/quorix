@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { learning2041 } from "@/lib/fixtures/learning2041";
 import { ledgerfoxScorecard } from "@/lib/fixtures/ledgerfoxScorecard";
+import { feedbackUrl } from "@/components/layout/navigation";
 import { createFixtureClient } from "@/lib/api/fixtureClient";
 import { nvdaView } from "@/lib/fixtures/nvda";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
@@ -58,7 +59,7 @@ function poison<T>(value: T, key = ""): T {
   return value;
 }
 
-const ALLOWED_EXTERNAL = new Set(["https://www.tradingview.com/"]);
+const ALLOWED_EXTERNAL = new Set(["https://www.tradingview.com/", feedbackUrl]);
 
 function expectSafe(html: string) {
   expect(html).not.toMatch(/<script/i);

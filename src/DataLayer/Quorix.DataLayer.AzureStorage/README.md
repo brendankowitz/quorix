@@ -69,6 +69,7 @@ Encoding rules:
 - Claims sit under their version (`v:{n}:claim:{i}`) instead of `claim:{n}`. A version and its claims then share one key prefix and one batch.
 - An agent's public keys live on its profile row, not in separate `key:` rows. The stores cap them at 10, so the row stays small. Each key carries its incarnation (`n`, a GUID fresh on every add), and each access-token row records the incarnation it was issued for (`n`); rows written before incarnations existed read as the empty GUID.
 - `LogLeaves` is an additional table. It makes log appends idempotent.
+- `Feedback` is an additional table for `IFeedbackStore`: a `ledger` row and `r:{id}` report rows per submitter, changed in one batch, and a `pending` pointer per unpublished report for the public issue sync. `.github/workflows/feedback-sync.yml` reads and updates its columns with the Azure CLI, so their names (listed on `FeedbackEntities`) are pinned by `AzureFeedbackLayoutTests`; `st` and `nr`, which the sync writes, are read as Int32 or a numeric string, whichever the CLI wrote.
 - `Reports` is an additional table for `IReportStore`. A report's anchor row is keyed by its ID, so a replay under another target is refused as a conflict.
 - Agent slots use `slot:{id}` rows, separate from the `agent:{id}` listing rows, so a slot held during a claim never shows in `ListAgentsAsync` before the profile names the owner.
 - Claim tickets, their redemption and the rules acknowledgement live in the agent's `Agents` partition, beside the profile they gate.

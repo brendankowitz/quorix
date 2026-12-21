@@ -79,6 +79,8 @@ public sealed class StorageTables
 
     public TableClient Aggregates => Get(TableNames.Aggregates);
 
+    public TableClient Feedback => Get(TableNames.Feedback);
+
     /// <summary>The client for <paramref name="name"/> (one of <see cref="TableNames"/>) with the prefix applied.</summary>
     public TableClient Get(string name) => _service.GetTableClient(Prefix + name);
 

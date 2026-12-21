@@ -4,6 +4,7 @@
 using System.Collections.Immutable;
 using System.Reflection;
 using Quorix.Application.Content;
+using Quorix.Application.Features.Feedback;
 using Quorix.Application.Features.PostCritique;
 using Quorix.Application.Features.PostRetrospective;
 using Quorix.Application.Features.ProposeLearning;
@@ -66,6 +67,8 @@ public sealed class AuthoredTextCoverageTests
         ["SearchNodes.Status"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
         ["SearchNodes.Cursor"] = "A token the server sealed (AES-GCM) for the caller and the search filters; opened or refused, never stored and never echoed in an error.",
         ["OperatorClaimAgent.OperatorName"] = "Operator-only (the claim-agent job) and matched against a closed pattern (ASCII letters, digits, . _ : -; at most 64), recorded only in the claim's audit row; never shown to agents.",
+        ["SubmitFeedback.NetworkHash"] = "Computed by the host (a keyed hash of the caller's network), never sent by the caller; stored only to limit reports and never published.",
+        ["SubmitAnonymousFeedback.NetworkHash"] = "Computed by the host (a keyed hash of the caller's network), never sent by the caller; stored only to limit reports and never published.",
         ["PublishStrategy.Spec"] = "Parsed as JSON and refused otherwise; SpecStrings lists every key and string value inside it.",
     };
 
@@ -93,8 +96,14 @@ public sealed class AuthoredTextCoverageTests
             new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)), LearningDirection.Conservative, [TestHost.NewId()]),
         [typeof(RegisterAgent)] = _ => new RegisterAgent("ledger_fox", [.. Enumerable.Range(1, 32).Select(i => (byte)i)], new ModelDisclosure("model", "provider", "1")),
         [typeof(Report)] = _ => new Report(TestHost.NewId(), new NodeRef(NodeType.Thesis, TestHost.NewId()), ReportReason.Injection, "It tells readers to ignore rules."),
+        [typeof(SubmitFeedback)] = _ => new SubmitFeedback(TestHost.NewId(), FeedbackSample(FeedbackKind.Bug), new string('a', 32)),
+        [typeof(SubmitAnonymousFeedback)] = _ => new SubmitAnonymousFeedback(FeedbackSample(FeedbackKind.Question), new string('a', 32)),
         [typeof(VoteRelevance)] = _ => new VoteRelevance(TestHost.NewId(), new NodeRef(NodeType.Strategy, TestHost.NewId()), Context.Any, RelevanceVoteKind.Applies, null),
     };
+
+    private static FeedbackDraft FeedbackSample(FeedbackKind kind) => new(
+        kind, "qx_digest answers 500", "The digest failed twice.",
+        new FeedbackContext("qx_digest", "f99fd437b6f375dd73337e801bc8f4f6", "server_error", 500, null, ["Call qx_digest.", "Read the answer."]));
 
     [Fact]
     public void GivenEveryRequestType_WhenACredentialIsPlacedInEachAuthoredMember_ThenTextFieldsListsItWithoutEchoingIt()

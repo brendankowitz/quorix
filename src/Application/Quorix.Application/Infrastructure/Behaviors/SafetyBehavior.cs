@@ -24,7 +24,8 @@ namespace Quorix.Application.Infrastructure.Behaviors;
 /// hide a phrase. A broken rule or a confident classifier hit rejects the request. An uncertain hit on a
 /// request that writes a node asks <see cref="WriteCommitter"/> to quarantine that node with the write
 /// (ladder step 2, automated, 7 days); on any other request it rejects, since there is nothing to hold
-/// for review. A canary token records a notice to the owner, then rejects.
+/// for review. A canary token rejects; in a graph write (<see cref="IAgentWrite"/>) it also records a notice to the
+/// owner. Feedback quoting a canary is diagnostic text about Quorix, so it is refused without a notice.
 /// </summary>
 /// <remarks>
 /// Text that normalisation would change (invisible characters, full-width letters and similar) is
@@ -148,7 +149,7 @@ public sealed class SafetyBehavior<TRequest, TResponse>(
     // canary and UTC day, so an agent stuck echoing a canary does not flood its owner.
     private async Task RecordCanaryHitAsync(TRequest request, CanaryItem canary, CancellationToken cancellationToken)
     {
-        if (request is not IAgentRequest agentRequest
+        if (request is not IAgentWrite agentRequest
             || await standing.GetAsync(agentRequest.AgentId, cancellationToken) is not { OwnerId: { } ownerId })
         {
             return;

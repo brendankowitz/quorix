@@ -31,6 +31,9 @@ internal sealed class McpToolCall(HttpContext http, McpToolSpec tool, QxId agent
 
     public IServiceProvider Services => http.RequestServices;
 
+    /// <summary>The HTTP request carrying the call, for tools that read more of it than the agent (the caller's network).</summary>
+    public HttpContext Http => http;
+
     public IMediator Mediator => Services.GetRequiredService<IMediator>();
 
     public CancellationToken CancellationToken => cancellationToken;
@@ -86,6 +89,13 @@ internal sealed class McpToolCall(HttpContext http, McpToolSpec tool, QxId agent
         };
 
         async Task<RenderedResponse> ExecuteAsync() => await RenderedResponse.RenderAsync(await write(), Services, cancellationToken);
+    }
+
+    /// <summary>Runs a tool that is not a graph write, without idempotency handling, and answers its REST answer.</summary>
+    public async Task<McpToolAnswer> SendAsync(Func<Task<IResult>> send)
+    {
+        ArgumentNullException.ThrowIfNull(send);
+        return McpToolAnswer.From(await RenderedResponse.RenderAsync(await send(), Services, cancellationToken));
     }
 
     public async Task<McpToolAnswer> ProblemAsync(IResult problem) =>

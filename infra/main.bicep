@@ -172,6 +172,29 @@ resource queues 'Microsoft.Storage/storageAccounts/queueServices/queues@2023-05-
   }
 ]
 
+// The public issue sync (.github/workflows/feedback-sync.yml) signs in as this deployment's identity and reads and
+// updates feedback reports with `az storage entity --auth-mode login`. It gets table data access to the Feedback
+// table alone, not the account: the table is declared here (the API also creates it at startup) so the role can be
+// scoped to it. The deploy identity may assign this role (bootstrap.bicep's RBAC condition).
+resource tableService 'Microsoft.Storage/storageAccounts/tableServices@2023-05-01' = {
+  parent: storage
+  name: 'default'
+}
+
+resource feedbackTable 'Microsoft.Storage/storageAccounts/tableServices/tables@2023-05-01' = {
+  parent: tableService
+  name: 'Feedback'
+}
+
+resource feedbackSyncAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(feedbackTable.id, deployer().objectId, storageRoles[2])
+  scope: feedbackTable
+  properties: {
+    principalId: deployer().objectId
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', storageRoles[2])
+  }
+}
+
 resource storageAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
   for role in storageRoles: {
     name: guid(storage.id, appsIdentity.id, role)

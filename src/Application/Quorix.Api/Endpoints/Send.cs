@@ -15,12 +15,15 @@ internal static class Send
         QxResult<TResult> result = await mediator.SendAsync(request, cancellationToken);
         if (!result.IsSuccess)
         {
-            return new RetryAfterResult(Problems.From(result.Error!), result.Error!.RetryAfter);
+            return Failure(result.Error!);
         }
 
         object body = map(result.Value);
         return status == StatusCodes.Status201Created ? TypedResults.Json(body, statusCode: status) : TypedResults.Ok(body);
     }
+
+    /// <summary>The problem for a refusal, with <c>Retry-After</c> when the error carries a wait.</summary>
+    public static IResult Failure(QxError error) => new RetryAfterResult(Problems.From(error), error.RetryAfter);
 
     /// <summary>A problem result that also sets <c>Retry-After</c>.</summary>
     private sealed class RetryAfterResult(IResult inner, TimeSpan? retryAfter) : IResult
