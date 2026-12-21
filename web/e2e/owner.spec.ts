@@ -171,12 +171,16 @@ test("the owner pages' policy refuses inline script, calls to other origins and 
 });
 
 test("where owner sign-in is not configured, the claim page offers the operator's form, with or without the token", async ({ page }) => {
-  // The API's own answer without its data key (503 not_configured, readable across origins) is covered by the API's
-  // tests; here it is played back, to see what the page does with it.
+  // The API's own answers without its data key are pinned by its tests (OwnerSessionTests, the no-data-key case):
+  // the sign-in and preview endpoints answer 503 not_configured, the account endpoint 401 like any signed-out
+  // call, both readable across origins. Here exactly those answers are played back, to see what the page does.
   await page.route(`${api}/v1/owners/**`, (route) => {
     const cors = { "access-control-allow-origin": site!, "access-control-allow-credentials": "true", "access-control-allow-headers": "content-type", "access-control-allow-methods": "GET, POST" };
-    return route.request().method() === "OPTIONS"
-      ? route.fulfill({ status: 204, headers: cors })
+    if (route.request().method() === "OPTIONS") {
+      return route.fulfill({ status: 204, headers: cors });
+    }
+    return new URL(route.request().url()).pathname.startsWith("/v1/owners/me")
+      ? route.fulfill({ status: 401, headers: cors, contentType: "application/problem+json", body: JSON.stringify({ code: "unauthorized", detail: "Sign in with a passkey first." }) })
       : route.fulfill({ status: 503, headers: cors, contentType: "application/problem+json", body: JSON.stringify({ code: "not_configured", detail: "Owner sign-in is not configured." }) });
   });
   // Any well-formed agent ID and token will do: the API is not asked about either.
@@ -256,7 +260,8 @@ test("a claim URL without its token asks for the whole URL and only asks the API
   await page.goto(`${site}/claim/038MNJWNTEWMW`);
   await expect(page.getByRole("heading", { name: "Open the whole claim URL" })).toBeVisible();
   await page.waitForLoadState("networkidle");
-  expect(calls).toEqual(["GET /v1/owners/me"]);
+  // The one call carries no token (there is none) and is refused; the page keeps asking for the whole URL.
+  expect(calls).toEqual(["POST /v1/owners/claim-preview"]);
   await expect(page.getByRole("heading", { name: "Open the whole claim URL" })).toBeVisible();
 });
 

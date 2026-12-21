@@ -217,12 +217,13 @@ public sealed class OwnerSessionTests : IClassFixture<PasskeyApi>
         QxId owner = QxId.Parse(browser.OwnerId!["ow_".Length..]);
         ContentHash removedPasskey = ContentHash.Of(second.Authenticator.CredentialId);
         IOwnerCredentialStore store = _factory.Services.GetRequiredService<IOwnerCredentialStore>();
+        Guid registration = (await store.GetPasskeyAsync(owner, removedPasskey, Ct))!.Value.Registration;
         string late = "qxos." + owner + "." + new string('A', 43);
         using OwnerBrowser lateBrowser = new(_factory) { Session = late };
 
         // Act
         (await store.RemovePasskeyAsync(owner, removedPasskey, Ct)).ShouldBe(PasskeyRemoval.Removed);
-        await store.AddSessionAsync(new OwnerSession(owner, ContentHash.Of(System.Text.Encoding.ASCII.GetBytes(late)), removedPasskey, _factory.Clock.GetUtcNow(), _factory.Clock.GetUtcNow().AddHours(12)), Ct);
+        await store.AddSessionAsync(new OwnerSession(owner, ContentHash.Of(System.Text.Encoding.ASCII.GetBytes(late)), removedPasskey, _factory.Clock.GetUtcNow(), _factory.Clock.GetUtcNow().AddHours(12), registration), Ct);
         using HttpResponseMessage old = await second.SendAsync(HttpMethod.Get, "/v1/owners/me");
         using HttpResponseMessage afterwards = await lateBrowser.SendAsync(HttpMethod.Get, "/v1/owners/me");
         using HttpResponseMessage kept = await browser.SendAsync(HttpMethod.Get, "/v1/owners/me");
@@ -232,6 +233,43 @@ public sealed class OwnerSessionTests : IClassFixture<PasskeyApi>
         old.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
         afterwards.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
         kept.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task GivenASignInVerified_WhenItsPasskeyIsRemovedAndRegisteredAgainBeforeTheSessionIsStored_ThenTheSessionIsNotAccepted()
+    {
+        // Arrange: the sign-in's assertion was checked against one registration of the credential. Before its
+        // session is stored, that registration is removed and the same credential registered again. The session
+        // is issued after the new registration, and must still not count: it was never proved against it.
+        InterleavedOwnerCredentialStore store = new();
+        using ApiFactory factory = new() { OwnersByHeader = false, TestServices = services => services.AddSingleton<IOwnerCredentialStore>(store) };
+        using OwnerBrowser browser = await OwnerBrowser.SignedUpAsync(factory);
+        using OwnerBrowser second = new(factory);
+        JsonObject options = await browser.OptionsAsync("/v1/owners/me/passkeys/options");
+        (await browser.SendAsync(HttpMethod.Post, "/v1/owners/me/passkeys", new { ceremony = (string)options["ceremony"]!, credential = second.Authenticator.Create(options["public_key"]!) })).Dispose();
+        Guid? reRegistered = null;
+        store.BeforeNextSession = async (inner, session) =>
+        {
+            OwnerPasskey proved = (await inner.GetPasskeyAsync(session.OwnerId, session.CredentialHash, Ct))!.Value;
+            (await inner.RemovePasskeyAsync(session.OwnerId, session.CredentialHash, Ct)).ShouldBe(PasskeyRemoval.Removed);
+            reRegistered = Guid.NewGuid();
+            (await inner.TryAddPasskeyAsync(proved with { Registration = reRegistered.Value, CreatedAt = session.IssuedAt.AddSeconds(-1) }, 10, Ct)).ShouldBe(PasskeyAddition.Added);
+        };
+
+        // Act
+        using HttpResponseMessage signedIn = await second.SignInAsync();
+        using HttpResponseMessage account = await second.SendAsync(HttpMethod.Get, "/v1/owners/me");
+        using HttpResponseMessage first = await browser.SendAsync(HttpMethod.Get, "/v1/owners/me");
+        using HttpResponseMessage afresh = await second.SignInAsync();
+        using HttpResponseMessage accountAfresh = await second.SendAsync(HttpMethod.Get, "/v1/owners/me");
+
+        // Assert
+        reRegistered.ShouldNotBeNull();
+        signedIn.StatusCode.ShouldBe(HttpStatusCode.OK, "the sign-in itself had already been verified");
+        account.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        first.StatusCode.ShouldBe(HttpStatusCode.OK);
+        afresh.StatusCode.ShouldBe(HttpStatusCode.OK, await afresh.Content.ReadAsStringAsync(Ct));
+        accountAfresh.StatusCode.ShouldBe(HttpStatusCode.OK, "a sign-in proved against the new registration counts");
     }
 
     [Fact]
@@ -245,13 +283,16 @@ public sealed class OwnerSessionTests : IClassFixture<PasskeyApi>
         string token = "qxos." + owner + "." + new string('B', 43);
         IOwnerCredentialStore store = factory.Services.GetRequiredService<IOwnerCredentialStore>();
         DateTimeOffset now = factory.Clock.GetUtcNow();
-        (await store.TryAddFirstPasskeyAsync(new OwnerPasskey(owner, credential, "sealed", 0, now, now), Ct)).ShouldBe(PasskeyAddition.Added);
-        await store.AddSessionAsync(new OwnerSession(owner, ContentHash.Of(System.Text.Encoding.ASCII.GetBytes(token)), credential, now, now.AddHours(12)), Ct);
+        (await store.TryAddFirstPasskeyAsync(new OwnerPasskey(owner, credential, "sealed", 0, now, now, Guid.Empty), Ct)).ShouldBe(PasskeyAddition.Added);
+        await store.AddSessionAsync(new OwnerSession(owner, ContentHash.Of(System.Text.Encoding.ASCII.GetBytes(token)), credential, now, now.AddHours(12), Guid.Empty), Ct);
         using OwnerBrowser browser = new(factory) { Session = token };
 
         // Act
         using HttpResponseMessage account = await browser.SendAsync(HttpMethod.Get, "/v1/owners/me");
         using HttpResponseMessage preview = await browser.SendAsync(HttpMethod.Post, "/v1/owners/claim-preview", new { agent_id = "ag_0000000000001", claim_token = "x" });
+        using HttpResponseMessage tokenless = await browser.SendAsync(HttpMethod.Post, "/v1/owners/claim-preview", new { agent_id = "ag_0000000000001", claim_token = string.Empty });
+        using OwnerBrowser configured = new(_factory);
+        using HttpResponseMessage tokenlessWhenOn = await configured.SendAsync(HttpMethod.Post, "/v1/owners/claim-preview", new { agent_id = "ag_0000000000001", claim_token = string.Empty });
         using HttpRequestMessage preflight = new(HttpMethod.Options, "/v1/owners/claim-preview");
         preflight.Headers.Add("Origin", ApiFactory.WebOrigin);
         preflight.Headers.Add("Access-Control-Request-Method", "POST");
@@ -261,6 +302,15 @@ public sealed class OwnerSessionTests : IClassFixture<PasskeyApi>
         // Assert: sign-in is off, and the site's pages can still read that it is (CORS does not depend on the key).
         account.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
         preview.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+
+        // What the claim page asks when its address has no token: the preview with an empty one. It tells a
+        // deployment without sign-in (503 not_configured) from one with it (the empty token is simply refused),
+        // which the account endpoint's 401 cannot.
+        tokenless.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        (await TestAgent.Json(tokenless))["code"]!.GetValue<string>().ShouldBe("not_configured");
+        tokenless.Headers.GetValues("Access-Control-Allow-Origin").ShouldBe([ApiFactory.WebOrigin]);
+        ((int)tokenlessWhenOn.StatusCode).ShouldBeInRange(400, 404);
+        (await TestAgent.Json(tokenlessWhenOn))["code"]!.GetValue<string>().ShouldNotBe("not_configured");
         preview.Headers.GetValues("Access-Control-Allow-Origin").ShouldBe([ApiFactory.WebOrigin]);
         allowed.Headers.GetValues("Access-Control-Allow-Origin").ShouldBe([ApiFactory.WebOrigin]);
     }

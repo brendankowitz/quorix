@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Features.OperatorClaimAgent;
 using Quorix.Application.Features.OwnerAccount;
+using Quorix.Application.Features.RegisterOwner;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -396,6 +397,53 @@ public sealed class OwnerClaimTests : IClassFixture<PasskeyApi>
         during.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
         stored.OwnerId.ShouldBeNull();
         after.IsSuccess.ShouldBeTrue(after.Error?.Message);
+    }
+
+    [Fact]
+    public async Task GivenARegistrationThatHasPublishedItsNameButNotYetItsPasskey_WhenTheOperatorClaimsForThatName_ThenTheClaimStopsAndTheAgentStaysUnclaimed()
+    {
+        // Arrange: a registration marks its owner, then publishes its display name, then stores its first passkey.
+        // Here it has done the first two. To the operator the name is an owner without a passkey, which is
+        // exactly what an operator-managed owner looks like.
+        TestAgent agent = await TestAgent.RegisterAsync(_factory);
+        string name = OwnerBrowser.NewName();
+        OperatorOwnerLabel.TryParse(name, out OperatorOwnerLabel? label).ShouldBeTrue();
+        QxId registering = _factory.Services.GetRequiredService<IQxIdGenerator>().NewId();
+        IOwnerCredentialStore credentials = _factory.Services.GetRequiredService<IOwnerCredentialStore>();
+        await credentials.MarkChangeAsync(registering, OwnerChange.Takeover, _factory.Clock.GetUtcNow(), Ct);
+        await using (AsyncServiceScope scope = _factory.Services.CreateAsyncScope())
+        {
+            (await scope.ServiceProvider.GetRequiredService<IMediator>().SendAsync(new RegisterOwner(registering, label!), Ct)).IsSuccess.ShouldBeTrue();
+        }
+
+        OperatorClaimAgent claim = new(QxId.Parse(agent.AgentId["ag_".Length..]), label!, "github:operator", true, true);
+
+        // Act
+        QxResult<OperatorAgentClaimed> during = await SendAsync(claim);
+        Agent stored = (await _factory.Services.GetRequiredService<IAgentStore>().GetAsync(claim.AgentId, Ct))!.Value;
+
+        // Assert
+        during.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        stored.OwnerId.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenANewOwner_WhenItsRegistrationCompletes_ThenTheOwnerCarriesTheMarkAnOperatorClaimReads()
+    {
+        // Arrange
+        using OwnerBrowser browser = new(_factory);
+        DateTimeOffset began = _factory.Clock.GetUtcNow();
+
+        // Act
+        using HttpResponseMessage registered = await browser.RegisterAsync();
+        QxId owner = QxId.Parse(browser.OwnerId!["ow_".Length..]);
+        Owner created = (await _factory.Services.GetRequiredService<IOwnerStore>().GetAsync(owner, Ct))!.Value;
+
+        // Assert: the registration wrote the mark the test above relies on (OwnerPasskeys writes it first).
+        registered.StatusCode.ShouldBe(HttpStatusCode.Created);
+        DateTimeOffset marked = (await _factory.Services.GetRequiredService<IOwnerCredentialStore>().GetChangeAsync(owner, OwnerChange.Takeover, Ct)).ShouldNotBeNull();
+        marked.ShouldBe(began);
+        marked.ShouldBeLessThanOrEqualTo(created.CreatedAt);
     }
 
     [Fact]

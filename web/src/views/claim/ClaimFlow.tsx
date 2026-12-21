@@ -58,9 +58,11 @@ export function ClaimFlow({ agentId, apiOrigin }: { readonly agentId: string; re
     setToken(claimToken);
     if (claimToken === null) {
       setStage({ kind: "no-token" });
-      // Without a token nothing can be previewed, but the API still says whether owners can sign in here. Where
-      // they cannot, the way to claim is the operator's issue form, which needs the agent ID and no token.
-      api?.account().catch((error: unknown) => {
+      // Without a token nothing can be previewed, but the preview endpoint still says whether owners can sign in
+      // here: it answers `not_configured` before it looks at the token, and refuses an empty one otherwise. (The
+      // account endpoint cannot tell: signed out and switched off are both 401.) Where owners cannot sign in, the
+      // way to claim is the operator's issue form, which needs the agent ID and no token.
+      api?.previewClaim(agentId, "").catch((error: unknown) => {
         if (error instanceof OwnerApiError && error.code === "not_configured") {
           setStage({ kind: "unavailable" });
         }
@@ -68,7 +70,7 @@ export function ClaimFlow({ agentId, apiOrigin }: { readonly agentId: string; re
     } else {
       void load(claimToken);
     }
-  }, [api, load]);
+  }, [agentId, api, load]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);

@@ -1,7 +1,6 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
-using System.Text;
 using System.Text.Json;
 using Medino;
 using Microsoft.AspNetCore.Identity;
@@ -153,6 +152,15 @@ public sealed partial class OwnerPasskeys(
             return QxResult.Failure<SignedInOwner>(Refused);
         }
 
+        // Marked before anything about the owner is published or read. A registration publishes its display name
+        // (which is also an operator's label for the owner) before its first passkey is stored; an operator claim
+        // for that name in between finds the mark and stops instead of binding an agent to an owner who is about
+        // to be someone's account. A takeover is guarded the same way (OwnerChangeGuard).
+        if (await OwnerChangeGuard.OperatorClaimUnderWayAsync(credentials, ownerId, timeProvider.GetUtcNow(), cancellationToken))
+        {
+            return QxResult.Failure<SignedInOwner>(QxError.Conflict("The operator is changing this owner's agents right now. Open the claim URL again in ten minutes."));
+        }
+
         if (state.Kind == Kind.Register)
         {
             if (!OperatorOwnerLabel.TryParse(state.Name, out OperatorOwnerLabel? name))
@@ -169,13 +177,6 @@ public sealed partial class OwnerPasskeys(
 
         if (state.Kind == Kind.TakeOver)
         {
-            // The takeover's mark is written before the owner's agents are read, so an operator claim that binds
-            // an agent after this check sees the mark and stops (OwnerChangeGuard).
-            if (await OwnerChangeGuard.OperatorClaimUnderWayAsync(credentials, ownerId, timeProvider.GetUtcNow(), cancellationToken))
-            {
-                return QxResult.Failure<SignedInOwner>(QxError.Conflict("The operator is changing this owner's agents right now. Open the claim URL again in ten minutes."));
-            }
-
             // The agents were proven when the ceremony began. An agent bound to the owner since then was not, and
             // an unfinished claim may still bind one, so either stops the takeover rather than hand an agent over.
             OwnerMembership membership = await OwnerAgents.ReadMembershipAsync(owners, agents, ownerId, cancellationToken);
@@ -205,7 +206,7 @@ public sealed partial class OwnerPasskeys(
             LogRegistered(logger, ownerId);
         }
 
-        OwnerSession session = await sessions.IssueAsync(ownerId, passkey.CredentialHash, context, cancellationToken);
+        OwnerSession session = await sessions.IssueAsync(passkey, context, cancellationToken);
         return QxResult.Success(new SignedInOwner(ownerId, session.ExpiresAt));
     }
 
@@ -247,21 +248,19 @@ public sealed partial class OwnerPasskeys(
             return QxResult.Failure<SignedInOwner>(NotSignedIn);
         }
 
-        // The handler has checked the counter against the row it read. Writing under that row's version keeps the
-        // check sound when two assertions race: the loser of a counting authenticator is refused, since its
-        // counter was compared with a value that is no longer stored. An authenticator without a counter (zero)
-        // has nothing to protect, so losing the race only skips this bookkeeping.
+        // The handler checked the assertion against the row it read. The sign-in counts only if that row is still
+        // the stored one when its use is recorded: a lost conditional write means the passkey was removed, removed
+        // and registered again, or used by another sign-in whose counter this one was not compared with. Each is
+        // refused; an honest owner who signed in twice at once simply tries again.
         DateTimeOffset now = timeProvider.GetUtcNow();
-        OwnerPasskey updated = accounts.Seal(presented.Value.OwnerId, assertion.Passkey, presented.Value.CreatedAt, now);
-        ConditionalWriteResult written = await credentials.UpdatePasskeyAsync(updated, presented.Version, cancellationToken);
-        if (written.Status == ConditionalWriteStatus.NotFound
-            || (written.Status == ConditionalWriteStatus.PreconditionFailed && assertion.Passkey.SignCount != 0))
+        OwnerPasskey updated = accounts.Seal(presented.Value.OwnerId, assertion.Passkey, presented.Value.CreatedAt, now, presented.Value.Registration);
+        if ((await credentials.UpdatePasskeyAsync(updated, presented.Version, cancellationToken)).Status != ConditionalWriteStatus.Updated)
         {
             LogRefused(logger, (int)Kind.SignIn);
             return QxResult.Failure<SignedInOwner>(NotSignedIn);
         }
 
-        OwnerSession session = await sessions.IssueAsync(updated.OwnerId, updated.CredentialHash, context, cancellationToken);
+        OwnerSession session = await sessions.IssueAsync(updated, context, cancellationToken);
         LogSignedIn(logger, updated.OwnerId);
         return QxResult.Success(new SignedInOwner(updated.OwnerId, session.ExpiresAt));
     }
@@ -313,7 +312,7 @@ public sealed partial class OwnerPasskeys(
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
-        return (state, ownerId, accounts.Seal(ownerId, attestation.Passkey, now, now));
+        return (state, ownerId, accounts.Seal(ownerId, attestation.Passkey, now, now, Guid.NewGuid()));
     }
 
     private string Seal(Kind kind, QxId? ownerId, string? name, string? handlerState, IReadOnlyList<QxId>? proven = null)
@@ -342,7 +341,10 @@ public sealed partial class OwnerPasskeys(
             return null;
         }
 
-        UseOnceKey marker = new(UseOnceKind.PasskeyCeremony, null, ContentHash.Of(Encoding.ASCII.GetBytes(ceremony)));
+        // The marker is over the authenticated plaintext, not the text that carried it: every spelling of one
+        // token that opens (padding, other characters for the unused bits) spends the same marker. The plaintext
+        // holds the ceremony's random challenge, so no two ceremonies share it.
+        UseOnceKey marker = new(UseOnceKind.PasskeyCeremony, null, ContentHash.Of(opened));
         if (!await useOnce.TryUseAsync(marker, expiresAt, cancellationToken))
         {
             return null;
