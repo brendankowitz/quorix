@@ -99,6 +99,28 @@ public sealed class TokenRevocationTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenAClientIdThatIsNotTheAssertionsIssuer_WhenRevoking_ThenItIsRefusedAndTheTokenStillWorks()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.RegisterAsync(_factory);
+        using TestAgent other = await TestAgent.RegisterAsync(_factory);
+        string token = await agent.TokenAsync();
+
+        // Act
+        using HttpResponseMessage mismatched = await RevokeAsync(agent, token, clientId: other.AgentId);
+        using HttpResponseMessage stillWorks = await MeAsync(agent, token);
+        using HttpResponseMessage matching = await RevokeAsync(agent, token, clientId: agent.AgentId);
+        using HttpResponseMessage gone = await MeAsync(agent, token);
+
+        // Assert
+        mismatched.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        ((string)(await TestAgent.Json(mismatched))["error"]!).ShouldBe("invalid_client");
+        stillWorks.StatusCode.ShouldBe(HttpStatusCode.OK);
+        matching.StatusCode.ShouldBe(HttpStatusCode.OK, await matching.Content.ReadAsStringAsync(Ct));
+        gone.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
     public async Task GivenTheAuthorizationServerMetadata_WhenRead_ThenItNamesTheRevocationEndpoint()
     {
         // Act
@@ -109,7 +131,7 @@ public sealed class TokenRevocationTests : IClassFixture<ApiFactory>
         metadata["revocation_endpoint_auth_methods_supported"]!.AsArray().Select(m => (string)m!).ShouldBe(["private_key_jwt"]);
     }
 
-    private static async Task<HttpResponseMessage> RevokeAsync(TestAgent agent, string? token, string? assertion = null)
+    private static async Task<HttpResponseMessage> RevokeAsync(TestAgent agent, string? token, string? assertion = null, string? clientId = null)
     {
         Dictionary<string, string> form = new()
         {
@@ -120,6 +142,11 @@ public sealed class TokenRevocationTests : IClassFixture<ApiFactory>
         {
             form["token"] = token;
             form["token_type_hint"] = "access_token";
+        }
+
+        if (clientId is not null)
+        {
+            form["client_id"] = clientId;
         }
 
         using FormUrlEncodedContent content = new(form);

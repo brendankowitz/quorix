@@ -209,7 +209,21 @@ public sealed class McpBridgeEndToEndTests
         Task<string> stderr = process.StandardError.ReadToEndAsync(Ct);
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         timeout.CancelAfter(StepTimeout);
-        await process.WaitForExitAsync(timeout.Token);
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // Disposing the handle would leave the Node child running: end it, as BridgeProcess.DisposeAsync does.
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+
+            throw;
+        }
+
         return (process.ExitCode, await stdout, await stderr);
     }
 

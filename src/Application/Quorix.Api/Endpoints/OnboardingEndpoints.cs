@@ -179,8 +179,7 @@ internal static class OnboardingEndpoints
             return OAuthError("invalid_client", error!, StatusCodes.Status401Unauthorized);
         }
 
-        if (form.TryGetValue("client_id", out Microsoft.Extensions.Primitives.StringValues clientId)
-            && clientId != new Domain.Identifiers.NodeRef(Domain.Identifiers.NodeType.Agent, verified.Agent.Id).ToString())
+        if (!ClientIdMatches(form, verified))
         {
             return OAuthError("invalid_client", "client_id must match the assertion's iss.", StatusCodes.Status401Unauthorized);
         }
@@ -253,6 +252,12 @@ internal static class OnboardingEndpoints
             return OAuthError("invalid_client", error!, StatusCodes.Status401Unauthorized);
         }
 
+        // As at the token endpoint: a client_id that names another agent is refused, and nothing is revoked.
+        if (!ClientIdMatches(form, verified))
+        {
+            return OAuthError("invalid_client", "client_id must match the assertion's iss.", StatusCodes.Status401Unauthorized);
+        }
+
         if (form["token"] is not [{ Length: > 0 } token])
         {
             return OAuthError("invalid_request", "Send the token to revoke in token.");
@@ -261,6 +266,11 @@ internal static class OnboardingEndpoints
         await tokens.RevokeAsync(token, verified.Agent.Id, cancellationToken);
         return TypedResults.Ok();
     }
+
+    /// <summary>True when the form sends no client_id, or only the verified assertion's agent (its ag_ reference).</summary>
+    private static bool ClientIdMatches(IFormCollection form, VerifiedAssertion verified) =>
+        !form.TryGetValue("client_id", out Microsoft.Extensions.Primitives.StringValues clientId)
+        || clientId == new Domain.Identifiers.NodeRef(Domain.Identifiers.NodeType.Agent, verified.Agent.Id).ToString();
 
     private static JsonHttpResult<TokenError> OAuthError(string error, string description, int status = StatusCodes.Status400BadRequest) =>
         TypedResults.Json(

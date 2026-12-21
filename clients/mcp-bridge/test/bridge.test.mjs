@@ -20,6 +20,7 @@ import {
   LineFramer,
   MAX_LINE_BYTES,
   MAX_BATCH_MESSAGES,
+  MAX_REQUESTS_IN_FLIGHT,
   agentIdOf,
   TokenSource,
   clientAssertion,
@@ -35,6 +36,7 @@ import {
   readText,
   idKey,
   originLabel,
+  redactOrigin,
   DRAIN_LIMIT_MS,
   parseArgs,
   parseJson,
@@ -119,7 +121,7 @@ function bridgeWith(mcp, options = {}) {
   const creds = credentials();
   const tokens = new TokenSource(creds, { fetchImpl: fake.fetchImpl, now: options.now });
   // Normalized as the host would read the line: exact numbers (JSON.rawJSON) become plain JSON values.
-  const bridge = new Bridge({ credentials: creds, tokens, send: (m) => sent.push(JSON.parse(JSON.stringify(m))), log: options.log ?? silent, fetchImpl: fake.fetchImpl, postTimeoutMs: options.postTimeoutMs, writable: options.writable, heldBytes: options.heldBytes });
+  const bridge = new Bridge({ credentials: creds, tokens, send: (m) => sent.push(JSON.parse(JSON.stringify(m))), log: options.log ?? silent, fetchImpl: fake.fetchImpl, postTimeoutMs: options.postTimeoutMs, writable: options.writable });
   return { bridge, sent, tokens, ...fake };
 }
 
@@ -880,14 +882,72 @@ describe('Bridge answers', () => {
       writable: () => (blocked ? caughtUp : undefined),
     });
     const answered = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
-    await waitFor(() => sent.length >= 1, { message: 'the first event' });
+    await waitFor(() => pulls >= 1, { message: 'the first chunk' });
     await delay(100);
-    assert.ok(sent.length <= 2, `held while the host is behind: ${sent.length} delivered`);
+    assert.equal(sent.length, 0, 'nothing is delivered while the host is behind');
+    assert.ok(pulls <= 2, `and the stream is not read on: ${pulls} chunks read`);
     blocked = false;
     release();
     await within(answered, 5_000, 'the answer');
     assert.equal(sent.length, 6);
     assert.deepEqual(sent.at(-1), { jsonrpc: '2.0', id: 1, result: {} });
+  });
+
+  it('relays at most 16 requests at once, in the order read, while notifications go on in their own places', async () => {
+    const held = new Map();
+    const { bridge, sent, mcpCalls } = bridgeWith((call) => {
+      const message = JSON.parse(call.body);
+      if (message.method === 'notifications/progress') return new Response(null, { status: 202 });
+      return new Promise((resolve) => held.set(message.id, () => resolve(json({ jsonrpc: '2.0', id: message.id, result: {} }))));
+    });
+    const requests = Array.from({ length: MAX_REQUESTS_IN_FLIGHT + 2 }, (_, i) => bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: i + 1, method: 'tools/list' })));
+    await within(waitFor(() => held.size === MAX_REQUESTS_IN_FLIGHT, { message: '16 requests' }), 5_000, '16 sent');
+    await delay(50);
+    assert.equal(held.size, MAX_REQUESTS_IN_FLIGHT);
+    assert.equal(bridge.waiting, 2);
+    await within(bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: {} })), 5_000, 'a notification is not held behind requests');
+    held.get(1)();
+    await within(waitFor(() => held.has(MAX_REQUESTS_IN_FLIGHT + 1), { message: 'the 17th' }), 5_000, 'the 17th is sent');
+    assert.ok(!held.has(MAX_REQUESTS_IN_FLIGHT + 2), 'in the order read');
+    for (const [id, answer] of held) if (id !== 1) answer();
+    await within(waitFor(() => held.has(MAX_REQUESTS_IN_FLIGHT + 2), { message: 'the 18th' }), 5_000, 'the 18th');
+    held.get(MAX_REQUESTS_IN_FLIGHT + 2)();
+    await within(Promise.all(requests), 5_000, 'all answered');
+    assert.equal(sent.length, MAX_REQUESTS_IN_FLIGHT + 2);
+    assert.equal(mcpCalls().length, MAX_REQUESTS_IN_FLIGHT + 3);
+    assert.equal(bridge.waiting, 0);
+  });
+
+  it('keeps a batch\'s places until the whole batch is answered, so its held answers count as in flight', async () => {
+    let releaseLast;
+    const { bridge, sent, mcpCalls } = bridgeWith((call) => {
+      const { id } = JSON.parse(call.body);
+      if (id === MAX_BATCH_MESSAGES) return new Promise((resolve) => { releaseLast = () => resolve(json({ jsonrpc: '2.0', id, result: {} })); });
+      return json({ jsonrpc: '2.0', id, result: {} });
+    });
+    const batch = bridge.handleLine(JSON.stringify(Array.from({ length: MAX_BATCH_MESSAGES }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'tools/list' }))));
+    await within(waitFor(() => releaseLast, { message: 'the batch' }), 5_000, 'the batch is sent');
+    const single = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'tools/list' }));
+    await delay(100);
+    assert.equal(mcpCalls().length, MAX_BATCH_MESSAGES, 'the single request waits: 15 answered members still hold their places');
+    releaseLast();
+    await within(Promise.all([batch, single]), 5_000, 'both answered');
+    assert.equal(sent[0].length, MAX_BATCH_MESSAGES);
+    assert.equal(sent[1].id, 100);
+  });
+
+  it('delivers one answer per request: a repeated answer, in a stream or a JSON array, is dropped; other messages go through', async () => {
+    for (const mode of ['sse', 'json']) {
+      const answer = { jsonrpc: '2.0', id: 1, result: { n: 1 } };
+      const again = { jsonrpc: '2.0', id: 1, result: { n: 2 } };
+      const note = { jsonrpc: '2.0', method: 'notifications/progress', params: {} };
+      const ask = { jsonrpc: '2.0', id: 'srv-1', method: 'roots/list' };
+      const { bridge, sent } = bridgeWith(() => (mode === 'sse'
+        ? sse([answer, again, note, ask].map((m) => `data: ${JSON.stringify(m)}\n\n`).join(''))
+        : json([answer, again, note, ask])));
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+      assert.deepEqual(sent, [answer, note, ask], mode);
+    }
   });
 
   it('reads a JSON answer only once the host has caught up on stdout', async () => {
@@ -910,38 +970,6 @@ describe('Bridge answers', () => {
     release();
     await within(answered, 5_000, 'the answer');
     assert.deepEqual(sent, [{ jsonrpc: '2.0', id: 1, result: {} }]);
-  });
-
-  it('holds answers under one shared byte budget: a JSON body or an event past it is refused, and the budget is returned', async () => {
-    const big = { jsonrpc: '2.0', id: 1, result: { text: 'x'.repeat(4_000) } };
-    let mode = 'json';
-    const { bridge, sent } = bridgeWith((call) => {
-      const { id } = JSON.parse(call.body);
-      if (id === 3) return json({ jsonrpc: '2.0', id, result: {} });
-      return mode === 'json' ? json({ ...big, id }) : sse(`data: ${JSON.stringify({ ...big, id })}\n\n`);
-    }, { heldBytes: 2_000 });
-    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { idempotency_key: 'op-1' } } }));
-    mode = 'sse';
-    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
-    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }));
-    assert.match(sent[0].error.message, /already holding as much of Quorix's answers/);
-    assert.equal(sent[0].error.data.idempotency_key, 'op-1', 'the write may have committed, so its key is named');
-    assert.match(sent[1].error.message, /already holding as much/);
-    assert.deepEqual(sent[2], { jsonrpc: '2.0', id: 3, result: {} }, 'the budget was returned after each refusal');
-  });
-
-  it('counts a batch\'s held answers against the budget, refuses reads past it inside the batch, and returns it', async () => {
-    const { bridge, sent } = bridgeWith(async (call) => {
-      const { id } = JSON.parse(call.body);
-      await delay(id * 30); // answered one after another
-      return json({ jsonrpc: '2.0', id, result: { text: 'x'.repeat(1_500) } });
-    }, { heldBytes: 4_000 });
-    await bridge.handleLine(JSON.stringify([1, 2, 3].map((id) => ({ jsonrpc: '2.0', id, method: 'tools/list' }))));
-    const [batch] = sent;
-    assert.deepEqual(batch.map((m) => [m.id, m.result !== undefined]), [[1, true], [2, true], [3, false]]);
-    assert.match(batch[2].error.message, /already holding as much/);
-    await bridge.handleLine(JSON.stringify([1, 2].map((id) => ({ jsonrpc: '2.0', id, method: 'tools/list' }))));
-    assert.ok(sent[1].every((m) => m.result !== undefined), 'the budget was returned once the batch was sent');
   });
 
   it('logs a stream that breaks after the answer was delivered, and sends no second answer', async () => {
@@ -1884,7 +1912,7 @@ describe('the script', () => {
     }
   });
 
-  it('stops reading stdin while 256 lines are in flight, and reads on as they finish', async () => {
+  it('relays at most 16 requests at once, reading stdin on as they finish', async () => {
     const held = [];
     const quorix = await localQuorix((message, res) => held.push(() => {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -1895,19 +1923,89 @@ describe('the script', () => {
       let stdout = '';
       child.stdout.on('data', (d) => { stdout += d; });
       const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
-      const requests = Array.from({ length: 300 }, (_, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list' }));
+      const requests = Array.from({ length: 40 }, (_, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list' }));
       child.stdin.end(`${requests.join('\n')}\n`);
       const relayed = () => quorix.seen.filter((s) => s.url === '/mcp').length;
-      await waitFor(() => relayed() >= 256, { timeout: 10_000, message: '256 requests to reach Quorix' });
+      await waitFor(() => relayed() >= MAX_REQUESTS_IN_FLIGHT, { timeout: 10_000, message: '16 requests to reach Quorix' });
       await delay(300);
-      assert.equal(relayed(), 256, 'no more than 256 lines in flight');
-      while (relayed() < 300 || held.length > 0) {
+      assert.equal(relayed(), MAX_REQUESTS_IN_FLIGHT, 'no more than 16 requests in flight');
+      held.shift()();
+      await waitFor(() => relayed() === MAX_REQUESTS_IN_FLIGHT + 1, { message: 'the next request once one finished' });
+      await delay(100);
+      assert.equal(relayed(), MAX_REQUESTS_IN_FLIGHT + 1);
+      while (relayed() < 40 || held.length > 0) {
         held.splice(0).forEach((answer) => answer());
         await delay(20);
       }
       assert.equal(await within(exited, 10_000, 'the bridge to exit'), 0);
-      assert.equal(stdout.trimEnd().split('\n').length, 300, 'every request answered');
+      assert.equal(stdout.trimEnd().split('\n').length, 40, 'every request answered');
     } finally {
+      await quorix.close();
+    }
+  });
+
+  it('still reads and relays the host\'s answer to a server request while requests wait for places', async () => {
+    const held = [];
+    const quorix = await localQuorix((message, res) => {
+      if (!Object.hasOwn(message, 'method')) {
+        res.writeHead(202).end();
+        return;
+      }
+      held.push(() => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }));
+      });
+    });
+    let child;
+    try {
+      child = spawn(process.execPath, [script], { env: { PATH: process.env.PATH, ...quorix.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      child.stdout.on('data', () => {});
+      const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+      const posts = () => quorix.seen.filter((s) => s.url === '/mcp');
+      child.stdin.write(`${Array.from({ length: MAX_REQUESTS_IN_FLIGHT + 4 }, (_, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list' })).join('\n')}\n`);
+      await waitFor(() => posts().length >= MAX_REQUESTS_IN_FLIGHT, { timeout: 10_000, message: '16 requests to reach Quorix' });
+      await delay(100);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'srv-1', result: { action: 'accept' } })}\n`);
+      await waitFor(() => posts().length === MAX_REQUESTS_IN_FLIGHT + 1, { timeout: 5_000, message: 'the answer to reach Quorix' });
+      assert.equal(held.length, MAX_REQUESTS_IN_FLIGHT, 'the waiting requests are still waiting');
+      child.stdin.end();
+      while (held.length > 0 || posts().length < MAX_REQUESTS_IN_FLIGHT + 5) {
+        held.splice(0).forEach((answer) => answer());
+        await delay(20);
+      }
+      assert.equal(await within(exited, 10_000, 'the bridge to exit'), 0);
+    } finally {
+      child?.kill('SIGKILL');
+      await quorix.close();
+    }
+  });
+
+  it('stops relaying while the host is not reading stdout, and goes on once it reads', async () => {
+    const quorix = await localQuorix((message, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { text: 'x'.repeat(1024 * 1024) } }));
+    });
+    let child;
+    try {
+      child = spawn(process.execPath, [script], { env: { PATH: process.env.PATH, ...quorix.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let lines = 0;
+      child.stdout.on('data', (d) => { for (const byte of d) if (byte === 0x0a) lines++; });
+      child.stdout.pause();
+      const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+      const requests = Array.from({ length: 100 }, (_, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list' }));
+      child.stdin.end(`${requests.join('\n')}\n`);
+      const relayed = () => quorix.seen.filter((s) => s.url === '/mcp').length;
+      await waitFor(() => relayed() >= MAX_REQUESTS_IN_FLIGHT, { timeout: 10_000, message: 'the first requests' });
+      await delay(1_000);
+      const stalled = relayed();
+      await delay(500);
+      assert.equal(relayed(), stalled, 'nothing more is relayed while the host reads nothing');
+      assert.ok(stalled < 60, `${stalled} relayed: bounded by 16 MiB of output and 16 in flight`);
+      child.stdout.resume();
+      assert.equal(await within(exited, 20_000, 'the bridge to exit'), 0);
+      assert.equal(lines, 100, 'every request answered once the host read');
+    } finally {
+      child?.stdout.resume();
       await quorix.close();
     }
   });
@@ -2556,6 +2654,112 @@ describe('bounds on what the bridge reads', () => {
       assert.ok(stderr.includes('broken'), stderr);
       assert.ok(!stderr.split('\n').some((line) => line.startsWith('[quorix-mcp-bridge] info: forged')), stderr);
       assert.ok(!stderr.includes('\u2028'));
+    } finally {
+      await quorix.close();
+    }
+  });
+});
+
+describe('the configured origin in server text', () => {
+  it('redactOrigin removes the origin, host and hostname in any case, and leaves the default origin alone', () => {
+    const origin = 'https://Secret-Host.example:8443';
+    assert.equal(
+      redactOrigin('see HTTPS://secret-host.EXAMPLE:8443/x, secret-host.example:8443 and SECRET-HOST.example', origin),
+      'see the QUORIX_API origin/x, the QUORIX_API origin and the QUORIX_API origin',
+    );
+    assert.equal(redactOrigin('nothing here', origin), 'nothing here');
+    assert.equal(redactOrigin('api.quorix.markets is down', 'https://api.quorix.markets'), 'api.quorix.markets is down');
+    // Characters that mean something in a pattern are matched literally.
+    assert.equal(redactOrigin('127.0.0.1 and 127a0b0c1', 'http://127.0.0.1:5180'), 'the QUORIX_API origin and 127a0b0c1');
+  });
+
+  it('is redacted from /mcp and token refusals in answers and in the log', async () => {
+    const warnings = [];
+    const log = { ...silent, warn: (text) => warnings.push(text), info: (text) => warnings.push(text) };
+    const leaky = (status) => new Response(
+      JSON.stringify({ status, code: 'at_API.TEST', detail: 'POST HTTPS://API.Test/mcp failed on api.test' }),
+      { status, headers: { 'content-type': 'application/problem+json' } },
+    );
+    const mcp = bridgeWith(() => leaky(500), { log });
+    await mcp.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const token = bridgeWith(() => assert.fail(), { log, tokenAnswers: [leaky(401)] });
+    await token.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    for (const answer of [mcp.sent[0], token.sent[0]]) {
+      assert.ok(answer.error, JSON.stringify(answer));
+      assert.match(answer.error.message, /the QUORIX_API origin\/mcp failed on the QUORIX_API origin/);
+      assert.ok(!/api\.test/i.test(JSON.stringify(answer)), JSON.stringify(answer));
+    }
+    assert.ok(warnings.length > 0);
+    for (const line of warnings) {
+      assert.ok(!/api\.test/i.test(line), line);
+    }
+  });
+
+  it('is redacted from what --check and --ack-rules write', async () => {
+    let host;
+    const quorix = await localQuorix((message, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: `down at ${host.toUpperCase()}` } }));
+    }, {
+      route: (req, body, res) => {
+        if (req.url === '/v1/rules/current') {
+          res.writeHead(503, { 'content-type': 'application/problem+json' });
+          res.end(JSON.stringify({ status: 503, detail: `rules unavailable at http://${host}` }));
+          return true;
+        }
+        return false;
+      },
+    });
+    try {
+      host = new URL(quorix.env.QUORIX_API).host;
+      const checked = await run(['--check'], quorix.env);
+      assert.equal(checked.code, 1);
+      assert.match(checked.stderr, /down at the QUORIX_API origin/);
+      const acked = await run(['--ack-rules'], quorix.env);
+      assert.equal(acked.code, 1);
+      assert.match(acked.stderr, /rules unavailable at the QUORIX_API origin/);
+      for (const text of [checked.stdout, checked.stderr, acked.stdout, acked.stderr]) {
+        assert.ok(!text.includes('127.0.0.1'), text);
+      }
+    } finally {
+      await quorix.close();
+    }
+  });
+});
+
+describe('--check output', () => {
+  it('exits 1 when the reader of stdout goes away while the token is revoked', async () => {
+    let revokeSeen = false;
+    let child;
+    const quorix = await localQuorix((message, res) => {
+      if (message.id === undefined) {
+        res.writeHead(202).end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const result = message.method === 'initialize'
+        ? { protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'quorix', version: '1' } }
+        : { tools: [] };
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+    }, {
+      route: (req, body, res) => {
+        if (req.url !== '/v1/oauth/revoke') return false;
+        revokeSeen = true;
+        // The reader goes away while the revocation is in flight; then it is answered.
+        child.stdout.destroy();
+        setTimeout(() => res.writeHead(200).end(), 200);
+        return true;
+      },
+    });
+    try {
+      child = spawn(process.execPath, [script, '--check'], { env: { PATH: process.env.PATH, ...quorix.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', (d) => { stderr += d; });
+      child.stdout.on('data', () => {});
+      const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+      assert.equal(await within(exited, 10_000, 'the bridge to exit'), 1, stderr);
+      assert.ok(revokeSeen, 'the token was revoked');
+      assert.match(stderr, /stdout was closed/);
     } finally {
       await quorix.close();
     }
