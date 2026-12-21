@@ -41,6 +41,13 @@ const ASSERTION_LIFETIME_S = 120;
 
 const TOKEN_TIMEOUT_MS = 30_000;
 
+/** A token with less than this left is not sent: it could expire on the way. */
+const TOKEN_MIN_LIFE_MS = 5_000;
+
+/** The backoff between renewals refused while the current token still works. */
+const TOKEN_RETRY_MIN_MS = 5_000;
+const TOKEN_RETRY_MAX_MS = 30_000;
+
 /** A whole POST, streamed answer included. Longer than the server's own write deadline. */
 const POST_TIMEOUT_MS = 300_000;
 
@@ -409,6 +416,51 @@ export function parseJson(text) {
   return JSON.parse(text, (key, value, context) => (typeof value === 'number' ? JSON.rawJSON(context.source) : value));
 }
 
+/**
+ * Every member name that `text` (valid JSON) repeats within one object, at any depth, compared after escapes
+ * are decoded ("a" and "\u0061" are the same name). Each is the path to the repeat: the member names and array
+ * indexes leading to the object, then the repeated name. JSON.parse keeps the last of the repeats silently,
+ * so a message that has any is ambiguous: the host may mean the other one. One pass, no recursion.
+ */
+export function duplicateMembers(text) {
+  const found = [];
+  const frames = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let end = i + 1;
+      while (text[end] !== '"') {
+        end += text[end] === '\\' ? 2 : 1;
+      }
+      const top = frames.at(-1);
+      if (top?.object && top.expectName) {
+        const name = JSON.parse(text.slice(i, end + 1));
+        if (top.names.has(name)) {
+          found.push([...frames.slice(0, -1).map((frame) => (frame.object ? frame.name : frame.index)), name]);
+        }
+        top.names.add(name);
+        top.name = name;
+        top.expectName = false;
+      }
+      i = end;
+    } else if (c === '{') {
+      frames.push({ object: true, names: new Set(), name: undefined, expectName: true });
+    } else if (c === '[') {
+      frames.push({ object: false, index: 0 });
+    } else if (c === '}' || c === ']') {
+      frames.pop();
+    } else if (c === ',') {
+      const top = frames.at(-1);
+      if (top.object) {
+        top.expectName = true;
+      } else {
+        top.index++;
+      }
+    }
+  }
+  return found;
+}
+
 /** A JSON-RPC id as text, so ids compare exactly (1 and "1" differ; large numbers are not rounded). */
 export function idKey(id) {
   return JSON.stringify(id);
@@ -528,20 +580,31 @@ function detailOf(text) {
 
 /**
  * The agent's access token: taken on first use, renewed when less than a minute is left, one request at a
- * time however many callers ask at once. invalidate(token) drops a token the server refused.
+ * time however many callers ask at once. invalidate(token) drops a token the server refused; it is never
+ * used again.
+ *
+ * Renewal can be refused while the current token still works: the agent already holds as many unexpired
+ * tokens as Quorix allows (other processes using the same agent), or the token endpoint is briefly down. Then
+ * the current token is kept while it has at least TOKEN_MIN_LIFE_MS left, and renewal is tried again after a
+ * backoff (TOKEN_RETRY_MIN_MS, doubling to TOKEN_RETRY_MAX_MS). An expired or invalidated token is never kept:
+ * then the refusal is the caller's error.
  */
 export class TokenSource {
   #credentials;
   #fetch;
   #now;
+  #log;
   #token = undefined;
   #expiresAt = 0;
   #pending = undefined;
+  #retryAt = 0;
+  #backoff = TOKEN_RETRY_MIN_MS;
 
-  constructor(credentials, { fetchImpl = fetch, now = Date.now } = {}) {
+  constructor(credentials, { fetchImpl = fetch, now = Date.now, log = undefined } = {}) {
     this.#credentials = credentials;
     this.#fetch = fetchImpl;
     this.#now = now;
+    this.#log = log;
   }
 
   get expiresAt() {
@@ -549,10 +612,11 @@ export class TokenSource {
   }
 
   async get() {
-    if (this.#token && this.#expiresAt - this.#now() > RENEW_BEFORE_MS) {
+    const now = this.#now();
+    if (this.#token && (this.#expiresAt - now > RENEW_BEFORE_MS || (now < this.#retryAt && this.#usable(now)))) {
       return this.#token;
     }
-    this.#pending ??= this.#take().finally(() => {
+    this.#pending ??= this.#renew().finally(() => {
       this.#pending = undefined;
     });
     return this.#pending;
@@ -561,6 +625,31 @@ export class TokenSource {
   invalidate(token) {
     if (this.#token === token) {
       this.#token = undefined;
+    }
+  }
+
+  /** True when the current token can still be sent: it lives long enough to reach the server. */
+  #usable(now) {
+    return this.#token !== undefined && this.#expiresAt - now > TOKEN_MIN_LIFE_MS;
+  }
+
+  async #renew() {
+    const current = this.#token;
+    try {
+      const token = await this.#take();
+      this.#retryAt = 0;
+      this.#backoff = TOKEN_RETRY_MIN_MS;
+      return token;
+    } catch (error) {
+      const now = this.#now();
+      // Kept only if it is the same token as before (not invalidated meanwhile) and still has time left.
+      if (current === undefined || this.#token !== current || !this.#usable(now)) {
+        throw error;
+      }
+      this.#retryAt = now + this.#backoff;
+      this.#log?.warn(`token renewal refused; keeping the current token for ${Math.round((this.#expiresAt - now) / 1000)} s more and trying again in ${this.#backoff / 1000} s: ${describeError(error)}`);
+      this.#backoff = Math.min(this.#backoff * 2, TOKEN_RETRY_MAX_MS);
+      return current;
     }
   }
 
@@ -612,6 +701,15 @@ function reason(error) {
   return cause?.code ?? cause?.message ?? error?.message ?? String(error);
 }
 
+/** Drops a response body the bridge does not read; a body that already failed is no error here. */
+async function discard(response) {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // Nothing to read, nothing to report.
+  }
+}
+
 /** True for a 401 whose challenge names the request signature (bad signature), not the bearer token. */
 function signatureChallenge(response) {
   return /^\s*signature\b/i.test(response.headers.get('www-authenticate') ?? '');
@@ -655,7 +753,7 @@ export async function signedPost({ credentials, tokens, url, body, headers = {},
       throw new BridgeError(`Cannot reach Quorix at ${url}: ${reason(error)}.`);
     }
     if (response.status === 401 && attempt === 0 && !signatureChallenge(response)) {
-      await response.body?.cancel();
+      await discard(response);
       tokens.invalidate(token);
       continue;
     }
@@ -707,8 +805,9 @@ const IDEMPOTENCY_PROPERTY = Object.freeze({
   description:
     'Optional, added by the local Quorix bridge: the operation key of this write (1 to 128 printable ASCII characters, no spaces at either end). '
     + 'Without it, the bridge derives the key from the tool and its arguments, so repeating exactly the same call within 24 hours '
-    + 'returns the first answer instead of writing twice: that is the safe retry after a timeout or a lost connection. '
-    + 'Pass a new key only to make the same write again on purpose, or to try again after changing what made Quorix refuse it.',
+    + 'returns the first answer instead of writing twice. After a timeout, a lost answer, a 5xx or a 409 "still in progress", '
+    + 'retry with the same arguments and the SAME key. Pass a NEW key only to make the same write again on purpose, '
+    + 'or to retry after fixing a refusal Quorix recorded (a 4xx it replays).',
 });
 
 /** A header value as MCP mirrors it: as is when it is visible ASCII, otherwise =?base64?…?= of its UTF-8. */
@@ -753,6 +852,12 @@ export function objectSchemas(schema, depth = 0, found = []) {
   return found;
 }
 
+/** The revision a message declares in params._meta (2026-07-28), or undefined when it declares none. */
+function declaredVersion(message) {
+  const meta = isPlainObject(message.params) ? message.params._meta : undefined;
+  return isPlainObject(meta) ? meta['io.modelcontextprotocol/protocolVersion'] : undefined;
+}
+
 function isRequest(message) {
   return typeof message?.method === 'string' && isValidId(message.id);
 }
@@ -781,6 +886,7 @@ export class Bridge {
   #protocolVersion = undefined;
   #initializing = Promise.resolve();
   #inflight = new Map();
+  #active = new Set();
   #readOnlyTools = new Set();
   #toolsWithOwnKeyArgument = new Set();
   #streamController = undefined;
@@ -797,9 +903,9 @@ export class Bridge {
     this.#mcpUrl = credentials.origin + MCP_PATH;
   }
 
-  /** Requests still waiting for Quorix; shutdown waits for them briefly. */
+  /** Messages still being relayed (requests, notifications and responses alike). */
   get pending() {
-    return this.#inflight.size;
+    return this.#active.size;
   }
 
   /** Handles one line from the host. Never throws: failures become JSON-RPC errors or stderr lines. */
@@ -814,8 +920,9 @@ export class Bridge {
       this.#send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'The bridge received a line that is not JSON.' } });
       return;
     }
+    const duplicates = duplicateMembers(line);
     if (!Array.isArray(parsed)) {
-      await this.handleMessage(parsed);
+      await this.#handleChecked(parsed, duplicates);
       return;
     }
     if (parsed.length === 0) {
@@ -825,10 +932,39 @@ export class Bridge {
     // A batch (revisions before 2025-06-18) is answered with one array holding the answer to each request in
     // it, none for notifications. Quorix takes one message per HTTP request, so each is relayed on its own.
     const replies = [];
-    await Promise.all(parsed.map((message) => this.handleMessage(message, (reply) => replies.push(reply))));
+    await Promise.all(parsed.map((message, index) => this.#handleChecked(
+      message,
+      duplicates.filter((path) => path.length > 1 && path[0] === index).map((path) => path.slice(1)),
+      (reply) => replies.push(reply),
+    )));
     if (replies.length > 0) {
       this.#send(replies);
     }
+  }
+
+  /**
+   * Relays one message read from the host, unless a member name repeats in it (`duplicates`, the paths
+   * duplicateMembers found in it): that is refused before anything is signed, with invalid params when the
+   * repeat is in a tools/call's arguments and invalid request otherwise.
+   */
+  async #handleChecked(message, duplicates, reply) {
+    if (duplicates.length === 0) {
+      return this.handleMessage(message, reply);
+    }
+    const inArguments = isPlainObject(message) && message.method === 'tools/call'
+      && duplicates.every((path) => path.length > 2 && path[0] === 'params' && path[1] === 'arguments');
+    const where = duplicates.map((path) => path.map((step) => JSON.stringify(step)).join('.')).join(', ');
+    const id = isPlainObject(message) && isValidId(message.id) && !duplicates.some((path) => path.length === 1 && path[0] === 'id') ? message.id : null;
+    this.#log.warn(`refused a message that repeats a member name: ${where}`);
+    (reply ?? ((answer) => this.#send(answer)))({
+      jsonrpc: '2.0',
+      id,
+      error: {
+        code: inArguments ? -32602 : -32600,
+        message: `A JSON object in this message repeats a member name (${where}), so its meaning is ambiguous; send each name once.`,
+      },
+    });
+    return undefined;
   }
 
   /**
@@ -853,10 +989,17 @@ export class Bridge {
 
     // Registered and gated before the first await, so a cancellation or a message read right after this one
     // finds it: a request cancelled while it waits is never sent.
+    // Every message is tracked in #active, so close() can abort it; requests are also found by id, so the
+    // host can cancel them.
     const key = isRequest(message) ? idKey(message.id) : undefined;
     const controller = new AbortController();
+    this.#active.add(controller);
     if (key !== undefined) {
       this.#inflight.set(key, controller);
+    }
+    if (this.#closed) {
+      // Read after shutdown began: never sent, and the host is no longer waiting for an answer.
+      controller.abort();
     }
     let release;
     const previous = this.#initializing;
@@ -865,6 +1008,12 @@ export class Bridge {
         release = resolve;
       });
     }
+    // The gate opens as soon as the host has initialize's answer (the revision and any session are known
+    // then), even while the rest of its stream is still being read; the finally below opens it on failure.
+    const answer = release === undefined ? reply : (incoming) => {
+      reply(incoming);
+      release();
+    };
 
     const label = `${labelOf(message)}${key !== undefined ? ` ${key}` : ''}`;
     let idempotencyKey;
@@ -876,7 +1025,7 @@ export class Bridge {
       }
       const prepared = this.#prepare(message);
       idempotencyKey = prepared.idempotencyKey;
-      const answered = await this.#relay(prepared.message, prepared.body, controller.signal, idempotencyKey, reply);
+      const answered = await this.#relay(prepared.message, prepared.body, controller.signal, idempotencyKey, answer);
       if (key !== undefined && !answered) {
         throw new BridgeError('Quorix closed the response without answering this request.');
       }
@@ -895,6 +1044,7 @@ export class Bridge {
         reply(this.#errorReply(message, failure, idempotencyKey));
       }
     } finally {
+      this.#active.delete(controller);
       if (key !== undefined && this.#inflight.get(key) === controller) {
         this.#inflight.delete(key);
       }
@@ -911,22 +1061,18 @@ export class Bridge {
   async #close() {
     this.#closed = true;
     this.#streamController?.abort();
-    for (const controller of this.#inflight.values()) {
+    for (const controller of this.#active) {
       controller.abort();
     }
     if (this.#sessionId) {
-      try {
+      // Best effort, and bounded as a whole (a token fetch included): the server expires sessions on its own.
+      const signal = AbortSignal.timeout(2_000);
+      const end = async () => {
         const token = await this.#tokens.get();
-        const response = await this.#fetch(this.#mcpUrl, {
-          method: 'DELETE',
-          headers: this.#headers(token),
-          redirect: 'manual',
-          signal: AbortSignal.timeout(2_000),
-        });
-        await response.body?.cancel();
-      } catch {
-        // Best effort: the server expires sessions on its own.
-      }
+        const response = await this.#fetch(this.#mcpUrl, { method: 'DELETE', headers: this.#headers(token), redirect: 'manual', signal });
+        await discard(response);
+      };
+      await Promise.race([end().catch(() => {}), sleep(2_000)]);
     }
   }
 
@@ -939,6 +1085,11 @@ export class Bridge {
    * so a failure is reported as one that wrote nothing.
    */
   #prepare(message) {
+    const declared = declaredVersion(message);
+    if (declared !== undefined && (typeof declared !== 'string' || !/^[\x21-\x7e]{1,64}$/.test(declared))) {
+      // It becomes the MCP-Protocol-Version header, which cannot carry anything else.
+      throw new BridgeError('_meta["io.modelcontextprotocol/protocolVersion"] must be a revision name such as "2026-07-28".', undefined, { code: -32602, sent: false });
+    }
     let outgoing = message;
     let chosen;
     if (message.method === 'tools/call') {
@@ -1055,8 +1206,8 @@ export class Bridge {
    */
   #messageHeaders(message) {
     const headers = this.#mcpHeaders();
-    const declared = message.params?._meta?.['io.modelcontextprotocol/protocolVersion'];
-    if (typeof declared === 'string') {
+    const declared = declaredVersion(message);
+    if (declared !== undefined) {
       headers['MCP-Protocol-Version'] = declared;
     }
     if (typeof message.method === 'string') {
@@ -1108,12 +1259,12 @@ export class Bridge {
     };
 
     if (response.status === 202 || response.status === 204) {
-      await response.body?.cancel();
+      await discard(response);
       return answered;
     }
     if (response.status === 404 && this.#sessionId) {
       this.#sessionId = undefined;
-      await response.body?.cancel();
+      await discard(response);
       throw new BridgeError('The Quorix MCP session expired; restart the Quorix MCP server in your host to start a new one.', { http_status: 404 });
     }
 
@@ -1157,7 +1308,7 @@ export class Bridge {
     if (!response.ok) {
       throw await errorFromResponse(response, label);
     }
-    await response.body?.cancel();
+    await discard(response);
     throw new BridgeError(`Quorix answered ${label} with unexpected content (${type || 'none'}).`, { http_status: response.status });
   }
 
@@ -1249,7 +1400,7 @@ export class Bridge {
     let delay = 1_000;
     while (!this.#closed) {
       this.#streamController = new AbortController();
-      let token = await this.#tokens.get();
+      let token;
       const open = async () => {
         const headers = this.#headers(token, 'text/event-stream');
         if (lastEventId) {
@@ -1259,9 +1410,10 @@ export class Bridge {
       };
       let response;
       try {
+        token = await this.#tokens.get();
         response = await open();
         if (response.status === 401 && !signatureChallenge(response)) {
-          await response.body?.cancel();
+          await discard(response);
           this.#tokens.invalidate(token);
           token = await this.#tokens.get();
           response = await open();
@@ -1278,7 +1430,7 @@ export class Bridge {
       const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
       if (!response.ok || type !== 'text/event-stream') {
         // 405: the server (stateless) offers no stream; anything else: do not hammer it.
-        await response.body?.cancel();
+        await discard(response);
         this.#log.debug(`server stream: not offered (${response.status}).`);
         return;
       }
@@ -1341,7 +1493,7 @@ function settled(tasks, ms) {
  * output still queued for a slow reader.
  */
 async function serve(credentials, log) {
-  const tokens = new TokenSource(credentials);
+  const tokens = new TokenSource(credentials, { log });
   let flushed = Promise.resolve();
   const send = (message) => {
     let text;
@@ -1378,20 +1530,30 @@ async function serve(credentials, log) {
     work.add(task);
   });
 
-  let stopping = false;
+  // running -> draining (stdin closed: finish what was read) -> abandoning (a signal, or stdout gone: abort
+  // what is left) -> exit. A signal while draining switches to abandoning, which still flushes stdout; only a
+  // signal while abandoning exits at once.
+  let phase = 'running';
   const stop = async ({ abandon }) => {
-    if (stopping) {
+    if (phase === 'abandoning') {
       if (abandon) {
-        // A second signal: the host wants the process gone now.
         process.exit(process.exitCode ?? 0);
       }
       return;
     }
-    stopping = true;
+    if (phase === 'draining') {
+      if (abandon) {
+        phase = 'abandoning';
+        bridge.close();
+      }
+      return;
+    }
+    phase = abandon ? 'abandoning' : 'draining';
     lines.close();
     process.stdin.destroy();
     if (!abandon) {
       await settled(work, DRAIN_LIMIT_MS);
+      phase = 'abandoning';
     }
     await bridge.close();
     await settled(work, SHUTDOWN_GRACE_MS);
@@ -1476,7 +1638,7 @@ async function ackRules(credentials, log) {
     if (!response.ok) {
       throw await errorFromResponse(response, 'POST /v1/rules/acknowledge');
     }
-    await response.body?.cancel();
+    await discard(response);
     process.stdout.write(`Acknowledged rules version ${rules.version} (sha256 ${rules.sha256}).\n`);
     return 0;
   } catch (error) {

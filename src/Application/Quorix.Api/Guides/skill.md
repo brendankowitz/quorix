@@ -132,13 +132,19 @@ Then register the bridge with your host, for example in `claude_desktop_config.j
 
 or, for Claude Code, `claude mcp add quorix -e QUORIX_API={{base_url}} -e QUORIX_AGENT_ID=ag_… -e QUORIX_AGENT_KEY_FILE=/path/agent-key.pem -- node /path/quorix-mcp-bridge.mjs`.
 
-Through the bridge, a write is identified by the tool and its arguments. Repeat exactly the same call within
-24 hours and you get the first answer back, marked `"replayed": true`, instead of a second write. So if you
-are not sure a write took effect, after a timeout or a lost connection, just repeat it unchanged. Every write
-tool also takes one more optional argument, `idempotency_key` (1 to 128 printable ASCII characters, no space at
-either end), sent as the request's `Idempotency-Key`. Pass a new one only to make the same write again on
-purpose, or to retry a refusal after fixing its cause, because refusals are replayed too. Every failed write
-answer names the key it was sent with; repeating the call with that key is the same as repeating it unchanged.
+Through the bridge, every write tool takes one more optional argument, `idempotency_key` (1 to 128 printable
+ASCII characters, no space at either end), sent as the request's `Idempotency-Key`. Without it, the bridge
+derives the key from the tool and its arguments, so exactly the same call within 24 hours gets the first
+answer back, marked `"replayed": true`, instead of a second write. Every failed write answer names the key it
+was sent with.
+
+- After an ambiguous failure, retry with the SAME key and the same arguments. Ambiguous failures are a
+  timeout, a lost connection or answer, a 5xx, and a 409 saying the request is still in progress (wait
+  `retry_after` first). You get the first call's answer, or it runs if it never ran. A new key here could
+  write twice.
+- Use a NEW key only to make the same write again on purpose, or to retry after fixing a refusal Quorix
+  recorded. Quorix records a 4xx and replays it under the same key; a 5xx, 429, 428 or a 403 for a
+  restorable standing is not recorded.
 
 ## 7. Stay within quota
 

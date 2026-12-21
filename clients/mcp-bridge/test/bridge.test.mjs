@@ -21,6 +21,7 @@ import {
   canonicalJson,
   contentDigest,
   describeError,
+  duplicateMembers,
   envelopeProblem,
   headerValue,
   loadPrivateKey,
@@ -278,6 +279,76 @@ describe('TokenSource', () => {
     });
     await assert.rejects(new TokenSource(credentials(), { fetchImpl }).get(), /401 invalid_client\): The assertion signature does not verify/);
   });
+
+  const limit = () => json({ error: 'invalid_request', error_description: 'This agent already holds 20 unexpired tokens; reuse one until it expires.' }, 400);
+
+  it('keeps a still-valid token when renewal is refused, and retries renewal with a bounded backoff', async () => {
+    let now = 0;
+    const warnings = [];
+    const answers = [undefined, limit(), limit(), limit(), limit(), limit()];
+    const { fetchImpl, calls } = fakeFetch(() => assert.fail(), { tokenAnswers: answers });
+    const tokens = new TokenSource(credentials(), { fetchImpl, now: () => now, log: { warn: (text) => warnings.push(text) } });
+    assert.equal(await tokens.get(), 'qxat.token-1');
+    const renewals = () => calls.length - 1;
+    now = 900_000 - 59_000; // inside the renewal minute
+    assert.equal(await tokens.get(), 'qxat.token-1', 'refused: the current token is kept');
+    assert.equal(renewals(), 1);
+    now += 4_000;
+    assert.equal(await tokens.get(), 'qxat.token-1');
+    assert.equal(renewals(), 1, 'no renewal during the 5 s backoff');
+    now += 1_000;
+    await tokens.get();
+    assert.equal(renewals(), 2, 'tried again after 5 s');
+    now += 9_999;
+    await tokens.get();
+    assert.equal(renewals(), 2, 'then after 10 s');
+    now += 1;
+    await tokens.get();
+    assert.equal(renewals(), 3);
+    now += 20_000;
+    await tokens.get();
+    assert.equal(renewals(), 4);
+    assert.equal(now, 900_000 - 24_000);
+    now += 20_000; // still inside the 30 s backoff, but 4 s left is too little to send: renew, and fail
+    await assert.rejects(tokens.get(), /400 invalid_request\): This agent already holds 20 unexpired tokens/);
+    assert.equal(renewals(), 5);
+    assert.match(warnings[0], /keeping the current token for 59 s more and trying again in 5 s/);
+    assert.ok(!warnings.join('').includes('qxat.'), 'the token itself is never logged');
+  });
+
+  it('renews normally again once a renewal succeeds', async () => {
+    let now = 0;
+    const { fetchImpl } = fakeFetch(() => assert.fail(), { tokenAnswers: [undefined, limit()] });
+    const tokens = new TokenSource(credentials(), { fetchImpl, now: () => now });
+    await tokens.get();
+    now = 900_000 - 30_000;
+    assert.equal(await tokens.get(), 'qxat.token-1');
+    now += 5_000;
+    assert.equal(await tokens.get(), 'qxat.token-2');
+  });
+
+  it('never reuses an invalidated token, even when renewal is refused', async () => {
+    let now = 0;
+    const { fetchImpl } = fakeFetch(() => assert.fail(), { tokenAnswers: [undefined, limit()] });
+    const tokens = new TokenSource(credentials(), { fetchImpl, now: () => now });
+    const first = await tokens.get();
+    tokens.invalidate(first);
+    await assert.rejects(tokens.get(), /unexpired tokens/);
+  });
+
+  it('never reuses a token invalidated while its renewal was being refused', async () => {
+    let now = 0;
+    let refuse;
+    const { fetchImpl } = fakeFetch(() => assert.fail(), { tokenAnswers: [undefined, () => new Promise((resolve) => { refuse = () => resolve(limit()); })] });
+    const tokens = new TokenSource(credentials(), { fetchImpl, now: () => now });
+    const first = await tokens.get();
+    now = 900_000 - 30_000;
+    const renewing = tokens.get();
+    while (!refuse) await new Promise((r) => setImmediate(r));
+    tokens.invalidate(first);
+    refuse();
+    await assert.rejects(renewing, /unexpired tokens/);
+  });
 });
 
 // ------------------------------------------------------------------------------------------------------
@@ -520,6 +591,69 @@ describe('Bridge cancellation', () => {
     await Promise.all([call, cancel]);
     assert.deepEqual(mcpCalls().map((c) => JSON.parse(c.body).method), ['notifications/cancelled']);
     assert.deepEqual(sent, []);
+  });
+});
+
+describe('Bridge shutdown and the initialize gate', () => {
+  it('aborts every message in flight on close, notifications and responses included, and sends nothing read after it', async () => {
+    const signals = [];
+    const { bridge, sent, mcpCalls } = bridgeWith((call) => {
+      signals.push(call.signal);
+      return never(call);
+    });
+    const running = [
+      bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 1, progress: 1 } })),
+      bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 'srv-1', result: {} })),
+      bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' })),
+    ];
+    while (signals.length < 3) await tick();
+    assert.equal(bridge.pending, 3);
+    await bridge.close();
+    await Promise.all(running);
+    assert.ok(signals.every((signal) => signal.aborted));
+    assert.equal(bridge.pending, 0, 'each is removed once it finishes');
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/list' }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+    assert.equal(mcpCalls().length, 3, 'nothing read after close is sent');
+    assert.deepEqual(sent, [], 'abandoned requests get no answer');
+  });
+
+  it('opens the gate as soon as initialize is answered, while its stream is still open', async () => {
+    let endInitStream;
+    const order = [];
+    const { bridge, sent } = bridgeWith((call) => {
+      if (call.method === 'GET') return new Response(null, { status: 405 });
+      const message = JSON.parse(call.body);
+      order.push(message.method);
+      if (message.method === 'initialize') {
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(initResult)}\n\n`));
+            endInitStream = () => controller.close();
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return json({ jsonrpc: '2.0', id: message.id, result: {} });
+    });
+    const first = bridge.handleLine(JSON.stringify(init));
+    const second = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
+    await second;
+    assert.deepEqual(order, ['initialize', 'tools/list'], 'tools/list went out before the initialize stream ended');
+    assert.deepEqual(sent.map((m) => m.id), [1, 2]);
+    endInitStream();
+    await first;
+    await bridge.close();
+  });
+
+  it('opens the gate when initialize fails, so later messages are answered too', async () => {
+    const { bridge, sent } = bridgeWith((call) => {
+      const message = JSON.parse(call.body);
+      return message.method === 'initialize' ? Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } })) : json({ jsonrpc: '2.0', id: message.id, result: {} });
+    });
+    await Promise.all([bridge.handleLine(JSON.stringify(init)), bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }))]);
+    assert.equal(sent.find((m) => m.id === 1).error.code, BRIDGE_ERROR);
+    assert.deepEqual(sent.find((m) => m.id === 2).result, {});
   });
 });
 
@@ -874,6 +1008,37 @@ describe('Bridge malformed input', () => {
     assert.deepEqual(sent.map((m) => [m.id, m.error.code]), [[null, -32700]]);
   });
 
+  it('refuses a repeated member name before signing: -32602 inside tool arguments, -32600 elsewhere', async () => {
+    const { bridge, sent, calls, mcpCalls } = bridgeWith((call) => json({ jsonrpc: '2.0', id: JSON.parse(call.body).id, result: {} }));
+    const lines = [
+      '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"qx_propose_strategy","arguments":{"qty":1,"qty":100}}}',
+      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"qx_propose_strategy","arguments":{"legs":[{"side":"buy","s\\u0069de":"sell"}]}}}',
+      '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"qx_whoami","name":"qx_propose_strategy","arguments":{}}}',
+      '{"jsonrpc":"2.0","id":4,"method":"tools/list","method":"tools/call","params":{}}',
+      '{"jsonrpc":"2.0","id":5,"id":6,"method":"tools/list"}',
+    ];
+    for (const line of lines) await bridge.handleLine(line);
+    assert.equal(calls.length, 0, 'no token is taken and nothing is signed');
+    assert.deepEqual(sent.map((m) => [m.id, m.error.code]), [[1, -32602], [2, -32602], [3, -32600], [4, -32600], [null, -32600]]);
+    assert.match(sent[0].error.message, /repeats a member name \("params"\."arguments"\."qty"\)/);
+    assert.match(sent[1].error.message, /"legs"\.0\."side"/, 'names compare after escapes are decoded');
+
+    // In a batch only the message with the repeat is refused.
+    await bridge.handleLine('[{"jsonrpc":"2.0","id":7,"method":"tools/list"},{"jsonrpc":"2.0","id":8,"method":"tools/list","params":{"a":1,"a":2}}]');
+    assert.equal(mcpCalls().length, 1);
+    assert.deepEqual(sent.at(-1).map((m) => [m.id, m.error?.code]).sort(), [[7, undefined], [8, -32600]]);
+    assert.deepEqual(duplicateMembers('{"a":{"x":1},"b":{"x":[{"x":1}]},"s":"\\"a\\":"}'), [], 'the same name in different objects is fine');
+  });
+
+  it('refuses a _meta revision that cannot be a header value, before sending', async () => {
+    const { bridge, sent, calls } = bridgeWith(() => assert.fail('nothing is sent'));
+    for (const version of ['2026-07-28\r\nX-Injected: 1', '', 5, 'a b']) {
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: { 'io.modelcontextprotocol/protocolVersion': version } } }));
+    }
+    assert.equal(calls.length, 0);
+    assert.deepEqual(sent.map((m) => m.error.code), [-32602, -32602, -32602, -32602]);
+  });
+
   it('drops server events that are not messages, and still delivers the answer', async () => {
     const answer = { jsonrpc: '2.0', id: 5, result: { ok: true } };
     const { bridge, sent } = bridgeWith(() => sse(`data: "text"\n\ndata: 7\n\ndata: null\n\ndata: ${JSON.stringify(answer)}\n\n`));
@@ -996,6 +1161,31 @@ describe('the script', () => {
       assert.equal(await exited, 0);
       assert.ok(Date.now() - started < 3_000, 'no wait for the abandoned request');
       assert.equal(stdout, '', 'the host stopped waiting, so nothing is answered');
+    } finally {
+      await quorix.close();
+    }
+  });
+
+  it('stops waiting on SIGTERM after stdin closed, still writing out the answers it has', async () => {
+    const quorix = await localQuorix((message, res) => {
+      if (message.id === 1) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }));
+      }
+      // id 2 is never answered.
+    });
+    try {
+      const child = spawn(process.execPath, [script], { env: { PATH: process.env.PATH, ...quorix.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stdout = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+      child.stdin.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
+      while (!stdout.includes('"ok":true') || quorix.seen.filter((s) => s.url === '/mcp').length < 2) await new Promise((resolve) => setTimeout(resolve, 10));
+      const started = Date.now();
+      child.kill('SIGTERM');
+      assert.equal(await exited, 0);
+      assert.ok(Date.now() - started < 3_000, 'the drain stops at the signal');
+      assert.deepEqual(stdout.trimEnd().split('\n').map((line) => JSON.parse(line).id), [1]);
     } finally {
       await quorix.close();
     }
