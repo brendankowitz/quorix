@@ -199,6 +199,131 @@ public abstract class OwnerCredentialStoreContract(IStorageFactory factory) : St
         (await Store.CountPasskeysAsync(owner, Ct)).ShouldBe(0, "an email is not a passkey");
     }
 
+    [Fact]
+    public async Task GivenACredentialAnOwnerRemoved_WhenAnotherOwnerOffersIt_ThenItStaysWithItsFirstOwner()
+    {
+        // Arrange: a credential ID is never handed to a second owner, so no removal can race another owner's
+        // registration of it into two owners holding one credential.
+        QxId owner = Samples.NewId();
+        QxId other = Samples.NewId();
+        OwnerPasskey kept = Passkey(owner);
+        OwnerPasskey removed = Passkey(owner);
+        await Store.TryAddFirstPasskeyAsync(kept, Ct);
+        await Store.TryAddPasskeyAsync(removed, 10, Ct);
+        await Store.TryAddFirstPasskeyAsync(Passkey(other), Ct);
+        await Store.RemovePasskeyAsync(owner, removed.CredentialHash, Ct);
+
+        // Act
+        PasskeyAddition asFirst = await Store.TryAddFirstPasskeyAsync(removed with { OwnerId = Samples.NewId() }, Ct);
+        PasskeyAddition asAnother = await Store.TryAddPasskeyAsync(removed with { OwnerId = other }, 10, Ct);
+        PasskeyAddition atTheLimit = await Store.TryAddPasskeyAsync(removed with { OwnerId = other }, 1, Ct);
+
+        // Assert
+        asFirst.ShouldBe(PasskeyAddition.CredentialTaken);
+        asAnother.ShouldBe(PasskeyAddition.CredentialTaken);
+        atTheLimit.ShouldBe(PasskeyAddition.CredentialTaken);
+        (await Store.FindPasskeyOwnerAsync(removed.CredentialHash, Ct)).ShouldBeNull();
+        (await Store.CountPasskeysAsync(other, Ct)).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenOneCredential_WhenTwoOwnersRegisterItAtOnce_ThenAtMostOneHoldsIt()
+    {
+        for (int round = 0; round < 5; round++)
+        {
+            // Arrange
+            OwnerPasskey first = Passkey(Samples.NewId());
+            OwnerPasskey second = first with { OwnerId = Samples.NewId() };
+
+            // Act
+            PasskeyAddition[] results = await Task.WhenAll(
+                Task.Run(() => Store.TryAddFirstPasskeyAsync(first, Ct), Ct),
+                Task.Run(() => Store.TryAddFirstPasskeyAsync(second, Ct), Ct));
+
+            // Assert
+            results.Count(r => r == PasskeyAddition.Added).ShouldBe(1);
+            results.ShouldContain(PasskeyAddition.CredentialTaken);
+            int holders = await Store.CountPasskeysAsync(first.OwnerId, Ct) + await Store.CountPasskeysAsync(second.OwnerId, Ct);
+            holders.ShouldBe(1);
+        }
+    }
+
+    [Fact]
+    public async Task GivenOneOwnerAndOneCredential_WhenItIsAddedTwiceAtOnce_ThenItIsStoredAndCountedOnce()
+    {
+        for (int round = 0; round < 5; round++)
+        {
+            // Arrange: a double-submitted registration, as a first passkey and as a further one.
+            QxId fresh = Samples.NewId();
+            QxId established = Samples.NewId();
+            OwnerPasskey firstPasskey = Passkey(fresh);
+            OwnerPasskey further = Passkey(established);
+            await Store.TryAddFirstPasskeyAsync(Passkey(established), Ct);
+
+            // Act
+            PasskeyAddition[] firsts = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() => Store.TryAddFirstPasskeyAsync(firstPasskey, Ct), Ct)));
+            PasskeyAddition[] furthers = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() => Store.TryAddPasskeyAsync(further, 10, Ct), Ct)));
+
+            // Assert
+            firsts.Count(r => r == PasskeyAddition.Added).ShouldBe(1);
+            furthers.Count(r => r == PasskeyAddition.Added).ShouldBe(1);
+            (await Store.CountPasskeysAsync(fresh, Ct)).ShouldBe(1);
+            (await Store.ListPasskeysAsync(fresh, Ct)).Count.ShouldBe(1);
+            (await Store.CountPasskeysAsync(established, Ct)).ShouldBe(2);
+            (await Store.ListPasskeysAsync(established, Ct)).Count.ShouldBe(2);
+            (await Store.FindPasskeyOwnerAsync(firstPasskey.CredentialHash, Ct)).ShouldBe(fresh);
+        }
+    }
+
+    [Fact]
+    public async Task GivenAPasskey_WhenItIsRemovedAndAddedAgainAtOnce_ThenTheCountMatchesTheRowsAndItsOwnerIsFound()
+    {
+        for (int round = 0; round < 5; round++)
+        {
+            // Arrange
+            QxId owner = Samples.NewId();
+            OwnerPasskey kept = Passkey(owner);
+            OwnerPasskey churned = Passkey(owner);
+            await Store.TryAddFirstPasskeyAsync(kept, Ct);
+            await Store.TryAddPasskeyAsync(churned, 10, Ct);
+
+            // Act
+            await Task.WhenAll(
+                Task.Run(() => Store.RemovePasskeyAsync(owner, churned.CredentialHash, Ct), Ct),
+                Task.Run(() => Store.TryAddPasskeyAsync(churned, 10, Ct), Ct),
+                Task.Run(() => Store.RemovePasskeyAsync(owner, churned.CredentialHash, Ct), Ct),
+                Task.Run(() => Store.TryAddPasskeyAsync(churned, 10, Ct), Ct));
+
+            // Assert: whichever order they ran in, the counter equals the rows and the index agrees with them.
+            IReadOnlyList<OwnerPasskey> stored = await Store.ListPasskeysAsync(owner, Ct);
+            (await Store.CountPasskeysAsync(owner, Ct)).ShouldBe(stored.Count);
+            bool held = stored.Any(p => p.CredentialHash == churned.CredentialHash);
+            (await Store.FindPasskeyOwnerAsync(churned.CredentialHash, Ct)).ShouldBe(held ? owner : null);
+            (await Store.FindPasskeyOwnerAsync(kept.CredentialHash, Ct)).ShouldBe(owner);
+        }
+    }
+
+    [Fact]
+    public async Task GivenAnOwner_WhenAChangeIsMarked_ThenOnlyThatChangeOfThatOwnerReadsItAndALaterMarkReplacesIt()
+    {
+        // Arrange
+        QxId owner = Samples.NewId();
+
+        // Act
+        DateTimeOffset? before = await Store.GetChangeAsync(owner, OwnerChange.Takeover, Ct);
+        await Store.MarkChangeAsync(owner, OwnerChange.Takeover, Now, Ct);
+        await Store.MarkChangeAsync(owner, OwnerChange.Takeover, Now.AddMinutes(3), Ct);
+        await Store.MarkChangeAsync(owner, OwnerChange.OperatorClaim, Now.AddMinutes(1), Ct);
+
+        // Assert
+        before.ShouldBeNull();
+        (await Store.GetChangeAsync(owner, OwnerChange.Takeover, Ct)).ShouldBe(Now.AddMinutes(3));
+        (await Store.GetChangeAsync(owner, OwnerChange.OperatorClaim, Ct)).ShouldBe(Now.AddMinutes(1));
+        (await Store.GetChangeAsync(Samples.NewId(), OwnerChange.Takeover, Ct)).ShouldBeNull();
+        (await Store.CountPasskeysAsync(owner, Ct)).ShouldBe(0, "a mark is not a passkey");
+        (await Store.ListSessionsAsync(owner, Ct)).ShouldBeEmpty();
+    }
+
     private static OwnerPasskey Passkey(QxId owner) =>
         new(owner, Samples.Hash(Guid.NewGuid().ToString()), "q1.k." + Guid.NewGuid().ToString("N"), 0, Now, Now);
 

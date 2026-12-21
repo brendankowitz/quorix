@@ -17,10 +17,12 @@ namespace Quorix.Api.Security;
 /// page script cannot read it and no other subdomain can set it). Only the SHA-256 of the token is stored. The
 /// owner ID in the token picks the storage partition; the hash is what authenticates. A session is minted only
 /// after a passkey ceremony verified and its value never comes from the client, so there is nothing to fix
-/// beforehand. Nothing is cached: every request reads the row, so signing out, removing a passkey or deleting
-/// the row ends the session on every replica at once. Sessions are not renewed.
+/// beforehand. Nothing is cached: every request reads the session row and the row of the passkey that started
+/// it, so signing out or removing that passkey ends the session on every replica at once, whether or not the
+/// session rows were cleared. With no data key configured, sign-in is off and no session is accepted. Sessions
+/// are not renewed.
 /// </summary>
-public sealed class OwnerSessions(IOwnerCredentialStore store, OwnerSite site, IOptions<OwnerOptions> options, TimeProvider timeProvider)
+public sealed class OwnerSessions(IOwnerCredentialStore store, OwnerSite site, OwnerDataProtector protector, IOptions<OwnerOptions> options, TimeProvider timeProvider)
 {
     public const string CookieName = "__Host-qx_owner";
 
@@ -58,13 +60,22 @@ public sealed class OwnerSessions(IOwnerCredentialStore store, OwnerSite site, I
     public async Task<OwnerSession?> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (!site.IsConfigured || !site.Sent(context.Request) || Read(context) is not var (ownerId, hash))
+        if (!site.IsConfigured || !protector.IsConfigured || !site.Sent(context.Request) || Read(context) is not var (ownerId, hash))
         {
             return null;
         }
 
-        OwnerSession? session = await store.GetSessionAsync(ownerId, hash, cancellationToken);
-        return session is not null && session.ExpiresAt > timeProvider.GetUtcNow() ? session : null;
+        if (await store.GetSessionAsync(ownerId, hash, cancellationToken) is not { } session || session.ExpiresAt <= timeProvider.GetUtcNow())
+        {
+            return null;
+        }
+
+        // The passkey row decides, not the clean-up after a removal: a session whose passkey is gone, or that a
+        // sign-in stored after the removal's sweep, is dead on its first request. A passkey stored again later
+        // under the same credential ID is a new registration, and starts no old session.
+        return await store.GetPasskeyAsync(ownerId, session.CredentialHash, cancellationToken) is { Value: { } passkey } && passkey.CreatedAt <= session.IssuedAt
+            ? session
+            : null;
     }
 
     /// <summary>Ends the request's own session, if its cookie names one, and clears the cookie.</summary>

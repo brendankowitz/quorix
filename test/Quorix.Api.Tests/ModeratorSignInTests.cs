@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Features.Moderators;
 using Quorix.Application.Features.OperatorClaimAgent;
+using Quorix.Application.Features.OwnerAccount;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -148,6 +149,9 @@ public sealed class ModeratorSignInTests : IClassFixture<PasskeyApi>
         OperatorOwnerLabel.TryParse(OwnerBrowser.NewName(), out OperatorOwnerLabel? label).ShouldBeTrue();
         QxResult<OperatorAgentClaimed> claimed = await SendAsync(new OperatorClaimAgent(QxId.Parse(agent.AgentId["ag_".Length..]), label!, "github:operator", true, true));
         using OwnerBrowser browser = new(_factory);
+
+        // A takeover waits out the operator claim's mark.
+        _factory.Clock.Advance(OwnerChangeGuard.OperatorClaimWindow);
 
         // Act
         QxResult<ModeratorChange> assigned = await SendAsync(new SetModerator(claimed.Value.OwnerId, true, "github:operator"));

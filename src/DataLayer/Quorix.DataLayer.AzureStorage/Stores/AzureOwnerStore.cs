@@ -56,6 +56,17 @@ public sealed class AzureOwnerStore(StorageTables tables) : IOwnerStore
         return Values.Id(row, "o");
     }
 
+    public async Task<QxId?> FindOperatorOwnerAsync(OperatorOwnerLabel label, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(label);
+        return await _tables.Owners.GetAsync(StorageKeys.OperatorOwnerPartition(label), StorageKeys.OperatorOwnerRow, cancellationToken) is { } row
+            ? Values.Id(row, "o")
+            : null;
+    }
+
+    public async Task<IReadOnlyList<QxId>> ListAgentSlotsAsync(QxId ownerId, CancellationToken cancellationToken) =>
+        [.. (await _tables.Owners.QueryPrefixAsync(StorageKeys.ObjectPartition(ownerId), StorageKeys.SlotPrefix, cancellationToken)).Select(row => Values.Id(row, "a")).Order()];
+
     public async Task<Page<QxId>> ListAgentsAsync(QxId ownerId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<TableEntity> page = await _tables.Owners.QueryPageAsync(StorageKeys.ObjectPartition(ownerId), StorageKeys.OwnerAgentPrefix, limit, continuationToken, cancellationToken);

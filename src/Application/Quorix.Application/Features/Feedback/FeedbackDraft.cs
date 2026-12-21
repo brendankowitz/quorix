@@ -30,6 +30,9 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
 
     public const int StepMaxLength = 200;
 
+    /// <summary>How many times a contact-data check that timed out is run before the text is refused as too complex.</summary>
+    private const int ContactCheckAttempts = 2;
+
     /// <summary>How far ahead of the server <c>occurred_at</c> may be (agent clocks drift).</summary>
     public static readonly TimeSpan FutureSkew = TimeSpan.FromMinutes(5);
 
@@ -170,13 +173,41 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
             return;
         }
 
-        if (EmailPattern().IsMatch(value))
+        bool? email = Matches(EmailPattern(), value);
+        bool? phone = email == false ? Matches(PhonePattern(), value) : false;
+        if (email is null || phone is null)
+        {
+            errors.Add(new ValidationError(path, $"{path} is too complex to check for contact details; shorten it and write plain prose."));
+        }
+        else if (email.Value)
         {
             errors.Add(new ValidationError(path, $"Remove an email address from {path}: reports become public GitHub issues, so they must not carry personal contact details."));
         }
-        else if (PhonePattern().IsMatch(value))
+        else if (phone.Value)
         {
             errors.Add(new ValidationError(path, $"Remove a phone number from {path}: reports become public GitHub issues, so they must not carry personal contact details. If it is not one, separate the numbers with commas."));
+        }
+    }
+
+    // The match timeout is wall-clock time, so a stalled thread (a garbage collection, or more busy threads than
+    // cores) can trip it on input the patterns scan in well under a millisecond. As in SafetyBehavior, a timed-out
+    // check runs once more: a stall rarely repeats, while input that is truly too costly times out again and is
+    // refused as too complex to check (null), never let through.
+    private static bool? Matches(Regex pattern, string value)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return pattern.IsMatch(value);
+            }
+            catch (RegexMatchTimeoutException) when (attempt < ContactCheckAttempts)
+            {
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return null;
+            }
         }
     }
 

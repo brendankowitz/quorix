@@ -23,6 +23,13 @@ public sealed class SubmitFeedbackHandler(StandingReader standing, IFeedbackStor
         // Authorization already refused unknown agents.
         AgentStanding agent = await standing.GetAsync(request.AgentId, cancellationToken)
             ?? throw new InvalidOperationException($"Agent {request.AgentId} passed authorization but has no standing.");
+        // An unclaimed agent is limited per network; without the hash it would fall back to the looser per-agent
+        // limit, so its report is refused rather than counted per agent.
+        if (agent.Agent.OwnerId is null && request.NetworkHash is null)
+        {
+            throw new InvalidOperationException($"Agent {request.AgentId} is unclaimed, and its report came without the network hash its limit needs.");
+        }
+
         FeedbackDraft draft = request.Draft;
         FeedbackReport report = new(
             ids.NewId(),

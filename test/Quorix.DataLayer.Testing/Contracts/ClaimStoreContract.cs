@@ -489,6 +489,46 @@ public abstract class ClaimStoreContract(IStorageFactory factory) : StorageContr
         results.Distinct().ShouldHaveSingleItem().ShouldBeOneOf(candidates);
     }
 
+    [Fact]
+    public async Task GivenAnOperatorOwnerLabel_WhenLookedUp_ThenItsOwnerIsFoundWhateverTheCaseAndAnUnboundLabelHasNone()
+    {
+        // Arrange
+        OperatorOwnerLabel label = Label();
+        OperatorOwnerLabel sameKey = OperatorOwnerLabel.TryParse(label.DisplayName.ToUpperInvariant(), out OperatorOwnerLabel? upper) ? upper : throw new InvalidOperationException();
+        QxId owner = Samples.NewId();
+
+        // Act
+        QxId? before = await Storage.Owners.FindOperatorOwnerAsync(label, Ct);
+        await Storage.Owners.BindOperatorOwnerAsync(label, owner, Ct);
+
+        // Assert
+        before.ShouldBeNull();
+        (await Storage.Owners.FindOperatorOwnerAsync(sameKey, Ct)).ShouldBe(owner);
+        (await Storage.Owners.FindOperatorOwnerAsync(Label(), Ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenReservedSlots_WhenListed_ThenEveryHeldSlotIsNamedWhetherOrNotItsAgentWasBound()
+    {
+        // Arrange: a slot is reserved before its agent is bound, so it names an agent the owner's list may lack.
+        QxId owner = Samples.NewId();
+        QxId first = Samples.NewId();
+        QxId released = Samples.NewId();
+        QxId second = Samples.NewId();
+        await Storage.Owners.TryReserveAgentSlotAsync(owner, first, 3, Ct);
+        await Storage.Owners.TryReserveAgentSlotAsync(owner, released, 3, Ct);
+        await Storage.Owners.TryReserveAgentSlotAsync(owner, second, 3, Ct);
+        await Storage.Owners.TryReserveAgentSlotAsync(Samples.NewId(), Samples.NewId(), 3, Ct);
+
+        // Act
+        await Storage.Owners.ReleaseAgentSlotAsync(owner, released, Ct);
+        IReadOnlyList<QxId> slots = await Storage.Owners.ListAgentSlotsAsync(owner, Ct);
+
+        // Assert
+        slots.ShouldBe([first, second], ignoreOrder: true);
+        (await Storage.Owners.ListAgentSlotsAsync(Samples.NewId(), Ct)).ShouldBeEmpty();
+    }
+
     private static OperatorOwnerLabel Label() =>
         OperatorOwnerLabel.TryParse($"Contract owner {Samples.Unique()}", out OperatorOwnerLabel? label) ? label : throw new InvalidOperationException("The sample label is not valid.");
 

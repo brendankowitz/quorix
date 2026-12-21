@@ -87,7 +87,11 @@ public sealed partial class OwnerPasskeys(
             return QxResult.Failure<PasskeyCeremony>(QxError.Invalid("display_name", $"Choose a public display name of {OperatorOwnerLabel.Rule}. It is shown as the owner of your agents, so use no contact details."));
         }
 
-        return QxResult.Success(await CreationAsync(Kind.Register, ids.NewId(), name.DisplayName, context));
+        // Checked before the browser is asked to create a passkey, so a taken name leaves no unusable passkey on
+        // the device. Completion checks again, when the name is reserved.
+        return await owners.FindOperatorOwnerAsync(name, context.RequestAborted) is not null
+            ? QxResult.Failure<PasskeyCeremony>(QxError.Conflict("That display name is taken; choose another."))
+            : QxResult.Success(await CreationAsync(Kind.Register, ids.NewId(), name.DisplayName, context));
     }
 
     /// <summary>
@@ -163,12 +167,22 @@ public sealed partial class OwnerPasskeys(
             }
         }
 
-        // The agents were proven when the ceremony began. An agent bound to the owner since then was not, so the
-        // takeover stops rather than hand it over.
-        if (state.Kind == Kind.TakeOver
-            && (await OwnerAgents.ReadAllAsync(owners, agents, ownerId, cancellationToken)).Any(a => !(state.Proven ?? []).Contains(a.Id.ToString())))
+        if (state.Kind == Kind.TakeOver)
         {
-            return QxResult.Failure<SignedInOwner>(NoTakeover);
+            // The takeover's mark is written before the owner's agents are read, so an operator claim that binds
+            // an agent after this check sees the mark and stops (OwnerChangeGuard).
+            if (await OwnerChangeGuard.OperatorClaimUnderWayAsync(credentials, ownerId, timeProvider.GetUtcNow(), cancellationToken))
+            {
+                return QxResult.Failure<SignedInOwner>(QxError.Conflict("The operator is changing this owner's agents right now. Open the claim URL again in ten minutes."));
+            }
+
+            // The agents were proven when the ceremony began. An agent bound to the owner since then was not, and
+            // an unfinished claim may still bind one, so either stops the takeover rather than hand an agent over.
+            OwnerMembership membership = await OwnerAgents.ReadMembershipAsync(owners, agents, ownerId, cancellationToken);
+            if (membership.Unresolved.Count > 0 || membership.Held.Any(a => !(state.Proven ?? []).Contains(a.Id.ToString())))
+            {
+                return QxResult.Failure<SignedInOwner>(NoTakeover);
+            }
         }
 
         // The first passkey is linked insert-if-absent: of any number of takeovers of one owner, one wins.

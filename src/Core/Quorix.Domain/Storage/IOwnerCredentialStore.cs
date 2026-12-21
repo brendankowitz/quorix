@@ -20,7 +20,8 @@ public interface IOwnerCredentialStore
     /// Stores an owner's first passkey, creating the owner's account row with it. Exactly one of any number of
     /// concurrent callers for one owner gets <see cref="PasskeyAddition.Added"/>; the rest, and any later call,
     /// get <see cref="PasskeyAddition.AlreadyHasPasskey"/>. <see cref="PasskeyAddition.CredentialTaken"/> when
-    /// the credential ID is stored for another owner.
+    /// the credential ID is stored for another owner. A credential ID belongs to the first owner that stored it,
+    /// for good: removing the passkey lets that owner store it again, and nobody else.
     /// </summary>
     Task<PasskeyAddition> TryAddFirstPasskeyAsync(OwnerPasskey passkey, CancellationToken cancellationToken);
 
@@ -68,4 +69,10 @@ public interface IOwnerCredentialStore
 
     /// <summary>The owner's sealed contact email, or null.</summary>
     Task<string?> GetEmailAsync(QxId ownerId, CancellationToken cancellationToken);
+
+    /// <summary>Records that <paramref name="change"/> is under way for the owner at <paramref name="at"/>, replacing an earlier mark of the same kind.</summary>
+    Task MarkChangeAsync(QxId ownerId, OwnerChange change, DateTimeOffset at, CancellationToken cancellationToken);
+
+    /// <summary>When <paramref name="change"/> was last marked for the owner, or null if never. The caller decides how long a mark counts.</summary>
+    Task<DateTimeOffset?> GetChangeAsync(QxId ownerId, OwnerChange change, CancellationToken cancellationToken);
 }

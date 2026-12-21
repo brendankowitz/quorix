@@ -87,8 +87,8 @@ internal static class ApplicationServicesRegistration
         new(DerivedKey(challengeKey, environment, CursorKeyPurpose), DerivedKey(challengeKey, environment, CursorValidatorKeyPurpose));
 
     /// <summary>
-    /// A 32-byte key, HKDF-SHA256 of the challenge key under <paramref name="purpose"/>: the search cursor keys and the
-    /// feedback network key (<see cref="FeedbackNetworkKeyPurpose"/>). Random in Development without the challenge key.
+    /// A 32-byte key, HKDF-SHA256 of the challenge key under <paramref name="purpose"/>: the search cursor keys. Random
+    /// in Development without the challenge key.
     /// </summary>
     internal static byte[] DerivedKey(string? challengeKey, IHostEnvironment environment, string purpose)
     {
@@ -96,7 +96,7 @@ internal static class ApplicationServicesRegistration
         {
             return environment.IsDevelopment()
                 ? RandomNumberGenerator.GetBytes(Application.Reads.CursorProtector.KeyLength)
-                : throw new ServiceNotConfiguredException("Abuse:Registration:ChallengeKey is not configured; search cursors and feedback limits use keys derived from it.");
+                : throw new ServiceNotConfiguredException("Abuse:Registration:ChallengeKey is not configured; search cursors use keys derived from it.");
         }
 
         byte[] secret = Convert.FromBase64String(challengeKey);
@@ -113,7 +113,4 @@ internal static class ApplicationServicesRegistration
 
     /// <summary>The HKDF purpose label of the search cursor validator (ETag) key; never reused for another key.</summary>
     internal const string CursorValidatorKeyPurpose = "quorix/search-cursor-validator/v1";
-
-    /// <summary>The HKDF purpose label of the key feedback networks are hashed under; never reused for another key.</summary>
-    internal const string FeedbackNetworkKeyPurpose = "quorix/feedback-network/v1";
 }
