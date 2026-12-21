@@ -147,9 +147,9 @@ jobs:
             exit 0
           fi
           for attempt in $(seq 1 48); do
-            # Anything not known to be finished counts as running.
+            # Anything not known to be finished counts as running; Degraded is a running state, not a finished one.
             running=$(az containerapp job execution list --resource-group "$RESOURCE_GROUP" --name "$OLD_JOB" \
-              --query "length([?!contains(['Succeeded','Failed','Stopped','Degraded'], properties.status)])" --output tsv)
+              --query "length([?!contains(['Succeeded','Failed','Stopped'], properties.status)])" --output tsv)
             if [ "$running" = "0" ]; then
               az containerapp job delete --resource-group "$RESOURCE_GROUP" --name "$OLD_JOB" --yes
               echo "$OLD_JOB had no running execution and was deleted."
