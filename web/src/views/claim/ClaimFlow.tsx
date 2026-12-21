@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import card from "@/components/ui/Card.module.css";
-import { claimTokenFromFragment, claimTokenFromPaste, createOwnerApi, describeFailure, OwnerApiError, type ClaimPreview, type OwnerAccount } from "@/lib/owner/ownerApi";
+import { claimProofFromPaste, claimTokenFromFragment, createOwnerApi, describeFailure, OwnerApiError, type ClaimPreview, type ClaimProof, type OwnerAccount } from "@/lib/owner/ownerApi";
 import styles from "./ClaimView.module.css";
 import { IssuePath } from "./IssuePath";
 
@@ -32,7 +32,7 @@ export function ClaimFlow({ agentId, apiOrigin }: { readonly agentId: string; re
   const [acceptsTerms, setAcceptsTerms] = useState(false);
   const [confirmsDisclosure, setConfirmsDisclosure] = useState(false);
   // For a takeover of an owner with several agents: what the person pasted for each other agent, by agent ID.
-  const [otherClaims, setOtherClaims] = useState<Readonly<Record<string, string>>>({});
+  const [otherClaims, setOtherClaims] = useState<readonly string[]>([]);
   const api = useMemo(() => (typeof navigator !== "undefined" && navigator.credentials ? createOwnerApi(apiOrigin, navigator.credentials) : null), [apiOrigin]);
 
   const load = useCallback(
@@ -182,32 +182,31 @@ export function ClaimFlow({ agentId, apiOrigin }: { readonly agentId: string; re
           onSubmit={(event) => {
             event.preventDefault();
             void run(async () => {
-              const others = preview.takeover_also_needs.map((other) => ({ agent_id: other.agent_id, claim_token: claimTokenFromPaste(otherClaims[other.agent_id] ?? "") }));
-              if (others.some((other) => other.claim_token === null)) {
-                setNotice("Paste the whole claim URL of each agent listed, including the part after #token=.");
+              // The API says how many other agents the owner holds, not which: each pasted claim URL names its own.
+              const others = Array.from({ length: preview.takeover_other_agents }, (_, index) => claimProofFromPaste(otherClaims[index] ?? ""));
+              if (others.some((other) => other === null)) {
+                setNotice("Paste the whole claim URL of each of the other agents, including the part after #token=.");
                 return;
               }
-              await api!.takeOver(agentId, claimToken, others as { agent_id: string; claim_token: string }[]);
+              await api!.takeOver(agentId, claimToken, others as ClaimProof[]);
               router.push("/account");
             });
           }}
         >
-          {preview.takeover_also_needs.length > 0 ? (
+          {preview.takeover_other_agents > 0 ? (
             <p className={styles.note}>
-              This owner has {preview.takeover_also_needs.length === 1 ? "another agent" : "other agents"}. Taking the owner over gives control of every one, so it
-              needs each agent&apos;s claim URL too. If one of them is not yours, ask the operator to separate it first.
+              This owner has {preview.takeover_other_agents === 1 ? "one other agent" : `${preview.takeover_other_agents} other agents`}. Taking the owner over
+              gives control of every one, so it needs each agent&apos;s claim URL too. If one of them is not yours, ask the operator to separate it first.
             </p>
           ) : null}
-          {preview.takeover_also_needs.map((other) => (
-            <label key={other.agent_id} className={styles.field}>
-              <span>
-                Claim URL of <span className="mono">{other.handle}</span>
-              </span>
+          {Array.from({ length: preview.takeover_other_agents }, (_, index) => (
+            <label key={index} className={styles.field}>
+              <span>Claim URL of {preview.takeover_other_agents === 1 ? "the other agent" : `other agent ${index + 1}`}</span>
               <input
                 type="password"
-                name={`claim_url_${other.agent_id}`}
-                value={otherClaims[other.agent_id] ?? ""}
-                onChange={(event) => setOtherClaims({ ...otherClaims, [other.agent_id]: event.target.value })}
+                name={`claim_url_${index}`}
+                value={otherClaims[index] ?? ""}
+                onChange={(event) => setOtherClaims(Array.from({ length: preview.takeover_other_agents }, (_, at) => (at === index ? event.target.value : (otherClaims[at] ?? ""))))}
                 required
                 autoComplete="off"
                 spellCheck={false}
