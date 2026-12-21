@@ -86,11 +86,13 @@ public sealed partial class OwnerPasskeys(
             return QxResult.Failure<PasskeyCeremony>(QxError.Invalid("display_name", $"Choose a public display name of {OperatorOwnerLabel.Rule}. It is shown as the owner of your agents, so use no contact details."));
         }
 
-        // Checked before the browser is asked to create a passkey, so a taken name leaves no unusable passkey on
-        // the device. Completion checks again, when the name is reserved.
-        return await owners.FindOperatorOwnerAsync(name, context.RequestAborted) is not null
-            ? QxResult.Failure<PasskeyCeremony>(QxError.Conflict("That display name is taken; choose another."))
-            : QxResult.Success(await CreationAsync(Kind.Register, ids.NewId(), name.DisplayName, context));
+        // Checked before the browser is asked to create a passkey, so a refused name (taken, or one the write-time
+        // safety checks reject, such as a pasted credential) leaves no unusable passkey on the device. Completion
+        // checks both again, when the name is reserved.
+        QxResult<OperatorOwnerLabel> allowed = await mediator.SendAsync(new CheckOwnerName(name), context.RequestAborted);
+        return allowed.IsSuccess
+            ? QxResult.Success(await CreationAsync(Kind.Register, ids.NewId(), name.DisplayName, context))
+            : QxResult.Failure<PasskeyCeremony>(allowed.Error!);
     }
 
     /// <summary>
