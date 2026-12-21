@@ -4,6 +4,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 
@@ -214,10 +215,49 @@ class TrailerTests(unittest.TestCase):
             with self.subTest(trailer=trailer):
                 self.assert_refused(trailer, p.TRAILER_REFERENCE_REASON)
 
+    def test_given_a_line_of_unicode_spaces_as_the_separator_or_before_the_break_then_it_is_refused(self):
+        # A no-break space line is a paragraph line to a renderer, not a blank line: --- under it makes a heading.
+        self.assert_refused("\n\u00a0\n---\nfooter", p.TRAILER_SEPARATED)
+        self.assert_refused("\n\n\u00a0\n---\nfooter", p.TRAILER_CHARACTERS)
+        self.assert_refused("\n\u2003\n---\nfooter", p.TRAILER_SEPARATED)
+        # Spaces and tabs are blank, as in Markdown.
+        self.assertIsNotNone(p.parse(form() + "\n \t\n---\nfooter")[0])
+
     def test_given_characters_outside_the_allowlist_in_the_trailer_then_they_are_refused(self):
         for trailer in ("\n\ncc @maintainer", "\n\n$x$", "\n\nTab\there", "\n\nCaf\u00e9", "\n\nzero\u200bwidth"):
             with self.subTest(trailer=trailer):
                 self.assert_refused(trailer, p.TRAILER_CHARACTERS)
+
+
+class SizeTests(unittest.TestCase):
+    """Every check is linear: the largest body the parser looks at, built to make a regex backtrack, parses fast."""
+
+    def assert_fast(self, body):
+        start = time.perf_counter()
+        p.parse(body)
+        self.assertLess(time.perf_counter() - start, 0.5)
+
+    def test_given_bodies_built_to_backtrack_within_the_size_limit_then_each_parses_in_linear_time(self):
+        room = p.MAX_BODY_BYTES - len(form().encode("utf-8")) - 16
+        for name, body in (
+            ("hyphens then a letter", form() + "\n\n" + "-" * room + "a"),
+            ("rule marks and spaces then a letter", form() + "\n\n" + "- =*_" * (room // 5) + "a"),
+            ("an unclosed link text", form() + "\n\n[" + "a" * room),
+            ("an unclosed link target", form() + "\n\n[a](https://" + "a" * room),
+            ("many link starts", form() + "\n\n" + "[a](" * (room // 4)),
+            ("a value of hyphens", form(handle="-" * room + "x")),
+            ("a value of spaces", form(handle=" " * room + "x")),
+        ):
+            with self.subTest(name=name):
+                self.assertLessEqual(len(body.encode("utf-8")), p.MAX_BODY_BYTES)
+                self.assert_fast(body)
+
+    def test_given_a_body_over_64_kib_then_it_is_refused_without_being_read(self):
+        body = form() + "\n\n" + "a" * p.MAX_BODY_BYTES
+        claim, reason = p.parse(body)
+        self.assertIsNone(claim)
+        self.assertEqual(p.BODY_TOO_LONG, reason)
+        self.assertIsNotNone(p.parse(form() + "\n\n" + "a" * (p.MAX_BODY_BYTES - len(form()) - 2))[0])
 
 
 class FieldTests(unittest.TestCase):

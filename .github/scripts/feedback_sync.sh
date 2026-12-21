@@ -11,8 +11,16 @@
 # `created` once a new issue exists, then `completed` once the report row records it, or `skipped` for a pending row
 # with nothing to publish. A non-zero exit, or a zero exit without `completed` or `skipped`, is a failure. Issues
 # created count toward MAX_REPORTS whether or not their row was then recorded. The run goes on after a failure and
-# exits 1 at the end.
+# exits 1 at the end, with two exceptions that stop it at once, so an outage cannot fail through every pending row:
+# an az or gh error that names the platform rather than the row (sign-in, permission, rate limit, network, a server
+# error), marked `infrastructure`; and MAX_CONSECUTIVE_FAILURES (default 3) failed reports in a row. An isolated bad
+# row is still skipped and the run goes on.
 set -euo pipefail
+
+max_consecutive_failures="${MAX_CONSECUTIVE_FAILURES:-3}"
+# Error text from az or gh that means the platform failed, not the report: sign-in and permission, throttling and
+# rate limits, network failures and server errors. Matched case-insensitively against the failing call's stderr.
+infrastructure_errors='HTTP (401|403|429|5[0-9][0-9])|rate limit|secondary rate|gh auth login|az login|authenticat|authoriz|permission|forbidden|unauthorized|throttl|ServerBusy|InternalError|ServiceUnavailable|OperationTimedOut|timed? ?out|could not resolve|name resolution|connection (refused|reset|aborted)|connection error|max retries exceeded|error connecting|unexpected EOF|TLS handshake|\((50[0-9])\)|status code:? 5[0-9][0-9]'
 
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -21,14 +29,29 @@ if [ "$(wc -w <<< "$account")" -ne 1 ]; then
   echo "::error::Expected exactly one storage account in $RESOURCE_GROUP."
   exit 1
 fi
-entity() { az storage entity "$@" --account-name "$account" --auth-mode login --table-name "$TABLE" --only-show-errors; }
-# Every row read goes through the module's `rows`, which unwraps typed values ({"edm_type", "value"}).
-fb() { jq -L "$scripts" "$@"; }
-
 work="$RUNNER_TEMP/feedback"
 mkdir -p "$work"
 marks="$work/marks"
 mark() { echo "$1" >> "$marks"; }
+
+# Runs an az or gh call. On failure it passes the call's error on to the log as before, marks `infrastructure` when
+# the error is the platform's, and returns the call's exit code.
+cli() {
+  local code=0 errors
+  errors=$(mktemp "$work/cli.XXXXXX")
+  "$@" 2> "$errors" || code=$?
+  if [ "$code" -ne 0 ]; then
+    cat "$errors" >&2
+    if grep -Eqi -- "$infrastructure_errors" "$errors"; then
+      mark infrastructure
+    fi
+  fi
+  rm -f "$errors"
+  return "$code"
+}
+entity() { cli az storage entity "$@" --account-name "$account" --auth-mode login --table-name "$TABLE" --only-show-errors; }
+# Every row read goes through the module's `rows`, which unwraps typed values ({"edm_type", "value"}).
+fb() { jq -L "$scripts" "$@"; }
 
 # Publishes the report of one pending row ($pending, $id); see the header for how it reports its outcome.
 publish_one() {
@@ -73,7 +96,7 @@ publish_one() {
   esac
 
   # Reuse the issue an earlier run created for this report, if any.
-  issue=$(gh issue list --state all --label agent-report --search "\"$ref\" in:title" --json number,url,title --limit 5 \
+  issue=$(cli gh issue list --state all --label agent-report --search "\"$ref\" in:title" --json number,url,title --limit 5 \
     | jq -c --arg ref "[$ref]" 'map(select(.title | endswith($ref))) | first // empty')
   if [ -z "$issue" ]; then
     # jq's errors quote the input (report text, which the public log must not show), so they are replaced by a
@@ -83,7 +106,7 @@ publish_one() {
     # shellcheck disable=SC2016 # $ref and $kind are jq variables.
     fb -r --arg ref "$ref" --arg kind "$label" 'include "feedback"; issue_body($ref; $kind)' "$work/report.json" > "$work/body.md" 2> /dev/null \
       || { echo "::warning::$ref: the issue body could not be built from the report row (a malformed value)."; return 1; }
-    url=$(gh issue create --title "$title" --body-file "$work/body.md" --label agent-report --label "$label")
+    url=$(cli gh issue create --title "$title" --body-file "$work/body.md" --label agent-report --label "$label")
     mark created
     number="${url##*/}"
     echo "$ref: opened issue #$number."
@@ -108,12 +131,14 @@ created=0
 completed=0
 skipped=0
 failed=0
+consecutive=0
+stop=""
 examined=0
 last=""
 # Row keys are time-sortable report IDs, so the partition is read oldest first, a page at a time, each page after the
 # last row examined. Paging stops once MAX_REPORTS issues are created or the partition is exhausted. A failed page
 # query stops the run: without it there is nothing to page from.
-while [ "$created" -lt "$MAX_REPORTS" ] && [ "$examined" -lt "$MAX_EXAMINED" ]; do
+while [ -z "$stop" ] && [ "$created" -lt "$MAX_REPORTS" ] && [ "$examined" -lt "$MAX_EXAMINED" ]; do
   filter="PartitionKey eq 'pending'"
   if [ -n "$last" ]; then
     filter="$filter and RowKey gt '${last//\'/\'\'}'"
@@ -148,14 +173,26 @@ while [ "$created" -lt "$MAX_REPORTS" ] && [ "$examined" -lt "$MAX_EXAMINED" ]; 
     fi
     if [ "$code" -eq 0 ] && grep -qx completed "$marks"; then
       completed=$((completed + 1))
+      consecutive=0
     elif [ "$code" -eq 0 ] && grep -qx skipped "$marks"; then
       skipped=$((skipped + 1))
+      consecutive=0
     else
       failed=$((failed + 1))
+      consecutive=$((consecutive + 1))
       if grep -qx created "$marks"; then
         echo "::warning::$what: its issue was created but the report was not marked published (exit $code); the next run reuses the issue."
       else
-        echo "::warning::$what: not published (exit $code); continuing with the next report."
+        echo "::warning::$what: not published (exit $code)."
+      fi
+      if grep -qx infrastructure "$marks"; then
+        stop="an az or gh call failed with a sign-in, permission, rate-limit, network or server error"
+      elif [ "$consecutive" -ge "$max_consecutive_failures" ]; then
+        stop="$consecutive reports in a row failed"
+      fi
+      if [ -n "$stop" ]; then
+        echo "::error::Stopping the run: $stop. The remaining reports wait for the next run."
+        break
       fi
     fi
   done 3< "$work/pending.jsonl"

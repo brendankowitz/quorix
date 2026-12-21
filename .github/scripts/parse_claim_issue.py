@@ -47,11 +47,20 @@ HIDING = re.compile(r"<|>|```|~~~|^\s*#|^\s*(=+|-+)\s*$|&|\\", re.MULTILINE)
 # start a heading, block, comment, reference definition, mention or code span.
 TRAILER_PLAIN = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,;:!?'\"()/*_+=%{}^-")
 TRAILER_LINK = re.compile(r"(?<!!)\[[A-Za-z0-9 .,;:!?'\"()/*_+=%{}^-]+\]\(https://[A-Za-z0-9./_%?=:+-]+\)")
-# A line of only -, =, * or _ (and spaces): a setext underline or a thematic break.
-TRAILER_RULE = re.compile(r"[-=*_ ]*[-=*_][-=*_ ]*")
+# A line of only -, =, * or _ (and spaces) is a setext underline or a thematic break. Checked with sets, not a
+# regex: a pattern with two repetitions over the same characters backtracks quadratically on a long line.
+RULE_MARKS = frozenset("-=*_")
+RULE_CHARACTERS = RULE_MARKS | {" "}
+
+# GitHub caps an issue body at 65,536 characters; anything longer is not a filed form, and is not looked at.
+MAX_BODY_BYTES = 64 * 1024
 
 # Fixed sentences: a reason never quotes the body. Each says which rule failed so the filer can fix the issue.
 # claim-on-label.yml posts the reason as an issue comment, so none holds a backtick or a backslash.
+BODY_TOO_LONG = (
+    "The issue body is longer than 64 KiB, so it cannot be the \"Claim my agent\" form; file a new issue from the"
+    " form."
+)
 FORM_ORDER = (
     "The issue body must be the \"Claim my agent\" form as filed: its four headings (### Agent ID, ### Agent handle,"
     " ### Owner label, ### Owner confirmation), once each and in that order, each followed by its value."
@@ -86,9 +95,24 @@ TRAILER_CHARACTERS = (
 
 # Every reason fields() can give, for tests and callers that need to tell a structural refusal from a value check.
 FORM_REASONS = (
-    FORM_ORDER, FORM_START, VALUE_SHAPE, TRAILER_SEPARATED, TRAILER_HEADINGS, TRAILER_MARKUP_REASON,
+    BODY_TOO_LONG, FORM_ORDER, FORM_START, VALUE_SHAPE, TRAILER_SEPARATED, TRAILER_HEADINGS, TRAILER_MARKUP_REASON,
     TRAILER_FENCE_REASON, TRAILER_REFERENCE_REASON, TRAILER_CHARACTERS,
 )
+
+
+def blank(line: str) -> bool:
+    """Whether Markdown treats the line as blank: empty, or only spaces and tabs.
+
+    Not str.isspace() or str.strip(): those also count a no-break space or another Unicode space, and a line of one
+    of those is a paragraph line to a renderer (a --- under it makes a heading).
+    """
+    return line.strip(" \t") == ""
+
+
+def is_rule(line: str) -> bool:
+    """Whether the line is made only of -, =, * or _ and spaces, with at least one of the marks."""
+    characters = set(line)
+    return characters <= RULE_CHARACTERS and not characters.isdisjoint(RULE_MARKS)
 
 
 def trailer_reason(trailer: list[str]) -> str | None:
@@ -98,15 +122,15 @@ def trailer_reason(trailer: list[str]) -> str | None:
     the form above renders, and it holds nothing that renders differently from its source. The one --- must be the
     first line after the blank line, so it can never underline text into a heading.
     """
-    if all(line.strip() == "" for line in trailer):
+    if all(blank(line) for line in trailer):
         return None
-    if trailer[0].strip() != "":
+    if not blank(trailer[0]):
         return TRAILER_SEPARATED
-    first = next(index for index, line in enumerate(trailer) if line.strip() != "")
+    first = next(index for index, line in enumerate(trailer) if not blank(line))
     for index, line in enumerate(trailer):
-        if line.strip() == "":
+        if blank(line):
             continue
-        if TRAILER_RULE.fullmatch(line):
+        if is_rule(line):
             if index == first and line == "---":
                 continue
             return TRAILER_HEADINGS
@@ -133,7 +157,7 @@ def fields(body: str) -> tuple[dict[str, str] | None, str | None]:
     # Markdown ends a line at CRLF, LF or a lone CR; every check below sees the lines a renderer sees.
     lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     # Every non-blank line up to the fourth value must be a heading of the form, in order, or the one value under it.
-    content = [index for index, line in enumerate(lines) if line.strip() != ""]
+    content = [index for index, line in enumerate(lines) if not blank(line)]
     if not content:
         return None, FORM_ORDER
     if lines[content[0]] != f"### {FIELDS[0][0]}":
@@ -146,8 +170,9 @@ def fields(body: str) -> tuple[dict[str, str] | None, str | None]:
         heading, value = lines[content[2 * index]], lines[content[2 * index + 1]]
         if heading != f"### {label}":
             # A line that is no heading at all is a second line under the previous heading.
-            return None, FORM_ORDER if heading.lstrip().startswith("#") else VALUE_SHAPE
-        # A value starts at the margin and has no markup; an indented line would render as code.
+            return None, FORM_ORDER if heading.lstrip(" \t").startswith("#") else VALUE_SHAPE
+        # A value starts at the margin and has no markup; an indented line would render as code. strip() here is
+        # deliberately broad: a value with any leading or trailing space, Unicode spaces included, is refused.
         if value != value.strip() or HIDING.search(value):
             return None, VALUE_SHAPE
         values[key] = value
@@ -160,6 +185,8 @@ def fields(body: str) -> tuple[dict[str, str] | None, str | None]:
 
 def parse(body: str) -> tuple[dict[str, str] | None, str | None]:
     """The claim inputs, or None and a fixed reason."""
+    if len(body.encode("utf-8")) > MAX_BODY_BYTES:
+        return None, BODY_TOO_LONG
     values, reason = fields(body)
     if values is None:
         return None, reason

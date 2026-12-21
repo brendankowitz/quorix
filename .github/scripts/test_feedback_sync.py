@@ -160,7 +160,8 @@ class WorkflowTests(unittest.TestCase):
 
 
 # Stand-ins for the Azure CLI and the GitHub CLI. State: {"pending": [rows], "reports": {"pk|rk": row}, "issues":
-# [{number, url, title}], "fail": {"merge": {"pk|rk": code}, "create": {"fb_...": code}}}.
+# [{number, url, title}], "fail": {"query" or "merge": {"pk|rk": spec}, "create": {"fb_...": spec}}}, where a spec
+# is an exit code or [exit code, error text].
 FAKE_AZ = textwrap.dedent("""\
     import json, os, re, sys
     path = os.environ["FAKE_STATE"]
@@ -170,6 +171,10 @@ FAKE_AZ = textwrap.dedent("""\
         return args[args.index(name) + 1]
     def save():
         json.dump(state, open(path, "w"))
+    def fail(spec):
+        code, message = spec if isinstance(spec, list) else (spec, "failed")
+        print(message, file=sys.stderr)
+        sys.exit(code)
     if args[:3] == ["storage", "account", "list"]:
         print("qxstorage")
     elif args[:3] == ["storage", "entity", "query"]:
@@ -180,15 +185,16 @@ FAKE_AZ = textwrap.dedent("""\
             rows = sorted((r for r in state["pending"] if r["RowKey"] > (page.group(1) or "")), key=lambda r: r["RowKey"])
             print(json.dumps({"items": rows[: int(opt("--num-results"))]}))
         else:
-            row = state["reports"].get(point.group(1) + "|" + point.group(2))
+            key = point.group(1) + "|" + point.group(2)
+            if key in state["fail"].get("query", {}):
+                fail(state["fail"]["query"][key])
+            row = state["reports"].get(key)
             print(json.dumps([row] if row else []))
     elif args[:3] == ["storage", "entity", "merge"]:
         values = dict(a.split("=", 1) for a in args[args.index("--entity") + 1:] if "=" in a and not a.startswith("--"))
         key = values["PartitionKey"] + "|" + values["RowKey"]
-        code = state["fail"].get("merge", {}).get(key)
-        if code:
-            print("merge failed", file=sys.stderr)
-            sys.exit(code)
+        if key in state["fail"].get("merge", {}):
+            fail(state["fail"]["merge"][key])
         state["reports"][key].update({"st": int(values["st"]), "nr": int(values["nr"]), "iu": values["iu"]})
         save()
     elif args[:3] == ["storage", "entity", "delete"]:
@@ -208,9 +214,10 @@ FAKE_GH = textwrap.dedent("""\
         print(json.dumps([i for i in state["issues"] if ref in i["title"]]))
     elif args[:2] == ["issue", "create"]:
         title = args[args.index("--title") + 1]
-        for ref, code in state["fail"].get("create", {}).items():
+        for ref, spec in state["fail"].get("create", {}).items():
             if ref in title:
-                print("create failed", file=sys.stderr)
+                code, message = spec if isinstance(spec, list) else (spec, "create failed")
+                print(message, file=sys.stderr)
                 sys.exit(code)
         number = len(state["issues"]) + 1
         url = "https://github.com/" + os.environ["GH_REPO"] + "/issues/" + str(number)
@@ -343,6 +350,47 @@ class SyncScriptTests(unittest.TestCase):
                 self.assertIn("fb_03BQ1F6Y2M7H0: the issue body could not be built", result.stdout)
                 self.assertIn("created 1 issue(s); completed 1 report(s); skipped 0; 1 failed", result.stdout)
                 self.assertNotIn("5551234567", result.stdout + result.stderr)
+
+
+    def test_given_an_outage_error_from_gh_or_az_then_the_run_stops_at_once(self):
+        cases = (
+            {"create": {"fb_03BQ1F6Y2M7H0": [1, "HTTP 503: Service Unavailable (https://api.github.com/graphql)"]}},
+            {"create": {"fb_03BQ1F6Y2M7H0": [1, "API rate limit exceeded for installation. HTTP 403"]}},
+            {"query": {f"ag:038MNJWNTEWMW|r:{report_id(0)}": [1, "ERROR: AuthenticationFailed: Server failed to authenticate the request."]}},
+            {"query": {f"ag:038MNJWNTEWMW|r:{report_id(0)}": [1, "ERROR: <urllib3.connection.HTTPSConnection>: Failed to establish a new connection: Max retries exceeded"]}},
+        )
+        for fail in cases:
+            with self.subTest(fail=fail):
+                self.given([0, 1, 2], fail=fail)
+                result = self.sync()
+                self.assertEqual(1, result.returncode)
+                self.assertIn("Stopping the run: an az or gh call failed with a sign-in, permission, rate-limit, network or server error", result.stdout)
+                self.assertIn("Examined 1 pending row(s); created 0 issue(s); completed 0 report(s); skipped 0; 1 failed", result.stdout)
+                self.assertEqual(3, len(self.state()["pending"]))
+                self.assertEqual([], self.state()["issues"])
+
+    def test_given_consecutive_failures_then_the_run_stops_at_the_limit(self):
+        bad = {f"r{n}": stored_report(n, ra=int64("bad")) for n in range(5)}
+        self.given(range(5), **bad)
+        result = self.sync()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("Stopping the run: 3 reports in a row failed", result.stdout)
+        self.assertIn("Examined 3 pending row(s); created 0 issue(s); completed 0 report(s); skipped 0; 3 failed", result.stdout)
+
+    def test_given_isolated_bad_rows_between_good_ones_then_the_run_goes_through_them_all(self):
+        bad = {f"r{n}": stored_report(n, ra=int64("bad")) for n in (0, 2, 4)}
+        self.given(range(5), **bad)
+        result = self.sync()
+        self.assertEqual(1, result.returncode)
+        self.assertNotIn("Stopping the run", result.stdout)
+        self.assertIn("Examined 5 pending row(s); created 2 issue(s); completed 2 report(s); skipped 0; 3 failed", result.stdout)
+
+    def test_given_an_error_that_names_the_row_not_the_platform_then_the_run_goes_on(self):
+        self.given([0, 1], fail={"create": {"fb_03BQ1F6Y2M7H0": [1, "HTTP 422: Validation Failed (title is too long)"]}})
+        result = self.sync()
+        self.assertEqual(1, result.returncode)
+        self.assertNotIn("Stopping the run", result.stdout)
+        self.assertIn("created 1 issue(s); completed 1 report(s); skipped 0; 1 failed", result.stdout)
 
 
 if __name__ == "__main__":
