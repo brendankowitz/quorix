@@ -20,7 +20,8 @@ namespace Quorix.Api.Security;
 /// An agent may also revoke one of its own tokens (<see cref="RevokeAsync"/>, RFC 7009), which frees its place.
 /// The revoking replica refuses the token at once and for good: a revocation generation, checked under the same
 /// lock as every cache publication, keeps a lookup that read the token before the delete from caching it afterwards.
-/// Other replicas may accept it until their own cache entry lapses (30 s at most).
+/// Other replicas may accept it until their own cache entry lapses: at most 30 s from the start of the store read
+/// that filled it. A read that takes that long is not used at all; it is repeated, or the token refused.
 /// </summary>
 public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvider) : IDisposable
 {
@@ -105,38 +106,43 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
         for (int attempt = 1; ; attempt++)
         {
             long generation = Volatile.Read(ref _revocations[stripe]);
+
+            // What a read finds is trusted for CacheFor from when the read began, not from when it ended: a slow read
+            // may predate a revocation on another replica by up to its own length, so the window is counted from here.
+            DateTimeOffset readStart = timeProvider.GetUtcNow();
             AccessTokenRecord? record = await store.GetAsync(agentId, hash, cancellationToken);
             DateTimeOffset now = timeProvider.GetUtcNow();
+            TimeSpan left = CacheFor - (now - readStart);
             lock (_publish)
             {
-                if (_revocations[stripe] == generation)
+                bool overlapped = _revocations[stripe] != generation;
+                if (!overlapped && left > TimeSpan.Zero)
                 {
                     // Unknown hashes are remembered too, so a forged token repeated in a flood costs one read.
                     // A token is stored before it is returned, so an unknown hash cannot become valid later.
                     // The cache runs on the system clock, so the lifetime is relative rather than a TimeProvider instant.
-                    Remember(hash, record, record is null ? CacheFor : Min(record.ExpiresAt - now, CacheFor));
+                    Remember(hash, record, record is null ? left : Min(record.ExpiresAt - now, left));
                     return record;
                 }
 
-                if (attempt == MaxReads)
+                if (record is null || attempt == MaxReads)
                 {
-                    // Every read overlapped a revocation on this stripe, and the last may have been this token's:
-                    // what was read cannot be trusted, so it fails closed and caches nothing. The caller sees an
-                    // unknown token (401); the next lookup reads the store again.
+                    // Not found, or no read was both revocation-stable and fresh: the token is refused and nothing is
+                    // cached (the caller sees an unknown token, 401); the next lookup reads the store again.
                     return null;
                 }
             }
 
-            // A revocation on this stripe overlapped the read and may have been this token's. Its delete is done,
-            // so reading again sees it.
+            // A revocation on this stripe overlapped the read and may have been this token's (its delete is done, so
+            // reading again sees it), or the read took the whole window and may predate a revocation elsewhere.
         }
     }
 
     /// <summary>
     /// Revokes <paramref name="token"/> if it is <paramref name="agentId"/>'s: deletes it and frees its place
     /// under <see cref="MaxActivePerAgent"/>. False for a malformed token, another agent's or an unknown one.
-    /// This replica refuses it at once; another replica that looked it up in the last 30 seconds may still
-    /// accept it until its cache entry lapses.
+    /// This replica refuses it at once; another replica that began a store read of it in the last 30 seconds may
+    /// still accept it until that read's cache entry lapses, 30 seconds after the read began.
     /// </summary>
     public async Task<bool> RevokeAsync(string token, QxId agentId, CancellationToken cancellationToken)
     {

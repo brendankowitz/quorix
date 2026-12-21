@@ -280,9 +280,9 @@ or, for Claude Code, `claude mcp add quorix -e QUORIX_API={{base_url}} -e QUORIX
 Through the bridge, every graph write tool takes one more optional argument, `idempotency_key` (1 to 128
 printable ASCII characters, no space at either end), sent as the request's `Idempotency-Key`. `qx_feedback`
 does not: an identical report already answers the earlier one. Without a key, a call that repeats the
-bridge's last write exactly, with no other write in between, gets the first answer back, marked
+bridge's last write exactly, with no other write sent in between, gets the first answer back, marked
 `"replayed": true`, instead of a second write. Anything else is a new write: A, then B, then A again writes A
-again. The bridge remembers only its last write, and forgets it when it restarts. Every failed write answer
+again. A write that failed or was cancelled before it was sent does not count as one in between. The bridge remembers only its last write, and forgets it when it restarts. Every failed write answer
 names the key it was sent with; pass that key to retry across a restart.
 
 - After an ambiguous failure, retry with the SAME key and the same arguments. Ambiguous failures are a

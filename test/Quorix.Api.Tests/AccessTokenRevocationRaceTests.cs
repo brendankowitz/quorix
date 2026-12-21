@@ -134,6 +134,92 @@ public sealed class AccessTokenRevocationRaceTests
         store.Reads.ShouldBe(4);
     }
 
+    [Fact]
+    public async Task GivenAStoreReadThatTakesMostOfTheWindow_WhenItReturns_ThenItIsUsedAndCachedForWhatIsLeft()
+    {
+        // Arrange
+        (InMemoryDatabase database, QxId agentId, string token) = await IssuedElsewhereAsync();
+        FakeTimeProvider clock = new(Now);
+        GatedTokenStore store = new(new InMemoryAccessTokenStore(database));
+        using AccessTokens tokens = new(store, clock);
+
+        // Act: the read takes 25 s of the 30 s window.
+        Task<AccessTokenRecord?> lookup = store.Hold(AccessTokens.Hash(token), () => tokens.FindAsync(token, Ct));
+        await store.Read.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        clock.Advance(TimeSpan.FromSeconds(25));
+        store.Release();
+        AccessTokenRecord? found = await lookup.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        AccessTokenRecord? cached = await tokens.FindAsync(token, Ct, readStore: false);
+
+        // Assert
+        found.ShouldNotBeNull();
+        found.AgentId.ShouldBe(agentId);
+        cached.ShouldNotBeNull("cached for the 5 s left of the window that began with the read");
+        store.Reads.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenAnotherReplicaRevokesDuringAStoreReadOutlastingTheWindow_WhenTheReadReturns_ThenItIsReadAgainAndTheTokenRefused()
+    {
+        // Arrange
+        (InMemoryDatabase database, QxId agentId, string token) = await IssuedElsewhereAsync();
+        FakeTimeProvider clock = new(Now);
+        GatedTokenStore store = new(new InMemoryAccessTokenStore(database));
+        using AccessTokens tokens = new(store, clock);
+        using AccessTokens otherReplica = new(new InMemoryAccessTokenStore(database), new FakeTimeProvider(Now));
+
+        // Act: the read sees the live token, then another replica revokes it, and the read returns 31 s after it began.
+        Task<AccessTokenRecord?> lookup = store.Hold(AccessTokens.Hash(token), () => tokens.FindAsync(token, Ct));
+        await store.Read.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        (await otherReplica.RevokeAsync(token, agentId, Ct)).ShouldBeTrue();
+        clock.Advance(TimeSpan.FromSeconds(31));
+        store.Release();
+        AccessTokenRecord? during = await lookup.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        AccessTokenRecord? after = await tokens.FindAsync(token, Ct);
+
+        // Assert
+        during.ShouldBeNull("a read older than the window is not used; the next read sees the revocation");
+        after.ShouldBeNull();
+        store.Reads.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task GivenEveryStoreReadOutlastsTheWindow_WhenTheLookupGivesUp_ThenTheTokenIsRefusedAndNothingIsCached()
+    {
+        // Arrange
+        (InMemoryDatabase database, _, string token) = await IssuedElsewhereAsync();
+        FakeTimeProvider clock = new(Now);
+        GatedTokenStore store = new(new InMemoryAccessTokenStore(database), held: 3);
+        using AccessTokens tokens = new(store, clock);
+
+        // Act
+        Task<AccessTokenRecord?> lookup = store.Hold(AccessTokens.Hash(token), () => tokens.FindAsync(token, Ct));
+        for (int read = 1; read <= 3; read++)
+        {
+            await store.ReadNumber(read).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+            clock.Advance(TimeSpan.FromSeconds(30));
+            store.Release(read);
+        }
+
+        AccessTokenRecord? during = await lookup.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        AccessTokenRecord? cachedOnly = await tokens.FindAsync(token, Ct, readStore: false);
+
+        // Assert
+        during.ShouldBeNull("no read was fresh enough to trust");
+        cachedOnly.ShouldBeNull("and none was cached");
+        store.Reads.ShouldBe(3);
+    }
+
+    /// <summary>A live token issued through another replica, so the replica under test has nothing cached.</summary>
+    private static async Task<(InMemoryDatabase Database, QxId AgentId, string Token)> IssuedElsewhereAsync()
+    {
+        InMemoryDatabase database = new();
+        QxId agentId = QxId.Create(Now, 1, 1);
+        using AccessTokens issuer = new(new InMemoryAccessTokenStore(database), new FakeTimeProvider(Now));
+        string token = (await issuer.IssueAsync(agentId, Key, AccessScopes.Read, "https://api.test", Ct))!.Value.Token;
+        return (database, agentId, token);
+    }
+
     /// <summary>Issues tokens (one per agent) until <paramref name="count"/> of them share a revocation stripe.</summary>
     private static async Task<(QxId Agent, string Token)[]> SameStripeAsync(AccessTokens issuer, int count)
     {

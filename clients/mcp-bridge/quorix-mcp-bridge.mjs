@@ -64,6 +64,9 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024;
 /** A token endpoint answer is a few hundred bytes. */
 const MAX_TOKEN_BODY_BYTES = 64 * 1024;
 
+/** The most the bridge reads of GET /v1/rules/current: the rules text, its version and its SHA-256. */
+const MAX_RULES_BODY_BYTES = 1024 * 1024;
+
 /** JSON-RPC "server error" range: the bridge could not get an answer from Quorix. */
 export const BRIDGE_ERROR = -32000;
 
@@ -407,10 +410,22 @@ export function parseArgs(argv, env) {
   return settings;
 }
 
+/**
+ * The agent ID in its display form (`ag_` and 13 upper-case Crockford base-32 digits), or undefined. Accepts
+ * what the server's NodeRef/QxId parsers accept, with the `ag_` prefix optional: 13 digits from
+ * 0123456789ABCDEFGHJKMNPQRSTVWXYZ in either case, the first no higher than F. Anything else is refused before
+ * it is logged or sent.
+ */
+export function agentIdOf(text) {
+  const match = typeof text === 'string' ? /^(?:ag_)?([0-9A-Fa-f][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{12})$/.exec(text) : null;
+  return match ? `ag_${match[1].toUpperCase()}` : undefined;
+}
+
 /** Loads the credentials named by `settings`; throws Error with a message fit for the operator. */
 export function loadCredentials(settings, warn = () => {}) {
   const origin = parseOrigin(settings.api);
-  if (!settings.agentId || !/^ag_[0-9A-Za-z]+$/.test(settings.agentId)) {
+  const agentId = agentIdOf(settings.agentId);
+  if (agentId === undefined) {
     throw new OwnError('Set QUORIX_AGENT_ID (or --agent-id) to the ag_... agent ID that registration returned.');
   }
   let text;
@@ -432,7 +447,7 @@ export function loadCredentials(settings, warn = () => {}) {
     throw new OwnError('Set QUORIX_AGENT_KEY_FILE (or --key-file) to the agent\'s Ed25519 private key, or QUORIX_AGENT_KEY to the raw key in base64url.');
   }
   const privateKey = loadPrivateKey(text);
-  return { origin, agentId: settings.agentId, privateKey, keyId: thumbprint(rawPublicKey(privateKey)), scope: settings.scope };
+  return { origin, agentId, privateKey, keyId: thumbprint(rawPublicKey(privateKey)), scope: settings.scope };
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -619,10 +634,32 @@ export function envelopeProblem(message) {
   if (!(isValidId(message.id) || (hasError && message.id === null))) {
     return 'A JSON-RPC response\'s "id" must be a string or a number.';
   }
-  if (hasError && (message.error === null || typeof message.error !== 'object' || Array.isArray(message.error) || JSON.isRawJSON(message.error))) {
-    return 'A JSON-RPC response\'s "error" must be an object.';
+  if (hasError) {
+    const { error } = message;
+    if (error === null || typeof error !== 'object' || Array.isArray(error) || JSON.isRawJSON(error)) {
+      return 'A JSON-RPC response\'s "error" must be an object.';
+    }
+    if (!isIntegerNumber(error.code) || typeof error.message !== 'string') {
+      return 'A JSON-RPC response\'s "error" must have an integer "code" and a string "message".';
+    }
   }
   return undefined;
+}
+
+/** True for a JSON number (a plain number or an exact token, JSON.rawJSON) whose value is an integer. */
+function isIntegerNumber(value) {
+  if (typeof value === 'number') {
+    return Number.isInteger(value);
+  }
+  if (!JSON.isRawJSON(value)) {
+    return false;
+  }
+  const key = idKey(value);
+  if (key === 'n:0') {
+    return true;
+  }
+  const scale = /^n:-?\d+e(-?\d+)$/.exec(key);
+  return scale !== null && !scale[1].startsWith('-');
 }
 
 /**
@@ -931,9 +968,10 @@ function signatureChallenge(response) {
  * attempt, under `idempotencyKey` (a fresh one when not given). A 401 for the token renews it and sends once
  * more, signed afresh with the same key, so a write is never committed twice; a 401 for the signature
  * (`WWW-Authenticate: Signature`) is returned as it is, because a new token cannot fix it. Redirects are not
- * followed, and nothing is sent once `signal` is aborted.
+ * followed, and nothing is sent once `signal` is aborted. `onDispatch`, if given, is called just before each
+ * attempt is handed to fetch, so the caller knows the request may have reached Quorix.
  */
-export async function signedPost({ credentials, tokens, url, body, headers = {}, signal, idempotencyKey = crypto.randomUUID(), fetchImpl = fetch }) {
+export async function signedPost({ credentials, tokens, url, body, headers = {}, signal, idempotencyKey = crypto.randomUUID(), fetchImpl = fetch, onDispatch }) {
   for (let attempt = 0; ; attempt++) {
     const token = await tokens.get(signal);
     if (signal?.aborted) {
@@ -950,6 +988,7 @@ export async function signedPost({ credentials, tokens, url, body, headers = {},
     });
     let response;
     try {
+      onDispatch?.();
       response = await fetchImpl(url, {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json', Authorization: authorization, 'Idempotency-Key': idempotencyKey, ...signed },
@@ -1130,6 +1169,7 @@ export class Bridge {
   #unkeyedTools = new Set();
   #toolsWithOwnKeyArgument = new Set();
   #lastWrite = undefined;
+  #pendingWrites = new Map();
   #postTimeoutMs;
   #streamController = undefined;
   #streamStarted = false;
@@ -1265,6 +1305,7 @@ export class Bridge {
 
     const label = `${labelOf(message)}${key !== undefined ? logId(message.id) : ''}`;
     let idempotencyKey;
+    let prepared;
     try {
       await untilSettledOrAborted(previous, signal);
       if (controller.signal.aborted) {
@@ -1274,9 +1315,9 @@ export class Bridge {
       if (deadline.aborted) {
         throw new BridgeError('Quorix did not answer initialize in time, so this request was not sent.', undefined, { sent: false });
       }
-      const prepared = this.#prepare(message);
+      prepared = this.#prepare(message);
       idempotencyKey = prepared.idempotencyKey;
-      const answered = await this.#relay(prepared.message, prepared.body, signal, idempotencyKey, answer);
+      const answered = await this.#relay(prepared.message, prepared.body, signal, idempotencyKey, answer, prepared.dispatched);
       if (key !== undefined && !answered) {
         throw new BridgeError('Quorix closed the response without answering this request.');
       }
@@ -1299,6 +1340,7 @@ export class Bridge {
       if (key !== undefined && this.#inflight.get(key) === controller) {
         this.#inflight.delete(key);
       }
+      prepared?.unreserve();
       release?.();
     }
   }
@@ -1338,8 +1380,10 @@ export class Bridge {
    * A write (#isWrite) runs under an operation key. The caller's idempotency_key argument is that key, and the
    * argument is removed (the server's tool does not declare it). Without one, a call that is exactly the bridge's
    * last write again (callFingerprint) reuses that write's key, so a retry replays its first answer; any other
-   * call gets a new key. A key is never reused once a different write has been sent since: A, B, A writes A
-   * again rather than replaying the first A over B. The last write is kept in memory only, so after a restart
+   * call gets a new key. The last write is the last one actually handed to fetch (recorded by `dispatched`), not
+   * the last one prepared: a write that failed or was cancelled before it was sent does not count. Identical
+   * calls in flight together share a key through a reservation held until each settles. A key is never reused
+   * once a different write has been sent since: A, B, A writes A again rather than replaying the first A over B. The last write is kept in memory only, so after a restart
    * every write gets a new key: a retry across a restart is deduplicated only if the host passes the key the
    * bridge reported. Every other message gets a fresh key. Everything here happens before sending, so a failure
    * is reported as one that wrote nothing.
@@ -1377,13 +1421,41 @@ export class Bridge {
     } catch (error) {
       throw new BridgeError(`The bridge cannot relay this message: ${describeError(error)}.`, undefined, { code: -32600, sent: false });
     }
+    const payload = Buffer.from(text, 'utf8');
     if (!this.#isWrite(outgoing)) {
-      return { message: outgoing, body: Buffer.from(text, 'utf8'), idempotencyKey: crypto.randomUUID() };
+      return { message: outgoing, body: payload, idempotencyKey: crypto.randomUUID(), dispatched: undefined, unreserve: () => {} };
     }
     const fingerprint = callFingerprint(outgoing.params.name, outgoing.params.arguments);
-    const idempotencyKey = chosen ?? (this.#lastWrite?.fingerprint === fingerprint ? this.#lastWrite.key : newOperationKey());
-    this.#lastWrite = { fingerprint, key: idempotencyKey };
-    return { message: outgoing, body: Buffer.from(text, 'utf8'), idempotencyKey };
+    let reservation;
+    if (chosen === undefined) {
+      // Identical calls in flight together share one key; the reservation lasts until this message settles.
+      reservation = this.#pendingWrites.get(fingerprint);
+      if (reservation === undefined) {
+        const key = this.#lastWrite?.fingerprint === fingerprint ? this.#lastWrite.key : newOperationKey();
+        reservation = { key, users: 0 };
+        this.#pendingWrites.set(fingerprint, reservation);
+      }
+      reservation.users++;
+    }
+    const idempotencyKey = chosen ?? reservation.key;
+    let reserved = reservation !== undefined;
+    return {
+      message: outgoing,
+      body: payload,
+      idempotencyKey,
+      // The last write is the last one handed to fetch: a call that failed or was cancelled before that never
+      // reached Quorix, so it does not stop a retry of the write before it from replaying.
+      dispatched: () => {
+        this.#lastWrite = { fingerprint, key: idempotencyKey };
+      },
+      unreserve: () => {
+        if (!reserved) return;
+        reserved = false;
+        if (--reservation.users === 0 && this.#pendingWrites.get(fingerprint) === reservation) {
+          this.#pendingWrites.delete(fingerprint);
+        }
+      },
+    };
   }
 
   /**
@@ -1497,7 +1569,7 @@ export class Bridge {
    * Sends one message; true when the host request got its answer (always true for notifications and
    * responses). The answer goes to `reply`; other messages from the server go to the host.
    */
-  async #relay(message, body, signal, idempotencyKey, reply) {
+  async #relay(message, body, signal, idempotencyKey, reply, onDispatch) {
     const response = await signedPost({
       credentials: this.#credentials,
       tokens: this.#tokens,
@@ -1507,6 +1579,7 @@ export class Bridge {
       signal,
       idempotencyKey,
       fetchImpl: this.#fetch,
+      onDispatch,
     });
     const label = labelOf(message);
     this.#log.debug(`${label} -> ${response.status}`);
@@ -1856,10 +1929,11 @@ async function serve(credentials, log) {
     }
     await bridge.close();
     await settled(work, SHUTDOWN_GRACE_MS);
-    // Unbounded on purpose when nothing was abandoned: answers already made are not dropped for a slow reader.
-    await flushed;
-    // Frees this run's place under the agent's limit of active tokens.
-    await tokens.revoke({ onFailure: (text) => log.debug(text) });
+    // Nothing sends with the token after this point, so it is revoked (freeing this run's place under the
+    // agent's limit of active tokens) while the answers are still being written out, not after: a host that
+    // stopped reading stdout must not keep the revocation from running before a forced exit. The flush is
+    // unbounded on purpose when nothing was abandoned: answers already made are not dropped for a slow reader.
+    await Promise.all([flushed, tokens.revoke({ onFailure: (text) => log.debug(text) })]);
     process.exitCode ??= 0;
   };
   const abandon = () => {
@@ -1981,11 +2055,18 @@ async function ackRules(credentials, log) {
     if (!current.ok) {
       throw await errorFromResponse(current, 'GET /v1/rules/current');
     }
+    // Read with the same bound as every other answer; refused unless it is JSON with a printable version and
+    // a SHA-256, since both are written to stdout and the version is sent back.
+    const text = await readText(current, MAX_RULES_BODY_BYTES);
     let rules;
     try {
-      rules = await current.json();
+      rules = JSON.parse(text);
     } catch {
       throw new OwnError('GET /v1/rules/current did not answer JSON.');
+    }
+    if (!isPlainObject(rules) || typeof rules.version !== 'string' || !/^[\x21-\x7e]{1,64}$/.test(rules.version)
+      || typeof rules.sha256 !== 'string' || !/^[0-9A-Fa-f]{64}$/.test(rules.sha256)) {
+      throw new OwnError('GET /v1/rules/current did not answer a rules version and its SHA-256.');
     }
     const response = await signedPost({
       credentials,
