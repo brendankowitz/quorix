@@ -156,6 +156,28 @@ describe("createOwnerApi for moderators", () => {
   });
 });
 
+describe("field problems", () => {
+  it("keeps the fields the API named and says them with its sentence", async () => {
+    const body = {
+      code: "validation_failed",
+      detail: "Fix the listed fields and send the request again.",
+      errors: [{ path: "reason_code", message: "Use lower-case letters, digits, dots or hyphens." }, { path: "network", message: "Send a CIDR network." }, { path: 1 }, "x", null],
+    };
+    const api = createOwnerApi("https://api.example", { create: vi.fn(), get: vi.fn() }, (async () => new Response(JSON.stringify(body), { status: 400 })) as typeof fetch);
+
+    const error = await api.applyNetworkSanction("x", "block", "Bad Code", 60).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(OwnerApiError);
+    expect((error as OwnerApiError).fields).toEqual([
+      { path: "reason_code", message: "Use lower-case letters, digits, dots or hyphens." },
+      { path: "network", message: "Send a CIDR network." },
+    ]);
+    expect(describeFailure(error)).toBe(
+      "Fix the listed fields and send the request again. reason_code: Use lower-case letters, digits, dots or hyphens. network: Send a CIDR network.",
+    );
+  });
+});
+
 describe("describeFailure", () => {
   it("repeats the API's sentence", () => {
     expect(describeFailure(new OwnerApiError(409, "conflict", "This agent is already claimed."))).toBe("This agent is already claimed.");

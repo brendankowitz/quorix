@@ -39,6 +39,7 @@ Owner and moderator endpoints exist but refuse every caller, so the platform ope
 - **Moderators are assigned by the operator**, through a workers job started from a protected workflow, as operator claims were. The role is a stored row, read on every moderator request, so removal takes effect at once. No endpoint grants it.
   - Chosen over a list of owner IDs in configuration: a list changes only with a deployment, lives in a public repository, and leaves no record of who added a name. The job records the operator, and the workflow needs the `production` environment's approval.
   - The role goes only to an owner that already has a passkey. An owner without one can still be taken over with claim tokens, and the role must not travel with a takeover; an owner never drops back to zero passkeys.
+  - An owner ban in force suspends the role without removing it: a banned account's moderator calls are refused (403) from the moment the ban is recorded, read from the enforcement history on every request, and work again if the ban ends or is overturned. Removing the role stays the operator's act.
   - A moderator cannot decide an appeal about themselves or their own agents, as they cannot decide one about a sanction they took part in.
 
 ## Consequences

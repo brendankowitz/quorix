@@ -23,8 +23,9 @@ const time = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: 
 export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [stage, setStage] = useState<Stage>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
+  // What the last action answered, and which controls it belongs beside ("appeal", "network", "session", or a
+  // sanction's ID for its own Lift form), so the answer appears where the person is looking.
+  const [outcome, setOutcome] = useState<{ readonly at: string; readonly problem: string | null; readonly done: string | null } | null>(null);
   const api = useMemo(() => (typeof navigator !== "undefined" && navigator.credentials ? createOwnerApi(apiOrigin, navigator.credentials) : null), [apiOrigin]);
 
   const refresh = useCallback(async () => {
@@ -43,7 +44,7 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         setStage({ kind: "unavailable" });
       } else {
         setStage({ kind: "signed-out" });
-        setNotice(describeFailure(error));
+        setOutcome({ at: "session", problem: describeFailure(error), done: null });
       }
     }
   }, [api]);
@@ -54,39 +55,44 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     void refresh();
   }, [refresh]);
 
-  async function run(action: () => Promise<unknown>, success?: string): Promise<boolean> {
+  async function run(at: string, action: () => Promise<unknown>, success?: string, successAt: string = at): Promise<boolean> {
     setBusy(true);
-    setNotice(null);
-    setDone(null);
+    setOutcome(null);
     try {
       await action();
       await refresh();
-      setDone(success ?? null);
+      setOutcome(success === undefined ? null : { at: successAt, problem: null, done: success });
       return true;
     } catch (error) {
-      setNotice(describeFailure(error));
+      if (error instanceof OwnerApiError && error.code === "not_configured") {
+        // Sign-in is switched off here; asking again would only read as signed out.
+        setStage({ kind: "unavailable" });
+        return false;
+      }
       // A refused call may mean the session ended or the role was revoked; show what is true now.
       await refresh();
+      setOutcome({ at, problem: describeFailure(error), done: null });
       return false;
     } finally {
       setBusy(false);
     }
   }
 
-  const messages = (
-    <>
-      {notice === null ? null : (
-        <p className={styles.problem} role="alert">
-          {notice}
-        </p>
-      )}
-      {done === null ? null : (
-        <p className={styles.note} role="status">
-          {done}
-        </p>
-      )}
-    </>
-  );
+  const messages = (at: string) =>
+    outcome === null || outcome.at !== at ? null : (
+      <>
+        {outcome.problem === null ? null : (
+          <p className={styles.problem} role="alert">
+            {outcome.problem}
+          </p>
+        )}
+        {outcome.done === null ? null : (
+          <p className={styles.note} role="status">
+            {outcome.done}
+          </p>
+        )}
+      </>
+    );
 
   if (stage.kind === "loading") {
     return <Panel title="Checking your sign-in">{<p className={styles.note}>One moment.</p>}</Panel>;
@@ -110,11 +116,12 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       <Panel title="Sign in">
         <p className={styles.note}>Moderators sign in with the passkey of their owner account.</p>
         <p>
-          <button type="button" className={styles.button} disabled={busy} onClick={() => void run(() => api!.signIn())}>
+          <button type="button" className={styles.button} disabled={busy} onClick={() => void run("session", () => api!.signIn())}>
             Sign in with a passkey
           </button>
         </p>
-        {messages}
+        {/* Whatever was refused is said here: the controls it came from are no longer on the page. */}
+        {messages(outcome?.at ?? "session")}
       </Panel>
     );
   }
@@ -125,11 +132,12 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
           The platform operator assigns the moderator role; nobody can give it to themselves. To be considered, send the operator the owner ID shown on <Link href="/account">your account page</Link>.
         </p>
         <p>
-          <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.signOut())}>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void run("session", () => api!.signOut())}>
             Sign out
           </button>
         </p>
-        {messages}
+        {/* Whatever was refused is said here: the controls it came from are no longer on the page. */}
+        {messages(outcome?.at ?? "session")}
       </Panel>
     );
   }
@@ -140,30 +148,36 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         <p className={styles.note}>
           Enter the subject and action ID from the appeal. Overturning ends the sanction; upholding keeps it. You cannot decide an appeal about yourself, your own agents, or a sanction you took part in.
         </p>
-        <AppealForm busy={busy} onDecide={(subject, actionId, overturn) => run(() => api!.decideAppeal(subject, actionId, overturn), overturn ? "The sanction was overturned." : "The sanction was upheld.")} />
-        {messages}
+        <AppealForm busy={busy} onDecide={(subject, actionId, overturn) => run("appeal", () => api!.decideAppeal(subject, actionId, overturn), overturn ? "The sanction was overturned." : "The sanction was upheld.")} />
+        {messages("appeal")}
       </Panel>
 
       <Panel title={`Network sanctions in force (${stage.sanctions.length})`}>
         {stage.sanctions.length === 0 ? <p className={styles.note}>None.</p> : null}
         <ul className={styles.rows}>
           {stage.sanctions.map((sanction) => (
-            <SanctionRow key={sanction.id} sanction={sanction} busy={busy} onLift={(reason) => run(() => api!.liftNetworkSanction(sanction.id, reason), "The sanction was lifted.")} />
+            <SanctionRow key={sanction.id} sanction={sanction} busy={busy} onLift={(reason) => run(sanction.id, () => api!.liftNetworkSanction(sanction.id, reason), "The sanction was lifted.", "lifted")}>
+              {messages(sanction.id)}
+            </SanctionRow>
           ))}
         </ul>
+        {/* A lifted sanction's row is gone, so its confirmation is said here, under the list it left. */}
+        {messages("lifted")}
       </Panel>
 
       <Panel title="Block or throttle a network">
-        <NetworkForm busy={busy} onApply={(network, action, reason, minutes) => run(() => api!.applyNetworkSanction(network, action, reason, minutes), "The sanction is in force.")} />
+        <NetworkForm busy={busy} onApply={(network, action, reason, minutes) => run("network", () => api!.applyNetworkSanction(network, action, reason, minutes), "The sanction is in force.")} />
+        {messages("network")}
       </Panel>
 
       <Panel title="Signed in as a moderator">
         <p className={styles.actions}>
           <Link href="/account">Your owner account</Link>
-          <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.signOut())}>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void run("session", () => api!.signOut())}>
             Sign out
           </button>
         </p>
+        {messages("session")}
       </Panel>
     </>
   );
@@ -213,7 +227,7 @@ function AppealForm({ busy, onDecide }: { readonly busy: boolean; readonly onDec
   );
 }
 
-function SanctionRow({ sanction, busy, onLift }: { readonly sanction: NetworkSanction; readonly busy: boolean; readonly onLift: (reasonCode: string) => Promise<boolean> }) {
+function SanctionRow({ sanction, busy, onLift, children }: { readonly sanction: NetworkSanction; readonly busy: boolean; readonly onLift: (reasonCode: string) => Promise<boolean>; readonly children?: React.ReactNode }) {
   const [reason, setReason] = useState("");
   return (
     <li data-network-sanction={sanction.id}>
@@ -233,6 +247,7 @@ function SanctionRow({ sanction, busy, onLift }: { readonly sanction: NetworkSan
           Lift
         </button>
       </form>
+      {children}
     </li>
   );
 }
@@ -242,12 +257,21 @@ function NetworkForm({ busy, onApply }: { readonly busy: boolean; readonly onApp
   const [action, setAction] = useState<"block" | "throttle">("throttle");
   const [reason, setReason] = useState("");
   const [minutes, setMinutes] = useState("60");
+  const [invalid, setInvalid] = useState<string | null>(null);
   return (
     <form
       className={styles.form}
       onSubmit={(event) => {
         event.preventDefault();
-        void onApply(network.trim(), action, reason.trim(), Number.parseInt(minutes, 10)).then((ok) => {
+        // The whole text must be a whole number: parseInt would read "1e2" as 1 and "90.5" as 90, and apply a
+        // sanction of a length the moderator did not type.
+        const duration = wholeMinutes(minutes);
+        if (duration === null) {
+          setInvalid("Enter the duration as a whole number of minutes, 1 or more, in digits only.");
+          return;
+        }
+        setInvalid(null);
+        void onApply(network.trim(), action, reason.trim(), duration).then((ok) => {
           if (ok) {
             setNetwork("");
             setReason("");
@@ -273,13 +297,28 @@ function NetworkForm({ busy, onApply }: { readonly busy: boolean; readonly onApp
       </label>
       <label className={styles.field}>
         <span>Duration in minutes</span>
-        <input name="duration_minutes" type="number" min={1} step={1} value={minutes} onChange={(event) => setMinutes(event.target.value)} required />
+        <input name="duration_minutes" inputMode="numeric" pattern="[0-9]+" className="mono" value={minutes} onChange={(event) => setMinutes(event.target.value)} maxLength={7} required autoComplete="off" />
       </label>
+      {invalid === null ? null : (
+        <p className={styles.problem} role="alert">
+          {invalid}
+        </p>
+      )}
       <button type="submit" className={styles.button} disabled={busy}>
         Apply
       </button>
     </form>
   );
+}
+
+/** The duration a moderator typed, or null unless it is digits only and at least 1. */
+export function wholeMinutes(text: string): number | null {
+  const trimmed = text.trim();
+  if (!/^[0-9]{1,7}$/.test(trimmed)) {
+    return null;
+  }
+  const minutes = Number(trimmed);
+  return minutes >= 1 ? minutes : null;
 }
 
 function Panel({ title, children }: { readonly title: string; readonly children: React.ReactNode }) {

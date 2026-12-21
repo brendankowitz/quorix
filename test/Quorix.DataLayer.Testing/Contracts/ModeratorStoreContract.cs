@@ -59,6 +59,21 @@ public abstract class ModeratorStoreContract(IStorageFactory factory) : StorageC
         (await Store.GetAsync(owner, Ct)).ShouldBeNull();
     }
 
+    [Fact]
+    public async Task GivenAModerator_WhenManyRevokesRace_ThenExactlyOneReportsThatItRemovedTheRole()
+    {
+        // Arrange
+        QxId owner = Samples.NewId();
+        await Store.AssignAsync(new ModeratorAssignment(owner, "github:quorix-operator", Samples.Now), Ct);
+
+        // Act
+        bool[] results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => Store.RevokeAsync(owner, Ct), Ct)));
+
+        // Assert
+        results.Count(removed => removed).ShouldBe(1);
+        (await Store.GetAsync(owner, Ct)).ShouldBeNull();
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("someone@example.com")]

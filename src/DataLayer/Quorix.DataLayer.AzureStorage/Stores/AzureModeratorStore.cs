@@ -32,14 +32,10 @@ public sealed class AzureModeratorStore(StorageTables tables) : IModeratorStore
         return await Table.TryAddAsync(row, cancellationToken) is not null;
     }
 
-    public async Task<bool> RevokeAsync(QxId ownerId, CancellationToken cancellationToken)
-    {
-        // Whether the row was there is only reported; the delete is what matters and is safe to repeat.
-        string partition = StorageKeys.ObjectPartition(ownerId);
-        bool held = await Table.GetAsync(partition, RoleRow, cancellationToken) is not null;
-        await Table.DeleteIfExistsAsync(partition, RoleRow, cancellationToken);
-        return held;
-    }
+    // One delete decides: it removed the row (true) or there was none (false). Reading first would let a
+    // concurrent assign or revoke make the answer describe a row this call never touched.
+    public Task<bool> RevokeAsync(QxId ownerId, CancellationToken cancellationToken) =>
+        Table.TryDeleteAsync(StorageKeys.ObjectPartition(ownerId), RoleRow, cancellationToken);
 
     public async Task<ModeratorAssignment?> GetAsync(QxId ownerId, CancellationToken cancellationToken) =>
         await Table.GetAsync(StorageKeys.ObjectPartition(ownerId), RoleRow, cancellationToken) is { } row

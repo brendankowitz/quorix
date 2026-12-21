@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       owner_id:
-        description: "Owner ID from the person's account page (ow_ and 13 characters, or the 13 characters alone)"
+        description: "Owner ID exactly as the person's account page shows it: ow_ and 13 characters, in capitals"
         required: true
         type: string
       action:
@@ -34,6 +34,9 @@ on:
 
 # Changes to one owner run one at a time, so an assign and a revoke cannot overtake each other. If several wait for
 # the same owner, GitHub keeps the newest and cancels the older waiting ones: the last request is the one that counts.
+# The group is keyed by the input as typed, and expressions here cannot rewrite it, so the input has one accepted
+# spelling (checked below): another spelling of the same owner is in another group, and stops at validation before
+# it changes anything.
 concurrency:
   group: operator-moderator-${{ inputs.owner_id }}
   cancel-in-progress: false
@@ -67,6 +70,8 @@ jobs:
           OPERATOR: ${{ github.triggering_actor }}
         run: |
           set -euo pipefail
+          # Byte-wise ranges: A-Z must not take in lower case under the runner's locale.
+          export LC_ALL=C
           invalid() {
             echo "::error::$1"
             exit 1
@@ -74,9 +79,11 @@ jobs:
           if [ "$CONFIRMED" != "true" ]; then
             invalid "Confirm that you checked the owner ID belongs to the person meant."
           fi
-          # QxId.TryParse: 13 Crockford base32 digits (no I, L, O or U, either case), the first 0-F; NodeRef: ow_.
-          if ! [[ "$OWNER_ID" =~ ^(ow_)?[0-9A-Fa-f][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{12}$ ]]; then
-            invalid "owner_id must be the owner ID from the account page: ow_ and 13 characters, or the 13 characters alone."
+          # The one spelling the account page shows: ow_, then 13 Crockford base32 digits in capitals (no I, L, O or
+          # U), the first 0-F. The API would also read lower case or the digits alone, but every run for an owner
+          # must share one concurrency group, so only this spelling goes further.
+          if ! [[ "$OWNER_ID" =~ ^ow_[0-9A-F][0-9A-HJKMNP-TV-Z]{12}$ ]]; then
+            invalid "owner_id must be exactly as the account page shows it: ow_ and 13 characters in capitals. Nothing was changed."
           fi
           if [ "$ACTION" != "assign" ] && [ "$ACTION" != "revoke" ]; then
             invalid "action must be assign or revoke."
@@ -129,11 +136,13 @@ jobs:
               Failed|Stopped|Degraded)
                 # The job's exit code is not reported here. Exit 3 is a refused change (event 4028 names the reason:
                 # no such owner, or the owner has no passkey yet), 2 bad arguments (4023), 1 a failure (4022).
-                echo "::error::Execution $EXECUTION ended $status; the role was not changed. Read event 4022, 4023 or 4028 for this execution in Log Analytics."
+                # A failure can also come after the role was written (the job stopped before it finished), so this
+                # does not say which way the role stands.
+                echo "::error::Execution $EXECUTION ended $status; the role may or may not have changed. Read event 4027 (changed), 4028 (refused), 4023 or 4022 for this execution in Log Analytics, and confirm the outcome with the person (their account page links to moderation only while they hold the role) before running again. Both actions are safe to repeat."
                 exit 1
                 ;;
             esac
             sleep 10
           done
-          echo "::error::Execution $EXECUTION did not finish within 10 minutes; check it in the portal before running again."
+          echo "::error::Execution $EXECUTION did not finish within 10 minutes; the role may or may not have changed. Check the execution in the portal before running again."
           exit 1
