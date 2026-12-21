@@ -25,6 +25,9 @@ public sealed class OwnerAccountStore(IOwnerCredentialStore credentials, OwnerDa
     /// <summary>The stored passkey the handler last looked up for an assertion, with its concurrency token.</summary>
     public Versioned<OwnerPasskey>? Presented { get; private set; }
 
+    /// <summary>The owner's session generation, read just before <see cref="Presented"/> was.</summary>
+    public Guid PresentedGeneration { get; private set; }
+
     /// <summary>The storage key of a credential ID.</summary>
     public static ContentHash CredentialHash(ReadOnlySpan<byte> credentialId) => ContentHash.Of(credentialId);
 
@@ -53,6 +56,10 @@ public sealed class OwnerAccountStore(IOwnerCredentialStore credentials, OwnerDa
     public async Task<UserPasskeyInfo?> FindPasskeyAsync(OwnerAccount user, byte[] credentialId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(user);
+
+        // Read before the passkey, and so before anything about this sign-in is checked: a sign-out everywhere
+        // that lands at any later point replaces the value, and the session this sign-in stores is not accepted.
+        PresentedGeneration = await credentials.GetSessionGenerationAsync(user.Id, cancellationToken);
         Presented = await credentials.GetPasskeyAsync(user.Id, CredentialHash(credentialId), cancellationToken);
         return Presented is null ? null : Open(Presented.Value);
     }

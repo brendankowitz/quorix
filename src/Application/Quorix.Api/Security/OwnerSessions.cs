@@ -34,9 +34,11 @@ public sealed class OwnerSessions(IOwnerCredentialStore store, OwnerSite site, O
     /// <summary>
     /// Mints a session for an owner who just proved <paramref name="passkey"/>, stores its hash and sets the cookie.
     /// <paramref name="passkey"/> is the row the proof was checked against (or the row just registered), so the
-    /// session names that registration and no later one of the same credential.
+    /// session names that registration and no later one of the same credential. <paramref name="generation"/> is
+    /// the owner's session generation as read before that proof was checked, so a sign-out everywhere at any
+    /// point since leaves this session unaccepted, however late it is stored.
     /// </summary>
-    public async Task<OwnerSession> IssueAsync(OwnerPasskey passkey, HttpContext context, CancellationToken cancellationToken)
+    public async Task<OwnerSession> IssueAsync(OwnerPasskey passkey, Guid generation, HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(passkey);
         ArgumentNullException.ThrowIfNull(context);
@@ -53,7 +55,7 @@ public sealed class OwnerSessions(IOwnerCredentialStore store, OwnerSite site, O
         }
 
         string token = Prefix + ownerId + "." + Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
-        OwnerSession session = new(ownerId, Hash(token), passkey.CredentialHash, now, now + options.Value.SessionLifetime, passkey.Registration);
+        OwnerSession session = new(ownerId, Hash(token), passkey.CredentialHash, now, now + options.Value.SessionLifetime, passkey.Registration, generation);
         await store.AddSessionAsync(session, cancellationToken);
         context.Response.Cookies.Append(CookieName, token, Cookie(session.ExpiresAt));
         return session;
@@ -80,9 +82,14 @@ public sealed class OwnerSessions(IOwnerCredentialStore store, OwnerSite site, O
         // sign-in stored after the removal's sweep, is dead on its first request. The same credential registered
         // again is another registration with another value, whenever that happened, so it revives no session
         // and accepts none that the removed registration proved.
-        return await store.GetPasskeyAsync(ownerId, session.CredentialHash, cancellationToken) is { Value: { } passkey } && passkey.Registration == session.PasskeyRegistration
-            ? session
-            : null;
+        if (await store.GetPasskeyAsync(ownerId, session.CredentialHash, cancellationToken) is not { Value: { } passkey } || passkey.Registration != session.PasskeyRegistration)
+        {
+            return null;
+        }
+
+        // Signing out everywhere is decided the same way, by one value on the owner rather than by which session
+        // rows its sweep found: a session a sign-in stored after the sweep carries the earlier value.
+        return await store.GetSessionGenerationAsync(ownerId, cancellationToken) == session.Generation ? session : null;
     }
 
     /// <summary>Ends the request's own session, if its cookie names one, and clears the cookie.</summary>
@@ -100,6 +107,13 @@ public sealed class OwnerSessions(IOwnerCredentialStore store, OwnerSite site, O
     /// <summary>Ends every session of the owner, or only those <paramref name="startedBy"/>'s passkey started.</summary>
     public async Task EndAllAsync(QxId ownerId, ContentHash? startedBy, CancellationToken cancellationToken)
     {
+        if (startedBy is null)
+        {
+            // First, and in one write: from here no session of an earlier generation is accepted, whether the
+            // sweep below finds its row or a sign-in already under way stores it afterwards.
+            await store.AdvanceSessionGenerationAsync(ownerId, Guid.NewGuid(), cancellationToken);
+        }
+
         foreach (OwnerSession session in await store.ListSessionsAsync(ownerId, cancellationToken))
         {
             if (startedBy is null || session.CredentialHash == startedBy)

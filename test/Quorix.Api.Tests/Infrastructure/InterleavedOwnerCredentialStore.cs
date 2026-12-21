@@ -68,6 +68,10 @@ public sealed class InterleavedOwnerCredentialStore : IOwnerCredentialStore
 
     public Task<string?> GetEmailAsync(QxId ownerId, CancellationToken cancellationToken) => _inner.GetEmailAsync(ownerId, cancellationToken);
 
+    public Task<Guid> GetSessionGenerationAsync(QxId ownerId, CancellationToken cancellationToken) => _inner.GetSessionGenerationAsync(ownerId, cancellationToken);
+
+    public Task AdvanceSessionGenerationAsync(QxId ownerId, Guid value, CancellationToken cancellationToken) => _inner.AdvanceSessionGenerationAsync(ownerId, value, cancellationToken);
+
     public Task MarkChangeAsync(QxId ownerId, OwnerChange change, DateTimeOffset at, CancellationToken cancellationToken) => _inner.MarkChangeAsync(ownerId, change, at, cancellationToken);
 
     public Task<DateTimeOffset?> GetChangeAsync(QxId ownerId, OwnerChange change, CancellationToken cancellationToken) => _inner.GetChangeAsync(ownerId, change, cancellationToken);

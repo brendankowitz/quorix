@@ -186,6 +186,9 @@ public sealed partial class OwnerPasskeys(
             }
         }
 
+        // Read before the passkey exists, so before any session of this owner could sign out everywhere.
+        Guid generation = await credentials.GetSessionGenerationAsync(ownerId, cancellationToken);
+
         // The first passkey is linked insert-if-absent: of any number of takeovers of one owner, one wins.
         switch (await credentials.TryAddFirstPasskeyAsync(passkey, cancellationToken))
         {
@@ -206,7 +209,7 @@ public sealed partial class OwnerPasskeys(
             LogRegistered(logger, ownerId);
         }
 
-        OwnerSession session = await sessions.IssueAsync(passkey, context, cancellationToken);
+        OwnerSession session = await sessions.IssueAsync(passkey, generation, context, cancellationToken);
         return QxResult.Success(new SignedInOwner(ownerId, session.ExpiresAt));
     }
 
@@ -260,7 +263,7 @@ public sealed partial class OwnerPasskeys(
             return QxResult.Failure<SignedInOwner>(NotSignedIn);
         }
 
-        OwnerSession session = await sessions.IssueAsync(updated, context, cancellationToken);
+        OwnerSession session = await sessions.IssueAsync(updated, accounts.PresentedGeneration, context, cancellationToken);
         LogSignedIn(logger, updated.OwnerId);
         return QxResult.Success(new SignedInOwner(updated.OwnerId, session.ExpiresAt));
     }
