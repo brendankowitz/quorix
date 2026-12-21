@@ -84,7 +84,7 @@ jobs:
             echo "::error::The production environment has no OWNER_DATA_KEY secret. Without it owner sign-in is off and nobody can claim an agent. Nothing was deployed. If this deployment has ever had a key, restore that same value: a new key locks every owner out of their passkeys. Only for a first deployment, create one (openssl rand -base64 32), keep a copy somewhere safe, and never change it."
             exit 1
           fi
-          if ! bytes=$(printf '%s' "$OWNER_DATA_KEY" | tr -d '[:space:]' | base64 --decode 2>/dev/null | wc -c) || [ "$bytes" -lt 32 ]; then
+          if ! bytes=$(printf '%s' "$OWNER_DATA_KEY" | tr -d ' \t\r\n' | base64 --decode 2>/dev/null | wc -c) || [ "$bytes" -lt 32 ]; then
             echo "::error::OWNER_DATA_KEY is not base64 of at least 32 bytes, so the API would refuse to start owner sign-in. Nothing was deployed. Do not replace a key that owners have already signed in under: restore the original value instead."
             exit 1
           fi
