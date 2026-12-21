@@ -56,6 +56,9 @@ env:
   # A pending row that fails in this many runs, or fails a local check once, moves to the `quarantine` partition
   # (keys only) and is no longer retried, so no row holds back newer reports for longer. feedback_sync.sh explains.
   MAX_ROW_ATTEMPTS: "3"
+  # At most this many rows are quarantined a run; the next one stays pending and the run stops, so a fault that marks
+  # every row bad (one the builders' self-test does not catch) cannot quarantine the backlog.
+  MAX_QUARANTINE_PER_RUN: "3"
 
 jobs:
   sync:

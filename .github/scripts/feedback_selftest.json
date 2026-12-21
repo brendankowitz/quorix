@@ -1,0 +1,23 @@
+[
+  {
+    "PartitionKey": "ag:038MNJWNTEWMW",
+    "RowKey": "r:03BQ1F6Y2M7HZ",
+    "Timestamp": "2026-12-20T09:15:31.123456+00:00",
+    "etag": "W/\"datetime'2026-12-20T09%3A15%3A31.123456Z'\"",
+    "i": "03BQ1F6Y2M7HZ",
+    "rf": "fb_03BQ1F6Y2M7HZ",
+    "k": 1,
+    "su": "Self-test report",
+    "de": "A canned row shaped as az storage entity query prints it.",
+    "to": "qx_digest",
+    "rq": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    "ec": "server_error",
+    "hs": 500,
+    "oa": {"edm_type": "Edm.Int64", "value": "639333548400000000"},
+    "sp": "[\"Take a token.\",\"Call qx_digest without since.\"]",
+    "a": "038MNJWNTEWMW",
+    "hd": "ledgerfox",
+    "ra": {"edm_type": "Edm.Int64", "value": "639333549300000000"},
+    "st": 1
+  }
+]

@@ -13,32 +13,57 @@
 # created count toward MAX_REPORTS whether or not their row was then recorded. The run goes on after a failure and
 # exits 1 at the end.
 #
-# Progress: no pending row can hold back the ones after it for more than MAX_ROW_ATTEMPTS runs.
+# Progress and brakes (also listed in docs/features/feedback/readme.md):
+# - Self-test first: the title and body builders run on a canned row shaped as az prints it (feedback_selftest.json).
+#   If they fail, the run stops before reading any row, so a broken builder cannot mark the backlog invalid.
 # - A report that fails a local check (keys not in the API's form, an unknown kind, a value the title or body cannot
-#   be built from) is marked `invalid`: the same row fails the same way every run, so its pending pointer moves at
-#   once to the `quarantine` partition (keys and attempt count only; nothing of the report is published or logged).
-# - Any other failure (an az or gh call, or an unexplained error) counts as an attempt on the pending row (`fc`); at
-#   MAX_ROW_ATTEMPTS (default 3) the row is quarantined too. Until then these failures count toward
-#   MAX_CONSECUTIVE_FAILURES (default 3), which stops the run so an outage the error text does not name cannot fail
-#   through every row; invalid and quarantined rows never count toward it. An outage the text does not name can
-#   therefore quarantine at most that many rows a run, after they failed in MAX_ROW_ATTEMPTS runs.
-# - An az or gh error that names the platform rather than the row (sign-in, permission, rate limit, network, a server
-#   error), marked `infrastructure`, stops the run at once. It still counts an attempt on the row (when the table can
-#   be written), so a row whose own failure reads like an outage (GitHub's content-triggered secondary rate limit)
-#   cannot stop every run for good. Once a row reaches MAX_ROW_ATTEMPTS it is quarantined and blamed, and the run
-#   goes on; if the platform really is down, the next row's call stops it. The cost: a gh outage quarantines about
-#   one row every MAX_ROW_ATTEMPTS runs, each with a warning.
+#   be built from) is marked `invalid` and quarantined at once: its pending pointer moves to the `quarantine`
+#   partition (keys and attempt count only; nothing of the report is published or logged). Invalid rows never count
+#   toward the failure streak.
+# - Any other failure (an az or gh call, or an unexplained error) records an attempt on the pending row (`fc`); at
+#   MAX_ROW_ATTEMPTS (default 3) the row is quarantined. Until then it counts toward MAX_CONSECUTIVE_FAILURES (default
+#   3) failures in a row, which stops the run, so an outage the error text does not name cannot fail through every row.
+# - An az or gh error that names the platform (sign-in, permission, rate limit, network, a server error), marked
+#   `infrastructure`, stops the run at once. It still records an attempt, so a row whose own failure reads like an
+#   outage (GitHub's content-triggered secondary rate limit) cannot stop every run for good: at MAX_ROW_ATTEMPTS it is
+#   quarantined and blamed, and the run goes on; if the platform really is down, the next row's call stops it.
+# - At most MAX_QUARANTINE_PER_RUN (default 3) rows are quarantined a run. The next row that would be is left pending
+#   and the run stops, so a fault the self-test does not catch (an az output change) quarantines at most that many
+#   rows an hour, while real bad rows still leave a few a run.
+# - A table write the loop itself makes (recording an attempt, quarantining) that fails stops the run when the error
+#   names the platform, and otherwise counts toward the failure streak; the row stays pending.
 # - Only issues created count toward MAX_REPORTS, so a failing row never uses up the cap.
-# A quarantined row is moved back by hand (insert it into `pending` again) once the cause is fixed.
+# So no row holds back newer reports for more than MAX_ROW_ATTEMPTS runs, unless the quarantine limit or an outage
+# stops runs first; either is reported as an error on every run it stops. A quarantined row is moved back by hand
+# (insert it into `pending` again) once the cause is fixed.
 set -euo pipefail
 
 max_consecutive_failures="${MAX_CONSECUTIVE_FAILURES:-3}"
 max_row_attempts="${MAX_ROW_ATTEMPTS:-3}"
+max_quarantine="${MAX_QUARANTINE_PER_RUN:-3}"
 # Error text from az or gh that means the platform failed, not the report: sign-in and permission, throttling and
 # rate limits, network failures and server errors. Matched case-insensitively against the failing call's stderr.
 infrastructure_errors='HTTP (401|403|429|5[0-9][0-9])|rate limit|secondary rate|gh auth login|az login|authenticat|authoriz|permission|forbidden|unauthorized|throttl|ServerBusy|InternalError|ServiceUnavailable|OperationTimedOut|timed? ?out|could not resolve|name resolution|connection (refused|reset|aborted)|connection error|max retries exceeded|error connecting|unexpected EOF|TLS handshake|\((50[0-9])\)|status code:? 5[0-9][0-9]'
 
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Every row read goes through the module's `rows`, which unwraps typed values ({"edm_type", "value"}).
+fb() { jq -L "$scripts" "$@"; }
+
+# shellcheck disable=SC2016 # The backticks in the expected body line are literal Markdown.
+# The builders, on a known-good row as az prints it. The fixture is canned, not report text, so errors show in full.
+selftest() {
+  local report title body
+  report=$(fb -c 'include "feedback"; rows | first' "$scripts/feedback_selftest.json") \
+    && title=$(fb -r 'include "feedback"; issue_title("Bug"; "fb_SELFTEST")' <<< "$report") \
+    && body=$(fb -r 'include "feedback"; issue_body("fb_SELFTEST"; "bug")' <<< "$report") \
+    && [ "$title" = "Bug: Self-test report [fb_SELFTEST]" ] \
+    && grep -qF -- '- Received: `2026-12-20T09:15:30Z`' <<< "$body" \
+    && grep -qF -- '2. Call qx_digest without since.' <<< "$body"
+}
+if ! selftest; then
+  echo "::error::The issue title or body builder fails on a known-good row; stopping before any row is read or quarantined."
+  exit 1
+fi
 
 account=$(az storage account list --resource-group "$RESOURCE_GROUP" --query "[].name" --output tsv)
 if [ "$(wc -w <<< "$account")" -ne 1 ]; then
@@ -66,22 +91,51 @@ cli() {
   return "$code"
 }
 entity() { cli az storage entity "$@" --account-name "$account" --auth-mode login --table-name "$TABLE" --only-show-errors; }
-# Every row read goes through the module's `rows`, which unwraps typed values ({"edm_type", "value"}).
-fb() { jq -L "$scripts" "$@"; }
+
+# Runs a table write the main loop makes for the current row. On failure it sets write_failure to `infrastructure`
+# or `other` and returns 1. `marks` is local, so cli's marks land here and not in the row's own.
+loop_write() {
+  local marks="$work/write.marks"
+  : > "$marks"
+  if "$@"; then
+    return 0
+  fi
+  if grep -qx infrastructure "$marks"; then write_failure=infrastructure; else write_failure=other; fi
+  return 1
+}
+
+# After a failed loop_write: the row stays pending; a platform error stops the run, any other counts toward the streak.
+write_failed() {
+  echo "::warning::$what: $1; it stays pending."
+  if [ "$write_failure" = infrastructure ]; then
+    stop="a table write failed with a sign-in, permission, rate-limit, network or server error"
+  else
+    consecutive=$((consecutive + 1))
+    if [ "$consecutive" -ge "$max_consecutive_failures" ]; then
+      stop="$consecutive failures in a row in az or gh calls or unexplained errors"
+    fi
+  fi
+}
 
 # Moves the current pending row ($pending, $id) to the quarantine partition with its attempt count ($1), so later
-# runs no longer read it. Only the keys the API wrote are copied. A failure leaves the row pending for the next run.
+# runs no longer read it. Only the keys the API wrote are copied. Past the run's quarantine limit the row stays
+# pending and the run stops.
 quarantine() {
   local partition row
+  if [ "$quarantined" -ge "$max_quarantine" ]; then
+    echo "::warning::$what: not quarantined: this run already quarantined $max_quarantine row(s); it stays pending."
+    stop="the run reached its limit of $max_quarantine quarantined rows"
+    return 0
+  fi
   partition=$(jq -r '.rp // ""' <<< "$pending")
   row=$(jq -r '.rr // ""' <<< "$pending")
-  if entity insert --if-exists replace --entity "PartitionKey=quarantine" "RowKey=$id" "rp=$partition" "rr=$row" \
+  if loop_write entity insert --if-exists replace --entity "PartitionKey=quarantine" "RowKey=$id" "rp=$partition" "rr=$row" \
       "fc=$1" "fc@odata.type=Edm.Int32" > /dev/null \
-    && entity delete --partition-key pending --row-key "$id" > /dev/null; then
+    && loop_write entity delete --partition-key pending --row-key "$id" > /dev/null; then
     quarantined=$((quarantined + 1))
     echo "::warning::$what: moved to the quarantine partition after $1 failed attempt(s); it is no longer retried."
   else
-    echo "::warning::$what: could not be quarantined; it stays pending."
+    write_failed "could not be quarantined"
   fi
 }
 
@@ -134,7 +188,8 @@ publish_one() {
   if [ -z "$issue" ]; then
     # jq's errors quote the input (report text, which the public log must not show), so they are replaced by a
     # fixed line; the failure still ends this report.
-    title=$(jq -r --arg prefix "$prefix" --arg ref "$ref" '"\($prefix): \(.su) [\($ref)]"' "$work/report.json" 2> /dev/null) \
+    # shellcheck disable=SC2016 # $prefix and $ref are jq variables.
+    title=$(fb -r --arg prefix "$prefix" --arg ref "$ref" 'include "feedback"; issue_title($prefix; $ref)' "$work/report.json" 2> /dev/null) \
       || { echo "::warning::$ref: the title could not be built."; mark invalid; return 1; }
     # shellcheck disable=SC2016 # $ref and $kind are jq variables.
     fb -r --arg ref "$ref" --arg kind "$label" 'include "feedback"; issue_body($ref; $kind)' "$work/report.json" > "$work/body.md" 2> /dev/null \
@@ -218,26 +273,23 @@ while [ -z "$stop" ] && [ "$created" -lt "$MAX_REPORTS" ] && [ "$examined" -lt "
       else
         echo "::warning::$what: not published (exit $code)."
       fi
-      if grep -qx invalid "$marks"; then
-        quarantine "$(jq -r 'if (.fc | type) == "number" then .fc + 1 else 1 end' <<< "$pending")"
+      # shellcheck disable=SC2016 # $max is a jq variable.
+      attempts=$(fb -r --argjson max "$max_row_attempts" 'include "feedback"; attempt($max)' <<< "$pending")
+      if grep -qx invalid "$marks" || [ "$attempts" -ge "$max_row_attempts" ]; then
+        # The row's own fault (a failed local check, or failing in this many separate runs), not an outage: it does
+        # not count toward the streak or stop the run. If the platform really is down, the next row's call says so.
+        quarantine "$attempts"
       else
-        attempts=$(jq -r 'if (.fc | type) == "number" then .fc + 1 else 1 end' <<< "$pending")
-        if [ "$attempts" -ge "$max_row_attempts" ]; then
-          # Failing in this many separate runs is the row's own fault, not an outage: it neither counts toward the
-          # streak nor stops the run. If the platform really is down, the next row's call says so and stops it.
-          quarantine "$attempts"
-        else
-          if ! grep -qx infrastructure "$marks"; then
-            consecutive=$((consecutive + 1))
-          fi
-          if ! entity merge --if-match '*' --entity "PartitionKey=pending" "RowKey=$id" "fc=$attempts" "fc@odata.type=Edm.Int32" > /dev/null; then
-            echo "::warning::$what: its failed attempt could not be recorded."
-          fi
+        if ! grep -qx infrastructure "$marks"; then
+          consecutive=$((consecutive + 1))
         fi
-        if [ "$attempts" -lt "$max_row_attempts" ] && grep -qx infrastructure "$marks"; then
+        if ! loop_write entity merge --if-match '*' --entity "PartitionKey=pending" "RowKey=$id" "fc=$attempts" "fc@odata.type=Edm.Int32" > /dev/null; then
+          write_failed "its failed attempt could not be recorded"
+        fi
+        if [ -z "$stop" ] && grep -qx infrastructure "$marks"; then
           stop="an az or gh call failed with a sign-in, permission, rate-limit, network or server error"
-        elif [ "$consecutive" -ge "$max_consecutive_failures" ]; then
-          stop="$consecutive reports in a row failed in an az or gh call or an unexplained error"
+        elif [ -z "$stop" ] && [ "$consecutive" -ge "$max_consecutive_failures" ]; then
+          stop="$consecutive failures in a row in az or gh calls or unexplained errors"
         fi
       fi
       if [ -n "$stop" ]; then

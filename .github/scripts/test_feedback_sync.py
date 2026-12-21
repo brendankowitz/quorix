@@ -9,6 +9,7 @@ Run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -146,6 +147,32 @@ class IssueBodyTests(unittest.TestCase):
                 self.assertNotEqual(0, body([row]).returncode)
 
 
+class AttemptTests(unittest.TestCase):
+    def test_given_fc_in_any_form_when_the_next_attempt_is_counted_then_it_increments_or_reaches_the_limit(self):
+        cases = (
+            ({}, 1), ({"fc": None}, 1), ({"fc": 1}, 2), ({"fc": "1"}, 2), ({"fc": int64("1")}, 2),
+            ({"fc": 2}, 3), ({"fc": "2"}, 3), ({"fc": 7}, 3),
+            ({"fc": "two"}, 3), ({"fc": -1}, 3), ({"fc": 1.5}, 3), ({"fc": ""}, 3),
+        )
+        for row, expected in cases:
+            with self.subTest(row=row):
+                unwrapped = json.loads(jq('include "feedback"; rows | first', [row]).stdout)
+                result = jq('include "feedback"; attempt($max)', unwrapped, "--argjson", "max", "3")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(expected, json.loads(result.stdout))
+
+
+class SelfTestFixtureTests(unittest.TestCase):
+    def test_given_the_self_test_fixture_then_it_is_a_row_as_az_prints_it_and_builds_the_expected_issue(self):
+        with open(os.path.join(SCRIPTS, "feedback_selftest.json"), encoding="utf-8") as fixture_file:
+            fixture = json.load(fixture_file)
+        self.assertEqual({"edm_type": "Edm.Int64", "value": RECEIVED_TICKS}, fixture[0]["ra"])
+        result = body(fixture, ref="fb_SELFTEST")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("- Received: `2026-12-20T09:15:30Z`", result.stdout)
+        self.assertIn("2. Call qx_digest without since.", result.stdout)
+
+
 class WorkflowTests(unittest.TestCase):
     def test_given_the_workflow_and_its_script_when_read_then_they_run_the_tested_programs(self):
         with open(WORKFLOW, encoding="utf-8") as workflow_file:
@@ -237,12 +264,15 @@ FAKE_GH = textwrap.dedent("""\
 
 
 def report_id(n):
-    return f"03BQ1F6Y2M7H{n}"
+    """The n-th of a run of time-ordered report IDs (13 Crockford base32 digits)."""
+    return "03BQ1F6Y2M7H" + "0123456789ABCDEFGHJKMNPQRSTVWXYZ"[n]
 
 
-def pending_row(n, timestamp="2026-12-20T09:15:31+00:00"):
-    return {"PartitionKey": "pending", "RowKey": report_id(n), "rp": "ag:038MNJWNTEWMW", "rr": f"r:{report_id(n)}",
-            "Timestamp": {"edm_type": "Edm.DateTime", "value": timestamp}}
+def pending_row(n, timestamp="2026-12-20T09:15:31+00:00", **changes):
+    row = {"PartitionKey": "pending", "RowKey": report_id(n), "rp": "ag:038MNJWNTEWMW", "rr": f"r:{report_id(n)}",
+           "Timestamp": {"edm_type": "Edm.DateTime", "value": timestamp}}
+    row.update(changes)
+    return row
 
 
 def stored_report(n, **changes):
@@ -292,9 +322,23 @@ class SyncScriptTests(unittest.TestCase):
         with open(self.state_path, encoding="utf-8") as state_file:
             return json.load(state_file)
 
-    def sync(self, max_reports="20"):
+    def sync(self, max_reports="20", script=SYNC):
         env = dict(self.env, MAX_REPORTS=max_reports)
-        return subprocess.run(["bash", SYNC], env=env, capture_output=True, text=True, check=False)
+        return subprocess.run(["bash", script], env=env, capture_output=True, text=True, check=False)
+
+    def broken_copy(self, old, new):
+        """A copy of the scripts whose feedback.jq has old replaced by new; returns the copied feedback_sync.sh."""
+        copy = os.path.join(self.directory.name, "scripts")
+        os.mkdir(copy)
+        for name in ("feedback_sync.sh", "feedback_selftest.json", "feedback.jq"):
+            shutil.copy(os.path.join(SCRIPTS, name), copy)
+        module = os.path.join(copy, "feedback.jq")
+        with open(module, encoding="utf-8") as module_file:
+            text = module_file.read()
+        self.assertIn(old, text)
+        with open(module, "w", encoding="utf-8") as module_file:
+            module_file.write(text.replace(old, new))
+        return os.path.join(copy, "feedback_sync.sh")
 
     def test_given_pending_reports_as_the_cli_prints_them_when_synced_then_each_is_published_once(self):
         self.given([0, 1])
@@ -381,7 +425,7 @@ class SyncScriptTests(unittest.TestCase):
         self.given(range(5), fail=fail)
         result = self.sync()
         self.assertEqual(1, result.returncode)
-        self.assertIn("Stopping the run: 3 reports in a row failed", result.stdout)
+        self.assertIn("Stopping the run: 3 failures in a row", result.stdout)
         self.assertIn("Examined 3 pending row(s); created 0 issue(s); completed 0 report(s); skipped 0; 3 failed; 0 quarantined", result.stdout)
         self.assertEqual([1, 1, 1, None, None], [r.get("fc") for r in self.state()["pending"]])
 
@@ -455,6 +499,72 @@ class SyncScriptTests(unittest.TestCase):
         self.assertIn("Examined 2 pending row(s); created 0 issue(s); completed 0 report(s); skipped 0; 2 failed; 1 quarantined", outputs[2])
         self.assertIn("Stopping the run: an az or gh call failed", outputs[2])
         self.assertEqual([report_id(1), report_id(2)], [r["RowKey"] for r in self.state()["pending"]])
+
+
+    def test_given_a_broken_body_builder_then_the_run_stops_before_reading_any_row_and_quarantines_nothing(self):
+        script = self.broken_copy("def ticks: ", 'def ticks: error("broken"); def unused_ticks: ')
+        self.given(range(3))
+        before = self.state()
+        result = self.sync(script=script)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("::error::The issue title or body builder fails on a known-good row", result.stdout)
+        self.assertNotIn("Examined", result.stdout)
+        self.assertEqual(before, self.state())
+
+    def test_given_many_invalid_rows_then_each_run_quarantines_at_most_the_limit_and_the_good_row_behind_them_is_published(self):
+        bad = {f"r{n}": stored_report(n, ra=int64("bad")) for n in range(10)}
+        self.given(range(11), **bad)
+        outputs = [self.sync() for _ in range(4)]
+        for result in outputs[:3]:
+            self.assertEqual(1, result.returncode)
+            self.assertIn("3 quarantined.", result.stdout)
+            self.assertIn("Stopping the run: the run reached its limit of 3 quarantined rows", result.stdout)
+        self.assertIn("created 1 issue(s); completed 1 report(s); skipped 0; 1 failed; 1 quarantined.", outputs[3].stdout)
+        state = self.state()
+        self.assertEqual(10, len(state["quarantine"]))
+        self.assertEqual([], state["pending"])
+        self.assertEqual(["Bug: report 10 [fb_03BQ1F6Y2M7HA]"], [i["title"] for i in state["issues"]])
+
+    def test_given_a_quarantine_write_that_fails_with_an_outage_error_then_the_run_stops_and_the_row_stays_pending(self):
+        self.given([0, 1], fail={"insert": {f"quarantine|{report_id(0)}": [1, "ERROR: AuthorizationPermissionMismatch"]}},
+                   r0=stored_report(0, ra=int64("bad")))
+        result = self.sync()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("fb_03BQ1F6Y2M7H0: could not be quarantined; it stays pending.", result.stdout)
+        self.assertIn("Stopping the run: a table write failed with a sign-in, permission, rate-limit, network or server error", result.stdout)
+        self.assertEqual([report_id(0), report_id(1)], [r["RowKey"] for r in self.state()["pending"]])
+        self.assertEqual([], self.state()["issues"])
+
+    def test_given_quarantine_writes_that_fail_otherwise_then_they_count_toward_the_failure_streak(self):
+        bad = {f"r{n}": stored_report(n, ra=int64("bad")) for n in range(4)}
+        fail = {"insert": {f"quarantine|{report_id(n)}": [1, "ERROR: The specified entity already exists"] for n in range(4)}}
+        self.given(range(4), fail=fail, **bad)
+        result = self.sync()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("Stopping the run: 3 failures in a row", result.stdout)
+        self.assertIn("Examined 3 pending row(s)", result.stdout)
+
+    def test_given_an_attempt_record_that_fails_with_an_outage_error_then_the_run_stops(self):
+        fail = {"create": {"fb_03BQ1F6Y2M7H0": [1, "HTTP 422: Validation Failed"]},
+                "merge": {f"pending|{report_id(0)}": [1, "ERROR: ServerBusy"]}}
+        self.given([0, 1], fail=fail)
+        result = self.sync()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("fb_03BQ1F6Y2M7H0: its failed attempt could not be recorded; it stays pending.", result.stdout)
+        self.assertIn("Stopping the run: a table write failed", result.stdout)
+        self.assertEqual([], self.state()["issues"])
+
+    def test_given_an_attempt_count_stored_as_a_string_then_it_increments_and_the_row_is_quarantined_at_the_limit(self):
+        for fc in ("2", "not a number"):
+            with self.subTest(fc=fc):
+                self.given([0, 1], fail={"create": {"fb_03BQ1F6Y2M7H0": [1, "HTTP 422: Validation Failed"]}})
+                state = self.state()
+                state["pending"][0] = pending_row(0, fc=fc)
+                self.write(state)
+                result = self.sync()
+                self.assertIn("fb_03BQ1F6Y2M7H0: moved to the quarantine partition after 3 failed attempt(s)", result.stdout)
+                self.assertEqual(3, self.state()["quarantine"][report_id(0)]["fc"])
+                self.assertEqual(1, len(self.state()["issues"]))
 
 
 if __name__ == "__main__":

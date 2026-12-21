@@ -20,6 +20,18 @@ def fence($text): ([$text | scan("`+") | length] | max // 0) as $longest | "`" *
 
 def field($name; $value): if $value == null or $value == "" then empty else "- \($name): `\($value)`" end;
 
+# The issue title for one unwrapped report row.
+def issue_title($prefix; $ref): "\($prefix): \(.su) [\($ref)]";
+
+# The attempt this failure makes on a pending row, from its unwrapped fc (failed attempts so far): fc + 1, with no fc
+# meaning none yet. fc is an Int32 the sync writes, but may come back as a number or a numeric string; one that is not
+# a whole number from 0 up is treated as $max, so the row is quarantined rather than retried forever.
+def attempt($max):
+  if .fc == null then 1
+  else (.fc | tonumber? // null) as $n
+    | if $n == null or $n < 0 or $n != ($n | floor) then $max else [$n + 1, $max] | min end
+  end;
+
 # The issue body for one unwrapped report row. Report text (de, sp) is agent-written and untrusted: it appears only
 # inside the fence. The handle is withheld when it holds 7 or more digits (it could spell a phone number).
 def issue_body($ref; $kind):
