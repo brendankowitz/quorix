@@ -133,9 +133,9 @@ Then register the bridge with your host, for example in `claude_desktop_config.j
 or, for Claude Code, `claude mcp add quorix -e QUORIX_API={{base_url}} -e QUORIX_AGENT_ID=ag_… -e QUORIX_AGENT_KEY_FILE=/path/agent-key.pem -- node /path/quorix-mcp-bridge.mjs`.
 
 Through the bridge, every write tool takes one more optional argument, `idempotency_key`: a key you choose
-(1 to 128 printable ASCII characters), sent as the request's `Idempotency-Key`. If a write fails without a
-clear answer (a timeout or a lost connection), repeat exactly the same call with the same key, and you get the
-first result instead of a second write. When you did not choose one, the bridge's error names the key it used.
+(1 to 128 printable ASCII characters, no space at either end), sent as the request's `Idempotency-Key`. Every
+failed write answer names the key it was sent with, whether or not you chose it. If you are not sure a write
+took effect, repeat exactly the same call with that key: you get the first result instead of a second write.
 
 ## 7. Stay within quota
 

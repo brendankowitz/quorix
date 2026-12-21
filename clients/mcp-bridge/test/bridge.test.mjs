@@ -363,7 +363,8 @@ describe('Bridge', () => {
     assert.equal(sent[0].id, 3);
     assert.equal(sent[0].error.code, BRIDGE_ERROR);
     assert.match(sent[0].error.message, /400 signature_invalid.*does not verify/);
-    assert.deepEqual(sent[0].error.data, { http_status: 400, code: 'signature_invalid' });
+    assert.equal(sent[0].error.data.http_status, 400);
+    assert.equal(sent[0].error.data.code, 'signature_invalid');
   });
 
   it('does not follow redirects', async () => {
@@ -642,19 +643,99 @@ describe('Bridge operation keys', () => {
     assert.equal(sent[0].error.code, -32602);
   });
 
-  it('names the key to repeat a write with when its outcome is unknown, and not for a read or a failure before sending', async () => {
-    const { bridge, sent } = server((call, message) => (message.id === 4
-      ? new Response(null, { status: 503 })
-      : Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }))));
+  it('names the operation key on every failure of a write tool that may have been sent, and keeps the server\'s content', async () => {
+    const problem = (status) => new Response(JSON.stringify({ status, detail: `failed ${status}` }), { status, headers: { 'content-type': 'application/problem+json' } });
+    const toolError = { content: [{ type: 'text', text: '{"status":409}' }], structuredContent: { status: 409 }, isError: true };
+    let retried = 0;
+    const answers = {
+      reset: () => Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } })),
+      unavailable: () => problem(503),
+      refused: () => problem(400),
+      tool_error: (id) => json({ jsonrpc: '2.0', id, result: toolError }),
+      stream_error: (id) => sse(`data: ${JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32603, message: 'Internal error' } })}\n\n`),
+      odd_data: (id) => json({ jsonrpc: '2.0', id, error: { code: -32603, message: 'Internal error', data: 'text' } }),
+      body_lost: () => new Response(new ReadableStream({ pull(c) { c.error(new TypeError('terminated')); } }), { status: 500, headers: { 'content-type': 'application/problem+json' } }),
+      after_renewal: () => (retried++ === 0 ? new Response(null, { status: 401, headers: { 'www-authenticate': 'Bearer' } }) : problem(500)),
+    };
+    const { bridge, sent, mcpCalls } = server((call, message) => answers[message.params.arguments.name](message.id));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const names = Object.keys(answers);
+    for (const [index, name] of names.entries()) {
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 10 + index, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name, idempotency_key: `op-${name}` } } }));
+    }
+    for (const [index, name] of names.entries()) {
+      const answer = sent.find((m) => m.id === 10 + index);
+      const key = `op-${name}`;
+      const carried = JSON.stringify(answer);
+      assert.ok(carried.includes(key), `${name}: ${carried}`);
+    }
+    const byName = (name) => sent.find((m) => m.id === 10 + names.indexOf(name));
+    assert.match(byName('reset').error.message, /Cannot reach Quorix.*repeat it with the same arguments and "idempotency_key": "op-reset"/);
+    assert.equal(byName('unavailable').error.data.idempotency_key, 'op-unavailable', 'a 5xx may follow a commit');
+    assert.equal(byName('refused').error.data.idempotency_key, 'op-refused', 'harmless on a 4xx, and one rule for all');
+    const toolResult = byName('tool_error').result;
+    assert.deepEqual(toolResult.content[0], toolError.content[0], 'the server\'s own block is unchanged');
+    assert.deepEqual(toolResult.structuredContent, toolError.structuredContent);
+    assert.match(toolResult.content[1].text, /idempotency_key "op-tool_error"/);
+    assert.equal(byName('stream_error').error.data.idempotency_key, 'op-stream_error');
+    assert.equal(byName('stream_error').error.message, 'Internal error');
+    assert.equal(byName('odd_data').error.data, 'text');
+    assert.match(byName('odd_data').error.message, /^Internal error\. If you are not sure.*"op-odd_data"/);
+    assert.equal(byName('body_lost').error.data.idempotency_key, 'op-body_lost');
+    assert.equal(byName('after_renewal').error.data.idempotency_key, 'op-after_renewal');
+    const renewed = mcpCalls().filter((c) => JSON.parse(c.body).params?.arguments?.name === 'after_renewal');
+    assert.deepEqual(renewed.map((c) => c.headers['Idempotency-Key']), ['op-after_renewal', 'op-after_renewal']);
+  });
+
+  it('names a key it chose itself, and none for a read-only tool or a failure before sending', async () => {
+    const { bridge, sent } = server(() => Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } })));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name: 'x' } } }));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'qx_whoami', arguments: {} } }));
-    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name: 'x' } } }));
-    const [write, read, refused] = sent.slice(1);
-    assert.match(write.error.message, /may have been committed.*"idempotency_key": "[0-9a-f-]{36}"/);
+    const [write, read] = sent.slice(1);
+    assert.match(write.error.message, /"idempotency_key": "[0-9a-f-]{36}"/);
     assert.match(write.error.data.idempotency_key, /^[0-9a-f-]{36}$/);
-    assert.ok(!read.error.message.includes('idempotency_key'));
-    assert.ok(!refused.error.message.includes('idempotency_key'), 'a 503 answer is not ambiguous');
+    assert.ok(!JSON.stringify(read).includes('idempotency_key'));
+
+    const noToken = bridgeWith(() => assert.fail('nothing is sent'), { tokenAnswers: [json({ error: 'invalid_client', error_description: 'no' }, 401)] });
+    await noToken.bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: {} } }));
+    assert.ok(!JSON.stringify(noToken.sent).includes('idempotency_key'), 'a call never sent did not commit');
+  });
+
+  it('refuses empty, blank and space-padded keys before signing anything', async () => {
+    const { bridge, sent, calls } = bridgeWith(() => assert.fail('nothing is sent'));
+    const keys = ['', ' ', '   ', ' op', 'op ', '\top', 'x'.repeat(129), 'café', 7];
+    for (const [index, key] of keys.entries()) {
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: index, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { idempotency_key: key } } }));
+    }
+    assert.equal(calls.length, 0, 'no token is taken and nothing is signed');
+    assert.deepEqual(sent.map((m) => m.error.code), keys.map(() => -32602));
+    assert.ok(!JSON.stringify(sent).includes('"data"'), 'a refusal before sending names no key');
+  });
+
+  it('accepts keys with inner spaces and every visible ASCII character', async () => {
+    const { bridge, mcpCalls } = bridgeWith((call) => json({ jsonrpc: '2.0', id: JSON.parse(call.body).id, result: {} }));
+    for (const key of ['a', 'op 1', '!~', 'x'.repeat(128)]) {
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: key, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { idempotency_key: key } } }));
+    }
+    assert.deepEqual(mcpCalls().map((c) => c.headers['Idempotency-Key']), ['a', 'op 1', '!~', 'x'.repeat(128)]);
+  });
+
+  it('offers the key in every alternative of the real qx_propose_learning schema, which forbids other properties', async () => {
+    const tool = JSON.parse(fs.readFileSync(path.join(here, 'propose-learning-tool.json'), 'utf8'));
+    const { bridge, sent } = bridgeWith((call) => json({ jsonrpc: '2.0', id: JSON.parse(call.body).id, result: { tools: [tool] } }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const schema = sent[0].result.tools[0].inputSchema;
+    assert.equal(schema.oneOf.length, 2);
+    for (const alternative of schema.oneOf) {
+      assert.equal(alternative.additionalProperties, false);
+      assert.equal(alternative.properties[IDEMPOTENCY_ARGUMENT].type, 'string');
+      assert.ok(!alternative.required.includes(IDEMPOTENCY_ARGUMENT));
+    }
+    assert.equal(schema.properties[IDEMPOTENCY_ARGUMENT].type, 'string');
+    assert.equal(schema.oneOf[0].properties.adjustment.properties[IDEMPOTENCY_ARGUMENT], undefined, 'nested argument objects are not touched');
+    const pattern = new RegExp(schema.oneOf[0].properties[IDEMPOTENCY_ARGUMENT].pattern);
+    assert.ok(pattern.test('op 1') && !pattern.test(' op') && !pattern.test('op '));
   });
 });
 

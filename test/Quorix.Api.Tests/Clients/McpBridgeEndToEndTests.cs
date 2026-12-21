@@ -109,6 +109,9 @@ public sealed class McpBridgeEndToEndTests
         node.ShouldNotBeNullOrEmpty();
         ((string)retried["result"].ShouldNotBeNull(retried.ToJsonString())["structuredContent"]!["data"]!["node"]!).ShouldBe(node, "the retry under the same operation key replays the first write");
         listed["result"]!["tools"]!.AsArray().Single(t => (string)t!["name"]! == "qx_propose_strategy")!["inputSchema"]!["properties"]!["idempotency_key"].ShouldNotBeNull();
+        JsonArray learningAlternatives = listed["result"]!["tools"]!.AsArray().Single(t => (string)t!["name"]! == "qx_propose_learning")!["inputSchema"]!["oneOf"]!.AsArray();
+        learningAlternatives.ShouldNotBeEmpty();
+        learningAlternatives.ShouldAllBe(alternative => alternative!["properties"]!["idempotency_key"] != null, "every alternative of the real schema accepts the key");
         exitCode.ShouldBe(0, stderr);
         listedLatest["result"].ShouldNotBeNull(listedLatest.ToJsonString())["tools"]!.AsArray().Count.ShouldBe(listed["result"]!["tools"]!.AsArray().Count);
         ((int)proposedLatest["result"].ShouldNotBeNull(proposedLatest.ToJsonString())["structuredContent"]!["status"]!).ShouldBe(201, proposedLatest.ToJsonString());

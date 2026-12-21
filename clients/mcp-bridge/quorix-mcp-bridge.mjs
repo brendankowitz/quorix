@@ -388,12 +388,12 @@ export function loadCredentials(settings, warn = () => {}) {
 // ---------------------------------------------------------------------------------------------------------
 
 /**
- * An error the bridge reports to the host as a JSON-RPC error (`code`, by default BRIDGE_ERROR). `sent` marks a
- * failure after the request may have reached Quorix (a broken connection, a timeout, an unfinished answer): a
- * write may then have committed.
+ * An error the bridge reports to the host as a JSON-RPC error (`code`, by default BRIDGE_ERROR). `sent` is
+ * false only for a failure known to come before the request was sent (no token, a malformed argument); any
+ * other failure may follow a write that committed, so a write tool's error then names its operation key.
  */
 export class BridgeError extends Error {
-  constructor(message, data, { sent = false, code = undefined } = {}) {
+  constructor(message, data, { sent = true, code = undefined } = {}) {
     super(message);
     this.data = data;
     this.sent = sent;
@@ -414,9 +414,13 @@ export function idKey(id) {
   return JSON.stringify(id);
 }
 
-/** The Idempotency-Key the server accepts: 1 to 128 printable ASCII characters. */
+/**
+ * An operation key the bridge accepts: 1 to 128 printable ASCII characters, starting and ending with a visible
+ * one. The server allows spaces at either end, but an HTTP header loses them, and a key that does not survive
+ * as sent would not match its retry.
+ */
 export function isValidIdempotencyKey(key) {
-  return typeof key === 'string' && /^[\x20-\x7e]{1,128}$/.test(key);
+  return typeof key === 'string' && key.length <= 128 && /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(key);
 }
 
 /** The server's own sentence from a problem document or OAuth error, if the body is one. */
@@ -487,17 +491,18 @@ export class TokenSource {
         signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
       });
     } catch (error) {
-      throw new BridgeError(`Cannot reach the Quorix token endpoint at ${origin}${TOKEN_PATH}: ${reason(error)}.`);
+      throw new BridgeError(`Cannot reach the Quorix token endpoint at ${origin}${TOKEN_PATH}: ${reason(error)}.`, undefined, { sent: false });
     }
     const text = await response.text();
     if (response.status >= 300 && response.status < 400) {
-      throw new BridgeError(`The Quorix token endpoint answered a redirect (${response.status}); the bridge does not follow redirects. Check QUORIX_API.`);
+      throw new BridgeError(`The Quorix token endpoint answered a redirect (${response.status}); the bridge does not follow redirects. Check QUORIX_API.`, undefined, { sent: false });
     }
     const { detail, code, body } = detailOf(text);
     if (!response.ok || typeof body?.access_token !== 'string' || typeof body?.expires_in !== 'number') {
       throw new BridgeError(
         `Quorix refused the token request (${response.status}${code ? ` ${code}` : ''}): ${detail ?? 'no reason given'}`,
         { http_status: response.status, code },
+        { sent: false },
       );
     }
     this.#token = body.access_token;
@@ -530,7 +535,7 @@ export async function signedPost({ credentials, tokens, url, body, headers = {},
   for (let attempt = 0; ; attempt++) {
     const token = await tokens.get();
     if (signal?.aborted) {
-      throw new BridgeError('The request was cancelled before it was sent.');
+      throw new BridgeError('The request was cancelled before it was sent.', undefined, { sent: false });
     }
     const authorization = `Bearer ${token}`;
     const signed = signRequest({
@@ -552,9 +557,9 @@ export async function signedPost({ credentials, tokens, url, body, headers = {},
       });
     } catch (error) {
       if (signal?.aborted && signal.reason?.name !== 'TimeoutError') {
-        throw new BridgeError('The request was cancelled.', undefined, { sent: true });
+        throw new BridgeError('The request was cancelled.');
       }
-      throw new BridgeError(`Cannot reach Quorix at ${url}: ${reason(error)}.`, undefined, { sent: true });
+      throw new BridgeError(`Cannot reach Quorix at ${url}: ${reason(error)}.`);
     }
     if (response.status === 401 && attempt === 0 && !signatureChallenge(response)) {
       await response.body?.cancel();
@@ -605,8 +610,9 @@ const IDEMPOTENCY_PROPERTY = Object.freeze({
   type: 'string',
   minLength: 1,
   maxLength: 128,
+  pattern: '^[!-~]([ -~]*[!-~])?$',
   description:
-    'Optional, added by the local Quorix bridge: a key you choose for this write (1 to 128 printable ASCII characters). '
+    'Optional, added by the local Quorix bridge: a key you choose for this write (1 to 128 printable ASCII characters, no spaces at either end). '
     + 'If the call fails without a clear answer (a timeout or a lost connection), repeat exactly the same call with the same key: '
     + 'Quorix returns the first result instead of writing twice. Use a new key for every new write.',
 });
@@ -614,6 +620,43 @@ const IDEMPOTENCY_PROPERTY = Object.freeze({
 /** A header value as MCP mirrors it: as is when it is visible ASCII, otherwise =?base64?…?= of its UTF-8. */
 export function headerValue(value) {
   return /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(value) ? value : `=?base64?${Buffer.from(value, 'utf8').toString('base64')}?=`;
+}
+
+/** Where an annotated failure carries its operation key in a tool result's _meta. */
+const KEY_META = 'markets.quorix/idempotency_key';
+
+function retryAdvice(idempotencyKey) {
+  return `If you are not sure the call took effect, repeat it with the same arguments and "${IDEMPOTENCY_ARGUMENT}": "${idempotencyKey}": Quorix then returns the first result instead of writing twice.`;
+}
+
+function withAdvice(text, idempotencyKey) {
+  return `${text}${/[.!?]$/.test(text) ? '' : '.'} ${retryAdvice(idempotencyKey)}`;
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && !JSON.isRawJSON(value);
+}
+
+/**
+ * The object schemas a tool's arguments are checked against: the root and, recursively, each object
+ * alternative of oneOf, anyOf and allOf. A schema with properties of another shape is left out.
+ */
+export function objectSchemas(schema, depth = 0, found = []) {
+  if (!isPlainObject(schema) || depth > 16) {
+    return found;
+  }
+  const isObjectSchema = depth === 0 || schema.type === 'object' || 'properties' in schema || 'additionalProperties' in schema;
+  if (isObjectSchema && (schema.properties === undefined || isPlainObject(schema.properties))) {
+    found.push(schema);
+  }
+  for (const keyword of ['oneOf', 'anyOf', 'allOf']) {
+    if (Array.isArray(schema[keyword])) {
+      for (const alternative of schema[keyword]) {
+        objectSchemas(alternative, depth + 1, found);
+      }
+    }
+  }
+  return found;
 }
 
 function isRequest(message) {
@@ -730,7 +773,7 @@ export class Bridge {
       idempotencyKey = prepared.idempotencyKey;
       const answered = await this.#relay(prepared.message, controller.signal, idempotencyKey, reply);
       if (key !== undefined && !answered) {
-        throw new BridgeError('Quorix closed the response without answering this request.', undefined, { sent: true });
+        throw new BridgeError('Quorix closed the response without answering this request.');
       }
       if (message.method === 'initialize' && answered) {
         this.#startStream();
@@ -792,23 +835,64 @@ export class Bridge {
     }
     const { [IDEMPOTENCY_ARGUMENT]: chosen, ...rest } = args;
     if (!isValidIdempotencyKey(chosen)) {
-      throw new BridgeError(`${IDEMPOTENCY_ARGUMENT} must be 1 to 128 printable ASCII characters.`, undefined, { code: -32602 });
+      throw new BridgeError(
+        `${IDEMPOTENCY_ARGUMENT} must be 1 to 128 printable ASCII characters, without spaces at either end.`,
+        undefined,
+        { code: -32602, sent: false },
+      );
     }
     return { message: { ...message, params: { ...message.params, arguments: rest } }, idempotencyKey: chosen };
   }
 
-  /** The JSON-RPC error for a failed host request. A write that may have committed says how to repeat it safely. */
+  /**
+   * True when a failed call should name its operation key: a tools/call of a tool not known to be read-only.
+   * One rule for every failure, whatever its cause, so no outcome that may have committed loses the key.
+   */
+  #namesKey(message, idempotencyKey) {
+    return message.method === 'tools/call' && idempotencyKey !== undefined && !this.#readOnlyTools.has(message.params?.name);
+  }
+
+  /** The JSON-RPC error for a failed host request. A write tool's error says how to repeat the call safely. */
   #errorReply(message, failure, idempotencyKey) {
     const error = { code: failure.code ?? BRIDGE_ERROR, message: failure.message };
     const data = failure.data === undefined ? {} : { ...failure.data };
-    if (message.method === 'tools/call' && failure.sent && idempotencyKey !== undefined && !this.#readOnlyTools.has(message.params?.name)) {
-      error.message += ` The call may have been committed. Repeat it with the same arguments and "${IDEMPOTENCY_ARGUMENT}": "${idempotencyKey}" to get its result without writing twice.`;
+    if (failure.sent && this.#namesKey(message, idempotencyKey)) {
+      error.message = withAdvice(error.message, idempotencyKey);
       data.idempotency_key = idempotencyKey;
     }
     if (Object.keys(data).length > 0) {
       error.data = data;
     }
     return { jsonrpc: '2.0', id: message.id, error };
+  }
+
+  /**
+   * Adds the operation key to a write tool's failed answer from the server, without changing what the server
+   * said: a JSON-RPC error gets it in `data` (or, when `data` is not an object, a sentence after the message);
+   * a tool result with isError gets it in `_meta` and in one more text block after the server's own.
+   */
+  #annotateFailure(message, answer, idempotencyKey) {
+    if (!this.#namesKey(message, idempotencyKey)) {
+      return;
+    }
+    if (answer.error !== null && typeof answer.error === 'object') {
+      const { data } = answer.error;
+      if (data === undefined || data === null) {
+        answer.error.data = { idempotency_key: idempotencyKey };
+      } else if (typeof data === 'object' && !Array.isArray(data) && !JSON.isRawJSON(data)) {
+        data.idempotency_key = idempotencyKey;
+      } else if (typeof answer.error.message === 'string') {
+        answer.error.message = withAdvice(answer.error.message, idempotencyKey);
+      }
+      return;
+    }
+    const result = answer.result;
+    if (result !== null && typeof result === 'object' && result.isError === true) {
+      const meta = result._meta !== null && typeof result._meta === 'object' && !Array.isArray(result._meta) ? result._meta : {};
+      result._meta = { ...meta, [KEY_META]: idempotencyKey };
+      const note = { type: 'text', text: `Quorix MCP bridge: this call was sent with ${IDEMPOTENCY_ARGUMENT} "${idempotencyKey}". ${retryAdvice(idempotencyKey)}` };
+      result.content = Array.isArray(result.content) ? [...result.content, note] : [note];
+    }
   }
 
   #headers(token, accept = 'application/json, text/event-stream') {
@@ -880,6 +964,7 @@ export class Bridge {
       if (wanted !== undefined && !answered && !('method' in incoming) && 'id' in incoming && idKey(incoming.id) === wanted) {
         answered = true;
         this.#noteAnswer(message, incoming);
+        this.#annotateFailure(message, incoming, idempotencyKey);
         reply(incoming);
       } else {
         this.#send(incoming);
@@ -937,7 +1022,7 @@ export class Bridge {
       throw await errorFromResponse(response, label);
     }
     await response.body?.cancel();
-    throw new BridgeError(`Quorix answered ${label} with unexpected content (${type || 'none'}).`, { http_status: response.status }, { sent: true });
+    throw new BridgeError(`Quorix answered ${label} with unexpected content (${type || 'none'}).`, { http_status: response.status });
   }
 
   /** Learns from the answer to initialize (the revision) and tools/list (which tools write), and adds the idempotency_key argument to writing tools. */
@@ -955,19 +1040,19 @@ export class Bridge {
           continue;
         }
         this.#readOnlyTools.delete(tool.name);
-        const schema = tool.inputSchema;
-        if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
-          continue;
-        }
-        if (schema.properties !== undefined && (schema.properties === null || typeof schema.properties !== 'object')) {
-          continue;
-        }
-        if (schema.properties && Object.hasOwn(schema.properties, IDEMPOTENCY_ARGUMENT)) {
-          // The server's own argument by that name wins: the bridge leaves it alone.
+        const schemas = objectSchemas(tool.inputSchema);
+        if (schemas.some((schema) => isPlainObject(schema.properties) && Object.hasOwn(schema.properties, IDEMPOTENCY_ARGUMENT))) {
+          // The server's own argument by that name wins: the bridge leaves the tool alone.
           this.#toolsWithOwnKeyArgument.add(tool.name);
           continue;
         }
-        schema.properties = { ...schema.properties, [IDEMPOTENCY_ARGUMENT]: { ...IDEMPOTENCY_PROPERTY } };
+        // Every object schema the arguments may be checked against gets the property, the root and each
+        // oneOf/anyOf/allOf alternative, so an alternative with additionalProperties: false accepts it too.
+        for (const schema of schemas) {
+          if (schema.properties === undefined || isPlainObject(schema.properties)) {
+            schema.properties = { ...schema.properties, [IDEMPOTENCY_ARGUMENT]: { ...IDEMPOTENCY_PROPERTY } };
+          }
+        }
       }
     }
   }
@@ -1001,11 +1086,9 @@ export class Bridge {
       if (signal.aborted) {
         throw new BridgeError(
           signal.reason?.name === 'TimeoutError' ? 'Quorix did not finish answering in time.' : 'The request was cancelled.',
-          undefined,
-          { sent: true },
         );
       }
-      throw new BridgeError(`The connection to Quorix broke while it was answering: ${reason(error)}.`, undefined, { sent: true });
+      throw new BridgeError(`The connection to Quorix broke while it was answering: ${reason(error)}.`);
     }
     return parser.lastEventId;
   }

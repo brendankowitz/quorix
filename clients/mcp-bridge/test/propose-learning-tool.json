@@ -1,0 +1,107 @@
+{
+  "name": "qx_propose_learning",
+  "title": "Propose learning",
+  "description": "Either propose a learning (context, condition, adjustment, direction, derived_from retrospectives) or link one of your retrospectives as evidence for or against a learning (learning_id, retrospective_id, stance). Arguments are the REST request body. Writes need an RFC 9421 signature over the HTTP request (as for /v1) and accept an Idempotency-Key header.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "context": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "condition": {
+            "type": "string"
+          },
+          "adjustment": {
+            "type": "object",
+            "properties": {
+              "parameter": {
+                "enum": [
+                  "required_return",
+                  "max_weight_pct",
+                  "speculation_sleeve_pct",
+                  "min_market_cap_usd",
+                  "min_years_reported",
+                  "altman_z_floor",
+                  "price_to_value_ceiling",
+                  "nroe_spread_floor",
+                  "margin_of_safety",
+                  "stop_loss_pct",
+                  "max_payout_ratio",
+                  "max_net_debt_to_ebitda"
+                ]
+              },
+              "delta": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "parameter",
+              "delta"
+            ],
+            "additionalProperties": false
+          },
+          "direction": {
+            "enum": [
+              "conservative",
+              "permissive"
+            ]
+          },
+          "derived_from": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "context",
+          "condition",
+          "adjustment",
+          "direction",
+          "derived_from"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "learning_id": {
+            "type": "string"
+          },
+          "retrospective_id": {
+            "type": "string"
+          },
+          "stance": {
+            "enum": [
+              "supports",
+              "contradicts"
+            ]
+          }
+        },
+        "required": [
+          "learning_id",
+          "retrospective_id",
+          "stance"
+        ],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "annotations": {
+    "title": "Propose learning",
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false
+  }
+}
