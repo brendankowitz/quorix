@@ -26,6 +26,9 @@ public sealed class ModeratorSignInTests : IClassFixture<PasskeyApi>
 
     public ModeratorSignInTests(PasskeyApi api) => _factory = api.Factory;
 
+    // Each request the operator makes is later than the one before, as the workflow numbers its runs.
+    private static long _order;
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -178,7 +181,7 @@ public sealed class ModeratorSignInTests : IClassFixture<PasskeyApi>
         using OwnerBrowser browser = new(_factory);
 
         // Act
-        QxResult<ModeratorChange> assigned = await SendAsync(new SetModerator(managed, true, "github:operator"));
+        QxResult<ModeratorChange> assigned = await SendAsync(new SetModerator(managed, true, "github:operator", 1));
         using HttpResponseMessage taken = await browser.CreateAsync("/v1/owners/takeover/options", new { agent_id = agent.AgentId, claim_token = agent.ClaimToken }, "/v1/owners/registration");
         using HttpResponseMessage list = await browser.SendAsync(HttpMethod.Get, Sanctions);
 
@@ -222,7 +225,7 @@ public sealed class ModeratorSignInTests : IClassFixture<PasskeyApi>
 
     // What the workers' moderator job sends; the API has no endpoint for it.
     private Task<QxResult<ModeratorChange>> SetAsync(OwnerBrowser browser, bool moderator) =>
-        SendAsync(new SetModerator(Id(browser), moderator, "github:operator"));
+        SendAsync(new SetModerator(Id(browser), moderator, "github:operator", Interlocked.Increment(ref _order)));
 
     private async Task<TResponse> SendAsync<TResponse>(IRequest<TResponse> command)
     {

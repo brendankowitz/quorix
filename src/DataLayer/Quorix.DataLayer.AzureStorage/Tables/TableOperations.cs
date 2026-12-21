@@ -83,22 +83,15 @@ internal static class TableOperations
     }
 
     /// <summary>Deletes; an absent entity is not an error.</summary>
-    public static Task DeleteIfExistsAsync(this TableClient table, string partitionKey, string rowKey, CancellationToken cancellationToken) =>
-        table.TryDeleteAsync(partitionKey, rowKey, cancellationToken);
-
-    /// <summary>Deletes in one request and says whether this call removed the entity: false when there was none.</summary>
-    public static async Task<bool> TryDeleteAsync(this TableClient table, string partitionKey, string rowKey, CancellationToken cancellationToken)
+    public static async Task DeleteIfExistsAsync(this TableClient table, string partitionKey, string rowKey, CancellationToken cancellationToken)
     {
         try
         {
-            // The service answers a missing entity with 404, which the client returns or throws depending on its
-            // version; either way it was not this call that removed it.
-            Response response = await table.DeleteEntityAsync(partitionKey, rowKey, ETag.All, cancellationToken);
-            return response.Status != NotFound;
+            await table.DeleteEntityAsync(partitionKey, rowKey, ETag.All, cancellationToken);
         }
         catch (RequestFailedException exception) when (exception.Status == NotFound && exception.ErrorCode == ResourceNotFound)
         {
-            return false;
+            // Already gone: deletion is idempotent.
         }
     }
 

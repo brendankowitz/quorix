@@ -26,11 +26,11 @@ public sealed class SetModeratorTests
         QxId owner = await OwnerWithPasskeyAsync(host);
 
         // Act
-        QxResult<ModeratorChange> assigned = await host.SendAsync(new SetModerator(owner, true, OperatorName));
-        QxResult<ModeratorChange> again = await host.SendAsync(new SetModerator(owner, true, "github:another"));
+        QxResult<ModeratorChange> assigned = await host.SendAsync(new SetModerator(owner, true, OperatorName, 1));
+        QxResult<ModeratorChange> again = await host.SendAsync(new SetModerator(owner, true, "github:another", 2));
         ModeratorAssignment? stored = await host.Moderators.GetAsync(owner, Ct);
-        QxResult<ModeratorChange> revoked = await host.SendAsync(new SetModerator(owner, false, OperatorName));
-        QxResult<ModeratorChange> revokedAgain = await host.SendAsync(new SetModerator(owner, false, OperatorName));
+        QxResult<ModeratorChange> revoked = await host.SendAsync(new SetModerator(owner, false, OperatorName, 3));
+        QxResult<ModeratorChange> revokedAgain = await host.SendAsync(new SetModerator(owner, false, OperatorName, 4));
 
         // Assert
         assigned.Value.ShouldBe(new ModeratorChange(owner, true, true));
@@ -42,6 +42,41 @@ public sealed class SetModeratorTests
     }
 
     [Fact]
+    public async Task GivenARevocation_WhenAnAssignmentTheOperatorMadeEarlierArrivesAfterIt_ThenItIsRefusedAsOutOfDate()
+    {
+        // Arrange: the operator's assign (order 7) is still running when their later revoke (order 8) completes.
+        using TestHost host = new();
+        QxId owner = await OwnerWithPasskeyAsync(host);
+        (await host.SendAsync(new SetModerator(owner, false, OperatorName, 8))).IsSuccess.ShouldBeTrue();
+
+        // Act
+        QxResult<ModeratorChange> late = await host.SendAsync(new SetModerator(owner, true, OperatorName, 7));
+        QxResult<ModeratorChange> newer = await host.SendAsync(new SetModerator(owner, true, OperatorName, 9));
+
+        // Assert
+        late.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        late.Error.Message.ShouldContain("out of date");
+        newer.Value.ShouldBe(new ModeratorChange(owner, true, true));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-3)]
+    public async Task GivenAnOrderThatIsNotPositive_WhenTheRoleIsSet_ThenItIsInvalid(long order)
+    {
+        // Arrange
+        using TestHost host = new();
+        QxId owner = await OwnerWithPasskeyAsync(host);
+
+        // Act
+        QxResult<ModeratorChange> result = await host.SendAsync(new SetModerator(owner, true, OperatorName, order));
+
+        // Assert
+        result.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Invalid);
+        (await host.Moderators.GetAsync(owner, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
     public async Task GivenAnOwnerWithoutAPasskey_WhenTheRoleIsAssigned_ThenItIsRefusedSoATakeoverCanNeverCarryTheRole()
     {
         // Arrange: an operator-managed owner has no passkey, and anyone holding its agents' claim tokens could link one.
@@ -49,7 +84,7 @@ public sealed class SetModeratorTests
         (_, QxId owner) = await host.SeedAgentAsync();
 
         // Act
-        QxResult<ModeratorChange> result = await host.SendAsync(new SetModerator(owner, true, OperatorName));
+        QxResult<ModeratorChange> result = await host.SendAsync(new SetModerator(owner, true, OperatorName, 1));
 
         // Assert
         result.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
@@ -64,7 +99,7 @@ public sealed class SetModeratorTests
         QxId owner = TestHost.NewId();
 
         // Act
-        QxResult<ModeratorChange> result = await host.SendAsync(new SetModerator(owner, true, OperatorName));
+        QxResult<ModeratorChange> result = await host.SendAsync(new SetModerator(owner, true, OperatorName, 1));
 
         // Assert
         result.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.NotFound);
@@ -82,8 +117,8 @@ public sealed class SetModeratorTests
         QxId owner = await OwnerWithPasskeyAsync(host);
 
         // Act
-        QxResult<ModeratorChange> assign = await host.SendAsync(new SetModerator(owner, true, operatorName));
-        QxResult<ModeratorChange> revoke = await host.SendAsync(new SetModerator(owner, false, operatorName));
+        QxResult<ModeratorChange> assign = await host.SendAsync(new SetModerator(owner, true, operatorName, 1));
+        QxResult<ModeratorChange> revoke = await host.SendAsync(new SetModerator(owner, false, operatorName, 1));
 
         // Assert
         assign.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Invalid);

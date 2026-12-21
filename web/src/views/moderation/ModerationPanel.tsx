@@ -28,10 +28,13 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [outcome, setOutcome] = useState<{ readonly at: string; readonly problem: string | null; readonly done: string | null } | null>(null);
   const api = useMemo(() => (typeof navigator !== "undefined" && navigator.credentials ? createOwnerApi(apiOrigin, navigator.credentials) : null), [apiOrigin]);
 
-  const refresh = useCallback(async () => {
+  // Reads what is true now and shows it. Returns what went wrong when the answer was neither a result nor one of
+  // the refusals that name a stage, so the caller can say it: the page then reads as signed out, and without
+  // the reason a person who has just signed in would see "Sign in" again and nothing else.
+  const refresh = useCallback(async (): Promise<string | null> => {
     if (api === null) {
       setStage({ kind: "no-passkeys" });
-      return;
+      return null;
     }
     try {
       setStage({ kind: "moderator", sanctions: await api.networkSanctions() });
@@ -44,15 +47,20 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         setStage({ kind: "unavailable" });
       } else {
         setStage({ kind: "signed-out" });
-        setOutcome({ at: "session", problem: describeFailure(error), done: null });
+        return describeFailure(error);
       }
     }
+    return null;
   }, [api]);
 
   useEffect(() => {
     // The session is only in the browser; this runs once, on mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void refresh();
+    void refresh().then((problem) => {
+      if (problem !== null) {
+        setOutcome({ at: "session", problem, done: null });
+      }
+    });
   }, [refresh]);
 
   async function run(at: string, action: () => Promise<unknown>, success?: string, successAt: string = at): Promise<boolean> {
@@ -60,22 +68,31 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     setOutcome(null);
     try {
       await action();
-      await refresh();
-      setOutcome(success === undefined ? null : { at: successAt, problem: null, done: success });
-      return true;
     } catch (error) {
       if (error instanceof OwnerApiError && error.code === "not_configured") {
         // Sign-in is switched off here; asking again would only read as signed out.
         setStage({ kind: "unavailable" });
+        setBusy(false);
         return false;
       }
-      // A refused call may mean the session ended or the role was revoked; show what is true now.
+      // A refused call may mean the session ended or the role was revoked; show what is true now, and say what
+      // was refused (it is the more useful of the two if reading the state fails as well).
       await refresh();
       setOutcome({ at, problem: describeFailure(error), done: null });
-      return false;
-    } finally {
       setBusy(false);
+      return false;
     }
+
+    // The action worked. If what is true now cannot be read, that is what the person needs to be told: the page
+    // falls back to "Sign in", and the action's own success would otherwise hide why.
+    const unread = await refresh();
+    if (unread !== null) {
+      setOutcome({ at: "session", problem: `${success === undefined ? "That worked" : success.replace(/\.$/, "")}, but the page could not be refreshed: ${unread}`, done: null });
+    } else {
+      setOutcome(success === undefined ? null : { at: successAt, problem: null, done: success });
+    }
+    setBusy(false);
+    return unread === null;
   }
 
   const messages = (at: string) =>

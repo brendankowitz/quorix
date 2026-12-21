@@ -6,16 +6,20 @@ using Quorix.Domain.Identifiers;
 namespace Quorix.Domain.Storage;
 
 /// <summary>
-/// Who holds the moderator role. A moderator is an owner account with a row here; the row is read on every
-/// moderator request, so removing it takes effect at once. Only the platform operator writes it.
+/// Who holds the moderator role. A moderator is an owner account whose row here says so; the row is read on every
+/// moderator request, so a revocation takes effect at once. Only the platform operator writes it.
 /// </summary>
 public interface IModeratorStore
 {
-    /// <summary>Records the role insert-if-absent. False when the owner already holds it; the stored row is kept.</summary>
-    Task<bool> AssignAsync(ModeratorAssignment assignment, CancellationToken cancellationToken);
-
-    /// <summary>Removes the role. False when the owner did not hold it.</summary>
-    Task<bool> RevokeAsync(QxId ownerId, CancellationToken cancellationToken);
+    /// <summary>
+    /// Applies an operator's request unless one with a greater <see cref="ModeratorRoleChange.Order"/> was applied
+    /// before: the check and the write are one conditional step, so of requests arriving in any order or at once
+    /// the one with the greatest order decides the role. A revocation is remembered (its order with it), not
+    /// forgotten, so an older assignment arriving afterwards is <see cref="ModeratorWrite.Stale"/>. Assigning to
+    /// an owner that holds the role keeps who assigned it first and when. Repeating the latest request is
+    /// <see cref="ModeratorWrite.Unchanged"/>.
+    /// </summary>
+    Task<ModeratorWrite> ApplyAsync(ModeratorRoleChange change, CancellationToken cancellationToken);
 
     /// <summary>The owner's role, or null when it holds none.</summary>
     Task<ModeratorAssignment?> GetAsync(QxId ownerId, CancellationToken cancellationToken);
