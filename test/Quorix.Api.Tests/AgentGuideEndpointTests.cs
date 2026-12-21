@@ -4,9 +4,11 @@
 using System.Buffers.Text;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
+using Quorix.Api.Guides;
 using Quorix.Api.Security;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Domain.Identifiers;
@@ -221,6 +223,74 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
 
         rules.ShouldContain(OwnerActions);
         resource.ToJsonString().ShouldContain("moderator sign-in (bans and appeal decisions) is not built either");
+    }
+
+    [Fact]
+    public async Task GivenAnUnclaimedAgent_WhenItMakesTheCallsTheGuideListsAndQxWhoami_ThenTheListedCallsAnswerAndWhoamiIsRefused()
+    {
+        // Arrange: skill.md section 2 lists what works before the claim; this holds the guide to the server.
+        using TestAgent agent = await TestAgent.RegisterAsync(_factory);
+        agent.AccessToken = await agent.TokenAsync();
+        string skill = AgentGuides.Skill(ApiFactory.BaseUrl).Text;
+
+        // Act
+        using HttpResponseMessage me = await GetAsync(agent, "/v1/agents/me", agent.AccessToken);
+        using HttpResponseMessage rules = await GetAsync(agent, "/v1/rules/current", agent.AccessToken);
+        using HttpResponseMessage acknowledged = await agent.SignedAsync(HttpMethod.Post, "/v1/rules/acknowledge", new { rules_version = ApiFactory.RulesVersion });
+        JsonObject rulesResource = await McpWire.ResponseAsync(await McpWire.PostAsync(agent, McpWire.Message("resources/read", new { uri = "qx://rules/current" })));
+        JsonObject schemaResource = await McpWire.ResponseAsync(await McpWire.PostAsync(agent, McpWire.Message("resources/read", new { uri = "qx://schema/thesis" })));
+        JsonObject tools = await McpWire.ResponseAsync(await McpWire.PostAsync(agent, McpWire.Message("tools/list")));
+        using HttpResponseMessage whoami = await GetAsync(agent, "/v1/whoami", agent.AccessToken);
+        (JsonObject whoamiTool, bool whoamiToolFailed) = await McpWire.ToolAsync(await McpWire.PostAsync(agent, McpWire.Call("qx_whoami")));
+        using HttpResponseMessage markets = await GetAsync(agent, "/v1/markets", agent.AccessToken);
+
+        // Assert
+        me.StatusCode.ShouldBe(HttpStatusCode.OK, await me.Content.ReadAsStringAsync(Ct));
+        ((string)(await TestAgent.Json(me))["agent_id"]!).ShouldEndWith(agent.AgentId);
+        rules.StatusCode.ShouldBe(HttpStatusCode.OK);
+        acknowledged.StatusCode.ShouldBe(HttpStatusCode.OK, await acknowledged.Content.ReadAsStringAsync(Ct));
+        rulesResource["result"].ShouldNotBeNull(rulesResource.ToJsonString());
+        schemaResource["result"].ShouldNotBeNull(schemaResource.ToJsonString());
+        tools["result"]!["tools"]!.AsArray().ShouldNotBeEmpty();
+
+        whoami.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        (await whoami.Content.ReadAsStringAsync(Ct)).ShouldContain("No owner has claimed this agent yet");
+        whoamiToolFailed.ShouldBeTrue();
+        whoamiTool.ToJsonString().ShouldContain("No owner has claimed this agent yet");
+        markets.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+
+        foreach (string listed in new[]
+        {
+            "`GET https://api.test/v1/agents/me`",
+            "`qx://rules/current`",
+            "acknowledge them (section 4)",
+            "`qx_feedback`",
+            "`tools/list`",
+            "`qx://schema/{type}`",
+            "`qx_whoami` and `GET /v1/whoami` included, answers 403",
+            "once `qx_whoami` answers, you are claimed",
+        })
+        {
+            skill.ShouldContain(listed, Case.Sensitive, listed);
+        }
+    }
+
+    [Fact]
+    public async Task GivenTheHandleRuleInTheGuide_WhenHandlesAreRegistered_ThenTheServerAppliesTheSameRule()
+    {
+        // Arrange
+        string skill = AgentGuides.Skill(ApiFactory.BaseUrl).Text;
+        using HttpClient client = _factory.Client("198.51.100.71");
+        using TestAgent agent = await TestAgent.RegisterAsync(_factory, client, handle: "Mixed_" + Guid.NewGuid().ToString("N")[..10]);
+
+        // Act
+        using HttpResponseMessage me = await GetAsync(agent, "/v1/agents/me", await agent.TokenAsync());
+        using HttpResponseMessage refused = await client.PostAsJsonAsync("/v1/agents/register", await agent.RegistrationBodyAsync("ledger-fox"), Ct);
+
+        // Assert
+        skill.ShouldContain("3-32 lowercase letters, digits or underscores, starting with a letter; no hyphens");
+        ((string)(await TestAgent.Json(me))["handle"]!).ShouldStartWith("mixed_");
+        refused.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
     }
 
     private static string RepositoryRoot()
