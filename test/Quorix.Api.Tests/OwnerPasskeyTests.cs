@@ -3,9 +3,13 @@
 
 using System.Net;
 using System.Text.Json.Nodes;
+using Medino;
 using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
+using Quorix.Application.Features.RegisterOwner;
+using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Tests;
@@ -467,6 +471,74 @@ public sealed class OwnerPasskeyTests : IClassFixture<PasskeyApi>
         body.ShouldNotContain("public_key");
         body.ShouldNotContain("ceremony");
         second.Session.ShouldBeNull();
+    }
+
+    // Synthetic values in the shapes the secret scanner knows; each fits the display-name rule (letters, digits,
+    // spaces and . _ -, at most 64 characters), so only the safety check stands between it and publication.
+    public static TheoryData<string> CredentialShapedNames => new()
+    {
+        "qx" + "os.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi",
+        "qx" + "os.01JF8ZK3M5N7P.abcdefghijklmnopqrstuvwx",
+        "qx" + "at.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi",
+        "my q1" + ".0a1b2c3d.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEy",
+        "gh" + "p_abcdefghijklmnopqrstuvwxyz0123456789",
+        "password Tr0ub4dorX3xKq9Zp2Lm7",
+    };
+
+    [Theory]
+    [MemberData(nameof(CredentialShapedNames))]
+    public async Task GivenADisplayNameShapedLikeACredential_WhenRegistrationStarts_ThenNoPasskeyOptionsAreIssued(string name)
+    {
+        // Arrange
+        using OwnerBrowser browser = new(_factory);
+
+        // Act: refused before the browser is asked to create a passkey, like a taken name.
+        using HttpResponseMessage options = await browser.SendAsync(HttpMethod.Post, "/v1/owners/registration/options", new { display_name = name });
+        string body = await options.Content.ReadAsStringAsync(Ct);
+
+        // Assert
+        ((int)options.StatusCode).ShouldBeInRange(400, 422, body);
+        ((string)JsonNode.Parse(body)!["code"]!).ShouldBe("unsafe_content", body);
+        body.ShouldNotContain("public_key");
+        body.ShouldNotContain("ceremony");
+        body.ShouldNotContain(name, Case.Sensitive, "the refusal does not echo the value");
+    }
+
+    [Theory]
+    [MemberData(nameof(CredentialShapedNames))]
+    public async Task GivenADisplayNameShapedLikeACredential_WhenTheOwnerRecordIsCreated_ThenItIsRefusedAndNothingIsStored(string name)
+    {
+        // Arrange: the request the completed ceremony sends, as if the options step had not been asked first.
+        OperatorOwnerLabel.TryParse(name, out OperatorOwnerLabel? label).ShouldBeTrue("the value fits the display-name rule");
+        QxId ownerId = QxId.Create(_factory.Clock.GetUtcNow().AddYears(7).AddSeconds(Random.Shared.Next(1, 30_000_000)), 5, Random.Shared.Next(4096));
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+
+        // Act
+        QxResult<Owner> registered = await scope.ServiceProvider.GetRequiredService<IMediator>().SendAsync(new RegisterOwner(ownerId, label!), Ct);
+
+        // Assert
+        registered.IsSuccess.ShouldBeFalse();
+        registered.Error!.Code.ShouldBe(QxErrorCodes.Unsafe);
+        IOwnerStore owners = _factory.Services.GetRequiredService<IOwnerStore>();
+        (await owners.FindOperatorOwnerAsync(label!, Ct)).ShouldBeNull("the name was not reserved");
+        (await owners.GetAsync(ownerId, Ct)).ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData("Ada Lovelace")]
+    [InlineData("north-star_capital 2")]
+    [InlineData("J. R. Hartley")]
+    public async Task GivenAnOrdinaryDisplayName_WhenAPersonRegistersUnderIt_ThenTheAccountIsCreatedWithThatName(string name)
+    {
+        // Arrange: made unique, since names are; the suffix is as ordinary as the rest.
+        string unique = name + " " + Random.Shared.Next(100000, 999999);
+
+        // Act
+        using OwnerBrowser browser = await OwnerBrowser.SignedUpAsync(_factory, unique);
+        JsonObject account = await TestAgent.Json(await browser.SendAsync(HttpMethod.Get, "/v1/owners/me"));
+
+        // Assert
+        ((string)account["display_name"]!).ShouldBe(unique);
     }
 
     [Theory]
