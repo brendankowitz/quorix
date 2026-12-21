@@ -119,6 +119,36 @@ public sealed class ModeratorSignInTests : IClassFixture<PasskeyApi>
     }
 
     [Fact]
+    public async Task GivenAModerator_WhenTheirOwnerAccountIsBanned_ThenModeratorCallsAreRefusedUntilTheBanEnds()
+    {
+        // Arrange
+        using OwnerBrowser banned = await ModeratorAsync();
+        using OwnerBrowser other = await ModeratorAsync();
+        DateTimeOffset now = _factory.Clock.GetUtcNow();
+        EnforcementAction ban = new(QxId.Create(now, 2, Random.Shared.Next(4096)), new NodeRef(NodeType.Owner, Id(banned)), SanctionStep.OwnerBan, "abuse.test", [], DecisionMaker.Human, [], now.AddSeconds(-1), now.AddDays(1), AppealState.None, null);
+        using HttpResponseMessage before = await banned.SendAsync(HttpMethod.Get, Sanctions);
+
+        // Act
+        (await _factory.Services.GetRequiredService<IEnforcementStore>().AppendAsync(ban, Ct)).ShouldBe(WriteOutcome.Created);
+        using HttpResponseMessage read = await banned.SendAsync(HttpMethod.Get, Sanctions);
+        using HttpResponseMessage write = await banned.SendAsync(HttpMethod.Post, Sanctions, new { network = "203.0.113.0/24", action = "block", reason_code = "abuse.test", duration_minutes = 60 });
+        JsonObject account = await TestAgent.Json(await banned.SendAsync(HttpMethod.Get, "/v1/owners/me"));
+        using HttpResponseMessage unaffected = await other.SendAsync(HttpMethod.Get, Sanctions);
+        _factory.Clock.Advance(TimeSpan.FromDays(2));
+        (await banned.SignInAsync()).StatusCode.ShouldBe(HttpStatusCode.OK);
+        using HttpResponseMessage afterTheBan = await banned.SendAsync(HttpMethod.Get, Sanctions);
+
+        // Assert
+        before.StatusCode.ShouldBe(HttpStatusCode.OK);
+        read.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        write.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        ((bool)account["is_moderator"]!).ShouldBeFalse("the account page offers moderation only to someone who can use it");
+        (await _factory.Services.GetRequiredService<IModeratorStore>().GetAsync(Id(banned), Ct)).ShouldNotBeNull("the role row is the operator's to remove");
+        unaffected.StatusCode.ShouldBe(HttpStatusCode.OK);
+        afterTheBan.StatusCode.ShouldBe(HttpStatusCode.OK, "the ban ended; the operator did not revoke the role");
+    }
+
+    [Fact]
     public async Task GivenAnOwner_WhenTheyAskForTheRoleInEveryRequestTheyCanMake_ThenNothingGrantsIt()
     {
         // Arrange

@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Application.Features.Moderators;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 
@@ -32,14 +33,15 @@ public sealed class SessionOwnerAuthenticator(OwnerSessions sessions) : IOwnerAu
 }
 
 /// <summary>
-/// A moderator is a signed-in owner whose account holds the moderator role (<see cref="IModeratorStore"/>). Both
-/// are read on every request, so signing out, or an operator revoking the role, takes effect at once.
+/// A moderator is a signed-in owner whose account holds the moderator role (<see cref="IModeratorStore"/>) and
+/// is not banned (<see cref="ModeratorRole"/>). Session, role and standing are read on every request, so signing
+/// out, an operator revoking the role, or a ban on the owner takes effect at once.
 /// </summary>
-public sealed class SessionModeratorAuthenticator(OwnerSessions sessions, IModeratorStore moderators) : IModeratorAuthenticator
+public sealed class SessionModeratorAuthenticator(OwnerSessions sessions, IModeratorStore moderators, IEnforcementStore enforcement, TimeProvider timeProvider) : IModeratorAuthenticator
 {
     public async Task<QxId?> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken) =>
         await sessions.AuthenticateAsync(context, cancellationToken) is { } session
-        && await moderators.GetAsync(session.OwnerId, cancellationToken) is not null
+        && await ModeratorRole.IsActiveAsync(moderators, enforcement, session.OwnerId, timeProvider.GetUtcNow(), cancellationToken)
             ? session.OwnerId
             : null;
 }

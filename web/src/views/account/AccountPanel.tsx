@@ -138,6 +138,10 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
                 <span className="mono">{sanction.step}</span> on <span className="mono">{sanction.subject}</span>, reason <span className="mono">{sanction.reason_code}</span>, from{" "}
                 {day.format(new Date(sanction.starts_at))}. Appeal: {sanction.appeal}.
               </span>
+              {/* A moderator decides an appeal by these two references; the person appealing can quote them. */}
+              <span className={styles.note}>
+                Action ID <span className="mono" data-action-id>{sanction.action_id}</span>
+              </span>
               {sanction.appeal === "None" && sanction.step !== "Notice" ? (
                 <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.appeal(sanction.subject, sanction.action_id))}>
                   Appeal
