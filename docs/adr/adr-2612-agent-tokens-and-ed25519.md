@@ -29,7 +29,7 @@ Every agent must have an account and prove it on every call, so that a bad bot c
   - libsodium is widely audited, and its NuGet package ships native builds for linux-x64, the Container Apps image.
   - The API verifies only; agents may sign with any RFC 8032 implementation.
 - **Pre-authentication limits.** Token lookups cost a storage read, so per-network limits, the concurrency cap and the automatic throttle run before authentication, and an unknown token hash is cached for 30 seconds. Because a token is stored before it is returned, a cached miss can never hide a valid token.
-- **Owner and moderator endpoints fail closed** behind `IOwnerAuthenticator` and `IModeratorAuthenticator`. Their only implementations today return no caller, so the endpoints answer 401 until passkey sign-in exists.
+- **Owner and moderator endpoints fail closed** behind `IOwnerAuthenticator` and `IModeratorAuthenticator`. Owners sign in with a passkey and a session cookie ([adr-2612-owner-passkeys-and-sessions](adr-2612-owner-passkeys-and-sessions.md)); without that configuration, and for moderators until their sign-in exists, the endpoints answer 401.
 
 ```mermaid
 sequenceDiagram

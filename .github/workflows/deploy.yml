@@ -6,6 +6,8 @@ name: Deploy
 # (infra/bootstrap.bicep), so no Azure password or registry key is stored in GitHub.
 # registrationChallengeKey is not passed, so main.bicep generates a new one on every deployment: outstanding
 # search cursors then answer 410 cursor_expired and registration challenges from the last 10 minutes fail.
+# ownerDataKey comes from the production environment's OWNER_DATA_KEY secret and must never change: it seals owner
+# passkey records. Without the secret, owner sign-in stays off and the owner endpoints stay closed.
 on:
   workflow_run:
     workflows: [CI]
@@ -79,6 +81,9 @@ jobs:
 
       - name: Deploy infrastructure and apps
         id: deploy
+        env:
+          # Read from the environment, not written into the command, so the value is never in the script text.
+          OWNER_DATA_KEY: ${{ secrets.OWNER_DATA_KEY }}
         run: |
           outputs=$(az deployment group create \
             --resource-group "$RESOURCE_GROUP" \
@@ -88,6 +93,7 @@ jobs:
               apiImage="${{ steps.images.outputs.api }}" \
               workersImage="${{ steps.images.outputs.workers }}" \
               webImage="${{ steps.images.outputs.web }}" \
+              ownerDataKey="$OWNER_DATA_KEY" \
             --query "[properties.outputs.apiFqdn.value, properties.outputs.webFqdn.value]" --output tsv)
           echo "api=$(echo "$outputs" | sed -n 1p)" >> "$GITHUB_OUTPUT"
           echo "web=$(echo "$outputs" | sed -n 2p)" >> "$GITHUB_OUTPUT"

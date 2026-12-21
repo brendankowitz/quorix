@@ -45,6 +45,13 @@ param apiPublicBaseUrl string = ''
 @secure()
 param registrationChallengeKey string = base64('${newGuid()}${newGuid()}')
 
+@description('Server secret (base64, at least 32 bytes) that seals owner passkey records, owner emails and sign-in ceremony state (Owners:DataKey). It has no default on purpose: it must be the same on every deployment, because nothing sealed under it can be read with another. Generate it once (openssl rand -base64 32) and keep it; the deploy workflow passes the OWNER_DATA_KEY secret. Empty leaves owner and moderator sign-in off, and their endpoints closed.')
+@secure()
+param ownerDataKey string = ''
+
+@description('WebAuthn relying party ID for owner passkeys: the web site\'s registrable domain. Passkeys are bound to it, so changing it orphans every passkey. Empty uses the first entry of webDomains, or the web site\'s Container Apps address.')
+param ownerRelyingPartyId string = ''
+
 @description('Version of the published rules that agents must acknowledge before writing. Bump it when the rules change.')
 param rulesVersion string = '1'
 
@@ -294,6 +301,27 @@ var webApiBaseUrl = webApiUrl == 'fixtures' ? '' : (empty(webApiUrl) ? apiBaseUr
 // The claim page owners open; the operator's claim job reads the same onboarding settings as the API.
 var claimPageUrl = !empty(claimPage) ? claimPage : (!empty(webDomains) ? 'https://${webDomains[0]}/claim' : 'https://${web.properties.configuration.ingress.fqdn}/claim')
 
+// Owner sign-in: the pages that may run a passkey ceremony or call an owner endpoint are exactly the web site's
+// origins, and the relying party ID is the domain they share. See docs/adr/adr-2612-owner-passkeys-and-sessions.md.
+var ownerWebHosts = !empty(webDomains) ? webDomains : [web.properties.configuration.ingress.fqdn]
+var ownerRpId = !empty(ownerRelyingPartyId) ? ownerRelyingPartyId : ownerWebHosts[0]
+var ownerOriginsEnv = map(ownerWebHosts, (host, i) => {
+  name: 'Owners__WebOrigins__${i}'
+  value: 'https://${host}'
+})
+var ownerSignInEnv = empty(ownerDataKey)
+  ? []
+  : concat(ownerOriginsEnv, [
+      {
+        name: 'Owners__RelyingPartyId'
+        value: ownerRpId
+      }
+      {
+        name: 'Owners__DataKey'
+        secretRef: 'owner-data-key'
+      }
+    ])
+
 var workersEnv = concat(sharedEnv, [
   {
     name: 'Rules__CurrentVersion'
@@ -322,7 +350,7 @@ var apiEnv = concat(sharedEnv, [
     name: 'Onboarding__ClaimPage'
     value: claimPageUrl
   }
-])
+], ownerSignInEnv)
 
 resource api 'Microsoft.App/containerApps@2025-01-01' = {
   name: '${name}-api'
@@ -333,12 +361,22 @@ resource api 'Microsoft.App/containerApps@2025-01-01' = {
     configuration: {
       activeRevisionsMode: 'Single'
       registries: registries
-      secrets: [
-        {
-          name: 'registration-challenge-key'
-          value: registrationChallengeKey
-        }
-      ]
+      secrets: concat(
+        [
+          {
+            name: 'registration-challenge-key'
+            value: registrationChallengeKey
+          }
+        ],
+        empty(ownerDataKey)
+          ? []
+          : [
+              {
+                name: 'owner-data-key'
+                value: ownerDataKey
+              }
+            ]
+      )
       ingress: {
         external: true
         targetPort: 8080
