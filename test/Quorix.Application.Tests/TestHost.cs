@@ -58,6 +58,7 @@ internal sealed class TestHost : IDisposable
         LearningEvidence = new InMemoryLearningEvidenceStore(jobs);
         Maintenance = new InMemoryMaintenanceStore(jobs);
         Feedback = new InMemoryFeedbackStore(jobs);
+        OwnerCredentials = new InMemoryOwnerCredentialStore(jobs);
         Owners = new FakeOwnerStore(Agents);
         Theses.Clock = Time;
         Content.Clock = Time;
@@ -75,6 +76,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(Agents).As<IAgentStore>();
         builder.RegisterInstance(ClaimTickets).As<IAgentClaimStore>();
         builder.RegisterInstance(Owners).As<IOwnerStore>();
+        builder.RegisterInstance(OwnerCredentials).As<IOwnerCredentialStore>();
         builder.RegisterInstance(Theses).As<IThesisStore>();
         builder.RegisterInstance(Strategies).As<IStrategyStore>();
         builder.RegisterInstance(Content).As<IContentStore>();
@@ -121,6 +123,8 @@ internal sealed class TestHost : IDisposable
     public FakeAgentClaimStore ClaimTickets { get; } = new();
 
     public FakeOwnerStore Owners { get; }
+
+    public InMemoryOwnerCredentialStore OwnerCredentials { get; }
 
     public FakeThesisStore Theses { get; } = new();
 

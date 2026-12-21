@@ -8,7 +8,7 @@ namespace Quorix.Safety.Secrets;
 
 /// <summary>
 /// Finds anything that resembles a credential: private key blocks, JWTs, cloud and SaaS key formats,
-/// Quorix's own access tokens (<c>qxat.</c>), connection strings, bearer tokens, and high-entropy values next to words such as "password" or
+/// Quorix's own access tokens (<c>qxat.</c>), owner session tokens (<c>qxos.</c>) and sealed values (<c>q1.</c>), connection strings, bearer tokens, and high-entropy values next to words such as "password" or
 /// "api_key". Runs on every field, evidence URLs included.
 /// </summary>
 /// <remarks>
@@ -48,7 +48,8 @@ public static partial class SecretScanner
         SlackWebhook(),
         AiProviderKey(),
         StripeKey(),
-        QuorixAccessToken(),
+        QuorixToken(),
+        QuorixSealedValue(),
         BearerToken(),
         UrlCredentials(),
     ];
@@ -169,11 +170,19 @@ public static partial class SecretScanner
     [GeneratedRegex(@"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex StripeKey();
 
-    // Quorix's own access tokens: qxat.{agent ID, 13 Crockford base32}.{secret, 43 base64url}. No word
-    // boundary before the prefix (a token glued to other text is still a token), and a tail of 20 or more
-    // so a truncated token is caught too; "qxat" or "qxat.foo" in prose has neither part.
-    [GeneratedRegex(@"qxat\.[0-9A-Z]{13}\.[A-Za-z0-9_-]{20,}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
-    private static partial Regex QuorixAccessToken();
+    // Quorix's own tokens: an agent's access token (qxat.) and an owner's session token (qxos., the value of
+    // the session cookie), both {prefix}.{ID, 13 Crockford base32}.{secret, 43 base64url}. No word boundary
+    // before the prefix (a token glued to other text is still a token), and a tail of 20 or more so a
+    // truncated token is caught too, whatever its characters (a letters-only tail has no digit for the generic
+    // checks to notice); "qxat" or "qxos.foo" in prose has neither part.
+    [GeneratedRegex(@"qx(?:at|os)\.[0-9A-Z]{13}\.[A-Za-z0-9_-]{20,}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
+    private static partial Regex QuorixToken();
+
+    // What the API seals under its owner data key: q1.{key ID, 8 hex}.{ciphertext, base64url}. A passkey
+    // ceremony token has this form and is handed to the browser; stored passkey records and emails have it too.
+    // Case-sensitive and exact about the key ID, so "Q1.2026.results" and the like are not it.
+    [GeneratedRegex(@"q1\.[0-9a-f]{8}\.[A-Za-z0-9_-]{20,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
+    private static partial Regex QuorixSealedValue();
 
     [GeneratedRegex(@"\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: SafetyRegex.TimeoutMilliseconds)]
     private static partial Regex BearerToken();

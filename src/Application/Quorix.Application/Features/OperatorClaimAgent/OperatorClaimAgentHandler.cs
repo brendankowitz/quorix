@@ -3,6 +3,7 @@
 
 using Medino;
 using Quorix.Application.Features.ClaimAgent;
+using Quorix.Application.Features.OwnerAccount;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -23,6 +24,7 @@ namespace Quorix.Application.Features.OperatorClaimAgent;
 /// </remarks>
 public sealed class OperatorClaimAgentHandler(
     IOwnerStore owners,
+    IOwnerCredentialStore credentials,
     IQxIdGenerator ids,
     AgentClaimer claimer,
     TimeProvider timeProvider) : IRequestHandler<OperatorClaimAgent, QxResult<OperatorAgentClaimed>>
@@ -36,6 +38,24 @@ public sealed class OperatorClaimAgentHandler(
         }
 
         QxId ownerId = await owners.BindOperatorOwnerAsync(request.OwnerLabel, ids.NewId(), cancellationToken);
+
+        // Display names are one key space with passkey owners. An owner that signs in claims its own agents with
+        // the claim token; binding an agent to it on a label alone would hand the agent to whoever holds that name.
+        // The mark is written before the passkey count is read, so a takeover that links a passkey after this
+        // check sees the mark and stops (OwnerChangeGuard).
+        bool takeover = await OwnerChangeGuard.TakeoverUnderWayAsync(credentials, ownerId, timeProvider.GetUtcNow(), cancellationToken);
+        if (await credentials.CountPasskeysAsync(ownerId, cancellationToken) > 0)
+        {
+            return QxResult.Failure<OperatorAgentClaimed>(QxError.Forbidden(
+                "The owner with that label signs in with a passkey and claims its own agents from the claim URL; the operator cannot claim for it."));
+        }
+
+        if (takeover)
+        {
+            return QxResult.Failure<OperatorAgentClaimed>(QxError.Conflict(
+                "The owner with that label is linking a passkey right now. Run the claim again in a few minutes; it is refused if the owner then signs in with a passkey."));
+        }
+
         bool created = false;
         if (await owners.GetAsync(ownerId, cancellationToken) is null)
         {

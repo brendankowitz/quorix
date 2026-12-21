@@ -50,6 +50,22 @@ internal sealed class FakeOwnerStore : IOwnerStore
         }
     }
 
+    public Task<QxId?> FindOperatorOwnerAsync(OperatorOwnerLabel label, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_operatorKeys.TryGetValue(label.Key, out QxId owner) ? owner : (QxId?)null);
+        }
+    }
+
+    public Task<IReadOnlyList<QxId>> ListAgentSlotsAsync(QxId ownerId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<QxId>>([.. _slotRows.Where(r => r.Owner == ownerId).Select(r => r.Agent).Order()]);
+        }
+    }
+
     // Mirrors the storage contract: a row per (owner, agent) plus a counter, changed together.
     public Task<bool> TryReserveAgentSlotAsync(QxId ownerId, QxId agentId, int maxSlots, CancellationToken cancellationToken)
     {

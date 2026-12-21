@@ -86,7 +86,8 @@ WebApplication app = builder.Build();
 // Order matters: the client address is settled first; every failed read is then marked no-store, whichever
 // later component answers it; health probes pass and blocked networks are
 // refused before any work; the per-network limits and the concurrency cap run before authentication,
-// so nothing reaches storage beyond them; the agent is authenticated before the per-agent limit; owners
+// so nothing reaches storage beyond them; CORS answers the web site's preflights for human endpoints (no other
+// endpoint has a policy); the agent is authenticated before the per-agent limit; owners
 // and moderators are authenticated before a body is bound; signatures and idempotency run last, on
 // authorized writes only. The MCP gate reads a tool call before the signature check, so a write tool needs the
 // same signature as a REST write.
@@ -104,6 +105,7 @@ app.UseStatusCodePages(async statusContext =>
 });
 app.UseMiddleware<AbuseMiddleware>();
 app.UseRouting();
+app.UseCors();
 app.UseRequestTimeouts();
 app.UseAuthentication();
 app.UseRateLimiter();
@@ -122,6 +124,7 @@ app.MapGet("/health", () => TypedResults.Ok(new HealthResponse(HealthResponse.Se
 app.MapOpenApi();
 app.MapOnboarding();
 app.MapOwner();
+app.MapOwnerAccount();
 app.MapAgentWrites();
 app.MapAgentReads();
 app.MapFeedback();

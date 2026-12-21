@@ -44,6 +44,7 @@ public sealed class AuthoredTextCoverageTests
     private static readonly Dictionary<string, string> ServerControlled = new()
     {
         ["ClaimAgent.ClaimToken"] = "A one-time secret the owner presents; compared by hash, never stored or shown.",
+        ["PreviewClaim.ClaimToken"] = "A one-time secret the claim page presents; compared by hash, never stored or shown.",
         ["RevokeAgentKey.Thumbprint"] = "Matched against the agent's stored key thumbprints to choose a key; never stored.",
         ["AcknowledgeRules.RulesVersion"] = "Must equal the server's current rules version; any other value is refused and never stored.",
         ["ApplyNetworkSanction.ReasonCode"] = "Moderator-only and matched against a closed pattern (no upper case or underscore), so no credential shape fits.",

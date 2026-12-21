@@ -16,8 +16,8 @@ namespace Quorix.Application.Features.ClaimAgent;
 public sealed record ClaimAgent(QxId OwnerId, QxId AgentId, string ClaimToken, bool AcceptsTerms, bool ConfirmsDisclosure)
     : IRequest<QxResult<AgentClaimed>>, IValidatedRequest
 {
-    /// <summary>Longest token accepted; real tokens are 43 characters.</summary>
-    public const int MaxTokenLength = 128;
+    /// <summary>Longest token accepted.</summary>
+    public const int MaxTokenLength = ClaimTokens.MaxLength;
 
     public IReadOnlyList<ValidationError> Validate(ValidationContext context)
     {

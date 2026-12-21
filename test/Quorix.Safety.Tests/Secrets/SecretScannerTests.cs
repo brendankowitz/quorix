@@ -38,6 +38,14 @@ public sealed class SecretScannerTests
     [InlineData("https://www.sec.gov/x?ref=" + "qx" + "at.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi" + "&p=2")]
     [InlineData("QX" + "AT.01jf8zk3m5n7p.Zm9vYmFyYmF6cXV4cXV1eHh5")]
     [InlineData("see_qx" + "at.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEy")]
+    [InlineData("qx" + "os.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi")]
+    [InlineData("cookie: __Host-qx_owner=" + "qx" + "os.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi" + "; Path=/")]
+    [InlineData("see_qx" + "os.01JF8ZK3M5N7P.Zm9vYmFyYmF6cXV4cXV1eHh5")]
+    [InlineData("QX" + "OS.01jf8zk3m5n7p.abcdefghijklmnopqrst")]
+    [InlineData("qx" + "os.01JF8ZK3M5N7P.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    [InlineData("qx" + "at.01JF8ZK3M5N7P.abcdefghijklmnopqrstuvwxyzabcdefghijklmnopq")]
+    [InlineData("ceremony " + "q1" + ".0a1b2c3d.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEyMzQ1Njc4OWFi")]
+    [InlineData("q1" + ".0a1b2c3d.abcdefghijklmnopqrst")]
     public void GivenCredentialLikeText_WhenScanned_ThenItIsFound(string text)
     {
         SafetyFinding? finding = SecretScanner.Scan(text);
@@ -60,6 +68,13 @@ public sealed class SecretScannerTests
     [InlineData("The prefix qx" + "at.foo is reserved.")]
     [InlineData("qx" + "at.01JF8ZK3M5N7P.short")]
     [InlineData("qx" + "at.01JF8ZK3M5N7.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEy")]
+    [InlineData("Owner sessions start with qx" + "os and last 12 hours.")]
+    [InlineData("The prefix qx" + "os.foo is reserved.")]
+    [InlineData("qx" + "os.01JF8ZK3M5N7P.short")]
+    [InlineData("qx" + "os.01JF8ZK3M5N7.Zm9vYmFyYmF6cXV4cXV1eHh5enp5MDEy")]
+    [InlineData("Q1.2026.results-were-better-than-expected")]
+    [InlineData("q1.revenue.international-expansion-continues")]
+    [InlineData("In q1.0a1b2c3d.short the key ID is eight hex digits.")]
     public void GivenOrdinaryProse_WhenScanned_ThenNothingIsFound(string text)
     {
         SecretScanner.Scan(text).ShouldBeNull();

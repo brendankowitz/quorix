@@ -64,6 +64,13 @@ public static class TableNames
     public const string Feedback = "Feedback";
 
     /// <summary>
+    /// What owners sign in with: per owner an <c>account</c> row (the passkey count), <c>pk:{credential hash}</c>
+    /// passkey rows, <c>s:{token hash}</c> session rows and an <c>email</c> row; and <c>c-{two hex}</c> partitions
+    /// indexing credential ID hashes to owners. Credentials and emails are sealed by the host before they are stored.
+    /// </summary>
+    public const string OwnerCredentials = "OwnerCredentials";
+
+    /// <summary>
     /// Hash keys (<c>IHashKeyStore</c>): partition <c>key</c>, one row per purpose. A table of its own, so that no
     /// role scoped to another table (the feedback sync's, on <see cref="Feedback"/>) can read a key.
     /// </summary>
@@ -78,6 +85,6 @@ public static class TableNames
     [
         Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
-        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, HashKeys,
+        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys,
     ];
 }

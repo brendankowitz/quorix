@@ -46,6 +46,8 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required IAccessTokenStore AccessTokens { get; init; }
 
+    public required IOwnerCredentialStore OwnerCredentials { get; init; }
+
     public required IUseOnceStore UseOnce { get; init; }
 
     public required IIdempotencyStore Idempotency { get; init; }

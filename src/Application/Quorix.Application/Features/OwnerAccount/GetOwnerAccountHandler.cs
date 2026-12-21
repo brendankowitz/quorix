@@ -1,0 +1,37 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Medino;
+using Quorix.Application.Results;
+using Quorix.Application.Standing;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Features.OwnerAccount;
+
+/// <summary>Reads the owner, its agents (an owner holds a handful) and the enforcement history of each.</summary>
+public sealed class GetOwnerAccountHandler(IOwnerStore owners, IAgentStore agents, IEnforcementStore enforcement) : IRequestHandler<GetOwnerAccount, QxResult<OwnerAccountView>>
+{
+    public async Task<QxResult<OwnerAccountView>> HandleAsync(GetOwnerAccount request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (await owners.GetAsync(request.OwnerId, cancellationToken) is not { Value: { } owner })
+        {
+            return QxResult.Failure<OwnerAccountView>(QxError.NotFound("This owner no longer exists."));
+        }
+
+        IReadOnlyList<Agent> mine = await OwnerAgents.ReadAllAsync(owners, agents, request.OwnerId, cancellationToken);
+
+        List<EnforcementAction> sanctions = [.. await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, owner.Id), cancellationToken)];
+        foreach (Agent agent in mine)
+        {
+            sanctions.AddRange(await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken));
+        }
+
+        return QxResult.Success(new OwnerAccountView(
+            owner,
+            [.. mine],
+            [.. sanctions.OrderByDescending(s => s.Id)]));
+    }
+}

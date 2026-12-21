@@ -27,6 +27,9 @@ public interface IOwnerStore
     /// </summary>
     Task<QxId> BindOperatorOwnerAsync(OperatorOwnerLabel label, QxId ownerId, CancellationToken cancellationToken);
 
+    /// <summary>The owner <paramref name="label"/>'s key is bound to, or null when no owner has that name.</summary>
+    Task<QxId?> FindOperatorOwnerAsync(OperatorOwnerLabel label, CancellationToken cancellationToken);
+
     /// <summary>IDs of the owner's agents.</summary>
     Task<Page<QxId>> ListAgentsAsync(QxId ownerId, int limit, string? continuationToken, CancellationToken cancellationToken);
 
@@ -46,4 +49,11 @@ public interface IOwnerStore
     /// agent's row and decrements the counter under If-Match. Idempotent: no row, no change.
     /// </summary>
     Task ReleaseAgentSlotAsync(QxId ownerId, QxId agentId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The agents that hold one of the owner's slots. A claim reserves the slot before it records the owner on the
+    /// agent, so this names every agent bound to the owner by a claim, and any whose claim stopped part way, even
+    /// when the row <see cref="ListAgentsAsync"/> reads was never written.
+    /// </summary>
+    Task<IReadOnlyList<QxId>> ListAgentSlotsAsync(QxId ownerId, CancellationToken cancellationToken);
 }

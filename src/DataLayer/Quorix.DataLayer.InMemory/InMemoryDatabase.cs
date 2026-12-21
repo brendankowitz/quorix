@@ -140,6 +140,22 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<(UseOnceKind Kind, QxId? Agent, ContentHash Value), DateTimeOffset> UseOnce { get; } = [];
 
+    /// <summary>Owners' passkeys by credential ID hash, which is unique across owners.</summary>
+    internal Dictionary<ContentHash, (OwnerPasskey Passkey, VersionToken Token)> OwnerPasskeys { get; } = [];
+
+    /// <summary>The owner each credential ID hash was first stored for. Never removed: a credential ID stays its first owner's.</summary>
+    internal Dictionary<ContentHash, QxId> OwnerCredentialIndex { get; } = [];
+
+    internal Dictionary<(QxId Owner, OwnerChange Change), DateTimeOffset> OwnerChanges { get; } = [];
+
+    internal Dictionary<(QxId Owner, ContentHash Token), OwnerSession> OwnerSessions { get; } = [];
+
+    /// <summary>Each owner's session generation, once advanced.</summary>
+    internal Dictionary<QxId, Guid> OwnerSessionGenerations { get; } = [];
+
+    /// <summary>Owners' sealed contact emails.</summary>
+    internal Dictionary<QxId, string> OwnerEmails { get; } = [];
+
     internal Dictionary<(QxId Agent, ContentHash Key), (IdempotencyRecord Record, VersionToken Token)> Idempotency { get; } = [];
 
     internal Dictionary<QxId, NetworkSanction> NetworkSanctions { get; } = [];

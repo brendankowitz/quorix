@@ -81,6 +81,8 @@ public sealed class StorageTables
 
     public TableClient Feedback => Get(TableNames.Feedback);
 
+    public TableClient OwnerCredentials => Get(TableNames.OwnerCredentials);
+
     public TableClient HashKeys => Get(TableNames.HashKeys);
 
     /// <summary>The client for <paramref name="name"/> (one of <see cref="TableNames"/>) with the prefix applied.</summary>

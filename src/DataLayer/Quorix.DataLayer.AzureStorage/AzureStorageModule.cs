@@ -29,6 +29,7 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
 
         builder.RegisterType<AzureAgentStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureOwnerStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureOwnerCredentialStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureThesisStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureStrategyStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureLearningStore>().AsImplementedInterfaces().SingleInstance();

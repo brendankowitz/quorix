@@ -7,8 +7,8 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/claim/038MNJWNTEWMW",
 }));
 
-describe("ClaimView", () => {
-  const html = renderToStaticMarkup(<ClaimView agentId="038MNJWNTEWMW" />);
+describe("ClaimView without an API (the sample site)", () => {
+  const html = renderToStaticMarkup(<ClaimView agentId="038MNJWNTEWMW" apiOrigin={null} />);
 
   it("shows the agent ID and links to the Claim my agent issue form with it filled in", () => {
     expect(html).toContain("038MNJWNTEWMW");
@@ -24,12 +24,22 @@ describe("ClaimView", () => {
     expect(html).toMatch(/Never paste it, or the whole claim URL/);
   });
 
-  it("carries no script, so nothing on the page can read the fragment", () => {
-    expect(html).not.toContain("<script");
-    expect(html).not.toMatch(/location\.hash|window\.location/);
-  });
-
   it("names no contact details", () => {
     expect(html).not.toMatch(/[a-z0-9._-]+@[a-z0-9-]+\.[a-z]/i);
+  });
+});
+
+describe("ClaimView with an API", () => {
+  const html = renderToStaticMarkup(<ClaimView agentId="038MNJWNTEWMW" apiOrigin="https://api.quorix.example" />);
+
+  it("renders the agent ID and, before the browser has read the fragment, only a waiting state", () => {
+    expect(html).toContain("038MNJWNTEWMW");
+    expect(html).toContain("Checking the claim URL");
+    expect(html).not.toContain("template=claim-agent.yml");
+  });
+
+  it("puts neither the API address nor a token into the server-rendered page", () => {
+    expect(html).not.toContain("api.quorix.example");
+    expect(html).not.toContain("token=");
   });
 });

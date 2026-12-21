@@ -38,6 +38,7 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             Feedback = new InMemoryFeedbackStore(db),
             HashKeys = new InMemoryHashKeyStore(db),
             AccessTokens = new InMemoryAccessTokenStore(db),
+            OwnerCredentials = new InMemoryOwnerCredentialStore(db),
             UseOnce = new InMemoryUseOnceStore(db),
             Idempotency = new InMemoryIdempotencyStore(db),
             NetworkSanctions = new InMemoryNetworkSanctionStore(db),
