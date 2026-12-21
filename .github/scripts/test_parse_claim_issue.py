@@ -223,6 +223,36 @@ class TrailerTests(unittest.TestCase):
         # Spaces and tabs are blank, as in Markdown.
         self.assertIsNotNone(p.parse(form() + "\n \t\n---\nfooter")[0])
 
+    def test_given_an_indented_trailer_line_then_it_is_refused_because_it_would_join_the_confirmation(self):
+        # Indented after the blank line, the text continues the checked list item (four spaces: a code block in it).
+        for trailer in (
+            "\n\n  I do not accept the terms.",
+            "\n\n    I do not accept the terms.",
+            "\n\n\tI do not accept the terms.",
+            "\n\n \tI do not accept the terms.",
+            FOOTER + "\n  I do not accept the terms.",
+            "\n\n---\n\n   I do not accept the terms.",
+        ):
+            with self.subTest(trailer=trailer):
+                self.assert_refused(trailer, p.TRAILER_INDENTED)
+
+    def test_given_a_list_marker_in_the_trailer_then_it_is_refused_because_it_would_add_to_the_confirmation(self):
+        for trailer in (
+            "\n\n- I do not accept the terms.",
+            "\n\n+ I do not accept the terms.",
+            "\n\n* I do not accept the terms.",
+            "\n\n1. I withdraw.",
+            "\n\n2) I withdraw.",
+            FOOTER + "\n- I withdraw.",
+        ):
+            with self.subTest(trailer=trailer):
+                self.assert_refused(trailer, p.TRAILER_LIST)
+
+    def test_given_an_unindented_paragraph_after_the_blank_line_then_it_is_accepted_as_outside_the_list(self):
+        for trailer in ("\n\nNote from the owner.", "\n\n-dash first is text", "\n\n1.5 percent is text", "\n\n*emphasis* first"):
+            with self.subTest(trailer=trailer):
+                self.assertIsNotNone(p.parse(form() + trailer)[0])
+
     def test_given_characters_outside_the_allowlist_in_the_trailer_then_they_are_refused(self):
         for trailer in ("\n\ncc @maintainer", "\n\n$x$", "\n\nTab\there", "\n\nCaf\u00e9", "\n\nzero\u200bwidth"):
             with self.subTest(trailer=trailer):

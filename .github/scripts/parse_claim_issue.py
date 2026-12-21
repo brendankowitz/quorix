@@ -6,8 +6,9 @@ structure GitHub renders for the form is accepted: its four `### ` headings, onc
 followed by its one value. A body with anything that can hide text from a reader of the rendered issue (an HTML
 comment or other markup, a code fence, another heading, an indented or extra line) is refused, so the values parsed
 are the values a maintainer saw when they approved. The one allowance is a trailer after the fourth value, such as
-the footer some clients append ("---" and a line of text with a link): it must follow a blank line and pass an
-allowlist of plain characters and inline links, so it can neither restyle the form nor hide a field.
+the footer some clients append ("---" and a line of text with a link): it must follow a blank line, start every
+line at the margin without a list marker (so nothing joins the confirmation list item), and pass an allowlist of
+plain characters and inline links, so it can neither restyle the form nor hide or change a field.
 
 Writes `valid` (true or false) and, when valid, `agent_id` and `owner_label`; when not valid, `reason`, a fixed
 sentence that names the rule that failed and never quotes the body. The log gets one line: the validated agent ID, or that the form is not valid.
@@ -47,6 +48,10 @@ HIDING = re.compile(r"<|>|```|~~~|^\s*#|^\s*(=+|-+)\s*$|&|\\", re.MULTILINE)
 # start a heading, block, comment, reference definition, mention or code span.
 TRAILER_PLAIN = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,;:!?'\"()/*_+=%{}^-")
 TRAILER_LINK = re.compile(r"(?<!!)\[[A-Za-z0-9 .,;:!?'\"()/*_+=%{}^-]+\]\(https://[A-Za-z0-9./_%?=:+-]+\)")
+# A list marker at the start of a line: -, + or * then a space or the line's end, or up to nine digits and . or ).
+# After the blank line it adds an item to the list the confirmation is in, so it would read as part of the form.
+TRAILER_LIST_MARKER = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])(?: |$)")
+
 # A line of only -, =, * or _ (and spaces) is a setext underline or a thematic break. Checked with sets, not a
 # regex: a pattern with two repetitions over the same characters backtracks quadratically on a long line.
 RULE_MARKS = frozenset("-=*_")
@@ -88,6 +93,14 @@ TRAILER_REFERENCE_REASON = (
     "Text after the owner confirmation may use square brackets only in a link written as [text](https://...), on"
     " one line; no images, reference links or reference definitions."
 )
+TRAILER_INDENTED = (
+    "Text after the owner confirmation must start at the margin: a line indented with a space or tab joins the"
+    " confirmation above it, or shows as code."
+)
+TRAILER_LIST = (
+    "Text after the owner confirmation must not start a line with a list marker (-, + or * and a space, or a number"
+    " and a full stop or closing parenthesis): it would add an item to the confirmation."
+)
 TRAILER_CHARACTERS = (
     "Text after the owner confirmation may hold only plain ASCII letters, digits, spaces and common punctuation; remove"
     " any other character, such as @, $, a tab or a non-ASCII character."
@@ -96,7 +109,7 @@ TRAILER_CHARACTERS = (
 # Every reason fields() can give, for tests and callers that need to tell a structural refusal from a value check.
 FORM_REASONS = (
     BODY_TOO_LONG, FORM_ORDER, FORM_START, VALUE_SHAPE, TRAILER_SEPARATED, TRAILER_HEADINGS, TRAILER_MARKUP_REASON,
-    TRAILER_FENCE_REASON, TRAILER_REFERENCE_REASON, TRAILER_CHARACTERS,
+    TRAILER_FENCE_REASON, TRAILER_REFERENCE_REASON, TRAILER_INDENTED, TRAILER_LIST, TRAILER_CHARACTERS,
 )
 
 
@@ -143,6 +156,13 @@ def trailer_reason(trailer: list[str]) -> str | None:
         text = TRAILER_LINK.sub("", line)
         if "[" in text or "]" in text:
             return TRAILER_REFERENCE_REASON
+        # The confirmation is a list item: after a blank line, a line indented by a space or tab continues it (four
+        # or more make a code block), and a list marker adds an item beside it. An unindented line after a blank
+        # line is a new paragraph outside the list, as every line of the client footer is.
+        if line[0] in " \t":
+            return TRAILER_INDENTED
+        if TRAILER_LIST_MARKER.match(line):
+            return TRAILER_LIST
         if not set(text) <= TRAILER_PLAIN:
             return TRAILER_CHARACTERS
     return None
