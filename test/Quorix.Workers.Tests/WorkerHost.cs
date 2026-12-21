@@ -3,10 +3,8 @@
 
 using Autofac;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
-using NSubstitute;
 using Quorix.DataLayer.AzureStorage;
 using Quorix.Workers.Hosting;
 using Quorix.Workers.Jobs;
@@ -69,5 +67,5 @@ internal sealed class WorkerHost : IDisposable
     public void Dispose() => _container.Dispose();
 
     private WorkerReadiness Readiness() =>
-        new(_container, Substitute.For<IHostApplicationLifetime>(), Resolve<ILogger<WorkerReadiness>>());
+        new(_container, Resolve<ILogger<WorkerReadiness>>());
 }
