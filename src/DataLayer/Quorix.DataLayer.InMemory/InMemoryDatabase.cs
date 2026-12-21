@@ -140,6 +140,11 @@ public sealed class InMemoryDatabase
     /// <summary>Owners' passkeys by credential ID hash, which is unique across owners.</summary>
     internal Dictionary<ContentHash, (OwnerPasskey Passkey, VersionToken Token)> OwnerPasskeys { get; } = [];
 
+    /// <summary>The owner each credential ID hash was first stored for. Never removed: a credential ID stays its first owner's.</summary>
+    internal Dictionary<ContentHash, QxId> OwnerCredentialIndex { get; } = [];
+
+    internal Dictionary<(QxId Owner, OwnerChange Change), DateTimeOffset> OwnerChanges { get; } = [];
+
     internal Dictionary<(QxId Owner, ContentHash Token), OwnerSession> OwnerSessions { get; } = [];
 
     /// <summary>Owners' sealed contact emails.</summary>

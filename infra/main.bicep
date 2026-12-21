@@ -45,7 +45,7 @@ param apiPublicBaseUrl string = ''
 @secure()
 param registrationChallengeKey string = base64('${newGuid()}${newGuid()}')
 
-@description('Server secret (base64, at least 32 bytes) that seals owner passkey records, owner emails and sign-in ceremony state (Owners:DataKey). It has no default on purpose: it must be the same on every deployment, because nothing sealed under it can be read with another. Generate it once (openssl rand -base64 32) and keep it; the deploy workflow passes the OWNER_DATA_KEY secret. Empty leaves owner and moderator sign-in off, and their endpoints closed.')
+@description('Server secret (base64, at least 32 bytes) that seals owner passkey records, owner emails and sign-in ceremony state (Owners:DataKey). It has no default on purpose: it must be the same on every deployment, because nothing sealed under it can be read with another. Generate it once (openssl rand -base64 32) and keep it; the deploy workflow passes the OWNER_DATA_KEY secret. Empty leaves owner and moderator sign-in off, and their endpoints closed; the site origins are still configured, so its claim page can read that and offer the operator form.')
 @secure()
 param ownerDataKey string = ''
 
@@ -309,18 +309,26 @@ var ownerOriginsEnv = map(ownerWebHosts, (host, i) => {
   name: 'Owners__WebOrigins__${i}'
   value: 'https://${host}'
 })
-var ownerSignInEnv = empty(ownerDataKey)
-  ? []
-  : concat(ownerOriginsEnv, [
-      {
-        name: 'Owners__RelyingPartyId'
-        value: ownerRpId
-      }
-      {
-        name: 'Owners__DataKey'
-        secretRef: 'owner-data-key'
-      }
-    ])
+// The origins and the relying party ID are set whether or not the data key is: they are not secret, and without
+// them the site's pages could not read the API's answer that sign-in is off (CORS). Sign-in itself stays off
+// until the key is set: every owner endpoint and every session cookie is refused without it.
+var ownerSignInEnv = concat(
+  ownerOriginsEnv,
+  [
+    {
+      name: 'Owners__RelyingPartyId'
+      value: ownerRpId
+    }
+  ],
+  empty(ownerDataKey)
+    ? []
+    : [
+        {
+          name: 'Owners__DataKey'
+          secretRef: 'owner-data-key'
+        }
+      ]
+)
 
 var workersEnv = concat(sharedEnv, [
   {

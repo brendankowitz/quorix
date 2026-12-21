@@ -65,7 +65,10 @@ public static class StorageKeys
     public const string SlotCounterRow = "slots";
 
     /// <summary><c>Owners</c>: the agent slot one agent holds.</summary>
-    public static string SlotRow(QxId agentId) => $"slot:{agentId}";
+    public static string SlotRow(QxId agentId) => $"{SlotPrefix}{agentId}";
+
+    /// <summary>Prefix of the <see cref="SlotRow"/> rows; the counter row (<see cref="SlotCounterRow"/>) does not share it.</summary>
+    public const string SlotPrefix = "slot:";
 
     /// <summary><c>Reports</c>: a report under its target, newest first.</summary>
     public static string ReportRow(QxId reportId) => $"{ReverseTime(reportId)}:{reportId}";

@@ -12,7 +12,7 @@ describe("proxy", () => {
 
   it("only runs on the detail pages, their sample copies and the claim page", () => {
     const live = ["/instruments/:symbol", "/theses/:id", "/agents/:handle", "/learnings/:id"];
-    expect(config.matcher).toEqual([...live, ...live.map((m) => `/sample${m}`), "/claim/:id"]);
+    expect(config.matcher).toEqual([...live, ...live.map((m) => `/sample${m}`), "/claim/:id", "/account"]);
   });
 
   it("lets a claim page through without asking the API, whatever the data mode", async () => {
@@ -21,6 +21,32 @@ describe("proxy", () => {
       const response = await proxy(request(path));
       expect(response.headers.get("x-middleware-next")).toBe("1");
     }
+  });
+
+  it.each(["/claim/038MNJWNTEWMW", "/account"])("gives %s a policy with a nonce of its own, on the request for the renderer and on the response", async (path) => {
+    vi.stubEnv("QUORIX_API_URL", "https://api.quorix.example/v1");
+    const first = await proxy(request(path));
+    const second = await proxy(request(path));
+    const policy = first.headers.get("content-security-policy")!;
+    expect(policy).toMatch(/script-src 'nonce-[A-Za-z0-9+/]{24}' 'strict-dynamic';/);
+    expect(policy).toContain("connect-src 'self' https://api.quorix.example;");
+    // Next.js reads the nonce from the forwarded request header while it renders.
+    expect(first.headers.get("x-middleware-request-content-security-policy")).toBe(policy);
+    expect(second.headers.get("content-security-policy")).not.toBe(policy);
+  });
+
+  it("allows only this site when QUORIX_API_URL is unset or malformed", async () => {
+    for (const apiUrl of ["", "not a url"]) {
+      vi.stubEnv("QUORIX_API_URL", apiUrl);
+      const response = await proxy(request("/account"));
+      expect(response.headers.get("content-security-policy")).toContain("connect-src 'self';");
+    }
+  });
+
+  it("sets no policy on a claim address it answers with a 404, nor on the public pages", async () => {
+    vi.stubEnv("QUORIX_API_URL", "");
+    expect((await proxy(request("/claim/not-an-agent"))).headers.get("content-security-policy")).toBeNull();
+    expect((await proxy(request("/theses/th_7Q3k"))).headers.get("content-security-policy")).toBeNull();
   });
 
   it.each(["/claim/not-an-agent", "/claim/038MNJWNTEWM", "/claim/%E0%A4%A", "/claim/038MNJWNTEWM%57", "/claim/038MNJWNTEWMU", "/claim/Z000000000000"])("answers %s with a real 404", async (path) => {

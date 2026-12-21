@@ -325,18 +325,21 @@ public sealed class OwnerPasskeyTests : IClassFixture<PasskeyApi>
     }
 
     [Fact]
-    public async Task GivenATakenDisplayName_WhenAnotherPersonRegistersIt_ThenItIsRefusedWhateverItsCase()
+    public async Task GivenATakenDisplayName_WhenAnotherPersonStartsRegisteringIt_ThenNoPasskeyOptionsAreIssuedWhateverItsCase()
     {
         // Arrange
         string name = OwnerBrowser.NewName();
         using OwnerBrowser first = await OwnerBrowser.SignedUpAsync(_factory, name);
         using OwnerBrowser second = new(_factory);
 
-        // Act
-        using HttpResponseMessage registered = await second.RegisterAsync(name.ToUpperInvariant());
+        // Act: refused before the browser is asked to create a passkey, so none is left unusable on the device.
+        using HttpResponseMessage options = await second.SendAsync(HttpMethod.Post, "/v1/owners/registration/options", new { display_name = name.ToUpperInvariant() });
+        string body = await options.Content.ReadAsStringAsync(Ct);
 
         // Assert
-        registered.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        options.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        body.ShouldNotContain("public_key");
+        body.ShouldNotContain("ceremony");
         second.Session.ShouldBeNull();
     }
 
