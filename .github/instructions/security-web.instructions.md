@@ -22,8 +22,8 @@ The web app is a public, read-only Next.js site for human readers. It reads the 
 ## Configuration and headers
 
 7. **No secrets client-side.** `QUORIX_API_URL` is read on the server. Flag a `NEXT_PUBLIC_` variable carrying an API key, internal host or token, and any fetch from a `"use client"` component to the API.
-8. **Server fetches stay pinned.** `liveClient` and `existence` call only `${QUORIX_API_URL}/v1/views/...` with a timeout. Flag a fetch whose host or path comes from API data or request input.
-9. **Headers.** The app sets no Content-Security-Policy today. When one is added, check that it forbids inline script without a nonce and limits `connect-src` and `img-src`; do not flag its absence as a vulnerability on its own. Keep `poweredByHeader: false`.
+8. **Server fetches stay pinned.** `liveClient` and `existence` call only `${QUORIX_API_URL}/v1/views/...` with a timeout, and `src/lib/api/rules.ts` only `${QUORIX_API_URL}/v1/rules/current`. Flag a fetch whose host or path comes from API data or request input.
+9. **Headers.** The owner pages (`/claim/<agent ID>`, `/account`, `/moderation`) send a Content-Security-Policy built by `src/lib/ownerPageCsp.ts` and set in `src/proxy.ts`, with a nonce made for the one response. Flag a change that allows inline script without the nonce, `unsafe-eval` outside development, a host in `script-src`, or anything in `connect-src` or `img-src` beyond this site and the API origin; flag an owner page the proxy does not cover. The other pages set no policy; do not flag that as a vulnerability on its own. Keep `poweredByHeader: false`.
 
 ## Protecting readers
 

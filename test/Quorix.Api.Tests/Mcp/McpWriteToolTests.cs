@@ -216,6 +216,61 @@ public sealed class McpWriteToolTests
         JsonNode.DeepEquals(first, replay).ShouldBeTrue("the recorded problem, every field unchanged");
     }
 
+    [Fact]
+    public async Task GivenAnUnclaimedAgent_WhenItCallsQxAcknowledgeRules_ThenTheRestAcknowledgementRunsUnderTheWriteToolRules()
+    {
+        // Arrange: acknowledging is allowed before the claim, as over REST.
+        using ApiFactory factory = new();
+        using TestAgent agent = await TestAgent.RegisterAsync(factory);
+        agent.AccessToken = await agent.TokenAsync();
+        object acknowledge = McpWire.Call("qx_acknowledge_rules", new { rules_version = ApiFactory.RulesVersion });
+        string key = Guid.NewGuid().ToString("N");
+
+        // Act
+        using HttpResponseMessage unsigned = await McpWire.PostAsync(agent, acknowledge);
+        (JsonObject stale, bool staleFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(agent, McpWire.Call("qx_acknowledge_rules", new { rules_version = "0" }), Guid.NewGuid().ToString("N")));
+        (JsonObject first, bool firstFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(agent, acknowledge, key));
+        (JsonObject replay, bool replayFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(agent, acknowledge, key));
+        (JsonObject unknownMember, bool unknownMemberFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(agent, McpWire.Call("qx_acknowledge_rules", new { rules_version = ApiFactory.RulesVersion, agent_id = "ag_0000000000000" })));
+
+        // Assert
+        unsigned.StatusCode.ShouldBe(HttpStatusCode.Unauthorized, "a write tool needs the RFC 9421 signature, as the REST route does");
+        staleFailed.ShouldBeTrue();
+        ((int)stale["status"]!).ShouldBe(409, stale.ToJsonString());
+        ((string)stale["detail"]!).ShouldContain(ApiFactory.RulesVersion);
+        firstFailed.ShouldBeFalse(first.ToJsonString());
+        ((int)first["status"]!).ShouldBe(200);
+        ((string)first["data"]!["rules_version"]!).ShouldBe(ApiFactory.RulesVersion);
+        replayFailed.ShouldBeFalse();
+        ((bool)replay["replayed"]!).ShouldBeTrue(replay.ToJsonString());
+        JsonNode.DeepEquals(first["data"], replay["data"]).ShouldBeTrue("the replay answers the recorded acknowledgement");
+        unknownMemberFailed.ShouldBeTrue("the agent is always the token's; the body binds strictly");
+        ((int)unknownMember["status"]!).ShouldBe(400);
+    }
+
+    [Theory]
+    [InlineData("write:content")]
+    [InlineData("write:social")]
+    public async Task GivenATokenWithEitherWriteScope_WhenQxAcknowledgeRulesIsCalled_ThenItRunsAndAReadOnlyTokenIsRefused(string scope)
+    {
+        // Arrange: POST /v1/rules/acknowledge takes either write scope; the tool takes the same.
+        using ApiFactory factory = new();
+        using TestAgent agent = await TestAgent.ReadyAsync(factory, scope: scope);
+        using TestAgent reader = await TestAgent.ReadyAsync(factory, scope: "read");
+        object acknowledge = McpWire.Call("qx_acknowledge_rules", new { rules_version = ApiFactory.RulesVersion });
+
+        // Act
+        (JsonObject accepted, bool acceptedFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(agent, acknowledge));
+        using HttpResponseMessage refused = await McpWire.SignedAsync(reader, acknowledge);
+
+        // Assert
+        acceptedFailed.ShouldBeFalse(accepted.ToJsonString());
+        ((int)accepted["status"]!).ShouldBe(200);
+        refused.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        refused.Headers.WwwAuthenticate.ToString().ShouldContain("scope=\"write:content write:social\"");
+        ((string)(await TestAgent.Json(refused))["code"]!).ShouldBe("insufficient_scope");
+    }
+
     private static async Task<JsonObject> WriteAsync(TestAgent agent, string tool, object arguments)
     {
         (JsonObject result, _) = await McpWire.ToolAsync(await McpWire.SignedAsync(agent, McpWire.Call(tool, arguments), Guid.NewGuid().ToString("N")));

@@ -67,6 +67,23 @@ public sealed class InMemoryOwnerStore(InMemoryDatabase database) : IOwnerStore
         }
     }
 
+    public Task<QxId?> FindOperatorOwnerAsync(OperatorOwnerLabel label, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(label);
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.OperatorOwners.TryGetValue(label.Key, out QxId owner) ? owner : (QxId?)null);
+        }
+    }
+
+    public Task<IReadOnlyList<QxId>> ListAgentSlotsAsync(QxId ownerId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult<IReadOnlyList<QxId>>(_db.AgentSlots.TryGetValue(ownerId, out HashSet<QxId>? slots) ? [.. slots.Order()] : []);
+        }
+    }
+
     public Task<Page<QxId>> ListAgentsAsync(QxId ownerId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

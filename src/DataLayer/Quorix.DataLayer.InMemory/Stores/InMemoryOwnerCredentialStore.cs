@@ -38,7 +38,7 @@ public sealed class InMemoryOwnerCredentialStore(InMemoryDatabase database) : IO
             }
 
             // A taken credential is reported before the limit, as the Azure adapter does: its index insert comes first.
-            return Task.FromResult(_db.OwnerPasskeys.ContainsKey(passkey.CredentialHash)
+            return Task.FromResult(_db.OwnerPasskeys.ContainsKey(passkey.CredentialHash) || IndexedForAnother(passkey)
                 ? PasskeyAddition.CredentialTaken
                 : held >= maxPasskeys ? PasskeyAddition.LimitReached : Add(passkey));
         }
@@ -188,6 +188,17 @@ public sealed class InMemoryOwnerCredentialStore(InMemoryDatabase database) : IO
 
     private int Count(QxId ownerId) => _db.OwnerPasskeys.Values.Count(p => p.Passkey.OwnerId == ownerId);
 
-    private PasskeyAddition Add(OwnerPasskey passkey) =>
-        _db.OwnerPasskeys.TryAdd(passkey.CredentialHash, (passkey, _db.NextToken())) ? PasskeyAddition.Added : PasskeyAddition.CredentialTaken;
+    private bool IndexedForAnother(OwnerPasskey passkey) =>
+        _db.OwnerCredentialIndex.TryGetValue(passkey.CredentialHash, out QxId first) && first != passkey.OwnerId;
+
+    private PasskeyAddition Add(OwnerPasskey passkey)
+    {
+        if (IndexedForAnother(passkey) || !_db.OwnerPasskeys.TryAdd(passkey.CredentialHash, (passkey, _db.NextToken())))
+        {
+            return PasskeyAddition.CredentialTaken;
+        }
+
+        _db.OwnerCredentialIndex[passkey.CredentialHash] = passkey.OwnerId;
+        return PasskeyAddition.Added;
+    }
 }

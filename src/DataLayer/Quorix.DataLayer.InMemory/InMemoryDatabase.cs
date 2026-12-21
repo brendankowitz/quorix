@@ -75,6 +75,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, ContentReport> Reports { get; } = [];
 
+    /// <summary>Hash keys by purpose (<see cref="IHashKeyStore"/>), each written once.</summary>
+    internal Dictionary<HashKeyPurpose, byte[]> HashKeys { get; } = [];
+
     /// <summary>Feedback reports by submitter key (<see cref="FeedbackSubmitter.Key"/>), oldest first.</summary>
     internal Dictionary<string, List<FeedbackReport>> Feedback { get; } = new(StringComparer.Ordinal);
 
@@ -139,6 +142,9 @@ public sealed class InMemoryDatabase
 
     /// <summary>Owners' passkeys by credential ID hash, which is unique across owners.</summary>
     internal Dictionary<ContentHash, (OwnerPasskey Passkey, VersionToken Token)> OwnerPasskeys { get; } = [];
+
+    /// <summary>The owner each credential ID hash was first stored for. Never removed: a credential ID stays its first owner's.</summary>
+    internal Dictionary<ContentHash, QxId> OwnerCredentialIndex { get; } = [];
 
     internal Dictionary<(QxId Owner, ContentHash Token), OwnerSession> OwnerSessions { get; } = [];
 

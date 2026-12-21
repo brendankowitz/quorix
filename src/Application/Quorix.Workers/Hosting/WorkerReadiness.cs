@@ -15,10 +15,12 @@ namespace Quorix.Workers.Hosting;
 /// </summary>
 /// <remarks>
 /// The lease outlives the host's stop: messages still in flight when the host stops may mint IDs, so it is
-/// released only at <see cref="IHostApplicationLifetime.ApplicationStopped"/>, after every worker has stopped,
-/// waiting at most <see cref="ReleaseWait"/>.
+/// released only in <see cref="StoppedAsync"/>, which the host awaits after every worker has stopped, waiting
+/// at most <see cref="ReleaseWait"/>. It is awaited inside the host's stop rather than run from an
+/// <see cref="IHostApplicationLifetime.ApplicationStopped"/> callback, which a concurrent second stop does not
+/// wait for.
 /// </remarks>
-public sealed partial class WorkerReadiness(ILifetimeScope scope, IHostApplicationLifetime lifetime, ILogger<WorkerReadiness> logger) : BackgroundService
+public sealed partial class WorkerReadiness(ILifetimeScope scope, ILogger<WorkerReadiness> logger) : BackgroundService, IHostedLifecycleService
 {
     /// <summary>The longest shutdown waits for the lease release to reach storage.</summary>
     public static readonly TimeSpan ReleaseWait = TimeSpan.FromSeconds(10);
@@ -27,6 +29,8 @@ public sealed partial class WorkerReadiness(ILifetimeScope scope, IHostApplicati
 
     private readonly TaskCompletionSource _storage = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _stopLease = new();
+    private readonly Lock _releaseGate = new();
+    private Task? _release;
     private Task _lease = Task.CompletedTask;
 
     /// <summary>Completes once storage is initialized and, when the host leases one, an ID instance is held.</summary>
@@ -42,8 +46,48 @@ public sealed partial class WorkerReadiness(ILifetimeScope scope, IHostApplicati
         }
     }
 
+    public Task StartingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>
+    /// Releases the lease once every worker has stopped, waiting at most <see cref="ReleaseWait"/> whatever the
+    /// host's shutdown token says: a release cut short leaves the lease to expire on its own. Safe to call more
+    /// than once and concurrently.
+    /// </summary>
+    public Task StoppedAsync(CancellationToken cancellationToken)
+    {
+        // The first stop starts the release and every later one waits for that same task: a stop that comes
+        // after the host has disposed this service must not touch the disposed token source.
+        lock (_releaseGate)
+        {
+            return _release ??= ReleaseAsync();
+        }
+    }
+
+    private async Task ReleaseAsync()
+    {
+        await _stopLease.CancelAsync();
+        try
+        {
+            await _lease.WaitAsync(ReleaseWait, CancellationToken.None);
+        }
+        catch (TimeoutException)
+        {
+            // The lease expires by itself; shutdown does not wait any longer for it.
+        }
+    }
+
     public override void Dispose()
     {
+        // A stop that only comes after disposal has nothing left to release.
+        lock (_releaseGate)
+        {
+            _release ??= Task.CompletedTask;
+        }
+
         _stopLease.Dispose();
         base.Dispose();
     }
@@ -54,7 +98,6 @@ public sealed partial class WorkerReadiness(ILifetimeScope scope, IHostApplicati
         if (_storage.Task.IsCompleted && scope.TryResolve(out InstanceSlotLeaser? leaser))
         {
             _lease = leaser.RunAsync(_stopLease.Token);
-            lifetime.ApplicationStopped.Register(ReleaseAfterDrain);
         }
     }
 
@@ -92,13 +135,6 @@ public sealed partial class WorkerReadiness(ILifetimeScope scope, IHostApplicati
 
             delay = TimeSpan.FromSeconds(Math.Min(60, delay.TotalSeconds * 2));
         }
-    }
-
-    // ApplicationStopped callbacks are synchronous; the bounded wait lets the release finish before exit.
-    private void ReleaseAfterDrain()
-    {
-        _stopLease.Cancel();
-        _lease.Wait(ReleaseWait);
     }
 
     [LoggerMessage(EventId = 4001, Level = LogLevel.Information, Message = "Storage initialized.")]

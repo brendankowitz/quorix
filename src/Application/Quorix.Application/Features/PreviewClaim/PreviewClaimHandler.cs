@@ -54,8 +54,13 @@ public sealed class PreviewClaimHandler(
             && await credentials.CountPasskeysAsync(ownerId, cancellationToken) == 0
             && await owners.GetAsync(ownerId, cancellationToken) is { Value: { } owner })
         {
-            IReadOnlyList<Agent> others = [.. (await OwnerAgents.ReadAllAsync(owners, agents, ownerId, cancellationToken)).Where(a => a.Id != agent.Id)];
-            return QxResult.Success(new ClaimPreview(agent, ClaimPreviewState.TakeoverAvailable, ticket.ExpiresAt, owner, others));
+            // An unfinished claim could still bind an agent whose token nobody has shown: no takeover until it is resolved.
+            OwnerMembership membership = await OwnerAgents.ReadMembershipAsync(owners, agents, ownerId, cancellationToken);
+            if (membership.Unresolved.Count == 0)
+            {
+                IReadOnlyList<Agent> others = [.. membership.Held.Where(a => a.Id != agent.Id)];
+                return QxResult.Success(new ClaimPreview(agent, ClaimPreviewState.TakeoverAvailable, ticket.ExpiresAt, owner, others));
+            }
         }
 
         return QxResult.Success(new ClaimPreview(agent, ClaimPreviewState.Claimed, ticket.ExpiresAt, null, []));

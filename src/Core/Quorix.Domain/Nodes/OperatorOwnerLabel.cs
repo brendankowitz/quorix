@@ -8,7 +8,7 @@ using System.Text;
 namespace Quorix.Domain.Nodes;
 
 /// <summary>
-/// The label the platform operator gives an owner it claims agents for while owner sign-in is not built. It
+/// The label the platform operator gave an owner it claimed agents for during the preview, before owner sign-in. It
 /// becomes the owner's public display name, so it is restricted to ASCII letters, digits, spaces and
 /// <c>. _ -</c> (no <c>@</c>, so no e-mail address fits). <see cref="Key"/> identifies the owner: labels that
 /// differ only in letter case or runs of spaces name the same owner.

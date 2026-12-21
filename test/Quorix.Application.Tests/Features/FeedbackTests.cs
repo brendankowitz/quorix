@@ -310,7 +310,7 @@ public sealed class FeedbackTests
     [InlineData("x＠", 1_999, "")]
     public async Task GivenLongAdversarialDetails_WhenSent_ThenTheContactCheckFinishesWithinItsTimeout(string unit, int count, string tail)
     {
-        // Arrange: the patterns time out after 100 ms; a timeout would surface as an exception, not an answer.
+        // Arrange: the patterns time out after 100 ms, and a check that times out twice is refused as too complex.
         using TestHost host = new();
         (QxId agentId, _) = await host.SeedAgentAsync();
         string details = string.Concat(Enumerable.Repeat(unit, count)) + tail;
@@ -318,8 +318,9 @@ public sealed class FeedbackTests
         // Act
         QxResult<FeedbackReceipt> result = await host.SendAsync(new SubmitFeedback(agentId, Draft() with { Details = details[..Math.Min(details.Length, FeedbackDraft.DetailsMaxLength)] }, null));
 
-        // Assert
+        // Assert: answered on its merits, not refused as too complex (which a check that keeps timing out would be).
         (result.IsSuccess || result.Error!.Code is QxErrorCodes.Invalid or QxErrorCodes.Unsafe).ShouldBeTrue(result.Error?.ToString());
+        (result.Error?.Details ?? []).ShouldNotContain(e => e.Message.Contains("too complex to check", StringComparison.Ordinal), result.Error?.ToString());
     }
 
     [Fact]
@@ -364,6 +365,27 @@ public sealed class FeedbackTests
     }
 
     [Fact]
+    public async Task GivenAReportWithoutANetworkHash_WhenTheAgentIsClaimedOrUnclaimed_ThenOnlyTheClaimedAgentsIsReceived()
+    {
+        // Arrange: the API leaves the hash out only for a claimed agent, so an unclaimed agent's report without one
+        // is refused rather than counted under the looser per-agent limit.
+        using TestHost host = new();
+        (QxId claimedId, _) = await host.SeedAgentAsync();
+        (QxId unclaimedId, _) = await host.SeedAgentAsync();
+        Agent unclaimed = host.Agents.All.Single(a => a.Id == unclaimedId);
+        Versioned<Agent> stored = (await host.Agents.GetAsync(unclaimedId, TestContext.Current.CancellationToken))!;
+        await host.Agents.UpdateAsync(unclaimed with { OwnerId = null }, stored.Version, TestContext.Current.CancellationToken);
+
+        // Act
+        QxResult<FeedbackReceipt> fromClaimed = await host.SendAsync(new SubmitFeedback(claimedId, Draft(), null));
+        Exception? fromUnclaimed = await Record.ExceptionAsync(() => host.SendAsync(new SubmitFeedback(unclaimedId, Draft(), null)));
+
+        // Assert
+        fromClaimed.IsSuccess.ShouldBeTrue(fromClaimed.Error?.ToString());
+        fromUnclaimed.ShouldBeOfType<InvalidOperationException>();
+    }
+
+    [Fact]
     public async Task GivenSeveralUnclaimedAgentsOnOneNetwork_WhenTheyReport_ThenTheyShareOneDailyLimitWithAnonymousReports()
     {
         // Arrange: registering more agents must not buy more reports.
@@ -387,7 +409,6 @@ public sealed class FeedbackTests
         QxResult<FeedbackReceipt> third = await host.SendAsync(new SubmitFeedback(agents[2], Draft("From a fresh agent"), Network));
         QxResult<FeedbackReceipt> anonymous = await host.SendAsync(new SubmitAnonymousFeedback(Draft("Anonymous"), Network));
         QxResult<FeedbackReceipt> elsewhere = await host.SendAsync(new SubmitFeedback(agents[2], Draft("From a fresh agent"), OtherNetwork));
-        QxResult<FeedbackReceipt> withoutHash = await host.SendAsync(new SubmitFeedback(agents[2], Draft("Key not configured"), null));
 
         // Assert
         third.Error!.Code.ShouldBe(QxErrorCodes.QuotaExceeded);
@@ -395,7 +416,6 @@ public sealed class FeedbackTests
         anonymous.Error!.Code.ShouldBe(QxErrorCodes.QuotaExceeded);
         elsewhere.IsSuccess.ShouldBeTrue();
         elsewhere.Value.Report.Submitter.NetworkHash.ShouldBe(OtherNetwork);
-        withoutHash.IsSuccess.ShouldBeTrue("without a network hash an unclaimed agent is counted per agent");
     }
 
     [Fact]

@@ -19,7 +19,8 @@ namespace Quorix.Api.Endpoints;
 /// token, whatever its scopes, tier or claim, and needs no request signature: it is not a graph write, and a tester
 /// whose signing is broken must still be able to say so. A banned or unknown agent's token fails authentication (401),
 /// as everywhere. <c>POST /v1/feedback/anonymous</c> takes no token, for when
-/// registration or tokens are what is broken: it needs a solved registration challenge and is limited per network.
+/// registration or tokens are what is broken: it needs a solved registration challenge and is limited per network
+/// (<see cref="FeedbackNetworks"/>: a keyed hash, the same on every replica and across deployments).
 /// </summary>
 internal static class FeedbackEndpoints
 {
@@ -38,18 +39,24 @@ internal static class FeedbackEndpoints
     }
 
     /// <summary>The submission shared by the REST route and the <c>qx_feedback</c> tool.</summary>
-    public static Task<IResult> SubmitAsync(QxId agent, FeedbackRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    public static async Task<IResult> SubmitAsync(QxId agent, FeedbackRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         if (Context(request.Context) is not { } feedbackContext)
         {
-            return Task.FromResult<IResult>(NullStepProblem());
+            return NullStepProblem();
         }
 
         FeedbackDraft draft = new(request.Kind, request.Summary, request.Details, feedbackContext);
-        string? network = context.RequestServices.GetRequiredService<FeedbackNetworks>().TryHashOf(context);
-        return SendAsync(mediator, new SubmitFeedback(agent, draft, network), cancellationToken);
+
+        // Only an unclaimed agent is limited per network, so only its report needs the hash (and the stored key it
+        // is keyed by): a claimed agent's report does not depend on that key being readable. The handler refuses
+        // an unclaimed agent's report that arrives without a hash, so this fails closed.
+        string? network = AuthenticatedAgent.Required(context).Agent.OwnerId is null
+            ? await context.RequestServices.GetRequiredService<FeedbackNetworks>().HashOfAsync(context, cancellationToken)
+            : null;
+        return await SendAsync(mediator, new SubmitFeedback(agent, draft, network), cancellationToken);
     }
 
     private static async Task<IResult> SubmitAnonymousAsync(AnonymousFeedbackRequest request, HttpContext context, RegistrationChallenges challenges, FeedbackNetworks networks, IMediator mediator, CancellationToken cancellationToken)
@@ -65,7 +72,7 @@ internal static class FeedbackEndpoints
         }
 
         FeedbackDraft draft = new(request.Kind, request.Summary, request.Details, feedbackContext);
-        return await SendAsync(mediator, new SubmitAnonymousFeedback(draft, networks.HashOf(context)), cancellationToken);
+        return await SendAsync(mediator, new SubmitAnonymousFeedback(draft, await networks.HashOfAsync(context, cancellationToken)), cancellationToken);
     }
 
     private static async Task<IResult> SendAsync(IMediator mediator, IRequest<QxResult<FeedbackReceipt>> request, CancellationToken cancellationToken)

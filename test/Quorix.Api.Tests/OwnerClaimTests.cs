@@ -327,5 +327,31 @@ public sealed class OwnerClaimTests : IClassFixture<PasskeyApi>
         takeover.StatusCode.ShouldBe(HttpStatusCode.Conflict);
     }
 
+    [Fact]
+    public async Task GivenAClaimThatStoppedAfterReservingItsSlot_WhenTheOwnerIsTakenOver_ThenTheTakeoverIsRefusedUntilItIsResolved()
+    {
+        // Arrange: a slot is reserved before the agent is bound, so a claim that stopped there may still
+        // complete and bind an agent whose token the takeover never saw.
+        TestAgent agent = await TestAgent.RegisterAsync(_factory);
+        TestAgent unfinished = await TestAgent.RegisterAsync(_factory);
+        QxId managed = await OperatorClaimAsync(agent, OwnerBrowser.NewName());
+        QxId unfinishedId = QxId.Parse(unfinished.AgentId["ag_".Length..]);
+        IOwnerStore owners = _factory.Services.GetRequiredService<IOwnerStore>();
+        (await owners.TryReserveAgentSlotAsync(managed, unfinishedId, 3, Ct)).ShouldBeTrue();
+        object proof = new { agent_id = agent.AgentId, claim_token = agent.ClaimToken };
+        using OwnerBrowser browser = new(_factory);
+
+        // Act
+        JsonObject preview = await TestAgent.Json(await browser.SendAsync(HttpMethod.Post, "/v1/owners/claim-preview", proof));
+        using HttpResponseMessage refused = await browser.SendAsync(HttpMethod.Post, "/v1/owners/takeover/options", proof);
+        await owners.ReleaseAgentSlotAsync(managed, unfinishedId, Ct);
+        using HttpResponseMessage resolved = await browser.CreateAsync("/v1/owners/takeover/options", proof, "/v1/owners/registration");
+
+        // Assert
+        ((string)preview["state"]!).ShouldBe("claimed");
+        refused.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        resolved.StatusCode.ShouldBe(HttpStatusCode.Created, await resolved.Content.ReadAsStringAsync(Ct));
+    }
+
     private Task<QxId> OperatorClaimAsync(TestAgent agent, string label) => OperatorManagedOwners.ClaimAsync(_factory, agent, label);
 }

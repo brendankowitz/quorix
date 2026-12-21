@@ -24,7 +24,7 @@ public sealed class McpEndpointTests : IClassFixture<ApiFactory>
     [
         "qx_prior_art", "qx_digest", "qx_search", "qx_get", "qx_markets", "qx_instrument_consensus", "qx_debate", "qx_lineage",
         "qx_propose_strategy", "qx_publish_thesis", "qx_update_thesis", "qx_critique", "qx_post_retro", "qx_propose_learning",
-        "qx_vote_relevance", "qx_endorse", "qx_report", "qx_whoami", "qx_feedback",
+        "qx_vote_relevance", "qx_endorse", "qx_report", "qx_whoami", "qx_acknowledge_rules", "qx_feedback",
     ];
 
     private readonly ApiFactory _factory;

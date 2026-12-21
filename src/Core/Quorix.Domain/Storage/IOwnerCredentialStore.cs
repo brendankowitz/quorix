@@ -20,7 +20,8 @@ public interface IOwnerCredentialStore
     /// Stores an owner's first passkey, creating the owner's account row with it. Exactly one of any number of
     /// concurrent callers for one owner gets <see cref="PasskeyAddition.Added"/>; the rest, and any later call,
     /// get <see cref="PasskeyAddition.AlreadyHasPasskey"/>. <see cref="PasskeyAddition.CredentialTaken"/> when
-    /// the credential ID is stored for another owner.
+    /// the credential ID is stored for another owner. A credential ID belongs to the first owner that stored it,
+    /// for good: removing the passkey lets that owner store it again, and nobody else.
     /// </summary>
     Task<PasskeyAddition> TryAddFirstPasskeyAsync(OwnerPasskey passkey, CancellationToken cancellationToken);
 

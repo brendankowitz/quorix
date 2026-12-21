@@ -129,7 +129,7 @@ public sealed class AuthorizationTests
     }
 
     [Fact]
-    public async Task GivenAnUnclaimedAgent_WhenRefused_ThenTheErrorNamesTheClaimPageAndTheClaimIssueWithoutAToken()
+    public async Task GivenAnUnclaimedAgent_WhenRefused_ThenTheErrorNamesTheClaimPageAndThePasskeySignInWithoutAToken()
     {
         // Arrange
         using TestHost host = new();

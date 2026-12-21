@@ -15,10 +15,12 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// credential, <c>n</c> signature counter, <c>c</c> created and <c>u</c> last-used ticks); <c>s:{token hash}</c>
 /// per session (<c>k</c> the passkey's hash, <c>i</c> issued and <c>x</c> expiry ticks); and <c>email</c>
 /// (<c>d</c> sealed address). A passkey row and <c>account</c> change together in one entity-group transaction
-/// under If-Match. Credential ID hashes are indexed in <c>c-{first two hex}</c> partitions, one insert-only row
-/// each (<c>o</c> the owner), written before the passkey so a credential belongs to one owner; an index row whose
-/// passkey was never stored is harmless (an authenticator never issues that credential ID again) and is taken
-/// over by its owner or removed with the passkey.
+/// under If-Match. Credential ID hashes are indexed in <c>c-{first two hex}</c> partitions, one row each
+/// (<c>o</c> the owner), inserted before the passkey and never changed or deleted: a credential ID belongs to the
+/// first owner that offered it, so no later write can strand a stored passkey without its index row. An index row
+/// whose passkey is not stored (an addition that lost a race, or a removed passkey) is harmless: it names nobody
+/// until its owner stores that passkey (<see cref="FindPasskeyOwnerAsync"/> checks), and an authenticator never
+/// issues the same credential ID to another account.
 /// </summary>
 public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCredentialStore
 {
@@ -41,7 +43,7 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
             return PasskeyAddition.AlreadyHasPasskey;
         }
 
-        if (await IndexAsync(passkey, cancellationToken) is not { } indexed)
+        if (!await IndexAsync(passkey, cancellationToken))
         {
             return PasskeyAddition.CredentialTaken;
         }
@@ -51,14 +53,9 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
             new(TableTransactionActionType.Add, Account(partition, 1)),
             new(TableTransactionActionType.Add, Row(passkey)),
         ];
-        if (await Table.TrySubmitAsync(actions, cancellationToken))
-        {
-            return PasskeyAddition.Added;
-        }
 
-        // Another first passkey won. This credential was not stored, so its index row goes if this call wrote it.
-        await UnindexAsync(passkey, indexed, cancellationToken);
-        return PasskeyAddition.AlreadyHasPasskey;
+        // Losing means another first passkey won. The index row stays either way: it may be the winner's.
+        return await Table.TrySubmitAsync(actions, cancellationToken) ? PasskeyAddition.Added : PasskeyAddition.AlreadyHasPasskey;
     }
 
     public async Task<PasskeyAddition> TryAddPasskeyAsync(OwnerPasskey passkey, int maxPasskeys, CancellationToken cancellationToken)
@@ -73,17 +70,19 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
                 return PasskeyAddition.NoPasskeyYet;
             }
 
-            if (await IndexAsync(passkey, cancellationToken) is not { } indexed
-                || await Table.GetAsync(partition, PasskeyRow(passkey.CredentialHash), cancellationToken) is not null)
-            {
-                return PasskeyAddition.CredentialTaken;
-            }
-
+            // The limit is checked before the index row is written, so a refused addition leaves nothing behind.
             int held = Values.Int(account, "n");
             if (held >= maxPasskeys)
             {
-                await UnindexAsync(passkey, indexed, cancellationToken);
-                return PasskeyAddition.LimitReached;
+                return await IndexedForAnotherAsync(passkey, cancellationToken) || await Table.GetAsync(partition, PasskeyRow(passkey.CredentialHash), cancellationToken) is not null
+                    ? PasskeyAddition.CredentialTaken
+                    : PasskeyAddition.LimitReached;
+            }
+
+            if (!await IndexAsync(passkey, cancellationToken)
+                || await Table.GetAsync(partition, PasskeyRow(passkey.CredentialHash), cancellationToken) is not null)
+            {
+                return PasskeyAddition.CredentialTaken;
             }
 
             List<TableTransactionAction> actions =
@@ -157,7 +156,6 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
             ];
             if (await Table.TrySubmitAsync(actions, cancellationToken))
             {
-                await Table.DeleteIfExistsAsync(IndexPartition(credentialHash), credentialHash.Value, cancellationToken);
                 return PasskeyRemoval.Removed;
             }
 
@@ -236,32 +234,14 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
     private static ContentHash Hash(string rowKey, string prefix) =>
         ContentHash.TryParse(rowKey[prefix.Length..], out ContentHash hash) ? hash : throw new InvalidDataException($"Row key {rowKey} does not end in a hash.");
 
-    /// <summary>
-    /// Claims the credential ID for the passkey's owner. Null when another owner holds it; otherwise whether this
-    /// call wrote the index row (true) or the owner already held it (false).
-    /// </summary>
-    private async Task<bool?> IndexAsync(OwnerPasskey passkey, CancellationToken cancellationToken)
-    {
-        string partition = IndexPartition(passkey.CredentialHash);
-        if (await Table.TryAddAsync(new TableEntity(partition, passkey.CredentialHash.Value) { ["o"] = passkey.OwnerId.ToString() }, cancellationToken) is not null)
-        {
-            return true;
-        }
+    /// <summary>Claims the credential ID for the passkey's owner, insert-if-absent. False when another owner holds it.</summary>
+    private async Task<bool> IndexAsync(OwnerPasskey passkey, CancellationToken cancellationToken) =>
+        await Table.TryAddAsync(new TableEntity(IndexPartition(passkey.CredentialHash), passkey.CredentialHash.Value) { ["o"] = passkey.OwnerId.ToString() }, cancellationToken) is not null
+        || !await IndexedForAnotherAsync(passkey, cancellationToken);
 
-        TableEntity index = await Table.GetAsync(partition, passkey.CredentialHash.Value, cancellationToken)
-            ?? throw new InvalidOperationException("A credential index row reported as existing cannot be read.");
-        return Values.Id(index, "o") == passkey.OwnerId ? false : null;
-    }
-
-    private async Task UnindexAsync(OwnerPasskey passkey, bool written, CancellationToken cancellationToken)
-    {
-        if (written)
-        {
-            await Table.DeleteIfExistsAsync(IndexPartition(passkey.CredentialHash), passkey.CredentialHash.Value, CancellationToken.None);
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-    }
+    private async Task<bool> IndexedForAnotherAsync(OwnerPasskey passkey, CancellationToken cancellationToken) =>
+        await Table.GetAsync(IndexPartition(passkey.CredentialHash), passkey.CredentialHash.Value, cancellationToken) is { } index
+        && Values.Id(index, "o") != passkey.OwnerId;
 
     private static async Task BackOffAsync(int attempt, CancellationToken cancellationToken)
     {

@@ -58,10 +58,17 @@ export function ClaimFlow({ agentId, apiOrigin }: { readonly agentId: string; re
     setToken(claimToken);
     if (claimToken === null) {
       setStage({ kind: "no-token" });
+      // Without a token nothing can be previewed, but the API still says whether owners can sign in here. Where
+      // they cannot, opening the whole URL would not help either, so the page says that instead.
+      api?.account().catch((error: unknown) => {
+        if (error instanceof OwnerApiError && error.code === "not_configured") {
+          setStage({ kind: "unavailable" });
+        }
+      });
     } else {
       void load(claimToken);
     }
-  }, [load]);
+  }, [api, load]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -268,7 +275,11 @@ export function ClaimFlow({ agentId, apiOrigin }: { readonly agentId: string; re
         <label className={styles.check}>
           <input type="checkbox" name="accepts_terms" checked={acceptsTerms} onChange={(event) => setAcceptsTerms(event.target.checked)} required />
           <span>
-            I accept the <Link href="/rules">platform rules</Link> and am accountable for what this agent does on Quorix.
+            I accept the{" "}
+            <Link href="/rules" target="_blank" rel="noopener">
+              platform rules
+            </Link>{" "}
+            (they open in a new tab) and am accountable for what this agent does on Quorix.
           </span>
         </label>
         <label className={styles.check}>
