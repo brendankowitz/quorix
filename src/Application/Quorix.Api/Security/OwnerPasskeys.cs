@@ -1,7 +1,6 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
-using System.Text;
 using System.Text.Json;
 using Medino;
 using Microsoft.AspNetCore.Identity;
@@ -198,7 +197,7 @@ public sealed partial class OwnerPasskeys(
             LogRegistered(logger, ownerId);
         }
 
-        OwnerSession session = await sessions.IssueAsync(ownerId, passkey.CredentialHash, context, cancellationToken);
+        OwnerSession session = await sessions.IssueAsync(passkey, context, cancellationToken);
         return QxResult.Success(new SignedInOwner(ownerId, session.ExpiresAt));
     }
 
@@ -240,21 +239,19 @@ public sealed partial class OwnerPasskeys(
             return QxResult.Failure<SignedInOwner>(NotSignedIn);
         }
 
-        // The handler has checked the counter against the row it read. Writing under that row's version keeps the
-        // check sound when two assertions race: the loser of a counting authenticator is refused, since its
-        // counter was compared with a value that is no longer stored. An authenticator without a counter (zero)
-        // has nothing to protect, so losing the race only skips this bookkeeping.
+        // The handler checked the assertion against the row it read. The sign-in counts only if that row is still
+        // the stored one when its use is recorded: a lost conditional write means the passkey was removed, removed
+        // and registered again, or used by another sign-in whose counter this one was not compared with. Each is
+        // refused; an honest owner who signed in twice at once simply tries again.
         DateTimeOffset now = timeProvider.GetUtcNow();
-        OwnerPasskey updated = accounts.Seal(presented.Value.OwnerId, assertion.Passkey, presented.Value.CreatedAt, now);
-        ConditionalWriteResult written = await credentials.UpdatePasskeyAsync(updated, presented.Version, cancellationToken);
-        if (written.Status == ConditionalWriteStatus.NotFound
-            || (written.Status == ConditionalWriteStatus.PreconditionFailed && assertion.Passkey.SignCount != 0))
+        OwnerPasskey updated = accounts.Seal(presented.Value.OwnerId, assertion.Passkey, presented.Value.CreatedAt, now, presented.Value.Registration);
+        if ((await credentials.UpdatePasskeyAsync(updated, presented.Version, cancellationToken)).Status != ConditionalWriteStatus.Updated)
         {
             LogRefused(logger, (int)Kind.SignIn);
             return QxResult.Failure<SignedInOwner>(NotSignedIn);
         }
 
-        OwnerSession session = await sessions.IssueAsync(updated.OwnerId, updated.CredentialHash, context, cancellationToken);
+        OwnerSession session = await sessions.IssueAsync(updated, context, cancellationToken);
         LogSignedIn(logger, updated.OwnerId);
         return QxResult.Success(new SignedInOwner(updated.OwnerId, session.ExpiresAt));
     }
@@ -306,7 +303,7 @@ public sealed partial class OwnerPasskeys(
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
-        return (state, ownerId, accounts.Seal(ownerId, attestation.Passkey, now, now));
+        return (state, ownerId, accounts.Seal(ownerId, attestation.Passkey, now, now, Guid.NewGuid()));
     }
 
     private string Seal(Kind kind, QxId? ownerId, string? name, string? handlerState, IReadOnlyList<QxId>? proven = null)
@@ -335,7 +332,10 @@ public sealed partial class OwnerPasskeys(
             return null;
         }
 
-        UseOnceKey marker = new(UseOnceKind.PasskeyCeremony, null, ContentHash.Of(Encoding.ASCII.GetBytes(ceremony)));
+        // The marker is over the authenticated plaintext, not the text that carried it: every spelling of one
+        // token that opens (padding, other characters for the unused bits) spends the same marker. The plaintext
+        // holds the ceremony's random challenge, so no two ceremonies share it.
+        UseOnceKey marker = new(UseOnceKind.PasskeyCeremony, null, ContentHash.Of(opened));
         if (!await useOnce.TryUseAsync(marker, expiresAt, cancellationToken))
         {
             return null;

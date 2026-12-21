@@ -119,7 +119,7 @@ public sealed class SetModeratorTests
     {
         (_, QxId owner) = await host.SeedAgentAsync();
         DateTimeOffset now = host.Time.GetUtcNow();
-        OwnerPasskey passkey = new(owner, ContentHash.Of(System.Text.Encoding.UTF8.GetBytes(owner.ToString())), "sealed", 0, now, now);
+        OwnerPasskey passkey = new(owner, ContentHash.Of(System.Text.Encoding.UTF8.GetBytes(owner.ToString())), "sealed", 0, now, now, Guid.NewGuid());
         (await host.OwnerCredentials.TryAddFirstPasskeyAsync(passkey, Ct)).ShouldBe(PasskeyAddition.Added);
         return owner;
     }

@@ -16,4 +16,8 @@ namespace Quorix.Domain.Storage;
 /// <param name="SignCount">The authenticator's signature counter at its last use; zero for authenticators that keep none.</param>
 /// <param name="CreatedAt">When it was registered.</param>
 /// <param name="LastUsedAt">When it last signed in (its registration, until then).</param>
-public sealed record OwnerPasskey(QxId OwnerId, ContentHash CredentialHash, string SealedCredential, uint SignCount, DateTimeOffset CreatedAt, DateTimeOffset LastUsedAt);
+/// <param name="Registration">
+/// A random value chosen when the passkey was registered and kept for as long as that registration is stored. The
+/// same credential removed and registered again gets a new one, so a session names the registration that proved it.
+/// </param>
+public sealed record OwnerPasskey(QxId OwnerId, ContentHash CredentialHash, string SealedCredential, uint SignCount, DateTimeOffset CreatedAt, DateTimeOffset LastUsedAt, Guid Registration);

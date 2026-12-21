@@ -115,7 +115,7 @@ public sealed class ModeratorJobTests
         await host.Resolve<IOwnerStore>().CreateAsync(new Owner(owner, "Acme Research", IdentityVerified: false, now), Ct);
         if (withPasskey)
         {
-            OwnerPasskey passkey = new(owner, ContentHash.Of(Encoding.UTF8.GetBytes(owner.ToString())), "sealed", 0, now, now);
+            OwnerPasskey passkey = new(owner, ContentHash.Of(Encoding.UTF8.GetBytes(owner.ToString())), "sealed", 0, now, now, Guid.NewGuid());
             (await host.Resolve<IOwnerCredentialStore>().TryAddFirstPasskeyAsync(passkey, Ct)).ShouldBe(PasskeyAddition.Added);
         }
 

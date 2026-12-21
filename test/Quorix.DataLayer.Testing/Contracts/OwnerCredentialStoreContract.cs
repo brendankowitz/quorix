@@ -304,8 +304,8 @@ public abstract class OwnerCredentialStoreContract(IStorageFactory factory) : St
     }
 
     private static OwnerPasskey Passkey(QxId owner) =>
-        new(owner, Samples.Hash(Guid.NewGuid().ToString()), "q1.k." + Guid.NewGuid().ToString("N"), 0, Now, Now);
+        new(owner, Samples.Hash(Guid.NewGuid().ToString()), "q1.k." + Guid.NewGuid().ToString("N"), 0, Now, Now, Guid.NewGuid());
 
     private static OwnerSession Session(QxId owner, DateTimeOffset expiresAt) =>
-        new(owner, Samples.Hash(Guid.NewGuid().ToString()), Samples.Hash("credential"), Now, expiresAt);
+        new(owner, Samples.Hash(Guid.NewGuid().ToString()), Samples.Hash("credential"), Now, expiresAt, Guid.NewGuid());
 }
