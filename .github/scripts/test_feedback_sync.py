@@ -160,7 +160,7 @@ class WorkflowTests(unittest.TestCase):
 
 
 # Stand-ins for the Azure CLI and the GitHub CLI. State: {"pending": [rows], "reports": {"pk|rk": row}, "issues":
-# [{number, url, title}], "fail": {"query" or "merge": {"pk|rk": spec}, "create": {"fb_...": spec}}}, where a spec
+# [{number, url, title}], "quarantine": {RowKey: row}, "fail": {"query", "merge" or "insert": {"pk|rk": spec}, "create": {"fb_...": spec}}}, where a spec
 # is an exit code or [exit code, error text].
 FAKE_AZ = textwrap.dedent("""\
     import json, os, re, sys
@@ -190,12 +190,19 @@ FAKE_AZ = textwrap.dedent("""\
                 fail(state["fail"]["query"][key])
             row = state["reports"].get(key)
             print(json.dumps([row] if row else []))
-    elif args[:3] == ["storage", "entity", "merge"]:
-        values = dict(a.split("=", 1) for a in args[args.index("--entity") + 1:] if "=" in a and not a.startswith("--"))
+    elif args[:3] in (["storage", "entity", "merge"], ["storage", "entity", "insert"]):
+        given = dict(a.split("=", 1) for a in args[args.index("--entity") + 1:] if "=" in a and not a.startswith("--"))
+        values = {k: (int(v) if given.get(k + "@odata.type") == "Edm.Int32" else v) for k, v in given.items() if "@" not in k}
         key = values["PartitionKey"] + "|" + values["RowKey"]
-        if key in state["fail"].get("merge", {}):
-            fail(state["fail"]["merge"][key])
-        state["reports"][key].update({"st": int(values["st"]), "nr": int(values["nr"]), "iu": values["iu"]})
+        if key in state["fail"].get(args[2], {}):
+            fail(state["fail"][args[2]][key])
+        if args[2] == "insert":
+            assert values["PartitionKey"] == "quarantine" and opt("--if-exists") == "replace"
+            state["quarantine"][values["RowKey"]] = values
+        elif values["PartitionKey"] == "pending":
+            next(r for r in state["pending"] if r["RowKey"] == values["RowKey"]).update(values)
+        else:
+            state["reports"][key].update(values)
         save()
     elif args[:3] == ["storage", "entity", "delete"]:
         state["pending"] = [r for r in state["pending"] if r["RowKey"] != opt("--row-key")]
@@ -274,7 +281,7 @@ class SyncScriptTests(unittest.TestCase):
     def given(self, numbers, fail=None, **reports):
         state = {"pending": [pending_row(n) for n in numbers],
                  "reports": {f"ag:038MNJWNTEWMW|r:{report_id(n)}": reports.get(f"r{n}", stored_report(n)) for n in numbers},
-                 "issues": [], "fail": fail or {}}
+                 "issues": [], "quarantine": {}, "fail": fail or {}}
         self.write(state)
 
     def write(self, state):
@@ -366,16 +373,54 @@ class SyncScriptTests(unittest.TestCase):
                 self.assertEqual(1, result.returncode)
                 self.assertIn("Stopping the run: an az or gh call failed with a sign-in, permission, rate-limit, network or server error", result.stdout)
                 self.assertIn("Examined 1 pending row(s); created 0 issue(s); completed 0 report(s); skipped 0; 1 failed", result.stdout)
-                self.assertEqual(3, len(self.state()["pending"]))
+                self.assertEqual([1, None, None], [r.get("fc") for r in self.state()["pending"]])
                 self.assertEqual([], self.state()["issues"])
 
-    def test_given_consecutive_failures_then_the_run_stops_at_the_limit(self):
-        bad = {f"r{n}": stored_report(n, ra=int64("bad")) for n in range(5)}
-        self.given(range(5), **bad)
+    def test_given_consecutive_call_failures_then_the_run_stops_at_the_limit_and_records_an_attempt_on_each(self):
+        fail = {"create": {f"fb_{report_id(n)}": [1, "HTTP 422: Validation Failed"] for n in range(5)}}
+        self.given(range(5), fail=fail)
         result = self.sync()
         self.assertEqual(1, result.returncode)
         self.assertIn("Stopping the run: 3 reports in a row failed", result.stdout)
-        self.assertIn("Examined 3 pending row(s); created 0 issue(s); completed 0 report(s); skipped 0; 3 failed", result.stdout)
+        self.assertIn("Examined 3 pending row(s); created 0 issue(s); completed 0 report(s); skipped 0; 3 failed; 0 quarantined", result.stdout)
+        self.assertEqual([1, 1, 1, None, None], [r.get("fc") for r in self.state()["pending"]])
+
+    def test_given_three_invalid_rows_then_a_good_one_then_the_good_one_is_published_and_still_is_on_a_rerun(self):
+        bad = {f"r{n}": stored_report(n, ra=int64("bad")) for n in range(3)}
+        self.given(range(4), **bad)
+        first = self.sync()
+        self.assertEqual(1, first.returncode)
+        self.assertNotIn("Stopping the run", first.stdout)
+        self.assertIn("Examined 4 pending row(s); created 1 issue(s); completed 1 report(s); skipped 0; 3 failed; 3 quarantined", first.stdout)
+        state = self.state()
+        self.assertEqual(["Bug: report 3 [fb_03BQ1F6Y2M7H3]"], [i["title"] for i in state["issues"]])
+        self.assertEqual([], state["pending"])
+        self.assertEqual({report_id(n) for n in range(3)}, set(state["quarantine"]))
+        # Keys and the attempt count only: nothing of the report is copied.
+        self.assertEqual({"PartitionKey", "RowKey", "rp", "rr", "fc"}, set(state["quarantine"][report_id(0)]))
+        self.assertNotIn("bad", first.stdout + first.stderr)
+
+        # A newer report arrives; the next run publishes it and does not read the quarantined rows again.
+        state["pending"].append(pending_row(4))
+        state["reports"][f"ag:038MNJWNTEWMW|r:{report_id(4)}"] = stored_report(4)
+        self.write(state)
+        second = self.sync()
+        self.assertEqual(0, second.returncode, second.stdout + second.stderr)
+        self.assertIn("Examined 1 pending row(s); created 1 issue(s); completed 1 report(s); skipped 0; 0 failed; 0 quarantined", second.stdout)
+
+    def test_given_rows_whose_calls_keep_failing_at_the_front_then_they_are_quarantined_after_the_attempt_limit(self):
+        # Three rows whose gh call fails every run stop each run before the fourth; after three runs they are
+        # quarantined and the fourth is published: no row holds the others back for more than MAX_ROW_ATTEMPTS runs.
+        fail = {"create": {f"fb_{report_id(n)}": [1, "HTTP 422: Validation Failed"] for n in range(3)}}
+        self.given(range(4), fail=fail)
+        outputs = [self.sync().stdout for _ in range(3)]
+        self.assertIn("3 failed; 0 quarantined", outputs[0])
+        self.assertIn("3 failed; 0 quarantined", outputs[1])
+        self.assertIn("created 1 issue(s); completed 1 report(s); skipped 0; 3 failed; 3 quarantined", outputs[2])
+        state = self.state()
+        self.assertEqual([], state["pending"])
+        self.assertEqual({3}, {row["fc"] for row in state["quarantine"].values()})
+        self.assertEqual(["Bug: report 3 [fb_03BQ1F6Y2M7H3]"], [i["title"] for i in state["issues"]])
 
     def test_given_isolated_bad_rows_between_good_ones_then_the_run_goes_through_them_all(self):
         bad = {f"r{n}": stored_report(n, ra=int64("bad")) for n in (0, 2, 4)}
@@ -383,7 +428,7 @@ class SyncScriptTests(unittest.TestCase):
         result = self.sync()
         self.assertEqual(1, result.returncode)
         self.assertNotIn("Stopping the run", result.stdout)
-        self.assertIn("Examined 5 pending row(s); created 2 issue(s); completed 2 report(s); skipped 0; 3 failed", result.stdout)
+        self.assertIn("Examined 5 pending row(s); created 2 issue(s); completed 2 report(s); skipped 0; 3 failed; 3 quarantined", result.stdout)
 
     def test_given_an_error_that_names_the_row_not_the_platform_then_the_run_goes_on(self):
         self.given([0, 1], fail={"create": {"fb_03BQ1F6Y2M7H0": [1, "HTTP 422: Validation Failed (title is too long)"]}})
@@ -391,6 +436,25 @@ class SyncScriptTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertNotIn("Stopping the run", result.stdout)
         self.assertIn("created 1 issue(s); completed 1 report(s); skipped 0; 1 failed", result.stdout)
+
+
+    def test_given_a_row_whose_own_failure_reads_like_an_outage_then_it_stops_runs_only_until_the_attempt_limit(self):
+        self.given([0, 1], fail={"create": {"fb_03BQ1F6Y2M7H0": [1, "HTTP 403: You have exceeded a secondary rate limit"]}})
+        outputs = [self.sync().stdout for _ in range(3)]
+        self.assertIn("Stopping the run: an az or gh call failed", outputs[0])
+        self.assertIn("Stopping the run: an az or gh call failed", outputs[1])
+        # The third run quarantines it and, with the row blamed, goes on to publish the row behind it.
+        self.assertIn("fb_03BQ1F6Y2M7H0: moved to the quarantine partition after 3 failed attempt(s)", outputs[2])
+        self.assertNotIn("Stopping the run", outputs[2])
+        self.assertEqual(["Bug: report 1 [fb_03BQ1F6Y2M7H1]"], [i["title"] for i in self.state()["issues"]])
+
+    def test_given_a_real_outage_when_a_row_reaches_the_attempt_limit_then_the_next_row_stops_the_run(self):
+        outage = [1, "HTTP 503: Service Unavailable"]
+        self.given([0, 1, 2], fail={"create": {f"fb_{report_id(n)}": outage for n in range(3)}})
+        outputs = [self.sync().stdout for _ in range(3)]
+        self.assertIn("Examined 2 pending row(s); created 0 issue(s); completed 0 report(s); skipped 0; 2 failed; 1 quarantined", outputs[2])
+        self.assertIn("Stopping the run: an az or gh call failed", outputs[2])
+        self.assertEqual([report_id(1), report_id(2)], [r["RowKey"] for r in self.state()["pending"]])
 
 
 if __name__ == "__main__":

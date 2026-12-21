@@ -49,9 +49,13 @@ env:
   # Pending rows read per query, and at most this many examined a run in all.
   PAGE_SIZE: "50"
   MAX_EXAMINED: "1000"
-  # The run stops after this many failed reports in a row, and at once on an az or gh error that names an outage
-  # (sign-in, permission, rate limit, network, server error), so an outage does not fail through every pending row.
+  # The run stops after this many reports in a row fail in an az or gh call (rows that fail a local check do not
+  # count), and at once on an az or gh error that names an outage (sign-in, permission, rate limit, network, server
+  # error), so an outage does not fail through every pending row.
   MAX_CONSECUTIVE_FAILURES: "3"
+  # A pending row that fails in this many runs, or fails a local check once, moves to the `quarantine` partition
+  # (keys only) and is no longer retried, so no row holds back newer reports for longer. feedback_sync.sh explains.
+  MAX_ROW_ATTEMPTS: "3"
 
 jobs:
   sync:
