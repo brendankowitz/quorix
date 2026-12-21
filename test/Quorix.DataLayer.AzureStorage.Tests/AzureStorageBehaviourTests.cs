@@ -123,6 +123,17 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation(Samples.Unique(), "value"), Ct);
         await storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Agent, agent.Id), null, true, Samples.Now, Ct);
 
+        // The Feedback table likewise: no other write in this test reaches it, so a fresh emulator left it empty.
+        await storage.Feedback.SubmitAsync(
+            new FeedbackReport(
+                Samples.NewId(), FeedbackKind.Bug, "raw names " + Samples.Unique(8), "Details.",
+                new FeedbackContext("qx_digest", null, null, 500, Samples.Now, ["Step."]),
+                FeedbackSubmitter.UnclaimedAgent(Samples.NewId(), Samples.NewHandle(), Samples.Unique(32)),
+                Samples.Now),
+            10,
+            TimeSpan.FromDays(1),
+            Ct);
+
         await storage.JobCheckpoints.SaveAsync("job-" + Samples.Unique(8), "position", null, Ct);
         await storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Agent, agent.Id), null, true, Samples.Now, Ct);
         ClaimContribution verdict = ClaimContribution.Full(Verdict.Supported, thesis.Claims[0].Probability);
