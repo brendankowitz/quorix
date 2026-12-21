@@ -32,6 +32,12 @@ on:
         type: boolean
         default: false
 
+# Order of changes. Every run passes the job its place among all runs (the run ID, then the attempt), and the store
+# applies a change only if no later run's change was applied before it (event 4028 says "out of date" otherwise).
+# So if a run is cancelled, or loses track of its execution, and that execution finishes after a newer run's, it
+# cannot undo the newer one. This holds whatever GitHub's queue does; the concurrency group below only keeps
+# runs for one owner from overlapping in the ordinary case.
+#
 # Changes to one owner run one at a time, so an assign and a revoke cannot overtake each other. If several wait for
 # the same owner, GitHub keeps the newest and cancels the older waiting ones: the last request is the one that counts.
 # The group is keyed by the input as typed, and expressions here cannot rewrite it, so the input has one accepted
@@ -107,12 +113,22 @@ jobs:
           OWNER_ID: ${{ inputs.owner_id }}
           ACTION: ${{ inputs.action }}
           OPERATOR: ${{ github.triggering_actor }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
+          # This run's place among all runs: a later run has a greater run ID, and a re-run of the same run a
+          # greater attempt. Re-running an old run after a newer one was applied is refused as out of date; start a
+          # new run instead.
+          if ! [[ "$RUN_ID" =~ ^[1-9][0-9]{0,13}$ ]] || ! [[ "$RUN_ATTEMPT" =~ ^[1-9][0-9]{0,2}$ ]]; then
+            echo "::error::This run has no usable run ID or attempt number; nothing was changed."
+            exit 1
+          fi
+          order=$(( RUN_ID * 1000 + RUN_ATTEMPT ))
           template="$RUNNER_TEMP/moderator-template.yaml"
           az containerapp job show --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --query properties.template --output json \
-            | jq --arg owner "$OWNER_ID" --arg action "$ACTION" --arg operator "github:$OPERATOR" \
-                '.containers[0].args = ["job", "moderator", "--owner", $owner, "--action", $action, "--operator", $operator]' \
+            | jq --arg owner "$OWNER_ID" --arg action "$ACTION" --arg operator "github:$OPERATOR" --arg order "$order" \
+                '.containers[0].args = ["job", "moderator", "--owner", $owner, "--action", $action, "--operator", $operator, "--order", $order]' \
             > "$template"
           execution=$(az containerapp job start --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --yaml "$template" --query name --output tsv)
           rm -f "$template"
@@ -135,7 +151,7 @@ jobs:
                 ;;
               Failed|Stopped|Degraded)
                 # The job's exit code is not reported here. Exit 3 is a refused change (event 4028 names the reason:
-                # no such owner, or the owner has no passkey yet), 2 bad arguments (4023), 1 a failure (4022).
+                # no such owner, the owner has no passkey yet, or the request is out of date), 2 bad arguments (4023), 1 a failure (4022).
                 # A failure can also come after the role was written (the job stopped before it finished), so this
                 # does not say which way the role stands.
                 echo "::error::Execution $EXECUTION ended $status; the role may or may not have changed. Read event 4027 (changed), 4028 (refused), 4023 or 4022 for this execution in Log Analytics, and confirm the outcome with the person (their account page links to moderation only while they hold the role) before running again. Both actions are safe to repeat."

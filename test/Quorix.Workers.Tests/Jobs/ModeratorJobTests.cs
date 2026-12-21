@@ -21,15 +21,15 @@ public sealed class ModeratorJobTests
     [Theory]
     [InlineData(OwnerId)]
     [InlineData("ow_" + OwnerId)]
-    public void GivenTheThreeFlagsInAnyOrder_WhenParsed_ThenTheRequestCarriesThem(string owner)
+    public void GivenTheFourFlagsInAnyOrder_WhenParsed_ThenTheRequestCarriesThem(string owner)
     {
         // Act
-        SetModerator? assign = ModeratorJob.Parse(["--owner", owner, "--action", "assign", "--operator", OperatorName]);
-        SetModerator? revoke = ModeratorJob.Parse(["--operator", OperatorName, "--action", "revoke", "--owner", owner]);
+        SetModerator? assign = ModeratorJob.Parse(["--owner", owner, "--action", "assign", "--operator", OperatorName, "--order", "42"]);
+        SetModerator? revoke = ModeratorJob.Parse(["--order", "43", "--operator", OperatorName, "--action", "revoke", "--owner", owner]);
 
         // Assert
-        assign.ShouldBe(new SetModerator(QxId.Parse(OwnerId), true, OperatorName));
-        revoke.ShouldBe(new SetModerator(QxId.Parse(OwnerId), false, OperatorName));
+        assign.ShouldBe(new SetModerator(QxId.Parse(OwnerId), true, OperatorName, 42));
+        revoke.ShouldBe(new SetModerator(QxId.Parse(OwnerId), false, OperatorName, 43));
     }
 
     public static TheoryData<string[]> Malformed => new()
@@ -37,17 +37,25 @@ public sealed class ModeratorJobTests
         { [] },
         { ["--owner", OwnerId, "--action", "assign"] },
         { ["--owner", OwnerId, "--action", "assign", "--operator", OperatorName, "--extra", "x"] },
-        { ["--owner", OwnerId, "--owner", OwnerId, "--operator", OperatorName] },
+        { ["--owner", OwnerId, "--owner", OwnerId, "--operator", OperatorName, "--order", "42"] },
         { ["--owner", OwnerId, "--action", "assign", "--operator"] },
-        { ["--owner=" + OwnerId, "--action", "assign", "--operator", OperatorName] },
-        { ["--owner", "ag_" + OwnerId, "--action", "assign", "--operator", OperatorName] },
-        { ["--owner", "Acme Research", "--action", "assign", "--operator", OperatorName] },
-        { ["--owner", OwnerId + "0", "--action", "assign", "--operator", OperatorName] },
-        { ["--owner", OwnerId, "--action", "Assign", "--operator", OperatorName] },
-        { ["--owner", OwnerId, "--action", "grant", "--operator", OperatorName] },
-        { ["--owner", OwnerId, "--action", "", "--operator", OperatorName] },
-        { ["--owner", OwnerId, "--action", "assign", "--operator", "two words"] },
-        { ["--owner", OwnerId, "--action", "assign", "--operator", "$(id)"] },
+        { ["--owner=" + OwnerId, "--action", "assign", "--operator", OperatorName, "--order", "42"] },
+        { ["--owner", "ag_" + OwnerId, "--action", "assign", "--operator", OperatorName, "--order", "42"] },
+        { ["--owner", "Acme Research", "--action", "assign", "--operator", OperatorName, "--order", "42"] },
+        { ["--owner", OwnerId + "0", "--action", "assign", "--operator", OperatorName, "--order", "42"] },
+        { ["--owner", OwnerId, "--action", "Assign", "--operator", OperatorName, "--order", "42"] },
+        { ["--owner", OwnerId, "--action", "grant", "--operator", OperatorName, "--order", "42"] },
+        { ["--owner", OwnerId, "--action", "", "--operator", OperatorName, "--order", "42"] },
+        { ["--owner", OwnerId, "--action", "assign", "--operator", "two words", "--order", "42"] },
+        { ["--owner", OwnerId, "--action", "assign", "--operator", "$(id)", "--order", "42"] },
+        { ["--owner", OwnerId, "--action", "assign", "--operator", OperatorName] },
+        { ["--owner", OwnerId, "--action", "assign", "--operator", OperatorName, "--order", "0"] },
+        { ["--owner", OwnerId, "--action", "assign", "--operator", OperatorName, "--order", "-1"] },
+        { ["--owner", OwnerId, "--action", "assign", "--operator", OperatorName, "--order", "+7"] },
+        { ["--owner", OwnerId, "--action", "assign", "--operator", OperatorName, "--order", "1e3"] },
+        { ["--owner", OwnerId, "--action", "assign", "--operator", OperatorName, "--order", " 7"] },
+        { ["--owner", OwnerId, "--action", "assign", "--operator", OperatorName, "--order", "1234567890123456789"] },
+        { ["--owner", OwnerId, "--action", "assign", "--operator", OperatorName, "--order", "42", "--order", "43"] },
     };
 
     [Theory]
@@ -76,13 +84,16 @@ public sealed class ModeratorJobTests
         IModeratorStore moderators = host.Resolve<IModeratorStore>();
 
         // Act
-        int assigned = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.Moderator, ["--owner", $"ow_{owner}", "--action", "assign", "--operator", OperatorName], Ct);
+        int assigned = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.Moderator, ["--owner", $"ow_{owner}", "--action", "assign", "--operator", OperatorName, "--order", "42"], Ct);
         ModeratorAssignment? stored = await moderators.GetAsync(owner, Ct);
-        int revoked = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.Moderator, ["--owner", owner.ToString(), "--action", "revoke", "--operator", OperatorName], Ct);
+        int revoked = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.Moderator, ["--owner", owner.ToString(), "--action", "revoke", "--operator", OperatorName, "--order", "43"], Ct);
+        int late = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.Moderator, ["--owner", owner.ToString(), "--action", "assign", "--operator", OperatorName, "--order", "41"], Ct);
 
         // Assert
         (assigned, revoked).ShouldBe((JobRunner.Succeeded, JobRunner.Succeeded));
         stored.ShouldNotBeNull().AssignedBy.ShouldBe(OperatorName);
+        late.ShouldBe(JobRunner.Refused, "an assignment the operator made before the revocation, arriving after it");
+        host.Logs.Entries.ShouldContain(e => e.EventId == 4028 && e.Message.Contains("out of date", StringComparison.Ordinal));
         (await moderators.GetAsync(owner, Ct)).ShouldBeNull();
         List<string> lines = [.. host.Logs.Entries.Where(e => e.EventId == 4027).Select(e => e.Message)];
         lines.Count.ShouldBe(2);
@@ -98,8 +109,8 @@ public sealed class ModeratorJobTests
         QxId owner = await SeedOwnerAsync(host, withPasskey: false);
 
         // Act
-        int noPasskey = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.Moderator, ["--owner", owner.ToString(), "--action", "assign", "--operator", OperatorName], Ct);
-        int unknown = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.Moderator, ["--owner", OwnerId, "--action", "assign", "--operator", OperatorName], Ct);
+        int noPasskey = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.Moderator, ["--owner", owner.ToString(), "--action", "assign", "--operator", OperatorName, "--order", "42"], Ct);
+        int unknown = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.Moderator, ["--owner", OwnerId, "--action", "assign", "--operator", OperatorName, "--order", "42"], Ct);
 
         // Assert
         (noPasskey, unknown).ShouldBe((JobRunner.Refused, JobRunner.Refused));

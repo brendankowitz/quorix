@@ -15,7 +15,12 @@ namespace Quorix.Application.Features.Moderators;
 /// <param name="OwnerId">The owner account.</param>
 /// <param name="Moderator">True to assign the role, false to revoke it.</param>
 /// <param name="OperatorName">Who ran it, recorded with an assignment (for example <c>github:octocat</c>).</param>
-public sealed record SetModerator(QxId OwnerId, bool Moderator, string OperatorName) : IRequest<QxResult<ModeratorChange>>;
+/// <param name="Order">
+/// The request's place among the operator's requests for this owner: positive, and greater for a later one (the
+/// workflow derives it from its run number). A request is refused once a later one has been applied, so an
+/// execution that outlives its workflow run cannot undo a newer decision.
+/// </param>
+public sealed record SetModerator(QxId OwnerId, bool Moderator, string OperatorName, long Order) : IRequest<QxResult<ModeratorChange>>;
 
 /// <summary>The outcome: whether the owner holds the role now, and whether this request changed anything.</summary>
 public sealed record ModeratorChange(QxId OwnerId, bool Moderator, bool Changed);

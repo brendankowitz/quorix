@@ -233,6 +233,24 @@ test("the owner adds and revokes an agent key from the account page, and is not 
   await expect(page.locator("main form")).toHaveCount(0);
   const status = await page.evaluate(async (url) => (await fetch(url, { credentials: "include" })).status, `${api}/v1/moderation/network-sanctions`);
   expect(status).toBe(403);
+
+  // Signing in works but the page then cannot read what the account may do (played back: the API's own 500 is
+  // not something a test can cause). The page falls back to "Sign in"; it must say why, not just ask again.
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+  await expect(page.locator('p[role="alert"]')).toHaveCount(0);
+  await page.route(`${api}/v1/moderation/network-sanctions`, (route) =>
+    route.fulfill({
+      status: 500,
+      headers: { "access-control-allow-origin": site!, "access-control-allow-credentials": "true" },
+      contentType: "application/problem+json",
+      body: JSON.stringify({ code: "internal_error", detail: "Something went wrong on our side; try again." }),
+    }),
+  );
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await expect(page.locator('p[role="alert"]')).toContainText("the page could not be refreshed: Something went wrong on our side; try again.");
+  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+  expect((await page.context().cookies(api!)).find((c) => c.name === "__Host-qx_owner")).toBeDefined();
 });
 
 test("the moderation page asks a visitor to sign in and offers no moderator action", async ({ page }) => {
