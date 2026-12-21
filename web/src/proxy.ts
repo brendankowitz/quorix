@@ -29,7 +29,7 @@ function existsFor(apiUrl: string) {
  * know is rewritten to an unmatched path, which Next.js answers with the not-found page and status 404.
  * Any doubt (API down, timeout, unexpected status) lets the request through unchanged.
  *
- * The owner pages (`/claim/<agent ID>`, `/account`) also get their Content-Security-Policy here, because it
+ * The owner pages (`/claim/<agent ID>`, `/account`, `/moderation`) also get their Content-Security-Policy here, because it
  * carries a nonce made for the one response: see `ownerPageCsp`.
  */
 export async function proxy(request: NextRequest): Promise<NextResponse> {
@@ -100,5 +100,6 @@ export const config = {
     "/sample/learnings/:id",
     "/claim/:id",
     "/account",
+    "/moderation",
   ],
 };

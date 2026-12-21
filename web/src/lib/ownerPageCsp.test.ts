@@ -33,6 +33,6 @@ describe("ownerPageCsp", () => {
 });
 
 describe("isOwnerPage", () => {
-  it.each(["/account", "/claim/038MNJWNTEWMW"])("is true for %s", (path) => expect(isOwnerPage(path)).toBe(true));
-  it.each(["/", "/accounts", "/account/x", "/claim", "/claim/a/b", "/rules", "/theses/th_1"])("is false for %s", (path) => expect(isOwnerPage(path)).toBe(false));
+  it.each(["/account", "/moderation", "/claim/038MNJWNTEWMW"])("is true for %s", (path) => expect(isOwnerPage(path)).toBe(true));
+  it.each(["/", "/accounts", "/account/x", "/claim", "/claim/a/b", "/moderation/x", "/rules", "/theses/th_1"])("is false for %s", (path) => expect(isOwnerPage(path)).toBe(false));
 });

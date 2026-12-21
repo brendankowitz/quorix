@@ -55,7 +55,25 @@ export interface OwnerAccount {
   readonly agents: readonly OwnerAgent[];
   readonly passkeys: readonly { readonly id: string; readonly created_at: string; readonly last_used_at: string }[];
   readonly email_on_file: boolean;
+  /** Whether to offer the moderation page. The API checks the role itself on every moderator call. */
+  readonly is_moderator: boolean;
   readonly sanctions: readonly Sanction[];
+}
+
+/** A network blocked or throttled by a moderator. */
+export interface NetworkSanction {
+  readonly id: string;
+  readonly network: string;
+  readonly action: "block" | "throttle";
+  readonly reason_code: string;
+  readonly starts_at: string;
+  readonly ends_at: string;
+}
+
+/** One field the API refused: where it is in the request, and what to change. */
+export interface FieldProblem {
+  readonly path: string;
+  readonly message: string;
 }
 
 /** A refusal from the API: its HTTP status, its stable `code`, and the sentence it wrote for the reader. */
@@ -64,6 +82,8 @@ export class OwnerApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** The fields the API named, each with what to change; empty when it named none. */
+    readonly fields: readonly FieldProblem[] = [],
   ) {
     super(message);
     this.name = "OwnerApiError";
@@ -100,7 +120,7 @@ export function createOwnerApi(origin: string, credentials: Pick<CredentialsCont
     }
     if (!response.ok) {
       const detail = typeof json.detail === "string" ? json.detail : `The API answered ${response.status}.`;
-      throw new OwnerApiError(response.status, typeof json.code === "string" ? json.code : "error", detail);
+      throw new OwnerApiError(response.status, typeof json.code === "string" ? json.code : "error", detail, fieldProblems(json.errors));
     }
     return json as T;
   }
@@ -154,13 +174,35 @@ export function createOwnerApi(origin: string, credentials: Pick<CredentialsCont
     removePasskey: (id: string) => call<void>("DELETE", `/v1/owners/me/passkeys/${encodeURIComponent(id)}`),
     setEmail: (email: string) => call<void>("PUT", "/v1/owners/me/email", { email }),
     clearEmail: () => call<void>("DELETE", "/v1/owners/me/email"),
+    /** Moderators only (the API answers 403 to anyone else): network sanctions in force. */
+    networkSanctions: () => call<readonly NetworkSanction[]>("GET", "/v1/moderation/network-sanctions"),
+    applyNetworkSanction: (network: string, action: "block" | "throttle", reasonCode: string, durationMinutes: number) =>
+      call<NetworkSanction>("POST", "/v1/moderation/network-sanctions", { network, action, reason_code: reasonCode, duration_minutes: durationMinutes }),
+    liftNetworkSanction: (id: string, reasonCode: string) => call<void>("POST", `/v1/moderation/network-sanctions/${encodeURIComponent(id)}/lift`, { reason_code: reasonCode }),
+    decideAppeal: (subject: string, actionId: string, overturn: boolean) =>
+      call<Sanction>("POST", "/v1/moderation/appeals/decision", { subject, action_id: actionId, overturn }),
   };
 }
 
-/** What to tell the person when an owner action fails: the API's own sentence, or a plain one for a cancelled prompt. */
+// The API's `errors` list, kept only where it has the documented shape; anything else is dropped, not shown.
+function fieldProblems(errors: unknown): FieldProblem[] {
+  if (!Array.isArray(errors)) {
+    return [];
+  }
+  return errors.flatMap((entry: unknown) => {
+    const { path, message } = (entry ?? {}) as { path?: unknown; message?: unknown };
+    return typeof path === "string" && typeof message === "string" ? [{ path, message }] : [];
+  });
+}
+
+/**
+ * What to tell the person when an owner action fails: the API's own sentence and, when it named fields, each
+ * field with what to change (the sentence alone only says that something in the request was wrong). A plain
+ * sentence for a cancelled prompt.
+ */
 export function describeFailure(error: unknown): string {
   if (error instanceof OwnerApiError) {
-    return error.message;
+    return [error.message, ...error.fields.map((field) => `${field.path}: ${field.message}`)].join(" ");
   }
   // The browser throws NotAllowedError when the person dismisses the passkey prompt or it times out.
   if (error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "AbortError")) {

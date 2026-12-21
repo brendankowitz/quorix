@@ -16,8 +16,8 @@ namespace Quorix.Api.Tests.Infrastructure;
 
 /// <summary>
 /// The API host on InMemory storage, run as Production so every fail-closed default applies. A fake
-/// clock drives tokens and signatures; owners (unless <see cref="OwnersByHeader"/> is off) and moderators are
-/// identified by test headers; the
+/// clock drives tokens and signatures; owners and moderators are identified by test headers (unless
+/// <see cref="OwnersByHeader"/> is off, when both come from the real passkey session and the moderator role); the
 /// connection's peer address comes from <see cref="PeerHeader"/> (a public address by default).
 /// </summary>
 public sealed class ApiFactory : WebApplicationFactory<Program>
@@ -95,9 +95,9 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             if (OwnersByHeader)
             {
                 services.AddSingleton<IOwnerAuthenticator, HeaderOwnerAuthenticator>();
+                services.AddSingleton<IModeratorAuthenticator, HeaderModeratorAuthenticator>();
             }
 
-            services.AddSingleton<IModeratorAuthenticator, HeaderModeratorAuthenticator>();
             TestServices?.Invoke(services);
         });
     }

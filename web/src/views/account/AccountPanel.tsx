@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import card from "@/components/ui/Card.module.css";
 import { createOwnerApi, describeFailure, OwnerApiError, type OwnerAccount, type OwnerAgent } from "@/lib/owner/ownerApi";
@@ -113,6 +114,11 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
             Sign out on every device
           </button>
         </p>
+        {account.is_moderator ? (
+          <p className={styles.note}>
+            This account is a moderator. <Link href="/moderation">Open moderation</Link>
+          </p>
+        ) : null}
         {problem}
       </Panel>
 
@@ -131,6 +137,10 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
               <span>
                 <span className="mono">{sanction.step}</span> on <span className="mono">{sanction.subject}</span>, reason <span className="mono">{sanction.reason_code}</span>, from{" "}
                 {day.format(new Date(sanction.starts_at))}. Appeal: {sanction.appeal}.
+              </span>
+              {/* A moderator decides an appeal by these two references; the person appealing can quote them. */}
+              <span className={styles.note}>
+                Action ID <span className="mono" data-action-id>{sanction.action_id}</span>
               </span>
               {sanction.appeal === "None" && sanction.step !== "Notice" ? (
                 <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.appeal(sanction.subject, sanction.action_id))}>

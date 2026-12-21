@@ -1,7 +1,9 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Application.Features.Moderators;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Security;
 
@@ -16,7 +18,7 @@ public interface IOwnerAuthenticator
     Task<QxId?> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken);
 }
 
-/// <summary>Identifies a human moderator (appeal decisions, network sanctions). Fails closed until moderator sign-in exists.</summary>
+/// <summary>Identifies a human moderator (appeal decisions, network sanctions). The production implementation is <see cref="SessionModeratorAuthenticator"/>.</summary>
 public interface IModeratorAuthenticator
 {
     /// <summary>The moderator's reviewer ID, or null.</summary>
@@ -30,8 +32,16 @@ public sealed class SessionOwnerAuthenticator(OwnerSessions sessions) : IOwnerAu
         (await sessions.AuthenticateAsync(context, cancellationToken))?.OwnerId;
 }
 
-/// <summary>Moderator sign-in is not built yet: nobody is a moderator.</summary>
-public sealed class UnavailableModeratorAuthenticator : IModeratorAuthenticator
+/// <summary>
+/// A moderator is a signed-in owner whose account holds the moderator role (<see cref="IModeratorStore"/>) and
+/// is not banned (<see cref="ModeratorRole"/>). Session, role and standing are read on every request, so signing
+/// out, an operator revoking the role, or a ban on the owner takes effect at once.
+/// </summary>
+public sealed class SessionModeratorAuthenticator(OwnerSessions sessions, IModeratorStore moderators, IEnforcementStore enforcement, TimeProvider timeProvider) : IModeratorAuthenticator
 {
-    public Task<QxId?> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken) => Task.FromResult<QxId?>(null);
+    public async Task<QxId?> AuthenticateAsync(HttpContext context, CancellationToken cancellationToken) =>
+        await sessions.AuthenticateAsync(context, cancellationToken) is { } session
+        && await ModeratorRole.IsActiveAsync(moderators, enforcement, session.OwnerId, timeProvider.GetUtcNow(), cancellationToken)
+            ? session.OwnerId
+            : null;
 }

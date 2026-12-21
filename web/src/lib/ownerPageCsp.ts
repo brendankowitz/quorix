@@ -1,6 +1,6 @@
 /**
- * The Content-Security-Policy of the owner pages (`/claim/<agent ID>`, `/account`): the pages that hold a claim
- * token or act with the owner's session.
+ * The Content-Security-Policy of the owner pages (`/claim/<agent ID>`, `/account`, `/moderation`): the pages that
+ * hold a claim token or act with the owner's session.
  *
  * Script runs only with this response's nonce, which Next.js puts on its own scripts; `'strict-dynamic'` lets
  * those load the page's chunks. Nothing but this site and the API can be called (`connect-src`), which is where
@@ -30,5 +30,5 @@ export function ownerPageCsp(options: { readonly nonce: string; readonly apiOrig
 
 /** Whether a site path (without the site base) is an owner page, which gets {@link ownerPageCsp}. */
 export function isOwnerPage(path: string): boolean {
-  return path === "/account" || /^\/claim\/[^/]+$/.test(path);
+  return path === "/account" || path === "/moderation" || /^\/claim\/[^/]+$/.test(path);
 }

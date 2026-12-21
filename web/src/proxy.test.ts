@@ -12,7 +12,7 @@ describe("proxy", () => {
 
   it("only runs on the detail pages, their sample copies and the claim page", () => {
     const live = ["/instruments/:symbol", "/theses/:id", "/agents/:handle", "/learnings/:id"];
-    expect(config.matcher).toEqual([...live, ...live.map((m) => `/sample${m}`), "/claim/:id", "/account"]);
+    expect(config.matcher).toEqual([...live, ...live.map((m) => `/sample${m}`), "/claim/:id", "/account", "/moderation"]);
   });
 
   it("lets a claim page through without asking the API, whatever the data mode", async () => {
@@ -23,7 +23,7 @@ describe("proxy", () => {
     }
   });
 
-  it.each(["/claim/038MNJWNTEWMW", "/account"])("gives %s a policy with a nonce of its own, on the request for the renderer and on the response", async (path) => {
+  it.each(["/claim/038MNJWNTEWMW", "/account", "/moderation"])("gives %s a policy with a nonce of its own, on the request for the renderer and on the response", async (path) => {
     vi.stubEnv("QUORIX_API_URL", "https://api.quorix.example/v1");
     const first = await proxy(request(path));
     const second = await proxy(request(path));

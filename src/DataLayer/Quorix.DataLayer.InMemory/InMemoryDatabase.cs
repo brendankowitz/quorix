@@ -156,6 +156,9 @@ public sealed class InMemoryDatabase
     /// <summary>Owners' sealed contact emails.</summary>
     internal Dictionary<QxId, string> OwnerEmails { get; } = [];
 
+    /// <summary>The latest moderator role change applied for each owner; a revocation stays, as the record of its order.</summary>
+    internal Dictionary<QxId, ModeratorRoleChange> Moderators { get; } = [];
+
     internal Dictionary<(QxId Agent, ContentHash Key), (IdempotencyRecord Record, VersionToken Token)> Idempotency { get; } = [];
 
     internal Dictionary<QxId, NetworkSanction> NetworkSanctions { get; } = [];
