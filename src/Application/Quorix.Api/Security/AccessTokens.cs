@@ -120,8 +120,10 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
 
                 if (attempt == MaxReads)
                 {
-                    // Revocations kept overlapping the read: answer it, uncached, as one concurrent with them.
-                    return record;
+                    // Every read overlapped a revocation on this stripe, and the last may have been this token's:
+                    // what was read cannot be trusted, so it fails closed and caches nothing. The caller sees an
+                    // unknown token (401); the next lookup reads the store again.
+                    return null;
                 }
             }
 
