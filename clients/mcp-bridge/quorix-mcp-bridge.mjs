@@ -19,7 +19,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import process from 'node:process';
-import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 export const VERSION = '0.1.0';
@@ -52,6 +51,9 @@ const TOKEN_RETRY_MAX_MS = 30_000;
 /** How long a run's last token revocation may take before the bridge exits without it. */
 const REVOKE_TIMEOUT_MS = 2_000;
 
+/** How many tokens the bridge stopped using (refused or renewed) it keeps, to revoke when the run ends. */
+const MAX_RETIRED_TOKENS = 4;
+
 /** A whole POST, streamed answer included. Longer than the server's own write deadline. */
 const POST_TIMEOUT_MS = 300_000;
 
@@ -63,6 +65,23 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 /** A token endpoint answer is a few hundred bytes. */
 const MAX_TOKEN_BODY_BYTES = 64 * 1024;
+
+/**
+ * The longest line the bridge reads from the host, in bytes: well above the largest request Quorix accepts
+ * (256 KiB). A longer line is discarded as it arrives, never buffered whole, and refused.
+ */
+export const MAX_LINE_BYTES = 1024 * 1024;
+
+/** The most messages one JSON-RPC batch line may hold; each is relayed as its own HTTP request. */
+export const MAX_BATCH_MESSAGES = 64;
+
+/**
+ * Reading from the host pauses while this many lines are still being relayed, or while this many bytes of
+ * answers wait for the host to read stdout, and resumes below them: a host that floods the bridge, or stops
+ * reading its answers, cannot make it hold unbounded work or output.
+ */
+const MAX_LINES_IN_FLIGHT = 256;
+const MAX_UNREAD_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 /** The most the bridge reads of GET /v1/rules/current: the rules text, its version and its SHA-256. */
 const MAX_RULES_BODY_BYTES = 1024 * 1024;
@@ -211,6 +230,77 @@ export function clientAssertion({ privateKey, keyId, agentId, audience, now = Ma
  * text in any chunking and returns the events completed by it; end() flushes. Events without data are
  * dropped (servers send them to prime resumption), but their id still counts as the last event id.
  */
+/**
+ * Splits the host's stdin into lines, newline-delimited as MCP's stdio transport defines them (a CR before
+ * the LF is dropped), holding at most `limit` bytes of one line. A longer line is discarded up to its end as
+ * it arrives and reported to `onOversized` once; nothing of it is kept or handed on. `end()` hands on a last
+ * line without a newline.
+ */
+export class LineFramer {
+  #limit;
+  #onLine;
+  #onOversized;
+  #chunks = [];
+  #size = 0;
+  #discarding = false;
+
+  constructor({ limit = MAX_LINE_BYTES, onLine, onOversized }) {
+    this.#limit = limit;
+    this.#onLine = onLine;
+    this.#onOversized = onOversized;
+  }
+
+  /** Takes the next chunk of bytes (a Buffer). */
+  push(chunk) {
+    let start = 0;
+    while (start <= chunk.length) {
+      const newline = chunk.indexOf(0x0a, start);
+      const end = newline === -1 ? chunk.length : newline;
+      if (!this.#discarding && end > start) {
+        if (this.#size + (end - start) > this.#limit) {
+          this.#chunks = [];
+          this.#size = 0;
+          this.#discarding = true;
+          this.#onOversized();
+        } else {
+          // A copy, so a short piece does not keep its whole chunk alive.
+          this.#chunks.push(Buffer.from(chunk.subarray(start, end)));
+          this.#size += end - start;
+        }
+      }
+      if (newline === -1) {
+        return;
+      }
+      if (this.#discarding) {
+        this.#discarding = false;
+      } else {
+        this.#emit();
+      }
+      start = newline + 1;
+    }
+  }
+
+  /** The input ended: hands on a last unterminated line, unless it was being discarded. */
+  end() {
+    if (!this.#discarding && this.#size > 0) {
+      this.#emit();
+    }
+    this.#chunks = [];
+    this.#size = 0;
+    this.#discarding = false;
+  }
+
+  #emit() {
+    let line = Buffer.concat(this.#chunks, this.#size);
+    this.#chunks = [];
+    this.#size = 0;
+    if (line.length > 0 && line[line.length - 1] === 0x0d) {
+      line = line.subarray(0, line.length - 1);
+    }
+    this.#onLine(new TextDecoder().decode(line));
+  }
+}
+
 export class SseParser {
   #buffer = '';
   #data = [];
@@ -701,7 +791,8 @@ function detailOf(text) {
 /**
  * The agent's access token: taken on first use, renewed when less than a minute is left, one request at a
  * time however many callers ask at once. invalidate(token) drops a token the server refused; it is never
- * used again.
+ * used again. A token that was refused or replaced by a renewal is kept, unexpired and at most
+ * MAX_RETIRED_TOKENS of them, only so that revoke() can revoke it with the current one when the run ends.
  *
  * Renewal can be refused while the current token still works: the agent already holds as many unexpired
  * tokens as Quorix allows (other processes using the same agent), or the token endpoint is briefly down. Then
@@ -720,6 +811,8 @@ export class TokenSource {
   #retryAt = 0;
   #backoff = TOKEN_RETRY_MIN_MS;
   #fetchController = undefined;
+  /** Tokens no longer sent, by token, with their expiry: revoked at the end of the run, never sent as a bearer. */
+  #retired = new Map();
 
   constructor(credentials, { fetchImpl = fetch, now = Date.now, log = undefined } = {}) {
     this.#credentials = credentials;
@@ -767,11 +860,20 @@ export class TokenSource {
    * anywhere but the request body.
    */
   async revoke({ timeoutMs = REVOKE_TIMEOUT_MS, onFailure = () => {} } = {}) {
-    const token = this.#token;
+    this.#retire(this.#token, this.#expiresAt);
     this.#token = undefined;
-    if (token === undefined || this.#expiresAt <= this.#now()) {
+    const now = this.#now();
+    const tokens = [...this.#retired].filter(([, expiresAt]) => expiresAt > now).map(([token]) => token);
+    this.#retired.clear();
+    if (tokens.length === 0) {
       return false;
     }
+    // All at once, each under the same bound, so the whole revocation takes at most timeoutMs.
+    const results = await Promise.all(tokens.map((token) => this.#revokeOne(token, timeoutMs, onFailure)));
+    return results.every(Boolean);
+  }
+
+  async #revokeOne(token, timeoutMs, onFailure) {
     const { origin, agentId, privateKey, keyId } = this.#credentials;
     try {
       const form = new URLSearchParams({
@@ -802,7 +904,27 @@ export class TokenSource {
 
   invalidate(token) {
     if (this.#token === token) {
+      this.#retire(token, this.#expiresAt);
       this.#token = undefined;
+    }
+  }
+
+  /** Keeps `token` to revoke at the end of the run: only the newest MAX_RETIRED_TOKENS unexpired ones. */
+  #retire(token, expiresAt) {
+    if (token === undefined) {
+      return;
+    }
+    const now = this.#now();
+    for (const [old, until] of this.#retired) {
+      if (until <= now) this.#retired.delete(old);
+    }
+    if (expiresAt <= now) {
+      return;
+    }
+    this.#retired.delete(token);
+    this.#retired.set(token, expiresAt);
+    while (this.#retired.size > MAX_RETIRED_TOKENS) {
+      this.#retired.delete(this.#retired.keys().next().value);
     }
   }
 
@@ -878,6 +1000,8 @@ export class TokenSource {
         { sent: false },
       );
     }
+    // A renewal replaces a token that may still be live for up to a minute: keep it to revoke at the end.
+    this.#retire(this.#token, this.#expiresAt);
     this.#token = body.access_token;
     this.#expiresAt = sentAt + body.expires_in * 1000;
     return this.#token;
@@ -1169,15 +1293,22 @@ export class Bridge {
   #unkeyedTools = new Set();
   #toolsWithOwnKeyArgument = new Set();
   #lastWrite = undefined;
-  #pendingWrites = new Map();
+  /** Settles when every write queued so far has finished: writes run one at a time, in the order read. */
+  #writeTail = Promise.resolve();
   #postTimeoutMs;
+  #writable;
   #streamController = undefined;
   #streamStarted = false;
   #closed = false;
   #closing = undefined;
 
-  constructor({ credentials, tokens, send, log, fetchImpl = fetch, postTimeoutMs = POST_TIMEOUT_MS }) {
+  /**
+   * `writable()` returns undefined when the host is keeping up with what `send` wrote, or a promise that
+   * settles once it has caught up; streams from Quorix are read no faster than that.
+   */
+  constructor({ credentials, tokens, send, log, fetchImpl = fetch, postTimeoutMs = POST_TIMEOUT_MS, writable = () => undefined }) {
     this.#postTimeoutMs = postTimeoutMs;
+    this.#writable = writable;
     this.#credentials = credentials;
     this.#tokens = tokens;
     this.#send = send;
@@ -1192,6 +1323,12 @@ export class Bridge {
   }
 
   /** Handles one line from the host. Never throws: failures become JSON-RPC errors or stderr lines. */
+  /** Answers a line longer than MAX_LINE_BYTES, which LineFramer discarded: nothing of it is read or logged. */
+  refuseOversizedLine() {
+    this.#log.warn(`refused a line longer than ${MAX_LINE_BYTES} bytes; it was discarded.`);
+    this.#send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `A message may be at most ${MAX_LINE_BYTES} bytes; this line was discarded.` } });
+  }
+
   async handleLine(line) {
     if (line.trim() === '') {
       return;
@@ -1210,6 +1347,11 @@ export class Bridge {
     }
     if (parsed.length === 0) {
       this.#send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'An empty batch is not a valid JSON-RPC request.' } });
+      return;
+    }
+    if (parsed.length > MAX_BATCH_MESSAGES) {
+      this.#log.warn(`refused a batch of more than ${MAX_BATCH_MESSAGES} messages.`);
+      this.#send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `A batch may hold at most ${MAX_BATCH_MESSAGES} messages; send them on separate lines.` } });
       return;
     }
     // A batch (revisions before 2025-06-18) is answered with one array holding the answer to each request in
@@ -1302,6 +1444,19 @@ export class Bridge {
       reply(incoming);
       release();
     };
+    // Writes run one at a time, in the order they were read, so the key each one gets (chosen at the front of
+    // the queue, from the last write actually sent) never depends on how concurrent writes interleave. Reads
+    // and idempotent tools do not queue. The queue's wait counts toward the message's deadline.
+    let turn;
+    let leaveQueue;
+    if (this.#isQueuedWrite(message)) {
+      turn = this.#writeTail;
+      const mine = new Promise((resolve) => {
+        leaveQueue = resolve;
+      });
+      // Settles only once every earlier write and this one have finished, even if this one leaves early.
+      this.#writeTail = Promise.all([turn, mine]);
+    }
 
     const label = `${labelOf(message)}${key !== undefined ? logId(message.id) : ''}`;
     let idempotencyKey;
@@ -1314,6 +1469,16 @@ export class Bridge {
       }
       if (deadline.aborted) {
         throw new BridgeError('Quorix did not answer initialize in time, so this request was not sent.', undefined, { sent: false });
+      }
+      if (turn !== undefined) {
+        await untilSettledOrAborted(turn, signal);
+        if (controller.signal.aborted) {
+          this.#log.debug(`${label}: cancelled before it was sent.`);
+          return;
+        }
+        if (deadline.aborted) {
+          throw new BridgeError('Earlier writes did not finish in time, so this write was not sent.', undefined, { sent: false });
+        }
       }
       prepared = this.#prepare(message);
       idempotencyKey = prepared.idempotencyKey;
@@ -1340,7 +1505,7 @@ export class Bridge {
       if (key !== undefined && this.#inflight.get(key) === controller) {
         this.#inflight.delete(key);
       }
-      prepared?.unreserve();
+      leaveQueue?.();
       release?.();
     }
   }
@@ -1380,12 +1545,13 @@ export class Bridge {
    * A write (#isWrite) runs under an operation key. The caller's idempotency_key argument is that key, and the
    * argument is removed (the server's tool does not declare it). Without one, a call that is exactly the bridge's
    * last write again (callFingerprint) reuses that write's key, so a retry replays its first answer; any other
-   * call gets a new key. The last write is the last one actually handed to fetch (recorded by `dispatched`), not
-   * the last one prepared: a write that failed or was cancelled before it was sent does not count. Identical
-   * calls in flight together share a key through a reservation held until each settles. A key is never reused
-   * once a different write has been sent since: A, B, A writes A again rather than replaying the first A over B. The last write is kept in memory only, so after a restart
-   * every write gets a new key: a retry across a restart is deduplicated only if the host passes the key the
-   * bridge reported. Every other message gets a fresh key. Everything here happens before sending, so a failure
+   * call gets a new key. Writes run one at a time (#isQueuedWrite), and this runs when a write reaches the front
+   * of that queue, so the last write is final here. It is the last one actually handed to fetch (recorded by
+   * `dispatched`), not the last one prepared: a write that failed or was cancelled before it was sent does not
+   * count. A key is never reused once a different write has been sent since: A, B, A writes A again rather
+   * than replaying the first A over B. The last write is kept in memory only, so after a restart every write
+   * gets a new key: a retry across a restart is deduplicated only if the host passes the key the bridge
+   * reported. Every other message gets a fresh key. Everything here happens before sending, so a failure
    * is reported as one that wrote nothing.
    */
   #prepare(message) {
@@ -1423,22 +1589,14 @@ export class Bridge {
     }
     const payload = Buffer.from(text, 'utf8');
     if (!this.#isWrite(outgoing)) {
-      return { message: outgoing, body: payload, idempotencyKey: crypto.randomUUID(), dispatched: undefined, unreserve: () => {} };
+      // A write under the tool's own key argument is still a different write sent in between: A, then it, then
+      // A again is a new A.
+      const dispatched = this.#isQueuedWrite(outgoing) ? () => { this.#lastWrite = undefined; } : undefined;
+      return { message: outgoing, body: payload, idempotencyKey: crypto.randomUUID(), dispatched };
     }
+    // Called at the front of the write queue, with no other write in flight: #lastWrite is final here.
     const fingerprint = callFingerprint(outgoing.params.name, outgoing.params.arguments);
-    let reservation;
-    if (chosen === undefined) {
-      // Identical calls in flight together share one key; the reservation lasts until this message settles.
-      reservation = this.#pendingWrites.get(fingerprint);
-      if (reservation === undefined) {
-        const key = this.#lastWrite?.fingerprint === fingerprint ? this.#lastWrite.key : newOperationKey();
-        reservation = { key, users: 0 };
-        this.#pendingWrites.set(fingerprint, reservation);
-      }
-      reservation.users++;
-    }
-    const idempotencyKey = chosen ?? reservation.key;
-    let reserved = reservation !== undefined;
+    const idempotencyKey = chosen ?? (this.#lastWrite?.fingerprint === fingerprint ? this.#lastWrite.key : newOperationKey());
     return {
       message: outgoing,
       body: payload,
@@ -1447,13 +1605,6 @@ export class Bridge {
       // reached Quorix, so it does not stop a retry of the write before it from replaying.
       dispatched: () => {
         this.#lastWrite = { fingerprint, key: idempotencyKey };
-      },
-      unreserve: () => {
-        if (!reserved) return;
-        reserved = false;
-        if (--reservation.users === 0 && this.#pendingWrites.get(fingerprint) === reservation) {
-          this.#pendingWrites.delete(fingerprint);
-        }
       },
     };
   }
@@ -1464,6 +1615,15 @@ export class Bridge {
    * first) are not; nor is a tool that declares its own idempotency_key argument, which the bridge leaves alone.
    * A tool not listed yet is treated as a write.
    */
+  /** True for a tools/call that may write and is not idempotent by its arguments: these run one at a time. */
+  #isQueuedWrite(message) {
+    if (message.method !== 'tools/call' || !isPlainObject(message.params)) {
+      return false;
+    }
+    const { name } = message.params;
+    return !this.#readOnlyTools.has(name) && !this.#unkeyedTools.has(name);
+  }
+
   #isWrite(message) {
     if (message.method !== 'tools/call' || !isPlainObject(message.params)) {
       return false;
@@ -1736,6 +1896,12 @@ export class Bridge {
     try {
       for await (const chunk of response.body) {
         dispatch(parser.push(decoder.decode(chunk, { stream: true })));
+        // A host that is not reading its answers holds the stream here (TCP pushes back on Quorix), rather
+        // than the bridge queueing everything Quorix sends for it.
+        const caughtUp = this.#writable();
+        if (caughtUp !== undefined) {
+          await untilSettledOrAborted(caughtUp, signal);
+        }
       }
       dispatch(parser.push(decoder.decode()));
       dispatch(parser.end());
@@ -1889,7 +2055,26 @@ async function serve(credentials, log) {
       }
     });
   };
-  const bridge = new Bridge({ credentials, tokens, send, log });
+  // One shared wait however many streams are held, so a stalled host adds no listener per stream.
+  let drained;
+  const writable = () => {
+    if (process.stdout.writableLength < MAX_UNREAD_OUTPUT_BYTES) {
+      return undefined;
+    }
+    drained ??= new Promise((resolve) => {
+      // 'close' too: a stdout that failed never drains (and abandon() aborts every stream then anyway).
+      const done = () => {
+        process.stdout.off('drain', done);
+        process.stdout.off('close', done);
+        drained = undefined;
+        resolve();
+      };
+      process.stdout.on('drain', done);
+      process.stdout.on('close', done);
+    });
+    return drained;
+  };
+  const bridge = new Bridge({ credentials, tokens, send, log, writable });
   log.info(`relaying to ${destination(credentials.origin + MCP_PATH)} as ${credentials.agentId} (key ${credentials.keyId}).`);
 
   // Taken now so a bad key or agent ID shows in the host's log at once; requests retry on their own.
@@ -1902,13 +2087,65 @@ async function serve(credentials, log) {
   ).finally(() => work.delete(startup));
   work.add(startup);
 
-  const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
-  lines.on('line', (line) => {
-    const task = bridge.handleLine(line)
-      .catch((error) => log.warn(`unexpected failure: ${describeError(error)}`))
-      .finally(() => work.delete(task));
-    work.add(task);
+  // At most MAX_LINES_IN_FLIGHT lines are relayed at once; lines read beyond that (at most one chunk of
+  // stdin's worth) wait their turn, in order, and reading pauses until they have one. Reading also pauses while
+  // MAX_UNREAD_OUTPUT_BYTES of answers wait for the host to read stdout.
+  let reading = true;
+  let running = 0;
+  const waiting = [];
+  const regulate = () => {
+    if (!reading) {
+      return;
+    }
+    const busy = running >= MAX_LINES_IN_FLIGHT || process.stdout.writableLength >= MAX_UNREAD_OUTPUT_BYTES;
+    if (busy && !process.stdin.isPaused()) {
+      process.stdin.pause();
+    } else if (!busy && process.stdin.isPaused()) {
+      process.stdin.resume();
+    }
+  };
+  const turn = () => {
+    if (running < MAX_LINES_IN_FLIGHT) {
+      running++;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => waiting.push(resolve));
+  };
+  const done = () => {
+    const next = waiting.shift();
+    if (next === undefined) {
+      running--;
+    } else {
+      next();
+    }
+    regulate();
+  };
+  const framer = new LineFramer({
+    onLine: (line) => {
+      if (!reading) {
+        return;
+      }
+      // Tracked from the moment it was read, so the drain at the end waits for a line still waiting its turn.
+      const task = turn()
+        .then(() => bridge.handleLine(line))
+        .catch((error) => log.warn(`unexpected failure: ${describeError(error)}`))
+        .finally(() => {
+          work.delete(task);
+          done();
+        });
+      work.add(task);
+    },
+    onOversized: () => {
+      if (reading) {
+        bridge.refuseOversizedLine();
+      }
+    },
   });
+  process.stdin.on('data', (chunk) => {
+    framer.push(chunk);
+    regulate();
+  });
+  process.stdout.on('drain', regulate);
 
   // Two ways to end. stdin closes: every message already read is relayed and answered, every answer is
   // written out however long the host takes to read it, the token is revoked, and the process ends on its
@@ -1922,7 +2159,7 @@ async function serve(credentials, log) {
       return;
     }
     finishing = true;
-    lines.close();
+    reading = false;
     process.stdin.destroy();
     if (!abandoned) {
       await settled(work, DRAIN_LIMIT_MS);
@@ -1945,7 +2182,15 @@ async function serve(credentials, log) {
     bridge.close();
     finish();
   };
-  lines.on('close', () => finish());
+  process.stdin.on('end', () => {
+    framer.end();
+    finish();
+  });
+  // A read error ends the input the same way; nothing about it is logged beyond its type.
+  process.stdin.on('error', (error) => {
+    log.warn(`stdin failed: ${describeError(error)}`);
+    finish();
+  });
   process.on('SIGINT', abandon);
   process.on('SIGTERM', abandon);
   // The host closed its end of stdout: no answer can reach it any more.
@@ -1956,9 +2201,22 @@ async function serve(credentials, log) {
  * SIGINT and SIGTERM for the one-shot modes (--check, --ack-rules): the first calls `stop`, which aborts what is
  * in flight so the mode's own cleanup revokes any token it holds, under a forced exit after ABANDON_LIMIT_MS; a
  * second exits at once. `code` is the exit code the interruption calls for (130 or 143), undefined until one.
+ * stdout failing (the reader went away: EPIPE arrives as an asynchronous 'error' event, outside any try) stops
+ * the run the same way, and sets `outputLost` so nothing more is written; its listener stays for the life of
+ * the process, so a later write's error cannot end it before the token is revoked.
  */
 function interruptible(stop) {
-  const state = { code: undefined };
+  const state = { code: undefined, outputLost: false };
+  process.stdout.on('error', () => {
+    if (state.outputLost) {
+      return;
+    }
+    state.outputLost = true;
+    if (state.code === undefined && !state.disposed) {
+      setTimeout(() => process.exit(process.exitCode ?? 1), ABANDON_LIMIT_MS).unref();
+      stop();
+    }
+  });
   const handler = (signal) => {
     if (state.code !== undefined) {
       process.exit(state.code);
@@ -1970,6 +2228,7 @@ function interruptible(stop) {
   process.on('SIGINT', handler);
   process.on('SIGTERM', handler);
   state.dispose = () => {
+    state.disposed = true;
     process.off('SIGINT', handler);
     process.off('SIGTERM', handler);
   };
@@ -1993,8 +2252,10 @@ async function check(credentials, log) {
   const tokens = new TokenSource(credentials);
   const inbox = [];
   const bridge = new Bridge({ credentials, tokens, send: (m) => inbox.push(m), log });
-  const out = (text) => process.stdout.write(`${text}\n`);
-  // An interruption closes the bridge: what is in flight is aborted (the token request too), and the catch
+  const out = (text) => {
+    if (!interrupt.outputLost) process.stdout.write(`${text}\n`);
+  };
+  // An interruption (or stdout failing) closes the bridge: what is in flight is aborted (the token request too), and the catch
   // below revokes whatever token was issued.
   const interrupt = interruptible(() => bridge.close());
   try {
@@ -2080,7 +2341,9 @@ async function ackRules(credentials, log) {
       throw await errorFromResponse(response, 'POST /v1/rules/acknowledge');
     }
     await discard(response);
-    process.stdout.write(`Acknowledged rules version ${rules.version} (sha256 ${rules.sha256}).\n`);
+    if (!interrupt.outputLost) {
+      process.stdout.write(`Acknowledged rules version ${rules.version} (sha256 ${rules.sha256}).\n`);
+    }
     return 0;
   } catch (error) {
     if (interrupt.code !== undefined) {

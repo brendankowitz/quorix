@@ -282,8 +282,10 @@ printable ASCII characters, no space at either end), sent as the request's `Idem
 does not: an identical report already answers the earlier one. Without a key, a call that repeats the
 bridge's last write exactly, with no other write sent in between, gets the first answer back, marked
 `"replayed": true`, instead of a second write. Anything else is a new write: A, then B, then A again writes A
-again. A write that failed or was cancelled before it was sent does not count as one in between. The bridge remembers only its last write, and forgets it when it restarts. Every failed write answer
-names the key it was sent with; pass that key to retry across a restart.
+again. A write that failed or was cancelled before it was sent does not count as one in between. The
+bridge sends writes one at a time, in order, so a write waits for the one before it to finish. It remembers
+only its last write, and forgets it when it restarts. Every failed write answer names the key it was sent
+with; pass that key to retry across a restart.
 
 - After an ambiguous failure, retry with the SAME key and the same arguments. Ambiguous failures are a
   timeout, a lost connection or answer, a 5xx, and a 409 saying the request is still in progress (wait

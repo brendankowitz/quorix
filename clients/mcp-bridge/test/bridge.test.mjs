@@ -17,6 +17,9 @@ import {
   BridgeError,
   IDEMPOTENCY_ARGUMENT,
   SseParser,
+  LineFramer,
+  MAX_LINE_BYTES,
+  MAX_BATCH_MESSAGES,
   agentIdOf,
   TokenSource,
   clientAssertion,
@@ -116,7 +119,7 @@ function bridgeWith(mcp, options = {}) {
   const creds = credentials();
   const tokens = new TokenSource(creds, { fetchImpl: fake.fetchImpl, now: options.now });
   // Normalized as the host would read the line: exact numbers (JSON.rawJSON) become plain JSON values.
-  const bridge = new Bridge({ credentials: creds, tokens, send: (m) => sent.push(JSON.parse(JSON.stringify(m))), log: options.log ?? silent, fetchImpl: fake.fetchImpl, postTimeoutMs: options.postTimeoutMs });
+  const bridge = new Bridge({ credentials: creds, tokens, send: (m) => sent.push(JSON.parse(JSON.stringify(m))), log: options.log ?? silent, fetchImpl: fake.fetchImpl, postTimeoutMs: options.postTimeoutMs, writable: options.writable });
   return { bridge, sent, tokens, ...fake };
 }
 
@@ -217,6 +220,43 @@ describe('clientAssertion', () => {
 // ------------------------------------------------------------------------------------------------------
 // Server-sent events
 // ------------------------------------------------------------------------------------------------------
+
+describe('LineFramer', () => {
+  function frame(chunks, limit) {
+    const out = [];
+    const framer = new LineFramer({ limit, onLine: (line) => out.push(line), onOversized: () => out.push('<oversized>') });
+    for (const chunk of chunks) framer.push(Buffer.from(chunk));
+    framer.end();
+    return out;
+  }
+
+  it('splits lines however the input is chunked, drops the CR of a CRLF, and hands on a last unterminated line', () => {
+    const text = 'one\r\ntwo\n\nthree';
+    const expected = ['one', 'two', '', 'three'];
+    assert.deepEqual(frame([text], 100), expected);
+    for (let i = 0; i <= text.length; i++) {
+      assert.deepEqual(frame([text.slice(0, i), text.slice(i)], 100), expected, `split at ${i}`);
+    }
+    assert.deepEqual(frame([...text], 100), expected, 'one byte at a time');
+    assert.deepEqual(frame(['é', '\n'], 100), ['é'], 'UTF-8 split across chunks');
+  });
+
+  it('discards a line longer than its limit to its end, reports it once, and reads the next line normally', () => {
+    assert.deepEqual(frame(['12345\nabcdefghij\nxyz\n'], 5), ['12345', '<oversized>', 'xyz']);
+    assert.deepEqual(frame(['abc', 'def', 'ghi', 'jkl\nok\n'], 5), ['<oversized>', 'ok'], 'over the limit across chunks');
+    assert.deepEqual(frame(['abcdefgh'], 5), ['<oversized>'], 'an oversized last line is not handed on');
+    assert.deepEqual(frame(['abcdefgh', '\n'], 5), ['<oversized>']);
+  });
+
+  it('never holds more than its limit of one line', () => {
+    let held = 0;
+    const framer = new LineFramer({ limit: 1024, onLine: () => assert.fail(), onOversized: () => { held++; } });
+    const megabyte = Buffer.alloc(1024 * 1024, 0x61);
+    for (let i = 0; i < 64; i++) framer.push(megabyte);
+    assert.equal(held, 1);
+    assert.equal(MAX_LINE_BYTES, 1024 * 1024);
+  });
+});
 
 describe('SseParser', () => {
   const stream = ': comment\r\nid: 1\r\ndata:\r\n\r\nevent: message\ndata: {"a":\ndata: 1}\nid: 2\n\nretry: 500\ndata: last\r\rdata: unterminated';
@@ -433,6 +473,50 @@ describe('TokenSource', () => {
     await old.get();
     assert.equal(await old.revoke({ onFailure: (text) => failures.push(text) }), false);
     assert.deepEqual(failures, ['token revocation answered 404.'], 'an older server without the endpoint is no error, and its body is not repeated');
+  });
+
+  it('revokes, at the end, the tokens it stopped using too: refused or renewed, unexpired, the newest few', async () => {
+    let now = 0;
+    const revoked = [];
+    const { fetchImpl } = fakeFetch(() => assert.fail());
+    const revoking = async (url, init) => {
+      if (url === `${ORIGIN}/v1/oauth/revoke`) {
+        revoked.push(new URLSearchParams(init.body).get('token'));
+        return new Response(null, { status: 200 });
+      }
+      return fetchImpl(url, init);
+    };
+    const tokens = new TokenSource(credentials(), { fetchImpl: revoking, now: () => now });
+    const first = await tokens.get();
+    tokens.invalidate(first);
+    const second = await tokens.get();
+    assert.notEqual(second, first, 'a refused token is never sent again');
+    assert.equal(tokens.peek(), second);
+    now = 900_000 - 30_000; // within a minute of expiry: renewed, and token-2 is still live
+    const third = await tokens.get();
+    assert.notEqual(third, second);
+    assert.equal(await tokens.revoke(), true);
+    assert.deepEqual(revoked.sort(), [first, second, third].sort(), 'the refused and the renewed tokens are revoked with the current one');
+    assert.equal(await tokens.revoke(), false, 'and forgotten');
+
+    // Only unexpired ones, and only the newest MAX_RETIRED_TOKENS (4).
+    revoked.length = 0;
+    now = 0;
+    const many = new TokenSource(credentials(), { fetchImpl: revoking, now: () => now });
+    const issued = [];
+    for (let i = 0; i < 7; i++) {
+      const token = await many.get();
+      issued.push(token);
+      many.invalidate(token);
+    }
+    await many.revoke();
+    assert.deepEqual(revoked.sort(), issued.slice(3).sort(), 'the four newest of seven refused tokens');
+    revoked.length = 0;
+    const late = await many.get();
+    many.invalidate(late);
+    now = 2_000_000;
+    assert.equal(await many.revoke(), false, 'an expired token is not revoked');
+    assert.deepEqual(revoked, []);
   });
 
   it('never reuses a token invalidated while its renewal was being refused', async () => {
@@ -754,6 +838,36 @@ describe('Bridge shutdown and the initialize gate', () => {
 });
 
 describe('Bridge answers', () => {
+  it('reads a stream from Quorix no faster than the host reads its answers', async () => {
+    let release;
+    const caughtUp = new Promise((resolve) => { release = resolve; });
+    let blocked = true;
+    let pulls = 0;
+    const encoder = new TextEncoder();
+    const { bridge, sent } = bridgeWith(() => new Response(new ReadableStream({
+      pull(controller) {
+        pulls++;
+        if (pulls <= 5) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { n: pulls } })}\n\n`));
+        } else {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} })}\n\n`));
+          controller.close();
+        }
+      },
+    }, { highWaterMark: 0 }), { headers: { 'content-type': 'text/event-stream' } }), {
+      writable: () => (blocked ? caughtUp : undefined),
+    });
+    const answered = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    await waitFor(() => sent.length >= 1, { message: 'the first event' });
+    await delay(100);
+    assert.ok(sent.length <= 2, `held while the host is behind: ${sent.length} delivered`);
+    blocked = false;
+    release();
+    await within(answered, 5_000, 'the answer');
+    assert.equal(sent.length, 6);
+    assert.deepEqual(sent.at(-1), { jsonrpc: '2.0', id: 1, result: {} });
+  });
+
   it('logs a stream that breaks after the answer was delivered, and sends no second answer', async () => {
     const answer = { jsonrpc: '2.0', id: 4, result: { ok: true } };
     const { bridge, sent } = bridgeWith(() => {
@@ -886,6 +1000,16 @@ describe('Bridge answers', () => {
     assert.equal(batch.find((m) => m.id === 2).error.code, BRIDGE_ERROR);
     assert.equal(batch.find((m) => m.id === null).error.code, -32600);
     assert.deepEqual(empty, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'An empty batch is not a valid JSON-RPC request.' } });
+  });
+
+  it('refuses a batch of more than MAX_BATCH_MESSAGES messages without sending any of them', async () => {
+    const { bridge, sent, calls } = bridgeWith(() => assert.fail('nothing is sent'));
+    const batch = Array.from({ length: MAX_BATCH_MESSAGES + 1 }, (_, id) => ({ jsonrpc: '2.0', id, method: 'tools/list' }));
+    await bridge.handleLine(JSON.stringify(batch));
+    assert.equal(calls.length, 0);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].id, null);
+    assert.equal(sent[0].error.code, -32600);
   });
 
   it('relays numbers exactly as written, in ids, arguments and results, both ways', async () => {
@@ -1114,24 +1238,154 @@ describe('Bridge operation keys', () => {
     assert.notEqual(a2, b);
   });
 
-  it('gives identical writes in flight together one key, before either is sent, and frees it once both settle', async () => {
-    let releaseToken;
+  it('runs writes one at a time, in the order read, while reads and idempotent tools go at once', async () => {
+    const held = new Map();
+    let inFlight = 0;
+    let most = 0;
+    const { bridge, sent, mcpCalls } = server((call, message) => {
+      const { name } = message.params;
+      if (name !== 'qx_propose_strategy' && name !== 'qx_own_key') return json({ jsonrpc: '2.0', id: message.id, result: {} });
+      inFlight++;
+      most = Math.max(most, inFlight);
+      return new Promise((resolve) => held.set(message.id, () => { inFlight--; resolve(json({ jsonrpc: '2.0', id: message.id, result: {} })); }));
+    });
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const line = (id, name, args = {}) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+    const all = [
+      bridge.handleLine(line(2, 'qx_propose_strategy', { name: 'A' })),
+      bridge.handleLine(line(3, 'qx_own_key', { idempotency_key: 1 })),
+      bridge.handleLine(line(4, 'qx_propose_strategy', { name: 'B' })),
+      bridge.handleLine(line(5, 'qx_whoami')),
+      bridge.handleLine(line(6, 'qx_feedback', { summary: 's' })),
+    ];
+    await within(waitFor(() => sent.some((m) => m.id === 5) && sent.some((m) => m.id === 6), { message: 'the read and the idempotent call' }), 5_000, 'reads do not wait for writes');
+    for (const id of [2, 3, 4]) {
+      await within(waitFor(() => held.has(id), { message: `write ${id} to be sent` }), 5_000, `write ${id}`);
+      await delay(20);
+      assert.equal(inFlight, 1, 'only one write in flight');
+      held.get(id)();
+    }
+    await within(Promise.all(all), 5_000, 'everything answered');
+    assert.equal(most, 1);
+    const writes = mcpCalls().filter((c) => ['qx_propose_strategy', 'qx_own_key'].includes(JSON.parse(c.body).params?.name));
+    assert.deepEqual(writes.map((c) => JSON.parse(c.body).id), [2, 3, 4], 'in the order read');
+  });
+
+  it('keeps the queue in order when a queued write is cancelled: the one behind it still waits for the write in flight', async () => {
+    let finishA;
     const { bridge, mcpCalls } = bridgeWith((call) => {
       const message = JSON.parse(call.body);
+      if (message.method === 'notifications/cancelled') return new Response(null, { status: 202 });
+      if (message.id === 2) return new Promise((resolve) => { finishA = () => resolve(json({ jsonrpc: '2.0', id: 2, result: {} })); });
       return json({ jsonrpc: '2.0', id: message.id, result: {} });
-    }, { tokenAnswers: [() => new Promise((resolve) => { releaseToken = () => resolve(json({ access_token: 'qxat.first', expires_in: 900 })); })] });
+    });
     const write = (id, name) => bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name } } }));
-    const first = write(2, 'A');
-    const second = write(3, 'A');
-    const other = write(4, 'B');
-    await within(waitFor(() => releaseToken, { message: 'the token request' }), 5_000, 'the writes wait for a token');
-    releaseToken();
-    await within(Promise.all([first, second, other]), 5_000, 'the writes are answered');
-    const byId = (id) => mcpCalls().find((c) => JSON.parse(c.body).id === id).headers['Idempotency-Key'];
-    assert.equal(byId(3), byId(2), 'identical calls in flight together share a key');
-    assert.notEqual(byId(4), byId(2));
-    await write(5, 'A');
-    assert.notEqual(byId(5), byId(2), 'after B was sent, A is a new write: the reservation did not outlive its calls');
+    const a = write(2, 'A');
+    await within(waitFor(() => finishA, { message: 'A to be sent' }), 5_000, 'A sent');
+    const b = write(3, 'B');
+    const c = write(4, 'C');
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } }));
+    await within(b, 5_000, 'B leaves the queue');
+    await delay(50);
+    const toolCalls = () => mcpCalls().filter((m) => JSON.parse(m.body).method === 'tools/call').map((m) => JSON.parse(m.body).id);
+    assert.deepEqual(toolCalls(), [2], 'C still waits for A');
+    finishA();
+    await within(Promise.all([a, c]), 5_000, 'A and C answered');
+    assert.deepEqual(toolCalls(), [2, 4], 'B was never sent');
+  });
+
+  it('gives an unkeyed write next to an identical caller-keyed one the caller\'s key, whichever was read first', async () => {
+    for (const order of [['keyed', 'plain'], ['plain', 'keyed']]) {
+      const { bridge, mcpCalls } = server((call, message) => json({ jsonrpc: '2.0', id: message.id, result: {} }));
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+      const args = { keyed: { name: 'A', idempotency_key: 'mine' }, plain: { name: 'A' } };
+      await Promise.all(order.map((kind, index) => bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2 + index, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: args[kind] } }))));
+      const [first, second] = mcpCalls().slice(1).map((c) => c.headers['Idempotency-Key']);
+      if (order[0] === 'keyed') {
+        assert.equal(first, 'mine');
+        assert.equal(second, 'mine', 'the caller\'s key was the last write sent, so the same call replays it');
+      } else {
+        assert.match(first, /^qxb-/);
+        assert.equal(second, 'mine', 'a caller\'s key is used as given');
+      }
+    }
+  });
+
+  it('chooses a queued write\'s key only once the write before it has finished: A, then B and A read while A\'s stream is open', async () => {
+    let finishA;
+    let firstA = true;
+    const { bridge, sent, mcpCalls } = server((call, message) => {
+      const { name } = message.params.arguments ?? {};
+      if (name === 'A' && firstA) {
+        firstA = false;
+        // The answer comes first; the stream stays open until the test closes it.
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} })}\n\n`));
+            finishA = () => controller.close();
+          },
+        });
+        return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+      }
+      return json({ jsonrpc: '2.0', id: message.id, result: {} });
+    });
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const write = (id, name) => bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name } } }));
+    const a1 = write(2, 'A');
+    await within(waitFor(() => sent.some((m) => m.id === 2), { message: 'A\'s answer' }), 5_000, 'A answered');
+    const b = write(3, 'B');
+    const a2 = write(4, 'A');
+    await delay(50);
+    assert.equal(mcpCalls().length, 2, 'B and the second A wait while A\'s stream is open');
+    finishA();
+    await within(Promise.all([a1, b, a2]), 5_000, 'all answered');
+    const [keyA1, keyB, keyA2] = mcpCalls().slice(1).map((c) => c.headers['Idempotency-Key']);
+    assert.notEqual(keyB, keyA1);
+    assert.notEqual(keyA2, keyA1, 'B was sent in between, so the second A is a new write');
+    assert.notEqual(keyA2, keyB);
+  });
+
+  it('answers a write whose deadline passes in the queue as not sent, and sends it never', async () => {
+    const keepAlive = setInterval(() => {}, 1_000);
+    try {
+      let release;
+      const { bridge, sent, mcpCalls } = bridgeWith((call) => {
+        const message = JSON.parse(call.body);
+        if (message.id === 2) return new Promise((resolve) => { release = () => resolve(json({ jsonrpc: '2.0', id: 2, result: {} })); });
+        return assert.fail('the queued write is never sent');
+      }, { postTimeoutMs: 300 });
+      const write = (id, name) => bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name } } }));
+      const first = write(2, 'A');
+      const second = write(3, 'B');
+      await within(second, 2_000, 'the queued write');
+      const answer = sent.find((m) => m.id === 3);
+      assert.match(answer.error.message, /Earlier writes did not finish in time, so this write was not sent\./);
+      assert.equal(answer.error.data?.idempotency_key, undefined, 'nothing was sent, so no key to repeat');
+      release?.();
+      await within(first, 2_000, 'the first write');
+      assert.equal(mcpCalls().length, 1);
+    } finally {
+      clearInterval(keepAlive);
+    }
+  });
+
+  it('keeps a derived key on the 401 resend, and the next identical write replays it', async () => {
+    let refused = false;
+    const { bridge, mcpCalls } = bridgeWith((call) => {
+      const message = JSON.parse(call.body);
+      if (!refused) {
+        refused = true;
+        return new Response(null, { status: 401, headers: { 'www-authenticate': 'Bearer' } });
+      }
+      return json({ jsonrpc: '2.0', id: message.id, result: {} });
+    });
+    const write = (id) => bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { name: 'A' } } }));
+    await write(2);
+    await write(3);
+    const keys = mcpCalls().map((c) => c.headers['Idempotency-Key']);
+    assert.equal(keys.length, 3);
+    assert.equal(new Set(keys).size, 1, 'the resend and the repeat use the first key');
+    assert.notEqual(mcpCalls()[0].headers.Authorization, mcpCalls()[1].headers.Authorization);
   });
 
   it('counts a write under the caller\'s key as the last write, in both directions', async () => {
@@ -1488,6 +1742,56 @@ describe('the script', () => {
       const answers = stdout.trimEnd().split('\n').map((line) => JSON.parse(line));
       assert.deepEqual(answers.map((a) => a.id).sort((a, b) => a - b), Array.from({ length: 48 }, (_, id) => id));
       for (const answer of answers) assert.equal(answer.result.content[0].text.length, 8192);
+    } finally {
+      await quorix.close();
+    }
+  });
+
+  it('refuses a line longer than MAX_LINE_BYTES with -32600, logs nothing of it, and answers the next line', async () => {
+    const quorix = await localQuorix((message, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [] } }));
+    });
+    try {
+      const huge = JSON.stringify({ jsonrpc: '2.0', id: 'SECRETVALUE', method: 'tools/call', params: { name: 'qx_whoami', arguments: { pad: 'S'.repeat(MAX_LINE_BYTES) } } });
+      const valid = JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/list' });
+      const result = await run([], quorix.env, `${huge}\n${valid}\n`);
+      assert.equal(result.code, 0, result.stderr);
+      const answers = result.stdout.trimEnd().split('\n').map((line) => JSON.parse(line));
+      assert.deepEqual(answers.map((a) => a.id), [null, 7]);
+      assert.equal(answers[0].error.code, -32600);
+      assert.match(answers[0].error.message, /at most 1048576 bytes; this line was discarded/);
+      assert.deepEqual(answers[1].result, { tools: [] });
+      assert.ok(!result.stdout.includes('SECRETVALUE') && !result.stderr.includes('SECRETVALUE'), 'nothing of the line is repeated');
+      assert.equal(quorix.seen.filter((s) => s.url === '/mcp').length, 1, 'only the valid line was relayed');
+    } finally {
+      await quorix.close();
+    }
+  });
+
+  it('stops reading stdin while 256 lines are in flight, and reads on as they finish', async () => {
+    const held = [];
+    const quorix = await localQuorix((message, res) => held.push(() => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }));
+    }));
+    try {
+      const child = spawn(process.execPath, [script], { env: { PATH: process.env.PATH, ...quorix.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stdout = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+      const requests = Array.from({ length: 300 }, (_, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list' }));
+      child.stdin.end(`${requests.join('\n')}\n`);
+      const relayed = () => quorix.seen.filter((s) => s.url === '/mcp').length;
+      await waitFor(() => relayed() >= 256, { timeout: 10_000, message: '256 requests to reach Quorix' });
+      await delay(300);
+      assert.equal(relayed(), 256, 'no more than 256 lines in flight');
+      while (relayed() < 300 || held.length > 0) {
+        held.splice(0).forEach((answer) => answer());
+        await delay(20);
+      }
+      assert.equal(await within(exited, 10_000, 'the bridge to exit'), 0);
+      assert.equal(stdout.trimEnd().split('\n').length, 300, 'every request answered');
     } finally {
       await quorix.close();
     }
@@ -1912,6 +2216,67 @@ describe('the script, round 8', () => {
       }
     });
   }
+
+  it('--check stops, revokes its token and exits 1 when the reader of stdout goes away mid-run', async () => {
+    let answerInitialize;
+    const quorix = await localQuorix((message, res) => {
+      if (message.method === 'initialize') {
+        answerInitialize = () => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'quorix', version: '1' } } }));
+        };
+      } else if (message.method === 'notifications/initialized') {
+        res.writeHead(202).end();
+      }
+      // tools/list is never answered: the run is stopped while it waits.
+    });
+    try {
+      const child = spawn(process.execPath, [script, '--check'], { env: { PATH: process.env.PATH, ...quorix.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.stderr.on('data', (d) => { stderr += d; });
+      const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+      await waitFor(() => stdout.includes('Token:') && answerInitialize, { timeout: 10_000, message: 'the token and initialize' });
+      child.stdout.destroy(); // the reader goes away: the next line written gets EPIPE
+      const started = Date.now();
+      answerInitialize();
+      assert.equal(await within(exited, 10_000, 'the bridge to exit'), 1, stderr);
+      assert.ok(Date.now() - started < 4_000, `exited after ${Date.now() - started} ms`);
+      assert.equal(quorix.revoked.length, 1, 'the token was revoked before it exited');
+    } finally {
+      await quorix.close();
+    }
+  });
+
+  it('--ack-rules still revokes its token when nobody reads its output', async () => {
+    const quorix = await localQuorix(() => assert.fail('nothing else'), {
+      route: (req, body, res) => {
+        if (req.url === '/v1/rules/current') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ version: 'v1', sha256: 'ab'.repeat(32), text: 'rules' }));
+          return true;
+        }
+        if (req.url === '/v1/rules/acknowledge') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+          return true;
+        }
+        return false;
+      },
+    });
+    try {
+      const child = spawn(process.execPath, [script, '--ack-rules'], { env: { PATH: process.env.PATH, ...quorix.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', (d) => { stderr += d; });
+      child.stdout.destroy();
+      const code = await within(new Promise((resolve) => child.on('exit', resolve)), 10_000, 'the bridge to exit');
+      assert.equal(quorix.seen.filter((s) => s.url === '/v1/rules/acknowledge').length, 1);
+      assert.equal(quorix.revoked.length, 1, `the token was revoked (exit ${code}): ${stderr}`);
+      assert.equal(code, 0, 'the acknowledgement itself succeeded');
+    } finally {
+      await quorix.close();
+    }
+  });
 
   it('--ack-rules revokes its token and exits 143 on SIGTERM while the acknowledgement stalls', async () => {
     const quorix = await localQuorix(() => assert.fail('nothing else'), {
