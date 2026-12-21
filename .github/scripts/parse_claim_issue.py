@@ -3,12 +3,14 @@
 The body is untrusted. It is read from the event payload (GITHUB_EVENT_PATH) inside this process, so it never
 appears in a step's environment, which Actions prints to the public log, nor on a command line. Only the exact
 structure GitHub renders for the form is accepted: its four `### ` headings, once each and in the form's order, each
-followed by its one value, and nothing else. A body with anything that can hide text from a reader of the rendered
-issue (an HTML comment or other markup, a code fence, another heading, an indented or extra line) is refused, so
-the values parsed are the values a maintainer saw when they approved.
+followed by its one value. A body with anything that can hide text from a reader of the rendered issue (an HTML
+comment or other markup, a code fence, another heading, an indented or extra line) is refused, so the values parsed
+are the values a maintainer saw when they approved. The one allowance is a trailer after the fourth value, such as
+the footer some clients append ("---" and a line of text): it must follow a blank line and hold no heading, markup,
+character reference, code fence or link reference definition, so it can neither restyle the form nor hide a field.
 
 Writes `valid` (true or false) and, when valid, `agent_id` and `owner_label`; when not valid, `reason`, a fixed
-sentence that never quotes the body. The log gets one line: the validated agent ID, or that the form is not valid.
+sentence that names the rule that failed and never quotes the body. The log gets one line: the validated agent ID, or that the form is not valid.
 """
 
 import json
@@ -19,7 +21,9 @@ import sys
 # QxId.TryParse: 13 Crockford base32 digits (no I, L, O or U, either case), the first 0-F so the value fits 64 bits;
 # NodeRef.TryParse: an optional lowercase ag_ prefix. claim-agent-job.yml and web/src/lib/claim.ts use the same rule.
 AGENT_ID = re.compile(r"(ag_)?[0-9A-Fa-f][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{12}")
-# Handle.TryParse: an optional @, then 3-32 letters, digits or underscores starting with a letter, in any case.
+# Handle.TryParse: an optional @, then 3-32 letters, digits or underscores starting with a letter (no hyphens).
+# Handles are stored lower-case, but TryParse lower-cases its input first, so registration and this form both
+# accept capitals; the handle is shown to the maintainer only and is not part of the claim.
 HANDLE = re.compile(r"@?[A-Za-z][A-Za-z0-9_]{2,31}")
 OWNER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
 # GitHub renders a checked box as [X]; ticking it later on the rendered issue writes [x].
@@ -37,37 +41,113 @@ FIELDS = (
 # Anything that renders differently from its source text: markup and comments, code fences, headings in any form.
 HIDING = re.compile(r"<|>|```|~~~|^\s*#|^\s*(=+|-+)\s*$|&|\\", re.MULTILINE)
 
-NOT_THE_FORM = (
-    "The issue body is not the \"Claim my agent\" form as filed; file a new issue from the form and enter each value"
-    " on its own, without editing the headings or adding other text."
+# In text after the form: a heading line, a line of = or - (a setext underline; a lone --- after a blank line is a
+# thematic break and is allowed), markup or an HTML comment, a character reference or escape, a code fence, and a
+# link reference definition, which renders as nothing.
+TRAILER_HEADING = re.compile(r"^\s*#")
+TRAILER_RULE = re.compile(r"^\s*(=+|-+)\s*$")
+TRAILER_MARKUP = re.compile(r"[<>&\\]")
+TRAILER_FENCE = re.compile(r"```|~~~")
+TRAILER_REFERENCE = re.compile(r"^\s*\[[^\]]*\]:")
+
+# Fixed sentences: a reason never quotes the body. Each says which rule failed so the filer can fix the issue.
+# claim-on-label.yml posts the reason as an issue comment, so none holds a backtick or a backslash.
+FORM_ORDER = (
+    "The issue body must be the \"Claim my agent\" form as filed: its four headings (### Agent ID, ### Agent handle,"
+    " ### Owner label, ### Owner confirmation), once each and in that order, each followed by its value."
+    " Restore the headings, or file a new issue from the form."
+)
+FORM_START = (
+    "The issue body must start with the form's first heading, ### Agent ID; remove any text, comment or markup"
+    " before it."
+)
+VALUE_SHAPE = (
+    "Each value must be one line under its heading, starting at the margin, with no markup (no <, >, & or"
+    " backslash, code fence, heading, or line of = or -); remove any extra or indented line between the headings."
+)
+TRAILER_SEPARATED = "Text after the owner confirmation must be separated from it by a blank line."
+TRAILER_HEADINGS = (
+    "Text after the owner confirmation must not contain a heading: a line starting with #, or a line of = or -"
+    " (a lone --- after a blank line is fine)."
+)
+TRAILER_MARKUP_REASON = (
+    "Text after the owner confirmation must not contain HTML, comments or other markup (< or >), character"
+    " references (&) or backslashes."
+)
+TRAILER_FENCE_REASON = "Text after the owner confirmation must not contain a code fence (three backticks or tildes)."
+TRAILER_REFERENCE_REASON = (
+    "Text after the owner confirmation must not contain a link reference definition (a line starting with [label]:)."
+)
+
+# Every reason fields() can give, for tests and callers that need to tell a structural refusal from a value check.
+FORM_REASONS = (
+    FORM_ORDER, FORM_START, VALUE_SHAPE, TRAILER_SEPARATED, TRAILER_HEADINGS, TRAILER_MARKUP_REASON,
+    TRAILER_FENCE_REASON, TRAILER_REFERENCE_REASON,
 )
 
 
-def fields(body: str) -> dict[str, str] | None:
-    """The form's values by field id, or None when the body is not exactly the rendered form."""
-    lines = body.replace("\r\n", "\n").split("\n")
-    # Drop blank lines; every other line must be a heading of the form, in order, or the one value under it.
-    content = [line for line in lines if line.strip() != ""]
-    if len(content) != 2 * len(FIELDS):
+def trailer_reason(trailer: list[str]) -> str | None:
+    """Why the text after the fourth value is refused, or None when it is allowed (or empty).
+
+    A footer a client appends, such as a --- thematic break and a line of plain text, links or emphasis, is allowed:
+    it cannot change how the form above renders, and it holds nothing that renders differently from its source.
+    """
+    if all(line.strip() == "" for line in trailer):
         return None
+    if trailer[0].strip() != "":
+        return TRAILER_SEPARATED
+    for index, line in enumerate(trailer):
+        if TRAILER_HEADING.search(line):
+            return TRAILER_HEADINGS
+        if TRAILER_RULE.fullmatch(line) and not (line.strip() == "---" and trailer[index - 1].strip() == ""):
+            return TRAILER_HEADINGS
+        if TRAILER_FENCE.search(line):
+            return TRAILER_FENCE_REASON
+        if TRAILER_MARKUP.search(line):
+            return TRAILER_MARKUP_REASON
+        if TRAILER_REFERENCE.search(line):
+            return TRAILER_REFERENCE_REASON
+    return None
+
+
+def fields(body: str) -> tuple[dict[str, str] | None, str | None]:
+    """The form's values by field id, or None and a fixed reason when the body is not the rendered form.
+
+    The body is the form's four headings, each followed by its one value, with blank lines between, then optionally
+    a trailer after a blank line that passes trailer_reason.
+    """
+    lines = body.replace("\r\n", "\n").split("\n")
+    # Every non-blank line up to the fourth value must be a heading of the form, in order, or the one value under it.
+    content = [index for index, line in enumerate(lines) if line.strip() != ""]
+    if not content:
+        return None, FORM_ORDER
+    if lines[content[0]] != f"### {FIELDS[0][0]}":
+        return None, FORM_START
+    if len(content) < 2 * len(FIELDS):
+        return None, FORM_ORDER
 
     values: dict[str, str] = {}
     for index, (label, key) in enumerate(FIELDS):
-        heading, value = content[2 * index], content[2 * index + 1]
+        heading, value = lines[content[2 * index]], lines[content[2 * index + 1]]
         if heading != f"### {label}":
-            return None
+            # A line that is no heading at all is a second line under the previous heading.
+            return None, FORM_ORDER if heading.lstrip().startswith("#") else VALUE_SHAPE
         # A value starts at the margin and has no markup; an indented line would render as code.
         if value != value.strip() or HIDING.search(value):
-            return None
+            return None, VALUE_SHAPE
         values[key] = value
-    return values
+
+    reason = trailer_reason(lines[content[2 * len(FIELDS) - 1] + 1:])
+    if reason is not None:
+        return None, reason
+    return values, None
 
 
 def parse(body: str) -> tuple[dict[str, str] | None, str | None]:
     """The claim inputs, or None and a fixed reason."""
-    values = fields(body)
+    values, reason = fields(body)
     if values is None:
-        return None, NOT_THE_FORM
+        return None, reason
 
     agent_id = values["agent_id"]
     if not AGENT_ID.fullmatch(agent_id):
