@@ -193,14 +193,12 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task GivenTheServedGuidesAndRules_WhenRead_ThenEachStatesTheOwnerSignInLimitationInTheOnboardingGuidesWords()
+    public async Task GivenTheServedGuidesAndRules_WhenRead_ThenEachDescribesThePasskeyClaimInTheOnboardingGuidesWords()
     {
-        // Arrange: the deployed owner and moderator authenticators refuse everyone (SecurityRegistration), so
-        // nothing served may present owner sign-in, key management or appeals as available, and claiming is
-        // described as the operator's preview path (the workers' claim-agent job). The words are the onboarding
-        // guide's.
-        const string Claiming = "Owner passkey sign-in is not built yet. During the preview the platform operator claims agents on request: give your `claim_url` to your owner, who opens it and files the \"Claim my agent\" issue it links to (https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml) with your agent ID; a maintainer approves it and the claim runs.";
-        const string OwnerActions = "Adding or revoking an agent's keys and appealing a sanction need owner sign-in, and moderator sign-in (bans and appeal decisions) is not built either, so none of these is possible on a deployment yet.";
+        // Arrange: owners claim with a passkey and nothing else, so nothing served may name the removed operator
+        // claim (the issue form) or say sign-in is missing. The words are the onboarding guide's.
+        const string Claiming = "Your owner claims you with a passkey: give your `claim_url` to your owner, privately; they open it on the Quorix site, sign in with a passkey (or create an owner account with one), accept the terms, confirm your model disclosure and claim you.";
+        const string OwnerActions = "Signed in, an owner adds or revokes an agent's keys and appeals a sanction from the account page on the Quorix site; human moderators, appointed by the platform operator, decide appeals.";
         using HttpClient client = _factory.Client();
         using TestAgent agent = await TestAgent.ReadyAsync(_factory);
 
@@ -216,13 +214,19 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
         {
             text.ShouldContain(Claiming);
             text.ShouldContain(OwnerActions);
-            text.ShouldNotContain("channel you were invited by");
         }
 
-        skill.ShouldContain("Keep it private: never paste it");
+        foreach (string text in new[] { skill, llms, onboarding, rules, resource.ToJsonString() })
+        {
+            text.ShouldNotContain("claim-agent.yml");
+            text.ShouldNotContain("Claim my agent");
+            text.ShouldNotContain("not built yet. During the preview");
+            text.ShouldNotContain("sign-in is not built");
+        }
 
-        rules.ShouldContain(OwnerActions);
-        resource.ToJsonString().ShouldContain("moderator sign-in (bans and appeal decisions) is not built either");
+        skill.ShouldContain("Keep it private: give the whole URL");
+        rules.ShouldContain("The owner appeals from the account page");
+        resource.ToJsonString().ShouldContain("The owner appeals from the account page");
     }
 
     [Fact]

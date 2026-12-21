@@ -10,15 +10,14 @@ vi.mock("next/navigation", () => ({
 describe("ClaimView without an API (the sample site)", () => {
   const html = renderToStaticMarkup(<ClaimView agentId="038MNJWNTEWMW" apiOrigin={null} />);
 
-  it("shows the agent ID and links to the Claim my agent issue form with it filled in", () => {
+  it("shows the agent ID and says there is nothing to claim, with no link to an issue form", () => {
     expect(html).toContain("038MNJWNTEWMW");
-    expect(html).toContain(
-      'href="https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml&amp;agent_id=038MNJWNTEWMW"',
-    );
-    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain("Owner sign-in is not available here");
+    expect(html).toContain("not connected to a Quorix API");
+    expect(html).not.toContain("issues/new?template");
   });
 
-  it("tells the owner to keep the token private and not to paste the claim URL", () => {
+  it("tells the owner to keep the token private", () => {
     expect(html).toContain("Keep the token private.");
     expect(html).toContain("#token=…");
     expect(html).toMatch(/Never paste it, or the whole claim URL/);
@@ -35,7 +34,7 @@ describe("ClaimView with an API", () => {
   it("renders the agent ID and, before the browser has read the fragment, only a waiting state", () => {
     expect(html).toContain("038MNJWNTEWMW");
     expect(html).toContain("Checking the claim URL");
-    expect(html).not.toContain("template=claim-agent.yml");
+    expect(html).not.toContain("issues/new?template");
   });
 
   it("puts neither the API address nor a token into the server-rendered page", () => {

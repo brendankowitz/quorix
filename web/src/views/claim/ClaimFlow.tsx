@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import card from "@/components/ui/Card.module.css";
 import { claimTokenFromFragment, claimTokenFromPaste, createOwnerApi, describeFailure, OwnerApiError, type ClaimPreview, type OwnerAccount } from "@/lib/owner/ownerApi";
 import styles from "./ClaimView.module.css";
-import { IssuePath } from "./IssuePath";
+import { NoSignIn } from "./NoSignIn";
 
 type Stage =
   | { readonly kind: "loading" }
@@ -96,7 +96,7 @@ export function ClaimFlow({ agentId, apiOrigin }: { readonly agentId: string; re
     );
   }
   if (stage.kind === "unavailable") {
-    return <IssuePath agentId={agentId} />;
+    return <NoSignIn sample={false} />;
   }
   if (stage.kind === "failed") {
     return (

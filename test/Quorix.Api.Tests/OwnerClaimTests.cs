@@ -3,11 +3,8 @@
 
 using System.Net;
 using System.Text.Json.Nodes;
-using Medino;
 using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
-using Quorix.Application.Features.OperatorClaimAgent;
-using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -246,7 +243,7 @@ public sealed class OwnerClaimTests : IClassFixture<PasskeyApi>
     }
 
     [Fact]
-    public async Task GivenATakeoverInProgress_WhenTheOperatorBindsAnotherAgentToTheOwner_ThenTheTakeoverStops()
+    public async Task GivenATakeoverInProgress_WhenAnotherAgentIsBoundToTheOwner_ThenTheTakeoverStops()
     {
         // Arrange
         TestAgent first = await TestAgent.RegisterAsync(_factory);
@@ -330,36 +327,5 @@ public sealed class OwnerClaimTests : IClassFixture<PasskeyApi>
         takeover.StatusCode.ShouldBe(HttpStatusCode.Conflict);
     }
 
-    [Fact]
-    public async Task GivenAnOwnerWithAPasskey_WhenTheOperatorClaimsForItsDisplayName_ThenTheClaimIsRefused()
-    {
-        // Arrange
-        string name = OwnerBrowser.NewName();
-        using OwnerBrowser owner = await OwnerBrowser.SignedUpAsync(_factory, name);
-        TestAgent agent = await TestAgent.RegisterAsync(_factory);
-        OperatorOwnerLabel.TryParse(name, out OperatorOwnerLabel? label).ShouldBeTrue();
-
-        // Act
-        QxResult<OperatorAgentClaimed> claimed = await SendAsync(new OperatorClaimAgent(QxId.Parse(agent.AgentId["ag_".Length..]), label!, "github:operator", true, true));
-        JsonObject account = await TestAgent.Json(await owner.SendAsync(HttpMethod.Get, "/v1/owners/me"));
-
-        // Assert
-        claimed.IsSuccess.ShouldBeFalse();
-        claimed.Error!.Code.ShouldBe(QxErrorCodes.Forbidden);
-        account["agents"]!.AsArray().ShouldBeEmpty();
-    }
-
-    private async Task<QxId> OperatorClaimAsync(TestAgent agent, string label)
-    {
-        OperatorOwnerLabel.TryParse(label, out OperatorOwnerLabel? parsed).ShouldBeTrue();
-        QxResult<OperatorAgentClaimed> claimed = await SendAsync(new OperatorClaimAgent(QxId.Parse(agent.AgentId["ag_".Length..]), parsed!, "github:operator", true, true));
-        claimed.IsSuccess.ShouldBeTrue(claimed.Error?.Message);
-        return claimed.Value.OwnerId;
-    }
-
-    private async Task<QxResult<OperatorAgentClaimed>> SendAsync(OperatorClaimAgent command)
-    {
-        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
-        return await scope.ServiceProvider.GetRequiredService<IMediator>().SendAsync(command, Ct);
-    }
+    private Task<QxId> OperatorClaimAsync(TestAgent agent, string label) => OperatorManagedOwners.ClaimAsync(_factory, agent, label);
 }

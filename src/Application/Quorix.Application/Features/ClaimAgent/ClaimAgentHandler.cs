@@ -23,6 +23,6 @@ public sealed class ClaimAgentHandler(IOwnerStore owners, AgentClaimer claimer) 
             return QxResult.Failure<AgentClaimed>(QxError.Forbidden("Sign in as an owner before claiming an agent."));
         }
 
-        return await claimer.ClaimAsync(request.OwnerId, request.AgentId, new ClaimAuthority.ClaimToken(request.ClaimToken), cancellationToken);
+        return await claimer.ClaimAsync(request.OwnerId, request.AgentId, request.ClaimToken, cancellationToken);
     }
 }

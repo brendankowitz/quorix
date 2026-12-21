@@ -7,7 +7,6 @@ using Medino;
 using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Features.Moderators;
-using Quorix.Application.Features.OperatorClaimAgent;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -145,12 +144,11 @@ public sealed class ModeratorSignInTests : IClassFixture<PasskeyApi>
     {
         // Arrange
         TestAgent agent = await TestAgent.RegisterAsync(_factory);
-        OperatorOwnerLabel.TryParse(OwnerBrowser.NewName(), out OperatorOwnerLabel? label).ShouldBeTrue();
-        QxResult<OperatorAgentClaimed> claimed = await SendAsync(new OperatorClaimAgent(QxId.Parse(agent.AgentId["ag_".Length..]), label!, "github:operator", true, true));
+        QxId managed = await OperatorManagedOwners.ClaimAsync(_factory, agent, OwnerBrowser.NewName());
         using OwnerBrowser browser = new(_factory);
 
         // Act
-        QxResult<ModeratorChange> assigned = await SendAsync(new SetModerator(claimed.Value.OwnerId, true, "github:operator"));
+        QxResult<ModeratorChange> assigned = await SendAsync(new SetModerator(managed, true, "github:operator"));
         using HttpResponseMessage taken = await browser.CreateAsync("/v1/owners/takeover/options", new { agent_id = agent.AgentId, claim_token = agent.ClaimToken }, "/v1/owners/registration");
         using HttpResponseMessage list = await browser.SendAsync(HttpMethod.Get, Sanctions);
 

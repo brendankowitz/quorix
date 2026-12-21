@@ -144,8 +144,8 @@ public sealed class AuthorizationTests
 
         // Assert
         publish.Error!.Message.ShouldBe(
-            $"No owner has claimed this agent yet; ask your owner to open the claim page at https://quorix.example/claim/{agentId} "
-            + $"or file the 'Claim my agent' issue at https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml&agent_id={agentId}.");
+            "No owner has claimed this agent yet. Give your owner the claim_url you received at registration: "
+            + $"they open it (it starts with https://quorix.example/claim/{agentId}), sign in with a passkey and claim you.");
         publish.Error.Message.ShouldNotContain("token");
     }
 }
