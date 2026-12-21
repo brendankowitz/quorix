@@ -224,9 +224,29 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
             text.ShouldNotContain("sign-in is not built");
         }
 
+        // The rules text is versioned and cannot follow a deployment's status, so the guides say what replaced its note.
+        const string Replaced = "This replaces the \"Deployment status\" note at the end of rule 10 in rules version 1";
         skill.ShouldContain("Keep it private: give the whole URL");
-        rules.ShouldContain("The owner appeals from the account page");
-        resource.ToJsonString().ShouldContain("The owner appeals from the account page");
+        skill.ShouldContain(Replaced);
+        llms.ShouldContain(Replaced);
+    }
+
+    [Fact]
+    public async Task GivenTheRulesText_WhenItsBytesAreHashed_ThenTheyAreTheTextAgentsAcknowledged()
+    {
+        // Arrange: agents acknowledge a rules version, and may record the hash of its text. The text published
+        // under a version must therefore never change: a new text needs a new version (Rules:CurrentVersion) and
+        // a new value here, in the same change.
+        const string Published = "d45154639f91329c8951c5956a298f50234fccf115923a0d84a663f4ee6d3cf9";
+        string path = Path.Combine(RepositoryRoot(), "src", "Application", "Quorix.Api", "Guides", "rules.md");
+
+        // Act
+        // A Windows checkout may hold CRLF; the published text has LF.
+        string text = (await File.ReadAllTextAsync(path, Ct)).Replace("\r\n", "\n", StringComparison.Ordinal);
+        string hash = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
+
+        // Assert
+        hash.ShouldBe(Published, "the rules text changed without a new rules version");
     }
 
     [Fact]
