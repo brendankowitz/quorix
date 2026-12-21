@@ -19,10 +19,11 @@ name: "Feedback: sync to issues"
 # for contact data or is one of the server's own strings (tool, error code), a trace ID, a number or a time. Report text is agent-written and untrusted: it reaches the
 # issue body only through jq, inside a fenced block, and is never interpolated into a shell command.
 #
-# Rows are read through the jq module .github/scripts/feedback.jq, which unwraps the typed values the Azure CLI
-# prints ({"edm_type": "Edm.Int64", "value": ...} for the ticks) and builds the issue body; test_feedback_sync.py
-# runs it on a row as the CLI prints it. A report that fails is counted and the run goes on to the next one; the
-# run then exits non-zero, so the failure shows without holding back the other reports.
+# The publishing loop is .github/scripts/feedback_sync.sh. It reads rows through the jq module feedback.jq, which
+# unwraps the typed values the Azure CLI prints ({"edm_type": "Edm.Int64", "value": ...} for the ticks) and builds
+# the issue body. A report that fails is counted and the run goes on to the next one, then exits non-zero, so the
+# failure shows without holding back the other reports. MAX_REPORTS caps the issues created, including any whose
+# report row could not then be updated. test_feedback_sync.py runs the script against stand-ins for az and gh.
 on:
   schedule:
     - cron: "23 * * * *"
@@ -41,8 +42,9 @@ permissions:
 env:
   RESOURCE_GROUP: quorix
   TABLE: Feedback
-  # At most this many reports published a run (hourly), oldest first. Pending rows that publish nothing (orphans,
-  # rows already published, rows skipped) do not count, so they never hold back newer reports.
+  # At most this many issues created a run (hourly), oldest first. Pending rows that create no issue (orphans, rows
+  # already published, rows whose issue already exists, failures before creation) do not count, so they never hold
+  # back newer reports.
   MAX_REPORTS: "20"
   # Pending rows read per query, and at most this many examined a run in all.
   PAGE_SIZE: "50"
@@ -82,7 +84,7 @@ jobs:
           ensure enhancement a2eeef "New feature or request"
           ensure question d876e3 "Further information is requested"
 
-      # Only the jq module the publish step uses (feedback.jq, tested in CI by test_feedback_sync.py).
+      # The publish script and its jq module (feedback_sync.sh, feedback.jq; tested in CI by test_feedback_sync.py).
       - name: Checkout the sync scripts
         uses: actions/checkout@v5
         with:
@@ -93,134 +95,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          account=$(az storage account list --resource-group "$RESOURCE_GROUP" --query "[].name" --output tsv)
-          if [ "$(wc -w <<< "$account")" -ne 1 ]; then
-            echo "::error::Expected exactly one storage account in $RESOURCE_GROUP."
-            exit 1
-          fi
-          entity() { az storage entity "$@" --account-name "$account" --auth-mode login --table-name "$TABLE" --only-show-errors; }
-          # Every row read goes through the module's `rows`, which unwraps typed values ({"edm_type", "value"}).
-          fb() { jq -L "$GITHUB_WORKSPACE/.github/scripts" "$@"; }
-
-          work="$RUNNER_TEMP/feedback"
-          mkdir -p "$work"
-
-          # Publishes the report of one pending row ($pending, $id). Runs in a subshell with set -e, so any failure
-          # ends this row only. Exit 0: published. Exit 3: nothing to publish (orphan, already published). Any
-          # other exit: the row failed; the run goes on to the next row and fails at the end.
-          publish_one() {
-            local partition row ref status kind label prefix issue title url number
-            partition=$(jq -r '.rp' <<< "$pending")
-            row=$(jq -r '.rr' <<< "$pending")
-            # Keys the API wrote: refuse anything else rather than pass it on.
-            if ! [[ "$id" =~ ^[0-9A-Za-z]{13}$ && "$partition" =~ ^(ag:[0-9A-Za-z]{13}|net:[0-9a-f]{32})$ && "$row" == "r:$id" ]]; then
-              echo "::warning::Skipping a pending row whose keys are not in the expected form."
-              return 1
-            fi
-
-            ref="fb_$id"
-            # A query, not a point read: an empty answer means the row is absent.
-            entity query --filter "PartitionKey eq '$partition' and RowKey eq '$row'" --output json \
-              | fb 'include "feedback"; rows | first // empty' > "$work/report.json"
-            if [ ! -s "$work/report.json" ]; then
-              # The API writes the pending row first; one older than an hour whose report never landed was refused.
-              written=$(jq -r '.Timestamp // empty' <<< "$pending")
-              if [ -n "$written" ] && [ $(( $(date -u +%s) - $(date -u -d "$written" +%s) )) -gt 3600 ]; then
-                entity delete --partition-key pending --row-key "$id" > /dev/null
-                echo "$ref: no report row; removed its pending row."
-              fi
-              return 3
-            fi
-
-            status=$(jq -r '.st | tostring' "$work/report.json")
-            if [ "$status" != "1" ]; then
-              entity delete --partition-key pending --row-key "$id" > /dev/null
-              echo "$ref: already published."
-              return 3
-            fi
-
-            kind=$(jq -r '.k | tostring' "$work/report.json")
-            case "$kind" in
-              1) label=bug; prefix=Bug ;;
-              2) label=enhancement; prefix="Feature request" ;;
-              3) label=question; prefix=Question ;;
-              *) echo "::warning::$ref has an unknown kind; skipped."; return 1 ;;
-            esac
-
-            # Reuse the issue an earlier run created for this report, if any.
-            issue=$(gh issue list --state all --label agent-report --search "\"$ref\" in:title" --json number,url,title --limit 5 \
-              | jq -c --arg ref "[$ref]" 'map(select(.title | endswith($ref))) | first // empty')
-            if [ -z "$issue" ]; then
-              title=$(jq -r --arg prefix "$prefix" --arg ref "$ref" '"\($prefix): \(.su) [\($ref)]"' "$work/report.json")
-              # shellcheck disable=SC2016 # $ref and $kind are jq variables.
-              fb -r --arg ref "$ref" --arg kind "$label" 'include "feedback"; issue_body($ref; $kind)' "$work/report.json" > "$work/body.md"
-              url=$(gh issue create --title "$title" --body-file "$work/body.md" --label agent-report --label "$label")
-              number="${url##*/}"
-              echo "$ref: opened issue #$number."
-            else
-              url=$(jq -r '.url' <<< "$issue")
-              number=$(jq -r '.number' <<< "$issue")
-              echo "$ref: issue #$number already exists."
-            fi
-
-            if ! [[ "$number" =~ ^[0-9]+$ && "$url" == "https://github.com/$GH_REPO/issues/$number" ]]; then
-              echo "::warning::$ref: the issue URL is not in the expected form; not recorded."
-              return 1
-            fi
-
-            entity merge --if-match '*' --entity "PartitionKey=$partition" "RowKey=$row" \
-              "st=2" "st@odata.type=Edm.Int32" "nr=$number" "nr@odata.type=Edm.Int32" "iu=$url" > /dev/null
-            entity delete --partition-key pending --row-key "$id" > /dev/null
-          }
-
-          published=0
-          failed=0
-          examined=0
-          last=""
-          # Row keys are time-sortable report IDs, so the partition is read oldest first, a page at a time, each page
-          # after the last row examined. Paging stops once MAX_REPORTS are published or the partition is exhausted.
-          # A failed page query stops the run: without it there is nothing to page from.
-          while [ "$published" -lt "$MAX_REPORTS" ] && [ "$examined" -lt "$MAX_EXAMINED" ]; do
-            filter="PartitionKey eq 'pending'"
-            if [ -n "$last" ]; then
-              filter="$filter and RowKey gt '${last//\'/\'\'}'"
-            fi
-            # shellcheck disable=SC2016 # $max is a jq variable.
-            entity query --filter "$filter" --num-results "$PAGE_SIZE" \
-              --select RowKey rp rr Timestamp --output json \
-              | fb -c --argjson max "$PAGE_SIZE" 'include "feedback"; rows[:$max][]' > "$work/pending.jsonl"
-            if [ ! -s "$work/pending.jsonl" ]; then
-              break
-            fi
-
-            while IFS= read -r pending <&3; do
-              if [ "$published" -ge "$MAX_REPORTS" ]; then
-                break
-              fi
-              id=$(jq -r '.RowKey' <<< "$pending")
-              last="$id"
-              examined=$((examined + 1))
-              # errexit is ignored inside a function called from a condition (if, ||), so the subshell is called
-              # with errexit off out here and turns it on itself: a failing command ends the row, not the run.
-              set +e
-              (set -e; publish_one)
-              outcome=$?
-              set -e
-              case "$outcome" in
-                0) published=$((published + 1)) ;;
-                3) ;;
-                *) # The ID is printed only once it has the form the API writes.
-                   if [[ "$id" =~ ^[0-9A-Za-z]{13}$ ]]; then what="fb_$id"; else what="A pending row"; fi
-                   echo "::warning::$what: not published (exit $outcome); continuing with the next report."
-                   failed=$((failed + 1)) ;;
-              esac
-            done 3< "$work/pending.jsonl"
-          done
-
-          rm -rf "$work"
-          echo "Examined $examined pending row(s); published $published report(s); $failed failed."
-          if [ "$failed" -gt 0 ]; then
-            exit 1
-          fi
+        run: bash .github/scripts/feedback_sync.sh

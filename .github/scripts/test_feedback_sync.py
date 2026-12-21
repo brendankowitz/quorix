@@ -1,17 +1,23 @@
-"""Tests for feedback.jq, the jq module feedback-sync.yml reads Feedback rows with.
+"""Tests for feedback-sync.yml's script (feedback_sync.sh) and its jq module (feedback.jq).
 
-Each test runs jq exactly as the workflow does, on query answers shaped as `az storage entity query --output json`
-prints them: Edm.Int64 properties (the UTC ticks in oa and ra) as {"edm_type": "Edm.Int64", "value": "..."} objects,
-Int32 and string properties as plain values. Run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+The jq tests run the module's programs exactly as the script does, on query answers shaped as `az storage entity
+query --output json` prints them: Edm.Int64 properties (the UTC ticks in oa and ra) as {"edm_type": "Edm.Int64",
+"value": "..."} objects, Int32 and string properties as plain values. The script tests run feedback_sync.sh with
+stand-ins for az and gh on PATH that keep the table and the issues in a JSON file and can fail chosen calls.
+Run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 """
 
 import json
 import os
 import subprocess
+import sys
+import tempfile
+import textwrap
 import unittest
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 WORKFLOW = os.path.join(SCRIPTS, "..", "workflows", "feedback-sync.yml")
+SYNC = os.path.join(SCRIPTS, "feedback_sync.sh")
 
 # The workflow's jq programs, word for word.
 PENDING_PAGE = 'include "feedback"; rows[:$max][]'
@@ -141,13 +147,202 @@ class IssueBodyTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_given_the_workflow_when_read_then_it_runs_the_tested_programs(self):
+    def test_given_the_workflow_and_its_script_when_read_then_they_run_the_tested_programs(self):
         with open(WORKFLOW, encoding="utf-8") as workflow_file:
             workflow = workflow_file.read()
+        with open(SYNC, encoding="utf-8") as script_file:
+            script = script_file.read()
+        self.assertIn("run: bash .github/scripts/feedback_sync.sh", workflow)
         for program in (PENDING_PAGE, REPORT, BODY):
             with self.subTest(program=program):
-                self.assertIn(f"'{program}'", workflow)
-        self.assertNotIn("tonumber", workflow)
+                self.assertIn(f"'{program}'", script)
+        self.assertNotIn("tonumber", workflow + script)
+
+
+# Stand-ins for the Azure CLI and the GitHub CLI. State: {"pending": [rows], "reports": {"pk|rk": row}, "issues":
+# [{number, url, title}], "fail": {"merge": {"pk|rk": code}, "create": {"fb_...": code}}}.
+FAKE_AZ = textwrap.dedent("""\
+    import json, os, re, sys
+    path = os.environ["FAKE_STATE"]
+    state = json.load(open(path))
+    args = sys.argv[1:]
+    def opt(name):
+        return args[args.index(name) + 1]
+    def save():
+        json.dump(state, open(path, "w"))
+    if args[:3] == ["storage", "account", "list"]:
+        print("qxstorage")
+    elif args[:3] == ["storage", "entity", "query"]:
+        query = opt("--filter")
+        page = re.fullmatch(r"PartitionKey eq 'pending'(?: and RowKey gt '([^']*)')?", query)
+        point = re.fullmatch(r"PartitionKey eq '([^']*)' and RowKey eq '([^']*)'", query)
+        if page:
+            rows = sorted((r for r in state["pending"] if r["RowKey"] > (page.group(1) or "")), key=lambda r: r["RowKey"])
+            print(json.dumps({"items": rows[: int(opt("--num-results"))]}))
+        else:
+            row = state["reports"].get(point.group(1) + "|" + point.group(2))
+            print(json.dumps([row] if row else []))
+    elif args[:3] == ["storage", "entity", "merge"]:
+        values = dict(a.split("=", 1) for a in args[args.index("--entity") + 1:] if "=" in a and not a.startswith("--"))
+        key = values["PartitionKey"] + "|" + values["RowKey"]
+        code = state["fail"].get("merge", {}).get(key)
+        if code:
+            print("merge failed", file=sys.stderr)
+            sys.exit(code)
+        state["reports"][key].update({"st": int(values["st"]), "nr": int(values["nr"]), "iu": values["iu"]})
+        save()
+    elif args[:3] == ["storage", "entity", "delete"]:
+        state["pending"] = [r for r in state["pending"] if r["RowKey"] != opt("--row-key")]
+        save()
+    else:
+        sys.exit("unexpected az call: " + " ".join(args))
+    """)
+
+FAKE_GH = textwrap.dedent("""\
+    import json, os, re, sys
+    path = os.environ["FAKE_STATE"]
+    state = json.load(open(path))
+    args = sys.argv[1:]
+    if args[:2] == ["issue", "list"]:
+        ref = re.search(r'"(fb_[^"]+)"', args[args.index("--search") + 1]).group(1)
+        print(json.dumps([i for i in state["issues"] if ref in i["title"]]))
+    elif args[:2] == ["issue", "create"]:
+        title = args[args.index("--title") + 1]
+        for ref, code in state["fail"].get("create", {}).items():
+            if ref in title:
+                print("create failed", file=sys.stderr)
+                sys.exit(code)
+        number = len(state["issues"]) + 1
+        url = "https://github.com/" + os.environ["GH_REPO"] + "/issues/" + str(number)
+        state["issues"].append({"number": number, "url": url, "title": title})
+        json.dump(state, open(path, "w"))
+        print(url)
+    else:
+        sys.exit("unexpected gh call: " + " ".join(args))
+    """)
+
+
+def report_id(n):
+    return f"03BQ1F6Y2M7H{n}"
+
+
+def pending_row(n, timestamp="2026-12-20T09:15:31+00:00"):
+    return {"PartitionKey": "pending", "RowKey": report_id(n), "rp": "ag:038MNJWNTEWMW", "rr": f"r:{report_id(n)}",
+            "Timestamp": {"edm_type": "Edm.DateTime", "value": timestamp}}
+
+
+def stored_report(n, **changes):
+    return report_row(RowKey=f"r:{report_id(n)}", i=report_id(n), su=f"report {n}", **changes)
+
+
+class SyncScriptTests(unittest.TestCase):
+    """feedback_sync.sh end to end, against the stand-ins."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        root = self.directory.name
+        bin_dir = os.path.join(root, "bin")
+        os.mkdir(bin_dir)
+        for name, source in (("az", FAKE_AZ), ("gh", FAKE_GH)):
+            with open(os.path.join(root, name + ".py"), "w", encoding="utf-8") as fake:
+                fake.write(source)
+            launcher = os.path.join(bin_dir, name)
+            with open(launcher, "w", encoding="utf-8") as script:
+                script.write(f'#!/bin/sh\nexec "{sys.executable}" -I "{os.path.join(root, name + ".py")}" "$@"\n')
+            os.chmod(launcher, 0o755)
+        self.state_path = os.path.join(root, "state.json")
+        self.env = {
+            "PATH": bin_dir + os.pathsep + os.environ["PATH"],
+            "FAKE_STATE": self.state_path,
+            "RESOURCE_GROUP": "quorix",
+            "TABLE": "Feedback",
+            "MAX_REPORTS": "20",
+            "PAGE_SIZE": "50",
+            "MAX_EXAMINED": "1000",
+            "GH_REPO": "example/quorix",
+            "RUNNER_TEMP": os.path.join(root, "runner"),
+        }
+
+    def given(self, numbers, fail=None, **reports):
+        state = {"pending": [pending_row(n) for n in numbers],
+                 "reports": {f"ag:038MNJWNTEWMW|r:{report_id(n)}": reports.get(f"r{n}", stored_report(n)) for n in numbers},
+                 "issues": [], "fail": fail or {}}
+        self.write(state)
+
+    def write(self, state):
+        with open(self.state_path, "w", encoding="utf-8") as state_file:
+            json.dump(state, state_file)
+
+    def state(self):
+        with open(self.state_path, encoding="utf-8") as state_file:
+            return json.load(state_file)
+
+    def sync(self, max_reports="20"):
+        env = dict(self.env, MAX_REPORTS=max_reports)
+        return subprocess.run(["bash", SYNC], env=env, capture_output=True, text=True, check=False)
+
+    def test_given_pending_reports_as_the_cli_prints_them_when_synced_then_each_is_published_once(self):
+        self.given([0, 1])
+        first = self.sync()
+        second = self.sync()
+        self.assertEqual(0, first.returncode, first.stdout + first.stderr)
+        self.assertIn("created 2 issue(s); completed 2 report(s); skipped 0; 0 failed", first.stdout)
+        state = self.state()
+        self.assertEqual(["Bug: report 0 [fb_03BQ1F6Y2M7H0]", "Bug: report 1 [fb_03BQ1F6Y2M7H1]"], [i["title"] for i in state["issues"]])
+        self.assertEqual([], state["pending"])
+        self.assertEqual({2}, {r["st"] for r in state["reports"].values()})
+        self.assertIn("Examined 0 pending row(s); created 0 issue(s)", second.stdout)
+
+    def test_given_an_issue_created_whose_row_update_fails_then_it_counts_toward_the_cap_and_the_failure_is_reported(self):
+        self.given([0, 1], fail={"merge": {f"ag:038MNJWNTEWMW|r:{report_id(0)}": 1}})
+        result = self.sync(max_reports="1")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("fb_03BQ1F6Y2M7H0: its issue was created but the report was not marked published", result.stdout)
+        self.assertIn("created 1 issue(s); completed 0 report(s); skipped 0; 1 failed", result.stdout)
+        state = self.state()
+        self.assertEqual(1, len(state["issues"]), "the cap counts the created issue although its row was not updated")
+        self.assertEqual(2, len(state["pending"]))
+
+        # The next run reuses that issue (it creates none for it) and creates the next report's.
+        state["fail"] = {}
+        self.write(state)
+        retry = self.sync(max_reports="1")
+        self.assertEqual(0, retry.returncode, retry.stdout + retry.stderr)
+        self.assertIn("fb_03BQ1F6Y2M7H0: issue #1 already exists.", retry.stdout)
+        self.assertIn("created 1 issue(s); completed 2 report(s)", retry.stdout)
+        self.assertEqual(2, len(self.state()["issues"]))
+
+    def test_given_a_command_that_fails_with_the_old_skip_code_then_the_report_is_a_failure_not_a_skip(self):
+        self.given([0, 1], fail={"create": {"fb_03BQ1F6Y2M7H0": 3}})
+        result = self.sync()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("fb_03BQ1F6Y2M7H0: not published (exit 3)", result.stdout)
+        self.assertIn("created 1 issue(s); completed 1 report(s); skipped 0; 1 failed", result.stdout)
+        self.assertEqual([report_id(0)], [r["RowKey"] for r in self.state()["pending"]])
+
+    def test_given_an_orphan_and_an_already_published_report_when_synced_then_both_are_skipped_and_cleared(self):
+        self.given([0, 1], r1=stored_report(1, st=2))
+        state = self.state()
+        state["pending"][0] = pending_row(0, timestamp="2026-01-01T00:00:00+00:00")
+        del state["reports"][f"ag:038MNJWNTEWMW|r:{report_id(0)}"]
+        self.write(state)
+        result = self.sync()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("created 0 issue(s); completed 0 report(s); skipped 2; 0 failed", result.stdout)
+        self.assertEqual([], self.state()["pending"])
+        self.assertEqual([], self.state()["issues"])
+
+    def test_given_a_malformed_row_when_synced_then_it_fails_alone_without_its_text_in_the_log(self):
+        # jq's own error would quote the value: report text must never reach the public log.
+        for change in ({"ra": int64("secret 5551234567")}, {"sp": "[secret 5551234567"}):
+            with self.subTest(change=change):
+                self.given([0, 1], r0=stored_report(0, **change))
+                result = self.sync()
+                self.assertEqual(1, result.returncode)
+                self.assertIn("fb_03BQ1F6Y2M7H0: the issue body could not be built", result.stdout)
+                self.assertIn("created 1 issue(s); completed 1 report(s); skipped 0; 1 failed", result.stdout)
+                self.assertNotIn("5551234567", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

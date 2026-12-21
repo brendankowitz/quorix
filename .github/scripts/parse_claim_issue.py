@@ -6,8 +6,8 @@ structure GitHub renders for the form is accepted: its four `### ` headings, onc
 followed by its one value. A body with anything that can hide text from a reader of the rendered issue (an HTML
 comment or other markup, a code fence, another heading, an indented or extra line) is refused, so the values parsed
 are the values a maintainer saw when they approved. The one allowance is a trailer after the fourth value, such as
-the footer some clients append ("---" and a line of text): it must follow a blank line and hold no heading, markup,
-character reference, code fence or link reference definition, so it can neither restyle the form nor hide a field.
+the footer some clients append ("---" and a line of text with a link): it must follow a blank line and pass an
+allowlist of plain characters and inline links, so it can neither restyle the form nor hide a field.
 
 Writes `valid` (true or false) and, when valid, `agent_id` and `owner_label`; when not valid, `reason`, a fixed
 sentence that names the rule that failed and never quotes the body. The log gets one line: the validated agent ID, or that the form is not valid.
@@ -41,14 +41,14 @@ FIELDS = (
 # Anything that renders differently from its source text: markup and comments, code fences, headings in any form.
 HIDING = re.compile(r"<|>|```|~~~|^\s*#|^\s*(=+|-+)\s*$|&|\\", re.MULTILINE)
 
-# In text after the form: a heading line, a line of = or - (a setext underline; a lone --- after a blank line is a
-# thematic break and is allowed), markup or an HTML comment, a character reference or escape, a code fence, and a
-# link reference definition, which renders as nothing.
-TRAILER_HEADING = re.compile(r"^\s*#")
-TRAILER_RULE = re.compile(r"^\s*(=+|-+)\s*$")
-TRAILER_MARKUP = re.compile(r"[<>&\\]")
-TRAILER_FENCE = re.compile(r"```|~~~")
-TRAILER_REFERENCE = re.compile(r"^\s*\[[^\]]*\]:")
+# Text after the form is checked against an allowlist, not a list of bans: each line may hold only these plain
+# characters (no # < > & \ ` ~ | [ ] @ $, tabs or anything outside printable ASCII), and square brackets only in an
+# inline link of the form the coding clients' footer uses, [text](https://...), never as an image. Nothing else can
+# start a heading, block, comment, reference definition, mention or code span.
+TRAILER_PLAIN = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,;:!?'\"()/*_+=%{}^-")
+TRAILER_LINK = re.compile(r"(?<!!)\[[A-Za-z0-9 .,;:!?'\"()/*_+=%{}^-]+\]\(https://[A-Za-z0-9./_%?=:+-]+\)")
+# A line of only -, =, * or _ (and spaces): a setext underline or a thematic break.
+TRAILER_RULE = re.compile(r"[-=*_ ]*[-=*_][-=*_ ]*")
 
 # Fixed sentences: a reason never quotes the body. Each says which rule failed so the filer can fix the issue.
 # claim-on-label.yml posts the reason as an issue comment, so none holds a backtick or a backslash.
@@ -67,46 +67,60 @@ VALUE_SHAPE = (
 )
 TRAILER_SEPARATED = "Text after the owner confirmation must be separated from it by a blank line."
 TRAILER_HEADINGS = (
-    "Text after the owner confirmation must not contain a heading: a line starting with #, or a line of = or -"
-    " (a lone --- after a blank line is fine)."
+    "Text after the owner confirmation must not contain a heading or a horizontal line: no #, and no line made only"
+    " of -, =, * or _ (one --- as the first line after the blank line is fine)."
 )
 TRAILER_MARKUP_REASON = (
-    "Text after the owner confirmation must not contain HTML, comments or other markup (< or >), character"
-    " references (&) or backslashes."
+    "Text after the owner confirmation must not contain HTML, comments, quotes or tables (no <, >, & or |), or"
+    " backslashes."
 )
-TRAILER_FENCE_REASON = "Text after the owner confirmation must not contain a code fence (three backticks or tildes)."
+TRAILER_FENCE_REASON = "Text after the owner confirmation must not contain code (no backticks or tildes)."
 TRAILER_REFERENCE_REASON = (
-    "Text after the owner confirmation must not contain a link reference definition (a line starting with [label]:)."
+    "Text after the owner confirmation may use square brackets only in a link written as [text](https://...), on"
+    " one line; no images, reference links or reference definitions."
+)
+TRAILER_CHARACTERS = (
+    "Text after the owner confirmation may hold only plain ASCII letters, digits, spaces and common punctuation; remove"
+    " any other character, such as @, $, a tab or a non-ASCII character."
 )
 
 # Every reason fields() can give, for tests and callers that need to tell a structural refusal from a value check.
 FORM_REASONS = (
     FORM_ORDER, FORM_START, VALUE_SHAPE, TRAILER_SEPARATED, TRAILER_HEADINGS, TRAILER_MARKUP_REASON,
-    TRAILER_FENCE_REASON, TRAILER_REFERENCE_REASON,
+    TRAILER_FENCE_REASON, TRAILER_REFERENCE_REASON, TRAILER_CHARACTERS,
 )
 
 
 def trailer_reason(trailer: list[str]) -> str | None:
     """Why the text after the fourth value is refused, or None when it is allowed (or empty).
 
-    A footer a client appends, such as a --- thematic break and a line of plain text, links or emphasis, is allowed:
-    it cannot change how the form above renders, and it holds nothing that renders differently from its source.
+    A footer a client appends (a --- break, then plain text with emphasis and a link) is allowed: it cannot change how
+    the form above renders, and it holds nothing that renders differently from its source. The one --- must be the
+    first line after the blank line, so it can never underline text into a heading.
     """
     if all(line.strip() == "" for line in trailer):
         return None
     if trailer[0].strip() != "":
         return TRAILER_SEPARATED
+    first = next(index for index, line in enumerate(trailer) if line.strip() != "")
     for index, line in enumerate(trailer):
-        if TRAILER_HEADING.search(line):
+        if line.strip() == "":
+            continue
+        if TRAILER_RULE.fullmatch(line):
+            if index == first and line == "---":
+                continue
             return TRAILER_HEADINGS
-        if TRAILER_RULE.fullmatch(line) and not (line.strip() == "---" and trailer[index - 1].strip() == ""):
-            return TRAILER_HEADINGS
-        if TRAILER_FENCE.search(line):
-            return TRAILER_FENCE_REASON
-        if TRAILER_MARKUP.search(line):
+        if any(character in line for character in "<>&|\\"):
             return TRAILER_MARKUP_REASON
-        if TRAILER_REFERENCE.search(line):
+        if "`" in line or "~" in line:
+            return TRAILER_FENCE_REASON
+        if "#" in line:
+            return TRAILER_HEADINGS
+        text = TRAILER_LINK.sub("", line)
+        if "[" in text or "]" in text:
             return TRAILER_REFERENCE_REASON
+        if not set(text) <= TRAILER_PLAIN:
+            return TRAILER_CHARACTERS
     return None
 
 
@@ -116,7 +130,8 @@ def fields(body: str) -> tuple[dict[str, str] | None, str | None]:
     The body is the form's four headings, each followed by its one value, with blank lines between, then optionally
     a trailer after a blank line that passes trailer_reason.
     """
-    lines = body.replace("\r\n", "\n").split("\n")
+    # Markdown ends a line at CRLF, LF or a lone CR; every check below sees the lines a renderer sees.
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     # Every non-blank line up to the fourth value must be a heading of the form, in order, or the one value under it.
     content = [index for index, line in enumerate(lines) if line.strip() != ""]
     if not content:
