@@ -5,6 +5,11 @@
 //   az deployment group create -g quorix -f infra/main.bicep \
 //     -p apiImage=<registry>/quorix/api:<tag> workersImage=<registry>/quorix/workers:<tag> \
 //        webImage=<registry>/quorix/web:<tag>
+//
+// A deployment made before the operator claim path was removed still has the job quorix-claim-agent, which this
+// template no longer declares and so does not delete. deploy.yml retires it; before deploying this template directly
+// to such a deployment, wait for the job's executions to finish and delete it:
+//   az containerapp job delete -g quorix -n quorix-claim-agent --yes
 
 targetScope = 'resourceGroup'
 

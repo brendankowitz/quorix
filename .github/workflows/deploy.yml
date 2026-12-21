@@ -19,10 +19,13 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# One deployment at a time, and never cancel one halfway through.
+# One deployment at a time, and never cancel one halfway through. Waiting runs all keep their place (queue: max)
+# instead of the newest replacing the one before it, so a re-run for an old commit, which the job then skips, cannot
+# push the run for the tip of main out of the queue.
 concurrency:
   group: deploy-production
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -36,21 +39,22 @@ env:
   RESOURCE_GROUP: quorix
 
 jobs:
-  # Only the tip of main is deployed. Re-running an older CI run (or an older run of this workflow) starts this
-  # workflow with that run's commit; deploying it would put old code and old infrastructure back, including resources
-  # a later commit removed, such as the operator claim job. Such a run is skipped with a notice, not failed. Runs
-  # wait for each other (the concurrency group above), so this is checked when the run's turn comes, and a commit
-  # pushed meanwhile is deployed by its own run. To deploy again, run this workflow on main.
-  gate:
-    name: Check the commit is the tip of main
+  deploy:
+    name: Build images and deploy
     # Manual runs deploy main only; the production environment also allows only main.
     if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      current: ${{ steps.tip.outputs.current }}
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: https://quorix.markets
     steps:
-      - name: Compare with main
+      # Only the tip of main is deployed. Re-running an older CI run, or this job of an older run, starts with that
+      # run's commit; deploying it would put old code and old infrastructure back, including resources a later
+      # commit removed, such as the operator claim job. This is the first step of the job, so every attempt checks
+      # again, and every later step runs only if it passed: a stale run ends green with a notice, having done
+      # nothing. A commit pushed meanwhile is deployed by its own run. To deploy again, run this workflow on main.
+      - name: Check the commit is the tip of main
         id: tip
         env:
           GH_TOKEN: ${{ github.token }}
@@ -69,17 +73,8 @@ jobs:
             echo "::notice::Not deployed: this run is for $COMMIT, and main is now at $tip. Only the tip of main is deployed; run this workflow on main to deploy it."
           fi
 
-  deploy:
-    name: Build images and deploy
-    needs: gate
-    if: needs.gate.outputs.current == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    environment:
-      name: production
-      url: https://quorix.markets
-    steps:
       - name: Check the owner data key is set
+        if: steps.tip.outputs.current == 'true'
         env:
           OWNER_DATA_KEY: ${{ secrets.OWNER_DATA_KEY }}
         run: |
@@ -95,16 +90,19 @@ jobs:
           fi
 
       - name: Checkout the commit CI tested
+        if: steps.tip.outputs.current == 'true'
         uses: actions/checkout@v5
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Set up .NET (from global.json)
+        if: steps.tip.outputs.current == 'true'
         uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
 
       - name: Azure login (OIDC)
+        if: steps.tip.outputs.current == 'true'
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -112,9 +110,11 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Registry login
+        if: steps.tip.outputs.current == 'true'
         run: az acr login --name "$REGISTRY_NAME"
 
       - name: Build and push images
+        if: steps.tip.outputs.current == 'true'
         id: images
         env:
           # MSBuild reads environment variables as properties; this avoids quoting the tag list.
@@ -132,6 +132,7 @@ jobs:
           echo "web=$REGISTRY_SERVER/quorix/web:$tag" >> "$GITHUB_OUTPUT"
 
       - name: Retire the operator claim job
+        if: steps.tip.outputs.current == 'true'
         # The workflows that started this job are gone from main, so no new execution starts. One that an older
         # workflow run started may still be going: wait for it (the job's own limit was 5 minutes) rather than cut
         # a claim off half-way, then delete the job. If it does not drain, stop: deploying the API next to a
@@ -161,6 +162,7 @@ jobs:
           exit 1
 
       - name: Deploy infrastructure and apps
+        if: steps.tip.outputs.current == 'true'
         id: deploy
         env:
           # Read from the environment, not written into the command, so the value is never in the script text.
@@ -180,6 +182,7 @@ jobs:
           echo "web=$(echo "$outputs" | sed -n 2p)" >> "$GITHUB_OUTPUT"
 
       - name: Check the worker jobs run the new image
+        if: steps.tip.outputs.current == 'true'
         run: |
           for job in visibility-outbox unclaimed-agents visibility-rebuild moderator aggregates-rebuild; do
             image=$(az containerapp job show --resource-group "$RESOURCE_GROUP" --name "quorix-$job" \
@@ -191,6 +194,7 @@ jobs:
           done
 
       - name: Smoke test
+        if: steps.tip.outputs.current == 'true'
         # Every app scales to zero, so the first request may wait for a cold start.
         run: |
           check() {
