@@ -554,7 +554,9 @@ export function parseArgs(argv, env) {
     if (Object.hasOwn(MODES, name) && eq < 0) {
       settings.mode = MODES[name];
     } else if (Object.hasOwn(options, name)) {
-      const value = eq > 0 ? arg.slice(eq + 1) : argv[++i];
+      // A separate value never starts with "--": `--api --check` is a missing value, not an origin, so the
+      // mode is still read and its errors are answered as that mode's. `--key-file=--odd` still works.
+      const value = eq > 0 ? arg.slice(eq + 1) : argv[i + 1]?.startsWith('--') ? undefined : argv[++i];
       if (value === undefined || value === '') {
         throw new OwnError(`${name} needs a value.`);
       }
@@ -2358,8 +2360,22 @@ async function serveMisconfigured(message, log) {
   const framer = new LineFramer({ onLine: (line) => bridge.handleLine(line), onOversized: () => bridge.refuseOversizedLine() });
   log.info('answering every request with the configuration error until the host closes stdin.');
   process.stdout.on('error', () => process.exit(2));
+  // As in serve(): reading pauses while MAX_UNREAD_OUTPUT_BYTES of answers wait for the host to read stdout,
+  // so a host that writes without reading cannot make the error replies buffer without bound.
+  const regulate = () => {
+    const busy = process.stdout.writableLength >= MAX_UNREAD_OUTPUT_BYTES;
+    if (busy && !process.stdin.isPaused()) {
+      process.stdin.pause();
+    } else if (!busy && process.stdin.isPaused()) {
+      process.stdin.resume();
+    }
+  };
+  process.stdout.on('drain', regulate);
   await new Promise((resolve) => {
-    process.stdin.on('data', (chunk) => framer.push(chunk));
+    process.stdin.on('data', (chunk) => {
+      framer.push(chunk);
+      regulate();
+    });
     process.stdin.on('end', () => {
       framer.end();
       resolve();

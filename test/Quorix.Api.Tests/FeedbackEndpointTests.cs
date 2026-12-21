@@ -391,7 +391,8 @@ public sealed class FeedbackEndpointTests : IClassFixture<ApiFactory>
         // Assert
         firstHashes.Distinct().ShouldHaveSingleItem().ShouldBe(secondHash, "every replica over one store hashes a network alike");
         secondHash.ShouldMatch("^[0-9a-f]{32}$");
-        secondHash.ShouldNotContain("198");
+        secondHash.ShouldNotContain("198.51.100.66");
+        secondHash.ShouldNotContain(Convert.ToHexStringLower(IPAddress.Parse("198.51.100.66").GetAddressBytes()), Case.Insensitive);
         otherStoreHash.ShouldNotBe(secondHash, "the hash is keyed by the stored random key, not a fixed function of the address");
         v6.ShouldBe(v6Other, "an IPv6 /64 is one network");
         v6.ShouldNotBe(secondHash);
@@ -431,6 +432,36 @@ public sealed class FeedbackEndpointTests : IClassFixture<ApiFactory>
         {
             responses.ForEach(r => r.Dispose());
         }
+    }
+
+    [Fact]
+    public async Task GivenTheHashKeyStoreIsDown_WhenAgentsAndAnonymousCallersReport_ThenOnlyTheClaimedAgentsReportIsReceived()
+    {
+        // Arrange: a claimed agent is limited per agent and needs no network hash, so it does not need the stored key;
+        // an unclaimed agent and an anonymous caller are limited per network, so without the key they are refused.
+        await using ApiFactory factory = new();
+        factory.TestServices = services => services.AddSingleton<IHashKeyStore>(new UnavailableHashKeyStore());
+        using TestAgent claimed = await TestAgent.ReadyAsync(factory, scope: "read");
+        using TestAgent unclaimed = await TestAgent.RegisterAsync(factory);
+        unclaimed.AccessToken = await unclaimed.TokenAsync();
+        using HttpClient anonymous = factory.Client("198.51.100.69");
+
+        // Act
+        using HttpResponseMessage fromClaimed = await PostAsync(claimed.Client, "/v1/feedback", Bug("Claimed during an outage"), claimed.AccessToken);
+        using HttpResponseMessage fromUnclaimed = await PostAsync(unclaimed.Client, "/v1/feedback", Bug("Unclaimed during an outage"), unclaimed.AccessToken);
+        using HttpResponseMessage fromAnonymous = await AnonymousBugAsync(anonymous, "Anonymous during an outage");
+
+        // Assert
+        fromClaimed.StatusCode.ShouldBe(HttpStatusCode.Created, await fromClaimed.Content.ReadAsStringAsync(Ct));
+        fromUnclaimed.IsSuccessStatusCode.ShouldBeFalse(await fromUnclaimed.Content.ReadAsStringAsync(Ct));
+        fromAnonymous.IsSuccessStatusCode.ShouldBeFalse(await fromAnonymous.Content.ReadAsStringAsync(Ct));
+    }
+
+    /// <summary>A hash-key store whose storage cannot be reached.</summary>
+    private sealed class UnavailableHashKeyStore : IHashKeyStore
+    {
+        public Task<byte[]> GetOrAddAsync(HashKeyPurpose purpose, ReadOnlyMemory<byte> candidate, CancellationToken cancellationToken) =>
+            Task.FromException<byte[]>(new IOException("The HashKeys table cannot be reached."));
     }
 
     private static ApiFactory SharingFeedbackStorage(InMemoryDatabase storage, string instanceId, byte challengeKeySeed)

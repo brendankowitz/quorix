@@ -49,7 +49,13 @@ internal static class FeedbackEndpoints
         }
 
         FeedbackDraft draft = new(request.Kind, request.Summary, request.Details, feedbackContext);
-        string network = await context.RequestServices.GetRequiredService<FeedbackNetworks>().HashOfAsync(context, cancellationToken);
+
+        // Only an unclaimed agent is limited per network, so only its report needs the hash (and the stored key it
+        // is keyed by): a claimed agent's report does not depend on that key being readable. The handler refuses
+        // an unclaimed agent's report that arrives without a hash, so this fails closed.
+        string? network = AuthenticatedAgent.Required(context).Agent.OwnerId is null
+            ? await context.RequestServices.GetRequiredService<FeedbackNetworks>().HashOfAsync(context, cancellationToken)
+            : null;
         return await SendAsync(mediator, new SubmitFeedback(agent, draft, network), cancellationToken);
     }
 

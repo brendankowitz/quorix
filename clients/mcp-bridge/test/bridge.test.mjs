@@ -341,6 +341,11 @@ describe('configuration', () => {
     }
     assert.throws(() => parseOrigin('not a url SECRETVALUE'), (error) => !error.message.includes('SECRETVALUE'));
     assert.throws(() => parseArgs(['--api'], {}), /needs a value/);
+    // A mode flag after an option is a missing value, never the option's value, so the mode still fails fast.
+    for (const [option, mode] of [['--api', '--check'], ['--key-file', '--ack-rules'], ['--agent-id', '--help'], ['--scope', '--version']]) {
+      assert.throws(() => parseArgs([option, mode], {}), new RegExp(`^Error: ${option} needs a value\\.$`), `${option} ${mode}`);
+    }
+    assert.equal(parseArgs(['--key-file=--odd.pem'], {}).keyFile, '--odd.pem');
     for (const inherited of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
       assert.throws(() => parseArgs([inherited], {}), /not one the bridge knows/, inherited);
     }
@@ -2011,6 +2016,49 @@ describe('the script', () => {
     const unknown = await run(['--check', '--bogus'], {}, '');
     assert.equal(unknown.code, 2);
     assert.equal(unknown.stdout, '');
+    // A mode after an option that lacks its value is still that mode: it fails at once rather than serving stdin.
+    for (const args of [['--api', '--check'], ['--key-file', '--ack-rules']]) {
+      const swallowed = await run(args, { QUORIX_AGENT_ID: 'ag_0000000000000' }, '{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+      assert.equal(swallowed.code, 2, args.join(' '));
+      assert.equal(swallowed.stdout, '', args.join(' '));
+      assert.match(swallowed.stderr, /needs a value/, args.join(' '));
+    }
+  });
+
+  it('stops reading a host that does not read its configuration errors, and answers everything once it does', async () => {
+    // Each answer is a few hundred bytes, so 100,000 of them are well past the 16 MiB the bridge lets queue. Where
+    // Node writes stdout pipes synchronously (Linux) the bridge blocks on its own; the bound is what holds it where
+    // they are asynchronous (macOS). Either way the host's input waits and every answer arrives in the end.
+    const count = 100_000;
+    const child = spawn(process.execPath, [script], { env: { PATH: process.env.PATH }, stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stderr.resume();
+    child.stdout.pause();
+    const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+    const input = Array.from({ length: count }, (_, id) => `{"jsonrpc":"2.0","id":${id},"method":"ping"}\n`).join('');
+    child.stdin.write(input);
+    // Wait until the bridge has stopped taking input: what we wrote stays queued on our side.
+    let unread = 0;
+    for (let i = 0; i < 100; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const now = child.stdin.writableLength;
+      if (now > 0 && now === unread) {
+        break;
+      }
+      unread = now;
+    }
+    assert.ok(child.stdin.writableLength > 0, 'the bridge stopped reading while its answers were not read');
+    let answers = 0;
+    let tail = '';
+    child.stdout.on('data', (chunk) => {
+      const text = tail + chunk;
+      const parts = text.split('\n');
+      tail = parts.pop();
+      answers += parts.length;
+    });
+    child.stdout.resume();
+    child.stdin.end();
+    assert.equal(await exited, 2);
+    assert.equal(answers, count);
   });
 
   it('answers every request read before stdin closed, and writes every answer out before it exits', async () => {
