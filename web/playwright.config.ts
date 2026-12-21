@@ -45,6 +45,10 @@ const ownerServers: { command: string; url: string; reuseExistingServer: boolean
       Api__PublicBaseUrl: `http://localhost:${apiPort}`,
       Abuse__Registration__ChallengeKey: throwawayKey(),
       Abuse__Registration__Difficulty: "8",
+      // Every test, the browser and the web server call this API from one address within a few seconds. The
+      // per-network limit for unauthenticated calls (60 a minute) is not what these tests are about, and near it
+      // an unrelated test fails with 429. The limit itself is covered by the API's tests.
+      Abuse__RateLimits__AnonymousPerMinute: "600",
       Owners__RelyingPartyId: "localhost",
       Owners__WebOrigins__0: `http://localhost:${ownerPort}`,
       Owners__DataKey: throwawayKey(),
