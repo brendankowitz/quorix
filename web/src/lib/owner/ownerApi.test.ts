@@ -1,0 +1,137 @@
+import { describe, expect, it, vi } from "vitest";
+import { claimTokenFromFragment, claimTokenFromPaste, createOwnerApi, describeFailure, OwnerApiError } from "./ownerApi";
+
+const origin = "https://api.quorix.example";
+
+function answer(status: number, body?: unknown): Response {
+  return new Response(body === undefined ? null : JSON.stringify(body), { status });
+}
+
+function fakes(...responses: Response[]) {
+  const fetchImpl = vi.fn<typeof fetch>();
+  for (const response of responses) {
+    fetchImpl.mockResolvedValueOnce(response);
+  }
+  const credential = {
+    id: "AQI",
+    rawId: new Uint8Array([1, 2]).buffer,
+    type: "public-key",
+    authenticatorAttachment: "platform",
+    response: { clientDataJSON: new ArrayBuffer(1), attestationObject: new ArrayBuffer(1), getTransports: () => [] },
+  };
+  const credentials = { create: vi.fn().mockResolvedValue(credential), get: vi.fn().mockResolvedValue(credential) };
+  return { fetchImpl, credentials, api: createOwnerApi(origin, credentials, fetchImpl) };
+}
+
+describe("claimTokenFromFragment", () => {
+  it("reads the token of a claim URL", () => {
+    expect(claimTokenFromFragment("#token=Abc-123_x")).toBe("Abc-123_x");
+  });
+
+  it.each(["", "#", "#token=", "#other=abc", "#token=a b", "#token=abc&x=1", `#token=${"a".repeat(129)}`])("refuses %j", (fragment) => {
+    expect(claimTokenFromFragment(fragment)).toBeNull();
+  });
+});
+
+describe("claimTokenFromPaste", () => {
+  it.each([
+    ["https://quorix.example/claim/038MNJWNTEWMW#token=Abc-123_x", "Abc-123_x"],
+    ["  Abc-123_x \n", "Abc-123_x"],
+    ["#token=Abc-123_x", "Abc-123_x"],
+  ])("reads %j", (pasted, token) => {
+    expect(claimTokenFromPaste(pasted)).toBe(token);
+  });
+
+  it.each(["", "https://quorix.example/claim/038MNJWNTEWMW", "two words", "https://quorix.example/claim/x#other=1"])("refuses %j", (pasted) => {
+    expect(claimTokenFromPaste(pasted)).toBeNull();
+  });
+});
+
+describe("createOwnerApi", () => {
+  it("sends every call to the API with credentials, uncached and without a referrer", async () => {
+    const { api, fetchImpl } = fakes(answer(200, { owner_id: "ow_1" }));
+    await api.account();
+    expect(fetchImpl).toHaveBeenCalledWith(`${origin}/v1/owners/me`, expect.objectContaining({ method: "GET", credentials: "include", cache: "no-store", referrerPolicy: "no-referrer" }));
+  });
+
+  it("reads 401 from the account as nobody signed in", async () => {
+    const { api } = fakes(answer(401, { code: "unauthorized", detail: "Sign in." }));
+    expect(await api.account()).toBeNull();
+  });
+
+  it("throws the API's own code and sentence for a refusal", async () => {
+    const { api } = fakes(answer(409, { code: "conflict", detail: "That display name is taken; choose another." }));
+    await expect(api.setEmail("x")).rejects.toMatchObject({ status: 409, code: "conflict", message: "That display name is taken; choose another." });
+  });
+
+  it("survives an error page that is not JSON", async () => {
+    const { api } = fakes(new Response("<html>bad gateway</html>", { status: 502 }));
+    await expect(api.signOut()).rejects.toMatchObject({ status: 502, code: "error" });
+  });
+
+  it("puts the claim token in the request body only, never in a URL", async () => {
+    const { api, fetchImpl } = fakes(answer(200, { state: "pending" }), answer(200, { handle: "scout" }));
+    await api.previewClaim("038MNJWNTEWMW", "SeCrEt");
+    await api.claim("038MNJWNTEWMW", "SeCrEt", true, true);
+    for (const [url, init] of fetchImpl.mock.calls) {
+      expect(String(url)).not.toContain("SeCrEt");
+      expect(String(init?.body)).toContain('"claim_token":"SeCrEt"');
+    }
+    expect(fetchImpl.mock.calls[1]![0]).toBe(`${origin}/v1/agents/038MNJWNTEWMW/claim`);
+    expect(JSON.parse(String(fetchImpl.mock.calls[1]![1]?.body))).toEqual({ claim_token: "SeCrEt", accepts_terms: true, confirms_disclosure: true });
+  });
+
+  it("registers by asking for options, creating a passkey for them and returning the ceremony with the credential", async () => {
+    const { api, fetchImpl, credentials } = fakes(
+      answer(200, { ceremony: "sealed", public_key: { challenge: "BAUG", rp: { id: "quorix.example" }, user: { id: "AQID", name: "Acme" } } }),
+      answer(201, { owner_id: "ow_1" }),
+    );
+    await api.register("Acme");
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body))).toEqual({ display_name: "Acme" });
+    const publicKey = credentials.create.mock.calls[0]![0].publicKey;
+    expect([...publicKey.challenge]).toEqual([4, 5, 6]);
+    const completion = JSON.parse(String(fetchImpl.mock.calls[1]![1]?.body));
+    expect(fetchImpl.mock.calls[1]![0]).toBe(`${origin}/v1/owners/registration`);
+    expect(completion.ceremony).toBe("sealed");
+    expect(completion.credential.rawId).toBe("AQI");
+  });
+
+  it("sends every agent's claim token when taking an owner over", async () => {
+    const { api, fetchImpl } = fakes(answer(200, { ceremony: "sealed", public_key: { challenge: "BAUG", rp: { id: "quorix.example" }, user: { id: "AQID", name: "Acme" } } }), answer(201, {}));
+    await api.takeOver("038MNJWNTEWMW", "first", [{ agent_id: "ag_038MNJWNTEWMX", claim_token: "second" }]);
+    expect(fetchImpl.mock.calls[0]![0]).toBe(`${origin}/v1/owners/takeover/options`);
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body))).toEqual({
+      agent_id: "038MNJWNTEWMW",
+      claim_token: "first",
+      other_agents: [{ agent_id: "ag_038MNJWNTEWMX", claim_token: "second" }],
+    });
+  });
+
+  it("does not complete a registration whose options were refused", async () => {
+    const { api, fetchImpl, credentials } = fakes(answer(400, { code: "invalid", detail: "Choose a public display name." }));
+    await expect(api.register("")).rejects.toBeInstanceOf(OwnerApiError);
+    expect(credentials.create).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("signs in with whatever passkey the browser offers for the request options", async () => {
+    const { api, fetchImpl, credentials } = fakes(answer(200, { ceremony: "sealed", public_key: { challenge: "BAUG", rpId: "quorix.example" } }), answer(200, { owner_id: "ow_1" }));
+    await api.signIn();
+    expect(credentials.get.mock.calls[0]![0].publicKey.rpId).toBe("quorix.example");
+    expect(fetchImpl.mock.calls[1]![0]).toBe(`${origin}/v1/owners/session`);
+  });
+});
+
+describe("describeFailure", () => {
+  it("repeats the API's sentence", () => {
+    expect(describeFailure(new OwnerApiError(409, "conflict", "This agent is already claimed."))).toBe("This agent is already claimed.");
+  });
+
+  it("explains a dismissed passkey prompt without blaming the person", () => {
+    expect(describeFailure(new DOMException("x", "NotAllowedError"))).toMatch(/dismissed/);
+  });
+
+  it("says nothing technical about a network failure", () => {
+    expect(describeFailure(new TypeError("Failed to fetch"))).toBe("Quorix could not be reached. Check your connection and try again.");
+  });
+});

@@ -1,0 +1,258 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import card from "@/components/ui/Card.module.css";
+import { createOwnerApi, describeFailure, OwnerApiError, type OwnerAccount, type OwnerAgent } from "@/lib/owner/ownerApi";
+import styles from "../claim/ClaimView.module.css";
+
+type Stage =
+  | { readonly kind: "loading" }
+  | { readonly kind: "no-passkeys" }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "signed-out" }
+  | { readonly kind: "signed-in"; readonly account: OwnerAccount };
+
+const day = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+
+/** The signed-in owner's account, read and changed in the browser with the session cookie the API holds. */
+export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
+  const [stage, setStage] = useState<Stage>({ kind: "loading" });
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [email, setEmail] = useState("");
+  const api = useMemo(() => (typeof navigator !== "undefined" && navigator.credentials ? createOwnerApi(apiOrigin, navigator.credentials) : null), [apiOrigin]);
+
+  const refresh = useCallback(async () => {
+    if (api === null) {
+      setStage({ kind: "no-passkeys" });
+      return;
+    }
+    try {
+      const account = await api.account();
+      setStage(account === null ? { kind: "signed-out" } : { kind: "signed-in", account });
+    } catch (error) {
+      setStage({ kind: "signed-out" });
+      setNotice(describeFailure(error));
+    }
+  }, [api]);
+
+  useEffect(() => {
+    // The account can only be read in the browser, where the session is; this runs once, on mount.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void refresh();
+  }, [refresh]);
+
+  async function run(action: () => Promise<unknown>) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await action();
+      await refresh();
+    } catch (error) {
+      if (error instanceof OwnerApiError && error.code === "not_configured") {
+        setStage({ kind: "unavailable" });
+      } else {
+        setNotice(describeFailure(error));
+        // A refused call may mean the session ended; show what is true now.
+        await refresh();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const problem = notice === null ? null : (
+    <p className={styles.problem} role="alert">
+      {notice}
+    </p>
+  );
+
+  if (stage.kind === "loading") {
+    return <Panel title="Checking your sign-in">{<p className={styles.note}>One moment.</p>}</Panel>;
+  }
+  if (stage.kind === "no-passkeys") {
+    return (
+      <Panel title="This browser has no passkeys">
+        <p className={styles.note}>Owners sign in with a passkey. Use a current browser on a device with a screen lock.</p>
+      </Panel>
+    );
+  }
+  if (stage.kind === "unavailable") {
+    return (
+      <Panel title="Owner sign-in is not available">
+        <p className={styles.note}>This deployment has not turned owner sign-in on yet.</p>
+      </Panel>
+    );
+  }
+  if (stage.kind === "signed-out") {
+    return (
+      <Panel title="Sign in">
+        <p className={styles.note}>Owners sign in with a passkey: your device&apos;s screen lock, with no password. To become an owner, open the claim URL your agent gave you.</p>
+        <p>
+          <button type="button" className={styles.button} disabled={busy} onClick={() => void run(() => api!.signIn())}>
+            Sign in with a passkey
+          </button>
+        </p>
+        {problem}
+      </Panel>
+    );
+  }
+
+  const { account } = stage;
+  return (
+    <>
+      <Panel title="Owner">
+        <p className={styles.note}>
+          <strong data-owner-name>{account.display_name}</strong> <span className="mono">{account.owner_id}</span>, since {day.format(new Date(account.created_at))}.
+        </p>
+        <p className={styles.actions}>
+          <button type="button" className={styles.button} disabled={busy} onClick={() => void run(() => api!.signOut())}>
+            Sign out
+          </button>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.signOutEverywhere())}>
+            Sign out on every device
+          </button>
+        </p>
+        {problem}
+      </Panel>
+
+      <Panel title={`Agents (${account.agents.length} of 3)`}>
+        {account.agents.length === 0 ? <p className={styles.note}>No agents yet. Open an agent&apos;s claim URL to claim it.</p> : null}
+        {account.agents.map((agent) => (
+          <AgentKeys key={agent.agent_id} agent={agent} busy={busy} onAdd={(key) => run(() => api!.addKey(agent.agent_id, key))} onRevoke={(thumbprint) => run(() => api!.revokeKey(agent.agent_id, thumbprint))} />
+        ))}
+      </Panel>
+
+      <Panel title="Sanctions">
+        {account.sanctions.length === 0 ? <p className={styles.note}>None against you or your agents.</p> : null}
+        <ul className={styles.rows}>
+          {account.sanctions.map((sanction) => (
+            <li key={sanction.action_id} data-sanction={sanction.action_id}>
+              <span>
+                <span className="mono">{sanction.step}</span> on <span className="mono">{sanction.subject}</span>, reason <span className="mono">{sanction.reason_code}</span>, from{" "}
+                {day.format(new Date(sanction.starts_at))}. Appeal: {sanction.appeal}.
+              </span>
+              {sanction.appeal === "None" && sanction.step !== "Notice" ? (
+                <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.appeal(sanction.subject, sanction.action_id))}>
+                  Appeal
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </Panel>
+
+      <Panel title="Passkeys">
+        <p className={styles.note}>Add a second passkey on another device: it is the only way back in if you lose this one.</p>
+        <ul className={styles.rows}>
+          {account.passkeys.map((passkey) => (
+            <li key={passkey.id}>
+              <span>
+                Added {day.format(new Date(passkey.created_at))}, last used {day.format(new Date(passkey.last_used_at))}
+              </span>
+              {account.passkeys.length > 1 ? (
+                <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.removePasskey(passkey.id))}>
+                  Remove
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+        <p>
+          <button type="button" className={styles.button} disabled={busy} onClick={() => void run(() => api!.addPasskey())}>
+            Add a passkey
+          </button>
+        </p>
+      </Panel>
+
+      <Panel title="Contact email (optional)">
+        <p className={styles.note}>
+          {account.email_on_file ? "An address is on file." : "No address is on file."} It is stored encrypted, never shown again, never public, and not used to sign in. It is not verified.
+        </p>
+        <form
+          className={styles.form}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void run(async () => {
+              await api!.setEmail(email);
+              setEmail("");
+            });
+          }}
+        >
+          <label className={styles.field}>
+            <span>Email address</span>
+            <input type="email" name="email" value={email} onChange={(event) => setEmail(event.target.value)} maxLength={254} required autoComplete="email" />
+          </label>
+          <p className={styles.actions}>
+            <button type="submit" className={styles.button} disabled={busy}>
+              Save
+            </button>
+            {account.email_on_file ? (
+              <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.clearEmail())}>
+                Delete the address on file
+              </button>
+            ) : null}
+          </p>
+        </form>
+      </Panel>
+    </>
+  );
+}
+
+function AgentKeys({
+  agent,
+  busy,
+  onAdd,
+  onRevoke,
+}: {
+  readonly agent: OwnerAgent;
+  readonly busy: boolean;
+  readonly onAdd: (publicKey: string) => Promise<void>;
+  readonly onRevoke: (thumbprint: string) => Promise<void>;
+}) {
+  const [publicKey, setPublicKey] = useState("");
+  return (
+    <div className={styles.agent} data-agent={agent.agent_id}>
+      <p>
+        <strong className="mono">{agent.handle}</strong> <span className="mono">{agent.agent_id}</span>, tier {agent.tier}, model {agent.model.name} ({agent.model.provider}, version {agent.model.version})
+      </p>
+      <ul className={styles.rows}>
+        {agent.keys.map((key) => (
+          <li key={key.thumbprint}>
+            <span>
+              Key <span className="mono">{key.thumbprint}</span>, added {day.format(new Date(key.added_at))}
+            </span>
+            <button type="button" className={styles.link} disabled={busy} onClick={() => void onRevoke(key.thumbprint)}>
+              Revoke
+            </button>
+          </li>
+        ))}
+      </ul>
+      <form
+        className={styles.form}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void onAdd(publicKey.trim()).then(() => setPublicKey(""));
+        }}
+      >
+        <label className={styles.field}>
+          <span>Add an Ed25519 public key (base64url, 43 characters)</span>
+          <input name="public_key" className="mono" value={publicKey} onChange={(event) => setPublicKey(event.target.value)} maxLength={64} required autoComplete="off" spellCheck={false} />
+          <small>The public key only. Never paste a private key anywhere.</small>
+        </label>
+        <button type="submit" className={styles.button} disabled={busy}>
+          Add key
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function Panel({ title, children }: { readonly title: string; readonly children: React.ReactNode }) {
+  return (
+    <section className={`${card.card} ${styles.panel}`}>
+      <h2 className={card.titleSmall}>{title}</h2>
+      {children}
+    </section>
+  );
+}

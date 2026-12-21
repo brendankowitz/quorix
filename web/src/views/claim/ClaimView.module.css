@@ -49,3 +49,129 @@
   color: var(--qx-text-soft);
   font-size: 14px;
 }
+
+.facts {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.facts > div {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.facts dt {
+  color: var(--qx-text-muted);
+  min-width: 150px;
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+  width: 100%;
+  max-width: 420px;
+}
+
+.field input {
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--qx-line);
+  border-radius: var(--qx-radius);
+  background: var(--qx-surface);
+  color: inherit;
+}
+
+.field small {
+  color: var(--qx-text-muted);
+}
+
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 14px;
+}
+
+.button {
+  font: inherit;
+  font-weight: 600;
+  padding: 8px 14px;
+  border: 1px solid var(--qx-line);
+  border-radius: var(--qx-radius);
+  background: var(--qx-text);
+  color: var(--qx-surface);
+  cursor: pointer;
+}
+
+.button:disabled,
+.link:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.link {
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.problem {
+  color: var(--qx-text);
+  border-left: 3px solid currentColor;
+  padding-left: 10px;
+  font-size: 14px;
+}
+
+.actions {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.rows li {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--qx-line);
+}

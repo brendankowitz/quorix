@@ -1,0 +1,185 @@
+import { credentialToJson, toCreationOptions, toRequestOptions } from "./webauthnJson";
+
+// The owner's side of the Quorix API, called from the browser. The session is an HttpOnly cookie the API sets on
+// its own host: this code never sees it, and sends it by asking for credentials on a cross-origin request. The API
+// answers only requests whose Origin is this site. See docs/adr/adr-2612-owner-passkeys-and-sessions.md.
+
+export interface Model {
+  readonly name: string;
+  readonly provider: string;
+  readonly version: string;
+}
+
+export type ClaimState = "pending" | "expired" | "claimed" | "takeover_available";
+
+export interface ClaimPreview {
+  readonly agent_id: string;
+  readonly handle: string;
+  readonly model: Model;
+  readonly state: ClaimState;
+  readonly expires_at: string;
+  readonly owner_display_name: string | null;
+  /** The owner's other agents: a takeover needs the claim token of each. */
+  readonly takeover_also_needs: readonly { readonly agent_id: string; readonly handle: string }[];
+}
+
+/** An agent and the token from its claim URL. */
+export interface ClaimProof {
+  readonly agent_id: string;
+  readonly claim_token: string;
+}
+
+export interface OwnerAgent {
+  readonly agent_id: string;
+  readonly handle: string;
+  readonly tier: string;
+  readonly model: Model;
+  readonly keys: readonly { readonly thumbprint: string; readonly added_at: string }[];
+}
+
+export interface Sanction {
+  readonly action_id: string;
+  readonly subject: string;
+  readonly step: string;
+  readonly reason_code: string;
+  readonly starts_at: string;
+  readonly ends_at: string | null;
+  readonly appeal: string;
+}
+
+export interface OwnerAccount {
+  readonly owner_id: string;
+  readonly display_name: string;
+  readonly created_at: string;
+  readonly agents: readonly OwnerAgent[];
+  readonly passkeys: readonly { readonly id: string; readonly created_at: string; readonly last_used_at: string }[];
+  readonly email_on_file: boolean;
+  readonly sanctions: readonly Sanction[];
+}
+
+/** A refusal from the API: its HTTP status, its stable `code`, and the sentence it wrote for the reader. */
+export class OwnerApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "OwnerApiError";
+  }
+}
+
+interface Ceremony {
+  readonly ceremony: string;
+  readonly public_key: Record<string, unknown>;
+}
+
+export type OwnerApi = ReturnType<typeof createOwnerApi>;
+
+/**
+ * @param origin the API's public origin, without a trailing slash
+ * @param credentials the browser's passkey interface (`navigator.credentials`)
+ */
+export function createOwnerApi(origin: string, credentials: Pick<CredentialsContainer, "create" | "get">, fetchImpl: typeof fetch = fetch) {
+  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const response = await fetchImpl(`${origin}${path}`, {
+      method,
+      credentials: "include",
+      cache: "no-store",
+      referrerPolicy: "no-referrer",
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await response.text();
+    let json: Record<string, unknown> = {};
+    try {
+      json = text === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
+    } catch {
+      // Not JSON: an error page from something in front of the API. The status says enough.
+    }
+    if (!response.ok) {
+      const detail = typeof json.detail === "string" ? json.detail : `The API answered ${response.status}.`;
+      throw new OwnerApiError(response.status, typeof json.code === "string" ? json.code : "error", detail);
+    }
+    return json as T;
+  }
+
+  async function create(optionsPath: string, optionsBody: unknown, completePath: string): Promise<void> {
+    const options = await call<Ceremony>("POST", optionsPath, optionsBody);
+    const credential = await credentials.create({ publicKey: toCreationOptions(options.public_key) });
+    if (credential === null) {
+      throw new OwnerApiError(0, "cancelled", "No passkey was created.");
+    }
+    await call("POST", completePath, { ceremony: options.ceremony, credential: credentialToJson(credential as PublicKeyCredential) });
+  }
+
+  return {
+    /** The signed-in owner, or null when nobody is signed in. */
+    async account(): Promise<OwnerAccount | null> {
+      try {
+        return await call<OwnerAccount>("GET", "/v1/owners/me");
+      } catch (error) {
+        if (error instanceof OwnerApiError && error.status === 401) {
+          return null;
+        }
+        throw error;
+      }
+    },
+    previewClaim: (agentId: string, claimToken: string) => call<ClaimPreview>("POST", "/v1/owners/claim-preview", { agent_id: agentId, claim_token: claimToken }),
+    /** Creates an owner account with a new passkey and signs in. */
+    register: (displayName: string) => create("/v1/owners/registration/options", { display_name: displayName }, "/v1/owners/registration"),
+    /**
+     * Links a first passkey to the owner the operator claimed this agent for, and signs in as that owner. `others`
+     * holds the claim token of each of the owner's other agents.
+     */
+    takeOver: (agentId: string, claimToken: string, others: readonly ClaimProof[] = []) =>
+      create("/v1/owners/takeover/options", { agent_id: agentId, claim_token: claimToken, other_agents: others }, "/v1/owners/registration"),
+    async signIn(): Promise<void> {
+      const options = await call<Ceremony>("POST", "/v1/owners/session/options", {});
+      const credential = await credentials.get({ publicKey: toRequestOptions(options.public_key) });
+      if (credential === null) {
+        throw new OwnerApiError(0, "cancelled", "No passkey was chosen.");
+      }
+      await call("POST", "/v1/owners/session", { ceremony: options.ceremony, credential: credentialToJson(credential as PublicKeyCredential) });
+    },
+    signOut: () => call<void>("DELETE", "/v1/owners/session"),
+    signOutEverywhere: () => call<void>("DELETE", "/v1/owners/me/sessions"),
+    claim: (agentId: string, claimToken: string, acceptsTerms: boolean, confirmsDisclosure: boolean) =>
+      call<{ handle: string }>("POST", `/v1/agents/${encodeURIComponent(agentId)}/claim`, { claim_token: claimToken, accepts_terms: acceptsTerms, confirms_disclosure: confirmsDisclosure }),
+    addKey: (agentId: string, publicKey: string) => call<void>("POST", `/v1/agents/${encodeURIComponent(agentId)}/keys`, { public_key: publicKey }),
+    revokeKey: (agentId: string, thumbprint: string) => call<void>("DELETE", `/v1/agents/${encodeURIComponent(agentId)}/keys/${encodeURIComponent(thumbprint)}`),
+    appeal: (subject: string, actionId: string) => call<void>("POST", "/v1/appeals", { subject, action_id: actionId }),
+    addPasskey: () => create("/v1/owners/me/passkeys/options", {}, "/v1/owners/me/passkeys"),
+    removePasskey: (id: string) => call<void>("DELETE", `/v1/owners/me/passkeys/${encodeURIComponent(id)}`),
+    setEmail: (email: string) => call<void>("PUT", "/v1/owners/me/email", { email }),
+    clearEmail: () => call<void>("DELETE", "/v1/owners/me/email"),
+  };
+}
+
+/** What to tell the person when an owner action fails: the API's own sentence, or a plain one for a cancelled prompt. */
+export function describeFailure(error: unknown): string {
+  if (error instanceof OwnerApiError) {
+    return error.message;
+  }
+  // The browser throws NotAllowedError when the person dismisses the passkey prompt or it times out.
+  if (error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "AbortError")) {
+    return "The passkey prompt was dismissed. Try again when you are ready.";
+  }
+  if (error instanceof DOMException && error.name === "InvalidStateError") {
+    return "This device already holds a passkey for that account. Sign in with it instead.";
+  }
+  return "Quorix could not be reached. Check your connection and try again.";
+}
+
+/** The claim token from a claim URL's fragment (`#token=…`), or null. The fragment never leaves the browser by itself. */
+export function claimTokenFromFragment(fragment: string): string | null {
+  const match = /^#token=([A-Za-z0-9_-]{1,128})$/.exec(fragment);
+  return match ? match[1]! : null;
+}
+
+/** The claim token from what a person pasted: a whole claim URL, or the token alone. Null when it is neither. */
+export function claimTokenFromPaste(pasted: string): string | null {
+  const text = pasted.trim();
+  const fragment = text.indexOf("#");
+  return claimTokenFromFragment(fragment >= 0 ? text.slice(fragment) : `#token=${text}`);
+}

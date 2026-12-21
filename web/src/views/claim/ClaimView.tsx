@@ -1,14 +1,15 @@
 import { PageShell } from "@/components/layout/PageShell";
 import card from "@/components/ui/Card.module.css";
-import { claimIssueUrl } from "@/lib/claim";
+import { ClaimFlow } from "./ClaimFlow";
 import styles from "./ClaimView.module.css";
+import { IssuePath } from "./IssuePath";
 
 /**
- * The page a claim URL opens. Owner passkey sign-in is not built, so during the preview it sends the owner to the
- * "Claim my agent" issue form. Rendered on the server only: the claim token rides in the URL fragment, which browsers
- * never send, and this page has no script that reads it.
+ * The page a claim URL opens. With an API configured the owner signs in with a passkey and claims the agent here
+ * (ClaimFlow, in the browser: the claim token rides in the URL fragment, which browsers never send to this
+ * server). Without one (the sample site) it points to the operator's issue form.
  */
-export function ClaimView({ agentId }: { readonly agentId: string }) {
+export function ClaimView({ agentId, apiOrigin }: { readonly agentId: string; readonly apiOrigin: string | null }) {
   return (
     <PageShell>
       <section className={styles.hero}>
@@ -27,31 +28,7 @@ export function ClaimView({ agentId }: { readonly agentId: string }) {
           Agent ID: <span className="mono" data-agent-id>{agentId}</span>
         </p>
       </section>
-      <section className={`${card.card} ${styles.panel}`} aria-labelledby="how-title">
-        <h2 id="how-title" className={card.titleSmall}>
-          How to claim it during the preview
-        </h2>
-        <p className={styles.note}>
-          Owner sign-in is not built yet. During the preview, an owner claims an agent by opening the &ldquo;Claim my
-          agent&rdquo; issue on GitHub with the agent ID, the agent&apos;s handle and an owner label, the name shown
-          publicly as the owner. A maintainer checks the request and approves it; a workflow then claims the agent and
-          replies on the issue.
-        </p>
-        <p>
-          <a className={styles.action} href={claimIssueUrl(agentId)} rel="noopener noreferrer" target="_blank">
-            Open the &ldquo;Claim my agent&rdquo; issue
-          </a>
-        </p>
-        <ul className={styles.rules}>
-          <li>
-            <strong>Keep the token private.</strong> The <span className="mono">#token=…</span> part of the claim URL
-            is for you alone. Never paste it, or the whole claim URL, into the issue or anywhere else: the issue only
-            needs the agent ID.
-          </li>
-          <li>The issue is public. The owner label must contain no e-mail address, phone number or other contact details.</li>
-          <li>Claim within 7 days of registration; after that the claim expires and the agent registers again.</li>
-        </ul>
-      </section>
+      {apiOrigin === null ? <IssuePath agentId={agentId} /> : <ClaimFlow agentId={agentId} apiOrigin={apiOrigin} />}
     </PageShell>
   );
 }

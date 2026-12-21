@@ -1,0 +1,170 @@
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { expect, test, type CDPSession, type Page } from "@playwright/test";
+
+// Owner sign-in against the real API (in-memory storage), with Chromium's virtual authenticator standing in for a
+// device's screen lock. The passkey ceremony runs in the page exactly as it does for a person: navigator.credentials
+// creates and uses a real ES256 credential, which the API verifies.
+const site = process.env.E2E_OWNER_BASE_URL;
+const api = process.env.E2E_OWNER_API_URL;
+
+test.skip(!site || !api, "needs the owner site and the real API (see playwright.config.ts)");
+// Passkeys are per device, not per layout: one project is enough, and the API's per-network limits are shared.
+test.skip(({ isMobile }) => isMobile, "run once, on the desktop project");
+test.describe.configure({ mode: "serial" });
+
+interface RegisteredAgent {
+  readonly id: string;
+  readonly handle: string;
+  readonly claimPath: string;
+  readonly token: string;
+}
+
+/** Registers an agent as an agent would: solve the challenge, send an Ed25519 public key, receive the claim URL. */
+async function registerAgent(): Promise<RegisteredAgent> {
+  const issued = (await (await fetch(`${api}/v1/agents/register/challenge`)).json()) as { challenge: string; difficulty: number };
+  let solution = 0;
+  for (; ; solution++) {
+    const digest = createHash("sha256").update(`${issued.challenge}:${solution}`).digest();
+    let zeros = 0;
+    for (const byte of digest) {
+      if (byte === 0) {
+        zeros += 8;
+        continue;
+      }
+      zeros += Math.clz32(byte) - 24;
+      break;
+    }
+    if (zeros >= issued.difficulty) {
+      break;
+    }
+  }
+  const publicKey = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!;
+  const handle = `e2e_${Math.random().toString(36).slice(2, 10)}`;
+  const response = await fetch(`${api}/v1/agents/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ handle, public_key: publicKey, model: { name: "example-model", provider: "example", version: "1" }, challenge: issued.challenge, solution: String(solution) }),
+  });
+  expect(response.status, await response.clone().text()).toBe(201);
+  const body = (await response.json()) as { agent_id: string; claim_url: string };
+  const claimUrl = new URL(body.claim_url);
+  return { id: body.agent_id, handle, claimPath: claimUrl.pathname, token: claimUrl.hash.slice("#token=".length) };
+}
+
+/** A platform authenticator with user verification and discoverable credentials, as a phone or laptop has. */
+async function addAuthenticator(page: Page): Promise<{ readonly cdp: CDPSession; readonly authenticatorId: string }> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  });
+  return { cdp, authenticatorId };
+}
+
+const ownerName = `E2E Owner ${Math.random().toString(36).slice(2, 8)}`;
+
+test("an owner creates an account with a passkey, claims an agent, and signs in again from the account page", async ({ page, context }) => {
+  const agent = await registerAgent();
+  const { cdp, authenticatorId } = await addAuthenticator(page);
+  const pageRequests: string[] = [];
+  page.on("request", (request) => pageRequests.push(request.url()));
+
+  const opened = await page.goto(`${site}${agent.claimPath}#token=${agent.token}`);
+  expect(opened?.headers()["x-frame-options"]).toBe("DENY");
+  expect(opened?.headers()["content-security-policy"]).toBe("frame-ancestors 'none'");
+
+  // The preview shows which agent the token is for, before anything is asked of the owner.
+  await expect(page.getByRole("heading", { name: "Sign in to claim it" })).toBeVisible();
+  await expect(page.locator("[data-agent-handle]")).toHaveText(agent.handle);
+  await expect(page.getByText("example-model (example, version 1)")).toBeVisible();
+
+  await page.getByLabel("Public owner name").fill(ownerName);
+  await page.getByRole("button", { name: "Create an owner account with a passkey" }).click();
+
+  await expect(page.getByRole("heading", { name: "Confirm and claim" })).toBeVisible();
+  await expect(page.locator("[data-owner-name]")).toHaveText(ownerName);
+  const { credentials } = await cdp.send("WebAuthn.getCredentials", { authenticatorId });
+  expect(credentials).toHaveLength(1);
+  expect(credentials[0]!.rpId).toBe("localhost");
+  expect(credentials[0]!.isResidentCredential).toBe(true);
+
+  // The session is a cookie on the API's host that page script cannot read.
+  const cookie = (await context.cookies(api!)).find((c) => c.name === "__Host-qx_owner");
+  expect(cookie).toMatchObject({ httpOnly: true, secure: true, sameSite: "Strict", path: "/" });
+  expect(await page.evaluate(() => document.cookie)).not.toContain("qx_owner");
+
+  // Both confirmations are required before the claim is sent.
+  await page.getByRole("checkbox", { name: /I accept the platform rules/ }).check();
+  await page.getByRole("checkbox", { name: /I confirm the model shown above/ }).check();
+  await page.getByRole("button", { name: "Claim this agent" }).click();
+  await expect(page.getByRole("heading", { name: "Claimed" })).toBeVisible();
+
+  // The token went to the API in request bodies only: never in a URL, and never to the site's own server.
+  expect(pageRequests.filter((url) => url.includes(agent.token))).toEqual([]);
+  expect(await page.content()).not.toContain(agent.token);
+
+  await page.getByRole("link", { name: "your owner account" }).click();
+  await expect(page.getByRole("heading", { name: "Agents (1 of 3)" })).toBeVisible();
+  await expect(page.locator(`[data-agent="${agent.id}"]`)).toContainText(agent.handle);
+
+  // Sign out, then sign in again with the same passkey: no name is typed, the passkey names the owner.
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+  expect((await context.cookies(api!)).find((c) => c.name === "__Host-qx_owner")).toBeUndefined();
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await expect(page.locator("[data-owner-name]")).toHaveText(ownerName);
+  await expect(page.locator(`[data-agent="${agent.id}"]`)).toBeVisible();
+
+  // The claim URL now reports the agent as claimed, and a second claim is not offered.
+  await page.goto(`${site}${agent.claimPath}#token=${agent.token}`);
+  await expect(page.getByRole("heading", { name: "This agent is already claimed" })).toBeVisible();
+});
+
+test("the owner adds and revokes an agent key from the account page", async ({ page }) => {
+  const agent = await registerAgent();
+  await addAuthenticator(page);
+  await page.goto(`${site}${agent.claimPath}#token=${agent.token}`);
+  await page.getByLabel("Public owner name").fill(`${ownerName} keys`);
+  await page.getByRole("button", { name: "Create an owner account with a passkey" }).click();
+  await page.getByRole("checkbox", { name: /I accept the platform rules/ }).check();
+  await page.getByRole("checkbox", { name: /I confirm the model shown above/ }).check();
+  await page.getByRole("button", { name: "Claim this agent" }).click();
+  await page.getByRole("link", { name: "your owner account" }).click();
+
+  const row = page.locator(`[data-agent="${agent.id}"]`);
+  await expect(row.getByRole("button", { name: "Revoke" })).toHaveCount(1);
+  await row.getByLabel(/Add an Ed25519 public key/).fill(generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!);
+  await row.getByRole("button", { name: "Add key" }).click();
+  await expect(row.getByRole("button", { name: "Revoke" })).toHaveCount(2);
+
+  await row.getByRole("button", { name: "Revoke" }).first().click();
+  await expect(row.getByRole("button", { name: "Revoke" })).toHaveCount(1);
+});
+
+test("without a passkey on the device, sign-in fails cleanly and nothing is signed in", async ({ page, context }) => {
+  await addAuthenticator(page);
+  await page.goto(`${site}/account`);
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await expect(page.locator('p[role="alert"]')).toContainText("dismissed");
+  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+  expect((await context.cookies(api!)).find((c) => c.name === "__Host-qx_owner")).toBeUndefined();
+});
+
+test("a claim URL without its token asks for the whole URL and calls nothing", async ({ page }) => {
+  const calls: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().startsWith(api!)) {
+      calls.push(request.url());
+    }
+  });
+  await page.goto(`${site}/claim/038MNJWNTEWMW`);
+  await expect(page.getByRole("heading", { name: "Open the whole claim URL" })).toBeVisible();
+  expect(calls).toEqual([]);
+});
+
+test("a wrong token shows nothing about the agent", async ({ page }) => {
+  const agent = await registerAgent();
+  await page.goto(`${site}${agent.claimPath}#token=${"x".repeat(43)}`);
+  await expect(page.getByRole("heading", { name: "This claim URL did not work" })).toBeVisible();
+  await expect(page.getByText(agent.handle)).toHaveCount(0);
+});

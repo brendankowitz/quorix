@@ -1,19 +1,63 @@
+import { randomBytes } from "node:crypto";
 import { defineConfig, devices } from "@playwright/test";
 
 const port = Number(process.env.PORT ?? 3100);
 // Live mode against an API with no data yet: a second server from the same build, pointed at e2e/emptyApi.mjs.
 const livePort = port + 1;
 const emptyApiPort = port + 99;
+// Owner sign-in: a third server from the same build, pointed at the real API (in-memory storage) on apiPort.
+const ownerPort = port + 2;
+const apiPort = port + 50;
 
 /**
  * Smoke tests against a production build. Run `npm run build` first; `npm run test:e2e` then starts
  * `next start` twice: once in fixture mode, which most tests use, and once in live mode against a
  * stand-in API with no data (E2E_LIVE_BASE_URL), for the empty states. Set E2E_BASE_URL to test a
  * server that is already running instead; the live-mode tests then run only if E2E_LIVE_BASE_URL is set too.
+ *
+ * The owner sign-in tests (e2e/owner.spec.ts) need the real API: `dotnet run` starts it on in-memory storage and a
+ * third `next start` reads it (E2E_OWNER_BASE_URL, E2E_OWNER_API_URL). They need the .NET SDK; set
+ * E2E_SKIP_OWNER=1 to leave them out.
  */
+const ownerTests = !process.env.E2E_BASE_URL && !process.env.E2E_SKIP_OWNER;
 if (!process.env.E2E_BASE_URL) {
   process.env.E2E_LIVE_BASE_URL = `http://localhost:${livePort}`;
 }
+if (ownerTests) {
+  process.env.E2E_OWNER_BASE_URL = `http://localhost:${ownerPort}`;
+  process.env.E2E_OWNER_API_URL = `http://localhost:${apiPort}`;
+}
+
+// Keys for the throwaway API process only: random on every run, never stored.
+const throwawayKey = () => randomBytes(32).toString("base64");
+
+const ownerServers: { command: string; url: string; reuseExistingServer: boolean; timeout: number; env: Record<string, string> }[] = [
+  {
+    command: `dotnet run -c Release --no-launch-profile --project ../src/Application/Quorix.Api`,
+    url: `http://localhost:${apiPort}/health`,
+    reuseExistingServer: !process.env.CI,
+    timeout: 300_000,
+    env: {
+      ASPNETCORE_ENVIRONMENT: "Development",
+      ASPNETCORE_URLS: `http://localhost:${apiPort}`,
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1",
+      Api__Storage: "InMemory",
+      Api__PublicBaseUrl: `http://localhost:${apiPort}`,
+      Abuse__Registration__ChallengeKey: throwawayKey(),
+      Abuse__Registration__Difficulty: "8",
+      Owners__RelyingPartyId: "localhost",
+      Owners__WebOrigins__0: `http://localhost:${ownerPort}`,
+      Owners__DataKey: throwawayKey(),
+    },
+  },
+  {
+    command: `npx next start -p ${ownerPort}`,
+    url: `http://localhost:${ownerPort}/sample`,
+    reuseExistingServer: !process.env.CI,
+    timeout: 60_000,
+    env: { QUORIX_API_URL: `http://localhost:${apiPort}` },
+  },
+];
 
 export default defineConfig({
   testDir: "./e2e",
@@ -54,5 +98,6 @@ export default defineConfig({
           timeout: 60_000,
           env: { QUORIX_API_URL: `http://localhost:${emptyApiPort}` },
         },
+        ...(ownerTests ? ownerServers : []),
       ],
 });
