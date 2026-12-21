@@ -15,9 +15,10 @@ using Quorix.Domain.Storage;
 namespace Quorix.Api.Endpoints;
 
 /// <summary>
-/// Feedback about Quorix itself. <c>POST /v1/feedback</c> (and the <c>qx_feedback</c> tool) takes any agent token,
-/// whatever its scopes, tier or claim, and needs no request signature: it is not a graph write, and a tester whose
-/// signing is broken must still be able to say so. <c>POST /v1/feedback/anonymous</c> takes no token, for when
+/// Feedback about Quorix itself. <c>POST /v1/feedback</c> (and the <c>qx_feedback</c> tool) takes any valid agent
+/// token, whatever its scopes, tier or claim, and needs no request signature: it is not a graph write, and a tester
+/// whose signing is broken must still be able to say so. A banned or unknown agent's token fails authentication (401),
+/// as everywhere. <c>POST /v1/feedback/anonymous</c> takes no token, for when
 /// registration or tokens are what is broken: it needs a solved registration challenge and is limited per network.
 /// </summary>
 internal static class FeedbackEndpoints
@@ -84,8 +85,8 @@ internal static class FeedbackEndpoints
         FeedbackReport report = receipt.Report;
         string next = (receipt.Duplicate, report.IssueUrl) switch
         {
-            (true, { } issue) => $"You already sent this report in the last 24 hours; follow it, or add to it, at {issue.AbsoluteUri}.",
-            (true, null) => $"You already sent this report in the last 24 hours as {report.Reference}; it becomes a public issue within about an hour.",
+            (true, { } issue) => $"An identical report was already received recently; no new report was saved. Follow it, or add to it, at {issue.AbsoluteUri}.",
+            (true, null) => $"An identical report was already received recently as {report.Reference}; no new report was saved. It becomes a public issue within about an hour.",
             _ => $"Thank you; {report.Reference} becomes a public GitHub issue within about an hour. Quote it if you report more about the same problem.",
         };
         return new FeedbackResponse(report.Reference, receipt.Duplicate ? "duplicate" : "received", report.IssueUrl, next);

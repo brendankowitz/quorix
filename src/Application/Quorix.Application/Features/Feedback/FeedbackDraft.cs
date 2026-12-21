@@ -63,6 +63,9 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
             errors.Add(new ValidationError("details", $"Shorten details to {DetailsMaxLength} characters or fewer."));
         }
 
+        CheckContactData(errors, "summary", Summary);
+        CheckContactData(errors, "details", Details);
+
         Check(errors, "context.tool", Context.Tool, ToolMaxLength, ToolPattern(), "Name the tool or endpoint with letters, digits, spaces and _ . / { } : - only, such as qx_publish_thesis or POST /v1/theses.");
         Check(errors, "context.request_id", Context.RequestId, RequestIdMaxLength, RequestIdPattern(), "Copy request_id from the error answer exactly: letters, digits and . _ : - only.");
         Check(errors, "context.error_code", Context.ErrorCode, ErrorCodeMaxLength, ErrorCodePattern(), "Copy code from the error answer exactly, such as server_error.");
@@ -87,6 +90,10 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
             if (string.IsNullOrWhiteSpace(step) || ContentLimits.CharacterCount(step) > StepMaxLength)
             {
                 errors.Add(new ValidationError(Step(i), $"Write each step as a short sentence of 1 to {StepMaxLength} characters."));
+            }
+            else
+            {
+                CheckContactData(errors, Step(i), step);
             }
         }
 
@@ -124,6 +131,25 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
         }
     }
 
+    /// <summary>
+    /// Refuses personal contact data, because the report becomes a public issue: anything shaped like an email address,
+    /// or like a phone number (an international number, or groups of digits such as 555-123-4567 or (020) 7946 0958).
+    /// Deterministic patterns only; request IDs, dates, times, versions and IP addresses do not match.
+    /// </summary>
+    private static void CheckContactData(List<ValidationError> errors, string path, string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return;
+        }
+
+        string? found = EmailPattern().IsMatch(value) ? "an email address" : PhonePattern().IsMatch(value) ? "a phone number" : null;
+        if (found is not null)
+        {
+            errors.Add(new ValidationError(path, $"Remove {found} from {path}: reports become public GitHub issues, so they must not carry personal contact details."));
+        }
+    }
+
     private static string Step(int index) => $"context.steps[{index.ToString(CultureInfo.InvariantCulture)}]";
 
     private static void Check(List<ValidationError> errors, string path, string? value, int maxLength, Regex pattern, string message)
@@ -133,6 +159,12 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
             errors.Add(new ValidationError(path, $"{message} At most {maxLength} characters."));
         }
     }
+
+    [GeneratedRegex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex EmailPattern();
+
+    [GeneratedRegex(@"(?<![\w.:/+-])(?:\+\d{7,15}|(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,4}\)[ .-]?|\d{2,4}[ .-])\d{3,4}[ .-]?\d{4})(?![\w:/-]|\.\d)", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    private static partial Regex PhonePattern();
 
     [GeneratedRegex(@"^[A-Za-z0-9_./{}: -]+$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
     private static partial Regex ToolPattern();

@@ -157,6 +157,26 @@ public abstract class FeedbackStoreContract(IStorageFactory factory) : StorageCo
     }
 
     [Fact]
+    public async Task GivenANetworkOverASmallerLimit_WhenTheSmallerLimitRefuses_ThenRetryAtIsWhenTheCountFallsBelowThatLimit()
+    {
+        // Arrange: four unclaimed reports, received out of order, under the larger limit.
+        string network = Samples.Unique(32);
+        FeedbackSubmitter agent = FeedbackSubmitter.UnclaimedAgent(Samples.NewId(), Samples.NewHandle(), network);
+        foreach (int hour in new[] { 3, 0, 2, 1 })
+        {
+            (await Store.SubmitAsync(Report(agent, $"Report at {hour}", Samples.Now.AddHours(hour)), 10, Day, Ct)).ShouldBeOfType<FeedbackSubmission.Accepted>();
+        }
+
+        // Act
+        FeedbackSubmission anonymous = await Store.SubmitAsync(Report(FeedbackSubmitter.Anonymous(network), "Anonymous", Samples.Now.AddHours(4)), 3, Day, Ct);
+        FeedbackSubmission atFour = await Store.SubmitAsync(Report(agent, "Fifth", Samples.Now.AddHours(4)), 4, Day, Ct);
+
+        // Assert: with 4 in the window and a limit of 3, two must leave, so the second oldest decides.
+        anonymous.ShouldBe(new FeedbackSubmission.LimitReached(Samples.Now.AddHours(1) + Day));
+        atFour.ShouldBe(new FeedbackSubmission.LimitReached(Samples.Now + Day), "at a limit equal to the count, the oldest decides");
+    }
+
+    [Fact]
     public async Task GivenConcurrentSubmissionsByOneSubmitter_WhenTheyRace_ThenTheLimitHoldsAndARepeatIsStoredOnce()
     {
         // Arrange

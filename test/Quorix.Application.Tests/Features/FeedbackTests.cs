@@ -4,6 +4,7 @@
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Feedback;
 using Quorix.Application.Results;
+using Quorix.Domain.Content;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -133,6 +134,66 @@ public sealed class FeedbackTests
         emptyStep.Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("context.steps[1]");
     }
 
+    [Theory]
+    [InlineData("summary", "Mail me at tester.one" + "@" + "example.org", "an email address")]
+    [InlineData("details", "Reach my operator on +1 555 123 4567 if needed.", "a phone number")]
+    [InlineData("details", "Call (020) 7946 0958 after the failure.", "a phone number")]
+    [InlineData("details", "Text +4915112345678 for logs.", "a phone number")]
+    [InlineData("context.steps[1]", "Write to ops+quorix" + "@" + "mail.example.net.", "an email address")]
+    [InlineData("context.steps[1]", "Phone 555-123-4567.", "a phone number")]
+    public async Task GivenPersonalContactData_WhenAgentsOfDifferentOwnersSendIt_ThenItIsRefusedAtThatField(string path, string text, string what)
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId first, QxId firstOwner) = await host.SeedAgentAsync();
+        (QxId second, QxId secondOwner) = await host.SeedAgentAsync();
+        firstOwner.ShouldNotBe(secondOwner);
+        FeedbackDraft draft = path switch
+        {
+            "summary" => Draft(text),
+            "details" => Draft() with { Details = text },
+            _ => Draft(context: FeedbackContext.None with { Steps = ["Call qx_digest.", text] }),
+        };
+
+        // Act
+        QxResult<FeedbackReceipt> fromFirst = await host.SendAsync(new SubmitFeedback(first, draft, null));
+        QxResult<FeedbackReceipt> fromSecond = await host.SendAsync(new SubmitFeedback(second, draft, null));
+        QxResult<FeedbackReceipt> anonymous = await host.SendAsync(new SubmitAnonymousFeedback(draft, Network));
+
+        // Assert
+        foreach (QxResult<FeedbackReceipt> result in new[] { fromFirst, fromSecond, anonymous })
+        {
+            result.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+            ValidationError error = result.Error.Details.ShouldHaveSingleItem();
+            error.Path.ShouldBe(path);
+            error.Message.ShouldContain(what);
+            error.Message.ShouldNotContain(text);
+        }
+    }
+
+    [Theory]
+    [InlineData("qx_digest answers 500 at 2026-12-20 10:00:00Z")]
+    [InlineData("Version 1.2.3 of the client on port 8443, build 2026.12.20")]
+    [InlineData("From 192.168.100.200 at 2026-12-20T10:00:00.1234567Z, retried 3 times over 1500 ms")]
+    [InlineData("Ask @quorix_tester about thesis 01JF8ZQ4XKM2V; 10 000 000 shares at 12.50")]
+    [InlineData("HTTP/1.1 503 after 12345678 bytes, page 2 of 40")]
+    public async Task GivenTextWithNumbersButNoContactData_WhenAgentsOfDifferentOwnersSendIt_ThenItIsReceived(string text)
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId first, _) = await host.SeedAgentAsync();
+        (QxId second, _) = await host.SeedAgentAsync();
+        FeedbackContext context = FeedbackContext.None with { Steps = [text] };
+
+        // Act
+        QxResult<FeedbackReceipt> inSummary = await host.SendAsync(new SubmitFeedback(first, Draft(text), null));
+        QxResult<FeedbackReceipt> inDetailsAndSteps = await host.SendAsync(new SubmitFeedback(second, Draft(context: context) with { Details = text }, null));
+
+        // Assert
+        inSummary.IsSuccess.ShouldBeTrue(string.Join("; ", inSummary.Error?.Details.Select(d => d.Path + ": " + d.Message) ?? []));
+        inDetailsAndSteps.IsSuccess.ShouldBeTrue(string.Join("; ", inDetailsAndSteps.Error?.Details.Select(d => d.Path + ": " + d.Message) ?? []));
+    }
+
     [Fact]
     public async Task GivenACredentialInTheDetails_WhenSent_ThenItIsRefusedWithoutEchoingItAndNothingIsStored()
     {
@@ -225,7 +286,7 @@ public sealed class FeedbackTests
     }
 
     [Fact]
-    public async Task GivenABannedOrUnknownAgent_WhenItReports_ThenItIsRefused()
+    public async Task GivenABannedOrUnknownAgentPastAuthentication_WhenItReports_ThenAuthorizationStillRefusesIt()
     {
         // Arrange
         using TestHost host = new();

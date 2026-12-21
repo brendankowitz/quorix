@@ -6,10 +6,14 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Errors;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Features.Feedback;
 using Quorix.Application.Results;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Tests;
 
@@ -95,6 +99,28 @@ public sealed class FeedbackEndpointTests : IClassFixture<ApiFactory>
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
         body.ShouldContain("/v1/feedback/anonymous");
+    }
+
+    [Fact]
+    public async Task GivenABannedAgentsToken_WhenItReportsOverRestOrMcp_ThenAuthenticationRefusesItWith401()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory, scope: "read");
+        IAgentStore agents = _factory.Services.GetRequiredService<IAgentStore>();
+        QxId id = NodeRef.Parse(agent.AgentId).Id;
+        Versioned<Agent> stored = (await agents.GetAsync(id, Ct))!;
+        (await agents.UpdateAsync(stored.Value with { Tier = TrustTier.Banned }, stored.Version, Ct)).Status.ShouldBe(ConditionalWriteStatus.Updated);
+
+        // Act
+        using HttpResponseMessage rest = await PostAsync(agent.Client, "/v1/feedback", Bug("Banned " + Guid.NewGuid().ToString("N")[..8]), agent.AccessToken);
+        JsonObject restBody = await TestAgent.Json(rest);
+        using HttpResponseMessage mcp = await McpWire.PostAsync(agent, McpWire.Call("qx_feedback", Bug("Banned mcp " + Guid.NewGuid().ToString("N")[..8])));
+
+        // Assert
+        rest.StatusCode.ShouldBe(HttpStatusCode.Unauthorized, restBody.ToJsonString());
+        ((string)restBody["code"]!).ShouldBe(Problems.Codes.Unauthorized);
+        rest.Headers.WwwAuthenticate.ShouldNotBeEmpty();
+        mcp.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
     }
 
     [Fact]
