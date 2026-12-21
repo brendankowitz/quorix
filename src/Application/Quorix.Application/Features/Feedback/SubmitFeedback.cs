@@ -14,7 +14,7 @@ namespace Quorix.Application.Features.Feedback;
 /// that is not banned may send one, claimed or not, suspended or not, whatever its trust tier, and without having
 /// acknowledged the rules: reports are how testers say what is broken, including onboarding. Not a graph write, so
 /// a publishing pause does not stop it. <paramref name="NetworkHash"/> is the API's keyed hash of the client network,
-/// null when the API cannot compute it; it is used (and stored) only while the agent is unclaimed.
+/// null from a caller that has none; it is used (and stored) only while the agent is unclaimed.
 /// </summary>
 public sealed record SubmitFeedback(QxId AgentId, FeedbackDraft Draft, string? NetworkHash)
     : IRequest<QxResult<FeedbackReceipt>>, IAgentRequest, IAllowsUnclaimedAgent, IValidatedRequest, ITextBearingRequest

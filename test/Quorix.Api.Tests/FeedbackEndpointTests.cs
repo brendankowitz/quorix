@@ -12,6 +12,8 @@ using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Features.Feedback;
 using Quorix.Application.Infrastructure.Pipeline;
 using Quorix.Application.Results;
+using Quorix.DataLayer.InMemory;
+using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -368,20 +370,86 @@ public sealed class FeedbackEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public void GivenNoChallengeKeyOutsideDevelopment_WhenTheNetworkIsHashedForAnAgentsReport_ThenItIsNullRatherThanAFailure()
+    public async Task GivenTwoReplicasOverOneStore_WhenTheyHashNetworks_ThenTheyAgreeAndNoHashCarriesTheAddress()
     {
-        // Arrange
-        Quorix.Api.Abuse.FeedbackNetworks networks = new(
-            Microsoft.Extensions.Options.Options.Create(new Quorix.Api.Configuration.AbuseOptions()),
-            new Microsoft.Extensions.Hosting.Internal.HostingEnvironment { EnvironmentName = "Production" });
-        DefaultHttpContext context = new();
+        // Arrange: two processes (replicas, or a restart) with nothing in common but storage.
+        InMemoryDatabase storage = new();
+        Quorix.Api.Abuse.FeedbackNetworks first = new(new InMemoryHashKeyStore(storage));
+        Quorix.Api.Abuse.FeedbackNetworks second = new(new InMemoryHashKeyStore(storage));
+        Quorix.Api.Abuse.FeedbackNetworks elsewhere = new(new InMemoryHashKeyStore(new InMemoryDatabase()));
+        DefaultHttpContext caller = new() { Connection = { RemoteIpAddress = IPAddress.Parse("198.51.100.66") } };
+        DefaultHttpContext sameSixtyFour = new() { Connection = { RemoteIpAddress = IPAddress.Parse("2001:db8:1:2::1") } };
+        DefaultHttpContext sameSixtyFourOther = new() { Connection = { RemoteIpAddress = IPAddress.Parse("2001:db8:1:2:ffff::9") } };
 
         // Act
-        string? hash = networks.TryHashOf(context);
+        string[] firstHashes = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => first.HashOfAsync(caller, Ct)));
+        string secondHash = await second.HashOfAsync(caller, Ct);
+        string otherStoreHash = await elsewhere.HashOfAsync(caller, Ct);
+        string v6 = await first.HashOfAsync(sameSixtyFour, Ct);
+        string v6Other = await second.HashOfAsync(sameSixtyFourOther, Ct);
 
         // Assert
-        hash.ShouldBeNull();
-        Should.Throw<Quorix.Api.Hosting.ServiceNotConfiguredException>(() => networks.HashOf(context), "the anonymous route still needs the key");
+        firstHashes.Distinct().ShouldHaveSingleItem().ShouldBe(secondHash, "every replica over one store hashes a network alike");
+        secondHash.ShouldMatch("^[0-9a-f]{32}$");
+        secondHash.ShouldNotContain("198");
+        otherStoreHash.ShouldNotBe(secondHash, "the hash is keyed by the stored random key, not a fixed function of the address");
+        v6.ShouldBe(v6Other, "an IPv6 /64 is one network");
+        v6.ShouldNotBe(secondHash);
+    }
+
+    [Fact]
+    public async Task GivenAnonymousReportsBeforeADeployment_WhenTheNetworkReportsAgainThroughANewDeploymentWithANewChallengeKey_ThenTheDailyLimitStillHolds()
+    {
+        // Arrange: the deployment changes the challenge key (as infra/main.bicep does unless one is passed) and the
+        // process; storage is what survives it.
+        InMemoryDatabase storage = new();
+        using ApiFactory before = SharingFeedbackStorage(storage, instanceId: "4", challengeKeySeed: 1);
+        using ApiFactory after = SharingFeedbackStorage(storage, instanceId: "5", challengeKeySeed: 2);
+        using HttpClient oldClient = before.Client("198.51.100.67");
+        using HttpClient newClient = after.Client("198.51.100.67");
+        using HttpClient neighbour = after.Client("198.51.100.68");
+        List<HttpResponseMessage> responses = [];
+
+        // Act
+        try
+        {
+            for (int i = 0; i < FeedbackPolicy.AnonymousPerDay; i++)
+            {
+                responses.Add(await AnonymousBugAsync(oldClient, $"Before the deployment {i}"));
+            }
+
+            using HttpResponseMessage limited = await AnonymousBugAsync(newClient, "After the deployment");
+            using HttpResponseMessage other = await AnonymousBugAsync(neighbour, "Another network after the deployment");
+
+            // Assert
+            responses.ShouldAllBe(r => r.StatusCode == HttpStatusCode.Created);
+            limited.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests, await limited.Content.ReadAsStringAsync(Ct));
+            ((string)(await TestAgent.Json(limited))["code"]!).ShouldBe(QxErrorCodes.QuotaExceeded);
+            other.StatusCode.ShouldBe(HttpStatusCode.Created, "the limit is per network");
+        }
+        finally
+        {
+            responses.ForEach(r => r.Dispose());
+        }
+    }
+
+    private static ApiFactory SharingFeedbackStorage(InMemoryDatabase storage, string instanceId, byte challengeKeySeed)
+    {
+        ApiFactory factory = new();
+        factory.Settings["Api:InstanceId"] = instanceId;
+        factory.Settings["Abuse:Registration:ChallengeKey"] = Convert.ToBase64String(Enumerable.Range(challengeKeySeed, 32).Select(i => (byte)i).ToArray());
+        factory.TestServices = services =>
+        {
+            services.AddSingleton<IFeedbackStore>(new InMemoryFeedbackStore(storage));
+            services.AddSingleton<IHashKeyStore>(new InMemoryHashKeyStore(storage));
+        };
+        return factory;
+    }
+
+    private static async Task<HttpResponseMessage> AnonymousBugAsync(HttpClient client, string summary)
+    {
+        (string challenge, string solution) = await TestAgent.SolveChallengeAsync(client);
+        return await PostAsync(client, "/v1/feedback/anonymous", new { kind = "bug", summary, details = "Registration answers 500.", challenge, solution });
     }
 
     [Theory]

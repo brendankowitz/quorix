@@ -75,6 +75,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, ContentReport> Reports { get; } = [];
 
+    /// <summary>Hash keys by purpose (<see cref="IHashKeyStore"/>), each written once.</summary>
+    internal Dictionary<HashKeyPurpose, byte[]> HashKeys { get; } = [];
+
     /// <summary>Feedback reports by submitter key (<see cref="FeedbackSubmitter.Key"/>), oldest first.</summary>
     internal Dictionary<string, List<FeedbackReport>> Feedback { get; } = new(StringComparer.Ordinal);
 

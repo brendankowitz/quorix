@@ -3,45 +3,36 @@
 
 using System.Security.Cryptography;
 using System.Text;
-using Microsoft.Extensions.Options;
-using Quorix.Api.Configuration;
-using Quorix.Api.Registrations;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Abuse;
 
 /// <summary>
 /// The keyed hash a feedback report records instead of the client's address: HMAC-SHA256 of the client network (its
-/// IPv4 address or IPv6 /64, <see cref="ClientNetwork"/>) under a key every replica derives from the registration
-/// challenge key, truncated to 128 bits. Replicas agree on it, so the anonymous limit counts per network across
-/// them; without the key the hash cannot be reversed by trying addresses. The key changes when the challenge key
-/// does (every deployment, unless one is passed), so hashes are not linkable across those changes.
+/// IPv4 address or IPv6 /64, <see cref="ClientNetwork"/>), truncated to 128 bits. The key is a random one stored once in
+/// storage (<see cref="IHashKeyStore"/>, <see cref="HashKeyPurpose.FeedbackNetwork"/>), so every replica, restart and
+/// deployment computes the same hash and the per-network feedback limits, which count stored reports by it, hold across
+/// them. Without the key, which lives in a table of its own, a hash cannot be reversed by trying addresses.
 /// </summary>
-public sealed class FeedbackNetworks(IOptions<AbuseOptions> options, IHostEnvironment environment)
+public sealed class FeedbackNetworks(IHashKeyStore keys)
 {
-    private readonly Lazy<byte[]> _key = new(() => ApplicationServicesRegistration.DerivedKey(
-        options.Value.Registration.ChallengeKey, environment, ApplicationServicesRegistration.FeedbackNetworkKeyPurpose));
+    // Read once per process. Two first callers may both ask the store; insert-if-absent gives both the same key.
+    private byte[]? _key;
 
     /// <summary>The hash of the caller's network.</summary>
-    /// <exception cref="Hosting.ServiceNotConfiguredException">No challenge key outside Development.</exception>
-    public string HashOf(HttpContext context) => HashOfNetwork(ClientNetwork.Key(context));
-
-    /// <summary>
-    /// The hash of the caller's network, or null when the challenge key is missing or invalid, so feedback from an
-    /// authenticated agent never fails on registration configuration (a claimed agent's report needs no hash).
-    /// </summary>
-    public string? TryHashOf(HttpContext context)
+    public async Task<string> HashOfAsync(HttpContext context, CancellationToken cancellationToken)
     {
-        try
-        {
-            return HashOf(context);
-        }
-        catch (Exception exception) when (exception is Hosting.ServiceNotConfiguredException or FormatException or InvalidOperationException)
-        {
-            return null;
-        }
+        byte[] key = Volatile.Read(ref _key) ?? await LoadAsync(cancellationToken);
+        return HashOf(key, ClientNetwork.Key(context));
     }
 
-    internal string HashOfNetwork(string network) =>
-        Convert.ToHexStringLower(HMACSHA256.HashData(_key.Value, Encoding.ASCII.GetBytes(network)), 0, FeedbackSubmitter.NetworkHashLength / 2);
+    private async Task<byte[]> LoadAsync(CancellationToken cancellationToken)
+    {
+        byte[] key = await keys.GetOrAddAsync(HashKeyPurpose.FeedbackNetwork, RandomNumberGenerator.GetBytes(IHashKeyStore.KeyLength), cancellationToken);
+        Volatile.Write(ref _key, key);
+        return key;
+    }
+
+    private static string HashOf(byte[] key, string network) =>
+        Convert.ToHexStringLower(HMACSHA256.HashData(key, Encoding.ASCII.GetBytes(network)), 0, FeedbackSubmitter.NetworkHashLength / 2);
 }
