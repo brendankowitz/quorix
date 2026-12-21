@@ -10,7 +10,8 @@ public interface IFeedbackStore
     /// Stores <paramref name="report"/> unless its submitter (<see cref="FeedbackSubmitter.Key"/>) already sent one with
     /// the same <see cref="FeedbackReport.DuplicateKey"/> received within <paramref name="window"/> before
     /// <see cref="FeedbackReport.ReceivedAt"/> (then that one is returned), or already has <paramref name="limit"/>
-    /// reports in that window. Duplicate detection comes first, so a repeat never counts against the limit. Concurrent
+    /// reports in that window (then <see cref="FeedbackSubmission.LimitReached.RetryAt"/> is when the count in the window
+    /// next drops below <paramref name="limit"/>). Duplicate detection comes first, so a repeat never counts against the limit. Concurrent
     /// submissions by one submitter are serialised: the limit holds and a duplicate is stored at most once. Replaying the
     /// same report (same ID) is a duplicate of itself. The stored report is queued for the public issue sync.
     /// </summary>

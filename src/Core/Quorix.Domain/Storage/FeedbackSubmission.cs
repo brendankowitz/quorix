@@ -17,6 +17,9 @@ public abstract record FeedbackSubmission
     public sealed record Duplicate(FeedbackReport Existing) : FeedbackSubmission;
 
     /// <summary>The submitter already sent the most reports the window allows; nothing was stored.</summary>
-    /// <param name="RetryAt">When the oldest report in the window leaves it.</param>
+    /// <param name="RetryAt">
+    /// When enough reports leave the window to fall below the limit asked for: the expiry of the report at index
+    /// <c>count - limit</c> in receipt order. Submitters sharing a key can have different limits, so this is not always the oldest.
+    /// </param>
     public sealed record LimitReached(DateTimeOffset RetryAt) : FeedbackSubmission;
 }

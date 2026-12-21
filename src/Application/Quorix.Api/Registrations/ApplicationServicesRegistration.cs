@@ -9,6 +9,7 @@ using Quorix.Api.Configuration;
 using Quorix.Api.Hosting;
 using Quorix.Application.Configuration;
 using Quorix.Application.Infrastructure;
+using Quorix.Application.Infrastructure.Pipeline;
 using Quorix.Application.Markets;
 using Quorix.Application.Reads;
 using Quorix.Domain.Identifiers;
@@ -25,6 +26,7 @@ internal static class ApplicationServicesRegistration
     public static ContainerBuilder AddApplicationServices(this ContainerBuilder builder, IConfiguration configuration, StorageMode storage)
     {
         builder.RegisterModule<ApplicationModule>();
+        builder.RegisterType<ApiServerVocabulary>().As<IServerVocabulary>().SingleInstance();
         builder.RegisterInstance(TimeProvider.System).As<TimeProvider>().IfNotRegistered(typeof(TimeProvider));
 
         // The ID instance: fixed by configuration (development, tests, one-off tools), else leased from

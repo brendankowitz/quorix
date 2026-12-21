@@ -191,7 +191,6 @@ resource feedbackSyncAccess 'Microsoft.Authorization/roleAssignments@2022-04-01'
   scope: feedbackTable
   properties: {
     principalId: deployer().objectId
-    principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', storageRoles[2])
   }
 }

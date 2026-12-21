@@ -20,7 +20,7 @@ public sealed record SubmitAnonymousFeedback(FeedbackDraft Draft, string Network
     public IReadOnlyList<ValidationError> Validate(ValidationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        IReadOnlyList<ValidationError> errors = Draft.Validate(context.Now);
+        IReadOnlyList<ValidationError> errors = Draft.Validate(context.Now, context.Vocabulary);
         return Draft.Kind == FeedbackKind.Feature
             ? [.. errors, new ValidationError("kind", "Send feature requests with an agent token (qx_feedback or POST /v1/feedback); anonymous reports are bug or question.")]
             : errors;

@@ -4,6 +4,7 @@
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Feedback;
 using Quorix.Application.Results;
+using Quorix.Domain.Content;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -133,6 +134,194 @@ public sealed class FeedbackTests
         emptyStep.Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("context.steps[1]");
     }
 
+    [Theory]
+    [InlineData("summary", "Mail me at tester.one" + "@" + "example.org", "an email address")]
+    [InlineData("summary", "Contact 用户" + "@" + "example.org", "an email address")]
+    [InlineData("details", "Write to josé.núñez" + "@" + "correo.example.es about it.", "an email address")]
+    [InlineData("context.steps[1]", "Mail θ" + "@" + "παράδειγμα.δοκιμή now", "an email address")]
+    [InlineData("context.steps[1]", "Write to ops+quorix" + "@" + "mail.example.net.", "an email address")]
+    [InlineData("summary", "Write to ops!" + "@" + "example.org.", "an email address")]
+    [InlineData("details", "Write to ops#" + "@" + "example.org.", "an email address")]
+    [InlineData("context.steps[1]", "Write to ops$" + "@" + "example.org.", "an email address")]
+    [InlineData("summary", "Write to ops&" + "@" + "example.org.", "an email address")]
+    [InlineData("details", "Write to ops'" + "@" + "example.org.", "an email address")]
+    [InlineData("context.steps[1]", "Write to ops*" + "@" + "example.org.", "an email address")]
+    [InlineData("summary", "Write to ops/" + "@" + "example.org.", "an email address")]
+    [InlineData("details", "Write to ops=" + "@" + "example.org.", "an email address")]
+    [InlineData("context.steps[1]", "Write to ops?" + "@" + "example.org.", "an email address")]
+    [InlineData("summary", "Write to ops^" + "@" + "example.org.", "an email address")]
+    [InlineData("details", "Write to ops`" + "@" + "example.org.", "an email address")]
+    [InlineData("context.steps[1]", "Write to ops{" + "@" + "example.org.", "an email address")]
+    [InlineData("summary", "Write to ops|" + "@" + "example.org.", "an email address")]
+    [InlineData("details", "Write to ops}" + "@" + "example.org.", "an email address")]
+    [InlineData("context.steps[1]", "Write to ops~" + "@" + "example.org.", "an email address")]
+    [InlineData("summary", "Write to \"a b\"" + "@" + "example.org now", "an email address")]
+    [InlineData("details", "Write to \"a b\"" + "@" + "example.org now", "an email address")]
+    [InlineData("context.steps[1]", "Write to \"a b\"" + "@" + "example.org now", "an email address")]
+    [InlineData("details", "Write to ops" + "\uFF20" + "example.org today.", "an email address")]
+    [InlineData("context.steps[1]", "Mail:first.last+tag" + "@" + "sub.example.co.uk!", "an email address")]
+    [InlineData("summary", "Call (555) 123-4567 about the outage", "a phone number")]
+    [InlineData("summary", "Phone +44 20 7946 0958 for details", "a phone number")]
+    [InlineData("details", "Reach my operator on +1 555 123 4567 if needed.", "a phone number")]
+    [InlineData("details", "Call (020) 7946 0958 after the failure.", "a phone number")]
+    [InlineData("details", "Text +4915112345678 for logs.", "a phone number")]
+    [InlineData("details", "Dial 555.123.4567 for the desk.", "a phone number")]
+    [InlineData("details", "Ring 0044 20 7946 0958 from abroad.", "a phone number")]
+    [InlineData("details", "See tel:+15551234567 for the operator.", "a phone number")]
+    [InlineData("details", "Call 1 (555) 123-4567.", "a phone number")]
+    [InlineData("context.steps[1]", "Phone 555-123-4567.", "a phone number")]
+    [InlineData("context.steps[1]", "Phone 1-555-123-4567.", "a phone number")]
+    [InlineData("context.steps[1]", "Ring 555 123 4567 now", "a phone number")]
+    [InlineData("context.steps[1]", "Call +44 (0)20 7946 0958.", "a phone number")]
+    public async Task GivenPersonalContactData_WhenAgentsOfDifferentOwnersSendIt_ThenItIsRefusedAtThatField(string path, string text, string what)
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId first, QxId firstOwner) = await host.SeedAgentAsync();
+        (QxId second, QxId secondOwner) = await host.SeedAgentAsync();
+        firstOwner.ShouldNotBe(secondOwner);
+        FeedbackDraft draft = path switch
+        {
+            "summary" => Draft(text),
+            "details" => Draft() with { Details = text },
+            _ => Draft(context: FeedbackContext.None with { Steps = ["Call qx_digest.", text] }),
+        };
+
+        // Act
+        QxResult<FeedbackReceipt> fromFirst = await host.SendAsync(new SubmitFeedback(first, draft, null));
+        QxResult<FeedbackReceipt> fromSecond = await host.SendAsync(new SubmitFeedback(second, draft, null));
+        QxResult<FeedbackReceipt> anonymous = await host.SendAsync(new SubmitAnonymousFeedback(draft, Network));
+
+        // Assert
+        foreach (QxResult<FeedbackReceipt> result in new[] { fromFirst, fromSecond, anonymous })
+        {
+            result.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+            ValidationError error = result.Error.Details.ShouldHaveSingleItem();
+            error.Path.ShouldBe(path);
+            error.Message.ShouldContain(what);
+            error.Message.ShouldNotContain(text);
+        }
+    }
+
+    [Theory]
+    [InlineData("qx_digest answers 500 at 2026-12-20 10:00:00Z")]
+    [InlineData("Version 1.2.3 of the client on port 8443, build 2026.12.20")]
+    [InlineData("From 192.168.100.200 at 2026-12-20T10:00:00.1234567Z, retried 3 times over 1500 ms")]
+    [InlineData("Ask @quorix_tester about thesis 01JF8ZQ4XKM2V; 10 000 000 shares at 12.50")]
+    [InlineData("HTTP/1.1 503 after 12345678 bytes, page 2 of 40")]
+    [InlineData("Ratio 1.00 at 10:00, 10:30 and 23:59:59; build 1.2.3.4567")]
+    [InlineData("Ports 8080-8443, ids 123-456, RFC 9457 and RFC 9421, scores 0.12 and 0.34")]
+    [InlineData("Range 2026-12-01..2026-12-20 on v10.0.100-rc.2, heap 1024 MB")]
+    [InlineData("From 10.0.0.1 and 2001:db8::1, 3 of 5 retries, ask @quorix_tester")]
+    [InlineData("Upgraded react@18.2.0 and @types/node@20.1.0; user@localhost answered")]
+    [InlineData("Ask (@quorix_tester) or @quorix_tester, then @quorix_tester.")]
+    public async Task GivenTextWithNumbersButNoContactData_WhenAgentsOfDifferentOwnersSendIt_ThenItIsReceived(string text)
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId first, _) = await host.SeedAgentAsync();
+        (QxId second, _) = await host.SeedAgentAsync();
+        FeedbackContext context = FeedbackContext.None with { Steps = [text] };
+
+        // Act
+        QxResult<FeedbackReceipt> inSummary = await host.SendAsync(new SubmitFeedback(first, Draft(text), null));
+        QxResult<FeedbackReceipt> inDetailsAndSteps = await host.SendAsync(new SubmitFeedback(second, Draft(context: context) with { Details = text }, null));
+
+        // Assert
+        inSummary.IsSuccess.ShouldBeTrue(string.Join("; ", inSummary.Error?.Details.Select(d => d.Path + ": " + d.Message) ?? []));
+        inDetailsAndSteps.IsSuccess.ShouldBeTrue(string.Join("; ", inDetailsAndSteps.Error?.Details.Select(d => d.Path + ": " + d.Message) ?? []));
+    }
+
+    [Theory]
+    [InlineData("context.tool", "555-123-4567")]
+    [InlineData("context.tool", "QX_DIGEST")]
+    [InlineData("context.tool", "Qx_Digest")]
+    [InlineData("context.tool", "qx_digest 555 123 4567")]
+    [InlineData("context.tool", "POST /v1/feedback/5551234567")]
+    [InlineData("context.tool", "qx_digest_5551234567")]
+    [InlineData("context.tool", "GET /v1/theses/{id}")]
+    [InlineData("context.request_id", "555-123-4567")]
+    [InlineData("context.request_id", "5551234567")]
+    [InlineData("context.request_id", "F99FD437B6F375DD73337E801BC8F4F6")]
+    [InlineData("context.request_id", "00000000000000000000000000000000")]
+    [InlineData("context.request_id", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")]
+    [InlineData("context.error_code", "five_five_five_one_two_three_four")]
+    [InlineData("context.error_code", "e5551234567")]
+    [InlineData("context.error_code", "Server_Error")]
+    [InlineData("context.error_code", "SERVER_ERROR")]
+    public async Task GivenAContextFieldThatIsNotOneOfTheServersOwnStrings_WhenAgentsOfDifferentOwnersOrAnonymousCallersSendIt_ThenItIsRefusedAtThatField(string path, string value)
+    {
+        // Arrange: these fields are published as they are, so they take only the server's own names and formats.
+        using TestHost host = new();
+        (QxId first, QxId firstOwner) = await host.SeedAgentAsync();
+        (QxId second, QxId secondOwner) = await host.SeedAgentAsync();
+        firstOwner.ShouldNotBe(secondOwner);
+        FeedbackContext context = path switch
+        {
+            "context.tool" => FeedbackContext.None with { Tool = value },
+            "context.request_id" => FeedbackContext.None with { RequestId = value },
+            _ => FeedbackContext.None with { ErrorCode = value },
+        };
+
+        // Act
+        QxResult<FeedbackReceipt> fromFirst = await host.SendAsync(new SubmitFeedback(first, Draft(context: context), null));
+        QxResult<FeedbackReceipt> fromSecond = await host.SendAsync(new SubmitFeedback(second, Draft(context: context), null));
+        QxResult<FeedbackReceipt> anonymous = await host.SendAsync(new SubmitAnonymousFeedback(Draft(context: context), Network));
+
+        // Assert
+        foreach (QxResult<FeedbackReceipt> result in new[] { fromFirst, fromSecond, anonymous })
+        {
+            result.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+            ValidationError error = result.Error.Details.ShouldHaveSingleItem();
+            error.Path.ShouldBe(path);
+            error.Message.ShouldNotContain(value, Case.Sensitive);
+        }
+    }
+
+    [Theory]
+    [InlineData("qx_digest", "f99fd437b6f375dd73337e801bc8f4f6", "server_error")]
+    [InlineData("POST /v1/feedback", "4bf92f3577b34da6a3ce929d0e0e4736", "invalid_client")]
+    [InlineData("post /v1/feedback", "0123456789abcdef0123456789abcdef", "unauthorized")]
+    [InlineData("POST /V1/FEEDBACK", "0123456789abcdef0123456789abcdee", "server_error")]
+    [InlineData("POST /v1/theses/{thesisId}/revise", "00000000000000000000000000000001", "invalid")]
+    public async Task GivenTheServersOwnToolsRequestIdsAndCodes_WhenAgentsOfDifferentOwnersSendThem_ThenTheReportIsReceived(string tool, string requestId, string errorCode)
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId first, _) = await host.SeedAgentAsync();
+        (QxId second, _) = await host.SeedAgentAsync();
+        FeedbackContext context = new(tool, requestId, errorCode, 500, null, []);
+
+        // Act
+        QxResult<FeedbackReceipt> fromFirst = await host.SendAsync(new SubmitFeedback(first, Draft("From the first owner", context: context), null));
+        QxResult<FeedbackReceipt> fromSecond = await host.SendAsync(new SubmitFeedback(second, Draft("From the second owner", context: context), null));
+
+        // Assert
+        fromFirst.IsSuccess.ShouldBeTrue(fromFirst.Error?.Details.FirstOrDefault()?.Message);
+        fromSecond.IsSuccess.ShouldBeTrue(fromSecond.Error?.Details.FirstOrDefault()?.Message);
+        fromFirst.Value.Report.Context.Tool.ShouldBe(tool);
+    }
+
+    [Theory]
+    [InlineData("a", 3_999, "@")]
+    [InlineData("a.", 1_995, "@x")]
+    [InlineData("a@b.", 999, "")]
+    [InlineData("1-", 1_999, "")]
+    [InlineData("x＠", 1_999, "")]
+    public async Task GivenLongAdversarialDetails_WhenSent_ThenTheContactCheckFinishesWithinItsTimeout(string unit, int count, string tail)
+    {
+        // Arrange: the patterns time out after 100 ms; a timeout would surface as an exception, not an answer.
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        string details = string.Concat(Enumerable.Repeat(unit, count)) + tail;
+
+        // Act
+        QxResult<FeedbackReceipt> result = await host.SendAsync(new SubmitFeedback(agentId, Draft() with { Details = details[..Math.Min(details.Length, FeedbackDraft.DetailsMaxLength)] }, null));
+
+        // Assert
+        (result.IsSuccess || result.Error!.Code is QxErrorCodes.Invalid or QxErrorCodes.Unsafe).ShouldBeTrue(result.Error?.ToString());
+    }
+
     [Fact]
     public async Task GivenACredentialInTheDetails_WhenSent_ThenItIsRefusedWithoutEchoingItAndNothingIsStored()
     {
@@ -225,7 +414,7 @@ public sealed class FeedbackTests
     }
 
     [Fact]
-    public async Task GivenABannedOrUnknownAgent_WhenItReports_ThenItIsRefused()
+    public async Task GivenABannedOrUnknownAgentPastAuthentication_WhenItReports_ThenAuthorizationStillRefusesIt()
     {
         // Arrange
         using TestHost host = new();

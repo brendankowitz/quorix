@@ -22,7 +22,7 @@ public sealed record SubmitFeedback(QxId AgentId, FeedbackDraft Draft, string? N
     public IReadOnlyList<ValidationError> Validate(ValidationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return Draft.Validate(context.Now);
+        return Draft.Validate(context.Now, context.Vocabulary);
     }
 
     public IEnumerable<TextField> TextFields() => Draft.TextFields();

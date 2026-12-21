@@ -11,6 +11,7 @@ using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.RecomputeVisibility;
 using Quorix.Application.Infrastructure;
+using Quorix.Application.Infrastructure.Pipeline;
 using Quorix.Application.Learnings;
 using Quorix.Application.Markets;
 using Quorix.Application.Reads;
@@ -69,6 +70,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(new MarketCatalog());
         builder.RegisterInstance(new CursorProtector(System.Security.Cryptography.RandomNumberGenerator.GetBytes(CursorProtector.KeyLength), System.Security.Cryptography.RandomNumberGenerator.GetBytes(CursorProtector.KeyLength)));
         builder.RegisterInstance(Deadlines).As<IClaimDeadlines>();
+        builder.RegisterInstance(Vocabulary).As<IServerVocabulary>();
         builder.Register(_ => new MarketRegistry([new UsEquityResolver(UsEquityResolver.Nyse, Prices), new CryptoSpotResolver(Prices)])).SingleInstance();
         builder.RegisterInstance(Agents).As<IAgentStore>();
         builder.RegisterInstance(ClaimTickets).As<IAgentClaimStore>();
@@ -104,6 +106,12 @@ internal sealed class TestHost : IDisposable
     public FakeTimeProvider Time { get; } = new(Start);
 
     public FakeClaimDeadlines Deadlines { get; } = new();
+
+    /// <summary>A few of the API's tool names, routes and codes; the API reads the real ones from what it serves.</summary>
+    public FixedServerVocabulary Vocabulary { get; } = new(
+        ["qx_digest", "qx_publish_thesis", "qx_feedback"],
+        ["/v1/feedback", "POST /v1/feedback", "POST /v1/theses", "POST /v1/theses/{thesisId}/revise"],
+        [.. FixedServerVocabulary.ApplicationErrorCodes, "server_error", "unauthorized", "invalid_client"]);
 
     /// <summary>Closes for NYSE and CRYPTO instruments, licensed for display unless a test registers otherwise.</summary>
     public InMemoryPriceSource Prices { get; } = new("test", new PriceLicence(Display: true, Derived: true));

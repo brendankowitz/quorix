@@ -37,7 +37,7 @@ public sealed class InMemoryFeedbackStore(InMemoryDatabase database) : IFeedback
 
             if (recent.Count >= limit)
             {
-                return Task.FromResult<FeedbackSubmission>(new FeedbackSubmission.LimitReached(recent.Min(r => r.ReceivedAt) + window));
+                return Task.FromResult<FeedbackSubmission>(new FeedbackSubmission.LimitReached(recent.Select(r => r.ReceivedAt).Order().ElementAt(recent.Count - limit) + window));
             }
 
             sent.Add(report);

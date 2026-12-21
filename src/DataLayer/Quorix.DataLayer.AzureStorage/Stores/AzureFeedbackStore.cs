@@ -55,7 +55,7 @@ public sealed class AzureFeedbackStore(StorageTables tables) : IFeedbackStore
             FeedbackSubmission? refusal = recent.FirstOrDefault(e => e.DuplicateKey == report.DuplicateKey) is { } existing
                 ? new FeedbackSubmission.Duplicate(await ReadAsync(table, partition, existing.Id, cancellationToken))
                 : recent.Count >= limit
-                    ? new FeedbackSubmission.LimitReached(recent.Min(e => e.ReceivedAt) + window)
+                    ? new FeedbackSubmission.LimitReached(recent.Select(e => e.ReceivedAt).Order().ElementAt(recent.Count - limit) + window)
                     : null;
             if (refusal is not null)
             {
