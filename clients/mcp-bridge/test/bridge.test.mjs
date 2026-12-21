@@ -528,6 +528,18 @@ describe('TokenSource', () => {
     await many.revoke();
     assert.deepEqual(revoked.sort(), issued.slice(3).sort(), 'the four newest of seven refused tokens');
     revoked.length = 0;
+    // Four retired and a current one: all five are revoked (the current one does not push out a retired one).
+    const full = new TokenSource(credentials(), { fetchImpl: revoking, now: () => now });
+    const five = [];
+    for (let i = 0; i < 4; i++) {
+      const token = await full.get();
+      five.push(token);
+      full.invalidate(token);
+    }
+    five.push(await full.get());
+    assert.equal(await full.revoke(), true);
+    assert.deepEqual(revoked.sort(), five.sort(), 'the current token and the four retired ones');
+    revoked.length = 0;
     const late = await many.get();
     many.invalidate(late);
     now = 2_000_000;
@@ -934,6 +946,47 @@ describe('Bridge answers', () => {
     await within(Promise.all([batch, single]), 5_000, 'both answered');
     assert.equal(sent[0].length, MAX_BATCH_MESSAGES);
     assert.equal(sent[1].id, 100);
+  });
+
+  it('lets a batch\'s notifications leave their places as they finish; only its requests wait for the batch', async () => {
+    let releaseRequest;
+    const notified = [];
+    const { bridge, sent } = bridgeWith((call) => {
+      const message = JSON.parse(call.body);
+      if (message.id === undefined) {
+        notified.push(message.params.n);
+        return new Response(null, { status: 202 });
+      }
+      return new Promise((resolve) => { releaseRequest = () => resolve(json({ jsonrpc: '2.0', id: message.id, result: {} })); });
+    });
+    const members = [
+      ...Array.from({ length: 6 }, (_, n) => ({ jsonrpc: '2.0', method: 'notifications/progress', params: { n } })),
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+    ];
+    const batch = bridge.handleLine(JSON.stringify(members));
+    await within(waitFor(() => notified.length === 6 && releaseRequest, { message: 'six notifications and the request' }), 5_000, 'more notifications than their 4 places all go through');
+    // While the request is still held, a notification on its own line still finds a place.
+    await within(bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { n: 6 } })), 5_000, 'a later notification is not stuck behind the batch');
+    assert.equal(notified.length, 7);
+    releaseRequest();
+    await within(batch, 5_000, 'the batch is answered');
+    assert.deepEqual(sent, [[{ jsonrpc: '2.0', id: 1, result: {} }]]);
+  });
+
+  it('ends a batch that waits for stdout when the bridge closes, so shutdown is not held up', async () => {
+    const never = new Promise(() => {});
+    let answered = 0;
+    // stdout keeps up until both members are answered (each waits for it before reading its body and before
+    // delivering its answer to the batch), then stops: only the batch's own wait for stdout is left.
+    const { bridge, sent } = bridgeWith((call) => json({ jsonrpc: '2.0', id: JSON.parse(call.body).id, result: {} }), {
+      writable: () => (++answered > 4 ? never : undefined),
+    });
+    const batch = bridge.handleLine(JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' }]));
+    await within(waitFor(() => bridge.pending === 1, { message: 'the batch waiting for stdout' }), 5_000, 'the batch waits');
+    await bridge.close();
+    await within(batch, 1_000, 'close() ends the batch\'s wait');
+    assert.deepEqual(sent, []);
+    assert.equal(bridge.pending, 0);
   });
 
   it('delivers one answer per request: a repeated answer, in a stream or a JSON array, is dropped; other messages go through', async () => {
@@ -2692,6 +2745,27 @@ describe('the configured origin in server text', () => {
     assert.ok(warnings.length > 0);
     for (const line of warnings) {
       assert.ok(!/api\.test/i.test(line), line);
+    }
+  });
+
+  it('is redacted from a JSON-RPC error Quorix answers, in a stream or JSON, before the key advice is added', async () => {
+    for (const mode of ['sse', 'json']) {
+      const { bridge, sent } = bridgeWith((call) => {
+        const message = JSON.parse(call.body);
+        if (message.method === 'tools/list') {
+          return json({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'qx_write', inputSchema: { type: 'object' } }] } });
+        }
+        const answer = { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Failed at HTTPS://API.TEST/mcp (api.test).', data: 'opaque' } };
+        return mode === 'sse'
+          ? new Response(`event: message\ndata: ${JSON.stringify(answer)}\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+          : json(answer);
+      });
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+      await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_write', arguments: {} } }));
+      const { error } = sent.find((m) => m.id === 2);
+      assert.match(error.message, /^Failed at the QUORIX_API origin\/mcp \(the QUORIX_API origin\)\./, mode);
+      assert.ok(!/api\.test/i.test(error.message), error.message);
+      assert.match(error.message, /qxb-/, 'the key advice is still added');
     }
   });
 

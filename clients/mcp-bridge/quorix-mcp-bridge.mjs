@@ -85,8 +85,8 @@ export const MAX_OTHERS_IN_FLIGHT = 4;
 const MAX_WAITING_MESSAGES = MAX_REQUESTS_IN_FLIGHT;
 
 /**
- * The most messages one JSON-RPC batch line may hold; each is relayed as its own HTTP request, and keeps its
- * place among the requests in flight until the whole batch is answered, so a batch fits in them.
+ * The most messages one JSON-RPC batch line may hold; each is relayed as its own HTTP request. Each request in it
+ * keeps its place among the requests in flight until the whole batch is answered, so a batch fits in them.
  */
 export const MAX_BATCH_MESSAGES = MAX_REQUESTS_IN_FLIGHT;
 
@@ -728,7 +728,7 @@ export function idKey(id) {
  * `value` as JSON text in one canonical form: object members sorted by name (UTF-16 code units, as RFC 8785
  * sorts them), recursively; array order kept; numbers as the exact tokens they arrived as (parseJson). The
  * same value always gives the same text, however the host ordered its members, so the request Quorix hashes
- * for idempotency and the operation key derived from it (operationKey) do not depend on member order. Members
+ * for idempotency and the fingerprint that recognizes a repeated write (callFingerprint) do not depend on member order. Members
  * whose value has no JSON form (undefined) are left out, as JSON.stringify leaves them out. Throws RangeError
  * for nesting too deep for the stack.
  */
@@ -943,17 +943,22 @@ export class TokenSource {
   }
 
   /**
-   * Revokes the current token at the server (RFC 7009) and forgets it, so a run that ends frees its place
+   * Revokes the current token and every retired one still live at the server (RFC 7009) and forgets them, so a run that ends frees its place
    * under the agent's limit of active tokens. Best effort and bounded: any failure, an older server without
    * the endpoint included, is reported to `onFailure` and otherwise ignored. The token is never written
    * anywhere but the request body.
    */
   async revoke({ timeoutMs = REVOKE_TIMEOUT_MS, onFailure = () => {} } = {}) {
-    this.#retire(this.#token, this.#expiresAt);
-    this.#token = undefined;
+    // The current token is collected apart from the retired ones: adding it to their capped list would push
+    // out the oldest, which would then never be revoked.
     const now = this.#now();
-    const tokens = [...this.#retired].filter(([, expiresAt]) => expiresAt > now).map(([token]) => token);
+    const live = [...this.#retired];
+    if (this.#token !== undefined) {
+      live.push([this.#token, this.#expiresAt]);
+    }
+    this.#token = undefined;
     this.#retired.clear();
+    const tokens = [...new Set(live.filter(([, expiresAt]) => expiresAt > now).map(([token]) => token))];
     if (tokens.length === 0) {
       return false;
     }
@@ -1517,10 +1522,13 @@ export class Bridge {
     }
     // A batch (revisions before 2025-06-18) is answered with one array holding the answer to each request in
     // it, none for notifications. Quorix takes one message per HTTP request, so each is relayed on its own.
-    // The answers are held until the last arrives. Each member keeps its place among the requests in flight
-    // (MAX_REQUESTS_IN_FLIGHT) until then, so what a batch holds is bounded with everything else in flight.
+    // The answers are held until the last arrives. Each request in it keeps its place among the requests in
+    // flight (MAX_REQUESTS_IN_FLIGHT) until then, so what a batch holds is bounded with everything else in flight.
+    // Its wait for stdout is tracked in #active like any message's, so close() ends it: the host has stopped
+    // waiting then, and the answers are dropped as any message's are.
     const replies = [];
     const places = [];
+    const controller = new AbortController();
     try {
       await Promise.all(parsed.map((message, index) => this.#handleChecked(
         message,
@@ -1530,10 +1538,17 @@ export class Bridge {
         places,
       )));
       if (replies.length > 0) {
-        await this.#waitWritable(deadline);
+        this.#active.add(controller);
+        if (this.#closed) controller.abort();
+        await this.#waitWritable(AbortSignal.any([controller.signal, deadline]));
+        if (controller.signal.aborted) {
+          this.#log.debug('a batch was abandoned at shutdown before its answers were written.');
+          return;
+        }
         this.#send(replies);
       }
     } finally {
+      this.#active.delete(controller);
       for (const leave of places) leave();
     }
   }
@@ -1688,8 +1703,9 @@ export class Bridge {
       }
       leaveQueue?.();
       if (leavePlace !== undefined) {
-        // A batch member keeps its place until the batch is answered: the batch holds its answers until then.
-        if (places === undefined) leavePlace();
+        // A request in a batch keeps its place until the batch is answered, since the batch holds its answer
+        // until then. Notifications and responses have no answer to hold, so they leave as they finish.
+        if (places === undefined || key === undefined) leavePlace();
         else places.push(leavePlace);
       }
       release?.();
@@ -1940,6 +1956,11 @@ export class Bridge {
     const wanted = isRequest(message) ? idKey(message.id) : undefined;
     let answered = wanted === undefined;
     const deliver = (incoming) => {
+      // A JSON-RPC error's message is server text like an HTTP error's detail: the configured origin is
+      // redacted from it before anything (the key advice included) is added.
+      if (isPlainObject(incoming.error) && typeof incoming.error.message === 'string') {
+        incoming.error.message = redactOrigin(incoming.error.message, this.#credentials.origin);
+      }
       const isAnswer = wanted !== undefined && !Object.hasOwn(incoming, 'method') && Object.hasOwn(incoming, 'id') && idKey(incoming.id) === wanted;
       if (isAnswer && answered) {
         // A second response to the same request: the host has its answer, and two would contradict each other.
