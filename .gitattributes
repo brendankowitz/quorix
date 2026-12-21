@@ -13,3 +13,6 @@
 *.jpg binary
 *.ico binary
 *.parquet binary
+
+# Served byte for byte by the API with a published SHA-256: the same bytes on every platform.
+*.mjs text eol=lf

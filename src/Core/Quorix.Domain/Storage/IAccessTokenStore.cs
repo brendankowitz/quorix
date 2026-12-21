@@ -9,7 +9,8 @@ namespace Quorix.Domain.Storage;
 /// Issued access tokens, keyed by agent and token hash. Storage contract: one row per token in the
 /// agent's partition, plus one ledger row listing the expiry of each token it holds, which every insert
 /// updates in the same entity-group transaction under If-Match. Nothing here updates a token; expired
-/// rows are removed by <see cref="PurgeExpiredAsync"/>, which the issuer runs for the agent it is issuing to.
+/// rows are removed by <see cref="PurgeExpiredAsync"/>, which the issuer runs for the agent it is issuing to,
+/// and a revoked one by <see cref="TryRemoveAsync"/>, which updates the ledger in the same transaction.
 /// </summary>
 public interface IAccessTokenStore
 {
@@ -26,4 +27,10 @@ public interface IAccessTokenStore
 
     /// <summary>Deletes the agent's tokens that expired at or before <paramref name="now"/> and returns how many unexpired ones remain.</summary>
     Task<int> PurgeExpiredAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Deletes the agent's token with this hash and frees its place in the count <see cref="TryAddAsync"/>
+    /// checks, as one atomic step. False when the agent holds no token with this hash. Revocation.
+    /// </summary>
+    Task<bool> TryRemoveAsync(QxId agentId, ContentHash tokenHash, CancellationToken cancellationToken);
 }

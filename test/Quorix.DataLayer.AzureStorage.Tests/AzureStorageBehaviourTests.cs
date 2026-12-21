@@ -40,6 +40,70 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenTokensFromBeforeTheLedger_WhenOneIsRevoked_ThenTheLedgerIsSeededWithoutItAndItsPlaceIsFree()
+    {
+        // Arrange: three tokens, then the ledger removed, as for an agent whose tokens predate it.
+        AzureAccessTokenStore store = new(fixture.Tables);
+        QxId agent = Samples.NewId();
+        AccessTokenRecord[] held = [.. Enumerable.Range(0, 3).Select(_ => LegacyToken(agent))];
+        foreach (AccessTokenRecord token in held)
+        {
+            (await store.TryAddAsync(token, 3, Samples.Now, Ct)).ShouldBeTrue();
+        }
+
+        string partition = StorageKeys.ObjectPartition(agent);
+        await fixture.Tables.AccessTokens.DeleteEntityAsync(partition, AzureAccessTokenStore.LedgerRow, cancellationToken: Ct);
+
+        // Act
+        bool removed = await store.TryRemoveAsync(agent, held[0].TokenHash, Ct);
+        TableEntity? ledger = await fixture.Tables.AccessTokens.GetAsync(partition, AzureAccessTokenStore.LedgerRow, Ct);
+        bool freed = await store.TryAddAsync(LegacyToken(agent), 3, Samples.Now, Ct);
+        bool full = await store.TryAddAsync(LegacyToken(agent), 3, Samples.Now, Ct);
+
+        // Assert
+        removed.ShouldBeTrue();
+        ledger.ShouldNotBeNull("the revocation seeds the ledger");
+        ledger.GetString("e")!.Split(' ').Length.ShouldBe(2, "it counts the two tokens left, not the revoked one");
+        (freed, full).ShouldBe((true, false));
+    }
+
+    [Fact]
+    public async Task GivenTokensFromBeforeTheLedger_WhenRevocationsRaceIssuersSeedingIt_ThenNoRevokedTokenStaysCounted()
+    {
+        for (int round = 0; round < 20; round++)
+        {
+            // Arrange
+            AzureAccessTokenStore store = new(fixture.Tables);
+            QxId agent = Samples.NewId();
+            AccessTokenRecord[] held = [.. Enumerable.Range(0, 4).Select(_ => LegacyToken(agent))];
+            foreach (AccessTokenRecord token in held)
+            {
+                (await store.TryAddAsync(token, 4, Samples.Now, Ct)).ShouldBeTrue();
+            }
+
+            await fixture.Tables.AccessTokens.DeleteEntityAsync(StorageKeys.ObjectPartition(agent), AzureAccessTokenStore.LedgerRow, cancellationToken: Ct);
+
+            // Act: every held token is revoked while issuers, each seeding the missing ledger, race for the places.
+            Task<bool>[] removals = [.. held.Select(t => store.TryRemoveAsync(agent, t.TokenHash, Ct))];
+            Task<bool>[] issues = [.. Enumerable.Range(0, 8).Select(_ => store.TryAddAsync(LegacyToken(agent), 4, Samples.Now, Ct))];
+            bool[] removed = await Task.WhenAll(removals);
+            bool[] issued = await Task.WhenAll(issues);
+            int topUp = 0;
+            while (await store.TryAddAsync(LegacyToken(agent), 4, Samples.Now, Ct))
+            {
+                topUp++;
+            }
+
+            // Assert: all four places came free; a revoked token still counted would leave fewer.
+            removed.ShouldAllBe(r => r);
+            (issued.Count(i => i) + topUp).ShouldBe(4, $"round {round}");
+        }
+    }
+
+    private static AccessTokenRecord LegacyToken(QxId agent) =>
+        new(agent, Samples.Hash(Samples.Unique()), "thumbprint", Guid.NewGuid(), AccessScopes.Read, Samples.Now, Samples.Now.AddMinutes(15), "https://api.test");
+
+    [Fact]
     public async Task GivenABatchOverFourMebibytes_WhenPublishing_ThenItIsRejectedBeforeAnythingIsWritten()
     {
         // INV-12: 98 claims of ~30,000 characters fit the entity count but not the 4 MiB payload.

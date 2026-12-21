@@ -44,7 +44,7 @@ internal sealed class McpCatalog
                 Title = tool.Title,
                 ReadOnlyHint = !tool.Writes,
                 DestructiveHint = false,
-                IdempotentHint = !tool.Writes,
+                IdempotentHint = tool.IdempotentByArguments,
                 OpenWorldHint = false,
             },
         })];

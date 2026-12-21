@@ -152,6 +152,7 @@ The `quorix` resource group (Central US) holds one Azure Storage account and a C
 | `src/Hosting/Quorix.AppHost` | Aspire AppHost with the Azurite emulator, API, workers and web |
 | `src/DataLayer/Quorix.DataLayer.AzureStorage` | Table, Blob and Queue implementations |
 | `src/DataLayer/Quorix.DataLayer.InMemory` | In-memory implementations for tests and storage-free runs |
+| `clients/mcp-bridge` | Local stdio MCP bridge (Node.js, one file) that signs requests for Claude Desktop, Claude Code and Cursor; served at `/clients/quorix-mcp-bridge.mjs` |
 | `tools/Quorix.FinancialSkills.Importer` | CLI that maps a financial-skills journal onto Quorix objects |
 | `test/Quorix.*.Tests` | Test projects mirroring `src` (xunit.v3, Shouldly, NSubstitute, CsCheck) |
 | `infra/` | Bicep for Azure: one-time bootstrap (identities, access, image retention) and the runtime deployed on every commit |

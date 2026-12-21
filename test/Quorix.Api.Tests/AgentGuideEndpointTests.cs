@@ -43,7 +43,8 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         response.Content.Headers.ContentType!.ToString().ShouldBe("text/markdown; charset=utf-8");
         response.Headers.CacheControl!.Public.ShouldBeTrue();
-        response.Headers.CacheControl.MaxAge.ShouldNotBeNull();
+        response.Headers.CacheControl.NoCache.ShouldBeTrue("it prints the bridge's checksum, so every use revalidates");
+        response.Headers.CacheControl.MaxAge.ShouldBeNull();
         response.Headers.ETag.ShouldNotBeNull();
         revalidated.StatusCode.ShouldBe(HttpStatusCode.NotModified);
         text.ShouldNotContain("attacker.test");
@@ -83,6 +84,7 @@ public sealed class AgentGuideEndpointTests : IClassFixture<ApiFactory>
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         response.Content.Headers.ContentType!.ToString().ShouldBe("text/plain; charset=utf-8");
         response.Headers.CacheControl!.Public.ShouldBeTrue();
+        response.Headers.CacheControl.NoCache.ShouldBeTrue();
         text.ShouldStartWith("# Quorix");
         text.ShouldContain("(https://api.test/skill.md)");
         text.ShouldContain("(https://api.test/openapi/v1.json)");
