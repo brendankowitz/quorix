@@ -17,6 +17,9 @@ public sealed class PublicUrls(IOptions<ApiOptions> options, IHostEnvironment en
 {
     public const string TokenPath = "/v1/oauth/token";
 
+    /// <summary>Token revocation (RFC 7009); its client assertion names the token endpoint as audience.</summary>
+    public const string RevocationPath = "/v1/oauth/revoke";
+
     private readonly Uri? _base = options.Value.PublicBaseUrl;
 
     public string BaseUrl(HttpContext context)

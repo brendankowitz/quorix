@@ -61,4 +61,12 @@ public sealed class InMemoryAccessTokenStore(InMemoryDatabase database) : IAcces
             return Task.FromResult(live);
         }
     }
+
+    public Task<bool> TryRemoveAsync(QxId agentId, ContentHash tokenHash, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.AccessTokens.Remove((agentId, tokenHash)));
+        }
+    }
 }

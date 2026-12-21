@@ -22,6 +22,8 @@ public sealed class CountingAccessTokenStore(IAccessTokenStore inner) : IAccessT
     }
 
     public Task<int> PurgeExpiredAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken) => inner.PurgeExpiredAsync(agentId, now, cancellationToken);
+
+    public Task<bool> TryRemoveAsync(QxId agentId, ContentHash tokenHash, CancellationToken cancellationToken) => inner.TryRemoveAsync(agentId, tokenHash, cancellationToken);
 }
 
 /// <summary>A use-once store that counts purges asked for by the request-signature check, over a real InMemory store.</summary>

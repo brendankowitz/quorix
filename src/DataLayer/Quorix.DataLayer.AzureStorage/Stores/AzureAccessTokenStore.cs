@@ -25,6 +25,7 @@ public sealed class AzureAccessTokenStore(StorageTables tables) : IAccessTokenSt
     public const string LedgerRow = "ledger";
 
     private const int MaxAttempts = 64;
+    private const int StatusNotFound = 404;
     private const int StatusConflict = 409;
     private const int StatusPreconditionFailed = 412;
 
@@ -105,6 +106,43 @@ public sealed class AzureAccessTokenStore(StorageTables tables) : IAccessTokenSt
         }
 
         return live;
+    }
+
+    public async Task<bool> TryRemoveAsync(QxId agentId, ContentHash tokenHash, CancellationToken cancellationToken)
+    {
+        string partition = StorageKeys.ObjectPartition(agentId);
+        for (int attempt = 1; ; attempt++)
+        {
+            TableEntity? row = await _tables.AccessTokens.GetAsync(partition, tokenHash.Value, cancellationToken);
+            if (row is null)
+            {
+                return false;
+            }
+
+            // The ledger lists expiries, not tokens: one entry with this token's expiry goes (another token
+            // with the same expiry is counted the same). No ledger yet: the count is the rows themselves.
+            TableEntity? ledger = await _tables.AccessTokens.GetAsync(partition, LedgerRow, cancellationToken);
+            List<TableTransactionAction> actions = [new(TableTransactionActionType.Delete, row, row.ETag)];
+            if (ledger is not null)
+            {
+                List<long> expiries = [.. ReadLedger(ledger)];
+                expiries.Remove(Values.Long(row, "x"));
+                TableEntity updated = new(partition, LedgerRow) { ["e"] = string.Join(' ', expiries.Select(x => x.ToString(CultureInfo.InvariantCulture))) };
+                actions.Insert(0, new(TableTransactionActionType.UpdateReplace, updated, ledger.ETag));
+            }
+
+            try
+            {
+                await _tables.AccessTokens.SubmitTransactionAsync(actions, cancellationToken);
+                return true;
+            }
+            catch (TableTransactionFailedException exception) when (
+                exception.Status is StatusNotFound or StatusConflict or StatusPreconditionFailed && attempt < MaxAttempts)
+            {
+                // The ledger moved, the ledger appeared, or the row went meanwhile: read both again.
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(attempt, 20)), cancellationToken);
+            }
+        }
     }
 
     private static IEnumerable<long> ReadLedger(TableEntity ledger) =>

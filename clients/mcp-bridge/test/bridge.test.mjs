@@ -14,12 +14,14 @@ import { fileURLToPath } from 'node:url';
 import {
   Bridge,
   BRIDGE_ERROR,
+  BridgeError,
   IDEMPOTENCY_ARGUMENT,
   SseParser,
   TokenSource,
   clientAssertion,
   canonicalJson,
   contentDigest,
+  OwnError,
   describeError,
   duplicateMembers,
   envelopeProblem,
@@ -245,7 +247,11 @@ describe('configuration', () => {
     assert.equal(settings.agentId, 'ag_B');
     assert.equal(settings.keyFile, '/k.pem');
     assert.equal(settings.keyText, undefined);
-    assert.throws(() => parseArgs(['--bogus'], {}), /Unknown argument/);
+    // Never echoed: an unknown argument may be a key pasted in the wrong place.
+    for (const arg of ['--agent-key=SECRETVALUE', 'SECRETVALUE', '--bogus']) {
+      assert.throws(() => parseArgs([arg], {}), (error) => error.message === 'An argument is not one the bridge knows; run with --help.');
+    }
+    assert.throws(() => parseOrigin('not a url SECRETVALUE'), (error) => !error.message.includes('SECRETVALUE'));
     assert.throws(() => parseArgs(['--api'], {}), /needs a value/);
   });
 });
@@ -334,6 +340,55 @@ describe('TokenSource', () => {
     const first = await tokens.get();
     tokens.invalidate(first);
     await assert.rejects(tokens.get(), /unexpired tokens/);
+  });
+
+  it('counts the token\'s lifetime from before its request was sent, however slow the answer', async () => {
+    let now = 1_000;
+    const { fetchImpl } = fakeFetch(() => assert.fail(), {
+      tokenAnswers: [() => { now += 20_000; return json({ access_token: 'qxat.slow', expires_in: 900 }); }],
+    });
+    const tokens = new TokenSource(credentials(), { fetchImpl, now: () => now });
+    await tokens.get();
+    assert.equal(tokens.expiresAt, 1_000 + 900_000);
+  });
+
+  it('stops a caller\'s wait when its signal aborts, without ending the shared request; cancelPending ends that', async () => {
+    let tokenSignal;
+    const { fetchImpl } = fakeFetch(() => assert.fail(), { tokenAnswers: [(call) => { tokenSignal = call.signal; return never(call); }] });
+    const tokens = new TokenSource(credentials(), { fetchImpl });
+    const cancelled = new AbortController();
+    const mine = tokens.get(cancelled.signal);
+    const theirs = tokens.get();
+    while (!tokenSignal) await tick();
+    cancelled.abort();
+    await assert.rejects(mine, (error) => error instanceof BridgeError && error.sent === false && /cancelled before it was sent/.test(error.message));
+    assert.equal(tokenSignal.aborted, false, 'the other caller still waits for it');
+    tokens.cancelPending();
+    await assert.rejects(theirs, /cancelled at shutdown/);
+    assert.ok(tokenSignal.aborted);
+  });
+
+  it('revokes its token with a fresh client assertion, best effort, and forgets it', async () => {
+    const failures = [];
+    const { fetchImpl, calls } = fakeFetch(() => assert.fail());
+    const revoking = async (url, init) => (url === `${ORIGIN}/v1/oauth/revoke` ? (calls.push({ url, body: init.body, signal: init.signal }), new Response(null, { status: 200 })) : fetchImpl(url, init));
+    const tokens = new TokenSource(credentials(), { fetchImpl: revoking });
+    assert.equal(await tokens.revoke(), false, 'no token, no request');
+    assert.equal(calls.length, 0);
+    await tokens.get();
+    assert.equal(await tokens.revoke({ onFailure: (text) => failures.push(text) }), true);
+    const form = new URLSearchParams(calls.at(-1).body);
+    assert.equal(form.get('token'), 'qxat.token-1');
+    assert.equal(form.get('token_type_hint'), 'access_token');
+    const claims = JSON.parse(Buffer.from(form.get('client_assertion').split('.')[1], 'base64url'));
+    assert.equal(claims.aud, `${ORIGIN}/v1/oauth/token`);
+    assert.equal(tokens.peek(), undefined, 'a revoked token is never used again');
+    assert.deepEqual(failures, []);
+
+    const old = new TokenSource(credentials(), { fetchImpl: async (url, init) => (url.endsWith('/revoke') ? new Response('{"title":"qxat.leak"}', { status: 404 }) : fetchImpl(url, init)) });
+    await old.get();
+    assert.equal(await old.revoke({ onFailure: (text) => failures.push(text) }), false);
+    assert.deepEqual(failures, ['token revocation answered 404.'], 'an older server without the endpoint is no error, and its body is not repeated');
   });
 
   it('never reuses a token invalidated while its renewal was being refused', async () => {
@@ -688,6 +743,86 @@ describe('Bridge answers', () => {
     assert.match(sent[0].error.message, /401 signature_invalid/);
   });
 
+  it('drops every token refused with a bearer 401, the resend\'s too, and answers with the final response intact', async () => {
+    let posts = 0;
+    const { bridge, sent, mcpCalls } = bridgeWith((call) => {
+      posts++;
+      if (posts <= 2) {
+        return new Response(JSON.stringify({ status: 401, detail: `refused ${posts}` }), { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"', 'content-type': 'application/problem+json' } });
+      }
+      return json({ jsonrpc: '2.0', id: JSON.parse(call.body).id, result: {} });
+    });
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
+    assert.deepEqual(mcpCalls().map((c) => c.headers.Authorization), ['Bearer qxat.token-1', 'Bearer qxat.token-2', 'Bearer qxat.token-3']);
+    assert.match(sent[0].error.message, /401.*refused 2/, 'the second refusal is the answer, body and all');
+    assert.deepEqual(sent[1].result, {});
+  });
+
+  it('drops both tokens the GET stream is refused with', async () => {
+    let gets = 0;
+    const { bridge, calls } = bridgeWith((call) => {
+      if (call.method === 'GET') {
+        gets++;
+        return new Response(null, { status: 401, headers: { 'www-authenticate': 'Bearer' } });
+      }
+      return JSON.parse(call.body).method === 'initialize' ? json(initResult) : json({ jsonrpc: '2.0', id: JSON.parse(call.body).id, result: {} });
+    });
+    await bridge.handleLine(JSON.stringify(init));
+    while (gets < 2) await tick();
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
+    await bridge.close();
+    const tokenOf = (c) => c.headers?.Authorization;
+    assert.deepEqual(calls.filter((c) => c.method === 'GET').map(tokenOf), ['Bearer qxat.token-1', 'Bearer qxat.token-2']);
+    assert.equal(tokenOf(calls.filter((c) => c.url.endsWith('/mcp') && c.method === 'POST').at(-1)), 'Bearer qxat.token-3');
+  });
+
+  it('gets a cancelled request out of a stalled token wait at once, and close() ends the shared token request', async () => {
+    let tokenSignal;
+    const { bridge, sent } = bridgeWith((call) => (JSON.parse(call.body).method === 'notifications/cancelled' ? new Response(null, { status: 202 }) : assert.fail('nothing else is sent')), {
+      tokenAnswers: [(call) => { tokenSignal = call.signal; return never(call); }],
+    });
+    const waiting = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const other = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
+    while (!tokenSignal) await tick();
+    bridge.handleMessage({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } });
+    await waiting;
+    assert.equal(tokenSignal.aborted, false);
+    await bridge.close();
+    await other;
+    assert.ok(tokenSignal.aborted, 'shutdown aborts the token request itself');
+    assert.deepEqual(sent, [], 'cancelled and abandoned requests get no answer');
+  });
+
+  it('never repeats the host\'s own text in a log line or an error message', async () => {
+    const secret = 'SECRETqxatVALUE';
+    const logged = [];
+    const sent = [];
+    const fake = fakeFetch((call) => {
+      const message = JSON.parse(call.body);
+      return new Response(JSON.stringify({ status: 400, detail: 'Invalid arguments.' }), { status: 400, headers: { 'content-type': 'application/problem+json' } });
+    });
+    const creds = credentials();
+    const log = { info: (t) => logged.push(t), warn: (t) => logged.push(t), debug: (t) => logged.push(t) };
+    const bridge = new Bridge({ credentials: creds, tokens: new TokenSource(creds, { fetchImpl: fake.fetchImpl, log }), send: (m) => sent.push(JSON.parse(JSON.stringify(m))), log, fetchImpl: fake.fetchImpl });
+    const lines = [
+      `{"jsonrpc":"2.0","id":"${secret}","method":"${secret}/x"}`,
+      `{"jsonrpc":"2.0","method":"${secret}"}`,
+      `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"${secret}","arguments":{"${secret}":1,"${secret}":2}}}`,
+      `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"t","arguments":{"idempotency_key":" ${secret}"}}}`,
+      `{"jsonrpc":"2.0","id":5,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"${secret} x"}}}`,
+      `{"jsonrpc":"2.0","id":6,"method":5,"params":"${secret}"}`,
+      `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"${secret}","arguments":[]}}`,
+      `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"${secret}","arguments":{"a":1}}}`,
+    ];
+    for (const line of lines) await bridge.handleLine(line);
+    assert.ok(logged.length > 0);
+    assert.ok(!logged.join('\n').includes(secret), logged.join('\n'));
+    for (const reply of sent) {
+      assert.ok(!JSON.stringify(reply.error ?? {}).includes(secret), JSON.stringify(reply));
+    }
+  });
+
   it('answers a batch with one array of the requests\' answers, none for notifications, and refuses an empty batch', async () => {
     const { bridge, sent } = bridgeWith((call) => {
       const message = JSON.parse(call.body);
@@ -1020,8 +1155,8 @@ describe('Bridge malformed input', () => {
     for (const line of lines) await bridge.handleLine(line);
     assert.equal(calls.length, 0, 'no token is taken and nothing is signed');
     assert.deepEqual(sent.map((m) => [m.id, m.error.code]), [[1, -32602], [2, -32602], [3, -32600], [4, -32600], [null, -32600]]);
-    assert.match(sent[0].error.message, /repeats a member name \("params"\."arguments"\."qty"\)/);
-    assert.match(sent[1].error.message, /"legs"\.0\."side"/, 'names compare after escapes are decoded');
+    assert.match(sent[0].error.message, /repeats a member name \(at depth 3, inside the tool arguments\)/);
+    assert.match(sent[1].error.message, /at depth 5/, 'names compare after escapes are decoded');
 
     // In a batch only the message with the repeat is refused.
     await bridge.handleLine('[{"jsonrpc":"2.0","id":7,"method":"tools/list"},{"jsonrpc":"2.0","id":8,"method":"tools/list","params":{"a":1,"a":2}}]');
@@ -1055,10 +1190,12 @@ describe('Bridge malformed input', () => {
 
   it('describes anything thrown without throwing itself', () => {
     const hostile = { get message() { throw new Error('no'); }, toString() { throw new Error('no'); } };
-    assert.equal(describeError(new Error('boom')), 'boom');
-    assert.equal(describeError(undefined), 'undefined');
-    assert.equal(describeError(Object.create(null)), 'unknown error');
-    assert.equal(describeError(hostile), 'unknown error');
+    assert.equal(describeError(new OwnError('boom')), 'boom', 'the bridge\'s own text is repeated');
+    assert.equal(describeError(new Error('Unexpected token, "qxat.secret" is not valid JSON')), 'unexpected Error', 'any other text is not');
+    assert.equal(describeError(new TypeError('Headers.append: "a\\r\\nb" is an invalid header value.')), 'unexpected TypeError');
+    assert.equal(describeError(undefined), 'unexpected undefined');
+    assert.equal(describeError(Object.create(null)), 'unexpected object');
+    assert.equal(describeError(hostile), 'unexpected object');
   });
 });
 
@@ -1079,16 +1216,21 @@ function run(args, env, stdin) {
 }
 
 /** A local Quorix for the script: a token, 405 on GET, and `answer(message)` for every POST to /mcp. */
-async function localQuorix(answer) {
+async function localQuorix(answer, { stallToken = false } = {}) {
   const seen = [];
+  const revoked = [];
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (d) => { body += d; });
     req.on('end', () => {
       seen.push({ method: req.method, url: req.url, headers: req.headers });
       if (req.url === '/v1/oauth/token') {
+        if (stallToken) return; // never answers
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ access_token: 'qxat.secret-token', token_type: 'Bearer', expires_in: 900 }));
+      } else if (req.url === '/v1/oauth/revoke') {
+        revoked.push(new URLSearchParams(body));
+        res.writeHead(200).end();
       } else if (req.method === 'GET') {
         res.writeHead(405).end();
       } else {
@@ -1098,7 +1240,7 @@ async function localQuorix(answer) {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const env = { QUORIX_API: `http://127.0.0.1:${server.address().port}`, QUORIX_AGENT_ID: 'ag_0000000000000', QUORIX_AGENT_KEY: vector.private_key };
-  return { seen, env, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
+  return { seen, revoked, env, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
 }
 
 describe('the script', () => {
@@ -1191,6 +1333,69 @@ describe('the script', () => {
     }
   });
 
+  it('exits promptly on SIGTERM while a token request is stalled', async () => {
+    const quorix = await localQuorix(() => assert.fail('no token, so nothing is sent'), { stallToken: true });
+    try {
+      const child = spawn(process.execPath, [script], { env: { PATH: process.env.PATH, ...quorix.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stdout = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+      // stdin closes with a request waiting for the stalled token: the drain would wait out its 30 s timeout.
+      child.stdin.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n`);
+      while (!quorix.seen.some((s) => s.url === '/v1/oauth/token')) await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const started = Date.now();
+      child.kill('SIGTERM');
+      assert.equal(await exited, 0);
+      assert.ok(Date.now() - started < 3_000, `exited after ${Date.now() - started} ms`);
+      assert.equal(stdout, '');
+    } finally {
+      await quorix.close();
+    }
+  });
+
+  it('waits for a host that reads its answers late, with no forced exit, after stdin closes', { timeout: 30_000 }, async () => {
+    const quorix = await localQuorix((message, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'y'.repeat(65_536) }] } }));
+    });
+    try {
+      const child = spawn(process.execPath, [script], { env: { PATH: process.env.PATH, ...quorix.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stdout = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.stdout.pause();
+      const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+      child.stdin.end(`${Array.from({ length: 4 }, (_, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list' })).join('\n')}\n`);
+      // Longer than every bound the bridge used to put on this (5 s, then 5 s more).
+      await new Promise((resolve) => setTimeout(resolve, 11_000));
+      child.stdout.resume();
+      assert.equal(await exited, 0);
+      assert.equal(stdout.trimEnd().split('\n').map((line) => JSON.parse(line)).length, 4);
+      assert.equal(quorix.revoked.length, 1, 'and it revokes its token once everything is out');
+    } finally {
+      await quorix.close();
+    }
+  });
+
+  it('--check revokes the token it took', async () => {
+    const quorix = await localQuorix((message, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const result = message.method === 'initialize'
+        ? { protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'quorix', version: '1' } }
+        : { tools: [{ name: 'qx_whoami' }] };
+      res.end(message.id === undefined ? '' : JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+    });
+    try {
+      const { code, stdout, stderr } = await run(['--check'], quorix.env);
+      assert.equal(code, 0, stderr);
+      assert.match(stdout, /OK: the bridge can reach Quorix/);
+      assert.equal(quorix.revoked.length, 1);
+      assert.equal(quorix.revoked[0].get('token'), 'qxat.secret-token');
+    } finally {
+      await quorix.close();
+    }
+  });
+
   it('serves stdio against a local server: protocol on stdout only, and no secret in the log', async () => {
     const seen = [];
     const server = http.createServer((req, res) => {
@@ -1201,6 +1406,9 @@ describe('the script', () => {
         if (req.url === '/v1/oauth/token') {
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ access_token: 'qxat.secret-token', token_type: 'Bearer', expires_in: 900 }));
+        } else if (req.url === '/v1/oauth/revoke') {
+          seen.at(-1).form = new URLSearchParams(body);
+          res.writeHead(200).end();
         } else if (req.method === 'GET') {
           res.writeHead(405).end();
         } else {
@@ -1231,6 +1439,11 @@ describe('the script', () => {
       for (const post of posts) {
         assert.ok(post.headers.signature && post.headers['signature-input'] && post.headers['content-digest'] && post.headers['idempotency-key']);
       }
+      // On exit the token is revoked (RFC 7009), authenticated with a fresh client assertion.
+      const revocation = seen.find((s) => s.url === '/v1/oauth/revoke');
+      assert.equal(revocation.form.get('token'), 'qxat.secret-token');
+      assert.equal(revocation.form.get('client_assertion_type'), 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer');
+      assert.equal(seen.at(-1).url, '/v1/oauth/revoke', 'revocation is the last request');
     } finally {
       server.close();
     }

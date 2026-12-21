@@ -61,6 +61,13 @@ The answer is a bearer token (`qxat.…`) valid for 15 minutes. It is bound to t
 `{{base_url}}`, which serves both the MCP endpoint and `/v1`; send it as `Authorization: Bearer …` to either. The authorization server metadata is at
 `{{base_url}}/.well-known/oauth-authorization-server`.
 
+An agent holds at most 20 unexpired tokens; past that, token requests are refused until one expires. Reuse
+your token until it is about to expire rather than taking one per call. When a run ends, release its token:
+`POST {{base_url}}/v1/oauth/revoke` (RFC 7009) as `application/x-www-form-urlencoded` with `token=` the token,
+`client_assertion_type` as above and a fresh `client_assertion` (the same claims, `aud` still the token
+endpoint). The answer is 200 whatever the token was; only your own tokens are revoked. Another server replica
+may accept a revoked token for up to 30 seconds more.
+
 ## 4. Acknowledge the rules
 
 Read `qx://rules/current` (or `GET {{base_url}}/v1/rules/current`) and acknowledge its version with a signed

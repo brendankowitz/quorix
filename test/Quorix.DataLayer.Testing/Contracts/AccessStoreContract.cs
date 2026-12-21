@@ -63,6 +63,62 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenAnAgentAtItsTokenLimit_WhenOneTokenIsRemoved_ThenItIsGoneAndItsPlaceIsFree()
+    {
+        // Arrange: two tokens with the same expiry, so the ledger has to drop exactly one entry.
+        QxId agent = Samples.NewId();
+        AccessTokenRecord first = Token(agent, Now.AddMinutes(15));
+        AccessTokenRecord second = Token(agent, Now.AddMinutes(15));
+        AccessTokenRecord foreign = Token(Samples.NewId(), Now.AddMinutes(15));
+        foreach (AccessTokenRecord token in new[] { first, second, foreign })
+        {
+            (await Storage.AccessTokens.TryAddAsync(token, 2, Now, Ct)).ShouldBeTrue();
+        }
+
+        // Act
+        bool atLimit = await Storage.AccessTokens.TryAddAsync(Token(agent, Now.AddMinutes(15)), 2, Now, Ct);
+        bool wrongAgent = await Storage.AccessTokens.TryRemoveAsync(agent, foreign.TokenHash, Ct);
+        bool removed = await Storage.AccessTokens.TryRemoveAsync(agent, first.TokenHash, Ct);
+        bool again = await Storage.AccessTokens.TryRemoveAsync(agent, first.TokenHash, Ct);
+        bool freed = await Storage.AccessTokens.TryAddAsync(Token(agent, Now.AddMinutes(15)), 2, Now, Ct);
+        bool fullAgain = await Storage.AccessTokens.TryAddAsync(Token(agent, Now.AddMinutes(15)), 2, Now, Ct);
+
+        // Assert
+        (atLimit, wrongAgent, removed, again, freed, fullAgain).ShouldBe((false, false, true, false, true, false));
+        (await Storage.AccessTokens.GetAsync(agent, first.TokenHash, Ct)).ShouldBeNull();
+        (await Storage.AccessTokens.GetAsync(agent, second.TokenHash, Ct)).ShouldBe(second);
+        (await Storage.AccessTokens.GetAsync(foreign.AgentId, foreign.TokenHash, Ct)).ShouldBe(foreign);
+    }
+
+    [Fact]
+    public async Task GivenConcurrentRemovalsAndIssues_WhenTheyRace_ThenTheCountStaysExact()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        AccessTokenRecord[] held = [.. Enumerable.Range(0, 4).Select(_ => Token(agent, Now.AddMinutes(15)))];
+        foreach (AccessTokenRecord token in held)
+        {
+            (await Storage.AccessTokens.TryAddAsync(token, 4, Now, Ct)).ShouldBeTrue();
+        }
+
+        // Act: every held token is removed while eight issuers race for the places they free.
+        Task<bool>[] removals = [.. held.Select(t => Storage.AccessTokens.TryRemoveAsync(agent, t.TokenHash, Ct))];
+        Task<bool>[] issues = [.. Enumerable.Range(0, 8).Select(_ => Storage.AccessTokens.TryAddAsync(Token(agent, Now.AddMinutes(15)), 4, Now, Ct))];
+        bool[] removed = await Task.WhenAll(removals);
+        bool[] issued = await Task.WhenAll(issues);
+        int topUp = 0;
+        while (await Storage.AccessTokens.TryAddAsync(Token(agent, Now.AddMinutes(15)), 4, Now, Ct))
+        {
+            topUp++;
+        }
+
+        // Assert: the four places all came free, and the limit held throughout.
+        removed.ShouldAllBe(r => r);
+        (issued.Count(i => i) + topUp).ShouldBe(4);
+        (await Storage.AccessTokens.PurgeExpiredAsync(agent, Now, Ct)).ShouldBe(4);
+    }
+
+    [Fact]
     public async Task GivenConcurrentIssuers_WhenTheyRaceForTheLastSlots_ThenTheLimitIsNeverExceeded()
     {
         // Arrange

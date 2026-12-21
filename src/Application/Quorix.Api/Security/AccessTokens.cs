@@ -17,6 +17,7 @@ namespace Quorix.Api.Security;
 /// table does not yield usable tokens. The agent ID in the token only picks the storage partition; the
 /// hash is what authenticates. Lookups are cached briefly per replica; revocation is enforced by the
 /// caller re-reading the agent on every request (the key must still be present and the agent not banned).
+/// An agent may also revoke one of its own tokens (<see cref="RevokeAsync"/>, RFC 7009), which frees its place.
 /// </summary>
 public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvider) : IDisposable
 {
@@ -90,6 +91,26 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
         }
 
         return record is not null && record.AgentId == agentId && record.ExpiresAt > timeProvider.GetUtcNow() ? record : null;
+    }
+
+    /// <summary>
+    /// Revokes <paramref name="token"/> if it is <paramref name="agentId"/>'s: deletes it and frees its place
+    /// under <see cref="MaxActivePerAgent"/>. False for a malformed token, another agent's or an unknown one.
+    /// This replica refuses it at once; another replica that looked it up in the last 30 seconds may still
+    /// accept it until its cache entry lapses.
+    /// </summary>
+    public async Task<bool> RevokeAsync(string token, QxId agentId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        if (!TryParse(token, out QxId owner) || owner != agentId)
+        {
+            return false;
+        }
+
+        ContentHash hash = Hash(token);
+        bool removed = await store.TryRemoveAsync(agentId, hash, cancellationToken);
+        Remember(hash, null, CacheFor);
+        return removed;
     }
 
     public void Dispose() => _cache.Dispose();

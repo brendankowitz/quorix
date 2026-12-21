@@ -67,6 +67,9 @@ public sealed class AccessTokenIssuanceTests
             return live;
         }
 
+        public Task<bool> TryRemoveAsync(QxId agentId, ContentHash tokenHash, CancellationToken cancellationToken) =>
+            inner.TryRemoveAsync(agentId, tokenHash, cancellationToken);
+
         public void Dispose() => _barrier.Dispose();
     }
 }

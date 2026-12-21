@@ -12,6 +12,8 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using NSec.Cryptography;
 using Quorix.Api.Tests.Infrastructure;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Tests.Clients;
 
@@ -102,6 +104,10 @@ public sealed class McpBridgeEndToEndTests
         });
         (int statelessExitCode, string statelessStderr) = await stateless.CloseAsync();
 
+        // Every run revoked its token on the way out (--ack-rules, --check and both sessions): none is left
+        // holding a place under the agent's limit of active tokens.
+        int liveTokens = await factory.Services.GetRequiredService<IAccessTokenStore>().PurgeExpiredAsync(NodeRef.Parse(agent.AgentId).Id, DateTimeOffset.UtcNow, Ct);
+
         // Assert
         ackCode.ShouldBe(0, ackErr);
         ackOut.ShouldContain($"Acknowledged rules version {ApiFactory.RulesVersion}");
@@ -127,6 +133,7 @@ public sealed class McpBridgeEndToEndTests
         ((bool?)repeated["replayed"] ?? false).ShouldBeTrue(repeatedLatest.ToJsonString());
         ((string)repeated["data"]!["node"]!).ShouldBe((string)proposedLatest["result"]!["structuredContent"]!["data"]!["node"]!, "an identical call is the same operation");
         statelessExitCode.ShouldBe(0, statelessStderr);
+        liveTokens.ShouldBe(0, "each bridge run revokes its own token");
         stderr.ShouldNotContain(environment["QUORIX_AGENT_KEY"]);
         stderr.ShouldNotContain("qxat.");
     }

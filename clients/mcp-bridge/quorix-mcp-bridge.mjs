@@ -30,6 +30,7 @@ export const DEFAULT_API = 'https://api.quorix.markets';
 export const CHECK_PROTOCOL_VERSION = '2025-11-25';
 
 const TOKEN_PATH = '/v1/oauth/token';
+const REVOKE_PATH = '/v1/oauth/revoke';
 const MCP_PATH = '/mcp';
 const JWT_BEARER = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 
@@ -47,6 +48,9 @@ const TOKEN_MIN_LIFE_MS = 5_000;
 /** The backoff between renewals refused while the current token still works. */
 const TOKEN_RETRY_MIN_MS = 5_000;
 const TOKEN_RETRY_MAX_MS = 30_000;
+
+/** How long a run's last token revocation may take before the bridge exits without it. */
+const REVOKE_TIMEOUT_MS = 2_000;
 
 /** A whole POST, streamed answer included. Longer than the server's own write deadline. */
 const POST_TIMEOUT_MS = 300_000;
@@ -107,10 +111,10 @@ export function loadPrivateKey(text) {
       seed.fill(0);
     }
   } catch {
-    throw new Error('The agent key must be an Ed25519 private key: a PKCS#8 PEM, or the raw 32-byte key in base64url.');
+    throw new OwnError('The agent key must be an Ed25519 private key: a PKCS#8 PEM, or the raw 32-byte key in base64url.');
   }
   if (key.asymmetricKeyType !== 'ed25519') {
-    throw new Error('The agent key must be an Ed25519 private key.');
+    throw new OwnError('The agent key must be an Ed25519 private key.');
   }
   return key;
 }
@@ -293,16 +297,16 @@ export function parseOrigin(api) {
   try {
     url = new URL(api);
   } catch {
-    throw new Error(`QUORIX_API is not a URL: ${api}`);
+    throw new OwnError('QUORIX_API is not a URL.');
   }
   if (url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) {
-    throw new Error('QUORIX_API must be the origin only, such as https://api.quorix.markets (no path, query or credentials).');
+    throw new OwnError('QUORIX_API must be the origin only, such as https://api.quorix.markets (no path, query or credentials).');
   }
   if (url.protocol === 'http:' && !LOOPBACK.test(url.hostname)) {
-    throw new Error('QUORIX_API must use https; plain http is accepted for localhost only.');
+    throw new OwnError('QUORIX_API must use https; plain http is accepted for localhost only.');
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new Error('QUORIX_API must be an https URL.');
+    throw new OwnError('QUORIX_API must be an https URL.');
   }
   return url.origin;
 }
@@ -349,14 +353,14 @@ export function parseArgs(argv, env) {
     } else if (options[name]) {
       const value = eq > 0 ? arg.slice(eq + 1) : argv[++i];
       if (value === undefined || value === '') {
-        throw new Error(`${name} needs a value.`);
+        throw new OwnError(`${name} needs a value.`);
       }
       settings[options[name]] = value;
       if (name === '--key-file') {
         settings.keyText = undefined;
       }
     } else {
-      throw new Error(`Unknown argument ${arg}; run with --help.`);
+      throw new OwnError('An argument is not one the bridge knows; run with --help.');
     }
   }
   return settings;
@@ -366,25 +370,25 @@ export function parseArgs(argv, env) {
 export function loadCredentials(settings, warn = () => {}) {
   const origin = parseOrigin(settings.api);
   if (!settings.agentId || !/^ag_[0-9A-Za-z]+$/.test(settings.agentId)) {
-    throw new Error('Set QUORIX_AGENT_ID (or --agent-id) to the ag_... agent ID that registration returned.');
+    throw new OwnError('Set QUORIX_AGENT_ID (or --agent-id) to the ag_... agent ID that registration returned.');
   }
   let text;
   if (settings.keyFile) {
     try {
       text = fs.readFileSync(settings.keyFile, 'utf8');
     } catch (error) {
-      throw new Error(`Cannot read the key file ${settings.keyFile}: ${error.code ?? 'unreadable'}.`);
+      throw new OwnError(`Cannot read the key file (QUORIX_AGENT_KEY_FILE or --key-file): ${/^E[A-Z]+$/.test(error?.code ?? '') ? error.code : 'unreadable'}.`);
     }
     if (process.platform !== 'win32') {
       const mode = fs.statSync(settings.keyFile).mode;
       if ((mode & 0o077) !== 0) {
-        warn(`the key file ${settings.keyFile} is readable by other users; chmod 600 it.`);
+        warn('the key file is readable by other users; chmod 600 it.');
       }
     }
   } else if (settings.keyText) {
     text = settings.keyText;
   } else {
-    throw new Error('Set QUORIX_AGENT_KEY_FILE (or --key-file) to the agent\'s Ed25519 private key, or QUORIX_AGENT_KEY to the raw key in base64url.');
+    throw new OwnError('Set QUORIX_AGENT_KEY_FILE (or --key-file) to the agent\'s Ed25519 private key, or QUORIX_AGENT_KEY to the raw key in base64url.');
   }
   const privateKey = loadPrivateKey(text);
   return { origin, agentId: settings.agentId, privateKey, keyId: thumbprint(rawPublicKey(privateKey)), scope: settings.scope };
@@ -395,11 +399,18 @@ export function loadCredentials(settings, warn = () => {}) {
 // ---------------------------------------------------------------------------------------------------------
 
 /**
+ * An error whose message the bridge wrote itself: fixed text, configuration names, HTTP statuses and the
+ * server's own sentences, never text from the host or from the operator's settings. Only these messages are
+ * logged or answered as they are; anything else thrown is described by its type alone (describeError).
+ */
+export class OwnError extends Error {}
+
+/**
  * An error the bridge reports to the host as a JSON-RPC error (`code`, by default BRIDGE_ERROR). `sent` is
  * false only for a failure known to come before the request was sent (no token, a malformed argument); any
  * other failure may follow a write that committed, so a write tool's error then names its operation key.
  */
-export class BridgeError extends Error {
+export class BridgeError extends OwnError {
   constructor(message, data, { sent = true, code = undefined } = {}) {
     super(message);
     this.data = data;
@@ -549,11 +560,18 @@ export function envelopeProblem(message) {
   return undefined;
 }
 
-/** An error's message as text, for a log line, whatever was thrown: never throws itself. */
+/**
+ * What a log line or an error answer may say about anything thrown: an OwnError's message, which the bridge
+ * wrote, or else only the error's type. Other messages can quote input (a JSON parse error quotes the text,
+ * a header error the value), so they are never repeated. Never throws.
+ */
 export function describeError(error) {
   try {
-    const text = error instanceof Error ? error.message : String(error);
-    return text === '' ? 'unknown error' : text;
+    if (error instanceof OwnError) {
+      return error.message === '' ? 'unknown error' : error.message;
+    }
+    const name = error instanceof Error ? error.name : typeof error;
+    return /^[A-Za-z]{1,40}$/.test(name) ? `unexpected ${name}` : 'unknown error';
   } catch {
     return 'unknown error';
   }
@@ -599,6 +617,7 @@ export class TokenSource {
   #pending = undefined;
   #retryAt = 0;
   #backoff = TOKEN_RETRY_MIN_MS;
+  #fetchController = undefined;
 
   constructor(credentials, { fetchImpl = fetch, now = Date.now, log = undefined } = {}) {
     this.#credentials = credentials;
@@ -611,15 +630,72 @@ export class TokenSource {
     return this.#expiresAt;
   }
 
-  async get() {
+  /**
+   * The token to send. `signal` ends this caller's wait (rejecting with a BridgeError that says nothing was
+   * sent) without ending the shared fetch other callers may be waiting on; cancelPending() ends that.
+   */
+  async get(signal) {
     const now = this.#now();
     if (this.#token && (this.#expiresAt - now > RENEW_BEFORE_MS || (now < this.#retryAt && this.#usable(now)))) {
       return this.#token;
     }
-    this.#pending ??= this.#renew().finally(() => {
-      this.#pending = undefined;
-    });
-    return this.#pending;
+    if (this.#pending === undefined) {
+      this.#fetchController = new AbortController();
+      this.#pending = this.#renew(this.#fetchController.signal).finally(() => {
+        this.#pending = undefined;
+      });
+    }
+    return signal === undefined ? this.#pending : untilAborted(this.#pending, signal);
+  }
+
+  /** The current token if it can still be sent, without taking a new one; undefined otherwise. */
+  peek() {
+    return this.#usable(this.#now()) ? this.#token : undefined;
+  }
+
+  /** Aborts the token request in flight, if any (shutdown): its waiters get its failure at once. */
+  cancelPending() {
+    this.#fetchController?.abort();
+  }
+
+  /**
+   * Revokes the current token at the server (RFC 7009) and forgets it, so a run that ends frees its place
+   * under the agent's limit of active tokens. Best effort and bounded: any failure, an older server without
+   * the endpoint included, is reported to `onFailure` and otherwise ignored. The token is never written
+   * anywhere but the request body.
+   */
+  async revoke({ timeoutMs = REVOKE_TIMEOUT_MS, onFailure = () => {} } = {}) {
+    const token = this.#token;
+    this.#token = undefined;
+    if (token === undefined || this.#expiresAt <= this.#now()) {
+      return false;
+    }
+    const { origin, agentId, privateKey, keyId } = this.#credentials;
+    try {
+      const form = new URLSearchParams({
+        token,
+        token_type_hint: 'access_token',
+        client_assertion_type: JWT_BEARER,
+        // RFC 7523: the assertion names the authorization server's token endpoint as its audience.
+        client_assertion: clientAssertion({ privateKey, keyId, agentId, audience: origin + TOKEN_PATH }),
+      });
+      const response = await this.#fetch(origin + REVOKE_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+        body: form.toString(),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      await discard(response);
+      if (!response.ok) {
+        onFailure(`token revocation answered ${response.status}.`);
+        return false;
+      }
+      return true;
+    } catch (error) {
+      onFailure(`token revocation failed: ${reason(error)}.`);
+      return false;
+    }
   }
 
   invalidate(token) {
@@ -633,10 +709,10 @@ export class TokenSource {
     return this.#token !== undefined && this.#expiresAt - now > TOKEN_MIN_LIFE_MS;
   }
 
-  async #renew() {
+  async #renew(signal) {
     const current = this.#token;
     try {
-      const token = await this.#take();
+      const token = await this.#take(signal);
       this.#retryAt = 0;
       this.#backoff = TOKEN_RETRY_MIN_MS;
       return token;
@@ -646,6 +722,10 @@ export class TokenSource {
       if (current === undefined || this.#token !== current || !this.#usable(now)) {
         throw error;
       }
+      if (signal?.aborted) {
+        // Cancelled at shutdown, not refused: no backoff to arm and nothing to warn about.
+        return current;
+      }
       this.#retryAt = now + this.#backoff;
       this.#log?.warn(`token renewal refused; keeping the current token for ${Math.round((this.#expiresAt - now) / 1000)} s more and trying again in ${this.#backoff / 1000} s: ${describeError(error)}`);
       this.#backoff = Math.min(this.#backoff * 2, TOKEN_RETRY_MAX_MS);
@@ -653,7 +733,7 @@ export class TokenSource {
     }
   }
 
-  async #take() {
+  async #take(signal) {
     const { origin, agentId, privateKey, keyId, scope } = this.#credentials;
     const form = new URLSearchParams({
       grant_type: 'client_credentials',
@@ -663,19 +743,25 @@ export class TokenSource {
     if (scope) {
       form.set('scope', scope);
     }
+    // The server starts the token's lifetime when it issues it, which is after this: counting from before the
+    // request makes the bridge's idea of the expiry early, never late, however slow the answer.
+    const sentAt = this.#now();
+    const timeout = AbortSignal.timeout(TOKEN_TIMEOUT_MS);
     let response;
+    let text;
     try {
       response = await this.#fetch(origin + TOKEN_PATH, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
         body: form.toString(),
         redirect: 'manual',
-        signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
+        signal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]),
       });
+      text = await response.text();
     } catch (error) {
-      throw new BridgeError(`Cannot reach the Quorix token endpoint at ${origin}${TOKEN_PATH}: ${reason(error)}.`, undefined, { sent: false });
+      const why = signal?.aborted ? 'cancelled at shutdown' : reason(error);
+      throw new BridgeError(`Cannot reach the Quorix token endpoint at ${origin}${TOKEN_PATH}: ${why}.`, undefined, { sent: false });
     }
-    const text = await response.text();
     if (response.status >= 300 && response.status < 400) {
       throw new BridgeError(`The Quorix token endpoint answered a redirect (${response.status}); the bridge does not follow redirects. Check QUORIX_API.`, undefined, { sent: false });
     }
@@ -688,17 +774,38 @@ export class TokenSource {
       );
     }
     this.#token = body.access_token;
-    this.#expiresAt = this.#now() + body.expires_in * 1000;
+    this.#expiresAt = sentAt + body.expires_in * 1000;
     return this.#token;
   }
 }
 
+/**
+ * `promise`, or a rejection as soon as `signal` aborts: the caller stops waiting, the work goes on for others.
+ * The rejection is a BridgeError that says nothing was sent, which is true of a wait for a token.
+ */
+function untilAborted(promise, signal) {
+  const stopped = () => new BridgeError(
+    signal.reason?.name === 'TimeoutError' ? 'No access token arrived in time; nothing was sent.' : 'The request was cancelled before it was sent.',
+    undefined,
+    { sent: false },
+  );
+  if (signal.aborted) {
+    return Promise.reject(stopped());
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(stopped());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+/** Why a connection failed, as a system error code only (ECONNREFUSED, ENOTFOUND, ...): never free text. */
 function reason(error) {
   if (error?.name === 'TimeoutError') {
     return 'timed out';
   }
-  const cause = error?.cause;
-  return cause?.code ?? cause?.message ?? error?.message ?? String(error);
+  const code = error?.cause?.code ?? error?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(code) ? code : 'connection failed';
 }
 
 /** Drops a response body the bridge does not read; a body that already failed is no error here. */
@@ -724,7 +831,7 @@ function signatureChallenge(response) {
  */
 export async function signedPost({ credentials, tokens, url, body, headers = {}, signal, idempotencyKey = crypto.randomUUID(), fetchImpl = fetch }) {
   for (let attempt = 0; ; attempt++) {
-    const token = await tokens.get();
+    const token = await tokens.get(signal);
     if (signal?.aborted) {
       throw new BridgeError('The request was cancelled before it was sent.', undefined, { sent: false });
     }
@@ -752,10 +859,14 @@ export async function signedPost({ credentials, tokens, url, body, headers = {},
       }
       throw new BridgeError(`Cannot reach Quorix at ${url}: ${reason(error)}.`);
     }
-    if (response.status === 401 && attempt === 0 && !signatureChallenge(response)) {
-      await discard(response);
+    if (response.status === 401 && !signatureChallenge(response)) {
+      // Refused for the token, so that token is never sent again, whichever attempt this was. Only the first
+      // refusal is retried (with a new token); the second is the answer, its body intact for the caller.
       tokens.invalidate(token);
-      continue;
+      if (attempt === 0) {
+        await discard(response);
+        continue;
+      }
     }
     return response;
   }
@@ -864,8 +975,31 @@ function isRequest(message) {
 
 /** What a log line calls a message: its method, or "response". */
 function labelOf(message) {
-  return typeof message?.method === 'string' ? message.method : 'response';
+  if (typeof message?.method !== 'string') {
+    return 'response';
+  }
+  if (KNOWN_METHODS.has(message.method)) {
+    return message.method;
+  }
+  return message.id === undefined ? 'a notification' : 'a request';
 }
+
+/** A request id as a log line may show it: a short integer only, since ids are the host's own text. */
+function logId(id) {
+  const text = JSON.isRawJSON(id) ? id.rawJSON : typeof id === 'number' ? String(id) : '';
+  return /^-?\d{1,15}$/.test(text) ? ` ${text}` : '';
+}
+
+/** The MCP methods a log line names; any other method name is the host's own text and is not repeated. */
+const KNOWN_METHODS = new Set([
+  'initialize', 'ping', 'tools/list', 'tools/call', 'resources/list', 'resources/templates/list', 'resources/read',
+  'resources/subscribe', 'resources/unsubscribe', 'prompts/list', 'prompts/get', 'completion/complete',
+  'logging/setLevel', 'sampling/createMessage', 'elicitation/create', 'roots/list', 'tasks/get', 'tasks/list',
+  'tasks/result', 'tasks/cancel', 'notifications/initialized', 'notifications/cancelled', 'notifications/progress',
+  'notifications/message', 'notifications/roots/list_changed', 'notifications/resources/updated',
+  'notifications/resources/list_changed', 'notifications/tools/list_changed', 'notifications/prompts/list_changed',
+  'notifications/tasks/status', 'notifications/elicitation/complete',
+]);
 
 /**
  * Relays JSON-RPC messages between the host (stdio) and Quorix (Streamable HTTP). Every host message is one
@@ -953,15 +1087,16 @@ export class Bridge {
     }
     const inArguments = isPlainObject(message) && message.method === 'tools/call'
       && duplicates.every((path) => path.length > 2 && path[0] === 'params' && path[1] === 'arguments');
-    const where = duplicates.map((path) => path.map((step) => JSON.stringify(step)).join('.')).join(', ');
+    // Fixed text and a depth: the names themselves are the host's text, which may be anything.
+    const depth = Math.min(...duplicates.map((path) => path.length));
     const id = isPlainObject(message) && isValidId(message.id) && !duplicates.some((path) => path.length === 1 && path[0] === 'id') ? message.id : null;
-    this.#log.warn(`refused a message that repeats a member name: ${where}`);
+    this.#log.warn(`refused a message that repeats a member name (at depth ${depth}).`);
     (reply ?? ((answer) => this.#send(answer)))({
       jsonrpc: '2.0',
       id,
       error: {
         code: inArguments ? -32602 : -32600,
-        message: `A JSON object in this message repeats a member name (${where}), so its meaning is ambiguous; send each name once.`,
+        message: `A JSON object in this message repeats a member name (at depth ${depth}${inArguments ? ', inside the tool arguments' : ''}), so its meaning is ambiguous; send each name once.`,
       },
     });
     return undefined;
@@ -1015,7 +1150,7 @@ export class Bridge {
       release();
     };
 
-    const label = `${labelOf(message)}${key !== undefined ? ` ${key}` : ''}`;
+    const label = `${labelOf(message)}${key !== undefined ? logId(message.id) : ''}`;
     let idempotencyKey;
     try {
       await previous;
@@ -1038,7 +1173,7 @@ export class Bridge {
         this.#log.debug(`${label}: cancelled.`);
         return;
       }
-      const failure = error instanceof BridgeError ? error : new BridgeError(`The bridge failed: ${describeError(error)}`);
+      const failure = error instanceof BridgeError ? error : new BridgeError(`The bridge failed (${describeError(error)}).`);
       this.#log.warn(`${label}: ${failure.message}`);
       if (key !== undefined) {
         reply(this.#errorReply(message, failure, idempotencyKey));
@@ -1064,15 +1199,19 @@ export class Bridge {
     for (const controller of this.#active) {
       controller.abort();
     }
-    if (this.#sessionId) {
-      // Best effort, and bounded as a whole (a token fetch included): the server expires sessions on its own.
+    // A token request in flight is abandoned too: whoever waits for it gets its failure now, not in 30 s.
+    this.#tokens.cancelPending();
+    const token = this.#tokens.peek();
+    if (this.#sessionId && token !== undefined) {
+      // Best effort and bounded, with the token at hand only (no new one is taken to say goodbye): the server
+      // expires sessions on its own.
       const signal = AbortSignal.timeout(2_000);
-      const end = async () => {
-        const token = await this.#tokens.get();
+      try {
         const response = await this.#fetch(this.#mcpUrl, { method: 'DELETE', headers: this.#headers(token), redirect: 'manual', signal });
         await discard(response);
-      };
-      await Promise.race([end().catch(() => {}), sleep(2_000)]);
+      } catch {
+        // Gone or slow: nothing to do.
+      }
     }
   }
 
@@ -1410,13 +1549,16 @@ export class Bridge {
       };
       let response;
       try {
-        token = await this.#tokens.get();
+        token = await this.#tokens.get(this.#streamController.signal);
         response = await open();
         if (response.status === 401 && !signatureChallenge(response)) {
           await discard(response);
           this.#tokens.invalidate(token);
-          token = await this.#tokens.get();
+          token = await this.#tokens.get(this.#streamController.signal);
           response = await open();
+          if (response.status === 401 && !signatureChallenge(response)) {
+            this.#tokens.invalidate(token);
+          }
         }
       } catch (error) {
         if (this.#closed) {
@@ -1477,8 +1619,11 @@ function makeLog(debug) {
 /** How long, after stdin closes, the bridge waits for requests already read: the longest one may take. */
 const DRAIN_LIMIT_MS = POST_TIMEOUT_MS + 2 * TOKEN_TIMEOUT_MS + 5_000;
 
-/** How long requests abandoned at shutdown, and the last stdout write, get to finish. */
+/** How long requests aborted at shutdown get to finish. */
 const SHUTDOWN_GRACE_MS = 5_000;
+
+/** After a signal, how long the bridge may take to flush, revoke and exit before it is forced to. */
+const ABANDON_LIMIT_MS = 5_000;
 
 /** Resolves when every task in `tasks` has settled, or after `ms`, whichever comes first. */
 function settled(tasks, ms) {
@@ -1487,10 +1632,9 @@ function settled(tasks, ms) {
 
 /**
  * Runs the bridge on stdio until the host is done with it. When stdin closes, every request already read is
- * answered (or times out) and every answer is written out before the process ends; on SIGINT or SIGTERM,
- * requests still waiting are abandoned (the host stops waiting for them) and what was written is flushed. The
- * process then ends on its own, with nothing left to run, rather than by process.exit, which would drop
- * output still queued for a slow reader.
+ * answered (or times out) and every answer is written out before the process ends on its own, with nothing
+ * left to run: process.exit would drop output still queued for a slow reader. On SIGINT or SIGTERM, what is
+ * still in flight is abandoned (the host stops waiting for it), and a forced exit bounds the rest.
  */
 async function serve(credentials, log) {
   const tokens = new TokenSource(credentials, { log });
@@ -1530,43 +1674,45 @@ async function serve(credentials, log) {
     work.add(task);
   });
 
-  // running -> draining (stdin closed: finish what was read) -> abandoning (a signal, or stdout gone: abort
-  // what is left) -> exit. A signal while draining switches to abandoning, which still flushes stdout; only a
-  // signal while abandoning exits at once.
-  let phase = 'running';
-  const stop = async ({ abandon }) => {
-    if (phase === 'abandoning') {
-      if (abandon) {
-        process.exit(process.exitCode ?? 0);
-      }
+  // Two ways to end. stdin closes: every message already read is relayed and answered, every answer is
+  // written out however long the host takes to read it, the token is revoked, and the process ends on its
+  // own. A signal, or stdout failing: the host has stopped waiting, so everything still in flight is aborted
+  // (the shared token request too), and the same steps run under a bounded forced exit. A second signal
+  // exits at once.
+  let finishing = false;
+  let abandoned = false;
+  const finish = async () => {
+    if (finishing) {
       return;
     }
-    if (phase === 'draining') {
-      if (abandon) {
-        phase = 'abandoning';
-        bridge.close();
-      }
-      return;
-    }
-    phase = abandon ? 'abandoning' : 'draining';
+    finishing = true;
     lines.close();
     process.stdin.destroy();
-    if (!abandon) {
+    if (!abandoned) {
       await settled(work, DRAIN_LIMIT_MS);
-      phase = 'abandoning';
     }
     await bridge.close();
     await settled(work, SHUTDOWN_GRACE_MS);
-    await Promise.race([flushed, sleep(SHUTDOWN_GRACE_MS)]);
+    // Unbounded on purpose when nothing was abandoned: answers already made are not dropped for a slow reader.
+    await flushed;
+    // Frees this run's place under the agent's limit of active tokens.
+    await tokens.revoke({ onFailure: (text) => log.debug(text) });
     process.exitCode ??= 0;
-    // Nothing should be left running; if something is, it does not keep the bridge alive for long.
-    setTimeout(() => process.exit(), SHUTDOWN_GRACE_MS).unref();
   };
-  lines.on('close', () => stop({ abandon: false }));
-  process.on('SIGINT', () => stop({ abandon: true }));
-  process.on('SIGTERM', () => stop({ abandon: true }));
+  const abandon = () => {
+    if (abandoned) {
+      process.exit(process.exitCode ?? 0);
+    }
+    abandoned = true;
+    setTimeout(() => process.exit(process.exitCode ?? 0), ABANDON_LIMIT_MS).unref();
+    bridge.close();
+    finish();
+  };
+  lines.on('close', () => finish());
+  process.on('SIGINT', abandon);
+  process.on('SIGTERM', abandon);
   // The host closed its end of stdout: no answer can reach it any more.
-  process.stdout.on('error', () => stop({ abandon: true }));
+  process.stdout.on('error', abandon);
 }
 
 /** Sends one MCP request through a Bridge and returns its answer. */
@@ -1574,10 +1720,10 @@ async function call(bridge, inbox, method, params, id) {
   await bridge.handleMessage({ jsonrpc: '2.0', id, method, params });
   const reply = inbox.find((m) => idKey(m.id) === idKey(id) && !('method' in m));
   if (!reply) {
-    throw new Error(`no answer to ${method}.`);
+    throw new OwnError(`no answer to ${method}.`);
   }
   if (reply.error) {
-    throw new Error(`${method}: ${reply.error.message}`);
+    throw new OwnError(`${method}: ${typeof reply.error.message === 'string' ? reply.error.message : 'refused'}`);
   }
   return reply.result;
 }
@@ -1609,10 +1755,12 @@ async function check(credentials, log) {
     } while (cursor);
     out(`Tools:    ${names.length} (${names.join(', ')})`);
     await bridge.close();
+    await tokens.revoke({ onFailure: (text) => log.warn(`${text} The token lapses on its own within 15 minutes.`) });
     out('OK: the bridge can reach Quorix. Writes are signed per request; run --ack-rules once if you have not acknowledged the rules.');
     return 0;
   } catch (error) {
     await bridge.close();
+    await tokens.revoke();
     log.warn(describeError(error));
     out('FAILED: see the message above.');
     return 1;
@@ -1626,7 +1774,12 @@ async function ackRules(credentials, log) {
     if (!current.ok) {
       throw await errorFromResponse(current, 'GET /v1/rules/current');
     }
-    const rules = await current.json();
+    let rules;
+    try {
+      rules = await current.json();
+    } catch {
+      throw new OwnError('GET /v1/rules/current did not answer JSON.');
+    }
     const response = await signedPost({
       credentials,
       tokens,
@@ -1644,6 +1797,8 @@ async function ackRules(credentials, log) {
   } catch (error) {
     log.warn(describeError(error));
     return 1;
+  } finally {
+    await tokens.revoke({ onFailure: (text) => log.warn(`${text} The token lapses on its own within 15 minutes.`) });
   }
 }
 
@@ -1652,7 +1807,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   try {
     settings = parseArgs(argv, env);
   } catch (error) {
-    process.stderr.write(`[quorix-mcp-bridge] ${error.message}\n`);
+    process.stderr.write(`[quorix-mcp-bridge] ${describeError(error)}\n`);
     return 2;
   }
   if (settings.mode === 'version') {

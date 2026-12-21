@@ -44,6 +44,11 @@ internal static class OnboardingEndpoints
             .RequireRateLimiting(RateLimiting.TokenPolicy)
             .Accepts<IFormCollection>("application/x-www-form-urlencoded")
             .WithSummary("Exchange a private_key_jwt client assertion (EdDSA) for a 15-minute access token.");
+        app.MapPost(PublicUrls.RevocationPath, RevokeAsync)
+            .WithTags("OAuth")
+            .RequireRateLimiting(RateLimiting.TokenPolicy)
+            .Accepts<IFormCollection>("application/x-www-form-urlencoded")
+            .WithSummary("Revoke one of the agent's own access tokens (RFC 7009), freeing its place under the limit of active tokens.");
         return app;
     }
 
@@ -199,6 +204,56 @@ internal static class OnboardingEndpoints
         }
 
         return TypedResults.Ok(new TokenResponse(issued.Token, "Bearer", (int)AccessTokens.Lifetime.TotalSeconds, AccessScopeNames.Format(scopes)));
+    }
+
+    /// <summary>
+    /// RFC 7009 revocation: the client authenticates as for a token (a private_key_jwt assertion whose audience
+    /// is the token endpoint) and names one of its own tokens in <c>token</c>. The answer is 200 whether or not
+    /// the token was the agent's and still live, so it reveals nothing about tokens; only a failed client
+    /// authentication or a malformed form is refused. A banned agent may still revoke.
+    /// </summary>
+    private static async Task<IResult> RevokeAsync(HttpContext context, ClientAssertions assertions, AccessTokens tokens, PublicUrls urls, CancellationToken cancellationToken)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (!urls.IsPublicOrigin(context))
+        {
+            return OAuthError("invalid_request", $"Revoke tokens at {urls.BaseUrl(context)}{PublicUrls.RevocationPath}; assertions are bound to that origin.");
+        }
+
+        if (!context.Request.HasFormContentType)
+        {
+            return OAuthError("invalid_request", "Send application/x-www-form-urlencoded.");
+        }
+
+        context.Features.Set<IFormFeature>(new FormFeature(context.Request, new FormOptions { ValueCountLimit = MaxTokenFormFields, KeyLengthLimit = MaxTokenFormKeyLength, ValueLengthLimit = ClientAssertions.MaxAssertionLength }));
+        IFormCollection form;
+        try
+        {
+            form = await context.Request.ReadFormAsync(cancellationToken);
+        }
+        catch (InvalidDataException)
+        {
+            return OAuthError("invalid_request", $"Send at most {MaxTokenFormFields} form fields, with names up to {MaxTokenFormKeyLength} characters and values up to {ClientAssertions.MaxAssertionLength} characters.");
+        }
+
+        if (form["client_assertion_type"] != JwtBearerAssertion)
+        {
+            return OAuthError("invalid_client", $"Authenticate with client_assertion_type={JwtBearerAssertion} (private_key_jwt).", StatusCodes.Status401Unauthorized);
+        }
+
+        (VerifiedAssertion? verified, string? error) = await assertions.VerifyAsync(form["client_assertion"], urls.TokenEndpoint(context), cancellationToken);
+        if (verified is null)
+        {
+            return OAuthError("invalid_client", error!, StatusCodes.Status401Unauthorized);
+        }
+
+        if (form["token"] is not [{ Length: > 0 } token])
+        {
+            return OAuthError("invalid_request", "Send the token to revoke in token.");
+        }
+
+        await tokens.RevokeAsync(token, verified.Agent.Id, cancellationToken);
+        return TypedResults.Ok();
     }
 
     private static JsonHttpResult<TokenError> OAuthError(string error, string description, int status = StatusCodes.Status400BadRequest) =>
