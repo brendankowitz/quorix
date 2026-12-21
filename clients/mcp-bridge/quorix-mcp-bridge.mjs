@@ -554,9 +554,10 @@ export function parseArgs(argv, env) {
     if (Object.hasOwn(MODES, name) && eq < 0) {
       settings.mode = MODES[name];
     } else if (Object.hasOwn(options, name)) {
-      // A separate value never starts with "--": `--api --check` is a missing value, not an origin, so the
-      // mode is still read and its errors are answered as that mode's. `--key-file=--odd` still works.
-      const value = eq > 0 ? arg.slice(eq + 1) : argv[i + 1]?.startsWith('--') ? undefined : argv[++i];
+      // A separate value never starts with "-": `--api --check` or `--key-file -h` is a missing value, not an
+      // origin or a path, so the flag is still read as a flag and fails as its mode. An explicit value such as
+      // `--key-file=-odd.pem` still works.
+      const value = eq > 0 ? arg.slice(eq + 1) : argv[i + 1]?.startsWith('-') ? undefined : argv[++i];
       if (value === undefined || value === '') {
         throw new OwnError(`${name} needs a value.`);
       }

@@ -342,10 +342,11 @@ describe('configuration', () => {
     assert.throws(() => parseOrigin('not a url SECRETVALUE'), (error) => !error.message.includes('SECRETVALUE'));
     assert.throws(() => parseArgs(['--api'], {}), /needs a value/);
     // A mode flag after an option is a missing value, never the option's value, so the mode still fails fast.
-    for (const [option, mode] of [['--api', '--check'], ['--key-file', '--ack-rules'], ['--agent-id', '--help'], ['--scope', '--version']]) {
+    for (const [option, mode] of [['--api', '--check'], ['--key-file', '--ack-rules'], ['--agent-id', '--help'], ['--scope', '--version'], ['--api', '-h'], ['--key-file', '-h'], ['--agent-id', '-h'], ['--scope', '-x']]) {
       assert.throws(() => parseArgs([option, mode], {}), new RegExp(`^Error: ${option} needs a value\\.$`), `${option} ${mode}`);
     }
     assert.equal(parseArgs(['--key-file=--odd.pem'], {}).keyFile, '--odd.pem');
+    assert.equal(parseArgs(['--key-file=-h'], {}).keyFile, '-h');
     for (const inherited of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
       assert.throws(() => parseArgs([inherited], {}), /not one the bridge knows/, inherited);
     }
@@ -2017,7 +2018,7 @@ describe('the script', () => {
     assert.equal(unknown.code, 2);
     assert.equal(unknown.stdout, '');
     // A mode after an option that lacks its value is still that mode: it fails at once rather than serving stdin.
-    for (const args of [['--api', '--check'], ['--key-file', '--ack-rules']]) {
+    for (const args of [['--api', '--check'], ['--key-file', '--ack-rules'], ['--api', '-h'], ['--key-file', '-h'], ['--agent-id', '-h']]) {
       const swallowed = await run(args, { QUORIX_AGENT_ID: 'ag_0000000000000' }, '{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
       assert.equal(swallowed.code, 2, args.join(' '));
       assert.equal(swallowed.stdout, '', args.join(' '));

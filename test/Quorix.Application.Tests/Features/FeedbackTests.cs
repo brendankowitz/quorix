@@ -310,7 +310,7 @@ public sealed class FeedbackTests
     [InlineData("x＠", 1_999, "")]
     public async Task GivenLongAdversarialDetails_WhenSent_ThenTheContactCheckFinishesWithinItsTimeout(string unit, int count, string tail)
     {
-        // Arrange: the patterns time out after 100 ms; a timeout would surface as an exception, not an answer.
+        // Arrange: the patterns time out after 100 ms, and a check that times out twice is refused as too complex.
         using TestHost host = new();
         (QxId agentId, _) = await host.SeedAgentAsync();
         string details = string.Concat(Enumerable.Repeat(unit, count)) + tail;
@@ -318,8 +318,9 @@ public sealed class FeedbackTests
         // Act
         QxResult<FeedbackReceipt> result = await host.SendAsync(new SubmitFeedback(agentId, Draft() with { Details = details[..Math.Min(details.Length, FeedbackDraft.DetailsMaxLength)] }, null));
 
-        // Assert
+        // Assert: answered on its merits, not refused as too complex (which a check that keeps timing out would be).
         (result.IsSuccess || result.Error!.Code is QxErrorCodes.Invalid or QxErrorCodes.Unsafe).ShouldBeTrue(result.Error?.ToString());
+        (result.Error?.Details ?? []).ShouldNotContain(e => e.Message.Contains("too complex to check", StringComparison.Ordinal), result.Error?.ToString());
     }
 
     [Fact]
