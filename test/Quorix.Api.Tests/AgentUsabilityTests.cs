@@ -93,6 +93,70 @@ public sealed partial class AgentUsabilityTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenACallerChosenContextKey_WhenItFailsToBindOverRestOrMcp_ThenThePathStopsAtTheDictionaryAndTheKeyIsNotEchoed()
+    {
+        // Arrange: a context value of the wrong type under a key the caller chose.
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        JsonObject thesis = JsonSerializer.SerializeToNode(EndToEndTests.Thesis(_factory, DocumentedStrategy))!.AsObject();
+        thesis["context"] = new JsonObject { ["private_marker"] = 1 };
+
+        // Act
+        using HttpResponseMessage rest = await agent.SignedAsync(HttpMethod.Post, "/v1/theses", thesis);
+        string restText = await rest.Content.ReadAsStringAsync(Ct);
+        (JsonObject publish, bool publishFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(agent, McpWire.Call("qx_publish_thesis", thesis.DeepClone())));
+        (JsonObject revise, bool reviseFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(
+            agent,
+            McpWire.Call("qx_update_thesis", new JsonObject { ["id"] = "th_038MNJWNTEWMW", ["action"] = "revise", ["thesis"] = thesis.DeepClone() }),
+            idempotencyKey: "revise-marker-1"));
+
+        // Assert
+        rest.StatusCode.ShouldBe(HttpStatusCode.BadRequest, restText);
+        ((string)JsonNode.Parse(restText)!["errors"]![0]!["path"]!).ShouldBe("context");
+        restText.ShouldNotContain("private_marker");
+        publishFailed.ShouldBeTrue();
+        ((string)publish["errors"]![0]!["path"]!).ShouldBe("context");
+        publish.ToJsonString().ShouldNotContain("private_marker");
+        reviseFailed.ShouldBeTrue();
+        ((string)revise["errors"]![0]!["path"]!).ShouldBe("thesis.context");
+        revise.ToJsonString().ShouldNotContain("private_marker");
+    }
+
+    [Fact]
+    public async Task GivenABadSignatureOnARequestWithAQuery_WhenRefusedOverRestOrMcp_ThenNeitherThePathNorTheQueryIsEchoed()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        const string Secret = "synthetic_secret_value";
+        object strategy = new { name = "Marker", kind = "momentum", description = "A strategy." };
+
+        // Act: one signed over the http twin (a recognised mistake), one over an unrelated origin, and one over MCP.
+        using HttpResponseMessage twin = await agent.SignedAsync(HttpMethod.Post, $"/v1/strategies?token={Secret}", strategy, signedTarget: $"http://api.test/v1/strategies?token={Secret}");
+        string twinText = await twin.Content.ReadAsStringAsync(Ct);
+        using HttpResponseMessage other = await agent.SignedAsync(HttpMethod.Post, $"/v1/strategies?token={Secret}", strategy, signedTarget: $"https://elsewhere.test/v1/strategies?token={Secret}");
+        string otherText = await other.Content.ReadAsStringAsync(Ct);
+        using HttpResponseMessage mcp = await agent.SignedAsync(
+            HttpMethod.Post,
+            $"{McpWire.Path}?token={Secret}",
+            McpWire.Call("qx_propose_strategy", strategy),
+            signedTarget: $"https://elsewhere.test{McpWire.Path}?token={Secret}",
+            prepare: McpWire.Prepare);
+        string mcpText = await mcp.Content.ReadAsStringAsync(Ct);
+
+        // Assert
+        twin.StatusCode.ShouldBe(HttpStatusCode.Unauthorized, twinText);
+        other.StatusCode.ShouldBe(HttpStatusCode.Unauthorized, otherText);
+        mcp.StatusCode.ShouldBe(HttpStatusCode.Unauthorized, mcpText);
+        ((string)JsonNode.Parse(twinText)!["detail"]!).ShouldContain("public origin's host under http");
+        foreach (string text in new[] { twinText, otherText, mcpText })
+        {
+            text.ShouldNotContain(Secret);
+            text.ShouldNotContain("/v1/strategies");
+            text.ShouldNotContain("elsewhere.test");
+            ((string)JsonNode.Parse(text)!["code"]!).ShouldBe("signature_invalid");
+        }
+    }
+
+    [Fact]
     public async Task GivenASignatureOverAnotherOriginsTargetUri_WhenSent_ThenTheRefusalNamesThatOriginAndThePublicOne()
     {
         // Arrange
@@ -107,9 +171,9 @@ public sealed partial class AgentUsabilityTests : IClassFixture<ApiFactory>
 
         // Assert
         http.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
-        ((string)httpBody["detail"]!).ShouldBe("The signature was made over an @target-uri at http://api.test; sign https://api.test/v1/rules/acknowledge, at the public origin https://api.test.");
+        ((string)httpBody["detail"]!).ShouldBe("The signature was made over an @target-uri at the public origin's host under http; sign @target-uri at the public origin https://api.test, followed by this request's path and query exactly as sent.");
         other.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
-        ((string)otherBody["detail"]!).ShouldContain("check the covered components and that @target-uri is https://api.test/v1/rules/acknowledge, at the public origin https://api.test");
+        ((string)otherBody["detail"]!).ShouldContain("check the covered components and that @target-uri is the public origin https://api.test followed by this request's path and query exactly as sent");
         ((string)otherBody["detail"]!).ShouldNotContain("elsewhere.test");
     }
 
@@ -188,6 +252,19 @@ public sealed partial class AgentUsabilityTests : IClassFixture<ApiFactory>
         responses.ContainsKey("200").ShouldBeFalse();
         ((string)responses["201"]!["content"]!["application/json"]!["schema"]!["$ref"]!).ShouldEndWith("/WriteResponse");
         ((string)responses["400"]!["content"]!["application/problem+json"]!["schema"]!["$ref"]!).ShouldEndWith("/ProblemDocument");
+        JsonNode kind = schemas["StrategyRequest"]!["properties"]!["kind"]!;
+        ((string)kind["pattern"]!).ShouldBe("^[a-z][a-z0-9_]*$");
+        ((int)kind["maxLength"]!).ShouldBe(40);
+        foreach (string read in new[] { "/v1/digest", "/v1/markets", "/v1/nodes" })
+        {
+            JsonObject readResponses = document["paths"]![read]!["get"]!["responses"]!.AsObject();
+            foreach (string status in new[] { "400", "404", "429" })
+            {
+                ((string)readResponses[status]!["content"]!["application/problem+json"]!["schema"]!["$ref"]!).ShouldEndWith("/ProblemDocument", customMessage: $"{read} {status}");
+            }
+        }
+
+        ((string)document["paths"]!["/v1/digest"]!["get"]!["responses"]!["410"]!["content"]!["application/problem+json"]!["schema"]!["$ref"]!).ShouldEndWith("/ProblemDocument");
     }
 
     [Fact]

@@ -122,6 +122,18 @@ jobs:
         env:
           NEXT_TELEMETRY_DISABLED: "1"
 
+  workflow-scripts:
+    name: Test workflow scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      # The claim issue parser (claim-on-label.yml) decides what a maintainer's approval claims.
+      - name: Run the claim issue parser tests
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+
   infra:
     name: Validate Bicep
     runs-on: ubuntu-latest

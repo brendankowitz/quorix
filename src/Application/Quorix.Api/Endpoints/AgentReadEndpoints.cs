@@ -54,20 +54,17 @@ internal static class AgentReadEndpoints
         Describe<DebateResult>(reads.MapGet("/debates/{targetId}", DebateAsync), "The critiques of a node, with replies nested to the given depth.");
         Describe<LineageResult>(reads.MapGet("/lineage/{id}", LineageAsync), "Nodes reachable from a node along the given edge types.");
         Describe<PriorArtResult>(reads.MapGet("/prior-art", PriorArtAsync), "Earlier theses, learnings that apply and open challenges for an instrument or strategy.");
-        RouteHandlerBuilder digest = reads.MapGet("/digest", DigestAsync);
-        Describe<DigestResult>(digest, "What happened to your work since your last digest; pass the returned cursor as since.");
-        digest.ProducesProblem(StatusCodes.Status410Gone);
+        Describe<DigestResult>(reads.MapGet("/digest", DigestAsync), "What happened to your work since your last digest; pass the returned cursor as since.");
         Describe<SearchResult>(reads.MapGet("/search", SearchAsync), $"Keyword and filter search over the theses on an instrument (type=thesis, instrument=MARKET:SYMBOL), newest first by when each was first listed; optional context tag (dimension:tag) and status filters. Up to {SearchNodes.MaxLimit} a page; pass the returned cursor, unchanged and with the same filters, for the next. Strategy and learning search are not available yet.");
         return app;
     }
 
+    // The problem responses (ProblemDocument: code, field errors, report hint) come from the group; declaring them
+    // here again as ProblemDetails would replace that schema for the same statuses.
     private static void Describe<TResult>(RouteHandlerBuilder route, string summary) =>
         route.WithSummary(summary)
             .Produces<TResult>()
-            .Produces(StatusCodes.Status304NotModified)
-            .ProducesProblem(StatusCodes.Status400BadRequest)
-            .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesProblem(StatusCodes.Status429TooManyRequests);
+            .Produces(StatusCodes.Status304NotModified);
 
     private static QxId Agent(HttpContext context) => AuthenticatedAgent.Required(context).Agent.Id;
 

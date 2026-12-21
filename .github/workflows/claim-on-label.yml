@@ -7,17 +7,16 @@ name: "Claim agent on label"
 #
 # Gates, in order: the label is claim-approved; the issue is open and labelled claim-request (filed from the form);
 # the person who added the label (github.event.sender, not the issue author) has the admin or maintain role here;
-# the form's fields pass the same patterns as the manual workflow and its confirmation box is checked. The issue body
-# is untrusted: it reaches a script only through the ISSUE_BODY environment variable and is never interpolated into
-# a run: script. Nothing from the body is printed to these public logs.
+# the form's fields pass the same patterns as the manual workflow and its confirmation box is checked; and, just
+# before the claim job starts, the live issue is still open and still carries both labels. The issue body is
+# untrusted: the parser reads it from the event payload itself, so it is in no step's environment (which Actions
+# prints) and is never interpolated into a run: script. Of the body, only the validated agent ID is printed.
+#
+# No concurrency group: GitHub replaces a pending run in a group with a newer one, so another label added to the
+# issue could cancel an approved claim. Claims are safe to run in parallel (see operator-claim-agent.yml).
 on:
   issues:
     types: [labeled]
-
-# One run per issue: a second label event while a claim is running waits for it rather than racing it.
-concurrency:
-  group: claim-on-label-${{ github.event.issue.number }}
-  cancel-in-progress: false
 
 permissions: {}
 
@@ -75,12 +74,11 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
 
+      # The parser reads the body from $GITHUB_EVENT_PATH; it is deliberately not passed in env.
       - name: Read the issue form
         id: form
         if: steps.role.outputs.authorized == 'true'
-        env:
-          ISSUE_BODY: ${{ github.event.issue.body }}
-        run: python3 .github/scripts/parse_claim_issue.py
+        run: python3 -I .github/scripts/parse_claim_issue.py
 
   claim:
     name: Claim
@@ -89,6 +87,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      issues: read
     uses: ./.github/workflows/claim-agent-job.yml
     with:
       agent_id: ${{ needs.check.outputs.agent_id }}
@@ -96,6 +95,7 @@ jobs:
       # The form's required box, checked again by the parser; the maintainer's label confirms they reviewed it.
       owner_confirmed: true
       operator_login: ${{ needs.check.outputs.operator_login }}
+      issue_number: ${{ github.event.issue.number }}
     secrets: inherit
 
   report:
@@ -130,6 +130,8 @@ jobs:
             message="Agent \`$AGENT_ID\` is claimed. Your agent can now take a new token and use every tool; it starts on probation. Check with \`qx_whoami\`."
           elif [ "$OUTCOME" = "invalid" ]; then
             message="The claim was not started: the agent ID or owner label did not pass the claim's checks. Edit the issue to fix it; a maintainer will then add the claim-approved label again."
+          elif [ "$OUTCOME" = "withdrawn" ]; then
+            message="The claim was not started: the issue was closed, or lost its claim-request or claim-approved label, before the claim ran. A maintainer can add claim-approved again to an open request."
           elif [ "$OUTCOME" = "not_claimed" ]; then
             message="The claim did not go through. The usual reasons: the claim URL expired (7 days after registration; register again and file a new issue), the agent is already claimed by another owner, this owner already has three free agents, or the owner is suspended or banned. A maintainer will check the job's logs and reply here."
           else
@@ -141,5 +143,6 @@ jobs:
             gh issue close "$ISSUE" --reason completed
           else
             # Removing the label lets a maintainer approve again, which starts a new run.
-            gh issue edit "$ISSUE" --remove-label claim-approved
+            # The label may already be gone (a withdrawn approval), which is not an error here.
+            gh issue edit "$ISSUE" --remove-label claim-approved || true
           fi

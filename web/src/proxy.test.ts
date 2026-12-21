@@ -23,7 +23,7 @@ describe("proxy", () => {
     }
   });
 
-  it.each(["/claim/not-an-agent", "/claim/038MNJWNTEWM", "/claim/%E0%A4%A", "/claim/038MNJWNTEWM%57"])("answers %s with a real 404", async (path) => {
+  it.each(["/claim/not-an-agent", "/claim/038MNJWNTEWM", "/claim/%E0%A4%A", "/claim/038MNJWNTEWM%57", "/claim/038MNJWNTEWMU", "/claim/Z000000000000"])("answers %s with a real 404", async (path) => {
     const response = await proxy(request(path));
     expect(response.status).toBe(404);
     expect(rewriteTarget(response)).toMatch(/\/_not-found-detail$/);

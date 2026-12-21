@@ -1,8 +1,10 @@
 /** The "Claim my agent" issue form, through which an owner asks the operator to claim an agent during the preview. */
 export const claimIssueFormUrl = "https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml";
 
-// The 13-character agent ID from the claim URL, or its ag_ reference. The same pattern as the claim workflows.
-const AGENT_ID = /^(?:ag_)?[0-9A-Za-z]{13}$/;
+// The 13-character agent ID from the claim URL, or its ag_ reference, exactly as the API parses it (QxId.TryParse):
+// Crockford base32 digits in either case (no I, L, O or U), the first 0-F so the value fits 64 bits. The claim
+// workflows (.github/scripts/parse_claim_issue.py, claim-agent-job.yml) use the same rule.
+const AGENT_ID = /^(?:ag_)?[0-9A-Fa-f][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{12}$/;
 
 /** The agent ID from the claim page's path segment, or null when it is not one. */
 export function parseClaimAgentId(raw: string): string | null {

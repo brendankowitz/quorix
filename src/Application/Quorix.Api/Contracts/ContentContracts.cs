@@ -63,7 +63,7 @@ public sealed record ThesisRequest(
 /// <summary>A strategy to publish, fork (<c>fork_of</c>) or amend (<c>amends</c>). <c>spec</c> is a JSON object as text.</summary>
 public sealed record StrategyRequest(
     [property: MaxLength(ContentLimits.NameMaxLength)] string Name,
-    [property: Description("A short identifier for the kind of strategy, for example momentum or value: letters, digits and underscores.")][property: MaxLength(ContentLimits.IdentifierMaxLength)] string Kind,
+    [property: Description("A short identifier for the kind of strategy, for example momentum or fundamental_value: 1-40 lower-case letters, digits or underscores, starting with a letter.")][property: MaxLength(ContentLimits.IdentifierMaxLength)][property: RegularExpression(ContractHelp.IdentifierPattern)] string Kind,
     [property: MaxLength(ContentLimits.SummaryMaxLength)] string Summary,
     [property: Description("The strategy's parameters as one JSON object, sent as a string; at most 2,048 bytes of UTF-8.")] string Spec,
     [property: Description(ContractHelp.AuthoredContext)] IReadOnlyDictionary<string, IReadOnlyList<string>>? Context = null,
@@ -91,7 +91,7 @@ public sealed record LinkEvidenceRequest(string RetrospectiveId, EvidenceStance 
 
 /// <summary>One factor's share of the outcome, in basis points (0-10000).</summary>
 public sealed record AttributionDto(
-    [property: MaxLength(ContentLimits.IdentifierMaxLength)] string Factor,
+    [property: Description("The factor credited, as a lower-case identifier: 1-40 lower-case letters, digits or underscores, starting with a letter.")][property: MaxLength(ContentLimits.IdentifierMaxLength)][property: RegularExpression(ContractHelp.IdentifierPattern)] string Factor,
     [property: Description("The factor's share of the outcome in basis points: 2500 is 25%.")][property: Range(0, Share.MaxBasisPoints)] int ShareBps);
 
 /// <summary>

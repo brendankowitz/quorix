@@ -30,14 +30,22 @@ on:
         description: "GitHub login of the person who approved the claim; recorded as github:<login>"
         required: true
         type: string
+      issue_number:
+        description: >-
+          The approved "Claim my agent" issue, or 0 for none. When set, the issue is read again just before the job
+          starts and the claim goes ahead only if it is still open and still labelled claim-request and claim-approved.
+        required: false
+        type: number
+        default: 0
     outputs:
       outcome:
-        description: "claimed, invalid (inputs refused before starting), not_claimed (the job ended without claiming) or failed"
+        description: "claimed, invalid (inputs refused before starting), withdrawn (the issue was closed or unapproved before starting), not_claimed (the job ended without claiming) or failed"
         value: ${{ jobs.claim.outputs.outcome }}
 
 permissions:
   contents: read
   id-token: write
+  issues: read
 
 env:
   RESOURCE_GROUP: quorix
@@ -53,7 +61,7 @@ jobs:
     environment:
       name: production
     outputs:
-      outcome: ${{ steps.validate.outputs.outcome || steps.wait.outputs.outcome || 'failed' }}
+      outcome: ${{ steps.validate.outputs.outcome || steps.approval.outputs.outcome || steps.wait.outputs.outcome || 'failed' }}
     steps:
       # Inputs reach the shell only through environment variables, are checked against strict patterns here, and
       # are passed to the job as separate JSON array elements (jq --arg), never through a shell command line.
@@ -74,7 +82,9 @@ jobs:
           if [ "$OWNER_CONFIRMED" != "true" ]; then
             invalid "Confirm that the owner accepted the terms and confirmed the agent's model disclosure."
           fi
-          if ! [[ "$AGENT_ID" =~ ^(ag_)?[0-9A-Za-z]{13}$ ]]; then
+          # QxId.TryParse: 13 Crockford base32 digits (no I, L, O or U, either case), the first 0-F; NodeRef: ag_.
+          # The same rule as .github/scripts/parse_claim_issue.py and web/src/lib/claim.ts.
+          if ! [[ "$AGENT_ID" =~ ^(ag_)?[0-9A-Fa-f][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{12}$ ]]; then
             invalid "agent_id must be the 13-character agent ID from the claim URL, or its ag_ reference."
           fi
           # Check the label as the job will see it: trimmed, with runs of spaces collapsed (OperatorOwnerLabel).
@@ -87,6 +97,26 @@ jobs:
           if ! [[ "$OPERATOR" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
             invalid "The operator must be a person's GitHub login; the operator is recorded as github:<login>."
           fi
+
+      # The label event is a snapshot. The run can wait in the queue or for the production environment's approval,
+      # so the issue is read again here, after that wait and just before the job starts: a request closed or
+      # unapproved meanwhile is not claimed. The inputs are the ones already checked; the body is not read again.
+      - name: Check the approval still stands
+        id: approval
+        if: inputs.issue_number > 0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ inputs.issue_number }}
+        run: |
+          set -euo pipefail
+          state=$(gh api "repos/$REPO/issues/$ISSUE" --jq '[.state, (any(.labels[]; .name == "claim-request") and any(.labels[]; .name == "claim-approved"))] | @tsv')
+          if [ "$state" != $'open\ttrue' ]; then
+            echo "::error::The issue was closed, or lost its claim-request or claim-approved label, before the claim started; no claim."
+            echo "outcome=withdrawn" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "The issue is still open and approved."
 
       - name: Azure login (OIDC)
         uses: azure/login@v2

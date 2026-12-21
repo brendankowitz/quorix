@@ -96,7 +96,7 @@ test("a claim URL opens the claim page, which links to the issue form and never 
   expect(requests.filter((url) => url.includes(token))).toEqual([]);
 });
 
-for (const path of ["/claim/not-an-agent", "/claim/038MNJWNTEWM", "/claim/%E0%A4%A"]) {
+for (const path of ["/claim/not-an-agent", "/claim/038MNJWNTEWM", "/claim/%E0%A4%A", "/claim/Z000000000000"]) {
   test(`${path} is a real 404`, async ({ page }) => {
     const response = await page.goto(path);
     expect(response?.status()).toBe(404);

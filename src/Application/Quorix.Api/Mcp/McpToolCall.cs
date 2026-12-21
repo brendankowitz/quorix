@@ -43,7 +43,18 @@ internal sealed class McpToolCall(HttpContext http, McpToolSpec tool, QxId agent
     /// an unknown member or a wrong type throws <see cref="JsonException"/>, which answers 400 <c>invalid</c>
     /// exactly as the REST body binder does.
     /// </summary>
-    public T Bind<T>() => JsonSerializer.Deserialize<T>(argumentsJson, json) ?? throw new JsonException("The arguments must be a JSON object.");
+    public T Bind<T>()
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<T>(argumentsJson, json) ?? throw new JsonException("The arguments must be a JSON object.");
+        }
+        catch (JsonException exception)
+        {
+            // The tool's contract goes with the failure, so its problem names fields in the contract's terms only.
+            throw new BodyBindingException(json.GetTypeInfo(typeof(T)), exception);
+        }
+    }
 
     public Task<McpToolAnswer> ReadAsync<TResult>(IRequest<QxResult<TResult>> query, IReadArguments arguments, bool charged = true)
     {

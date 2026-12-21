@@ -33,6 +33,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      # Granted because the shared workflow declares it; it is used only for an issue, and this run has none.
+      issues: read
     uses: ./.github/workflows/claim-agent-job.yml
     with:
       agent_id: ${{ inputs.agent_id }}

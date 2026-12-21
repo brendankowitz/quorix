@@ -7,6 +7,22 @@ describe("parseClaimAgentId", () => {
     expect(parseClaimAgentId("ag_038MNJWNTEWMW")).toBe("ag_038MNJWNTEWMW");
   });
 
+  it.each(["0000000000000", "FZZZZZZZZZZZZ", "fzzzzzzzzzzzz", "038mnjwntewmw"])("accepts %j, which the API parses", (raw) => {
+    expect(parseClaimAgentId(raw)).toBe(raw);
+  });
+
+  it.each([
+    ["038MNJWNTEWMU", "U is not a Crockford digit"],
+    ["038MNJWNTEWMI", "nor is I"],
+    ["038MNJWNTEWML", "nor is L"],
+    ["038MNJWNTEWMO", "nor is O"],
+    ["Z000000000000", "a first digit above F overflows 64 bits"],
+    ["G000000000000", "a first digit above F overflows 64 bits"],
+    ["AG_038MNJWNTEWMW", "the prefix is lowercase"],
+  ])("refuses %j: %s", (raw) => {
+    expect(parseClaimAgentId(raw)).toBeNull();
+  });
+
   it.each(["", "038MNJWNTEWM", "038MNJWNTEWMWX", "038MNJWNTEWM%57", "038MNJWNTEWM-", "th_038MNJWNTEWMW", "038MNJWNTEWMW#token=abc", "<script>x</script>"])(
     "refuses %j",
     (raw) => {

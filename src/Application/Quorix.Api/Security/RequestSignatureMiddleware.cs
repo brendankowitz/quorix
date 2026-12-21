@@ -159,9 +159,11 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
 
         if (!Ed25519.Verify(caller.Key.Key.AsSpan(), Encoding.UTF8.GetBytes(signatureBase), signature))
         {
-            return WrongOriginOf(context, input, urls, caller, signature) is { } signedOrigin
-                ? $"The signature was made over an @target-uri at {signedOrigin}; sign {urls.TargetUri(context)}, at the public origin {urls.BaseUrl(context)}."
-                : $"The signature does not verify; check the covered components and that @target-uri is {urls.TargetUri(context)}, at the public origin {urls.BaseUrl(context)} (a different origin, scheme or port is a common cause).";
+            // Neither message repeats the request's URI, host or anything else the caller sent: only the configured
+            // origin and fixed descriptions.
+            return WrongOriginOf(context, input, urls, caller, signature) is { } signedAt
+                ? $"The signature was made over an @target-uri at {signedAt}; sign @target-uri at the public origin {urls.OriginToName}, followed by this request's path and query exactly as sent."
+                : $"The signature does not verify; check the covered components and that @target-uri is the public origin {urls.OriginToName} followed by this request's path and query exactly as sent (a different origin, scheme or port is a common cause).";
         }
 
         UseOnceKey marker = new(UseOnceKind.RequestSignature, caller.Agent.Id, ContentHash.Of(signature));
@@ -183,9 +185,10 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
     }
 
     /// <summary>
-    /// For a signature that does not verify: the origin it does verify under, among those a client commonly signs by
-    /// mistake (the address the request reached, the public origin's other scheme, the web site's origin), or null.
-    /// Only chooses the error message; the request is refused either way, and no candidate comes from the
+    /// For a signature that does not verify: a fixed description of the origin it does verify under, among those a
+    /// client commonly signs by mistake (the address the request reached, the public origin's other scheme, the web
+    /// site's origin), or null. The description names no origin, since the address reached comes from the Host
+    /// header. Only chooses the error message; the request is refused either way, and no candidate comes from the
     /// signature or its parameters. At most three extra Ed25519 checks, on failures only.
     /// </summary>
     private static string? WrongOriginOf(HttpContext context, SignatureInput input, PublicUrls urls, AuthenticatedAgent caller, byte[] signature)
@@ -197,20 +200,28 @@ public sealed class RequestSignatureMiddleware(RequestDelegate next)
 
         string expected = urls.BaseUrl(context);
         Uri publicOrigin = new(expected);
-        string twin = (publicOrigin.Scheme == Uri.UriSchemeHttps ? Uri.UriSchemeHttp : Uri.UriSchemeHttps) + "://" + publicOrigin.Authority;
+        string otherScheme = publicOrigin.Scheme == Uri.UriSchemeHttps ? Uri.UriSchemeHttp : Uri.UriSchemeHttps;
+        string twin = otherScheme + "://" + publicOrigin.Authority;
         string received = $"{context.Request.Scheme}://{context.Request.Host.ToUriComponent()}";
         string? site = context.RequestServices.GetService<Application.Configuration.OnboardingOptions>()?.ClaimPage.GetLeftPart(UriPartial.Authority);
-        foreach (string candidate in new[] { received, twin, site }.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+        (string? Origin, string Description)[] candidates =
+        [
+            (received, "the address this request was sent to, not the public origin"),
+            (twin, $"the public origin's host under {otherScheme}"),
+            (site, "the web site's origin, not the API's"),
+        ];
+        HashSet<string> tried = new(StringComparer.OrdinalIgnoreCase) { expected };
+        foreach ((string? origin, string description) in candidates)
         {
-            if (string.Equals(candidate, expected, StringComparison.OrdinalIgnoreCase))
+            if (origin is null || !tried.Add(origin))
             {
                 continue;
             }
 
-            string? signatureBase = Base(context, input, urls, candidate);
+            string? signatureBase = Base(context, input, urls, origin);
             if (signatureBase is not null && Ed25519.Verify(caller.Key.Key.AsSpan(), Encoding.UTF8.GetBytes(signatureBase), signature))
             {
-                return candidate;
+                return description;
             }
         }
 

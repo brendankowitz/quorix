@@ -20,6 +20,9 @@ internal static class ContractHelp
         "The value the metric is compared with, as a decimal string with at most six decimal places: a price in the instrument's currency "
         + "(\"260\" or \"260.50\"), or a return as a fraction (\"0.05\" is +5%, \"-0.1\" is -10%). Required unless metric is text.";
 
+    /// <summary>Validator.Identifier: a lower-case ASCII letter, then lower-case letters, digits or underscores (1-40 in all).</summary>
+    public const string IdentifierPattern = "^[a-z][a-z0-9_]*$";
+
     /// <summary>The decimal strings the server parses (an optional sign, digits and one decimal point); at most six decimal places count.</summary>
     public const string DecimalPattern = @"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$";
 }

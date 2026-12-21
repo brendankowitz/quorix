@@ -2,18 +2,20 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 using Quorix.Application.Results;
 
 namespace Quorix.Api.Errors;
 
 /// <summary>
-/// Turns a JSON binding failure into field problems where the failure says where it is. The serializer reports the
-/// JSON path of a value it could not read (<see cref="JsonException.Path"/>) and, for an object missing required
-/// members, their names in its message. Only a path made of member names, indexes and dots is used; anything else
-/// gets the generic sentence. Only the contract's own member names are answered: a member the contract does not
-/// define is named by the caller, so that failure gets a fixed sentence and no path, and nothing the caller sent is
-/// echoed back.
+/// Turns a request body the serializer could not bind into field problems, naming only the contract's own members.
+/// The serializer reports the JSON path of the value it could not read (<see cref="JsonException.Path"/>) and, for an
+/// object missing required members, their names in its message; both can carry text the caller chose (a dictionary
+/// key, an unknown member). So the path is walked through the contract's type metadata and rebuilt from the
+/// contract's property names: it stops at a dictionary (its keys are the caller's) and before anything the contract
+/// does not define, and only required names the contract declares at that point are listed. A member the contract
+/// does not define gets a fixed sentence and no path. Nothing the caller sent is echoed back.
 /// </summary>
 internal static partial class JsonBodyProblem
 {
@@ -23,8 +25,13 @@ internal static partial class JsonBodyProblem
 
     private const int MaxPathLength = 200;
 
-    /// <summary>The problem for <paramref name="exception"/>: a code, a sentence and, when the failure has a usable path, the fields.</summary>
-    public static (string Code, string Detail, IReadOnlyList<FieldProblem>? Errors) Describe(JsonException exception)
+    private const int MaxIndex = 9_999;
+
+    /// <summary>
+    /// The problem for <paramref name="exception"/>, raised binding a body of <paramref name="contract"/>: a code, a
+    /// sentence and, when the failure has a path in the contract, the fields. Without a contract there are no fields.
+    /// </summary>
+    public static (string Code, string Detail, IReadOnlyList<FieldProblem>? Errors) Describe(JsonException exception, JsonTypeInfo? contract)
     {
         ArgumentNullException.ThrowIfNull(exception);
         if (exception.Message is { } text && UnmappedMember().IsMatch(text))
@@ -32,15 +39,20 @@ internal static partial class JsonBodyProblem
             return (QxErrorCodes.Invalid, UnknownMemberDetail, null);
         }
 
-        string? at = FieldPath(exception.Path);
-        if (exception.Message is { } message && MissingRequired().Match(message) is { Success: true } missing)
+        if (contract is null || ContractPath(exception.Path, contract) is not { } walked)
+        {
+            return (QxErrorCodes.Invalid, GenericDetail, null);
+        }
+
+        (string at, JsonTypeInfo reached, bool whole) = walked;
+        if (whole && exception.Message is { } message && MissingRequired().Match(message) is { Success: true } missing)
         {
             FieldProblem[] fields =
             [
                 .. Names().Matches(missing.Groups["names"].Value)
-                    .Select(m => m.Groups["name"].Value)
-                    .Where(IsName)
-                    .Select(name => new FieldProblem(at is null or "" ? name : $"{at}.{name}", "This field is required.")),
+                    .Select(m => reached.Properties.FirstOrDefault(p => p.Name == m.Groups["name"].Value)?.Name)
+                    .OfType<string>()
+                    .Select(name => new FieldProblem(at.Length == 0 ? name : $"{at}.{name}", "This field is required.")),
             ];
             if (fields.Length > 0)
             {
@@ -48,29 +60,72 @@ internal static partial class JsonBodyProblem
             }
         }
 
-        return at is { Length: > 0 }
+        return at.Length > 0
             ? (QxErrorCodes.Invalid, $"The request body is not valid at {at}: send a value of the type the API description at /openapi/v1.json gives.", [new FieldProblem(at, "Send a value of the expected type here.")])
             : (QxErrorCodes.Invalid, GenericDetail, null);
     }
 
-    // "$.claims[0].probability_bps" is "claims[0].probability_bps", the form field problems use; "$" is the root, "".
-    private static string? FieldPath(string? path)
+    /// <summary>
+    /// The part of <paramref name="path"/> the contract defines, in field-problem form ("claims[0].probability_bps";
+    /// "" for the root), the type reached, and whether the whole path was walked. Null for a path that is not one.
+    /// </summary>
+    private static (string At, JsonTypeInfo Reached, bool Whole)? ContractPath(string? path, JsonTypeInfo contract)
     {
-        if (path is null || path.Length > MaxPathLength || !path.StartsWith('$') || !SafePath().IsMatch(path))
+        if (path is null || path.Length > MaxPathLength || !path.StartsWith('$'))
         {
             return null;
         }
 
-        return path.Length == 1 ? string.Empty : path[(path[1] == '.' ? 2 : 1)..];
+        System.Text.StringBuilder at = new();
+        JsonTypeInfo current = contract;
+        int position = 1;
+        while (position < path.Length)
+        {
+            if (current.Kind == JsonTypeInfoKind.Dictionary)
+            {
+                // Its keys are the caller's: the path ends at the dictionary member.
+                return (at.ToString(), current, false);
+            }
+
+            Match segment = Segment().Match(path, position);
+            if (!segment.Success || segment.Index != position)
+            {
+                return (at.ToString(), current, false);
+            }
+
+            if (segment.Groups["name"].Success)
+            {
+                JsonPropertyInfo? property = current.Kind == JsonTypeInfoKind.Object
+                    ? current.Properties.FirstOrDefault(p => p.Name == segment.Groups["name"].Value)
+                    : null;
+                if (property is null)
+                {
+                    return (at.ToString(), current, false);
+                }
+
+                at.Append(at.Length == 0 ? string.Empty : ".").Append(property.Name);
+                current = current.Options.GetTypeInfo(property.PropertyType);
+            }
+            else
+            {
+                if (current.Kind != JsonTypeInfoKind.Enumerable || current.ElementType is not { } element
+                    || !int.TryParse(segment.Groups["index"].ValueSpan, out int index) || index > MaxIndex)
+                {
+                    return (at.ToString(), current, false);
+                }
+
+                at.Append('[').Append(index).Append(']');
+                current = current.Options.GetTypeInfo(element);
+            }
+
+            position += segment.Length;
+        }
+
+        return (at.ToString(), current, true);
     }
 
-    private static bool IsName(string name) => name.Length is > 0 and <= 64 && SafeName().IsMatch(name);
-
-    [GeneratedRegex(@"^\$((\.[a-z0-9_]+)|(\[[0-9]{1,4}\]))*$", RegexOptions.CultureInvariant)]
-    private static partial Regex SafePath();
-
-    [GeneratedRegex("^[a-z0-9_]+$", RegexOptions.CultureInvariant)]
-    private static partial Regex SafeName();
+    [GeneratedRegex(@"\G(\.(?<name>[A-Za-z0-9_]{1,64})|\[(?<index>[0-9]{1,4})\])", RegexOptions.CultureInvariant)]
+    private static partial Regex Segment();
 
     // System.Text.Json: "JSON deserialization for type '...' was missing required properties including: 'a', 'b'."
     [GeneratedRegex(@"missing required properties including: (?<names>('[^']*'(, )?)+)", RegexOptions.CultureInvariant)]

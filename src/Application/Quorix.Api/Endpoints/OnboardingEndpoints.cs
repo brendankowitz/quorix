@@ -165,7 +165,7 @@ internal static class OnboardingEndpoints
             return OAuthError("invalid_scope", "Request any of: read write:content write:social trade:paper.");
         }
 
-        (VerifiedAssertion? verified, string? error) = await assertions.VerifyAsync(form["client_assertion"], urls.TokenEndpoint(context), cancellationToken);
+        (VerifiedAssertion? verified, string? error) = await assertions.VerifyAsync(form["client_assertion"], urls.TokenEndpoint(context), urls.TokenEndpointToName, cancellationToken);
         if (verified is null)
         {
             return OAuthError("invalid_client", error!, StatusCodes.Status401Unauthorized);
