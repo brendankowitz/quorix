@@ -132,9 +132,16 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
     }
 
     /// <summary>
-    /// Refuses personal contact data, because the report becomes a public issue: anything shaped like an email address,
-    /// or like a phone number (an international number, or groups of digits such as 555-123-4567 or (020) 7946 0958).
-    /// Deterministic patterns only; request IDs, dates, times, versions and IP addresses do not match.
+    /// Refuses personal contact data, because the report becomes a public issue. This is a best-effort guard with
+    /// deterministic patterns, not a guarantee: maintainers can still edit or delete a published issue. It catches
+    /// anything shaped like an email address (Unicode letters, marks and digits allowed in the local part and the
+    /// domain) or like a phone number: a + or 00 international prefix, or a 1 to 3 digit country code followed by a
+    /// separator, then digit groups separated by spaces, dots or hyphens, with the area code optionally in parentheses
+    /// (555-123-4567, 1-555-123-4567, (555) 123-4567, 555.123.4567, +44 20 7946 0958, 0044 20 7946 0958,
+    /// +44 (0)20 7946 0958), or + and 7 to 15 digits. Request IDs, dates, times, versions, IP addresses, @handles and
+    /// counts do not match. Not caught, on purpose: obfuscated addresses (a full-width at sign, "name [at] host"), a
+    /// bare run of digits without + (indistinguishable from IDs and counts), and national formats other than the
+    /// groups above (such as French pairs).
     /// </summary>
     private static void CheckContactData(List<ValidationError> errors, string path, string? value)
     {
@@ -143,10 +150,13 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
             return;
         }
 
-        string? found = EmailPattern().IsMatch(value) ? "an email address" : PhonePattern().IsMatch(value) ? "a phone number" : null;
-        if (found is not null)
+        if (EmailPattern().IsMatch(value))
         {
-            errors.Add(new ValidationError(path, $"Remove {found} from {path}: reports become public GitHub issues, so they must not carry personal contact details."));
+            errors.Add(new ValidationError(path, $"Remove an email address from {path}: reports become public GitHub issues, so they must not carry personal contact details."));
+        }
+        else if (PhonePattern().IsMatch(value))
+        {
+            errors.Add(new ValidationError(path, $"Remove a phone number from {path}: reports become public GitHub issues, so they must not carry personal contact details. If it is not one, separate the numbers with commas."));
         }
     }
 
@@ -160,10 +170,25 @@ public sealed partial record FeedbackDraft(FeedbackKind Kind, string Summary, st
         }
     }
 
-    [GeneratedRegex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    // A local part, an at sign, domain labels and a top-level domain of letters (or punycode).
+    [GeneratedRegex(
+        @"[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:\p{L}[\p{L}\p{M}]+|xn--[\p{L}\p{N}-]+)",
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 100)]
     private static partial Regex EmailPattern();
 
-    [GeneratedRegex(@"(?<![\w.:/+-])(?:\+\d{7,15}|(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,4}\)[ .-]?|\d{2,4}[ .-])\d{3,4}[ .-]?\d{4})(?![\w:/-]|\.\d)", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    // Body: an area code (optionally in parentheses) and two groups, such as 555-123-4567 or (020) 7946 0958.
+    // Branch 1: + and 7 to 15 digits. Branch 2: a + or 00 prefix, then an optional (0), then the body. Branch 3: an
+    // optional 1 to 3 digit country code and a separator, then the body. The lookbehinds keep a number from starting
+    // inside a word, a version, a time, a path or an IP address; a + may follow a colon (tel:+1...).
+    // The lookahead keeps it from ending inside one (a sentence's full stop is fine).
+    [GeneratedRegex(
+        @"(?:(?<![\w+])\+\d{7,15}"
+            + @"|(?:(?<![\w+])\+|(?<![\w.:/+-])00)\d{1,3}[\x20.-]?(?:\(0\)\x20?)?(?:\(\d{1,4}\)[\x20.-]?|\d{1,4}[\x20.-])\d{3,4}[\x20.-]?\d{3,4}"
+            + @"|(?<![\w.:/+-])(?:\d{1,3}[\x20.-])?(?:\(\d{2,4}\)[\x20.-]?|\d{2,4}[\x20.-])\d{3,4}[\x20.-]?\d{4})"
+            + @"(?![\w:/-]|\.\d)",
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 100)]
     private static partial Regex PhonePattern();
 
     [GeneratedRegex(@"^[A-Za-z0-9_./{}: -]+$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]

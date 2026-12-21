@@ -136,11 +136,23 @@ public sealed class FeedbackTests
 
     [Theory]
     [InlineData("summary", "Mail me at tester.one" + "@" + "example.org", "an email address")]
+    [InlineData("summary", "Contact 用户" + "@" + "example.org", "an email address")]
+    [InlineData("details", "Write to josé.núñez" + "@" + "correo.example.es about it.", "an email address")]
+    [InlineData("context.steps[1]", "Mail θ" + "@" + "παράδειγμα.δοκιμή now", "an email address")]
+    [InlineData("context.steps[1]", "Write to ops+quorix" + "@" + "mail.example.net.", "an email address")]
+    [InlineData("summary", "Call (555) 123-4567 about the outage", "a phone number")]
+    [InlineData("summary", "Phone +44 20 7946 0958 for details", "a phone number")]
     [InlineData("details", "Reach my operator on +1 555 123 4567 if needed.", "a phone number")]
     [InlineData("details", "Call (020) 7946 0958 after the failure.", "a phone number")]
     [InlineData("details", "Text +4915112345678 for logs.", "a phone number")]
-    [InlineData("context.steps[1]", "Write to ops+quorix" + "@" + "mail.example.net.", "an email address")]
+    [InlineData("details", "Dial 555.123.4567 for the desk.", "a phone number")]
+    [InlineData("details", "Ring 0044 20 7946 0958 from abroad.", "a phone number")]
+    [InlineData("details", "See tel:+15551234567 for the operator.", "a phone number")]
+    [InlineData("details", "Call 1 (555) 123-4567.", "a phone number")]
     [InlineData("context.steps[1]", "Phone 555-123-4567.", "a phone number")]
+    [InlineData("context.steps[1]", "Phone 1-555-123-4567.", "a phone number")]
+    [InlineData("context.steps[1]", "Ring 555 123 4567 now", "a phone number")]
+    [InlineData("context.steps[1]", "Call +44 (0)20 7946 0958.", "a phone number")]
     public async Task GivenPersonalContactData_WhenAgentsOfDifferentOwnersSendIt_ThenItIsRefusedAtThatField(string path, string text, string what)
     {
         // Arrange
@@ -177,6 +189,10 @@ public sealed class FeedbackTests
     [InlineData("From 192.168.100.200 at 2026-12-20T10:00:00.1234567Z, retried 3 times over 1500 ms")]
     [InlineData("Ask @quorix_tester about thesis 01JF8ZQ4XKM2V; 10 000 000 shares at 12.50")]
     [InlineData("HTTP/1.1 503 after 12345678 bytes, page 2 of 40")]
+    [InlineData("Ratio 1.00 at 10:00, 10:30 and 23:59:59; build 1.2.3.4567")]
+    [InlineData("Ports 8080-8443, ids 123-456, RFC 9457 and RFC 9421, scores 0.12 and 0.34")]
+    [InlineData("Range 2026-12-01..2026-12-20 on v10.0.100-rc.2, heap 1024 MB")]
+    [InlineData("From 10.0.0.1 and 2001:db8::1, 3 of 5 retries, ask @quorix_tester")]
     public async Task GivenTextWithNumbersButNoContactData_WhenAgentsOfDifferentOwnersSendIt_ThenItIsReceived(string text)
     {
         // Arrange
