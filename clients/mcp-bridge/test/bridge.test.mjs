@@ -119,7 +119,7 @@ function bridgeWith(mcp, options = {}) {
   const creds = credentials();
   const tokens = new TokenSource(creds, { fetchImpl: fake.fetchImpl, now: options.now });
   // Normalized as the host would read the line: exact numbers (JSON.rawJSON) become plain JSON values.
-  const bridge = new Bridge({ credentials: creds, tokens, send: (m) => sent.push(JSON.parse(JSON.stringify(m))), log: options.log ?? silent, fetchImpl: fake.fetchImpl, postTimeoutMs: options.postTimeoutMs, writable: options.writable });
+  const bridge = new Bridge({ credentials: creds, tokens, send: (m) => sent.push(JSON.parse(JSON.stringify(m))), log: options.log ?? silent, fetchImpl: fake.fetchImpl, postTimeoutMs: options.postTimeoutMs, writable: options.writable, heldBytes: options.heldBytes });
   return { bridge, sent, tokens, ...fake };
 }
 
@@ -220,6 +220,20 @@ describe('clientAssertion', () => {
 // ------------------------------------------------------------------------------------------------------
 // Server-sent events
 // ------------------------------------------------------------------------------------------------------
+
+describe('SseParser bounds', () => {
+  it('parses a long unterminated line in linear time, however finely it is chunked', () => {
+    const parser = new SseParser();
+    const chunk = 'x'.repeat(4096);
+    const started = Date.now();
+    parser.push('data: ');
+    for (let i = 0; i < 2048; i++) parser.push(chunk); // 8 MiB in 4 KiB chunks
+    const events = parser.push('\n\n');
+    assert.equal(events[0].data.length, 8 * 1024 * 1024);
+    assert.ok(Date.now() - started < 2_000, `took ${Date.now() - started} ms`);
+    assert.equal(parser.buffered, 0);
+  });
+});
 
 describe('LineFramer', () => {
   function frame(chunks, limit) {
@@ -654,6 +668,14 @@ describe('Bridge', () => {
     assert.deepEqual(sent, [{ jsonrpc: '2.0', id: 8, error: { code: -32600, message: 'Bad request' } }]);
   });
 
+  it('drops a server error without an id rather than taking it as the answer', async () => {
+    const { bridge, sent } = bridgeWith(() => json({ jsonrpc: '2.0', error: { code: -32600, message: 'Bad request' } }, 400));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'nope' }));
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].id, 8);
+    assert.notEqual(sent[0].error.message, 'Bad request', 'the bridge\'s own error, not the invalid message');
+  });
+
   it('answers a parse error for a line that is not JSON, and relays a batch message by message', async () => {
     const { bridge, sent, mcpCalls } = bridgeWith((call) => json({ jsonrpc: '2.0', id: JSON.parse(call.body).id, result: {} }));
     await bridge.handleLine('{not json');
@@ -866,6 +888,60 @@ describe('Bridge answers', () => {
     await within(answered, 5_000, 'the answer');
     assert.equal(sent.length, 6);
     assert.deepEqual(sent.at(-1), { jsonrpc: '2.0', id: 1, result: {} });
+  });
+
+  it('reads a JSON answer only once the host has caught up on stdout', async () => {
+    let release;
+    const caughtUp = new Promise((resolve) => { release = resolve; });
+    let blocked = true;
+    let pulls = 0;
+    const { bridge, sent } = bridgeWith(() => new Response(new ReadableStream({
+      pull(controller) {
+        pulls++;
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} })));
+        controller.close();
+      },
+    }, { highWaterMark: 0 }), { headers: { 'content-type': 'application/json' } }), { writable: () => (blocked ? caughtUp : undefined) });
+    const answered = bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    await delay(100);
+    assert.equal(pulls, 0, 'the body is not read while the host is behind');
+    assert.equal(sent.length, 0);
+    blocked = false;
+    release();
+    await within(answered, 5_000, 'the answer');
+    assert.deepEqual(sent, [{ jsonrpc: '2.0', id: 1, result: {} }]);
+  });
+
+  it('holds answers under one shared byte budget: a JSON body or an event past it is refused, and the budget is returned', async () => {
+    const big = { jsonrpc: '2.0', id: 1, result: { text: 'x'.repeat(4_000) } };
+    let mode = 'json';
+    const { bridge, sent } = bridgeWith((call) => {
+      const { id } = JSON.parse(call.body);
+      if (id === 3) return json({ jsonrpc: '2.0', id, result: {} });
+      return mode === 'json' ? json({ ...big, id }) : sse(`data: ${JSON.stringify({ ...big, id })}\n\n`);
+    }, { heldBytes: 2_000 });
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: { idempotency_key: 'op-1' } } }));
+    mode = 'sse';
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }));
+    assert.match(sent[0].error.message, /already holding as much of Quorix's answers/);
+    assert.equal(sent[0].error.data.idempotency_key, 'op-1', 'the write may have committed, so its key is named');
+    assert.match(sent[1].error.message, /already holding as much/);
+    assert.deepEqual(sent[2], { jsonrpc: '2.0', id: 3, result: {} }, 'the budget was returned after each refusal');
+  });
+
+  it('counts a batch\'s held answers against the budget, refuses reads past it inside the batch, and returns it', async () => {
+    const { bridge, sent } = bridgeWith(async (call) => {
+      const { id } = JSON.parse(call.body);
+      await delay(id * 30); // answered one after another
+      return json({ jsonrpc: '2.0', id, result: { text: 'x'.repeat(1_500) } });
+    }, { heldBytes: 4_000 });
+    await bridge.handleLine(JSON.stringify([1, 2, 3].map((id) => ({ jsonrpc: '2.0', id, method: 'tools/list' }))));
+    const [batch] = sent;
+    assert.deepEqual(batch.map((m) => [m.id, m.result !== undefined]), [[1, true], [2, true], [3, false]]);
+    assert.match(batch[2].error.message, /already holding as much/);
+    await bridge.handleLine(JSON.stringify([1, 2].map((id) => ({ jsonrpc: '2.0', id, method: 'tools/list' }))));
+    assert.ok(sent[1].every((m) => m.result !== undefined), 'the budget was returned once the batch was sent');
   });
 
   it('logs a stream that breaks after the answer was delivered, and sends no second answer', async () => {
@@ -1608,7 +1684,46 @@ describe('Bridge malformed input', () => {
     await bridge.handleLine('[{"jsonrpc":"2.0","id":7,"method":"tools/list"},{"jsonrpc":"2.0","id":8,"method":"tools/list","params":{"a":1,"a":2}}]');
     assert.equal(mcpCalls().length, 1);
     assert.deepEqual(sent.at(-1).map((m) => [m.id, m.error?.code]).sort(), [[7, undefined], [8, -32600]]);
-    assert.deepEqual(duplicateMembers('{"a":{"x":1},"b":{"x":[{"x":1}]},"s":"\\"a\\":"}'), [], 'the same name in different objects is fine');
+    assert.equal(duplicateMembers('{"a":{"x":1},"b":{"x":[{"x":1}]},"s":"\\"a\\":"}').size, 0, 'the same name in different objects is fine');
+    const summary = duplicateMembers('[{"id":1},{"id":1,"id":2,"params":{"arguments":{"a":1,"a":2},"b":[{"c":1,"c":2}]}},{"params":{"arguments":{"x":{"y":1,"y":2}}}}]');
+    assert.deepEqual([...summary], [
+      [1, { depth: 1, id: true, outsideArguments: true }],
+      [2, { depth: 4, id: false, outsideArguments: false }],
+    ]);
+  });
+
+  it('refuses a message with very many repeated names in bounded memory, and answers it', async () => {
+    const { bridge, sent, calls } = bridgeWith(() => assert.fail('nothing is sent'));
+    // About 200,000 repeats, each 200 levels deep: far more than a spread into Math.min accepts.
+    const open = '{"a":'.repeat(200);
+    const close = '}'.repeat(200);
+    const repeats = Array.from({ length: 200_000 }, () => '"k":1').join(',');
+    const line = `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"t","arguments":${open}{${repeats}}${close}}}`;
+    assert.ok(Buffer.byteLength(line) < MAX_LINE_BYTES * 1.5);
+    const summary = duplicateMembers(line);
+    assert.deepEqual([...summary], [[0, { depth: 203, id: false, outsideArguments: false }]]);
+    await within(bridge.handleLine(line), 10_000, 'the refusal');
+    assert.equal(calls.length, 0);
+    assert.deepEqual(sent.map((m) => [m.id, m.error.code]), [[9, -32602]]);
+  });
+
+  it('answers a line it fails to handle with a fixed internal error instead of leaving it unanswered', async () => {
+    const logged = [];
+    const sent = [];
+    const fake = fakeFetch(() => assert.fail('nothing is sent'));
+    const creds = credentials();
+    let first = true;
+    const send = (m) => {
+      if (first) {
+        first = false;
+        throw new Error('SECRETVALUE');
+      }
+      sent.push(m);
+    };
+    const bridge = new Bridge({ credentials: creds, tokens: new TokenSource(creds, { fetchImpl: fake.fetchImpl }), send, log: { ...silent, warn: (t) => logged.push(t) }, fetchImpl: fake.fetchImpl });
+    await bridge.handleLine('not json');
+    assert.deepEqual(sent, [{ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'The bridge failed to handle a line; nothing more was sent for it.' } }]);
+    assert.ok(!logged.join('\n').includes('SECRETVALUE'));
   });
 
   it('refuses a _meta revision that cannot be a header value, before sending', async () => {
@@ -2114,6 +2229,21 @@ describe('deadlines', () => {
   beforeEach(() => { keepAlive = setInterval(() => {}, 1_000); });
   afterEach(() => clearInterval(keepAlive));
 
+  it('refuses, unsent, a line whose deadline (started when it was read) passed while it waited its turn', async () => {
+    const { bridge, sent, calls } = bridgeWith(() => assert.fail('nothing is sent'));
+    const deadline = AbortSignal.timeout(1);
+    await delay(20);
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'qx_propose_strategy', arguments: {} } }), deadline);
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: {} }), deadline);
+    await bridge.handleLine(JSON.stringify([{ jsonrpc: '2.0', id: 5, method: 'tools/list' }]), deadline);
+    assert.equal(calls.length, 0, 'no token is taken and nothing is sent');
+    assert.equal(sent.length, 2, 'the notification is dropped');
+    assert.equal(sent[0].id, 4);
+    assert.match(sent[0].error.message, /waited too long behind others to be sent, so it was not sent/);
+    assert.equal(sent[0].error.data?.idempotency_key, undefined);
+    assert.deepEqual(sent[1].map((m) => m.id), [5]);
+  });
+
   it('counts a request\'s deadline from when it was read, its wait for initialize included', async () => {
     const { bridge, sent } = bridgeWith((call) => never(call), { postTimeoutMs: 400 });
     const first = bridge.handleLine(JSON.stringify(init));
@@ -2277,6 +2407,38 @@ describe('the script, round 8', () => {
       await quorix.close();
     }
   });
+
+  for (const [signal, expected] of [['SIGTERM', 143], ['SIGINT', 130]]) {
+    it(`--ack-rules exits ${expected} on ${signal} that arrives while its revocation stalls`, async () => {
+      const revocations = [];
+      const quorix = await localQuorix(() => assert.fail('nothing else'), {
+        route: (req, body, res) => {
+          if (req.url === '/v1/rules/current') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ version: 'v1', sha256: 'ab'.repeat(32), text: 'rules' }));
+            return true;
+          }
+          if (req.url === '/v1/rules/acknowledge') {
+            res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+            return true;
+          }
+          if (req.url === '/v1/oauth/revoke') {
+            revocations.push(body); // never answered
+            return true;
+          }
+          return false;
+        },
+      });
+      try {
+        const result = await interrupted(['--ack-rules'], quorix, () => revocations.length > 0, signal);
+        assert.equal(result.code, expected, result.stderr);
+        assert.ok(result.took < 4_000, `exited after ${result.took} ms`);
+        assert.match(result.stdout, /Acknowledged rules version v1/, 'the acknowledgement itself went through');
+      } finally {
+        await quorix.close();
+      }
+    });
+  }
 
   it('--ack-rules revokes its token and exits 143 on SIGTERM while the acknowledgement stalls', async () => {
     const quorix = await localQuorix(() => assert.fail('nothing else'), {

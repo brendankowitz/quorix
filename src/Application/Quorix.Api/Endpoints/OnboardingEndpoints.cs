@@ -50,7 +50,10 @@ internal static class OnboardingEndpoints
         app.MapPost(PublicUrls.RevocationPath, RevokeAsync)
             .WithTags("OAuth")
             .RequireRateLimiting(RateLimiting.RevocationPolicy)
-            .Accepts<IFormCollection>("application/x-www-form-urlencoded")
+            .Accepts<RevocationRequestForm>("application/x-www-form-urlencoded")
+            .Produces(StatusCodes.Status200OK)
+            .Produces<TokenError>(StatusCodes.Status400BadRequest)
+            .Produces<TokenError>(StatusCodes.Status401Unauthorized)
             .WithSummary("Revoke one of the agent's own access tokens (RFC 7009), freeing its place under the limit of active tokens.");
         return app;
     }

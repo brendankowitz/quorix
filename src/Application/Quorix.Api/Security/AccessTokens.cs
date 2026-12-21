@@ -5,6 +5,7 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Internal;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -39,7 +40,8 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
 
     private const int MaxReads = 3;
 
-    private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 100_000 });
+    // On the same clock as everything else here, so an entry lapses exactly when the window it was given ends.
+    private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 100_000, Clock = new CacheClock(timeProvider) });
 
     // Publishing a lookup and revoking are serialized per replica. Each revocation bumps the generation of its
     // hash's stripe after the store delete; a lookup that saw the stripe move while it read the store does not
@@ -67,7 +69,7 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
         }
 
         // Known on this replica from the start, so it works here even while its network is distrusted.
-        Remember(record.TokenHash, record, CacheFor);
+        Remember(record.TokenHash, record, now + CacheFor);
         return (token, record);
     }
 
@@ -120,8 +122,8 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
                 {
                     // Unknown hashes are remembered too, so a forged token repeated in a flood costs one read.
                     // A token is stored before it is returned, so an unknown hash cannot become valid later.
-                    // The cache runs on the system clock, so the lifetime is relative rather than a TimeProvider instant.
-                    Remember(hash, record, record is null ? left : Min(record.ExpiresAt - now, left));
+                    DateTimeOffset windowEnds = readStart + CacheFor;
+                    Remember(hash, record, record is null || windowEnds < record.ExpiresAt ? windowEnds : record.ExpiresAt);
                     return record;
                 }
 
@@ -164,18 +166,18 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
             lock (_publish)
             {
                 _revocations[Stripe(hash)]++;
-                Remember(hash, null, CacheFor);
+                Remember(hash, null, timeProvider.GetUtcNow() + CacheFor);
             }
         }
     }
 
     public void Dispose() => _cache.Dispose();
 
-    private void Remember(ContentHash hash, AccessTokenRecord? record, TimeSpan cacheFor)
+    private void Remember(ContentHash hash, AccessTokenRecord? record, DateTimeOffset until)
     {
-        if (cacheFor > TimeSpan.Zero)
+        if (until > timeProvider.GetUtcNow())
         {
-            _cache.Set<object>(hash, (object?)record ?? Unknown, new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = cacheFor, Size = 1 });
+            _cache.Set<object>(hash, (object?)record ?? Unknown, new MemoryCacheEntryOptions { AbsoluteExpiration = until, Size = 1 });
         }
     }
 
@@ -192,7 +194,11 @@ public sealed class AccessTokens(IAccessTokenStore store, TimeProvider timeProvi
         return QxId.TryParse(token.AsSpan(Prefix.Length, 13), out agentId) && Base64Url.IsValid(token.AsSpan(Prefix.Length + 14));
     }
 
-    private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
-
     private int Stripe(ContentHash hash) => (int)((uint)hash.GetHashCode() % (uint)_revocations.Length);
+
+    /// <summary>The cache's clock: the same TimeProvider, so expiry follows it (and a test's fake clock).</summary>
+    private sealed class CacheClock(TimeProvider timeProvider) : ISystemClock
+    {
+        public DateTimeOffset UtcNow => timeProvider.GetUtcNow();
+    }
 }

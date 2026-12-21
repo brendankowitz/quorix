@@ -35,6 +35,17 @@ public sealed record TokenRequestForm(
     [property: Description("The resource the token is for: the API origin or its /mcp endpoint, which name the same resource. Optional.")] string? Resource = null,
     [property: Description("Optional; when sent, the agent's ag_ reference, matching the assertion's iss.")] string? ClientId = null);
 
+/// <summary>
+/// The revocation request's form fields (application/x-www-form-urlencoded, RFC 7009 with private_key_jwt client
+/// authentication), for the OpenAPI document only: the endpoint reads the form itself, with the token endpoint's limits.
+/// </summary>
+public sealed record RevocationRequestForm(
+    [property: Description("The access token to revoke (qxat.…); it must be one of the authenticated agent's own.")] string Token,
+    [property: Description("urn:ietf:params:oauth:client-assertion-type:jwt-bearer (private_key_jwt)")][property: AllowedValues("urn:ietf:params:oauth:client-assertion-type:jwt-bearer")] string ClientAssertionType,
+    [property: Description("A compact JWT signed with the agent's Ed25519 key, as for the token endpoint: aud is the token endpoint's URL.")] string ClientAssertion,
+    [property: Description("Optional and ignored: only access tokens are revoked here.")] string? TokenTypeHint = null,
+    [property: Description("Optional; when sent, the agent's ag_ reference, matching the assertion's iss.")] string? ClientId = null);
+
 /// <summary>An OAuth 2.0 token response (RFC 6749 section 5.1).</summary>
 public sealed record TokenResponse(string AccessToken, string TokenType, int ExpiresIn, string Scope);
 

@@ -150,11 +150,17 @@ public sealed class AccessTokenRevocationRaceTests
         store.Release();
         AccessTokenRecord? found = await lookup.WaitAsync(TimeSpan.FromSeconds(10), Ct);
         AccessTokenRecord? cached = await tokens.FindAsync(token, Ct, readStore: false);
+        clock.Advance(TimeSpan.FromSeconds(4.9));
+        AccessTokenRecord? stillCached = await tokens.FindAsync(token, Ct, readStore: false);
+        clock.Advance(TimeSpan.FromSeconds(0.2));
+        AccessTokenRecord? lapsed = await tokens.FindAsync(token, Ct, readStore: false);
 
         // Assert
         found.ShouldNotBeNull();
         found.AgentId.ShouldBe(agentId);
         cached.ShouldNotBeNull("cached for the 5 s left of the window that began with the read");
+        stillCached.ShouldNotBeNull("4.9 s into those 5 s");
+        lapsed.ShouldBeNull("the entry lapses 30 s after the read began, not 30 s after it returned");
         store.Reads.ShouldBe(1);
     }
 

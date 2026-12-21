@@ -83,6 +83,9 @@ export const MAX_BATCH_MESSAGES = 64;
 const MAX_LINES_IN_FLIGHT = 256;
 const MAX_UNREAD_OUTPUT_BYTES = 16 * 1024 * 1024;
 
+/** The most bytes of answers from Quorix the bridge holds in memory at once, all requests together. */
+export const MAX_HELD_BYTES = 64 * 1024 * 1024;
+
 /** The most the bridge reads of GET /v1/rules/current: the rules text, its version and its SHA-256. */
 const MAX_RULES_BODY_BYTES = 1024 * 1024;
 
@@ -302,7 +305,9 @@ export class LineFramer {
 }
 
 export class SseParser {
-  #buffer = '';
+  #partial = [];
+  #partialLength = 0;
+  #skipLineFeed = false;
   #data = [];
   #dataLength = 0;
   #limit;
@@ -317,35 +322,59 @@ export class SseParser {
   }
 
   push(text) {
-    this.#buffer += text;
     const events = [];
+    let start = 0;
+    if (this.#skipLineFeed) {
+      // The last chunk ended with CR, which already ended its line: an LF right after it belongs to that break.
+      this.#skipLineFeed = false;
+      if (text.startsWith('\n')) {
+        start = 1;
+      }
+    }
+    // Only the new text is scanned, and an unfinished line is kept in pieces joined once it ends: linear in the
+    // input, however it is chunked and however many lines one chunk holds.
+    const breaks = /\r\n|\r|\n/g;
+    breaks.lastIndex = start;
     for (;;) {
-      const match = /\r\n|\r|\n/.exec(this.#buffer);
+      const match = breaks.exec(text);
       if (!match) {
         break;
       }
-      // A lone CR at the end may be the first half of CRLF: wait for the next chunk.
-      if (match[0] === '\r' && match.index === this.#buffer.length - 1) {
-        break;
+      const piece = text.slice(start, match.index);
+      const line = this.#partial.length > 0 ? this.#partial.join('') + piece : piece;
+      this.#partial = [];
+      this.#partialLength = 0;
+      start = match.index + match[0].length;
+      if (match[0] === '\r' && start === text.length) {
+        this.#skipLineFeed = true;
       }
-      const line = this.#buffer.slice(0, match.index);
-      this.#buffer = this.#buffer.slice(match.index + match[0].length);
       this.#line(line, events);
     }
+    if (start < text.length) {
+      this.#partial.push(text.slice(start));
+      this.#partialLength += text.length - start;
+    }
     // What is left is one unfinished line: with the event's data so far, it may not exceed the limit.
-    if (this.#buffer.length + this.#dataLength > this.#limit) {
+    if (this.#partialLength + this.#dataLength > this.#limit) {
       throw new BridgeError(`Quorix sent an event larger than ${this.#limit} characters; it was not read.`);
     }
     return events;
   }
 
+  /** Characters held for the event being assembled: its unfinished line and its data so far. */
+  get buffered() {
+    return this.#partialLength + this.#dataLength;
+  }
+
   end() {
     const events = [];
-    if (this.#buffer.length > 0) {
-      const rest = this.#buffer.replace(/\r$/, '');
-      this.#buffer = '';
+    if (this.#partialLength > 0) {
+      const rest = this.#partial.join('');
+      this.#partial = [];
+      this.#partialLength = 0;
       this.#line(rest, events);
     }
+    this.#skipLineFeed = false;
     // An event not terminated by a blank line is incomplete and is discarded (per the standard).
     this.#data = [];
     this.#dataLength = 0;
@@ -574,14 +603,18 @@ export function parseJson(text) {
 }
 
 /**
- * Every member name that `text` (valid JSON) repeats within one object, at any depth, compared after escapes
- * are decoded ("a" and "\u0061" are the same name). Each is the path to the repeat: the member names and array
- * indexes leading to the object, then the repeated name. JSON.parse keeps the last of the repeats silently,
- * so a message that has any is ambiguous: the host may mean the other one. One pass, no recursion.
+ * The member names that `text` (valid JSON) repeats within one object, at any depth, compared after escapes are
+ * decoded ("a" and "\u0061" are the same name), summed up per message: a Map from the message's index (its
+ * place in a batch, or 0 for a single message) to { depth, id, outsideArguments }. `depth` is the shallowest
+ * repeat (1 for a member of the message itself); `id` is true when the message repeats its own "id";
+ * `outsideArguments` is true when any repeat is not inside params.arguments. JSON.parse keeps the last of the
+ * repeats silently, so a message that has any is ambiguous: the host may mean the other one. One pass, no
+ * recursion, and memory bounded by the input's nesting, not by the number of repeats.
  */
 export function duplicateMembers(text) {
-  const found = [];
+  const found = new Map();
   const frames = [];
+  let batch;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === '"') {
@@ -593,7 +626,18 @@ export function duplicateMembers(text) {
       if (top?.object && top.expectName) {
         const name = JSON.parse(text.slice(i, end + 1));
         if (top.names.has(name)) {
-          found.push([...frames.slice(0, -1).map((frame) => (frame.object ? frame.name : frame.index)), name]);
+          // The frames from the message's own object down: in a batch the outer array is not part of it.
+          const base = batch ? 1 : 0;
+          const index = batch ? frames[0].index : 0;
+          const depth = frames.length - base;
+          const message = frames[base];
+          const params = frames[base + 1];
+          const inArguments = depth > 2 && message.name === 'params' && params.object && params.name === 'arguments';
+          const summary = found.get(index) ?? { depth, id: false, outsideArguments: false };
+          summary.depth = Math.min(summary.depth, depth);
+          summary.id ||= depth === 1 && name === 'id';
+          summary.outsideArguments ||= !inArguments;
+          found.set(index, summary);
         }
         top.names.add(name);
         top.name = name;
@@ -601,8 +645,10 @@ export function duplicateMembers(text) {
       }
       i = end;
     } else if (c === '{') {
+      batch ??= false;
       frames.push({ object: true, names: new Set(), name: undefined, expectName: true });
     } else if (c === '[') {
+      batch ??= true;
       frames.push({ object: false, index: 0 });
     } else if (c === '}' || c === ']') {
       frames.pop();
@@ -1065,21 +1111,67 @@ async function discard(response) {
  * A response body as text (UTF-8, as Response.text() decodes it), reading at most `limit` bytes: a larger body
  * is cancelled and refused with a BridgeError rather than buffered.
  */
-export async function readText(response, limit = MAX_BODY_BYTES) {
+export async function readText(response, limit = MAX_BODY_BYTES, budget = undefined) {
   if (!response.body) {
     return '';
   }
   const chunks = [];
   let size = 0;
-  for await (const chunk of response.body) {
-    size += chunk.byteLength;
-    if (size > limit) {
-      // Leaving the loop cancels the rest of the body.
-      throw new BridgeError(`Quorix sent an answer larger than ${limit} bytes; it was not read.`, { http_status: response.status });
+  try {
+    for await (const chunk of response.body) {
+      size += chunk.byteLength;
+      if (size > limit) {
+        // Leaving the loop cancels the rest of the body.
+        throw new BridgeError(`Quorix sent an answer larger than ${limit} bytes; it was not read.`, { http_status: response.status });
+      }
+      if (budget !== undefined && !budget.take(chunk.byteLength)) {
+        size -= chunk.byteLength;
+        throw new BridgeError(OVER_BUDGET, { http_status: response.status });
+      }
+      chunks.push(chunk);
     }
-    chunks.push(chunk);
+    return new TextDecoder().decode(Buffer.concat(chunks));
+  } finally {
+    budget?.give(size);
   }
-  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
+/** The error for an answer refused because the bridge already holds MAX_HELD_BYTES of answers. */
+const OVER_BUDGET = 'The bridge is already holding as much of Quorix\'s answers as it may while the host reads them; this answer was not read.';
+
+/**
+ * A count of the bytes of answers the bridge holds in memory (bodies being read, events being assembled, batch
+ * answers being collected), refused past `limit` instead of waited for: every holder is bounded on its own, so a
+ * refusal cannot wait on another holder that is itself waiting.
+ */
+export class ByteBudget {
+  #used = 0;
+  #limit;
+
+  constructor(limit) {
+    this.#limit = limit;
+  }
+
+  get used() {
+    return this.#used;
+  }
+
+  take(bytes) {
+    if (this.#used + bytes > this.#limit) {
+      return false;
+    }
+    this.#used += bytes;
+    return true;
+  }
+
+  /** Counts bytes already held, whether or not they fit: later take() calls see them. */
+  add(bytes) {
+    this.#used += bytes;
+  }
+
+  give(bytes) {
+    this.#used = Math.max(0, this.#used - bytes);
+  }
 }
 
 /** True for a 401 whose challenge names the request signature (bad signature), not the bearer token. */
@@ -1140,8 +1232,8 @@ export async function signedPost({ credentials, tokens, url, body, headers = {},
 }
 
 /** A BridgeError for a non-success answer from Quorix, carrying the server's own sentence. */
-export async function errorFromResponse(response, what) {
-  return errorFrom(response.status, await readText(response), what);
+export async function errorFromResponse(response, what, budget = undefined) {
+  return errorFrom(response.status, await readText(response, MAX_BODY_BYTES, budget), what);
 }
 
 function errorFrom(status, text, what) {
@@ -1297,6 +1389,7 @@ export class Bridge {
   #writeTail = Promise.resolve();
   #postTimeoutMs;
   #writable;
+  #held;
   #streamController = undefined;
   #streamStarted = false;
   #closed = false;
@@ -1306,9 +1399,10 @@ export class Bridge {
    * `writable()` returns undefined when the host is keeping up with what `send` wrote, or a promise that
    * settles once it has caught up; streams from Quorix are read no faster than that.
    */
-  constructor({ credentials, tokens, send, log, fetchImpl = fetch, postTimeoutMs = POST_TIMEOUT_MS, writable = () => undefined }) {
+  constructor({ credentials, tokens, send, log, fetchImpl = fetch, postTimeoutMs = POST_TIMEOUT_MS, writable = () => undefined, heldBytes = MAX_HELD_BYTES }) {
     this.#postTimeoutMs = postTimeoutMs;
     this.#writable = writable;
+    this.#held = new ByteBudget(heldBytes);
     this.#credentials = credentials;
     this.#tokens = tokens;
     this.#send = send;
@@ -1329,7 +1423,25 @@ export class Bridge {
     this.#send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `A message may be at most ${MAX_LINE_BYTES} bytes; this line was discarded.` } });
   }
 
-  async handleLine(line) {
+  /** A message's deadline: POST_TIMEOUT_MS (or the bridge's own) from now. Start it when the line is read. */
+  startDeadline() {
+    return AbortSignal.timeout(this.#postTimeoutMs);
+  }
+
+  /**
+   * Relays every message of one line from the host, all bounded by `deadline` (started when the line was read).
+   * Never rejects: a failure of the bridge itself is answered with a fixed internal error.
+   */
+  async handleLine(line, deadline = this.startDeadline()) {
+    try {
+      await this.#handleLine(line, deadline);
+    } catch (error) {
+      this.#log.warn(`unexpected failure: ${describeError(error)}`);
+      this.#send({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'The bridge failed to handle a line; nothing more was sent for it.' } });
+    }
+  }
+
+  async #handleLine(line, deadline) {
     if (line.trim() === '') {
       return;
     }
@@ -1342,7 +1454,7 @@ export class Bridge {
     }
     const duplicates = duplicateMembers(line);
     if (!Array.isArray(parsed)) {
-      await this.#handleChecked(parsed, duplicates);
+      await this.#handleChecked(parsed, duplicates.get(0), undefined, deadline);
       return;
     }
     if (parsed.length === 0) {
@@ -1356,31 +1468,49 @@ export class Bridge {
     }
     // A batch (revisions before 2025-06-18) is answered with one array holding the answer to each request in
     // it, none for notifications. Quorix takes one message per HTTP request, so each is relayed on its own.
+    // The answers are held until the last arrives, and count against the shared budget while they are: each
+    // was read under that budget, so what is held stays within it plus one answer, and later reads that would
+    // pass it are refused (that request gets an error in the batch) rather than held.
     const replies = [];
-    await Promise.all(parsed.map((message, index) => this.#handleChecked(
-      message,
-      duplicates.filter((path) => path.length > 1 && path[0] === index).map((path) => path.slice(1)),
-      (reply) => replies.push(reply),
-    )));
-    if (replies.length > 0) {
-      this.#send(replies);
+    let held = 0;
+    try {
+      await Promise.all(parsed.map((message, index) => this.#handleChecked(
+        message,
+        duplicates.get(index),
+        (reply) => {
+          let size = 0;
+          try {
+            size = JSON.stringify(reply).length;
+          } catch {
+            // Sent as it is; its size is not known.
+          }
+          this.#held.add(size);
+          held += size;
+          replies.push(reply);
+        },
+        deadline,
+      )));
+      if (replies.length > 0) {
+        this.#send(replies);
+      }
+    } finally {
+      this.#held.give(held);
     }
   }
 
   /**
-   * Relays one message read from the host, unless a member name repeats in it (`duplicates`, the paths
-   * duplicateMembers found in it): that is refused before anything is signed, with invalid params when the
-   * repeat is in a tools/call's arguments and invalid request otherwise.
+   * Relays one message read from the host, unless a member name repeats in it (`repeats`, duplicateMembers'
+   * summary for it): that is refused before anything is signed, with invalid params when every repeat is in a
+   * tools/call's arguments and invalid request otherwise.
    */
-  async #handleChecked(message, duplicates, reply) {
-    if (duplicates.length === 0) {
-      return this.handleMessage(message, reply);
+  async #handleChecked(message, repeats, reply, deadline) {
+    if (repeats === undefined) {
+      return this.handleMessage(message, reply, deadline);
     }
-    const inArguments = isPlainObject(message) && message.method === 'tools/call'
-      && duplicates.every((path) => path.length > 2 && path[0] === 'params' && path[1] === 'arguments');
+    const inArguments = isPlainObject(message) && message.method === 'tools/call' && !repeats.outsideArguments;
     // Fixed text and a depth: the names themselves are the host's text, which may be anything.
-    const depth = Math.min(...duplicates.map((path) => path.length));
-    const id = isPlainObject(message) && isValidId(message.id) && !duplicates.some((path) => path.length === 1 && path[0] === 'id') ? message.id : null;
+    const { depth } = repeats;
+    const id = isPlainObject(message) && isValidId(message.id) && !repeats.id ? message.id : null;
     this.#log.warn(`refused a message that repeats a member name (at depth ${depth}).`);
     (reply ?? ((answer) => this.#send(answer)))({
       jsonrpc: '2.0',
@@ -1397,7 +1527,7 @@ export class Bridge {
    * Relays one message. The answer to a host request goes to `reply` (the host by default; a batch collects
    * them); anything else the server sends meanwhile goes to the host at once.
    */
-  async handleMessage(message, reply = (answer) => this.#send(answer)) {
+  async handleMessage(message, reply = (answer) => this.#send(answer), deadline = this.startDeadline()) {
     // Checked before anything reads the message, so no odd value reaches a log line, a header or Quorix. A
     // bare number arrives as a JSON.rawJSON object (parseJson), which is not a message either.
     const problem = envelopeProblem(message);
@@ -1419,9 +1549,9 @@ export class Bridge {
     // host can cancel them.
     const key = isRequest(message) ? idKey(message.id) : undefined;
     const controller = new AbortController();
-    // The whole message, its wait at the initialize gate included, is bounded from the moment it was read: so
-    // everything read before stdin closed has its answer, or its error, within POST_TIMEOUT_MS of that.
-    const deadline = AbortSignal.timeout(this.#postTimeoutMs);
+    // The whole message, its waits for a turn, at the initialize gate and in the write queue included, is bounded
+    // by `deadline`, started when its line was read: so everything read before stdin closed has its answer, or
+    // its error, within POST_TIMEOUT_MS of that.
     const signal = AbortSignal.any([controller.signal, deadline]);
     this.#active.add(controller);
     if (key !== undefined) {
@@ -1454,14 +1584,18 @@ export class Bridge {
       const mine = new Promise((resolve) => {
         leaveQueue = resolve;
       });
-      // Settles only once every earlier write and this one have finished, even if this one leaves early.
-      this.#writeTail = Promise.all([turn, mine]);
+      // Settles only once every earlier write and this one have finished, even if this one leaves early. The
+      // value is dropped, so a long-lived bridge does not keep a chain of every finished write's results.
+      this.#writeTail = Promise.all([turn, mine]).then(() => undefined, () => undefined);
     }
 
     const label = `${labelOf(message)}${key !== undefined ? logId(message.id) : ''}`;
     let idempotencyKey;
     let prepared;
     try {
+      if (deadline.aborted && !controller.signal.aborted) {
+        throw new BridgeError('This message waited too long behind others to be sent, so it was not sent.', undefined, { sent: false });
+      }
       await untilSettledOrAborted(previous, signal);
       if (controller.signal.aborted) {
         this.#log.debug(`${label}: cancelled before it was sent.`);
@@ -1790,7 +1924,9 @@ export class Bridge {
       return answered;
     }
     if (type === 'application/json' || type.endsWith('+json')) {
-      const text = await readText(response);
+      // Not read while the host is behind on stdout, and held under the shared budget while it is read.
+      await this.#waitWritable(signal);
+      const text = await readText(response, MAX_BODY_BYTES, this.#held);
       let parsed;
       try {
         parsed = text === '' ? undefined : parseJson(text);
@@ -1799,9 +1935,9 @@ export class Bridge {
       }
       const candidates = (Array.isArray(parsed) ? parsed : [parsed]).filter((m) => isPlainObject(m) && m.jsonrpc === '2.0');
       for (const incoming of candidates) {
-        // An error not addressed to any request (the SDK answers some refusals that way, even on a 4xx) is
-        // this request's.
-        if (wanted !== undefined && Object.hasOwn(incoming, 'error') && !Object.hasOwn(incoming, 'method') && (incoming.id === null || incoming.id === undefined)) {
+        // An error addressed to no request ("id": null; the SDK answers some refusals that way, even on a 4xx)
+        // is this request's. One without an id at all is not a valid response, and is dropped below.
+        if (wanted !== undefined && Object.hasOwn(incoming, 'error') && !Object.hasOwn(incoming, 'method') && incoming.id === null) {
           incoming.id = message.id;
         }
       }
@@ -1821,7 +1957,7 @@ export class Bridge {
       return answered;
     }
     if (!response.ok) {
-      throw await errorFromResponse(response, label);
+      throw await errorFromResponse(response, label, this.#held);
     }
     await discard(response);
     throw new BridgeError(`Quorix answered ${label} with unexpected content (${type || 'none'}).`, { http_status: response.status });
@@ -1866,6 +2002,14 @@ export class Bridge {
     }
   }
 
+  /** Waits, up to `signal`, while the host is behind on reading stdout (`writable`). */
+  async #waitWritable(signal) {
+    const caughtUp = this.#writable();
+    if (caughtUp !== undefined) {
+      await untilSettledOrAborted(caughtUp, signal);
+    }
+  }
+
   /** Hands every JSON-RPC message of an event stream to `deliver`; returns the last event id. */
   async #readStream(response, signal, deliver) {
     const parser = new SseParser();
@@ -1893,15 +2037,22 @@ export class Bridge {
         }
       }
     };
+    // Each chunk counts against the shared budget from when it arrives; once its complete events are delivered,
+    // only what the parser still holds (an unfinished event) does.
+    let charged = 0;
     try {
       for await (const chunk of response.body) {
+        if (!this.#held.take(chunk.byteLength)) {
+          throw new BridgeError(OVER_BUDGET);
+        }
+        charged += chunk.byteLength;
         dispatch(parser.push(decoder.decode(chunk, { stream: true })));
+        const holding = Math.min(parser.buffered, charged);
+        this.#held.give(charged - holding);
+        charged = holding;
         // A host that is not reading its answers holds the stream here (TCP pushes back on Quorix), rather
         // than the bridge queueing everything Quorix sends for it.
-        const caughtUp = this.#writable();
-        if (caughtUp !== undefined) {
-          await untilSettledOrAborted(caughtUp, signal);
-        }
+        await this.#waitWritable(signal);
       }
       dispatch(parser.push(decoder.decode()));
       dispatch(parser.end());
@@ -1915,6 +2066,8 @@ export class Bridge {
         throw error;
       }
       throw new BridgeError(`The connection to Quorix broke while it was answering: ${reason(error)}.`);
+    } finally {
+      this.#held.give(charged);
     }
     return parser.lastEventId;
   }
@@ -2125,9 +2278,11 @@ async function serve(credentials, log) {
       if (!reading) {
         return;
       }
-      // Tracked from the moment it was read, so the drain at the end waits for a line still waiting its turn.
+      // Tracked, and its deadline started, from the moment it was read: the drain at the end waits for a line
+      // still waiting its turn, and a line whose deadline passes while it waits is refused, never sent.
+      const deadline = bridge.startDeadline();
       const task = turn()
-        .then(() => bridge.handleLine(line))
+        .then(() => bridge.handleLine(line, deadline))
         .catch((error) => log.warn(`unexpected failure: ${describeError(error)}`))
         .finally(() => {
           work.delete(task);
@@ -2165,7 +2320,9 @@ async function serve(credentials, log) {
       await settled(work, DRAIN_LIMIT_MS);
     }
     await bridge.close();
-    await settled(work, SHUTDOWN_GRACE_MS);
+    // After a signal, the forced exit comes ABANDON_LIMIT_MS after it: the grace leaves the revocation its own
+    // REVOKE_TIMEOUT_MS, and a second to spare, before then.
+    await settled(work, abandoned ? ABANDON_LIMIT_MS - REVOKE_TIMEOUT_MS - 1_000 : SHUTDOWN_GRACE_MS);
     // Nothing sends with the token after this point, so it is revoked (freeing this run's place under the
     // agent's limit of active tokens) while the answers are still being written out, not after: a host that
     // stopped reading stdout must not keep the revocation from running before a forced exit. The flush is
@@ -2195,6 +2352,13 @@ async function serve(credentials, log) {
   process.on('SIGTERM', abandon);
   // The host closed its end of stdout: no answer can reach it any more.
   process.stdout.on('error', abandon);
+  // A bug that throws outside every try would otherwise end the process at once, unrevoked: it ends the run the
+  // way a signal does, under the forced exit, with exit code 1.
+  process.on('uncaughtException', (error) => {
+    log.warn(`unexpected failure: ${describeError(error)}`);
+    process.exitCode = 1;
+    abandon();
+  });
 }
 
 /**
@@ -2206,7 +2370,25 @@ async function serve(credentials, log) {
  * the process, so a later write's error cannot end it before the token is revoked.
  */
 function interruptible(stop) {
-  const state = { code: undefined, outputLost: false };
+  const state = { code: undefined, outputLost: false, failed: false };
+  // A bug that throws outside every try (an event handler) would otherwise end the process before the token is
+  // revoked: it stops the run the same way, under the same forced exit, and the run exits 1.
+  process.on('uncaughtException', (error) => {
+    try {
+      process.stderr.write(`[quorix-mcp-bridge] warn: unexpected failure: ${describeError(error)}\n`);
+    } catch {
+      // stderr is gone.
+    }
+    if (state.failed) {
+      return;
+    }
+    state.failed = true;
+    process.exitCode = 1;
+    if (state.code === undefined && !state.disposed) {
+      setTimeout(() => process.exit(1), ABANDON_LIMIT_MS).unref();
+      stop();
+    }
+  });
   process.stdout.on('error', () => {
     if (state.outputLost) {
       return;
@@ -2238,7 +2420,8 @@ function interruptible(stop) {
 /** Sends one MCP request through a Bridge and returns its answer. */
 async function call(bridge, inbox, method, params, id) {
   await bridge.handleMessage({ jsonrpc: '2.0', id, method, params });
-  const reply = inbox.find((m) => idKey(m.id) === idKey(id) && !('method' in m));
+  const reply = inbox.find((m) => idKey(m.id) === idKey(id));
+  inbox.length = 0;
   if (!reply) {
     throw new OwnError(`no answer to ${method}.`);
   }
@@ -2251,7 +2434,8 @@ async function call(bridge, inbox, method, params, id) {
 async function check(credentials, log) {
   const tokens = new TokenSource(credentials);
   const inbox = [];
-  const bridge = new Bridge({ credentials, tokens, send: (m) => inbox.push(m), log });
+  // Only answers are kept (server notifications and requests are not needed here), and call() empties it.
+  const bridge = new Bridge({ credentials, tokens, send: (m) => { if (isPlainObject(m) && !Object.hasOwn(m, 'method')) inbox.push(m); }, log });
   const out = (text) => {
     if (!interrupt.outputLost) process.stdout.write(`${text}\n`);
   };
@@ -2268,20 +2452,26 @@ async function check(credentials, log) {
       capabilities: {},
       clientInfo: { name: 'quorix-mcp-bridge-check', version: VERSION },
     }, 1);
-    out(`Server:   ${init.serverInfo?.name ?? '?'} ${init.serverInfo?.version ?? ''} (protocol ${init.protocolVersion})`);
+    out(`Server:   ${printable(init.serverInfo?.name ?? '?')} ${printable(init.serverInfo?.version ?? '')} (protocol ${printable(init.protocolVersion)})`);
     await bridge.handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized' });
     const names = [];
     let cursor;
     let id = 2;
     do {
+      if (id - 2 >= MAX_CHECK_PAGES) {
+        throw new OwnError(`tools/list went on for more than ${MAX_CHECK_PAGES} pages.`);
+      }
       const page = await call(bridge, inbox, 'tools/list', cursor ? { cursor } : {}, id++);
-      names.push(...(page.tools ?? []).map((t) => t.name));
-      cursor = page.nextCursor;
+      for (const tool of Array.isArray(page?.tools) ? page.tools : []) {
+        names.push(printable(tool?.name));
+      }
+      cursor = page?.nextCursor;
     } while (cursor);
-    out(`Tools:    ${names.length} (${names.join(', ')})`);
+    const shown = names.slice(0, MAX_CHECK_NAMES).join(', ');
+    out(`Tools:    ${names.length} (${shown}${names.length > MAX_CHECK_NAMES ? ', ...' : ''})`);
     await bridge.close();
     await tokens.revoke({ onFailure: (text) => log.warn(`${text} The token lapses on its own within 15 minutes.`) });
-    if (interrupt.code !== undefined) {
+    if (interrupt.code !== undefined || interrupt.failed) {
       throw new OwnError('interrupted.');
     }
     out('OK: the bridge can reach Quorix. Writes are signed per request; run --ack-rules once if you have not acknowledged the rules.');
@@ -2302,6 +2492,16 @@ async function check(credentials, log) {
   }
 }
 
+/** --check reads at most this many pages of tools/list, and prints at most this many names. */
+const MAX_CHECK_PAGES = 50;
+const MAX_CHECK_NAMES = 100;
+
+/** Server text fit for one line of --check output: no control characters, at most 100 characters. */
+function printable(value) {
+  const text = typeof value === 'string' ? value : String(value ?? '');
+  return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').slice(0, 100);
+}
+
 async function ackRules(credentials, log) {
   const tokens = new TokenSource(credentials);
   const stop = new AbortController();
@@ -2311,6 +2511,7 @@ async function ackRules(credentials, log) {
     tokens.cancelPending();
   });
   const bounded = () => AbortSignal.any([AbortSignal.timeout(TOKEN_TIMEOUT_MS), stop.signal]);
+  let code = 1;
   try {
     const current = await fetch(`${credentials.origin}/v1/rules/current`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: bounded() });
     if (!current.ok) {
@@ -2344,18 +2545,20 @@ async function ackRules(credentials, log) {
     if (!interrupt.outputLost) {
       process.stdout.write(`Acknowledged rules version ${rules.version} (sha256 ${rules.sha256}).\n`);
     }
-    return 0;
+    code = 0;
   } catch (error) {
-    if (interrupt.code !== undefined) {
-      log.warn('interrupted; the token was revoked if one had been issued.');
-      return interrupt.code;
+    if (interrupt.code === undefined) {
+      log.warn(describeError(error));
     }
-    log.warn(describeError(error));
-    return 1;
-  } finally {
-    await tokens.revoke({ onFailure: (text) => log.warn(`${text} The token lapses on its own within 15 minutes.`) });
-    interrupt.dispose();
   }
+  await tokens.revoke({ onFailure: (text) => log.warn(`${text} The token lapses on its own within 15 minutes.`) });
+  interrupt.dispose();
+  // Read after the revocation, so a signal that arrived during it still sets the exit code.
+  if (interrupt.code !== undefined) {
+    log.warn('interrupted; the token was revoked if one had been issued.');
+    return interrupt.code;
+  }
+  return interrupt.failed ? 1 : code;
 }
 
 export async function main(argv = process.argv.slice(2), env = process.env) {

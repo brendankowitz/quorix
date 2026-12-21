@@ -248,6 +248,15 @@ public sealed partial class AgentUsabilityTests : IClassFixture<ApiFactory>
         schemas["TokenRequestForm"]!["properties"]!.AsObject().Select(p => p.Key).ShouldBe(["grant_type", "client_assertion_type", "client_assertion", "scope", "resource", "client_id"]);
         JsonNode token = document["paths"]!["/v1/oauth/token"]!["post"]!;
         ((string)token["requestBody"]!["content"]!["application/x-www-form-urlencoded"]!["schema"]!["$ref"]!).ShouldEndWith("/TokenRequestForm");
+        schemas["RevocationRequestForm"]!["properties"]!.AsObject().Select(p => p.Key).ShouldBe(["token", "client_assertion_type", "client_assertion", "token_type_hint", "client_id"]);
+        JsonNode revoke = document["paths"]!["/v1/oauth/revoke"]!["post"]!;
+        ((string)revoke["requestBody"]!["content"]!["application/x-www-form-urlencoded"]!["schema"]!["$ref"]!).ShouldEndWith("/RevocationRequestForm");
+        revoke["responses"]!.AsObject().Select(r => r.Key).Order().ShouldBe(["200", "400", "401"]);
+        foreach (string status in new[] { "400", "401" })
+        {
+            ((string)revoke["responses"]![status]!["content"]!["application/json"]!["schema"]!["$ref"]!).ShouldEndWith("/TokenError", customMessage: status);
+        }
+
         JsonObject responses = document["paths"]!["/v1/theses"]!["post"]!["responses"]!.AsObject();
         responses.ContainsKey("200").ShouldBeFalse();
         ((string)responses["201"]!["content"]!["application/json"]!["schema"]!["$ref"]!).ShouldEndWith("/WriteResponse");
