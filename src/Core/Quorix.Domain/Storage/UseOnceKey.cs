@@ -6,8 +6,8 @@ using Quorix.Domain.Identifiers;
 namespace Quorix.Domain.Storage;
 
 /// <summary>
-/// The key of a single-use marker: what it guards, the agent it belongs to (absent only for anonymous
-/// registration challenges) and a hash of the used value.
+/// The key of a single-use marker: what it guards, the agent it belongs to (absent only for the anonymous
+/// kinds, registration challenges and passkey ceremonies) and a hash of the used value.
 /// </summary>
 public sealed record UseOnceKey
 {
@@ -19,10 +19,11 @@ public sealed record UseOnceKey
             throw new ArgumentOutOfRangeException(nameof(kind));
         }
 
-        if ((kind == UseOnceKind.RegistrationChallenge) != (agent is null))
+        bool anonymous = kind is UseOnceKind.RegistrationChallenge or UseOnceKind.PasskeyCeremony;
+        if (anonymous != (agent is null))
         {
-            throw new ArgumentException(kind == UseOnceKind.RegistrationChallenge
-                ? "A registration challenge marker belongs to no agent."
+            throw new ArgumentException(anonymous
+                ? "A registration challenge or passkey ceremony marker belongs to no agent."
                 : "This marker belongs to an agent; pass its ID.", nameof(agent));
         }
 

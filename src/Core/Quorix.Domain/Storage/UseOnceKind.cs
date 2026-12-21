@@ -14,4 +14,7 @@ public enum UseOnceKind
 
     /// <summary>A solved registration challenge; anonymous.</summary>
     RegistrationChallenge = 3,
+
+    /// <summary>A completed passkey ceremony (registration or sign-in) of a human; anonymous.</summary>
+    PasskeyCeremony = 4,
 }

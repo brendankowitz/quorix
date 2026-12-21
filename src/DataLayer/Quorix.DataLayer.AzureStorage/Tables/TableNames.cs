@@ -64,6 +64,13 @@ public static class TableNames
     public const string Feedback = "Feedback";
 
     /// <summary>
+    /// What owners sign in with: per owner an <c>account</c> row (the passkey count), <c>pk:{credential hash}</c>
+    /// passkey rows, <c>s:{token hash}</c> session rows and an <c>email</c> row; and <c>c-{two hex}</c> partitions
+    /// indexing credential ID hashes to owners. Credentials and emails are sealed by the host before they are stored.
+    /// </summary>
+    public const string OwnerCredentials = "OwnerCredentials";
+
+    /// <summary>
     /// Every table a store of this assembly uses, in the order the initializer creates them.
     /// <see cref="Markets"/>, <see cref="Instruments"/> and <see cref="Contexts"/> are named here for
     /// their future stores but not created until one exists.
@@ -72,6 +79,6 @@ public static class TableNames
     [
         Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
-        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback,
+        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials,
     ];
 }
