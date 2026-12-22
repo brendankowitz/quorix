@@ -75,7 +75,7 @@
   border-top: 1px solid var(--qx-line);
   font-weight: 400;
   vertical-align: top;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .table thead th {
@@ -87,6 +87,7 @@
 .table tbody th {
   font-weight: 600;
   color: var(--qx-text);
+  white-space: nowrap;
 }
 
 .example {

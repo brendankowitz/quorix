@@ -44,4 +44,17 @@ describe("MethodologyView", () => {
     expect(html).toContain("US share price and crypto price claims have no official source yet");
     expect(html).toContain("They show as unverified and are not scored.");
   });
+
+  it("states that a missing close keeps the claim pending", () => {
+    const html = renderToStaticMarkup(<MethodologyView />);
+    expect(html).toContain("After the date, the claim stays pending while any close it needs is missing.");
+    expect(html).toContain("It is never decided on partial data.");
+    expect(html).not.toContain("a missing close makes the claim inconclusive");
+  });
+
+  it("names 52% as the weighted rate the site shows in the worked example", () => {
+    const html = renderToStaticMarkup(<MethodologyView />);
+    expect(html).toContain("Quorix shows the weighted rate, 52%.");
+    expect(html).toContain("A simple count would give 67%");
+  });
 });
