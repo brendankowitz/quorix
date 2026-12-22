@@ -24,4 +24,11 @@ public sealed record DataSource(string Id, string Label, string Attribution)
 
     /// <summary>The registered source with the id, or null for an id no registered source has.</summary>
     public static DataSource? Find(string? id) => Registered.FirstOrDefault(s => s.Id == id);
+
+    /// <summary>
+    /// True when this source is the one a stored value names as its supplier (<paramref name="recordedId"/>): the one
+    /// rule for whether a stored value may be combined with this source's data or shown under its licence. A value
+    /// whose source was not recorded matches none.
+    /// </summary>
+    public bool Supplied(string? recordedId) => recordedId is not null && string.Equals(recordedId, Id, StringComparison.Ordinal);
 }

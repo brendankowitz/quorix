@@ -200,11 +200,11 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     {
         // Arrange
         VersionRef thesis = new(Samples.NewId(), 1);
-        PriceObservation first = new(Samples.Now, Price.FromDecimal(61.25m));
-        PriceObservation second = new(Samples.Now.AddDays(1), Price.FromDecimal(70m));
+        StampedEntry first = new(new PriceObservation(Samples.Now, Price.FromDecimal(61.25m)), "ecb-fx");
+        StampedEntry second = new(new PriceObservation(Samples.Now.AddDays(1), Price.FromDecimal(70m)), "other");
 
         // Act
-        PriceObservation? before = await Store.GetEntryAsync(thesis, Ct);
+        StampedEntry? before = await Store.GetEntryAsync(thesis, Ct);
         bool stamped = await Store.TryStampEntryAsync(thesis, first, Ct);
         bool restamped = await Store.TryStampEntryAsync(thesis, second, Ct);
 

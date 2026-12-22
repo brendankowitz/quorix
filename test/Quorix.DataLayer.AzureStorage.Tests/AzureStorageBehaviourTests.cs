@@ -13,7 +13,9 @@ using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Network;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
 
 namespace Quorix.DataLayer.AzureStorage.Tests;
 
@@ -117,6 +119,21 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await Should.ThrowAsync<ArgumentException>(() => store.PublishAsync(thesis, Samples.Hash("big"), Ct));
 
         (await RowKeysAsync(fixture.Tables.Theses, StorageKeys.ObjectPartition(thesis.Id))).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnEntryRowWrittenBeforeItsSourceWasRecorded_WhenRead_ThenItNamesNoSource()
+    {
+        // Rows from before entries recorded their source hold only the time and the close.
+        AzureThesisStore store = new(fixture.Tables);
+        VersionRef thesis = new(Samples.NewId(), 1);
+        await fixture.Tables.Theses.AddEntityAsync(
+            new TableEntity(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.EntryRow(thesis.Version)) { ["at"] = Samples.Now.UtcTicks, ["c"] = 61_250_000L },
+            Ct);
+
+        StampedEntry read = (await store.GetEntryAsync(thesis, Ct)).ShouldNotBeNull();
+
+        read.ShouldBe(new StampedEntry(new PriceObservation(Samples.Now, new Price(61_250_000)), null));
     }
 
     [Fact]

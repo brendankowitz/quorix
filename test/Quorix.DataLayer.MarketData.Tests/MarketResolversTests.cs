@@ -36,7 +36,7 @@ public sealed class MarketResolversTests
         Claim revenue = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31), "revenue"));
         Claim known = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31), "revenue"));
         Claim unbound = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31), "revenue"));
-        string issuer = (await nyse.Fundamentals!.IdentifyAsync(ko, Ct)).ShouldNotBeNull();
+        string issuer = (await nyse.Fundamentals!.IdentifyAsync(ko, DateTimeOffset.MinValue, Ct)).ShouldNotBeNull();
         Claim rate = Claim(ClaimMetrics.Price, ComparisonOp.Ge, 1.17m, ClaimTest.At, ecb.DeadlineFor(new DateOnly(2026, 1, 6)));
         Claim usPrice = Claim(ClaimMetrics.Price, ComparisonOp.Gt, 50m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 13)));
         PriceObservation rateEntry = new(new DateTimeOffset(2026, 1, 2, 13, 10, 0, TimeSpan.Zero), Price.FromDecimal(1.1721m));

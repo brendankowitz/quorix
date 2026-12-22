@@ -125,11 +125,13 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
         return _critiqueListedAt[critique.Id];
     }
 
-    /// <summary>The server-stamped entry, or null before it is stamped or when the market's prices may not be shown.</summary>
+    /// <summary>
+    /// The server-stamped entry, or null before it is stamped or when it may not be shown (<see cref="MarketPrices.ShownEntry"/>).
+    /// </summary>
     public async Task<PriceObservation?> EntryAsync(Thesis thesis, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(thesis);
-        return prices.CanDisplay(thesis.Instrument.Market) ? await theses.GetEntryAsync(thesis.Ref, cancellationToken) : null;
+        return prices.ShownEntry(thesis.Instrument.Market, await theses.GetEntryAsync(thesis.Ref, cancellationToken));
     }
 
     /// <summary>Critiques of a target whose authors are shown, oldest first, at most <see cref="MaxCritiques"/>.</summary>

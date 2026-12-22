@@ -348,15 +348,29 @@ public sealed partial class ResolveDueClaimsHandler(
             return;
         }
 
-        PriceObservation? entry = await theses.GetEntryAsync(thesis.Ref, cancellationToken);
+        bool needsPrices = market is not null && market.NeedsOf(claim).HasFlag(ResolutionNeeds.Prices);
+        StampedEntry? entry = await theses.GetEntryAsync(thesis.Ref, cancellationToken);
         if (entry is null
             && work.Source is not null
-            && market!.NeedsOf(claim).HasFlag(ResolutionNeeds.Prices)
-            && await AskAsync(work.Source, () => market.StampEntryAsync(thesis.Instrument, thesis.PublishedAt, cancellationToken), cancellationToken) is { } stamped)
+            && needsPrices
+            && await AskAsync(work.Source, () => market!.StampEntryAsync(thesis.Instrument, thesis.PublishedAt, cancellationToken), cancellationToken) is { } stamped)
         {
             // Insert-if-absent: of two runs stamping at once, the entry stored first is the one every claim uses.
-            await theses.TryStampEntryAsync(thesis.Ref, stamped, cancellationToken);
+            await theses.TryStampEntryAsync(thesis.Ref, new StampedEntry(stamped, work.Source.Id), cancellationToken);
             entry = await theses.GetEntryAsync(thesis.Ref, cancellationToken);
+        }
+
+        // A return measured from an entry of another source than the one that would read the closes (the market's
+        // source changed, or the entry predates recording its source) is never computed: the claim is not covered,
+        // as with no source, and stays unverified. A price claim compares closes alone and still settles.
+        if (claim.Metric is ClaimMetrics.Return or ClaimMetrics.ExcessReturn
+            && entry is not null
+            && work.Source is { } current
+            && !current.Supplied(entry.Source))
+        {
+            ClaimToResolve uncovered = new(claim, thesis.Ref, thesis.Instrument, entry.Observation, null, thesis.PublishedAt);
+            await SettleOneAsync(run, work, uncovered, ClaimOutcome.Unavailable(claim.Id, thesis.Ref, $"The entry was stamped from another source than {current.Id}."), cancellationToken);
+            return;
         }
 
         string? issuer = market is not null && market.NeedsOf(claim).HasFlag(ResolutionNeeds.Fundamentals)
@@ -368,7 +382,7 @@ public sealed partial class ResolveDueClaimsHandler(
             return;
         }
 
-        await SettleAsync(run, work, new ClaimToResolve(claim, thesis.Ref, thesis.Instrument, entry, issuer, thesis.PublishedAt), cancellationToken);
+        await SettleAsync(run, work, new ClaimToResolve(claim, thesis.Ref, thesis.Instrument, entry?.Observation, issuer, thesis.PublishedAt), cancellationToken);
     }
 
     // A binding row: looked at once a day through the bind window, moved to tomorrow while no issuer is bound for
@@ -419,7 +433,7 @@ public sealed partial class ResolveDueClaimsHandler(
         DateTimeOffset closes = BindWindowCloses(thesis.PublishedAt);
         if (timeProvider.GetUtcNow() >= closes
             || market.Fundamentals is not { Enabled: true } source
-            || await AskAsync(source.Source, () => source.IdentifyAsync(thesis.Instrument, cancellationToken), cancellationToken) is not { } identified
+            || await AskAsync(source.Source, () => source.IdentifyAsync(thesis.Instrument, thesis.PublishedAt, cancellationToken), cancellationToken) is not { } identified
             || timeProvider.GetUtcNow() >= closes)
         {
             return null;

@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Net;
+using Microsoft.Extensions.Time.Testing;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Units;
 using Quorix.Markets;
@@ -173,6 +174,39 @@ public sealed class SecEdgarFundamentalsSourceTests
 
         // Assert
         retried.ShouldNotBeNull().Point.ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task GivenATickerMapCachedBeforeAThesisWasAccepted_WhenTheThesisIsBound_ThenTheMapIsLoadedAgainAndNeverUsedOld()
+    {
+        // Arrange: at 10:00 KO is Coca-Cola; by 10:30 EDGAR's map names another company for it. The third load fails.
+        int loads = 0;
+        string moved = """{"fields":["cik","name","ticker","exchange"],"data":[[7777777,"NEW HOLDER","KO","NYSE"]]}""";
+        FakeHttp http = new FakeHttp().Serve(TickersPath, () => ++loads switch
+        {
+            1 => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(FakeHttp.Fixture("company_tickers_exchange.json")) },
+            2 => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(moved) },
+            _ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+        });
+        FakeTimeProvider time = new(new DateTimeOffset(2026, 3, 2, 10, 0, 0, TimeSpan.Zero));
+        SecEdgarFundamentalsSource source = new(http.Client(), new SecEdgarOptions { UserAgent = UserAgent, MaxRequestsPerSecond = 1000 }, time);
+
+        // Act
+        string? early = await source.IdentifyAsync(Ko, new DateTimeOffset(2026, 3, 2, 9, 0, 0, TimeSpan.Zero), Ct);
+        time.Advance(TimeSpan.FromMinutes(40));
+        DateTimeOffset acceptedAfterTheLoad = new(2026, 3, 2, 10, 30, 0, TimeSpan.Zero);
+        string? late = await source.IdentifyAsync(Ko, acceptedAfterTheLoad, Ct);
+        string? sameRun = await source.IdentifyAsync(Ko, new DateTimeOffset(2026, 3, 2, 10, 35, 0, TimeSpan.Zero), Ct);
+        time.Advance(TimeSpan.FromMinutes(5));
+        Exception? failed = await Record.ExceptionAsync(() => source.IdentifyAsync(Ko, time.GetUtcNow(), Ct));
+
+        // Assert: the map cached at 10:00 does not bind a thesis accepted at 10:30; one reload serves every thesis
+        // accepted before it; a reload that fails fails the look rather than falling back.
+        early.ShouldBe("CIK0000021344");
+        late.ShouldBe("CIK0007777777");
+        sameRun.ShouldBe("CIK0007777777");
+        failed.ShouldBeOfType<HttpRequestException>();
+        loads.ShouldBe(3);
     }
 
     [Fact]
@@ -349,11 +383,11 @@ public sealed class SecEdgarFundamentalsSourceTests
         SecEdgarFundamentalsSource source = Source(Recorded());
 
         // Act / Assert
-        (await source.IdentifyAsync(Ko, Ct)).ShouldBe("CIK0000021344");
-        (await source.IdentifyAsync(InstrumentRef.Create("NYSE", "BRK.B"), Ct)).ShouldBe("CIK0001067983");
-        (await source.IdentifyAsync(InstrumentRef.Create("NASDAQ", "KO"), Ct)).ShouldBeNull();
-        (await source.IdentifyAsync(InstrumentRef.Create("NYSE", "DUP"), Ct)).ShouldBeNull("a ticker two companies share is not identified");
-        (await source.IdentifyAsync(InstrumentRef.Create("CRYPTO", "BTC-USD"), Ct)).ShouldBeNull();
+        (await source.IdentifyAsync(Ko, DateTimeOffset.MinValue, Ct)).ShouldBe("CIK0000021344");
+        (await source.IdentifyAsync(InstrumentRef.Create("NYSE", "BRK.B"), DateTimeOffset.MinValue, Ct)).ShouldBe("CIK0001067983");
+        (await source.IdentifyAsync(InstrumentRef.Create("NASDAQ", "KO"), DateTimeOffset.MinValue, Ct)).ShouldBeNull();
+        (await source.IdentifyAsync(InstrumentRef.Create("NYSE", "DUP"), DateTimeOffset.MinValue, Ct)).ShouldBeNull("a ticker two companies share is not identified");
+        (await source.IdentifyAsync(InstrumentRef.Create("CRYPTO", "BTC-USD"), DateTimeOffset.MinValue, Ct)).ShouldBeNull();
     }
 
     [Theory]
@@ -695,7 +729,7 @@ public sealed class SecEdgarFundamentalsSourceTests
 
     // As the resolution job does: the issuer identified (near acceptance), then read by it. Null when not identified.
     private static async Task<FundamentalsReading?> ReadAsync(SecEdgarFundamentalsSource source, InstrumentRef instrument, string metric, DateOnly deadline, CancellationToken cancellationToken) =>
-        await source.IdentifyAsync(instrument, cancellationToken) is { } issuer
+        await source.IdentifyAsync(instrument, DateTimeOffset.MinValue, cancellationToken) is { } issuer
             ? await source.ReadAsync(issuer, metric, deadline, cancellationToken)
             : null;
 

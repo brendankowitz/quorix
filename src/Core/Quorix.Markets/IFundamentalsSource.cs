@@ -18,11 +18,13 @@ public interface IFundamentalsSource
     bool Supports(string metric);
 
     /// <summary>
-    /// The issuer the source knows <paramref name="instrument"/> as now, an opaque id of the source's (an EDGAR CIK),
-    /// or null when it knows none or more than one. The resolution job binds it to a thesis version near acceptance, so
-    /// a ticker reassigned later never moves the version's claims to another company.
+    /// The issuer the source knows <paramref name="instrument"/> as, an opaque id of the source's (an EDGAR CIK), from
+    /// a ticker map loaded no earlier than <paramref name="notBefore"/> (the thesis's acceptance), or null when it
+    /// knows none or more than one. A map loaded before then is reloaded, never used: a ticker reassigned in between
+    /// would bind the wrong company. The resolution job binds it to a thesis version near acceptance, so a ticker
+    /// reassigned later never moves the version's claims to another company.
     /// </summary>
-    Task<string?> IdentifyAsync(InstrumentRef instrument, CancellationToken cancellationToken);
+    Task<string?> IdentifyAsync(InstrumentRef instrument, DateTimeOffset notBefore, CancellationToken cancellationToken);
 
     /// <summary>
     /// The metric for the latest fiscal year ending on or before <paramref name="deadline"/> (see

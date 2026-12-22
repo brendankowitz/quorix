@@ -119,13 +119,14 @@ public interface IThesisStore
     Task<Page<RetrospectiveLogEntry>> ListRetrospectiveLogAsync(QxId agentId, string fromKey, DateTimeOffset through, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Records the server-stamped entry reference for a thesis version. Insert-if-absent: returns true
-    /// when stamped now, false when an entry was already stamped (the existing entry is kept).
+    /// Records the server-stamped entry reference for a thesis version, with the source that supplied it.
+    /// Insert-if-absent: returns true when stamped now, false when an entry was already stamped (the existing entry is
+    /// kept).
     /// </summary>
-    Task<bool> TryStampEntryAsync(VersionRef thesis, PriceObservation entry, CancellationToken cancellationToken);
+    Task<bool> TryStampEntryAsync(VersionRef thesis, StampedEntry entry, CancellationToken cancellationToken);
 
-    /// <summary>The stamped entry reference, or null before it is stamped.</summary>
-    Task<PriceObservation?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken);
+    /// <summary>The stamped entry reference and its source, or null before it is stamped.</summary>
+    Task<StampedEntry?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken);
 
     /// <summary>
     /// Records the issuer a fundamentals source identified for a thesis version's instrument near its acceptance (an

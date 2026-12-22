@@ -154,10 +154,46 @@ public sealed class EdgarAnnualResultsTests
             "2025-03-31",
             Pending),
 
-        ["a fallback concept beside a blocker for a quarter before the year decides"] = new(
+        ["a fallback concept beside a blocker for a quarter straddling the year's start: not settled"] = new(
             [
                 Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
-                Fy("Block", "2023-10-01", "2023-12-31", 2, "a24"),
+                Fy("Block", "2023-12-01", "2024-02-29", 2, "a24"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Pending),
+
+        ["a fallback concept beside the top concept for a quarter straddling the year's end: not settled"] = new(
+            [
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Top", "2024-12-01", "2025-02-28", 30, "a24"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Pending),
+
+        ["a fallback concept beside a blocker starting on the year's last day: not settled"] = new(
+            [
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Block", "2024-12-31", "2025-01-30", 2, "a24"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Pending),
+
+        ["a fallback concept beside a blocker starting the day after the year ends decides"] = new(
+            [
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Block", "2025-01-01", "2025-01-31", 2, "a24"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Decides("2024-12-31", 90, "a24", knownBefore: "2025-12-16")),
+
+        ["a fallback concept beside a blocker ending the day before the year starts decides"] = new(
+            [
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Block", "2023-12-01", "2023-12-31", 2, "a24"),
             ],
             [K("a24", "10-K", "2024-12-31", "2025-02-20")],
             "2025-03-31",

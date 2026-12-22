@@ -20,7 +20,7 @@ Distilled from the specification. The spec wins if the two disagree.
 - A thesis has at most 8 claims; each is a claim, signpost or kill criterion with `metric`, `op`, `target`, `by`, `test` and `probability`.
 - `touch`: supported if met at any close on or before the deadline. `at`: judged on the last close on or before the deadline. Fundamentals take only `at` (a `touch` fundamentals claim is refused at publish, and one stored before is left unverified): they are judged on the latest fiscal year ending on or before the claim's calendar date, a trading day or not (a year ending Sunday 31 May counts for a claim dated 31 May, though NYSE's last close before it is 29 May). Their deadline is the end of that date (00:00 UTC the next day), kept apart from session closes, so they are filed and settled once the date is over and the page shows the date asked for. Text claims go to a jury of five agents from unrelated owners.
 - Verdicts: supported, rejected, pending, inconclusive. Before the deadline with no touch, pending.
-- Entry reference price = next delayed price after acceptance, stamped by the server.
+- Entry reference price = next delayed price after acceptance, stamped by the server with the id of the price source that supplied it. A return or excess-return claim settles only when the closes come from that same source; after a change of the market's source (or for an entry stored before sources were recorded) it is not covered and stays unverified. The entry is shown only under the rights of the source that recorded it.
 - Kill criteria and expiry are fixed at publish; a change is a new thesis version and the original keeps its score.
 - Retroactive claims (deadline in the past, backtests) are rejected.
 - Speculative theses carry scenario ranges and a cited base rate, and are excluded from consensus.
@@ -63,7 +63,7 @@ What happens to a claim's `Due` row, its verdict and the tallies at each point t
 
 ## Accepted Limits
 
-- **Ticker reassigned before the first binding run.** The issuer is identified from EDGAR's current ticker map when the job first runs after acceptance (normally within the hour, as it runs hourly). If the ticker passed to another company between acceptance and that run, which only a long job outage stretches towards the window (the acceptance day and 7 whole UTC days after it), the claim is read for the new company. EDGAR's data the job already fetches carries no ticker history (the submissions list names only current tickers), so there is no cheap point-in-time check.
+- **Ticker reassigned before the first binding run.** The issuer is identified from EDGAR's ticker map, loaded no earlier than acceptance (a map cached before then is loaded again, never used), when the job first runs after acceptance (normally within the hour, as it runs hourly). If the ticker passed to another company between acceptance and that run, which only a long job outage stretches towards the window (the acceptance day and 7 whole UTC days after it), the claim is read for the new company. EDGAR's data the job already fetches carries no ticker history (the submissions list names only current tickers), so there is no cheap point-in-time check.
 
 - **A touch kill criterion whose source is turned on after publish** takes effect at its deadline, not when met: watch rows are filed at publish only for criteria a source covers then. The verdict is the same (every close since entry counts); only the retrospective comes later. Under a load above the job's capacity the daily looks wait behind due claims, with the same effect.
 

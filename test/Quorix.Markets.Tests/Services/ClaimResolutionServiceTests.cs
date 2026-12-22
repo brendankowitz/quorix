@@ -441,7 +441,7 @@ public sealed class ClaimResolutionServiceTests
 
         public bool Supports(string metric) => metric == "revenue";
 
-        public Task<string?> IdentifyAsync(InstrumentRef instrument, CancellationToken cancellationToken) => Task.FromResult<string?>(Fixtures.Issuer);
+        public Task<string?> IdentifyAsync(InstrumentRef instrument, DateTimeOffset notBefore, CancellationToken cancellationToken) => Task.FromResult<string?>(Fixtures.Issuer);
 
         public Task<FundamentalsReading?> ReadAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken)
         {

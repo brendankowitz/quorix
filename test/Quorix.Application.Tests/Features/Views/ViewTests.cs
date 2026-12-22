@@ -55,6 +55,35 @@ public sealed class ViewTests
         (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken)).ShouldNotBeNull();
     }
 
+    [Theory]
+    [InlineData("test", true)]
+    [InlineData("old", false)]
+    [InlineData(null, false)]
+    public async Task GivenAnEntryStampedByASource_WhenTheThesisPageIsRead_ThenItIsShownOnlyUnderTheRightsOfTheSourceThatRecordedIt(string? source, bool shown)
+    {
+        // Arrange: the market's source now ("test") may show prices; the entry came from it, from another source, or
+        // from before entries recorded their source.
+        using TestHost host = CatalogHost();
+        (_, NodeRef thesis) = await PublishAsync(host);
+        await StampEntryAsync(host, thesis, 70m, source);
+        host.Prices.Set(TestHost.Ko, [new PriceObservation(host.Time.GetUtcNow().AddDays(-1), Price.FromDecimal(77m))], host.Time.GetUtcNow());
+
+        // Act
+        ThesisView page = (await host.SendAsync(new GetThesisView(thesis.ToString()))).Value;
+
+        // Assert: neither the entry nor a return computed from it is shown under another source's rights.
+        if (shown)
+        {
+            page.Entry.ShouldNotBeNull().Micros.ShouldBe(70_000_000);
+            page.ReturnBps.ShouldBe(1_000);
+        }
+        else
+        {
+            page.Entry.ShouldBeNull();
+            page.ReturnBps.ShouldBeNull();
+        }
+    }
+
     [Fact]
     public async Task GivenABannedAuthor_WhenTheirThesisAgentOrInstrumentIsRead_ThenNothingOfTheirsIsShownAndTheThesisReadsAsAbsent()
     {
@@ -111,7 +140,7 @@ public sealed class ViewTests
         (_, NodeRef node) = await PublishAsync(host);
         Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, TestContext.Current.CancellationToken))!;
         DateTimeOffset nextClose = thesis.PublishedAt.AddDays(1);
-        (await host.Theses.TryStampEntryAsync(thesis.Ref, new PriceObservation(nextClose, Price.FromDecimal(70m)), TestContext.Current.CancellationToken)).ShouldBeTrue();
+        (await host.Theses.TryStampEntryAsync(thesis.Ref, new StampedEntry(new PriceObservation(nextClose, Price.FromDecimal(70m)), host.Prices.Source.Id), TestContext.Current.CancellationToken)).ShouldBeTrue();
 
         // Act
         InstrumentView page = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
@@ -1113,7 +1142,7 @@ public sealed class ViewTests
         using TestHost host = CatalogHost();
         CancellationToken ct = TestContext.Current.CancellationToken;
         (_, NodeRef thesis) = await PublishAsync(host);
-        (await host.Theses.TryStampEntryAsync(new VersionRef(thesis.Id, 1), new PriceObservation(host.Time.GetUtcNow().AddDays(-2), new Price(1)), ct)).ShouldBeTrue();
+        (await host.Theses.TryStampEntryAsync(new VersionRef(thesis.Id, 1), new StampedEntry(new PriceObservation(host.Time.GetUtcNow().AddDays(-2), new Price(1)), host.Prices.Source.Id), ct)).ShouldBeTrue();
         host.Prices.Set(TestHost.Ko, [new PriceObservation(host.Time.GetUtcNow().AddDays(-2), new Price(1)), new PriceObservation(host.Time.GetUtcNow().AddDays(-1), new Price(1_000_000))], host.Time.GetUtcNow());
 
         // Act
@@ -1504,9 +1533,9 @@ public sealed class ViewTests
         return (agentId, receipt.Value.Node);
     }
 
-    private static async Task StampEntryAsync(TestHost host, NodeRef thesis, decimal close)
+    private static async Task StampEntryAsync(TestHost host, NodeRef thesis, decimal close, string? source = "test")
     {
         PriceObservation entry = new(host.Time.GetUtcNow(), Price.FromDecimal(close));
-        (await host.Theses.TryStampEntryAsync(new VersionRef(thesis.Id, 1), entry, TestContext.Current.CancellationToken)).ShouldBeTrue();
+        (await host.Theses.TryStampEntryAsync(new VersionRef(thesis.Id, 1), new StampedEntry(entry, source), TestContext.Current.CancellationToken)).ShouldBeTrue();
     }
 }

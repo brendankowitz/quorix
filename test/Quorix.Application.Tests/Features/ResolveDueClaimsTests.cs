@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Collections.Concurrent;
 using Autofac;
 using Quorix.Application.Configuration;
 using Quorix.Application.Content;
@@ -49,7 +50,7 @@ public sealed class ResolveDueClaimsTests
 
         // Assert
         run.Finished.ShouldBeTrue();
-        (await host.Theses.GetEntryAsync(thesis.Ref, Ct)).ShouldNotBeNull().At.ShouldBe(new DateTimeOffset(2026, 3, 3, 0, 0, 0, TimeSpan.Zero));
+        (await host.Theses.GetEntryAsync(thesis.Ref, Ct)).ShouldNotBeNull().Observation.At.ShouldBe(new DateTimeOffset(2026, 3, 3, 0, 0, 0, TimeSpan.Zero));
         ClaimResolution verdict = (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem();
         verdict.Verdict.ShouldBe(Verdict.Supported);
         verdict.Verification.Level.ShouldBe(VerificationLevel.Official);
@@ -747,7 +748,7 @@ public sealed class ResolveDueClaimsTests
         Thesis second = await PublishAsync(host);
         foreach (Thesis thesis in new[] { first, second })
         {
-            await host.Theses.TryStampEntryAsync(thesis.Ref, new PriceObservation(new DateTimeOffset(2026, 3, 3, 0, 0, 0, TimeSpan.Zero), Price.FromDecimal(60m)), Ct);
+            await host.Theses.TryStampEntryAsync(thesis.Ref, new StampedEntry(new PriceObservation(new DateTimeOffset(2026, 3, 3, 0, 0, 0, TimeSpan.Zero), Price.FromDecimal(60m)), "failing"), Ct);
         }
 
         for (int i = 0; i < ResolveDueClaimsHandler.MaxPerRun - 1; i++)
@@ -1064,6 +1065,7 @@ public sealed class ResolveDueClaimsTests
 
         // Assert
         bound.ShouldBe("CIK-A");
+        fundamentals.IdentifiedNotBefore.ToArray().ShouldBe([thesis.PublishedAt], "the binding look asks for a ticker map loaded no earlier than acceptance");
         host.DueClaims.All.ShouldBeEmpty("the bind row and the claim's row have both left the schedule");
         ClaimResolution verdict = (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem();
         verdict.Verdict.ShouldBe(Verdict.Supported);
@@ -1494,6 +1496,45 @@ public sealed class ResolveDueClaimsTests
         agentView["attribution"].ShouldBe("old");
     }
 
+    [Theory]
+    [InlineData(ClaimMetrics.Return, "test", true)]
+    [InlineData(ClaimMetrics.Return, "old", false)]
+    [InlineData(ClaimMetrics.Return, null, false)]
+    [InlineData(ClaimMetrics.Price, "old", true)]
+    public async Task GivenAClaimWhoseEntryCameFromASource_WhenItsDeadlinePasses_ThenAReturnSettlesOnlyIfTheClosesComeFromTheSameSource(string metric, string? entrySource, bool settles)
+    {
+        // Arrange: the entry was stamped by the market's source now ("test"), by one it read from before ("old"), or
+        // before entries recorded their source (null). The closes now come from "test". A price claim never uses the
+        // entry's value.
+        using TestHost host = new();
+        decimal target = metric == ClaimMetrics.Return ? 0.05m : 70m;
+        ClaimInput claim = new(ClaimKind.Claim, metric, ComparisonOp.Ge, MetricValue.FromDecimal(target), ClaimTest.At, new DateOnly(2026, 3, 12), new Probability(6_000), null);
+        Thesis thesis = await PublishAsync(host, Btc, claim);
+        await host.Theses.TryStampEntryAsync(thesis.Ref, new StampedEntry(new PriceObservation(new DateTimeOffset(2026, 3, 3, 0, 0, 0, TimeSpan.Zero), Price.FromDecimal(60m)), entrySource), Ct);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+
+        // Act
+        await RunAsync(host);
+
+        // Assert: a settled verdict is the current source's; otherwise the claim takes the uncovered path (a check
+        // recorded, the row kept for a later look) and the entry is never replaced.
+        IReadOnlyList<ClaimResolution> verdicts = await host.Theses.GetResolutionsAsync(thesis.Ref, Ct);
+        if (settles)
+        {
+            ClaimResolution verdict = verdicts.ShouldHaveSingleItem();
+            verdict.Verdict.ShouldBe(Verdict.Supported);
+            verdict.Verification.Attribution.ShouldBe("test");
+        }
+        else
+        {
+            verdicts.ShouldBeEmpty();
+            (await host.Theses.GetClaimChecksAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Result.ShouldBe(ClaimCheckResult.NotCovered);
+            host.DueClaims.All.ShouldContain(r => r.ClaimId == thesis.Claims[0].Id && r.Date > DateOnly.FromDateTime(host.Time.GetUtcNow().UtcDateTime));
+            (await host.Theses.GetEntryAsync(thesis.Ref, Ct)).ShouldNotBeNull().Source.ShouldBe(entrySource);
+        }
+    }
+
     [Fact]
     public async Task GivenAClaimSettledDaysAfterItsDeadline_WhenTheThesisPageIsRead_ThenItsEvidenceIsDatedByTheObservationNotTheSettlement()
     {
@@ -1560,7 +1601,7 @@ public sealed class ResolveDueClaimsTests
 
         // Act
         await RunAsync(host);
-        PriceObservation? entryWhileMissing = await host.Theses.GetEntryAsync(thesis.Ref, Ct);
+        StampedEntry? entryWhileMissing = await host.Theses.GetEntryAsync(thesis.Ref, Ct);
         int verdictsWhileMissing = (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).Count;
         ecb.Set(eurUsd, all, Fixing(9));
         host.Time.SetUtcNow(Fixing(10).AddHours(1));
@@ -1569,7 +1610,7 @@ public sealed class ResolveDueClaimsTests
         // Assert
         entryWhileMissing.ShouldBeNull();
         verdictsWhileMissing.ShouldBe(0);
-        (await host.Theses.GetEntryAsync(thesis.Ref, Ct)).ShouldBe(new PriceObservation(Fixing(3), Price.FromDecimal(1.10m)));
+        (await host.Theses.GetEntryAsync(thesis.Ref, Ct)).ShouldBe(new StampedEntry(new PriceObservation(Fixing(3), Price.FromDecimal(1.10m)), ecb.Source.Id));
         ClaimResolution verdict = (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem();
         verdict.Verdict.ShouldBe(Verdict.Supported);
         verdict.Verification.Level.ShouldBe(VerificationLevel.Official);
@@ -1612,7 +1653,7 @@ public sealed class ResolveDueClaimsTests
         Thesis[] theses = [await PublishAsync(host), await PublishAsync(host)];
         foreach (Thesis thesis in theses)
         {
-            await host.Theses.TryStampEntryAsync(thesis.Ref, new PriceObservation(new DateTimeOffset(2026, 3, 3, 0, 0, 0, TimeSpan.Zero), Price.FromDecimal(60m)), Ct);
+            await host.Theses.TryStampEntryAsync(thesis.Ref, new StampedEntry(new PriceObservation(new DateTimeOffset(2026, 3, 3, 0, 0, 0, TimeSpan.Zero), Price.FromDecimal(60m)), "test"), Ct);
         }
 
         prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
@@ -1711,6 +1752,9 @@ public sealed class ResolveDueClaimsTests
 
         public List<string> ReadFor { get; } = [];
 
+        // The earliest load time each identification asked the ticker map for.
+        public ConcurrentQueue<DateTimeOffset> IdentifiedNotBefore { get; } = new();
+
         public List<DateOnly> Deadlines { get; } = [];
 
         public int Identified => Volatile.Read(ref _identified);
@@ -1734,9 +1778,10 @@ public sealed class ResolveDueClaimsTests
 
         public bool Supports(string metric) => metric == "revenue";
 
-        public Task<string?> IdentifyAsync(InstrumentRef instrument, CancellationToken cancellationToken)
+        public Task<string?> IdentifyAsync(InstrumentRef instrument, DateTimeOffset notBefore, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _identified);
+            IdentifiedNotBefore.Enqueue(notBefore);
             OnIdentify?.Invoke();
             return Down ? throw new HttpRequestException("The source is down.") : Task.FromResult(Tickers.GetValueOrDefault(instrument.Symbol));
         }
@@ -1779,7 +1824,7 @@ public sealed class ResolveDueClaimsTests
 
         public bool Supports(string metric) => metric == "revenue";
 
-        public Task<string?> IdentifyAsync(InstrumentRef instrument, CancellationToken cancellationToken)
+        public Task<string?> IdentifyAsync(InstrumentRef instrument, DateTimeOffset notBefore, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _reads);
             return Task.FromResult<string?>(null);

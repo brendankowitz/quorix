@@ -176,7 +176,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         await ProjectTriggerAsync(thesis, Values.Id(version, "a"), RetroTrigger.Exit, "e", Values.Ticks(at), cancellationToken);
     }
 
-    public async Task<bool> TryStampEntryAsync(VersionRef thesis, PriceObservation entry, CancellationToken cancellationToken) =>
+    public async Task<bool> TryStampEntryAsync(VersionRef thesis, StampedEntry entry, CancellationToken cancellationToken) =>
         await _tables.Theses.TryAddAsync(ThesisEntities.Entry(thesis, entry), cancellationToken) is not null;
 
     public async Task<bool> TryBindIssuerAsync(VersionRef thesis, string issuer, CancellationToken cancellationToken)
@@ -190,7 +190,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             ? ThesisEntities.ToIssuer(row)
             : null;
 
-    public async Task<PriceObservation?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken) =>
+    public async Task<StampedEntry?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken) =>
         await _tables.Theses.GetAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.EntryRow(thesis.Version), cancellationToken) is { } row
             ? ThesisEntities.ToEntry(row)
             : null;

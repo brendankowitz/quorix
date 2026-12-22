@@ -51,7 +51,7 @@ public sealed class ClaimVerifications(MarketRegistry markets)
         ClaimMetrics.Price or ClaimMetrics.Return or ClaimMetrics.ExcessReturn =>
             markets.TryGet(instrument.Market, out IMarketResolver? resolver)
             && resolver.PriceSource is { Licence.ShowsObservation: true } current
-            && current.Source.Id == verification.Attribution,
+            && current.Source.Supplied(verification.Attribution),
         _ => true,
     };
 

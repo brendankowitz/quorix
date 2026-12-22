@@ -105,14 +105,17 @@ internal static class ThesisEntities
         new Probability(Values.Int(c, "p")),
         c.GetString("tx"));
 
-    public static TableEntity Entry(VersionRef thesis, PriceObservation entry) =>
+    // "s" is the supplying source's id; a row written before it existed has none and matches no source.
+    public static TableEntity Entry(VersionRef thesis, StampedEntry entry) =>
         new(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.EntryRow(thesis.Version))
         {
-            ["at"] = Values.Ticks(entry.At),
-            ["c"] = entry.Close.Micros,
+            ["at"] = Values.Ticks(entry.Observation.At),
+            ["c"] = entry.Observation.Close.Micros,
+            ["s"] = entry.Source,
         };
 
-    public static PriceObservation ToEntry(TableEntity e) => new(Values.Time(e, "at"), new Price(Values.Long(e, "c")));
+    public static StampedEntry ToEntry(TableEntity e) =>
+        new(new PriceObservation(Values.Time(e, "at"), new Price(Values.Long(e, "c"))), e.GetString("s"));
 
     public static TableEntity Issuer(VersionRef thesis, string issuer) =>
         new(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.IssuerRow(thesis.Version)) { ["i"] = issuer };

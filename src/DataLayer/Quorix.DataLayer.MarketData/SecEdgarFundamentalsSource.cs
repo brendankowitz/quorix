@@ -37,7 +37,8 @@ namespace Quorix.DataLayer.MarketData;
 /// <b>Identity.</b> The ticker map names each company's exchange (<c>company_tickers_exchange.json</c>); an instrument
 /// is identified only when its market and symbol both match, so <c>NYSE:AAPL</c> is not Apple. A ticker listed for two
 /// companies on the same exchange is ambiguous and not identified. The issuer is the CIK (<c>CIK0000021344</c>), bound
-/// to a thesis version near its acceptance; reads go by the bound CIK, never by today's ticker map.
+/// to a thesis version near its acceptance, from a ticker map loaded no earlier than the acceptance (an older cached map
+/// is loaded again, and a failed load fails the look); reads go by the bound CIK, never by today's ticker map.
 /// </para>
 /// <para>
 /// <b>Fair access.</b> Every request carries the configured <c>User-Agent</c>, requests are spaced to
@@ -128,14 +129,16 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
 
     public bool Supports(string metric) => metric is not null && Metrics.ContainsKey(metric);
 
-    public async Task<string?> IdentifyAsync(InstrumentRef instrument, CancellationToken cancellationToken)
+    public async Task<string?> IdentifyAsync(InstrumentRef instrument, DateTimeOffset notBefore, CancellationToken cancellationToken)
     {
         if (!Enabled || !Exchanges.TryGetValue(instrument.Market, out string? exchange))
         {
             return null;
         }
 
-        IReadOnlyDictionary<(string Exchange, string Ticker), int> ciks = await _tickers.GetAsync(string.Empty, () => LoadTickersAsync(cancellationToken));
+        // A map loaded before the thesis was accepted may name the ticker's previous company: load it again (once for
+        // every thesis accepted before the new load). If that fails, the look fails; the older map is never used.
+        IReadOnlyDictionary<(string Exchange, string Ticker), int> ciks = await _tickers.GetAsync(string.Empty, () => LoadTickersAsync(cancellationToken), notBefore);
         return ciks.TryGetValue((exchange, EdgarTicker(instrument.Symbol)), out int cik) && cik > 0 ? Issuer(cik) : null;
     }
 

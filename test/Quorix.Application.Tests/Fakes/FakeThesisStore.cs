@@ -14,7 +14,7 @@ internal sealed class FakeThesisStore : IThesisStore
     private readonly Dictionary<QxId, DateTimeOffset> _listedAt = [];
     private int _versionReads;
     private readonly Dictionary<VersionRef, (Thesis Thesis, ContentHash Hash)> _versions = [];
-    private readonly Dictionary<VersionRef, PriceObservation> _entries = [];
+    private readonly Dictionary<VersionRef, StampedEntry> _entries = [];
     private readonly Dictionary<QxId, ClaimResolution> _resolutions = [];
     private readonly Dictionary<(VersionRef Thesis, QxId Claim), ClaimCheck> _checks = [];
     private readonly Dictionary<VersionRef, DateTimeOffset> _exits = [];
@@ -389,7 +389,7 @@ internal sealed class FakeThesisStore : IThesisStore
         return Task.CompletedTask;
     }
 
-    public Task<bool> TryStampEntryAsync(VersionRef thesis, PriceObservation entry, CancellationToken cancellationToken)
+    public Task<bool> TryStampEntryAsync(VersionRef thesis, StampedEntry entry, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
@@ -397,11 +397,11 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task<PriceObservation?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken)
+    public Task<StampedEntry?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
-            return Task.FromResult(_entries.TryGetValue(thesis, out PriceObservation entry) ? entry : (PriceObservation?)null);
+            return Task.FromResult(_entries.GetValueOrDefault(thesis));
         }
     }
 

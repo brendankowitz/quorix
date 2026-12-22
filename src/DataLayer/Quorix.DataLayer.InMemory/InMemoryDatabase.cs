@@ -87,7 +87,7 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, SortedDictionary<int, (Thesis Thesis, ContentHash Hash)>> Theses { get; } = [];
 
-    internal Dictionary<VersionRef, PriceObservation> Entries { get; } = [];
+    internal Dictionary<VersionRef, StampedEntry> Entries { get; } = [];
 
     internal Dictionary<VersionRef, string> Issuers { get; } = [];
 

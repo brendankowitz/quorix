@@ -76,7 +76,7 @@ internal static class Fixtures
 
         public bool Supports(string metric) => metric == "revenue";
 
-        public Task<string?> IdentifyAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
+        public Task<string?> IdentifyAsync(InstrumentRef instrument, DateTimeOffset notBefore, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("A resolver judges from the data it is handed.");
 
         public Task<FundamentalsReading?> ReadAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken) =>

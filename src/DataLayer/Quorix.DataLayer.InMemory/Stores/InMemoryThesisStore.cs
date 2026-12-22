@@ -206,7 +206,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
-    public Task<bool> TryStampEntryAsync(VersionRef thesis, PriceObservation entry, CancellationToken cancellationToken)
+    public Task<bool> TryStampEntryAsync(VersionRef thesis, StampedEntry entry, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
@@ -214,11 +214,11 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
-    public Task<PriceObservation?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken)
+    public Task<StampedEntry?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
-            return Task.FromResult<PriceObservation?>(_db.Entries.TryGetValue(thesis, out PriceObservation entry) ? entry : null);
+            return Task.FromResult(_db.Entries.GetValueOrDefault(thesis));
         }
     }
 

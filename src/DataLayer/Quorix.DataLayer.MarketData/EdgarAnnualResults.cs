@@ -27,7 +27,7 @@ namespace Quorix.DataLayer.MarketData;
 /// filing reports ending before it under any of the metric's concepts or blockers (its comparatives). A 12-month period
 /// that overlaps one of them is a transition period presented as a year (filed on Form 10-K with the transition box
 /// ticked, or recast), so the claim stays pending. A fallback concept counts only when the filing reports none of the
-/// concepts before it and none of the metric's blockers (<see cref="Metric.Blockers"/>) for any period inside the
+/// concepts before it and none of the metric's blockers (<see cref="Metric.Blockers"/>) for any period overlapping the
 /// deciding year, whatever its length. Nothing else is ever used: no other filing, no older year.</item>
 /// <item><b>Completeness.</b> The claim's date must come before the earliest day a next fiscal year could end (the
 /// period of report + 1 + <see cref="MinYearDays"/>). Once the next period of report is listed: before it, when it is no
@@ -107,11 +107,12 @@ internal static class EdgarAnnualResults
 
         Fact[] Reported(string concept) => [.. Years(concept).Where(f => f.End == period)];
 
-        // Whether the filing reports the concept for any part of the deciding year, whatever the length (a quarter of
-        // lease income is still income the fallback's figure leaves out); a comparative year's does not count.
+        // Whether the filing reports the concept for any period overlapping the deciding year, whatever its length (a
+        // quarter of lease income, or one straddling the year's start, is still income the fallback's figure leaves
+        // out); a period ending before the year starts, such as a comparative year, does not count.
         bool Within(string concept, DateOnly yearStart) =>
             facts.Concepts.TryGetValue((concept, metric.Unit), out IReadOnlyList<Fact>? reported)
-            && reported.Any(f => f.Accession == accession && f.End <= period && (f.Start ?? f.End) >= yearStart);
+            && reported.Any(f => f.Accession == accession && f.End >= yearStart && (f.Start ?? f.End) <= period);
 
         for (int priority = 0; priority < metric.Concepts.Length; priority++)
         {

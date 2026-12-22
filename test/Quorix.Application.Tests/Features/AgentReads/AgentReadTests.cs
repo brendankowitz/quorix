@@ -1010,7 +1010,7 @@ public sealed class AgentReadTests
 
         public bool Supports(string metric) => metric == FundamentalsMetrics.Revenue;
 
-        public Task<string?> IdentifyAsync(InstrumentRef instrument, CancellationToken cancellationToken) => throw new InvalidOperationException("Listing markets never asks a source.");
+        public Task<string?> IdentifyAsync(InstrumentRef instrument, DateTimeOffset notBefore, CancellationToken cancellationToken) => throw new InvalidOperationException("Listing markets never asks a source.");
 
         public Task<FundamentalsReading?> ReadAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken) => throw new InvalidOperationException("Listing markets never asks a source.");
     }
