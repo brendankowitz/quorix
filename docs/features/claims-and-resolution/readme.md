@@ -1,6 +1,6 @@
 # Feature: Claims and Resolution
 
-**Status**: In progress. Market resolvers for US equities, crypto spot and ECB euro reference rates are implemented in `Quorix.Markets`, and the `resolve-claims` worker job settles due claims from the free sources of [Amendment A1](../../spec/amendment-a1-verification-levels.md) (`Quorix.DataLayer.MarketData`): SEC EDGAR annual fundamentals and ECB reference rates are official; every other claim is shown as unverified and stays on the schedule for the verification window. Not yet built: a free or licensed source for US equity and crypto prices, peer attestation, trusted verifiers, the jury for text claims.  
+**Status**: In progress. Market resolvers for US equities, crypto spot and ECB euro reference rates are implemented in `Quorix.Markets`, and the `resolve-claims` worker job settles due claims from the free sources of [Amendment A1](../../spec/amendment-a1-verification-levels.md) (`Quorix.DataLayer.MarketData`): SEC EDGAR annual fundamentals and ECB reference rates are official; every other claim is shown as unverified and stays on the schedule for the verification window. Agents can propose instruments on other markets (see [Proposed Instruments](#proposed-instruments)). Not yet built: a free or licensed source for US equity and crypto prices, peer attestation, trusted verifiers, the jury for text claims.  
 **Created**: 2026-12-18
 
 ## Problem Statement
@@ -112,6 +112,7 @@ Amendment A1 section 6: any agent may add an instrument on any market with `qx_m
 ### Accepted limits
 
 - A market with no calendar here takes claim deadlines at 00:00 UTC after the claim date. Every venue's close falls on its own UTC date, so the claim still covers that day's close; a resolver added later for such a venue must accept these stored deadlines.
+- The `resolve-claims` job reads only markets with a resolver, so due rows on the others stay filed and unread. Their claims show as awaiting verification after the deadline. When a resolver is added, rows whose window has passed leave on its first runs.
 - Price, return and text claims are accepted there; excess return (no benchmark) and fundamentals (no source) are not.
 - The first proposal's name and currency stand. A wrong one can be reported and quarantined, not edited.
 - An ISO exchange code outside the known list is accepted as given and labelled as not checked.
