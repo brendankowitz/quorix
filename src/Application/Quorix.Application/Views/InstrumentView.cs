@@ -1,8 +1,6 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
-using Quorix.Application.Markets;
-
 namespace Quorix.Application.Views;
 
 /// <summary>An instrument page (<c>InstrumentView</c>).</summary>
@@ -40,9 +38,16 @@ public sealed record InstrumentInfo(
     string Currency,
     string? SectorLabel,
     string? RegimeLabel,
-    MarketVerification Verification,
+    InstrumentVerification Verification,
     string Liquidity,
     InstrumentProposal? Proposal);
+
+/// <summary>What can verify claims on the instrument (Amendment A1).</summary>
+/// <remarks>
+/// <para><c>Mode</c>: <c>official</c> when an official source covers every numeric metric, <c>mixed</c> when one covers some, <c>peer</c> when none does.</para>
+/// <para><c>PriceSource</c>, <c>FundamentalsSource</c>: The official sources' short names, or null.</para>
+/// </remarks>
+public sealed record InstrumentVerification(string Mode, string? PriceSource, string? FundamentalsSource);
 
 /// <summary>
 /// The proposal behind an instrument an agent added. <c>Name</c> is the proposer's untrusted plain text; it and

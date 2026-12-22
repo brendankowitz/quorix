@@ -63,7 +63,7 @@ builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiExceptionHandler>();
 builder.Services.AddOpenApi(options =>
 {
-    options.AddSchemaTransformer(ViewSchemaNames.TransformAsync);
+    options.AddDocumentTransformer(ViewSchemaNames.TransformAsync);
     options.AddSchemaTransformer(ContractSchemaAnnotations.TransformOpenApiAsync);
 });
 builder.Services.AddQuorixRequestTimeouts();

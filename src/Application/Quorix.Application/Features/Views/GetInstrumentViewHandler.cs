@@ -87,6 +87,7 @@ public sealed class GetInstrumentViewHandler(
             }
         }
 
+        MarketVerification verification = marketVerifications.Of(instrument.Ref);
         return QxResult.Success(new InstrumentView(
             new InstrumentInfo(
                 directory.PageSymbol(instrument.Ref),
@@ -98,7 +99,7 @@ public sealed class GetInstrumentViewHandler(
                 instrument.Currency,
                 SectorLabel: null,
                 RegimeLabel: null,
-                marketVerifications.Of(instrument.Ref),
+                new InstrumentVerification(verification.Mode, verification.PriceSource, verification.FundamentalsSource),
                 InstrumentDirectory.Liquidity(instrument),
                 await ProposalAsync(instrument.Ref, cancellationToken)),
             quote,

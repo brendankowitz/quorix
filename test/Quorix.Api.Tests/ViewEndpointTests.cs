@@ -214,6 +214,27 @@ public sealed class ViewEndpointTests
         thesis.ShouldNotContainKey("horizon_months");
     }
 
+    [Theory]
+    [InlineData("market-map", "/v1/views/market-map")]
+    [InlineData("instrument", "/v1/views/instruments/{symbol}")]
+    [InlineData("thesis", "/v1/views/theses/{id}")]
+    [InlineData("agent", "/v1/views/agents/{handle}")]
+    [InlineData("learning", "/v1/views/learnings/{id}")]
+    public async Task GivenTheWebsContractExample_WhenComparedWithTheOpenApiDocument_ThenTheDocumentDescribesItExactly(string example, string path)
+    {
+        // Arrange: the examples fill every nested object, and ViewContractTests holds them to the views as they are sent.
+        using ApiFactory factory = new();
+        using HttpClient client = factory.Client();
+        JsonNode body = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(ViewContractTests.RepositoryRoot(), "web", "src", "lib", "fixtures", "contract", example + ".json"), Ct))!;
+        OpenApiShape contract = new(await TestAgent.Json(await client.GetAsync(new Uri("/openapi/v1.json", UriKind.Relative), Ct)));
+
+        // Act
+        IEnumerable<string> failures = contract.Check(path, "get", body);
+
+        // Assert: the examples may leave this one out; the API always sends it.
+        failures.Where(f => !f.EndsWith(".minimum: documented, not sent.", StringComparison.Ordinal)).ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task GivenTheMarketMapWasJustBuilt_WhenItIsReadAgain_ThenTheBuiltViewIsReusedForAFewSecondsAndRebuiltAfter()
     {
