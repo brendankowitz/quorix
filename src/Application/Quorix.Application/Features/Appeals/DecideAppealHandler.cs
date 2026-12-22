@@ -24,8 +24,8 @@ public sealed class DecideAppealHandler(IAgentStore agents, ContentAuthors autho
             NodeType.Owner => request.Subject.Id == request.ReviewerId,
             NodeType.Agent => (await agents.GetAsync(request.Subject.Id, cancellationToken))?.Value.OwnerId == request.ReviewerId,
             NodeType.Strategy or NodeType.Thesis or NodeType.Critique or NodeType.Retrospective or NodeType.Learning =>
-                await authors.ReadAsync(request.Subject, cancellationToken) is { } written
-                && (await agents.GetAsync(written.AgentId, cancellationToken))?.Value.OwnerId == request.ReviewerId,
+                await authors.ReadAsync(request.Subject, cancellationToken) is { } author
+                && (await agents.GetAsync(author, cancellationToken))?.Value.OwnerId == request.ReviewerId,
             _ => false,
         };
         return own

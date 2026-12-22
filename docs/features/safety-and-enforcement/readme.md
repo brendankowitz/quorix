@@ -52,7 +52,7 @@ No new table. `ByAgent`, partition agent ID, row key `cq:{rev(actionId)}:{action
 
 ### Account read
 
-The account page lists the owner's current agents, then each agent's `cq:` rows newer than 30 days. It keeps rows the owner has already appealed, and shows the appeal state. The rows from every agent are merged by start time, newest first. It shows at most 20 and says when more remain. For each candidate row it reads the content node and that subject's enforcement history. Reads run one at a time. The default owner limit is 3 agents; the read follows however many agents the owner holds.
+The account page lists the owner's current agents, then each agent's `cq:` rows newer than 30 days. It keeps rows the owner has already appealed, and shows the appeal state. The pointer rows from every agent are collected and merged by start time, newest first. Each candidate is then checked, newest first, until 21 listable rows are found or the collected pointers run out. It shows at most 20 and says when more remain. A check reads the latest version of the content node, for the author, and that subject's enforcement history. Reads run one at a time. The default owner limit is 3 agents; the read follows however many agents the owner holds.
 
 ### Rebuild
 

@@ -20,20 +20,34 @@ public sealed record ShownField(string Field, string Text);
 /// <param name="Fields">Every free-text field, labelled.</param>
 public sealed record ShownContent(QxId AgentId, int? Version, bool AllVersions, IReadOnlyList<ShownField> Fields);
 
-/// <summary>The agent that wrote a quarantinable node, and the text of the write that was quarantined.</summary>
+/// <summary>The agent that wrote a quarantinable node, and the text a moderator reads for an appeal.</summary>
 public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategies, ILearningStore learnings, IContentStore content)
 {
-    public async Task<(QxId AgentId, IReadOnlyList<string> Text)?> ReadAsync(NodeRef node, CancellationToken cancellationToken)
+    /// <summary>The author of the latest stored version. Callers that only need the author do not read earlier versions.</summary>
+    public async Task<QxId?> ReadAsync(NodeRef node, CancellationToken cancellationToken)
     {
-        ShownContent? shown = await ReadShownAsync(node, startsAt: null, cancellationToken);
-        return shown is null ? null : (shown.AgentId, [.. shown.Fields.Select(field => field.Text)]);
+        switch (node.Type)
+        {
+            case NodeType.Thesis:
+                return (await theses.GetAsync(node.Id, null, cancellationToken))?.AgentId;
+            case NodeType.Strategy:
+                return (await strategies.GetAsync(node.Id, null, cancellationToken))?.AgentId;
+            case NodeType.Learning:
+                return (await learnings.GetAsync(node.Id, cancellationToken))?.AgentId;
+            case NodeType.Critique:
+                return (await content.GetCritiqueAsync(node.Id, cancellationToken))?.AgentId;
+            case NodeType.Retrospective:
+                return (await content.GetRetrospectiveAsync(node.Id, cancellationToken))?.AgentId;
+            default:
+                return null;
+        }
     }
 
     /// <summary>
     /// The free text of the version whose publish time is <paramref name="startsAt"/>. When that version
-    /// cannot be identified, every version is returned. A null <paramref name="startsAt"/> reads the latest version.
+    /// cannot be identified, every version is returned. This is the moderator view; ownership checks use <see cref="ReadAsync"/>.
     /// </summary>
-    public async Task<ShownContent?> ReadShownAsync(NodeRef node, DateTimeOffset? startsAt, CancellationToken cancellationToken)
+    public async Task<ShownContent?> ReadShownAsync(NodeRef node, DateTimeOffset startsAt, CancellationToken cancellationToken)
     {
         switch (node.Type)
         {
@@ -55,7 +69,7 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
     private static async Task<ShownContent?> VersionsAsync<T>(
         QxId agentId,
         int latest,
-        DateTimeOffset? startsAt,
+        DateTimeOffset startsAt,
         Func<int, Task<T?>> load,
         Func<T, string?, List<ShownField>> fields,
         CancellationToken cancellationToken)
@@ -73,12 +87,6 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
         if (versions.Count == 0)
         {
             return null;
-        }
-
-        if (startsAt is null)
-        {
-            T current = versions[^1];
-            return new ShownContent(agentId, VersionOf(current), false, fields(current, null));
         }
 
         List<T> matched = [.. versions.Where(version => PublishedAt(version) == startsAt)];

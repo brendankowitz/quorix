@@ -58,10 +58,10 @@ public sealed class GetOwnerAccountHandler(
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
         DateTimeOffset notBefore = now - SanctionPolicy.AppealWindow;
-        List<ContentQuarantineListing> found = [];
-        bool more = false;
+        List<(Agent Agent, ContentQuarantinePointer Pointer)> pointers = [];
+        bool truncated = false;
 
-        // One storage read at a time: the default owner holds a few agents, and each row costs a node read and a history read.
+        // Pointers already carry the start time, so collect them before the node and history reads.
         foreach (Agent agent in mine)
         {
             string? token = null;
@@ -70,10 +70,7 @@ public sealed class GetOwnerAccountHandler(
                 Page<ContentQuarantinePointer> page = await quarantines.ListSinceAsync(agent.Id, notBefore, PointerPageSize, token, cancellationToken);
                 foreach (ContentQuarantinePointer pointer in page.Items)
                 {
-                    if (await TryListAsync(agent, pointer, now, cancellationToken) is { } listing)
-                    {
-                        found.Add(listing);
-                    }
+                    pointers.Add((agent, pointer));
                 }
 
                 token = page.ContinuationToken;
@@ -84,16 +81,28 @@ public sealed class GetOwnerAccountHandler(
 
                 if (pageNumber == MaxPointerPages - 1)
                 {
-                    more = true;
+                    truncated = true;
                 }
             }
         }
 
-        List<ContentQuarantineListing> shown = [.. found.OrderByDescending(row => row.StartsAt).ThenByDescending(row => row.ActionId)];
-        if (shown.Count > MaxContentQuarantines)
+        List<ContentQuarantineListing> shown = [];
+        bool more = truncated;
+        // One storage read at a time: the default owner holds a few agents, and each checked row costs a node read and a history read.
+        foreach ((Agent agent, ContentQuarantinePointer pointer) in pointers.OrderByDescending(row => row.Pointer.StartsAt).ThenByDescending(row => row.Pointer.ActionId))
         {
-            more = true;
-            shown = [.. shown.Take(MaxContentQuarantines)];
+            if (await TryListAsync(agent, pointer, now, cancellationToken) is not { } listing)
+            {
+                continue;
+            }
+
+            shown.Add(listing);
+            if (shown.Count > MaxContentQuarantines)
+            {
+                more = true;
+                shown.RemoveAt(shown.Count - 1);
+                break;
+            }
         }
 
         return (shown, more);
@@ -102,7 +111,7 @@ public sealed class GetOwnerAccountHandler(
     private async Task<ContentQuarantineListing?> TryListAsync(Agent agent, ContentQuarantinePointer pointer, DateTimeOffset now, CancellationToken cancellationToken)
     {
         // A lost home write can leave the pointer behind. The node is then missing, or it holds another agent's content.
-        if (await authors.ReadAsync(pointer.Subject, cancellationToken) is not { } written || written.AgentId != agent.Id)
+        if (await authors.ReadAsync(pointer.Subject, cancellationToken) is not { } author || author != agent.Id)
         {
             return null;
         }

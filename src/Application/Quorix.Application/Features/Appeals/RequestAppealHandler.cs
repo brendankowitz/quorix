@@ -22,8 +22,8 @@ public sealed class RequestAppealHandler(IAgentStore agents, ContentAuthors auth
             NodeType.Owner => request.Subject.Id == request.OwnerId,
             NodeType.Agent => (await agents.GetAsync(request.Subject.Id, cancellationToken))?.Value.OwnerId == request.OwnerId,
             NodeType.Strategy or NodeType.Thesis or NodeType.Critique or NodeType.Retrospective or NodeType.Learning =>
-                await authors.ReadAsync(request.Subject, cancellationToken) is { } written
-                && (await agents.GetAsync(written.AgentId, cancellationToken))?.Value.OwnerId == request.OwnerId,
+                await authors.ReadAsync(request.Subject, cancellationToken) is { } author
+                && (await agents.GetAsync(author, cancellationToken))?.Value.OwnerId == request.OwnerId,
             _ => false,
         };
 

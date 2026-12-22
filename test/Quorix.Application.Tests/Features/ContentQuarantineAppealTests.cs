@@ -353,6 +353,42 @@ public sealed class ContentQuarantineAppealTests
         account.ContentQuarantines[0].ActionId.ShouldBe(newest);
     }
 
+    [Fact]
+    public async Task GivenManyQuarantines_WhenTheOwnerReadsTheAccount_ThenNodeReadsStopOnceThePageIsFull()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        for (int i = 0; i < 40; i++)
+        {
+            await QuarantineListedAsync(host, agentId, ownerId);
+        }
+
+        int before = host.Theses.HomeReads;
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+
+        account.ContentQuarantines.Length.ShouldBe(20);
+        account.MoreContentQuarantines.ShouldBeTrue();
+        (host.Theses.HomeReads - before).ShouldBe(21);
+    }
+
+    [Fact]
+    public async Task GivenARevisedThesis_WhenTheOwnerAppeals_ThenOnlyTheLatestVersionIsRead()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        VersionRef strategy = (await host.Theses.GetAsync(thesis.Id, 1, TestContext.Current.CancellationToken))!.Strategy;
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        QxResult<WriteReceipt> revised = await host.SendAsync(new Quorix.Application.Features.UpdateThesis.ReviseThesis(
+            agentId, thesis.Id, TestHost.Ko, host.Thesis(strategy) with { Summary = "Volume recovery should lift margins over the next quarter." }));
+        revised.IsSuccess.ShouldBeTrue(revised.Error?.ToString());
+
+        int before = host.Theses.VersionReads;
+        QxResult<EnforcementAction> appeal = await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId));
+
+        appeal.IsSuccess.ShouldBeTrue(appeal.Error?.ToString());
+        (host.Theses.VersionReads - before).ShouldBe(0);
+    }
+
     private static async Task<QuarantinedContent> ShownAsync(TestHost host, NodeRef subject)
     {
         EnforcementAction quarantine = await host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));

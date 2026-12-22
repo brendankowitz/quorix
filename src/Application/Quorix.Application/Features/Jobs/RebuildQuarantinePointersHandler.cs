@@ -94,12 +94,12 @@ public sealed partial class RebuildQuarantinePointersHandler(
             return false;
         }
 
-        if (await authors.ReadAsync(action.Subject, cancellationToken) is not { } written)
+        if (await authors.ReadAsync(action.Subject, cancellationToken) is not { } author)
         {
             return false;
         }
 
-        WriteOutcome outcome = await quarantines.TryAddAsync(new ContentQuarantinePointer(written.AgentId, action.Id, action.Subject, action.StartsAt), cancellationToken);
+        WriteOutcome outcome = await quarantines.TryAddAsync(new ContentQuarantinePointer(author, action.Id, action.Subject, action.StartsAt), cancellationToken);
         return outcome == WriteOutcome.Created;
     }
 
