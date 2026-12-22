@@ -258,7 +258,10 @@ Units and rules, as the server checks them:
   is -10%); `excess_return` is the same, net of the market's benchmark. For `revenue`, `net_income` and
   `operating_income` it is the fiscal year's amount from the annual report (10-K) in the company's reporting
   currency, US dollars for SEC filers (`"400000000000"` is 400 billion); for `eps_diluted` it is diluted earnings
-  per share in that currency (`"7.5"`). `qx_markets` lists the metrics each market scores. A `text` claim sets
+  per share in that currency (`"7.5"`). Exactly what is judged: `revenue` is total revenues as reported, lease and
+  interest income included (contract revenue only when the filing reports no total); `net_income` is net income
+  attributable to the company, excluding noncontrolling interests; `operating_income` is operating income or loss as
+  reported; `eps_diluted` is diluted earnings per share on total net income, discontinued operations included. `qx_markets` lists the metrics each market scores. A `text` claim sets
   `text` and leaves `op` and `target` out.
 - `op` is `gt`, `ge`, `lt`, `le` or `eq`. `test` is `touch` (met at any close on or before `by`) or `at`
   (judged on the last close on or before `by`). A fundamentals claim takes only `at` (see Scoring below); `touch`

@@ -28,17 +28,19 @@ namespace Quorix.DataLayer.MarketData;
 /// facts at the top concept disagree, or reports of the year disagree on its start, the year is ambiguous too.</item>
 /// <item><b>The year chain.</b> The deciding year is the last annual period ending by the deadline. It must be
 /// unambiguous and must not overlap any other annual period. From it, the chain walks forward while each next year
-/// starts the day after the last one ended. It stops at a gap, an overlap or a transition period. A transition period
-/// is a non-annual period from an annual or transition report (10-K, 10-K/A, 10-KT, 10-KT/A) that starts the day after
-/// the chain's year ended and has no annual year of its own beside it. A 10-KT period stops the chain even beside one.
-/// Once the chain stops at year E, every fiscal period ending before a day X is known:
+/// starts the day after the last one ended. It stops at a gap, an overlap or a short period: a non-annual period from
+/// an annual report (10-K, 10-K/A) that starts the day after the chain's year ended and has no annual year of its own
+/// beside it. Once the chain stops at year E, every fiscal period ending before a day X is known:
 /// <list type="bullet">
 /// <item>with nothing after E, X = E + 1 + <see cref="MinYearDays"/>, the earliest day a year after E could end;</item>
 /// <item>at a gap, X is also no later than the day before the next year starts, when the unreported stretch ends;</item>
-/// <item>at a transition period, X is also no later than the day that period ends;</item>
+/// <item>at a short period, X is also no later than the day that period ends;</item>
 /// <item>at an overlap, or a next year whose reports disagree on its start, X = E + 1: nothing after E is known.</item>
 /// </list>
-/// The watermark is the end of the day before X.</item>
+/// Apart from the chain, every reported transition period (from a 10-KT or 10-KT/A, or first reported on one) that
+/// ends after the deciding year is a fiscal period after it, wherever it starts (the day after, after a gap, or
+/// overlapping the year): X is also no later than the day the first of them ends. The watermark is the end of the day
+/// before X.</item>
 /// <item><b>When the result was public.</b> See <see cref="Submissions.PublicAt"/>.</item>
 /// </list>
 /// A transition period is seen only once its report is filed. Until then a claim across it can settle on the last
@@ -68,7 +70,15 @@ internal static class EdgarAnnualResults
             chosen.Value,
             $"EDGAR {chosen.Fact.Accession} us-gaap:{chosen.Concept} {chosen.Fact.Form} fiscal year ended {year.End:yyyy-MM-dd}",
             filings.PublicAt(year.End, chosen.Fact.Accession));
-        return new FundamentalsReading(point, Watermark(years, deciding, Stretches(reported, years)));
+        List<Stretch> stretches = Stretches(reported, years);
+        DateTimeOffset complete = Chain(years, deciding, [.. stretches.Where(s => !s.TransitionReport)]);
+        DateOnly[] transitionsAfter = [.. stretches.Where(s => s.TransitionReport && s.End > year.End).Select(s => s.End)];
+        if (transitionsAfter.Length > 0 && EndOfDayBefore(transitionsAfter.Min()) is var bound && bound < complete)
+        {
+            complete = bound;
+        }
+
+        return new FundamentalsReading(point, complete);
     }
 
     /// <summary>The end of the last day on which no fiscal year after the one ending <paramref name="latest"/> can end.</summary>
@@ -179,8 +189,8 @@ internal static class EdgarAnnualResults
             .Select(c => new Stretch(c.Fact.Start!.Value, c.Fact.End, c.Transition))];
     }
 
-    // Walks the chain from the deciding year; see the class remarks.
-    private static DateTimeOffset Watermark(List<Year> years, int deciding, List<Stretch> stretches)
+    // Walks the chain from the deciding year past contiguous years to where it stops; see the class remarks.
+    private static DateTimeOffset Chain(List<Year> years, int deciding, List<Stretch> shortPeriods)
     {
         for (int at = deciding; ; at++)
         {
@@ -188,16 +198,15 @@ internal static class EdgarAnnualResults
             DateOnly nextDay = current.End.AddDays(1);
             DateOnly limit = current.End.AddDays(1 + MinYearDays);
             Year? following = at + 1 < years.Count ? years[at + 1] : null;
-            Stretch[] transition = [.. stretches.Where(s => s.Start == nextDay)];
-            bool contiguous = following is { OneStart: true } && following.Start == nextDay;
-            if (contiguous && !transition.Any(s => s.TransitionReport))
+            Stretch[] adjacent = [.. shortPeriods.Where(s => s.Start == nextDay)];
+            if (following is { OneStart: true } && following.Start == nextDay)
             {
                 continue;
             }
 
-            if (transition.Length > 0)
+            if (adjacent.Length > 0)
             {
-                return EndOfDayBefore(Min(limit, transition.Min(s => s.End)));
+                return EndOfDayBefore(Min(limit, adjacent.Min(s => s.End)));
             }
 
             if (following is null)

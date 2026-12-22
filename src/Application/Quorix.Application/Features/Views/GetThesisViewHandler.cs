@@ -107,7 +107,7 @@ public sealed class GetThesisViewHandler(
             new ThesisInstrument(
                 instrumentPage ? directory.PageSymbol(thesis.Instrument) : thesis.Instrument.ToString(),
                 instrument?.Name ?? thesis.Instrument.Symbol,
-                instrument?.Currency ?? directory.Market(thesis.Instrument.Market)?.Currency ?? string.Empty,
+                directory.QuoteCurrency(thesis.Instrument),
                 instrumentPage),
             ViewNames.Agent(shown.Author, hidden),
             ViewNames.Action(thesis.Action),

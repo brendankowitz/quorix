@@ -184,6 +184,34 @@ public sealed class EdgarAnnualResultsTests
             "2027-09-30",
             Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
 
+        ["a transition report after a gap from the deciding year: known only to before it ends"] = new(
+            [
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
+                Fy("Top", "2027-01-02", "2027-06-30", 50, "t27", "10-KT", "2027-08-20"),
+            ],
+            [],
+            "2027-09-30",
+            Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
+
+        ["a transition report overlapping the deciding year: known only to before it ends"] = new(
+            [
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
+                Fy("Top", "2026-12-01", "2027-06-30", 50, "t27", "10-KT", "2027-08-20"),
+            ],
+            [],
+            "2027-09-30",
+            Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
+
+        ["a transition report after later contiguous years bounds only what follows it"] = new(
+            [
+                Fy("Top", "2025-01-01", "2025-12-31", 90, "a25", "10-K", "2026-02-20"),
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
+                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27", "10-KT", "2027-08-20"),
+            ],
+            [],
+            "2026-09-30",
+            Decides("2025-12-31", 90, "a25", knownBefore: "2027-06-30")),
+
         ["a transition period filed on a 10-K: known only to before it ends"] = new(
             [
                 Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
@@ -223,7 +251,7 @@ public sealed class EdgarAnnualResultsTests
             "2027-09-30",
             Decides("2026-12-31", 100, "a26", knownBefore: "2027-03-31")),
 
-        ["a transition report beside a full year starting the same day stops the chain"] = new(
+        ["a transition report beside a full year starting the same day: known only to before it ends"] = new(
             [
                 Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
                 Fy("Top", "2027-01-01", "2027-12-31", 200, "a27", "10-K", "2028-02-20"),

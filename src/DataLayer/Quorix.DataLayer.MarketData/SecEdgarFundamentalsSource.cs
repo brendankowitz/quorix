@@ -65,9 +65,18 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
 
     private static readonly TimeZoneInfo Eastern = TimeZoneInfo.FindSystemTimeZoneById(UsEquityCalendar.TimeZoneId);
 
+    // Each metric's concepts, highest priority first; priority applies only within the filing that decides a year. Each
+    // has one meaning, stated in the Markets README and the agents' guide:
+    // - revenue: total revenue as reported (Revenues, which includes revenue not from contracts with customers, such as
+    //   lease or interest income), else revenue from contracts with customers net of sales taxes, then the older
+    //   SalesRevenueNet, then contract revenue including sales taxes;
+    // - net_income: net income attributable to the parent (NetIncomeLoss), excluding noncontrolling interests;
+    // - operating_income: operating income or loss as reported (OperatingIncomeLoss);
+    // - eps_diluted: diluted earnings per share on total net income (EarningsPerShareDiluted), discontinued operations
+    //   included, not the continuing-operations figure.
     private static readonly Dictionary<string, (string Unit, string[] Concepts)> Metrics = new(StringComparer.Ordinal)
     {
-        [FundamentalsMetrics.Revenue] = ("USD", ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet", "RevenueFromContractWithCustomerIncludingAssessedTax"]),
+        [FundamentalsMetrics.Revenue] = ("USD", ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet", "RevenueFromContractWithCustomerIncludingAssessedTax"]),
         [FundamentalsMetrics.NetIncome] = ("USD", ["NetIncomeLoss"]),
         [FundamentalsMetrics.OperatingIncome] = ("USD", ["OperatingIncomeLoss"]),
         [FundamentalsMetrics.EpsDiluted] = ("USD/shares", ["EarningsPerShareDiluted"]),

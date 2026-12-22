@@ -23,9 +23,19 @@ public sealed class AzureDueClaimStore(StorageTables tables) : IDueClaimStore
         await _tables.Due.UpsertEntityAsync(GraphEntities.Due(due), TableUpdateMode.Replace, cancellationToken);
     }
 
-    public async Task<Page<DueClaim>> ListAsync(string market, DateOnly day, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<Page<DueClaim>> ListAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
-        Page<TableEntity> page = await _tables.Due.QueryPageAsync(StorageKeys.DuePartition(market, day), null, limit, continuationToken, cancellationToken);
+        // Partition keys are "{market}:{yyyyMMdd}" and a market code has no ':', so every key from "{market}:" up to the
+        // first excluded day's starts with "{market}:": one range in key order (partition, then row), oldest day first,
+        // with no other market in it. The service may end a page at a partition boundary with no rows and a token.
+        string end = StorageKeys.DuePartition(market, before);
+        string first = end[..(market.Length + 1)];
+        Page<TableEntity> page = await _tables.Due.QueryFilteredPageAsync(
+            TableClient.CreateQueryFilter($"PartitionKey ge {first} and PartitionKey lt {end}"),
+            $"due\n{first}\n<{end}",
+            limit,
+            continuationToken,
+            cancellationToken);
         return new Page<DueClaim>([.. page.Items.Select(GraphEntities.ToDue)], page.ContinuationToken);
     }
 

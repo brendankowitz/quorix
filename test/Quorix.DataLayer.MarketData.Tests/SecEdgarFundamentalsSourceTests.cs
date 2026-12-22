@@ -238,12 +238,13 @@ public sealed class SecEdgarFundamentalsSourceTests
     [Fact]
     public async Task GivenAYearFirstReportedUnderALowerPriorityConcept_WhenALaterFilingRepeatsItUnderAHigherOne_ThenTheFirstFilingDecides()
     {
-        // Arrange: FY2018 first filed under Revenues (2019), repeated restated under the ASC 606 concept (2020).
+        // Arrange: FY2018 first filed under the ASC 606 contract-revenue concept (2019), repeated restated under total
+        // Revenues (2020).
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
             {"facts": {"us-gaap": {
-              "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [
-                {"start": "2018-01-01", "end": "2018-12-31", "val": 999, "accn": "later", "fp": "FY", "form": "10-K", "filed": "2020-02-20"}]}},
               "Revenues": {"units": {"USD": [
+                {"start": "2018-01-01", "end": "2018-12-31", "val": 999, "accn": "later", "fp": "FY", "form": "10-K", "filed": "2020-02-20"}]}},
+              "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [
                 {"start": "2018-01-01", "end": "2018-12-31", "val": 100, "accn": "first", "fp": "FY", "form": "10-K", "filed": "2019-02-21"}]}}
             }}}
             """);
@@ -254,7 +255,30 @@ public sealed class SecEdgarFundamentalsSourceTests
         // Assert
         FundamentalsPoint point = reading.ShouldNotBeNull().Point.ShouldNotBeNull();
         point.Value.ShouldBe(MetricValue.FromDecimal(100m));
-        point.Reference.ShouldBe("EDGAR first us-gaap:Revenues 10-K fiscal year ended 2018-12-31");
+        point.Reference.ShouldBe("EDGAR first us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax 10-K fiscal year ended 2018-12-31");
+    }
+
+    [Fact]
+    public async Task GivenOneFilingWithTotalAndContractRevenue_WhenRevenueIsRead_ThenTheTotalIncludingNonContractRevenueDecides()
+    {
+        // Arrange: the same 10-K reports revenue from contracts with customers (900) and total revenues, lease and
+        // interest income included (1,000), for the same year.
+        FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
+            {"facts": {"us-gaap": {
+              "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [
+                {"start": "2025-01-01", "end": "2025-12-31", "val": 900, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}},
+              "Revenues": {"units": {"USD": [
+                {"start": "2025-01-01", "end": "2025-12-31", "val": 1000, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}}
+            }}}
+            """);
+
+        // Act
+        FundamentalsReading? reading = await ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 3, 31), Ct);
+
+        // Assert
+        FundamentalsPoint point = reading.ShouldNotBeNull().Point.ShouldNotBeNull();
+        point.Value.ShouldBe(MetricValue.FromDecimal(1000m));
+        point.Reference.ShouldBe("EDGAR fy25 us-gaap:Revenues 10-K fiscal year ended 2025-12-31");
     }
 
     [Theory]
@@ -471,9 +495,9 @@ public sealed class SecEdgarFundamentalsSourceTests
         // Arrange: the amendment uses the higher-priority revenue concept; only EDGAR's acceptance times order the two.
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
             {"facts": {"us-gaap": {
-              "Revenues": {"units": {"USD": [
-                {"start": "2025-01-01", "end": "2025-12-31", "val": 200, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}},
               "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [
+                {"start": "2025-01-01", "end": "2025-12-31", "val": 200, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}},
+              "Revenues": {"units": {"USD": [
                 {"start": "2025-01-01", "end": "2025-12-31", "val": 210, "accn": "fy25a", "fp": "FY", "form": "10-K/A", "filed": "2026-02-20"}]}}}}}
             """).Serve(KoSubmissionsPath, $$$$"""
             {"filings": {"recent": {

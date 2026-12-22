@@ -12,8 +12,9 @@ namespace Quorix.DataLayer.AzureStorage.Tables;
 /// <summary>
 /// Partition and row keys for every table (spec: Tables and keys). IDs appear in their 13-character
 /// QxId form, whose ordinal order is creation order. Methods named <c>*Partition</c> build partition
-/// keys; only <see cref="DuePartition"/> takes a date, because the resolver reads one market's claims
-/// for one day (INV-18). Every other partition key is an identity, never a clock reading.
+/// keys; only <see cref="DuePartition"/> takes a date (INV-18): a market's days sort in date order under its code, so
+/// the resolver reads all its days that are over in one key range. Every other partition key is an identity, never a
+/// clock reading.
 /// </summary>
 public static class StorageKeys
 {

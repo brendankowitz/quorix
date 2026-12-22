@@ -78,8 +78,16 @@ internal sealed class FakeThesisStore : IThesisStore
 
     private int _homeReads;
 
+    /// <summary>When set and true for a thesis, reading it fails as a malformed stored thesis would.</summary>
+    public Func<QxId, bool>? FailReadingThesis { get; set; }
+
     public Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {
+        if (FailReadingThesis?.Invoke(thesisId) == true)
+        {
+            throw new InvalidDataException($"Thesis {thesisId} does not read.");
+        }
+
         Interlocked.Increment(ref _homeReads);
         if (version is not null)
         {

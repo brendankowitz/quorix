@@ -76,7 +76,7 @@ public static class ApplicationServicesRegistration
     }
 
     /// <summary>
-    /// The resolution job's windows from <c>Verification:Resolution:LookbackDays</c>, <c>Verification:Resolution:LateCheckDays</c>,
+    /// The resolution job's windows from <c>Verification:Resolution:LateCheckDays</c>,
     /// <c>Verification:Attest:WindowDays</c> (A1 section 14) and <c>Verification:Resolution:IssuerBindDays</c>, and its
     /// timeout from <c>Verification:Resolution:TimeoutSeconds</c>; an absent value keeps its default, and a value that is
     /// not positive stops the host.
@@ -87,7 +87,6 @@ public static class ApplicationServicesRegistration
         ResolutionOptions defaults = ResolutionOptions.Default;
         return new ResolutionOptions
         {
-            LookbackDays = configuration.GetValue<int?>("Verification:Resolution:LookbackDays") ?? defaults.LookbackDays,
             LateCheckDays = configuration.GetValue<int?>("Verification:Resolution:LateCheckDays") ?? defaults.LateCheckDays,
             WindowDays = configuration.GetValue<int?>("Verification:Attest:WindowDays") ?? defaults.WindowDays,
             IssuerBindDays = configuration.GetValue<int?>("Verification:Resolution:IssuerBindDays") ?? defaults.IssuerBindDays,

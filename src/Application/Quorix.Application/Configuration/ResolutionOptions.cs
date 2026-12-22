@@ -9,17 +9,8 @@ namespace Quorix.Application.Configuration;
 /// </summary>
 public sealed record ResolutionOptions
 {
-    /// <summary>The defaults A1 section 14 gives, and a 31-day look-back.</summary>
+    /// <summary>The defaults A1 section 14 gives.</summary>
     public static ResolutionOptions Default { get; } = new();
-
-    /// <summary>
-    /// How many days before today the job reads the schedule (days that are over only). Every claim a run looks at and
-    /// does not settle is filed again on today or a later day, so only claims no run has looked at since their day sit
-    /// in earlier days; a job down for longer than this
-    /// strands them until an operator runs it with a longer look-back (<c>Verification:Resolution:LookbackDays</c>). Each
-    /// day is one partition read per market, so a month costs little on an hourly schedule.
-    /// </summary>
-    public int LookbackDays { get; init => field = Positive(value); } = 31;
 
     /// <summary>How long after its deadline a claim whose source has not published is still checked daily (A1: 365; <c>Verification:Resolution:LateCheckDays</c>).</summary>
     public int LateCheckDays { get; init => field = Positive(value); } = 365;

@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Quorix.Domain.Storage;
 
 namespace Quorix.DataLayer.InMemory.Stores;
@@ -22,14 +23,16 @@ public sealed class InMemoryDueClaimStore(InMemoryDatabase database) : IDueClaim
         return Task.CompletedTask;
     }
 
-    public Task<Page<DueClaim>> ListAsync(string market, DateOnly day, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<DueClaim>> ListAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         OrderKeys.Market(market);
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
-                $"due:{market}:{day.DayNumber}",
-                _db.Due.Where(d => d.Key.Market == market && d.Key.Day == day).Select(d => (d.Key.Key, d.Value)),
+                $"due:{market}:<{before.DayNumber}",
+                // Day first, as the Azure partition keys sort: yyyyMMdd, then the row key ('\n' sorts before any key).
+                _db.Due.Where(d => d.Key.Market == market && d.Key.Day < before)
+                    .Select(d => (d.Key.Day.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + "\n" + d.Key.Key, d.Value)),
                 limit,
                 continuationToken));
         }

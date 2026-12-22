@@ -27,15 +27,50 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
         await Storage.Due.AddAsync(new DueClaim(Samples.NewMarket(), day, Samples.NewId(), new VersionRef(Samples.NewId(), 1)), Ct);
 
         // Act
-        List<DueClaim> listed = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day , 3, t, Ct));
+        List<DueClaim> listed = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day.AddDays(1), 3, t, Ct));
         await Storage.Due.RemoveAsync(due[1], Ct);
         await Storage.Due.RemoveAsync(due[1], Ct);
         await Storage.Due.RemoveAsync(new DueClaim(market, day, Samples.NewId(), new VersionRef(Samples.NewId(), 1)), Ct);
-        List<DueClaim> remaining = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day , 10, t, Ct));
+        List<DueClaim> remaining = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day.AddDays(1), 10, t, Ct));
 
         // Assert
         listed.ShouldBe(due.OrderBy(d => d.Key, StringComparer.Ordinal));
         remaining.ShouldBe(due.Where(d => d != due[1]).OrderBy(d => d.Key, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenRowsOnManyDaysAndAMarketSharingTheCodesStart_WhenListedBeforeADay_ThenEveryEarlierRowComesOldestDayFirstAndNoOther()
+    {
+        // Arrange: rows a year apart and on neighbouring days, a row on the first day not listed and one after it, and
+        // rows of markets whose codes extend this one's (with a digit, which sorts before ':', and a letter after it).
+        string market = Samples.NewMarket();
+        DateOnly before = new(2026, 9, 18);
+        DueClaim Row(string code, DateOnly on) => new(code, on, Samples.NewId(), new VersionRef(Samples.NewId(), 1), Samples.Now);
+        DueClaim[] listed =
+        [
+            Row(market, new DateOnly(2025, 9, 1)),
+            Row(market, new DateOnly(2026, 9, 16)),
+            Row(market, new DateOnly(2026, 9, 16)),
+            Row(market, new DateOnly(2026, 9, 17)),
+        ];
+        DueClaim[] notListed =
+        [
+            Row(market, before),
+            Row(market, before.AddDays(3)),
+            Row(market + "1", new DateOnly(2026, 9, 16)),
+            Row(market + "Z", new DateOnly(2026, 9, 16)),
+            Row(market + "_", new DateOnly(2026, 9, 16)),
+        ];
+        foreach (DueClaim row in listed.Concat(notListed))
+        {
+            await Storage.Due.AddAsync(row, Ct);
+        }
+
+        // Act
+        List<DueClaim> read = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, before, 1, t, Ct));
+
+        // Assert
+        read.ShouldBe(listed.OrderBy(d => d.Date).ThenBy(d => d.Key, StringComparer.Ordinal));
     }
 
     [Fact]
@@ -50,12 +85,12 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
 
         // Act
         await Storage.Due.AddAsync(binds, Ct);
-        List<DueClaim> both = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day , 10, t, Ct));
+        List<DueClaim> both = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day.AddDays(1), 10, t, Ct));
         await Storage.Due.RemoveAsync(binds, Ct);
-        List<DueClaim> afterBinding = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day , 10, t, Ct));
+        List<DueClaim> afterBinding = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day.AddDays(1), 10, t, Ct));
         await Storage.Due.AddAsync(binds, Ct);
         await Storage.Due.RemoveAsync(settles, Ct);
-        List<DueClaim> afterSettling = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day , 10, t, Ct));
+        List<DueClaim> afterSettling = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day.AddDays(1), 10, t, Ct));
 
         // Assert
         both.ShouldBe([settles, binds]);
@@ -165,7 +200,7 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
     {
         DateOnly day = new(2026, 9, 18);
         await Should.ThrowAsync<ArgumentException>(() => Storage.Due.AddAsync(new DueClaim(market, day, Samples.NewId(), new VersionRef(Samples.NewId(), 1)), Ct));
-        await Should.ThrowAsync<ArgumentException>(() => Storage.Due.ListAsync(market, day , 10, null, Ct));
+        await Should.ThrowAsync<ArgumentException>(() => Storage.Due.ListAsync(market, day.AddDays(1), 10, null, Ct));
     }
 
     [Fact]

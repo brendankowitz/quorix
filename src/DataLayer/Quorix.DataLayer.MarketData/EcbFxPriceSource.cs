@@ -97,12 +97,7 @@ public sealed class EcbFxPriceSource : IPriceSource
 
     // EUR-XXX for a currency the ECB publishes; anything else (a cross, EUR itself) is not an ECB value.
     private static string? Currency(InstrumentRef instrument) =>
-        instrument.Market == EcbFxResolver.MarketCode
-        && instrument.Symbol is { Length: 7 } symbol
-        && symbol.StartsWith("EUR-", StringComparison.Ordinal)
-        && Currencies.Contains(symbol[4..])
-            ? symbol[4..]
-            : null;
+        EcbFxResolver.QuoteCurrency(instrument) is { } currency && Currencies.Contains(currency) ? currency : null;
 
     private Task<IReadOnlyList<PriceObservation>> ReadAsync(string currency, string query, CancellationToken cancellationToken) =>
         _answers.GetAsync((currency, query), () => FetchAsync(currency, query, cancellationToken));

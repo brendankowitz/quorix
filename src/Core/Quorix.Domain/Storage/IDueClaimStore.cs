@@ -9,8 +9,13 @@ public interface IDueClaimStore
     /// <summary>Schedules a claim. Idempotent on (market, date, <see cref="DueClaim.Key"/>): a later add replaces the row.</summary>
     Task AddAsync(DueClaim due, CancellationToken cancellationToken);
 
-    /// <summary>The rows of <paramref name="market"/> on <paramref name="day"/>, a page at a time.</summary>
-    Task<Page<DueClaim>> ListAsync(string market, DateOnly day, int limit, string? continuationToken, CancellationToken cancellationToken);
+    /// <summary>
+    /// The rows of <paramref name="market"/> filed on any day before <paramref name="before"/>, oldest day first (then by
+    /// <see cref="DueClaim.Key"/>), a page at a time, however far back they go: one ordered range over the market's
+    /// days, so a row can never age out of what is read. Another market's rows are never listed, even one whose code
+    /// starts with this one's. A page may be empty while more follow.
+    /// </summary>
+    Task<Page<DueClaim>> ListAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
     /// Removes the row with <paramref name="due"/>'s market, date and <see cref="DueClaim.Key"/>; the claim's other

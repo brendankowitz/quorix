@@ -200,16 +200,12 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
-    public async Task GivenASourceDownLongerThanTheLookBack_WhenItRecovers_ThenTheClaimIsStillScheduledAndSettles()
+    public async Task GivenASourceDownForDays_WhenItRecovers_ThenTheClaimIsStillScheduledAndSettles()
     {
-        // Arrange: a two-day look-back and a source down for five days.
+        // Arrange: a source down for five days.
         SwitchableSource source = new(new InMemoryPriceSource("test", PriceLicence.Full)) { Down = true };
         source.Inner.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
-        using TestHost host = new(b =>
-        {
-            b.Register(_ => new MarketRegistry([new CryptoSpotResolver(source)])).SingleInstance();
-            b.RegisterInstance(new ResolutionOptions { LookbackDays = 2 });
-        });
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(source)])).SingleInstance());
         Thesis thesis = await PublishAsync(host);
 
         // Act
@@ -229,6 +225,30 @@ public sealed class ResolveDueClaimsTests
         waiting.By.ShouldBe(Deadline, "the deadline moves with the claim, so its window does not");
         host.DueClaims.All.ShouldBeEmpty();
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+    }
+
+    [Fact]
+    public async Task GivenRowsLeftMonthsBehindByAnOutageOrABacklog_WhenTheJobRunsAgain_ThenEveryRowIsReadWhateverItsAge()
+    {
+        // Arrange: the job has not read the claim's day for 200 days (its late-check window is still open), and a
+        // newer row sits beside it.
+        using TestHost host = new();
+        Thesis thesis = await PublishAsync(host);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        DueClaim newer = new("CRYPTO", new DateOnly(2026, 9, 1), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1), Deadline.AddDays(172));
+        await host.DueClaims.AddAsync(newer, Ct);
+        List<DateOnly> asked = [];
+        host.DueClaims.OnList = (market, before) => asked.Add(before);
+        host.Time.SetUtcNow(Deadline.AddDays(200).AddHours(1));
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert: one listing per market reaches back to the oldest row, whatever its age.
+        run.ShouldBe(new JobRun(2, Finished: true));
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+        asked.ShouldAllBe(before => before == DateOnly.FromDateTime(Deadline.AddDays(200).UtcDateTime));
+        host.DueClaims.All.ShouldHaveSingleItem().Date.ShouldBe(DateOnly.FromDateTime(Deadline.AddDays(200).UtcDateTime), "the orphan newer row was looked at after it and moved");
     }
 
     [Fact]
@@ -580,12 +600,14 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GivenAStoredVerdictThatKeepsFailingToApply_WhenItsWindowHasClosed_ThenItStaysScheduledWithAnErrorEachRunUntilItApplies(bool readFails)
+    [InlineData("recording")]
+    [InlineData("verdict")]
+    [InlineData("thesis")]
+    public async Task GivenAStoredVerdictThatKeepsFailingToApply_WhenItsWindowHasClosed_ThenItStaysScheduledWithAnErrorEachRunUntilItApplies(string fails)
     {
         // Arrange: the verdict is stored, its row's late-check window (a day) closed long ago, and applying it fails:
-        // either recording it again, or reading it back (a malformed verdict row) before the run knows it is there.
+        // recording it again, reading it back (a malformed verdict row) before the run knows it is there, or reading
+        // the thesis version it belongs to (a malformed thesis).
         Fakes.CapturingLogger<ResolveDueClaimsHandler> logger = new();
         using TestHost host = new(b =>
         {
@@ -596,13 +618,17 @@ public sealed class ResolveDueClaimsTests
         ClaimResolution stored = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Deadline, null, MetricValue.FromDecimal(80m),
             ClaimVerification.ByResolver("test", "CRYPTO:BTC-USD close 2026-03-03 to 2026-03-13", Deadline));
         (await host.Theses.TryRecordResolutionAsync(stored, Ct)).ShouldBeTrue();
-        if (readFails)
+        switch (fails)
         {
-            host.Theses.FailReadingResolutions = v => v == thesis.Ref;
-        }
-        else
-        {
-            host.Theses.FailRecording = r => r.Thesis == thesis.Ref;
+            case "recording":
+                host.Theses.FailRecording = r => r.Thesis == thesis.Ref;
+                break;
+            case "verdict":
+                host.Theses.FailReadingResolutions = v => v == thesis.Ref;
+                break;
+            default:
+                host.Theses.FailReadingThesis = id => id == thesis.Id;
+                break;
         }
 
         // Act: two runs on two days, both well past the window.
@@ -621,6 +647,7 @@ public sealed class ResolveDueClaimsTests
         // Act: the data is repaired.
         host.Theses.FailRecording = null;
         host.Theses.FailReadingResolutions = null;
+        host.Theses.FailReadingThesis = null;
         host.Time.SetUtcNow(Deadline.AddDays(7).AddHours(1));
         await RunAsync(host);
 
@@ -1082,6 +1109,30 @@ public sealed class ResolveDueClaimsTests
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().ResolvedAt.ShouldBe(Deadline.AddDays(3).AddHours(1));
         shown.Evidence.ShouldBe("80 as of 2026-03-13");
         shown.Verification.ObservedOn.ShouldBe("2026-03-13");
+    }
+
+    [Theory]
+    [InlineData("EUR-CAD", "CAD")]
+    [InlineData("EUR-JPY", "JPY")]
+    public async Task GivenAThesisOnAnEcbPairListedOrNot_WhenItsPageIsRead_ThenItIsQuotedInThePairsCurrencyNotTheMarketsEuro(string symbol, string currency)
+    {
+        // Arrange: EUR-CAD is not in the seed catalog, EUR-JPY is; the ECB market's own currency is EUR.
+        InMemoryPriceSource ecb = new("ecb-test", new PriceLicence(Display: false, Derived: true));
+        MarketRegistry registry = new([new EcbFxResolver(ecb), new CryptoSpotResolver(new FailingSource())]);
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(DefaultMarketCatalog.Create());
+            b.RegisterInstance(registry);
+            b.RegisterInstance(new MarketClaimDeadlines(registry)).As<IClaimDeadlines>();
+        });
+        ClaimInput gain = new(ClaimKind.Claim, ClaimMetrics.Return, ComparisonOp.Ge, MetricValue.FromDecimal(0.05m), ClaimTest.At, new DateOnly(2026, 3, 20), new Probability(6_000), null);
+        Thesis thesis = await PublishAsync(host, InstrumentRef.Create("ECB", symbol), gain);
+
+        // Act
+        ThesisView page = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value;
+
+        // Assert
+        page.Instrument.Currency.ShouldBe(currency);
     }
 
     [Fact]
