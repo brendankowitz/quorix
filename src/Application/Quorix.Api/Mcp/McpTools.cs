@@ -41,7 +41,7 @@ internal sealed record McpToolSpec(
     /// Whether calling it again with the same arguments has no further effect (MCP <c>idempotentHint</c>): every
     /// read, and <c>qx_feedback</c>, which answers an identical report with the earlier one. Such a tool takes no
     /// <c>Idempotency-Key</c>, so the local bridge offers it no operation key. Graph writes are not: the same
-    /// arguments without a key write again.
+    /// arguments without a key write again. Nor is a tool with an <see cref="Action"/>: the hint covers the whole tool.
     /// </summary>
     public bool IdempotentByArguments { get; init; } = !Writes;
 
@@ -112,6 +112,7 @@ internal static class McpTools
                 "List an instrument.",
                 [AccessScopeNames.WriteContent],
                 ProposeInstrumentAsync),
+            IdempotentByArguments = false,
             Schema = json => OneOf(Export(typeof(MarketsArguments), json), Export(typeof(MarketsActionArguments), json)),
         },
         Read<ConsensusArguments>(

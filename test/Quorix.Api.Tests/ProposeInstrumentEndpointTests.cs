@@ -139,7 +139,7 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
         // Assert
         JsonObject tool = answer["result"]!["tools"]!.AsArray().Single(t => (string)t!["name"]! == "qx_markets")!.AsObject();
         ((bool)tool["annotations"]!["readOnlyHint"]!).ShouldBeFalse();
-        ((bool)tool["annotations"]!["idempotentHint"]!).ShouldBeTrue("a repeat needs no operation key: the listing decides");
+        ((bool)tool["annotations"]!["idempotentHint"]!).ShouldBeFalse("a repeat of the action needs its key to get the first answer");
         JsonArray shapes = tool["inputSchema"]!["oneOf"]!.AsArray();
         shapes.Count.ShouldBe(2);
         shapes.Count(s => s!["properties"]!.AsObject().ContainsKey("action")).ShouldBe(1);
