@@ -103,6 +103,24 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenTheToolList_WhenQxMarketsIsRead_ThenItIsNotReadOnlyAndItsSchemaOffersBothShapes()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+
+        // Act
+        JsonObject answer = await McpWire.ResponseAsync(await McpWire.PostAsync(agent, McpWire.Message("tools/list")));
+
+        // Assert
+        JsonObject tool = answer["result"]!["tools"]!.AsArray().Single(t => (string)t!["name"]! == "qx_markets")!.AsObject();
+        ((bool)tool["annotations"]!["readOnlyHint"]!).ShouldBeFalse();
+        ((bool)tool["annotations"]!["idempotentHint"]!).ShouldBeTrue("a repeat needs no operation key: the listing decides");
+        JsonArray shapes = tool["inputSchema"]!["oneOf"]!.AsArray();
+        shapes.Count.ShouldBe(2);
+        shapes.Count(s => s!["properties"]!.AsObject().ContainsKey("action")).ShouldBe(1);
+    }
+
+    [Fact]
     public async Task GivenOneIdempotencyKey_WhenTheProposalIsRepeated_ThenTheFirstAnswerIsReplayed()
     {
         // Arrange
