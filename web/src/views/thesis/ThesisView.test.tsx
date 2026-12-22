@@ -127,7 +127,7 @@ describe("VerificationChip", () => {
   it("explains an unverified claim, and says when it is awaiting verification", () => {
     expect(verificationDetail(unverified)).toBe("No official source covers this claim, and no attestations are counted.");
     expect(verificationDetail({ ...unverified, expected: "official", awaiting: true })).toBe(
-      "An official source is expected to settle this claim; no result is recorded yet. Awaiting verification.",
+      "An official result is expected for this claim; none is recorded yet. Awaiting verification.",
     );
     expect(renderToStaticMarkup(<VerificationChip verification={unverified} />)).not.toContain("\u2713");
   });

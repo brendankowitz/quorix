@@ -39,7 +39,7 @@ const verificationTones: Record<VerificationLevel, { readonly tone: ChipTone; re
 /** The detail text (Amendment A1, section 12): the official value with its source, or why there is none. */
 export function verificationDetail(v: ClaimVerification): string {
   if (v.level === "unverified") {
-    const reach = v.expected === "official" ? "An official source is expected to settle this claim; no result is recorded yet." : "No official source covers this claim, and no attestations are counted.";
+    const reach = v.expected === "official" ? "An official result is expected for this claim; none is recorded yet." : "No official source covers this claim, and no attestations are counted.";
     return v.awaiting ? `${reach} Awaiting verification.` : reach;
   }
   return [v.observedValue ? `Observed ${v.observedValue}` : null, v.observedOn ? `on ${v.observedOn}` : null, v.sourceRef, v.attribution]

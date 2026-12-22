@@ -639,6 +639,37 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
+    public async Task GivenALeaseRenewalThatEndsAfterTheWorkTime_WhenAPageIsDue_ThenNoPageIsRequestedAndTheRunIsNotFinished()
+    {
+        // Arrange: the renewal before the first page read (the run's second lease call) takes the whole work time.
+        TestHost? running = null;
+        SlowPauseCheck maintenance = new(() => running!.Maintenance);
+        using TestHost host = new(b => b.RegisterInstance(maintenance).As<IMaintenanceStore>());
+        running = host;
+        Thesis thesis = await PublishAsync(host);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+        int leases = 0;
+        maintenance.OnLease = () =>
+        {
+            if (++leases == 2)
+            {
+                host.Time.Advance(ResolutionOptions.Default.WorkTime);
+            }
+        };
+        int listed = 0;
+        host.DueClaims.OnList = (_, _) => listed++;
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert
+        run.ShouldBe(new JobRun(0, Finished: false));
+        listed.ShouldBe(0);
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenPublishingPausedDuringARun_WhenTheNextClaimIsReached_ThenTheRunStopsAndRecordsNothingMore()
     {
         // Arrange: two price claims due; the first one's source read pauses publishing, as an operator would mid-run.
@@ -1288,6 +1319,32 @@ public sealed class ResolveDueClaimsTests
         waiting.Source.ShouldBe(fundamentals.Source.Id);
         moved.Date.ShouldBe(new DateOnly(2026, 3, 5));
         (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe("CIK-A");
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "instrument")]
+    public async Task GivenAThesisAcceptedAfterTheCalendarsLastClose_WhenPublished_ThenOnlyAClaimThatNeedsAnEntryCloseIsRefused(bool withText, string? refusedAt)
+    {
+        // Arrange: NYSE's calendar ends with 2028, and the last close (29 December 21:00 UTC) has passed, so there is no
+        // entry close; a fundamentals claim needs none, a text claim still does.
+        ListedFundamentals fundamentals = new();
+        using TestHost host = FundamentalsHost(fundamentals);
+        host.Time.SetUtcNow(new DateTimeOffset(2028, 12, 29, 22, 0, 0, TimeSpan.Zero));
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        ClaimInput text = new(ClaimKind.Claim, ClaimMetrics.Text, null, null, ClaimTest.At, new DateOnly(2028, 12, 31), new Probability(5_000), "Management confirms the deal.");
+        ClaimInput[] claims = withText ? [Revenue(new DateOnly(2028, 12, 31)), text] : [Revenue(new DateOnly(2028, 12, 31))];
+
+        // Act
+        QxResult<WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy, claims)));
+
+        // Assert
+        receipt.IsSuccess.ShouldBe(refusedAt is null, receipt.Error is { } error ? string.Join("; ", error.Details.Select(d => $"{d.Path}: {d.Message}")) : null);
+        if (refusedAt is not null)
+        {
+            receipt.Error!.Details.Select(d => d.Path).ShouldContain(refusedAt);
+        }
     }
 
     [Theory]
@@ -2190,8 +2247,15 @@ public sealed class ResolveDueClaimsTests
         public Task<AggregateClearing> ClearAggregatesAsync(int max, string? continuationToken, CancellationToken cancellationToken) =>
             inner().ClearAggregatesAsync(max, continuationToken, cancellationToken);
 
-        public Task<bool> TryHoldRebuildLeaseAsync(string owner, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken) =>
-            inner().TryHoldRebuildLeaseAsync(owner, now, duration, cancellationToken);
+        // Runs after each lease hold or renewal, as a slow answer would.
+        public Action? OnLease { get; set; }
+
+        public async Task<bool> TryHoldRebuildLeaseAsync(string owner, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken)
+        {
+            bool held = await inner().TryHoldRebuildLeaseAsync(owner, now, duration, cancellationToken);
+            OnLease?.Invoke();
+            return held;
+        }
 
         public Task ReleaseRebuildLeaseAsync(string owner, CancellationToken cancellationToken) => inner().ReleaseRebuildLeaseAsync(owner, cancellationToken);
     }

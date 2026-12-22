@@ -266,6 +266,13 @@ public sealed partial class ResolveDueClaimsHandler(
         if (listing.Rows.Count == 0 && !listing.Done && !WorkTimeUsed(run))
         {
             await HoldLeaseAsync(run, cancellationToken);
+
+            // The renewal takes time too: no page request starts after the work time.
+            if (WorkTimeUsed(run))
+            {
+                return null;
+            }
+
             listing.Next(listing.Watches
                 ? await due.ListWatchesAsync(listing.Market, run.Today, PageSize, listing.Token, cancellationToken)
                 : await due.ListAsync(listing.Market, run.Today, PageSize, listing.Token, cancellationToken));
