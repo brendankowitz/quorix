@@ -185,6 +185,6 @@ public sealed partial class GetMarketMapViewHandler(
         return summaries;
     }
 
-    [LoggerMessage(EventId = 3042, Level = LogLevel.Error, Message = "Market map: learning {Learning} has an enforcement history too long to read; it is left out.")]
+    [LoggerMessage(EventId = 3048, Level = LogLevel.Error, Message = "Market map: learning {Learning} has an enforcement history too long to read; it is left out.")]
     private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);
 }

@@ -256,9 +256,9 @@ public sealed partial class GetLearningsViewHandler(
     [LoggerMessage(EventId = 3039, Level = LogLevel.Error, Message = "Learnings list: learning {Learning} has an enforcement history too long to read; the row is left out.")]
     private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);
 
-    [LoggerMessage(EventId = 3040, Level = LogLevel.Error, Message = "Learnings list: author {Author} has an enforcement history too long to read; its rows are left out.")]
+    [LoggerMessage(EventId = 3046, Level = LogLevel.Error, Message = "Learnings list: author {Author} has an enforcement history too long to read; its rows are left out.")]
     private static partial void LogAuthorHistoryTooLong(ILogger logger, string author, Exception exception);
 
-    [LoggerMessage(EventId = 3041, Level = LogLevel.Error, Message = "Learnings list: former owner {Owner} has an enforcement history too long to read; its rows are left out.")]
+    [LoggerMessage(EventId = 3047, Level = LogLevel.Error, Message = "Learnings list: former owner {Owner} has an enforcement history too long to read; its rows are left out.")]
     private static partial void LogOwnerHistoryTooLong(ILogger logger, string owner, Exception exception);
 }

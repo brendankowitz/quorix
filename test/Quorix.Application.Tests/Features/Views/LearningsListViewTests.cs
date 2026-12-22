@@ -451,6 +451,86 @@ public sealed class LearningsListViewTests
     }
 
     [Fact]
+    public async Task GivenSeveralLearningsSharingAnAuthorAndAFormerOwnerWhoseHistoryIsTooLong_WhenThePagesAreRead_ThenThatHistoryIsReadOnce()
+    {
+        using TestHost host = new();
+        (QxId visibleId, _) = await ProposeAsync(host);
+        (QxId agentId, Thesis thesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
+        QxId filingOwner = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value.OwnerId!.Value;
+        QxId retro = (await host.SendAsync(LearningLoopTests.Retro(agentId, thesis))).Value.Node.Id;
+        Context context = Context.Any.With(ContextDimension.Market, "US").With(ContextDimension.Sector, "consumer_staples");
+        List<NodeRef> learnings = [];
+        for (int i = 0; i < 3; i++)
+        {
+            QxId learningId = (await host.SendAsync(new ProposeLearning(
+                agentId,
+                context,
+                "Bottlers after a volume miss",
+                new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+                LearningDirection.Conservative,
+                [retro]))).Value.Node.Id;
+            learnings.Add(new NodeRef(NodeType.Learning, learningId));
+        }
+
+        (QxId builder, QxId builderOwner) = await host.SeedAgentAsync();
+        WriteReceipt strategy = (await host.SendAsync(new Quorix.Application.Features.PublishStrategy.PublishStrategy(
+            builder, "Staples after a miss", "value", "Buy bottlers after a volume miss.", "{\"lookback\":5}", Context.Any, null, [.. learnings], null))).Value;
+        WriteReceipt built = (await host.SendAsync(new PublishThesis(builder, TestHost.Ko, host.Thesis(new VersionRef(strategy.Node.Id, 1))))).Value;
+
+        await MoveAgentAsync(host, agentId);
+        NodeRef owner = new(NodeType.Owner, filingOwner);
+        for (int i = 0; i <= EnforcementHistory.MaxActions; i++)
+        {
+            host.Time.Advance(TimeSpan.FromMilliseconds(1));
+            await host.Enforcement.AppendAsync(
+                new EnforcementAction(TestHost.NewId(), owner, SanctionStep.Notice, "spam", [owner], DecisionMaker.Automated, [], host.Time.GetUtcNow(), null, AppealState.None, null),
+                TestContext.Current.CancellationToken);
+        }
+
+        int before = host.Enforcement.Lists.GetValueOrDefault(owner);
+        LearningsView list = (await host.SendAsync(new GetLearningsView(null, null))).Value;
+        int listReads = host.Enforcement.Lists.GetValueOrDefault(owner) - before;
+        before = host.Enforcement.Lists.GetValueOrDefault(owner);
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+        int mapReads = host.Enforcement.Lists.GetValueOrDefault(owner) - before;
+        before = host.Enforcement.Lists.GetValueOrDefault(owner);
+        ThesisView page = (await host.SendAsync(new GetThesisView(built.Node.ToString()))).Value;
+        int thesisReads = host.Enforcement.Lists.GetValueOrDefault(owner) - before;
+
+        list.Items.ShouldContain(item => item.Id == new NodeRef(NodeType.Learning, visibleId).ToString());
+        foreach (NodeRef learning in learnings)
+        {
+            list.Items.ShouldNotContain(item => item.Id == learning.ToString());
+            map.Learnings.ShouldNotContain(item => item.Id == learning.ToString());
+            page.BuiltOn.ShouldNotContain(item => item.Id == learning.ToString());
+        }
+
+        listReads.ShouldBeGreaterThan(0);
+        listReads.ShouldBeLessThanOrEqualTo(EnforcementHistory.MaxPages);
+        mapReads.ShouldBeGreaterThan(0);
+        mapReads.ShouldBeLessThanOrEqualTo(EnforcementHistory.MaxPages);
+        thesisReads.ShouldBeGreaterThan(0);
+        thesisReads.ShouldBeLessThanOrEqualTo(EnforcementHistory.MaxPages);
+        builderOwner.ShouldNotBe(filingOwner);
+    }
+
+    [Fact]
+    public async Task GivenAStorageError_WhenAPageIsReadAgain_ThenTheHistoryIsReadAgain()
+    {
+        using TestHost host = new();
+        await ProposeAsync(host);
+        host.Enforcement.FailNextList = new InvalidOperationException("The enforcement store failed.");
+        await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(new GetLearningsView(null, null)));
+
+        host.Enforcement.FailNextList = new InvalidOperationException("The enforcement store failed.");
+        InvalidOperationException again = await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(new GetLearningsView(null, null)));
+        again.Message.ShouldBe("The enforcement store failed.");
+        host.Enforcement.FailNextList.ShouldBeNull();
+
+        (await host.SendAsync(new GetLearningsView(null, null))).Value.Items.ShouldNotBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenAStorageError_WhenTheMarketMapAndTheThesisPageAreRead_ThenBothFail()
     {
         using TestHost host = new();

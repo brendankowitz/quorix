@@ -296,6 +296,6 @@ public sealed partial class GetThesisViewHandler(
         _ => "Evidence",
     };
 
-    [LoggerMessage(EventId = 3043, Level = LogLevel.Error, Message = "Thesis page: learning {Learning} has an enforcement history too long to read; it is left out.")]
+    [LoggerMessage(EventId = 3049, Level = LogLevel.Error, Message = "Thesis page: learning {Learning} has an enforcement history too long to read; it is left out.")]
     private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);
 }

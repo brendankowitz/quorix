@@ -21,7 +21,7 @@ namespace Quorix.Application.Reads;
 /// </list>
 /// Not thread-safe; a scope serves one request.
 /// </summary>
-public sealed class ReadVisibility(StandingReader standing, IEnforcementStore enforcement, IOwnerStore owners, TimeProvider timeProvider)
+public sealed class ReadVisibility(StandingReader standing, EnforcementHistoryReader histories, IOwnerStore owners, TimeProvider timeProvider)
 {
     private readonly Dictionary<QxId, PublicAuthor?> _authors = [];
     private readonly Dictionary<NodeRef, bool> _quarantined = [];
@@ -95,7 +95,7 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
             return cached;
         }
 
-        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, ownerId), cancellationToken);
+        IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(new NodeRef(NodeType.Owner, ownerId), cancellationToken);
         bool banned = StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.OwnerBan);
         _bannedOwners[ownerId] = banned;
         return banned;
@@ -109,7 +109,7 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
             return cached;
         }
 
-        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, node, cancellationToken);
+        IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(node, cancellationToken);
         bool quarantined = StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.ContentQuarantine);
         _quarantined[node] = quarantined;
         return quarantined;
