@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Azure.Data.Tables;
 using Quorix.DataLayer.AzureStorage.Mapping;
 using Quorix.DataLayer.AzureStorage.Tables;
@@ -90,6 +91,23 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
 
         string claimPrefix = StorageKeys.VersionRow(version.Value) + ":claim:";
         return ThesisEntities.ToThesis(row, rows.Where(r => r.RowKey.StartsWith(claimPrefix, StringComparison.Ordinal)));
+    }
+
+    public async Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken)
+    {
+        // Claim rows alone carry an ID in "i" that is a claim's; the filter runs in the service, over one partition.
+        string filter = TableClient.CreateQueryFilter(
+            $"PartitionKey eq {StorageKeys.ObjectPartition(thesisId)} and RowKey ge {StorageKeys.VersionRowPrefix} and RowKey lt {StorageKeys.PrefixEnd(StorageKeys.VersionRowPrefix)} and i eq {claimId.ToString()}");
+        await foreach (TableEntity row in _tables.Theses.QueryAsync<TableEntity>(filter, cancellationToken: cancellationToken))
+        {
+            string[] key = row.RowKey.Split(':');
+            if (key is [_, string version, "claim", _])
+            {
+                return new VersionRef(thesisId, int.Parse(version, NumberStyles.None, CultureInfo.InvariantCulture));
+            }
+        }
+
+        return null;
     }
 
     public Task<Page<Listed<Thesis>>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>

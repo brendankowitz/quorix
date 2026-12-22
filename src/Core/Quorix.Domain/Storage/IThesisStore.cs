@@ -23,6 +23,12 @@ public interface IThesisStore
     Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken);
 
     /// <summary>
+    /// The version of the thesis that asserts <paramref name="claimId"/>, or null when none does. A claim belongs to one
+    /// version. One range query over the thesis's version rows.
+    /// </summary>
+    Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Latest versions of an agent's theses, newest first, each with when the thesis's listing entry was first
     /// written (see <see cref="Listed{T}"/>; a revision or a replay keeps that time).
     /// </summary>

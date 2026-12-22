@@ -26,4 +26,7 @@ public enum QuotaKind
     /// derives from the agent's own retrospectives, which theses bound, so learnings take the thesis limits.
     /// </summary>
     Learnings = 6,
+
+    /// <summary>Attestations, corrections and withdrawals (Amendment A1), per day; the endorsement limits, and none on probation.</summary>
+    Attestations = 7,
 }

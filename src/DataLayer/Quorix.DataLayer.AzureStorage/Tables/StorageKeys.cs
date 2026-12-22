@@ -279,6 +279,10 @@ public static class StorageKeys
     /// <summary><c>Enforcement</c>: an action under its subject, newest first.</summary>
     public static string EnforcementRow(QxId actionId) => $"{ReverseTime(actionId)}:{actionId}";
 
+    /// <summary><c>AttestationsByAgent</c>: a claim the agent attested to, newest first.</summary>
+    public static string AttestationByAgentRow(DateTimeOffset at, QxId claimId) =>
+        string.Create(CultureInfo.InvariantCulture, $"{DateTimeOffset.MaxValue.UtcTicks - at.UtcTicks:D19}:{claimId}");
+
     /// <summary><c>Enforcement</c>: the one successor reserved under a superseded action's own partition.</summary>
     public const string SuccessorRow = "successor";
 

@@ -18,6 +18,22 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     private IThesisStore Store => Storage.Theses;
 
     [Fact]
+    public async Task GivenAThesisWithTwoVersions_WhenFindingAClaim_ThenTheVersionThatAssertsItIsReturned()
+    {
+        // Arrange
+        Thesis first = Samples.Thesis();
+        Thesis second = Samples.Thesis(first.AgentId) with { Id = first.Id, Version = 2, Supersedes = first.Ref };
+        await Storage.Theses.PublishAsync(first, Samples.Hash("one"), Ct);
+        await Storage.Theses.PublishAsync(second, Samples.Hash("two"), Ct);
+
+        // Act and assert
+        (await Storage.Theses.FindClaimVersionAsync(first.Id, first.Claims[^1].Id, Ct)).ShouldBe(first.Ref);
+        (await Storage.Theses.FindClaimVersionAsync(first.Id, second.Claims[0].Id, Ct)).ShouldBe(second.Ref);
+        (await Storage.Theses.FindClaimVersionAsync(first.Id, Samples.NewId(), Ct)).ShouldBeNull();
+        (await Storage.Theses.FindClaimVersionAsync(Samples.NewId(), first.Claims[0].Id, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
     public async Task GivenNewThesis_WhenPublished_ThenTheVersionAndAllClaimsRoundTrip()
     {
         // Arrange

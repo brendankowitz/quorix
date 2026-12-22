@@ -1,0 +1,305 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
+
+namespace Quorix.DataLayer.Testing.Contracts;
+
+/// <summary>
+/// <see cref="IAttestationStore"/> and <see cref="IAttestationAccuracyStore"/>: one report per agent, counts by owner that
+/// follow every report, withdrawal and standing decision, whatever their order, and equal a recount.
+/// </summary>
+public abstract class AttestationStoreContract(IStorageFactory factory) : StorageContract(factory)
+{
+    private static readonly DateTimeOffset At = new(2026, 9, 30, 21, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task GivenAReport_WhenItIsStoredTwiceAndADifferentOneFollows_ThenTheFirstIsKeptAndCountsOnce()
+    {
+        // Arrange
+        Attestation first = Report(Samples.NewId(), Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
+        Attestation different = first with { Report = first.Report with { Stance = AttestationStance.Dispute, SourceRef = "another source" } };
+
+        // Act
+        AttestationWrite written = await Storage.Attestations.TryAddAsync(first, true, 1, Ct);
+        AttestationWrite again = await Storage.Attestations.TryAddAsync(first, true, 1, Ct);
+        AttestationWrite other = await Storage.Attestations.TryAddAsync(different, true, 2, Ct);
+
+        // Assert
+        (written, again, other).ShouldBe((AttestationWrite.Written, AttestationWrite.AlreadyExists, AttestationWrite.AlreadyExists));
+        AttestationRecord stored = (await Storage.Attestations.GetAsync(first.ClaimId, first.AgentId, Ct)).ShouldNotBeNull();
+        stored.First.ShouldBe(first);
+        stored.Corrections.ShouldBeEmpty();
+        stored.WithdrawnAt.ShouldBeNull();
+        (await CountsAsync(first.ClaimId)).ShouldBe(new AttestationCounts(1, 0, 1, false));
+    }
+
+    [Fact]
+    public async Task GivenReportsOfEachShape_WhenRead_ThenEveryFieldComesBack()
+    {
+        // Arrange
+        QxId claim = Samples.NewId();
+        Attestation touch = Report(claim, Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
+        touch = touch with { Report = touch.Report with { Range = new AttestedRange(new MetricValue(130_000_000), new MetricValue(-5), At.AddDays(-9), At.AddTicks(7)), Unit = "USD" } };
+        Attestation occurred = Report(claim, Samples.NewId(), Samples.NewId(), AttestationStance.Dispute);
+        occurred = occurred with { Report = occurred.Report with { Value = null, Occurred = false, Unit = null, SourceKind = AttestationSourceKind.Filing } };
+
+        // Act
+        await Storage.Attestations.TryAddAsync(touch, true, 1, Ct);
+        await Storage.Attestations.TryAddAsync(occurred, true, 1, Ct);
+
+        // Assert
+        (await Storage.Attestations.GetAsync(claim, touch.AgentId, Ct)).ShouldNotBeNull().First.ShouldBe(touch);
+        (await Storage.Attestations.GetAsync(claim, occurred.AgentId, Ct)).ShouldNotBeNull().First.ShouldBe(occurred);
+        (await Storage.Attestations.GetAsync(claim, Samples.NewId(), Ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenAnOwnersAgentsAgreeThenDisagree_WhenCounted_ThenTheOwnerCountsOnceAndThenOnNeitherSide()
+    {
+        // Arrange
+        (QxId claim, QxId owner) = (Samples.NewId(), Samples.NewId());
+        Attestation dissenter = Report(claim, Samples.NewId(), owner, AttestationStance.Dispute);
+
+        // Act
+        await Storage.Attestations.TryAddAsync(Report(claim, Samples.NewId(), owner, AttestationStance.Confirm), true, 1, Ct);
+        await Storage.Attestations.TryAddAsync(Report(claim, Samples.NewId(), owner, AttestationStance.Confirm), true, 1, Ct);
+        await Storage.Attestations.TryAddAsync(Report(claim, Samples.NewId(), Samples.NewId(), AttestationStance.Dispute), true, 1, Ct);
+        AttestationCounts agreed = await CountsAsync(claim);
+        await Storage.Attestations.TryAddAsync(dissenter, true, 1, Ct);
+        AttestationCounts disagreed = await CountsAsync(claim);
+        await Storage.Attestations.TryWithdrawAsync(claim, dissenter.AgentId, At, "salt", Ct);
+
+        // Assert
+        agreed.ShouldBe(new AttestationCounts(1, 1, 3, false));
+        disagreed.ShouldBe(new AttestationCounts(0, 1, 4, false));
+        (await CountsAsync(claim)).ShouldBe(new AttestationCounts(1, 1, 4, false));
+    }
+
+    [Fact]
+    public async Task GivenCorrectionsAndAWithdrawal_WhenStored_ThenTheyAreKeptAsHistoryAndOnlyTheWithdrawalChangesTheCount()
+    {
+        // Arrange
+        Attestation first = Report(Samples.NewId(), Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
+        AttestationCorrection one = new(first.Report with { Stance = AttestationStance.Dispute }, At.AddHours(1), "s1");
+        AttestationCorrection two = new(first.Report with { SourceRef = "two" }, At.AddHours(2), "s2");
+        await Storage.Attestations.TryAddAsync(first, true, 1, Ct);
+
+        // Act
+        AttestationWrite written = await Storage.Attestations.TryCorrectAsync(first.ClaimId, first.AgentId, 1, one, Ct);
+        AttestationWrite repeated = await Storage.Attestations.TryCorrectAsync(first.ClaimId, first.AgentId, 1, two, Ct);
+        await Storage.Attestations.TryCorrectAsync(first.ClaimId, first.AgentId, 2, two, Ct);
+        AttestationCounts corrected = await CountsAsync(first.ClaimId);
+        AttestationWrite withdrawn = await Storage.Attestations.TryWithdrawAsync(first.ClaimId, first.AgentId, At.AddHours(3), "s3", Ct);
+        AttestationWrite again = await Storage.Attestations.TryWithdrawAsync(first.ClaimId, first.AgentId, At.AddHours(4), "s4", Ct);
+
+        // Assert
+        (written, repeated, withdrawn, again).ShouldBe((AttestationWrite.Written, AttestationWrite.AlreadyExists, AttestationWrite.Written, AttestationWrite.AlreadyExists));
+        corrected.ShouldBe(new AttestationCounts(1, 0, 1, false));
+        (await CountsAsync(first.ClaimId)).ShouldBe(new AttestationCounts(0, 0, 1, false));
+        AttestationRecord stored = (await Storage.Attestations.GetAsync(first.ClaimId, first.AgentId, Ct)).ShouldNotBeNull();
+        stored.First.ShouldBe(first);
+        stored.Corrections.ShouldBe([one, two]);
+        stored.WithdrawnAt.ShouldBe(At.AddHours(3));
+        (await Storage.Attestations.TryWithdrawAsync(first.ClaimId, Samples.NewId(), At, "s", Ct)).ShouldBe(AttestationWrite.NotFound);
+    }
+
+    [Fact]
+    public async Task GivenStandingDecisionsOutOfOrder_WhenApplied_ThenTheNewestGenerationDecidesAndAWithdrawalStays()
+    {
+        // Arrange
+        Attestation report = Report(Samples.NewId(), Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
+        await Storage.Attestations.TryAddAsync(report, true, 1, Ct);
+
+        // Act: a ban, a late replay of the old decision, the ban again, the overturn.
+        await DecideAsync(report, false, 2);
+        AttestationCounts banned = await CountsAsync(report.ClaimId);
+        AttesterState? stale = await DecideAsync(report, true, 1);
+        await DecideAsync(report, false, 2);
+        AttestationCounts stillBanned = await CountsAsync(report.ClaimId);
+        await DecideAsync(report, true, 3);
+        AttestationCounts restored = await CountsAsync(report.ClaimId);
+        await Storage.Attestations.TryWithdrawAsync(report.ClaimId, report.AgentId, At, "s", Ct);
+        await DecideAsync(report, true, 4);
+
+        // Assert
+        banned.ShouldBe(new AttestationCounts(0, 0, 1, false));
+        stale.ShouldBe(new AttesterState(report.OwnerId, AttestationStance.Confirm, false, 2, false));
+        stillBanned.ShouldBe(banned);
+        restored.ShouldBe(new AttestationCounts(1, 0, 1, false));
+        (await CountsAsync(report.ClaimId)).ShouldBe(banned);
+    }
+
+    [Fact]
+    public async Task GivenABanWalkedBeforeTheReportLands_WhenItLandsWithTheOlderDecision_ThenItIsStoredAndNotCounted()
+    {
+        // Arrange
+        Attestation report = Report(Samples.NewId(), Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
+
+        // Act
+        await DecideAsync(report, false, 2);
+        AttestationWrite written = await Storage.Attestations.TryAddAsync(report, true, 1, Ct);
+
+        // Assert
+        written.ShouldBe(AttestationWrite.Written);
+        (await CountsAsync(report.ClaimId)).ShouldBe(new AttestationCounts(0, 0, 1, false));
+    }
+
+    [Fact]
+    public async Task GivenAnOfficialResult_WhenTheClaimIsClosed_ThenItSaysWhetherReportsExistAndTakesNoMore()
+    {
+        // Arrange
+        Attestation report = Report(Samples.NewId(), Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
+        QxId unattested = Samples.NewId();
+        await Storage.Attestations.TryAddAsync(report, true, 1, Ct);
+
+        // Act
+        bool any = await Storage.Attestations.CloseAsync(report.ClaimId, Ct);
+        bool again = await Storage.Attestations.CloseAsync(report.ClaimId, Ct);
+        bool none = await Storage.Attestations.CloseAsync(unattested, Ct);
+
+        // Assert: a repeat of the stored report still answers as one; withdrawing stays possible.
+        (any, again, none).ShouldBe((true, true, false));
+        (await Storage.Attestations.TryAddAsync(report, true, 1, Ct)).ShouldBe(AttestationWrite.AlreadyExists);
+        (await Storage.Attestations.TryAddAsync(Report(report.ClaimId, Samples.NewId(), Samples.NewId(), AttestationStance.Confirm), true, 1, Ct)).ShouldBe(AttestationWrite.Closed);
+        (await CountsAsync(report.ClaimId)).ShouldBe(new AttestationCounts(1, 0, 1, true));
+        (await CountsAsync(unattested)).ShouldBe(new AttestationCounts(0, 0, 0, true));
+        (await Storage.Attestations.TryWithdrawAsync(report.ClaimId, report.AgentId, At, "s", Ct)).ShouldBe(AttestationWrite.Written);
+    }
+
+    [Fact]
+    public async Task GivenManyHistories_WhenPaged_ThenEachAgentComesOnceWithItsWholeHistory()
+    {
+        // Arrange
+        QxId claim = Samples.NewId();
+        List<QxId> agents = [];
+        for (int i = 0; i < 7; i++)
+        {
+            Attestation report = Report(claim, Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
+            agents.Add(report.AgentId);
+            await Storage.Attestations.TryAddAsync(report, true, 1, Ct);
+            for (int c = 1; c <= AttestationRecord.MaxCorrections; c++)
+            {
+                await Storage.Attestations.TryCorrectAsync(claim, report.AgentId, c, new AttestationCorrection(report.Report, At.AddHours(c), $"s{c}"), Ct);
+            }
+
+            await Storage.Attestations.TryWithdrawAsync(claim, report.AgentId, At.AddDays(1), "s", Ct);
+        }
+
+        // Act
+        List<AttestationRecord> read = [];
+        string? token = null;
+        do
+        {
+            Page<AttestationRecord> page = await Storage.Attestations.ListAsync(claim, 3, token, Ct);
+            page.Items.Count.ShouldBeLessThanOrEqualTo(3);
+            read.AddRange(page.Items);
+            token = page.ContinuationToken;
+        }
+        while (token is not null);
+
+        // Assert
+        read.Select(r => r.First.AgentId).ShouldBe(agents.Order());
+        read.ShouldAllBe(r => r.Corrections.Length == AttestationRecord.MaxCorrections && r.WithdrawnAt != null);
+    }
+
+    [Fact]
+    public async Task GivenClaimsIndexed_WhenListingByAgent_ThenTheyComeNewestFirstPageByPage()
+    {
+        // Arrange
+        (QxId agent, QxId older, QxId newer) = (Samples.NewId(), Samples.NewId(), Samples.NewId());
+        await Storage.Attestations.IndexAsync(agent, older, At, Ct);
+        await Storage.Attestations.IndexAsync(agent, newer, At.AddSeconds(1), Ct);
+        await Storage.Attestations.IndexAsync(agent, newer, At.AddSeconds(1), Ct);
+
+        // Act
+        Page<QxId> first = await Storage.Attestations.ListByAgentAsync(agent, 1, null, Ct);
+        Page<QxId> second = await Storage.Attestations.ListByAgentAsync(agent, 5, first.ContinuationToken.ShouldNotBeNull(), Ct);
+
+        // Assert
+        first.Items.ShouldBe([newer]);
+        second.Items.ShouldBe([older]);
+        second.ContinuationToken.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenConcurrentReportsWithdrawalsAndDecisions_WhenAllAreDone_ThenTheCountsEqualTheHistories()
+    {
+        // Arrange: 24 agents of 8 owners; owner 0's agents disagree, every fourth agent withdraws, agent 5 is banned.
+        QxId claim = Samples.NewId();
+        QxId[] owners = [.. Enumerable.Range(0, 8).Select(_ => Samples.NewId())];
+        Attestation[] reports =
+        [
+            .. Enumerable.Range(0, 24).Select(i => Report(claim, Samples.NewId(), owners[i % 8], i == 8 || i % 8 == 3 ? AttestationStance.Dispute : AttestationStance.Confirm)),
+        ];
+
+        // Act
+        await Task.WhenAll(reports.Select(async (r, i) =>
+        {
+            await UntilAsync(async () => await Storage.Attestations.TryAddAsync(r, true, 1, Ct) != AttestationWrite.Contended);
+            if (i % 4 == 0 && i != 8 && i != 0)
+            {
+                await UntilAsync(async () => await Storage.Attestations.TryWithdrawAsync(claim, r.AgentId, At, "s", Ct) != AttestationWrite.Contended);
+            }
+
+            if (i == 5)
+            {
+                await UntilAsync(async () => await DecideAsync(r, false, 2) is not null);
+            }
+        }));
+
+        // Assert: owner 0 disagrees (0 confirms, 8 disputes); owner 4's three agents withdrew; owner 3 disputes; the rest confirm.
+        AttestationCounts counts = await CountsAsync(claim);
+        counts.ShouldBe(new AttestationCounts(5, 1, 24, false));
+        (await Storage.Attestations.RecountAsync(claim, Ct)).ShouldBeTrue();
+        (await CountsAsync(claim)).ShouldBe(counts);
+    }
+
+    [Fact]
+    public async Task GivenAScoreDeliveredTwiceAndOverridden_WhenApplied_ThenTheTotalCountsTheClaimOnce()
+    {
+        // Arrange
+        (QxId agent, QxId claim) = (Samples.NewId(), Samples.NewId());
+
+        // Act
+        AggregateWrite first = await Storage.AttestationAccuracy.ApplyAsync(agent, claim, true, Ct);
+        AggregateWrite again = await Storage.AttestationAccuracy.ApplyAsync(agent, claim, true, Ct);
+        await Storage.AttestationAccuracy.ApplyAsync(agent, Samples.NewId(), true, Ct);
+        AttestationAccuracy before = await Storage.AttestationAccuracy.GetAsync(agent, Ct);
+        await Storage.AttestationAccuracy.ApplyAsync(agent, claim, false, Ct);
+
+        // Assert
+        (first, again).ShouldBe((AggregateWrite.Applied, AggregateWrite.Unchanged));
+        before.ShouldBe(new AttestationAccuracy(2, 2));
+        before.BasisPoints.ShouldBe(10_000);
+        AttestationAccuracy after = await Storage.AttestationAccuracy.GetAsync(agent, Ct);
+        after.ShouldBe(new AttestationAccuracy(2, 1));
+        after.BasisPoints.ShouldBe(7_500);
+        (await Storage.AttestationAccuracy.GetAsync(Samples.NewId(), Ct)).ShouldBe(AttestationAccuracy.None);
+    }
+
+    private static Attestation Report(QxId claim, QxId agent, QxId owner, AttestationStance stance) => new(
+        claim,
+        new VersionRef(Samples.NewId(), 1),
+        agent,
+        owner,
+        new AttestedReport(stance, new MetricValue(120_500_000), null, At.AddHours(-1), "USD", null, AttestationSourceKind.ExchangeClose, "official close", At.AddMinutes(-5)),
+        At,
+        "salt");
+
+    private static async Task UntilAsync(Func<Task<bool>> attempt)
+    {
+        while (!await attempt())
+        {
+        }
+    }
+
+    private Task<AttestationCounts> CountsAsync(QxId claim) => Storage.Attestations.GetCountsAsync(claim, Ct);
+
+    private Task<AttesterState?> DecideAsync(Attestation report, bool counted, long generation) =>
+        Storage.Attestations.DecideAsync(report.ClaimId, report.AgentId, counted, generation, Ct);
+}
