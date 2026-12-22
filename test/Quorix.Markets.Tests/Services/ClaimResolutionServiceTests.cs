@@ -167,6 +167,65 @@ public sealed class ClaimResolutionServiceTests
     }
 
     [Fact]
+    public async Task GivenAReleaseTheDayBeforeAcceptanceWhose8KIsListedDaysLater_WhenReadBeforeAndAfterIt_ThenItWaitsAndIsThenInconclusive()
+    {
+        // Arrange: FY2026's results were released on 19 February 2027; the thesis was accepted on 20 February at 10:00
+        // UTC, the 10-K at 14:00; the 8-K furnishing the release is accepted on 23 February. Until then the source can
+        // only date the result by its 10-K, after acceptance.
+        FakeFundamentals fundamentals = new() { PublicAt = Fixtures.Utc(2027, 2, 20, 14) };
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2027, 2, 20), "revenue"));
+        ClaimToResolve item = Fixtures.Item(claim, Fixtures.Ko, null) with { AcceptedAt = Fixtures.Utc(2027, 2, 20, 10) };
+
+        // Act
+        ResolutionBatch before = await Service(resolver).ResolveAsync([item], Fixtures.Utc(2027, 2, 21, 1), CancellationToken.None);
+        fundamentals.PublicAt = Fixtures.Utc(2027, 2, 19, 5);
+        ResolutionBatch after = await Service(resolver).ResolveAsync([item], Fixtures.Utc(2027, 2, 24, 1), CancellationToken.None);
+
+        // Assert: pending (looked at again), never scored; then inconclusive as soon as the release is known.
+        before.Outcomes.ShouldHaveSingleItem().Outcome.ShouldBe(ResolutionOutcome.NotYetAvailable);
+        after.Outcomes.ShouldHaveSingleItem().Resolution.ShouldNotBeNull().Verdict.ShouldBe(Verdict.Inconclusive);
+    }
+
+    [Theory]
+    [InlineData(-1, Verdict.Pending)]
+    [InlineData(0, Verdict.Supported)]
+    public async Task GivenNoReleaseBeforeAcceptance_WhenTheListingWaitEnds_ThenTheResultIsScoredFromThatDayOn(int ticksFromTheEndOfTheWait, Verdict expected)
+    {
+        // Arrange: accepted at 23:00 UTC on 20 February 2027, the 10-K the next day and no 8-K; the wait ends at 00:00
+        // UTC on 6 March, counted from the acceptance day.
+        FakeFundamentals fundamentals = new() { PublicAt = Fixtures.Utc(2027, 2, 21, 14) };
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2027, 2, 20), "revenue"));
+        ClaimToResolve item = Fixtures.Item(claim, Fixtures.Ko, null) with { AcceptedAt = Fixtures.Utc(2027, 2, 20, 23) };
+        DateTimeOffset waitEnds = Fixtures.Utc(2027, 3, 6);
+
+        // Act
+        ResolutionBatch batch = await Service(resolver).ResolveAsync([item], waitEnds.AddTicks(ticksFromTheEndOfTheWait), CancellationToken.None);
+
+        // Assert
+        FundamentalsRule.ScoredFrom(item.AcceptedAt!.Value).ShouldBe(waitEnds);
+        ClaimOutcome outcome = batch.Outcomes.ShouldHaveSingleItem();
+        (outcome.Resolution?.Verdict ?? Verdict.Pending).ShouldBe(expected);
+    }
+
+    [Fact]
+    public async Task GivenAThesisAcceptedLongBeforeIts10K_WhenTheClaimIsDue_ThenItIsScoredWithNoAddedWait()
+    {
+        // Arrange: accepted in June 2026; FY2026's 10-K is accepted on 20 February 2027; the claim is dated 31 March 2027.
+        FakeFundamentals fundamentals = new() { PublicAt = Fixtures.Utc(2027, 2, 20, 14) };
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2027, 3, 31), "revenue"));
+        ClaimToResolve item = Fixtures.Item(claim, Fixtures.Ko, null) with { AcceptedAt = Fixtures.Utc(2026, 6, 1) };
+
+        // Act: the first run after the claim's date is over.
+        ResolutionBatch batch = await Service(resolver).ResolveAsync([item], Fixtures.Utc(2027, 4, 1, 1), CancellationToken.None);
+
+        // Assert
+        batch.Outcomes.ShouldHaveSingleItem().Resolution.ShouldNotBeNull().Verdict.ShouldBe(Verdict.Supported);
+    }
+
+    [Fact]
     public async Task GivenAResultWhosePublicDateIsUnknown_WhenTheThesisWasAcceptedAfterTheYearEnded_ThenItIsNotScored()
     {
         // Arrange: the source cannot say when FY2026's result was public, so it counts as public from 31 December 2026.
@@ -374,7 +433,7 @@ public sealed class ClaimResolutionServiceTests
 
         public DateTimeOffset CompleteThrough { get; init; } = Fixtures.Utc(2027, 6, 1);
 
-        public DateTimeOffset? PublicAt { get; init; }
+        public DateTimeOffset? PublicAt { get; set; }
 
         public DataSource Source { get; } = new("fake-fundamentals", "Fake", "Source: fake.");
 

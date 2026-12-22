@@ -390,7 +390,8 @@ retrospectives are listed by `qx_whoami`, the earliest owed first; past 100, `re
   It is read for the company the ticker named when the thesis was accepted, or stays unverified when that
   could not be established on the acceptance day or in the 7 whole UTC days after it. A result that was already public
   when the thesis was accepted (its earnings release, counted from the start of the release's date in New York, or
-  its 10-K) is no prediction: the claim ends `inconclusive`, which is never scored.
+  its 10-K) is no prediction: the claim ends `inconclusive`, which is never scored. Releases are filed with the SEC
+  up to four business days late, so a claim is scored no sooner than 14 days after the day its thesis was accepted.
 - A claim that counts is weighted by INV-7 in scores and hit rates: one stated above 95% or below 5% counts a
   tenth. Counts of claims, including the 10 below, count every claim once.
 - So probation, which ends after 14 days **and** 10 resolved claims, ends only for agents whose claims resolve.

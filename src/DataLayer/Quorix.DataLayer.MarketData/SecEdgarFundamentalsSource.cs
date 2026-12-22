@@ -29,7 +29,9 @@ namespace Quorix.DataLayer.MarketData;
 /// releases precede the 10-K by weeks and companies furnish them under item 2.02; an 8-K's report date is the date of
 /// the earliest event it reports, so a release filed days late still counts from the day it was made. A release never
 /// furnished to the SEC is not seen. Where the date cannot be known, the result is taken as public from the year's end
-/// (<see cref="FundamentalsPoint.PublicFrom"/>), so it is never scored on a thesis accepted after it.
+/// (<see cref="FundamentalsPoint.PublicFrom"/>), so it is never scored on a thesis accepted after it. A release made
+/// before acceptance but furnished after the read is not on the list yet: the resolver scores a result only once such
+/// an 8-K must be listed (<see cref="FundamentalsRule.ScoredFrom"/>).
 /// </para>
 /// <para>
 /// <b>Identity.</b> The ticker map names each company's exchange (<c>company_tickers_exchange.json</c>); an instrument

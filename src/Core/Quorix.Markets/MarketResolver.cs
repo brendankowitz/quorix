@@ -244,7 +244,7 @@ public class MarketResolver : IMarketResolver
         ArgumentNullException.ThrowIfNull(item);
         ArgumentNullException.ThrowIfNull(data);
         Claim claim = item.Claim with { By = DeadlineOf(item.Claim) };
-        Judgement judged = Judge(claim, item.Instrument, item.Entry, item.AcceptedAt, data);
+        Judgement judged = Judge(claim, item.Instrument, item.Entry, item.AcceptedAt, data, asOf);
         ClaimVerification verification = judged.Verdict == Verdict.Pending || judged.Source is null
             ? ClaimVerification.Unverified
             : ClaimVerification.ByResolver(judged.Source.Id, judged.Reference, judged.Observed?.At);
@@ -258,7 +258,7 @@ public class MarketResolver : IMarketResolver
         public static Judgement Pending { get; } = new(Verdict.Pending, null, null, string.Empty);
     }
 
-    private Judgement Judge(Claim claim, InstrumentRef instrument, PriceObservation? entry, DateTimeOffset? acceptedAt, ResolutionData data)
+    private Judgement Judge(Claim claim, InstrumentRef instrument, PriceObservation? entry, DateTimeOffset? acceptedAt, ResolutionData data, DateTimeOffset asOf)
     {
         if (claim.IsText || OfficialSourceFor(instrument, claim) is not { } source)
         {
@@ -305,7 +305,7 @@ public class MarketResolver : IMarketResolver
                 return Decide(excessCondition, excess, watermark, source, observed => PriceReference(instrument, benchmark, start, observed));
 
             default:
-                return JudgeFundamentals(claim, instrument, acceptedAt, data.Fundamentals, source);
+                return JudgeFundamentals(claim, instrument, acceptedAt, data.Fundamentals, source, asOf);
         }
     }
 
@@ -317,7 +317,7 @@ public class MarketResolver : IMarketResolver
         return $"{instrument}{against} close {Calendar.LocalDate(entry.At):yyyy-MM-dd}{to}";
     }
 
-    private static Judgement JudgeFundamentals(Claim claim, InstrumentRef instrument, DateTimeOffset? acceptedAt, FundamentalsReading? reading, DataSource source)
+    private static Judgement JudgeFundamentals(Claim claim, InstrumentRef instrument, DateTimeOffset? acceptedAt, FundamentalsReading? reading, DataSource source, DateTimeOffset asOf)
     {
         if (reading is null || acceptedAt is not { } accepted)
         {
@@ -334,6 +334,14 @@ public class MarketResolver : IMarketResolver
         {
             string filed = known.Reference ?? $"{instrument} {claim.Metric} fiscal year ended {known.FiscalYearEnd:yyyy-MM-dd}";
             return new Judgement(Verdict.Inconclusive, null, source, $"{filed}: public {known.PublicFrom:yyyy-MM-dd HH:mm} UTC, before the thesis was accepted");
+        }
+
+        // Not known to be public yet, but a results release made on or before acceptance may not be listed yet (its
+        // 8-K is due days later): a result is scored only once every such release must be listed, and stays pending,
+        // looked at again, until then. Only claims due soon after acceptance wait.
+        if (reading.Point is not null && asOf < FundamentalsRule.ScoredFrom(accepted))
+        {
+            return Judgement.Pending;
         }
 
         MetricObservation[] series = reading.Point is { } point

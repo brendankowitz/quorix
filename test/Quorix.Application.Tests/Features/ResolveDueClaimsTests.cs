@@ -1059,7 +1059,7 @@ public sealed class ResolveDueClaimsTests
         await RunAsync(host);
         string? bound = await host.Theses.GetIssuerAsync(thesis.Ref, Ct);
         fundamentals.Tickers["KO"] = "CIK-B";
-        host.Time.SetUtcNow(Deadline.AddHours(1));
+        host.Time.SetUtcNow(Scorable(thesis));
         await RunAsync(host);
 
         // Assert
@@ -1198,10 +1198,15 @@ public sealed class ResolveDueClaimsTests
         fundamentals.Down = false;
         host.Time.SetUtcNow(thesis.Claims[0].By.AddHours(1));
 
-        // Act
+        // Act: the deadline day's run binds the issuer, and the claim waits for releases made by acceptance to be
+        // listed (FundamentalsRule.ReleaseListingDays); a later run settles it.
+        await RunAsync(host);
+        IReadOnlyList<ClaimResolution> onTheDeadlineDay = await host.Theses.GetResolutionsAsync(thesis.Ref, Ct);
+        host.Time.SetUtcNow(Scorable(thesis));
         await RunAsync(host);
 
         // Assert
+        onTheDeadlineDay.ShouldBeEmpty();
         overlapping.Select(d => (d.Date, d.BindsIssuer)).Order().ShouldBe([(new DateOnly(2026, 3, 2), false), (new DateOnly(2026, 3, 2), true)]);
         (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe("CIK-A");
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
@@ -1225,7 +1230,7 @@ public sealed class ResolveDueClaimsTests
         fundamentals.Enabled = true;
         host.Time.Advance(TimeSpan.FromDays(3));
         await RunAsync(host);
-        host.Time.SetUtcNow(thesis.Claims[0].By.AddHours(1));
+        host.Time.SetUtcNow(Scorable(thesis));
         await RunAsync(host);
 
         // Assert
@@ -1278,7 +1283,7 @@ public sealed class ResolveDueClaimsTests
         host.Time.SetUtcNow(dayOver.AddTicks(-1));
         await RunAsync(host);
         int readsBefore = fundamentals.Reads;
-        host.Time.SetUtcNow(dayOver.AddHours(1));
+        host.Time.SetUtcNow(Scorable(thesis));
         await RunAsync(host);
 
         // Assert: stored, filed, described and judged by the date asked for, and not settled before it is over.
@@ -1345,7 +1350,7 @@ public sealed class ResolveDueClaimsTests
         Thesis xom = await PublishAsync(host, InstrumentRef.Create(UsEquityResolver.Nyse, "XOM"), Revenue(new DateOnly(2026, 3, 12)));
         host.Time.Advance(TimeSpan.FromHours(1));
         await RunAsync(host);
-        host.Time.SetUtcNow(xom.Claims[0].By.AddHours(1));
+        host.Time.SetUtcNow(Scorable(xom));
 
         // Act
         await RunAsync(host);
@@ -1358,7 +1363,8 @@ public sealed class ResolveDueClaimsTests
         firstRun.ShouldBe(1);
         fundamentals.ReadFor.Count(i => i == "CIK-A").ShouldBe(2);
         host.DueClaims.All.Select(d => d.Thesis.ToString()).Order().ShouldBe(ko.Select(t => t.Ref.ToString()).Order());
-        host.DueClaims.All.ShouldAllBe(d => d.Date == new DateOnly(2026, 3, 14));
+        DateOnly tomorrow = DateOnly.FromDateTime(host.Time.GetUtcNow().UtcDateTime);
+        host.DueClaims.All.ShouldAllBe(d => d.Date == tomorrow);
     }
 
     [Fact]
@@ -1652,6 +1658,15 @@ public sealed class ResolveDueClaimsTests
 
     private static ClaimInput Revenue(DateOnly by) =>
         new(ClaimKind.Claim, "revenue", ComparisonOp.Gt, MetricValue.FromDecimal(1_000m), ClaimTest.At, by, new Probability(6_000), null);
+
+    // An hour into the first UTC day a fundamentals verdict on the thesis may be scored: its claim is due, and every
+    // results release made by acceptance must be listed (FundamentalsRule.ScoredFrom).
+    private static DateTimeOffset Scorable(Thesis thesis)
+    {
+        DateTimeOffset scored = FundamentalsRule.ScoredFrom(thesis.PublishedAt);
+        DateTimeOffset due = thesis.Claims.Max(c => c.By);
+        return (due > scored ? due : scored).AddHours(1);
+    }
 
     private static async Task<JobRun> RunAsync(TestHost host)
     {
