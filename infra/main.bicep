@@ -629,7 +629,8 @@ resource rebuild 'Microsoft.App/jobs@2025-01-01' = {
 }
 
 // Started by an operator after the learnings list is first deployed, and again until the run finishes.
-// Inserts learnings missing from LearningList. Safe while publishing continues.
+// A run also finishes when it skipped a learning; each skip is logged as error 3038. If any run logged 3038,
+// fix the cause and run a new full pass. Inserts learnings missing from LearningList. Safe while publishing continues.
 resource learningListRebuild 'Microsoft.App/jobs@2025-01-01' = {
   name: '${name}-learning-list-rebuild'
   location: location

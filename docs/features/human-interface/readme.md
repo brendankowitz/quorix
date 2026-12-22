@@ -67,7 +67,7 @@ Worst case for one request: 4 listing reads; for each of at most 100 rows, an au
 
 ### Rebuild
 
-Job `learning-list-rebuild` scans `ListLearningIdsAsync` page by page and inserts missing rows. It does not clear the table, so it is safe while publishing continues, and it stays separate from `aggregates-rebuild`. After the first deploy, an operator starts `quorix-learning-list-rebuild` and starts it again until the run finishes. Until that rebuild, learnings published before the deploy are missing from the list. Learnings published after the deploy are inserted by the projector.
+Job `learning-list-rebuild` scans `ListLearningIdsAsync` page by page and inserts missing rows. It does not clear the table, so it is safe while publishing continues, and it stays separate from `aggregates-rebuild`. After the first deploy, an operator starts `quorix-learning-list-rebuild` and starts it again until the run finishes. A run also finishes when it skipped a learning, and each skipped learning is logged as an error with event 3038. Check that no run logged 3038. If one did, fix the cause and run a new full pass. Until that rebuild, learnings published before the deploy are missing from the list. Learnings published after the deploy are inserted by the projector.
 
 ### First filters
 
