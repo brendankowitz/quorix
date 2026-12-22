@@ -22,6 +22,9 @@ public sealed class OwnerContentQuarantines(
     /// <summary>The most content quarantines one page shows.</summary>
     public const int PageSize = 20;
 
+    /// <summary>The most storage pages one read fetches, empty pages included, across every agent scan.</summary>
+    public const int MaxPages = 400;
+
     private const int PointerPageSize = 25;
 
     /// <summary>The most pointers one page examines, so a run of stale pointers cannot make the read unbounded.</summary>
@@ -34,6 +37,7 @@ public sealed class OwnerContentQuarantines(
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
         DateTimeOffset notBefore = now - SanctionPolicy.AppealWindow;
+        PageBudget budget = new();
         AgentScan[] scans = [.. mine.Select(agent => new AgentScan(agent))];
         List<ContentQuarantineListing> shown = [];
         QxId? examined = null;
@@ -44,7 +48,7 @@ public sealed class OwnerContentQuarantines(
             AgentScan? next = null;
             foreach (AgentScan scan in scans)
             {
-                await scan.EnsureAsync(quarantines, notBefore, after, cancellationToken);
+                await scan.EnsureAsync(quarantines, budget, notBefore, after, cancellationToken);
                 if (scan.Current is not { } pointer)
                 {
                     continue;
@@ -79,7 +83,7 @@ public sealed class OwnerContentQuarantines(
 
         foreach (AgentScan scan in scans)
         {
-            await scan.EnsureAsync(quarantines, notBefore, after, cancellationToken);
+            await scan.EnsureAsync(quarantines, budget, notBefore, after, cancellationToken);
             if (scan.Current is not null)
             {
                 return (shown, examined);
@@ -120,6 +124,21 @@ public sealed class OwnerContentQuarantines(
 
     private static bool Newer(ContentQuarantinePointer left, ContentQuarantinePointer right) => left.ActionId > right.ActionId;
 
+    private sealed class PageBudget
+    {
+        private int _used;
+
+        public void Take()
+        {
+            if (_used >= MaxPages)
+            {
+                throw new InvalidOperationException("Reading the content quarantines used the storage-page budget. Try the account page again.");
+            }
+
+            _used++;
+        }
+    }
+
     private sealed class AgentScan(Agent agent)
     {
         private readonly List<ContentQuarantinePointer> _items = [];
@@ -133,7 +152,7 @@ public sealed class OwnerContentQuarantines(
 
         public void Advance() => _index++;
 
-        public async Task EnsureAsync(IContentQuarantineStore store, DateTimeOffset notBefore, QxId? before, CancellationToken cancellationToken)
+        public async Task EnsureAsync(IContentQuarantineStore store, PageBudget budget, DateTimeOffset notBefore, QxId? before, CancellationToken cancellationToken)
         {
             while (Current is null)
             {
@@ -142,6 +161,7 @@ public sealed class OwnerContentQuarantines(
                     return;
                 }
 
+                budget.Take();
                 Page<ContentQuarantinePointer> page = await store.ListSinceAsync(Agent.Id, notBefore, PointerPageSize, _token, cancellationToken, before);
                 _started = true;
                 _items.Clear();

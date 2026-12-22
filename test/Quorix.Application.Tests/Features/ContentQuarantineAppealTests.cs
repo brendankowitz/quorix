@@ -562,6 +562,19 @@ public sealed class ContentQuarantineAppealTests
     }
 
     [Fact]
+    public async Task GivenEmptyStoragePages_WhenTheOwnerReadsTheAccount_ThenTheReadStopsAtThePageBudget()
+    {
+        EmptyPageStore pages = new();
+        using TestHost host = new(builder => builder.RegisterInstance(pages).As<IContentQuarantineStore>());
+        (_, QxId ownerId) = await host.SeedAgentAsync();
+
+        InvalidOperationException error = await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(new GetOwnerAccount(ownerId)));
+
+        error.Message.ShouldContain("storage-page budget");
+        pages.Lists.ShouldBe(OwnerContentQuarantines.MaxPages);
+    }
+
+    [Fact]
     public async Task GivenTwoAgentsWhoseStartTimesAndActionIdsDisagree_WhenTheOwnerPagesTheList_ThenTheHigherActionIdIsNotLost()
     {
         using TestHost host = new();
@@ -622,6 +635,25 @@ public sealed class ContentQuarantineAppealTests
         QxResult<QuarantinedContent> content = await host.SendAsync(new GetQuarantinedContent(subject, quarantine.Id));
         content.IsSuccess.ShouldBeTrue(content.Error?.ToString());
         return content.Value;
+    }
+
+    private sealed class EmptyPageStore : IContentQuarantineStore
+    {
+        public int Lists { get; private set; }
+
+        public Task<WriteOutcome> TryAddAsync(ContentQuarantinePointer entry, CancellationToken cancellationToken) =>
+            Task.FromResult(WriteOutcome.Created);
+
+        public Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken, QxId? before = null)
+        {
+            Lists++;
+            if (Lists > OwnerContentQuarantines.MaxPages + 5)
+            {
+                throw new InvalidOperationException("The account read did not stop.");
+            }
+
+            return Task.FromResult(new Page<ContentQuarantinePointer>([], "more"));
+        }
     }
 
     private static Task<QxId> QuarantineListedAsync(TestHost host, QxId agentId, QxId ownerId) =>

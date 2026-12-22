@@ -15,6 +15,11 @@ type Stage =
 
 const day = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
 
+/** The appealed row keeps its place and shows the new appeal state. */
+export function quarantinesAfterAppeal(rows: readonly ContentQuarantine[], actionId: string): ContentQuarantine[] {
+  return rows.map((row) => (row.action_id === actionId ? { ...row, appeal: "Requested" } : row));
+}
+
 /** The signed-in owner's account, read and changed in the browser with the session cookie the API holds. */
 export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [stage, setStage] = useState<Stage>({ kind: "loading" });
@@ -25,15 +30,17 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [olderAfter, setOlderAfter] = useState<string | null>(null);
   const api = useMemo(() => (typeof navigator !== "undefined" && navigator.credentials ? createOwnerApi(apiOrigin, navigator.credentials) : null), [apiOrigin]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (keepOlder = false) => {
     if (api === null) {
       setStage({ kind: "no-passkeys" });
       return;
     }
     try {
       const account = await api.account();
-      setOlder([]);
-      setOlderAfter(account?.content_quarantines_after ?? null);
+      if (!keepOlder || account === null) {
+        setOlder([]);
+        setOlderAfter(account?.content_quarantines_after ?? null);
+      }
       setStage(account === null ? { kind: "signed-out" } : { kind: "signed-in", account });
     } catch (error) {
       setStage({ kind: "signed-out" });
@@ -60,6 +67,31 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         setNotice(describeFailure(error));
         // A refused call may mean the session ended; show what is true now.
         await refresh();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function appealQuarantine(subject: string, actionId: string) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api!.appeal(subject, actionId);
+      // Show older rows stay on the page; the appealed row shows its new state.
+      setOlder((current) => quarantinesAfterAppeal(current, actionId));
+      setStage((current) =>
+        current.kind === "signed-in"
+          ? { kind: "signed-in", account: { ...current.account, content_quarantines: quarantinesAfterAppeal(current.account.content_quarantines, actionId) } }
+          : current,
+      );
+      await refresh(true);
+    } catch (error) {
+      if (error instanceof OwnerApiError && error.code === "not_configured") {
+        setStage({ kind: "unavailable" });
+      } else {
+        setNotice(describeFailure(error));
+        await refresh(true);
       }
     } finally {
       setBusy(false);
@@ -148,7 +180,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
                 Action ID <span className="mono">{quarantine.action_id}</span>
               </span>
               {quarantine.appeal === "None" ? (
-                <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.appeal(quarantine.subject, quarantine.action_id))}>
+                <button type="button" className={styles.link} disabled={busy} onClick={() => void appealQuarantine(quarantine.subject, quarantine.action_id)}>
                   Appeal
                 </button>
               ) : null}
