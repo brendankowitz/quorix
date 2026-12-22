@@ -5,6 +5,8 @@ using Autofac;
 using Quorix.Application.Configuration;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Infrastructure;
+using Quorix.DataLayer.MarketData;
+using Quorix.Markets;
 using Quorix.Domain.Identifiers;
 using Quorix.Workers.Configuration;
 using Quorix.Workers.Hosting;
@@ -13,7 +15,8 @@ namespace Quorix.Workers.Registrations;
 
 /// <summary>
 /// Autofac registrations for the application layer (Medino mediator, handlers, behaviors) and what the worker
-/// handlers need from the host: the clock, the rules version, the onboarding options and an ID-generator instance.
+/// handlers need from the host: the clock, the rules version, the onboarding options, an ID-generator instance, and the
+/// markets with their sources and the resolution windows.
 /// </summary>
 public static class ApplicationServicesRegistration
 {
@@ -56,9 +59,39 @@ public static class ApplicationServicesRegistration
                 : throw new InvalidOperationException("Onboarding:ClaimPage is not configured; the workers need the same value as the API."),
         }).SingleInstance();
 
+        // The markets and their free sources (Amendment A1), as the API builds them; only the resolve-claims job calls
+        // the sources.
+        foreach (IMarketResolver resolver in MarketResolvers.Create(MarketDataConfiguration.Read(key => configuration[key]), TimeProvider.System))
+        {
+            builder.RegisterInstance(resolver).As<IMarketResolver>();
+        }
+
+        builder.Register(c => new MarketRegistry(c.Resolve<IEnumerable<IMarketResolver>>())).SingleInstance();
+        builder.RegisterInstance(ResolutionOptionsFrom(configuration));
+
         // The aggregates rebuild's lease outlives the job's replica timeout, given here from the same value.
         builder.Register(_ => RebuildLimitsFrom(configuration)).SingleInstance();
         return builder;
+    }
+
+    /// <summary>
+    /// The resolution job's windows from <c>Verification:Resolution:LateCheckDays</c> (A1 section 14) and
+    /// <c>Verification:Resolution:IssuerBindDays</c>, and its
+    /// timeout from <c>Verification:Resolution:TimeoutSeconds</c>; an absent value keeps its default, and a value that is
+    /// not positive stops the host.
+    /// </summary>
+    public static ResolutionOptions ResolutionOptionsFrom(IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        ResolutionOptions defaults = ResolutionOptions.Default;
+        return new ResolutionOptions
+        {
+            LateCheckDays = configuration.GetValue<int?>("Verification:Resolution:LateCheckDays") ?? defaults.LateCheckDays,
+            IssuerBindDays = configuration.GetValue<int?>("Verification:Resolution:IssuerBindDays") ?? defaults.IssuerBindDays,
+            JobTimeout = configuration.GetValue<int?>("Verification:Resolution:TimeoutSeconds") is { } seconds
+                ? TimeSpan.FromSeconds(seconds > 0 ? seconds : throw new InvalidOperationException("Verification:Resolution:TimeoutSeconds must be a positive number of seconds: the resolve-claims job's replicaTimeout."))
+                : defaults.JobTimeout,
+        };
     }
 
     /// <summary>

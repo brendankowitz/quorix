@@ -438,7 +438,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         await using StorageHarness storage = await fixture.CreateAsync();
         Thesis thesis = Samples.Thesis();
         await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
-        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null);
+        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null, ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", null));
         await storage.Theses.TryRecordResolutionAsync(kill, Ct);
         string partition = StorageKeys.ObjectPartition(thesis.AgentId);
         string row = StorageKeys.ThesisVersionRow(thesis.Ref);
@@ -469,7 +469,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         await using StorageHarness storage = await fixture.CreateAsync();
         Thesis thesis = Samples.Thesis();
         await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
-        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null);
+        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null, ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", null));
         (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.ByAgent, FaultPolicy.ServiceUnavailable);
         await Should.ThrowAsync<RequestFailedException>(() => new AzureThesisStore(new StorageTables(faulty, fixture.Prefix)).TryRecordResolutionAsync(kill, Ct));
 

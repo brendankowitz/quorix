@@ -108,9 +108,10 @@ public static class ConsensusMath
 
     /// <summary>
     /// The share of successes with its 90% Wilson score interval, all in basis points; null when
-    /// <paramref name="trials"/> is zero.
+    /// <paramref name="trials"/> is zero. Both may be fractional: weighted claims, where a trivial claim counts a tenth,
+    /// so the sample size is the weight and is never rounded to whole claims.
     /// </summary>
-    public static (int Value, int Low, int High)? WilsonInterval(int successes, int trials)
+    public static (int Value, int Low, int High)? WilsonInterval(double successes, double trials)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(successes);
         ArgumentOutOfRangeException.ThrowIfLessThan(trials, successes);
@@ -120,7 +121,7 @@ public static class ConsensusMath
         }
 
         const double Z = 1.6448536269514722; // two-sided 90%
-        double p = successes / (double)trials;
+        double p = successes / trials;
         double denominator = 1 + (Z * Z / trials);
         double centre = (p + (Z * Z / (2 * trials))) / denominator;
         double margin = Z * Math.Sqrt((p * (1 - p) / trials) + (Z * Z / (4.0 * trials * trials))) / denominator;

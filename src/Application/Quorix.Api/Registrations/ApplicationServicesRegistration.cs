@@ -12,6 +12,7 @@ using Quorix.Application.Infrastructure;
 using Quorix.Application.Infrastructure.Pipeline;
 using Quorix.Application.Markets;
 using Quorix.Application.Reads;
+using Quorix.DataLayer.MarketData;
 using Quorix.Domain.Identifiers;
 using Quorix.Markets;
 
@@ -63,11 +64,14 @@ internal static class ApplicationServicesRegistration
         builder.Register(c => CursorProtector(c.Resolve<IOptions<AbuseOptions>>().Value.Registration.ChallengeKey, c.Resolve<IHostEnvironment>()))
             .SingleInstance();
 
-        // The built-in markets, unscored until a price source licensed for derived use is wired in: theses
-        // on them publish with mapped deadlines, and their claims stay pending (no entry is stamped).
-        builder.RegisterInstance(new UsEquityResolver(UsEquityResolver.Nyse, priceSource: null)).As<IMarketResolver>();
-        builder.RegisterInstance(new UsEquityResolver(UsEquityResolver.Nasdaq, priceSource: null)).As<IMarketResolver>();
-        builder.RegisterInstance(new CryptoSpotResolver(priceSource: null)).As<IMarketResolver>();
+        // The built-in markets with the free sources (Amendment A1), built as the workers build them so the expected
+        // verification level shown here matches what the resolution job does. The API never calls the sources: none of
+        // them may be displayed as a series, and resolution runs only in the job.
+        foreach (IMarketResolver resolver in MarketResolvers.Create(MarketDataConfiguration.Read(key => configuration[key]), TimeProvider.System))
+        {
+            builder.RegisterInstance(resolver).As<IMarketResolver>();
+        }
+
         // Reference data is not stored yet (the Markets, Instruments and Contexts tables have no store), so
         // the host serves the built-in seed catalog over the same markets.
         builder.RegisterInstance(DefaultMarketCatalog.Create()).IfNotRegistered(typeof(MarketCatalog));

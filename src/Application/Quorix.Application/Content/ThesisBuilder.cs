@@ -6,15 +6,16 @@ using Quorix.Application.Markets;
 using Quorix.Domain.Content;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Markets;
 
 namespace Quorix.Application.Content;
 
 /// <summary>
 /// Turns an author's <see cref="ThesisContent"/> into a <see cref="Thesis"/> version, applying the
 /// server-side rules on top of the Domain limits: every claim date maps to its market deadline,
-/// deadlines must be in the future and after the entry mark (no retroactive claims, INV-15), within
-/// the expiry fixed at publish, and the author may not set regime tags. Validation and the handler
-/// share this code, so the rules live in one place.
+/// deadlines must be in the future and, for every claim but a fundamentals one, after the entry mark (no retroactive
+/// claims, INV-15), within the expiry fixed at publish, and the author may not set regime tags. Validation and the
+/// handler share this code, so the rules live in one place.
 /// </summary>
 public static class ThesisBuilder
 {
@@ -48,14 +49,20 @@ public static class ThesisBuilder
             errors.Add(new ValidationError("horizon_days", $"Set horizon_days to {Thesis.MaxHorizonDays} or fewer."));
         }
 
+        // Only a claim judged against the entry close needs it: every claim but a fundamentals one (a text claim, and
+        // one whose metric is missing or unknown, keep the check, so they are refused as before). A fundamentals-only
+        // thesis takes no entry, so a calendar with no close left in its data does not refuse it.
         DateTimeOffset? entryMark = null;
-        if (deadlines.TryGetEntryMark(instrument, acceptedAt, out DateTimeOffset mark, out string? markRefusal))
+        if (content.Claims.Length == 0 || content.Claims.Any(c => !FundamentalsMetrics.All.Contains(c.Metric, StringComparer.Ordinal)))
         {
-            entryMark = mark;
-        }
-        else
-        {
-            errors.Add(new ValidationError("instrument", markRefusal));
+            if (deadlines.TryGetEntryMark(instrument, acceptedAt, out DateTimeOffset mark, out string? markRefusal))
+            {
+                entryMark = mark;
+            }
+            else
+            {
+                errors.Add(new ValidationError("instrument", markRefusal));
+            }
         }
 
         ImmutableArray<Claim>.Builder claims = ImmutableArray.CreateBuilder<Claim>(content.Claims.Length);
@@ -69,8 +76,15 @@ public static class ThesisBuilder
             {
                 errors.Add(new ValidationError($"claims[{i}].metric", metricRefusal));
             }
+            else if (input.Test == ClaimTest.Touch && FundamentalsMetrics.All.Contains(metric, StringComparer.Ordinal))
+            {
+                errors.Add(new ValidationError(
+                    $"claims[{i}].test",
+                    "A fundamentals claim is judged on one value, the latest fiscal year ending by its date, so it has no touch test; set test to at."));
+            }
 
-            if (!deadlines.TryGetDeadline(instrument, input.By, out DateTimeOffset deadline, out string? refusal))
+            bool fundamentals = FundamentalsMetrics.All.Contains(metric, StringComparer.Ordinal);
+            if (!deadlines.TryGetDeadline(instrument, input.By, metric, out DateTimeOffset deadline, out string? refusal))
             {
                 errors.Add(new ValidationError(path, refusal));
             }
@@ -82,7 +96,7 @@ public static class ThesisBuilder
                         ? $"{input.By:yyyy-MM-dd} has no trading session, so the claim would resolve at the last close before it, which has already passed; set by to a later trading day."
                         : "Set by to a future date; retroactive claims and backtests are rejected."));
             }
-            else if (entryMark is { } entry && deadline <= entry)
+            else if (!fundamentals && entryMark is { } entry && deadline <= entry)
             {
                 errors.Add(new ValidationError(path, "Set by to a date after the entry close; this claim would resolve on the same close its entry price is taken from."));
             }

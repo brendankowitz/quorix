@@ -36,7 +36,7 @@ public sealed class DeployedCatalogTests : IClassFixture<ApiFactory>
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK, body.ToJsonString());
         JsonArray markets = body["markets"]!.AsArray();
-        markets.Select(m => (string)m!["code"]!).ShouldBe(["CRYPTO", "NASDAQ", "NYSE"]);
+        markets.Select(m => (string)m!["code"]!).ShouldBe(["CRYPTO", "ECB", "NASDAQ", "NYSE"]);
         markets.ShouldAllBe(m => (int)m!["instruments"]! > 0 && m["next_closes"]!.AsArray().Count > 0);
         body["vocabulary"]!["market"]!.AsArray().Select(t => (string)t!).ShouldContain("US");
     }

@@ -31,7 +31,9 @@ namespace Quorix.Application.Infrastructure;
 /// <see cref="OnboardingOptions"/>, <see cref="MarketCatalog"/>, <see cref="IClaimDeadlines"/> and the <c>Quorix.Domain.Storage</c>
 /// interfaces. Nothing has a default: a missing service fails the first resolution that needs it, and in
 /// particular there is no default ID instance, because two processes sharing one could mint the same ID.
-/// <see cref="EvidenceLinkPolicyOptions"/> is optional (the default allowlist applies).
+/// <see cref="EvidenceLinkPolicyOptions"/> is optional (the default allowlist applies), and so is
+/// <see cref="ResolutionOptions"/> (A1's defaults apply). The resolution job also needs the host's
+/// <c>Quorix.Markets.MarketRegistry</c>, as the publish path does.
 /// </para>
 /// <para>
 /// Pipeline order, outermost first (Medino runs the first registered behavior outermost):
@@ -132,5 +134,8 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<MarketPrices>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<AgentNodes>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<Features.ClaimAgent.AgentClaimer>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<ClaimVerifications>().AsSelf().InstancePerLifetimeScope();
+        builder.Register(c => new Quorix.Markets.ClaimResolutionService(c.Resolve<Quorix.Markets.MarketRegistry>())).AsSelf().InstancePerLifetimeScope();
+        builder.RegisterInstance(ResolutionOptions.Default).AsSelf().PreserveExistingDefaults();
     }
 }

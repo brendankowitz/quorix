@@ -7,14 +7,19 @@ namespace Quorix.Domain.Storage;
 
 /// <summary>
 /// One probability bin of a <see cref="ResolutionTally"/>: the weight of the decided claims stated in it, the weight of
-/// those supported, and the sum of weight times stated probability (thousandths of a claim times basis points). Every
-/// figure is an integer, so applying and taking back contributions never drifts.
+/// those supported, the sum of weight times stated probability (thousandths of a claim times basis points), and how many
+/// claims those are, whatever their weight. Every figure is an integer, so applying and taking back contributions never
+/// drifts.
 /// </summary>
 /// <param name="DecidedWeight">The decided claims' weight, in thousandths.</param>
 /// <param name="SupportedWeight">The supported claims' weight, in thousandths.</param>
 /// <param name="ProbabilityWeightBps">The sum over decided claims of weight times stated probability in basis points.</param>
-public sealed record ResolutionTallyBin(long DecidedWeight, long SupportedWeight, long ProbabilityWeightBps)
+/// <param name="Claims">How many decided claims the bin holds, each counted once whatever its weight.</param>
+public sealed record ResolutionTallyBin(long DecidedWeight, long SupportedWeight, long ProbabilityWeightBps, long Claims)
 {
+    /// <summary>Non-negative.</summary>
+    public long Claims { get; } = Claims >= 0 ? Claims : throw new ArgumentOutOfRangeException(nameof(Claims), Claims, "A count is never negative.");
+
     /// <summary>Non-negative.</summary>
     public long DecidedWeight { get; } = DecidedWeight >= 0 ? DecidedWeight : throw new ArgumentOutOfRangeException(nameof(DecidedWeight), DecidedWeight, "A weight is never negative.");
 
@@ -29,23 +34,23 @@ public sealed record ResolutionTallyBin(long DecidedWeight, long SupportedWeight
         : throw new ArgumentOutOfRangeException(nameof(ProbabilityWeightBps), ProbabilityWeightBps, "The probability sum lies between zero and one certainty per unit of decided weight.");
 
     /// <summary>An empty bin.</summary>
-    public static ResolutionTallyBin Empty { get; } = new(0, 0, 0);
+    public static ResolutionTallyBin Empty { get; } = new(0, 0, 0, 0);
 
     /// <summary>The bin with one more decided claim of <paramref name="weight"/>.</summary>
     public ResolutionTallyBin Add(bool supported, Probability probability, int weight) =>
-        new(DecidedWeight + weight, SupportedWeight + (supported ? weight : 0), ProbabilityWeightBps + ((long)weight * probability.BasisPoints));
+        new(DecidedWeight + weight, SupportedWeight + (supported ? weight : 0), ProbabilityWeightBps + ((long)weight * probability.BasisPoints), Claims + 1);
 
     /// <summary>The sum of two bins.</summary>
     public ResolutionTallyBin Plus(ResolutionTallyBin other)
     {
         ArgumentNullException.ThrowIfNull(other);
-        return new(DecidedWeight + other.DecidedWeight, SupportedWeight + other.SupportedWeight, ProbabilityWeightBps + other.ProbabilityWeightBps);
+        return new(DecidedWeight + other.DecidedWeight, SupportedWeight + other.SupportedWeight, ProbabilityWeightBps + other.ProbabilityWeightBps, Claims + other.Claims);
     }
 
     /// <summary>This bin less <paramref name="other"/>.</summary>
     public ResolutionTallyBin Minus(ResolutionTallyBin other)
     {
         ArgumentNullException.ThrowIfNull(other);
-        return new(DecidedWeight - other.DecidedWeight, SupportedWeight - other.SupportedWeight, ProbabilityWeightBps - other.ProbabilityWeightBps);
+        return new(DecidedWeight - other.DecidedWeight, SupportedWeight - other.SupportedWeight, ProbabilityWeightBps - other.ProbabilityWeightBps, Claims - other.Claims);
     }
 }

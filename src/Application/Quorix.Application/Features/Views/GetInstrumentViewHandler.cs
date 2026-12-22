@@ -165,7 +165,10 @@ public sealed class GetInstrumentViewHandler(
     /// </summary>
     private static InstrumentRecord Record(ResolutionTally record)
     {
-        Interval? hitRate = ConsensusMath.WilsonInterval(record.Supported, record.Decided) is { } w ? new Interval(w.Value, w.Low, w.High, 90) : null;
+        // By weight, unrounded (a trivial claim counts a tenth); the resolved count is of claims.
+        Interval? hitRate = ConsensusMath.WilsonInterval(record.SupportedWeight / (double)ClaimContribution.FullWeight, record.DecidedWeight / (double)ClaimContribution.FullWeight) is { } w
+            ? new Interval(w.Value, w.Low, w.High, 90)
+            : null;
         return new InstrumentRecord(record.Resolved, hitRate, MeanPeerScore: null, Best: null);
     }
 }

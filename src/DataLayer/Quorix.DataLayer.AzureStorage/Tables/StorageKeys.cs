@@ -12,8 +12,9 @@ namespace Quorix.DataLayer.AzureStorage.Tables;
 /// <summary>
 /// Partition and row keys for every table (spec: Tables and keys). IDs appear in their 13-character
 /// QxId form, whose ordinal order is creation order. Methods named <c>*Partition</c> build partition
-/// keys; only <see cref="DuePartition"/> takes a date, because the resolver reads one market's claims
-/// for one day (INV-18). Every other partition key is an identity, never a clock reading.
+/// keys; only <see cref="DuePartition"/> takes a date (INV-18): a market's days sort in date order under its code, so
+/// the resolver reads all its days that are over in one key range. Every other partition key is an identity, never a
+/// clock reading.
 /// </summary>
 public static class StorageKeys
 {
@@ -88,11 +89,20 @@ public static class StorageKeys
     /// <summary><c>Theses</c>: the server-stamped entry reference of a version.</summary>
     public static string EntryRow(int version) => $"{VersionRow(version)}:entry";
 
+    /// <summary>The issuer bound to a thesis version (insert-only).</summary>
+    public static string IssuerRow(int version) => $"{VersionRow(version)}:issuer";
+
     /// <summary><c>Theses</c>: marks a version whose retrospective is published (immutable; insert-if-absent).</summary>
     public static string ReviewedRow(int version) => $"{VersionRow(version)}:reviewed";
 
     /// <summary><c>Theses</c>: the verdict of one claim of a version.</summary>
     public static string VerdictRow(int version, QxId claimId) => $"{VersionRow(version)}:verdict:{claimId}";
+
+    /// <summary>The resolution job's latest check of a claim with no verdict yet (replaced on each check).</summary>
+    public static string CheckRow(int version, QxId claimId) => $"{CheckRowPrefix(version)}{claimId}";
+
+    /// <summary>Prefix of a version's <see cref="CheckRow"/> rows.</summary>
+    public static string CheckRowPrefix(int version) => $"{VersionRow(version)}:check:";
 
     /// <summary>The prefix every <see cref="VersionRow"/> and the rows under it share.</summary>
     public const string VersionRowPrefix = "v:";
@@ -256,11 +266,14 @@ public static class StorageKeys
     /// <summary><c>Votes</c>: one target in one context; the row key is the voting agent.</summary>
     public static string VotePartition(NodeRef target, string contextHash) => $"{target}:{contextHash}";
 
-    /// <summary><c>Due</c>: one market on one day (<c>NYSE:20260320</c>).</summary>
-    public static string DuePartition(string market, DateOnly day)
+    /// <summary>
+    /// <c>Due</c>: one market on one day (<c>NYSE:20260320</c>), or its watch rows on that day (<c>NYSE:w20260320</c>),
+    /// which sort after all of the market's due days.
+    /// </summary>
+    public static string DuePartition(string market, DateOnly day, bool watches = false)
     {
         OrderKeys.Market(market);
-        return $"{market}:{day.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}";
+        return $"{market}:{(watches ? "w" : string.Empty)}{day.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}";
     }
 
     /// <summary><c>Enforcement</c>: an action under its subject, newest first.</summary>

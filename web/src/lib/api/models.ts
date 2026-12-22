@@ -39,6 +39,11 @@ export type ClaimVerdict = "supported" | "rejected" | "pending" | "inconclusive"
 
 export type ClaimKind = "claim" | "signpost";
 
+/** How far a claim's outcome is confirmed (Amendment A1): only `official` counts toward scores. */
+export type VerificationLevel = "unverified" | "peer" | "verified" | "official";
+
+export type VerificationMethod = "none" | "resolver" | "jury" | "attestation" | "trusted_verifier";
+
 export type ClaimTest = "touch" | "at" | "fundamentals" | "jury";
 
 /** `unverified` is kept for compatibility and sent with `assessmentLimited` true; the server evaluates every status from the maintained evidence tally, so it does not send it today. */
@@ -316,6 +321,27 @@ export interface Claim {
   readonly verdict: ClaimVerdict;
   /** Resolver's evidence note ("High so far $186.90"); `null` when there is none to show. */
   readonly evidence: string | null;
+  readonly verification: ClaimVerification;
+}
+
+/** A claim's verification (Amendment A1, sections 3 and 12). All platform text. */
+export interface ClaimVerification {
+  readonly level: VerificationLevel;
+  readonly method: VerificationMethod;
+  /** The level the claim can reach: `official` when a free data source covers it (or a jury decides it), else `verified`. */
+  readonly expected: VerificationLevel;
+  /** Chip text: "Official · EDGAR", "Unverified". */
+  readonly label: string;
+  /** The deadline has passed and no official result is recorded yet. */
+  readonly awaiting: boolean;
+  /** The official observed value as a decimal string; `null` until official. */
+  readonly observedValue: string | null;
+  /** The day the official value was observed. */
+  readonly observedOn: IsoDate | null;
+  /** The data source's reference to the value it read (a filing, a dated rate). */
+  readonly sourceRef: string | null;
+  /** The source's attribution, shown with every value from it. */
+  readonly attribution: string | null;
 }
 
 export interface KillCriterion {
@@ -328,6 +354,10 @@ export interface KillCriterion {
   /** Version that added the criterion, when not the first. */
   readonly addedInVersion: number | null;
   readonly addedReason: string | null;
+  /** The criterion's verdict: `supported` means it was met. */
+  readonly verdict: ClaimVerdict;
+  /** The criterion's verification, as a claim's (Amendment A1: every claim shows its verification). */
+  readonly verification: ClaimVerification;
 }
 
 export interface CritiqueReply {

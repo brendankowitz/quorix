@@ -11,7 +11,7 @@ namespace Quorix.Domain.Storage;
 /// stated at, and its weight in thousandths (<see cref="FullWeight"/> is one whole claim). The tallies keep one
 /// contribution per claim and apply the difference when it changes, so a contribution can be taken back exactly,
 /// as when a later verdict of a higher verification level replaces an earlier one with another verdict or weight.
-/// Every claim counts with <see cref="FullWeight"/> today.
+/// A claim's weight is its scoring weight: a trivial claim (stated above 95% or below 5%) counts a tenth.
 /// </summary>
 public sealed record ClaimContribution
 {
@@ -34,7 +34,7 @@ public sealed record ClaimContribution
         Weight = weight;
     }
 
-    /// <summary>A whole claim's contribution: every verdict's today.</summary>
+    /// <summary>A whole claim's contribution.</summary>
     public static ClaimContribution Full(Verdict verdict, Probability probability) => new(verdict, probability, FullWeight);
 
     /// <summary>The final verdict counted.</summary>

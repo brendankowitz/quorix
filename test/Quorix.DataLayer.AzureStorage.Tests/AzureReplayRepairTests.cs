@@ -19,6 +19,7 @@ using Quorix.DataLayer.Testing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
+using Quorix.Markets;
 
 namespace Quorix.DataLayer.AzureStorage.Tests;
 
@@ -88,7 +89,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Strategies,
             storage.Content,
             storage.Learnings,
-            new Projector(storage.Edges, storage.Due, listings, storage.LearningList),
+            new Projector(storage.Edges, storage.Due, listings, storage.LearningList, new MarketRegistry([])),
             new LearningStateService(storage.Learnings, storage.LearningEvidence, storage.Content, storage.Edges, standing, storage.Enforcement, storage.VisibilityOutbox, clock, NullLogger<LearningStateService>.Instance),
             storage.Log,
             storage.Accepted,
