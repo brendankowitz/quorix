@@ -117,6 +117,45 @@ public sealed class AzureOverlapTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public void GivenAQuarantineWithoutAnAgent_WhenDecoding_ThenTheAgentIsAbsent()
+    {
+        AcceptedWriteCodec codec = new();
+        AcceptedWrite write = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 1, Samples.Hash("x"), Samples.Now)
+        {
+            Quarantine = new AcceptedQuarantine(Samples.NewId(), "injection_payload", "2026-06"),
+        };
+
+        codec.Decode(codec.Encode(write)).Quarantine!.AgentId.ShouldBeNull();
+    }
+
+    [Fact]
+    public void GivenAQuarantineWithAnAgent_WhenDecoding_ThenTheAgentRoundTrips()
+    {
+        AcceptedWriteCodec codec = new();
+        QxId agentId = Samples.NewId();
+        AcceptedWrite write = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 1, Samples.Hash("x"), Samples.Now)
+        {
+            Quarantine = new AcceptedQuarantine(Samples.NewId(), "injection_payload", "2026-06") { AgentId = agentId },
+        };
+
+        codec.Decode(codec.Encode(write)).ShouldBe(write);
+    }
+
+    [Fact]
+    public void GivenAQuarantineWithAMalformedAgent_WhenDecoding_ThenItIsReportedAsUndecodable()
+    {
+        AcceptedWriteCodec codec = new();
+        AcceptedWrite write = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 1, Samples.Hash("x"), Samples.Now)
+        {
+            Quarantine = new AcceptedQuarantine(Samples.NewId(), "injection_payload", "2026-06") { AgentId = Samples.NewId() },
+        };
+        JsonObject json = JsonNode.Parse(codec.Encode(write))!.AsObject();
+        json["q"]!["ag"] = "not-an-id";
+
+        Should.Throw<InvalidDataException>(() => codec.Decode(json.ToJsonString()));
+    }
+
+    [Fact]
     public async Task GivenASizeRolledSegmentWithRoomLeft_WhenAWriterRestarts_ThenItContinuesInTheHighestSegment()
     {
         // Arrange: segments hold 100 bytes (3 leaves). Two single leaves fill 64 bytes; a group of two

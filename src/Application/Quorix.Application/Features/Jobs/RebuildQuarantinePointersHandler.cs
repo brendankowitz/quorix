@@ -33,6 +33,9 @@ public sealed partial class RebuildQuarantinePointersHandler(
     /// <summary>The most enforcement actions one run looks at.</summary>
     public const int MaxPerRun = 500;
 
+    /// <summary>The most storage list pages one run reads, empty ones included.</summary>
+    public const int MaxPagesPerRun = 50;
+
     private const int PageSize = 100;
 
     public async Task<QxResult<JobRun>> HandleAsync(RebuildQuarantinePointers request, CancellationToken cancellationToken)
@@ -43,10 +46,12 @@ public sealed partial class RebuildQuarantinePointersHandler(
         DateTimeOffset notBefore = now - SanctionPolicy.AppealWindow;
         int examined = 0;
         int inserted = 0;
+        int pages = 0;
         try
         {
             do
             {
+                pages++;
                 Page<EnforcementAction> page = await enforcement.ListAllAsync(PageSize, token, cancellationToken);
                 foreach (EnforcementAction action in page.Items)
                 {
@@ -66,7 +71,7 @@ public sealed partial class RebuildQuarantinePointersHandler(
 
                 token = page.ContinuationToken;
             }
-            while (token is not null && examined < MaxPerRun);
+            while (token is not null && examined < MaxPerRun && pages < MaxPagesPerRun);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -100,6 +105,11 @@ public sealed partial class RebuildQuarantinePointersHandler(
         }
 
         WriteOutcome outcome = await quarantines.TryAddAsync(new ContentQuarantinePointer(author, action.Id, action.Subject, action.StartsAt), cancellationToken);
+        if (outcome == WriteOutcome.Conflict)
+        {
+            throw new InvalidOperationException($"The quarantine pointer for {action.Id} already names a different action.");
+        }
+
         return outcome == WriteOutcome.Created;
     }
 

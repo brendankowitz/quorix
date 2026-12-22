@@ -13,7 +13,8 @@ public interface IContentQuarantineStore
 
     /// <summary>
     /// Pointers for <paramref name="agentId"/> whose action started at or after <paramref name="notBefore"/>,
-    /// newest first. The bound is a key range, because action IDs are time-sortable.
+    /// newest first. The bound is a key range, because action IDs are time-sortable. When
+    /// <paramref name="before"/> is set, only actions older than that ID are returned.
     /// </summary>
-    Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken);
+    Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken, QxId? before = null);
 }

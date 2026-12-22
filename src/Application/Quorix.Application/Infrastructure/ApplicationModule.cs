@@ -9,6 +9,7 @@ using Quorix.Application.Enforcement;
 using Quorix.Application.Infrastructure.Behaviors;
 using Quorix.Application.Infrastructure.Pipeline;
 using Quorix.Application.Learnings;
+using Quorix.Application.Features.OwnerAccount;
 using Quorix.Application.Markets;
 using Quorix.Application.Reads;
 using Quorix.Application.Standing;
@@ -119,6 +120,7 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<NoWriteJournal>().As<IWriteJournal>().InstancePerLifetimeScope().PreserveExistingDefaults();
         builder.RegisterType<Projector>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ContentAuthors>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<OwnerContentQuarantines>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<Visibility.ListingReconciler>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<NodeReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<LearningStateService>().AsSelf().InstancePerLifetimeScope();

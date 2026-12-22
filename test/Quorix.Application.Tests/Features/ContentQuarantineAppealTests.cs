@@ -243,6 +243,47 @@ public sealed class ContentQuarantineAppealTests
     }
 
     [Fact]
+    public async Task GivenEmptyEnforcementPages_WhenTheQuarantineRebuildRuns_ThenItStopsAtThePageBudgetAndResumes()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt published = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)))).Value;
+        EnforcementAction quarantine = await host.ApplySanctionAsync(new SanctionDecision(published.Node, SanctionStep.ContentQuarantine, "spam", [published.Node], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        host.Enforcement.EmptyPages = RebuildQuarantinePointersHandler.MaxPagesPerRun + 2;
+
+        JobRun first = (await host.SendAsync(new RebuildQuarantinePointers())).Value;
+        int reads = host.Enforcement.ListAllReads;
+        JobRun second = (await host.SendAsync(new RebuildQuarantinePointers())).Value;
+
+        first.Finished.ShouldBeFalse();
+        reads.ShouldBe(RebuildQuarantinePointersHandler.MaxPagesPerRun);
+        second.Finished.ShouldBeTrue();
+        (await host.ContentQuarantines.ListSinceAsync(agentId, host.Time.GetUtcNow().AddDays(-30), 10, null, TestContext.Current.CancellationToken)).Items.ShouldHaveSingleItem().ActionId.ShouldBe(quarantine.Id);
+    }
+
+    [Fact]
+    public async Task GivenAConflictingPointer_WhenTheQuarantineRebuildRuns_ThenThatActionIsSkippedAndTheRestAreInserted()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt first = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)))).Value;
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        WriteReceipt second = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = "A second clean thesis summary." }))).Value;
+        EnforcementAction conflict = await host.ApplySanctionAsync(new SanctionDecision(first.Node, SanctionStep.ContentQuarantine, "spam", [first.Node], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        EnforcementAction other = await host.ApplySanctionAsync(new SanctionDecision(second.Node, SanctionStep.ContentQuarantine, "spam", [second.Node], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        await host.ContentQuarantines.TryAddAsync(new ContentQuarantinePointer(agentId, conflict.Id, second.Node, conflict.StartsAt), TestContext.Current.CancellationToken);
+
+        JobRun run = (await host.SendAsync(new RebuildQuarantinePointers())).Value;
+        Page<ContentQuarantinePointer> pointers = await host.ContentQuarantines.ListSinceAsync(agentId, host.Time.GetUtcNow().AddDays(-30), 10, null, TestContext.Current.CancellationToken);
+
+        run.Finished.ShouldBeTrue();
+        pointers.Items.ShouldContain(pointer => pointer.ActionId == other.Id);
+        pointers.Items.ShouldContain(pointer => pointer.ActionId == conflict.Id && pointer.Subject == second.Node);
+    }
+
+    [Fact]
     public async Task GivenAQuarantinedThesis_WhenAModeratorOpensIt_ThenTheAuthorTextIsReturnedUntrusted()
     {
         // Arrange
@@ -368,7 +409,72 @@ public sealed class ContentQuarantineAppealTests
 
         account.ContentQuarantines.Length.ShouldBe(20);
         account.MoreContentQuarantines.ShouldBeTrue();
-        (host.Theses.HomeReads - before).ShouldBe(21);
+        (host.Theses.HomeReads - before).ShouldBe(20);
+    }
+
+    [Fact]
+    public async Task GivenMoreThanAHundredPointers_WhenTheOwnerPagesTheList_ThenEveryQuarantineIsReachableOnce()
+    {
+        using TestHost host = new();
+        (QxId firstAgent, QxId ownerId) = await host.SeedAgentAsync();
+        (QxId secondAgent, _) = await host.SeedAgentAsync(ownerId: ownerId);
+        List<QxId> published = [];
+        for (int i = 0; i < 101; i++)
+        {
+            published.Add(await QuarantineListedAsync(host, firstAgent, ownerId));
+        }
+
+        for (int i = 0; i < 5; i++)
+        {
+            published.Add(await QuarantineListedAsync(host, secondAgent, ownerId));
+        }
+
+        List<QxId> seen = [];
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+        seen.AddRange(account.ContentQuarantines.Select(row => row.ActionId));
+        QxId? after = account.ContentQuarantinesAfter;
+        int pages = 0;
+        while (after is { } cursor)
+        {
+            pages++;
+            pages.ShouldBeLessThan(10);
+            OwnerContentQuarantinePage page = (await host.SendAsync(new GetOwnerContentQuarantines(ownerId, cursor))).Value;
+            seen.AddRange(page.Items.Select(row => row.ActionId));
+            after = page.NextAfter;
+        }
+
+        seen.Count.ShouldBe(106);
+        seen.Distinct().Count().ShouldBe(106);
+        seen.OrderBy(id => id).ShouldBe(published.OrderBy(id => id));
+    }
+
+    [Fact]
+    public async Task GivenASecondQuarantineStillInForce_WhenTheOwnerReadsTheAccount_ThenTheEarlierRowDoesNotSayTheTextIsVisible()
+    {
+        using TestHost host = new();
+        (_, QxId ownerId, NodeRef thesis, QxId first) = await PublishQuarantinedAsync(host);
+        host.Time.Advance(TimeSpan.FromDays(8));
+        EnforcementAction second = await host.ApplySanctionAsync(new SanctionDecision(thesis, SanctionStep.ContentQuarantine, "spam", [thesis], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        await host.ContentQuarantines.TryAddAsync(new ContentQuarantinePointer((await host.Theses.GetAsync(thesis.Id, 1, TestContext.Current.CancellationToken))!.AgentId, second.Id, thesis, second.StartsAt), TestContext.Current.CancellationToken);
+
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+
+        account.ContentQuarantines.Single(row => row.ActionId == first).TextVisible.ShouldBeFalse();
+        account.ContentQuarantines.Single(row => row.ActionId == second.Id).TextVisible.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenABannedAuthor_WhenTheOwnerReadsTheAccount_ThenTheTextIsNotVisible()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId, _, _) = await PublishQuarantinedAsync(host);
+        host.Time.Advance(TimeSpan.FromDays(8));
+        NodeRef agent = new(NodeType.Agent, agentId);
+        await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.AgentBan, "fund_extraction", [agent], DecisionMaker.Human, [TestHost.NewId()], null));
+
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+
+        account.ContentQuarantines.ShouldHaveSingleItem().TextVisible.ShouldBeFalse();
     }
 
     [Fact]

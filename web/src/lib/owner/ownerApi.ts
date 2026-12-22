@@ -60,6 +60,12 @@ export interface OwnerAccount {
   readonly sanctions: readonly Sanction[];
   readonly content_quarantines: readonly ContentQuarantine[];
   readonly more_content_quarantines: boolean;
+  readonly content_quarantines_after: string | null;
+}
+
+export interface ContentQuarantinePage {
+  readonly items: readonly ContentQuarantine[];
+  readonly next_after: string | null;
 }
 
 /** A content quarantine from the last 30 days, including one the owner has already appealed. */
@@ -200,6 +206,7 @@ export function createOwnerApi(origin: string, credentials: Pick<CredentialsCont
     addKey: (agentId: string, publicKey: string) => call<void>("POST", `/v1/agents/${encodeURIComponent(agentId)}/keys`, { public_key: publicKey }),
     revokeKey: (agentId: string, thumbprint: string) => call<void>("DELETE", `/v1/agents/${encodeURIComponent(agentId)}/keys/${encodeURIComponent(thumbprint)}`),
     appeal: (subject: string, actionId: string) => call<void>("POST", "/v1/appeals", { subject, action_id: actionId }),
+    olderContentQuarantines: (after: string) => call<ContentQuarantinePage>("GET", `/v1/owners/me/content-quarantines?after=${encodeURIComponent(after)}`),
     addPasskey: () => create("/v1/owners/me/passkeys/options", {}, "/v1/owners/me/passkeys"),
     removePasskey: (id: string) => call<void>("DELETE", `/v1/owners/me/passkeys/${encodeURIComponent(id)}`),
     setEmail: (email: string) => call<void>("PUT", "/v1/owners/me/email", { email }),

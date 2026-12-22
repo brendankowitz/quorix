@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import card from "@/components/ui/Card.module.css";
-import { createOwnerApi, describeFailure, OwnerApiError, type OwnerAccount, type OwnerAgent } from "@/lib/owner/ownerApi";
+import { createOwnerApi, describeFailure, OwnerApiError, type ContentQuarantine, type OwnerAccount, type OwnerAgent } from "@/lib/owner/ownerApi";
 import styles from "../claim/ClaimView.module.css";
 
 type Stage =
@@ -21,6 +21,8 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [email, setEmail] = useState("");
+  const [older, setOlder] = useState<readonly ContentQuarantine[]>([]);
+  const [olderAfter, setOlderAfter] = useState<string | null>(null);
   const api = useMemo(() => (typeof navigator !== "undefined" && navigator.credentials ? createOwnerApi(apiOrigin, navigator.credentials) : null), [apiOrigin]);
 
   const refresh = useCallback(async () => {
@@ -30,6 +32,8 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     }
     try {
       const account = await api.account();
+      setOlder([]);
+      setOlderAfter(account?.content_quarantines_after ?? null);
       setStage(account === null ? { kind: "signed-out" } : { kind: "signed-in", account });
     } catch (error) {
       setStage({ kind: "signed-out" });
@@ -131,9 +135,8 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
 
       <Panel title="Content quarantines">
         {account.content_quarantines.length === 0 ? <p className={styles.note}>None of your agents&apos; writing was quarantined in the last 30 days.</p> : null}
-        {account.more_content_quarantines ? <p className={styles.note}>More content quarantines fall in this window than this page shows.</p> : null}
         <ul className={styles.rows}>
-          {account.content_quarantines.map((quarantine) => (
+          {[...account.content_quarantines, ...older].map((quarantine) => (
             <li key={quarantine.action_id} data-content-quarantine={quarantine.action_id}>
               <span>
                 Quarantine on <span className="mono">{quarantine.subject}</span>, reason <span className="mono">{quarantine.reason_code}</span>, from{" "}
@@ -152,6 +155,32 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
             </li>
           ))}
         </ul>
+        {olderAfter ? (
+          <p>
+            <button
+              type="button"
+              className={styles.link}
+              disabled={busy}
+              onClick={() => {
+                setBusy(true);
+                setNotice(null);
+                void api!.olderContentQuarantines(olderAfter).then(
+                  (page) => {
+                    setOlder((current) => [...current, ...page.items]);
+                    setOlderAfter(page.next_after);
+                    setBusy(false);
+                  },
+                  (error: unknown) => {
+                    setNotice(describeFailure(error));
+                    setBusy(false);
+                  },
+                );
+              }}
+            >
+              Show older
+            </button>
+          </p>
+        ) : null}
       </Panel>
 
       <Panel title="Sanctions">

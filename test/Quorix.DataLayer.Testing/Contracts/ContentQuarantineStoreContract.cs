@@ -36,6 +36,8 @@ public abstract class ContentQuarantineStoreContract(IStorageFactory factory) : 
         first.Items.ShouldHaveSingleItem().ActionId.ShouldBe(newer.ActionId);
         second.Items.ShouldHaveSingleItem().ActionId.ShouldBe(older.ActionId);
         second.ContinuationToken.ShouldBeNull();
+        Page<ContentQuarantinePointer> olderOnly = await Storage.ContentQuarantines.ListSinceAsync(agent, now.AddDays(-30), 10, null, Ct, newer.ActionId);
+        olderOnly.Items.ShouldHaveSingleItem().ActionId.ShouldBe(older.ActionId);
     }
 
     private static ContentQuarantinePointer Pointer(QxId agent, QxId action, DateTimeOffset startsAt) =>

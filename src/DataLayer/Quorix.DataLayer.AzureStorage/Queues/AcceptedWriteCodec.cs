@@ -75,6 +75,16 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
         quarantine.GetProperty("r").GetString() is { Length: > 0 } reason ? reason : throw new FormatException("The quarantine reason code is missing."),
         quarantine.GetProperty("rv").GetString() is { Length: > 0 } rulesVersion ? rulesVersion : throw new FormatException("The quarantine rules version is missing."))
     {
-        AgentId = quarantine.TryGetProperty("ag", out JsonElement agent) && QxId.TryParse(agent.GetString(), out QxId agentId) ? agentId : null,
+        AgentId = ReadAgent(quarantine),
     };
+
+    private static QxId? ReadAgent(JsonElement quarantine)
+    {
+        if (!quarantine.TryGetProperty("ag", out JsonElement agent) || agent.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        return QxId.TryParse(agent.GetString(), out QxId agentId) ? agentId : throw new FormatException("The quarantine agent ID is malformed.");
+    }
 }

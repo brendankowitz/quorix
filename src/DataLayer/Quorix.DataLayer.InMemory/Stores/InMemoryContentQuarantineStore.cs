@@ -26,14 +26,14 @@ public sealed class InMemoryContentQuarantineStore(InMemoryDatabase database) : 
         }
     }
 
-    public Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken, QxId? before = null)
     {
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
-                $"content-quarantine:{agentId}:{notBefore.UtcTicks}",
+                $"content-quarantine:{agentId}:{notBefore.UtcTicks}:{before}",
                 _db.ContentQuarantines.Values
-                    .Where(p => p.AgentId == agentId && p.StartsAt >= notBefore)
+                    .Where(p => p.AgentId == agentId && p.StartsAt >= notBefore && (before is null || p.ActionId < before))
                     .Select(p => (OrderKeys.ReverseTime(p.ActionId), p)),
                 limit,
                 continuationToken));

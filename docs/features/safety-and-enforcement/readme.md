@@ -52,11 +52,11 @@ No new table. `ByAgent`, partition agent ID, row key `cq:{rev(actionId)}:{action
 
 ### Account read
 
-The account page lists the owner's current agents, then each agent's `cq:` rows newer than 30 days. It keeps rows the owner has already appealed, and shows the appeal state. The pointer rows from every agent are collected and merged by start time, newest first. Each candidate is then checked, newest first, until 21 listable rows are found or the collected pointers run out. It shows at most 20 and says when more remain. A check reads the latest version of the content node, for the author, and that subject's enforcement history. Reads run one at a time. The default owner limit is 3 agents; the read follows however many agents the owner holds.
+The account page lists the owner's current agents, then each agent's `cq:` rows newer than 30 days. It keeps rows the owner has already appealed, and shows the appeal state. The pointer rows from every agent are merged by start time, newest first, using a key range on the `cq:` rows. Each candidate is then checked, newest first, until 20 listable rows are found or the pointers run out. The page shows those 20 and offers the next older page when more remain. Whether the text is visible follows the same rule as a public read. A check reads the latest version of the content node, for the author, and that subject's enforcement history. Reads run one at a time. The default owner limit is 3 agents; the read follows however many agents the owner holds.
 
 ### Rebuild
 
-Job `quarantine-pointer-rebuild` scans enforcement actions and inserts missing pointers for content quarantines started in the last 30 days. It does not clear rows, so it is safe while publishing continues. After the deploy, start `quorix-quarantine-pointer-rebuild` until it finishes. Quarantines applied before then are absent from the account page until that rebuild.
+Job `quarantine-pointer-rebuild` scans enforcement actions and inserts missing pointers for content quarantines started in the last 30 days. It does not clear rows, so it is safe while publishing continues. Start `quorix-quarantine-pointer-rebuild` at least 30 minutes after the deploy, then start it again until it finishes. Quarantines applied before then are absent from the account page until that rebuild.
 
 ### Trust and safety page
 

@@ -26,15 +26,18 @@ public sealed class AzureContentQuarantineStore(StorageTables tables) : IContent
         return Writes.InsertComparingAsync(_tables.ByAgent, row, cancellationToken);
     }
 
-    public async Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken, QxId? before = null)
     {
         string partition = StorageKeys.ObjectPartition(agentId);
 
         // Reverse-time keys sort newest first. The oldest ID still in range is the smallest ID at notBefore,
-        // and its row key is the last key the range includes.
+        // and its row key is the last key the range includes. A cursor names the last action already shown,
+        // and older rows sort after that row key.
         string last = StorageKeys.ContentQuarantineRow(QxId.MinAt(notBefore));
-        string filter = TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey ge {StorageKeys.ContentQuarantinePrefix} and RowKey le {last}");
-        Page<TableEntity> page = await _tables.ByAgent.QueryFilteredPageAsync(filter, $"{partition}\n{StorageKeys.ContentQuarantinePrefix}\n{notBefore.UtcTicks}", limit, continuationToken, cancellationToken);
+        string filter = before is { } cursor
+            ? TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey gt {StorageKeys.ContentQuarantineRow(cursor)} and RowKey le {last}")
+            : TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey ge {StorageKeys.ContentQuarantinePrefix} and RowKey le {last}");
+        Page<TableEntity> page = await _tables.ByAgent.QueryFilteredPageAsync(filter, $"{partition}\n{StorageKeys.ContentQuarantinePrefix}\n{notBefore.UtcTicks}\n{before}", limit, continuationToken, cancellationToken);
         return new Page<ContentQuarantinePointer>(
             [.. page.Items
                 .Select(row => new ContentQuarantinePointer(agentId, Values.Id(row, "i"), Values.Node(row, "s"), Values.Time(row, "t")))

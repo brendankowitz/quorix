@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Collections.Immutable;
+using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 
 namespace Quorix.Application.Features.OwnerAccount;
@@ -12,9 +13,11 @@ namespace Quorix.Application.Features.OwnerAccount;
 /// <param name="Sanctions">Every sanction recorded against the owner or one of its agents, newest first, so the owner can appeal by ID.</param>
 /// <param name="ContentQuarantines">Content quarantines from the last 30 days, including ones already appealed, newest first, at most <see cref="GetOwnerAccountHandler.MaxContentQuarantines"/>.</param>
 /// <param name="MoreContentQuarantines">True when further content quarantines in that window were left off the list.</param>
+/// <param name="ContentQuarantinesAfter">The last action ID of this page when a further page remains; otherwise null.</param>
 public sealed record OwnerAccountView(
     Owner Owner,
     ImmutableArray<Agent> Agents,
     ImmutableArray<EnforcementAction> Sanctions,
     ImmutableArray<ContentQuarantineListing> ContentQuarantines,
-    bool MoreContentQuarantines);
+    bool MoreContentQuarantines,
+    QxId? ContentQuarantinesAfter);

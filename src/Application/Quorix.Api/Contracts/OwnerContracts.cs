@@ -63,7 +63,11 @@ public sealed record OwnerAccountResponse(
     bool IsModerator,
     IReadOnlyList<EnforcementResponse> Sanctions,
     IReadOnlyList<ContentQuarantineDto> ContentQuarantines,
-    bool MoreContentQuarantines);
+    bool MoreContentQuarantines,
+    string? ContentQuarantinesAfter);
+
+/// <summary>The next older page of the owner's content quarantines.</summary>
+public sealed record OwnerContentQuarantinesResponse(IReadOnlyList<ContentQuarantineDto> Items, string? NextAfter);
 
 /// <summary>A content quarantine the owner can still appeal. <c>text_visible</c> is true once the quarantine has ended and the text is public again.</summary>
 public sealed record ContentQuarantineDto(
