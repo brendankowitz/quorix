@@ -227,6 +227,13 @@ public sealed partial class ResolveDueClaimsHandler(
                     return false;
                 }
 
+                // Last, after the page read and the pause check, which take time too: no claim starts after the work
+                // time, so the rest of the time-out is kept for the claim already started.
+                if (WorkTimeUsed(run))
+                {
+                    return false;
+                }
+
                 run.Processed++;
                 await ProcessAsync(run, row, cancellationToken);
                 i++;
@@ -237,16 +244,11 @@ public sealed partial class ResolveDueClaimsHandler(
     }
 
     // A market's next row on a day that is over, oldest day first, in one ordered listing however far back it goes;
-    // null when none is left or the work time is used. Every such row is due: it is filed on the day its deadline ends
+    // null when none is left or the work time ended before a page request. Every such row is due: it is filed on the day its deadline ends
     // (DueClaim.DayEnding). Each row's outcome is stored before the next is read, so a run stopped by the platform keeps
     // everything it did; a row moved goes to today or later, outside the listing.
     private async Task<DueClaim?> NextRowAsync(Run run, Listing listing, CancellationToken cancellationToken)
     {
-        if (WorkTimeUsed(run))
-        {
-            return null;
-        }
-
         while (listing.Rows.Count == 0 && !listing.Done)
         {
             // Before every request too: a store can answer with empty pages that still carry a continuation.

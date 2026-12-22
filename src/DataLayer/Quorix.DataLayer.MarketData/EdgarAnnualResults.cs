@@ -27,7 +27,7 @@ namespace Quorix.DataLayer.MarketData;
 /// filing reports for the concept ending before it (its comparatives). A 12-month period that overlaps one of them is a
 /// transition period presented as a year (filed on Form 10-K with the transition box ticked, or recast), so the claim
 /// stays pending. A fallback concept counts only when the filing reports none of the metric's blockers
-/// (<see cref="Metric.Blockers"/>). Nothing else is ever used: no other filing, no older year.</item>
+/// (<see cref="Metric.Blockers"/>) for any period inside the deciding year, whatever its length. Nothing else is ever used: no other filing, no older year.</item>
 /// <item><b>Completeness.</b> The claim's date must come before the earliest day a next fiscal year could end (the
 /// period of report + 1 + <see cref="MinYearDays"/>). Once the next period of report is listed: before it, when it is no
 /// more than a year's length (<see cref="MaxYearDays"/>) later, as no period ends in between; when it is further on, a
@@ -106,6 +106,12 @@ internal static class EdgarAnnualResults
 
         Fact[] Reported(string concept) => [.. Years(concept).Where(f => f.End == period)];
 
+        // Whether the filing reports the concept for any part of the deciding year, whatever the length (a quarter of
+        // lease income is still income the fallback's figure leaves out); a comparative year's does not count.
+        bool Within(string concept, DateOnly yearStart) =>
+            facts.Concepts.TryGetValue((concept, metric.Unit), out IReadOnlyList<Fact>? reported)
+            && reported.Any(f => f.Accession == accession && f.End <= period && (f.Start ?? f.End) >= yearStart);
+
         for (int priority = 0; priority < metric.Concepts.Length; priority++)
         {
             string concept = metric.Concepts[priority];
@@ -119,7 +125,7 @@ internal static class EdgarAnnualResults
             DateOnly? before = Years(concept).Where(f => f.End < period).Select(f => (DateOnly?)f.End).Append(previous).Max();
             if (reported.Select(f => (f.Start, f.Value)).Distinct().Count() != 1
                 || start <= before
-                || (priority > 0 && metric.Blockers.Any(b => Reported(b).Length > 0)))
+                || (priority > 0 && metric.Blockers.Any(b => Within(b, start))))
             {
                 return null;
             }

@@ -72,7 +72,7 @@ public sealed class EcbFxPriceSourceTests
     public async Task GivenARateOnADayTheCalendarHasNoFixingFor_WhenRead_ThenAMarketDataExceptionNamesTheCalendar()
     {
         // Arrange: 2026-01-03 is a Saturday.
-        FakeHttp http = new FakeHttp().Serve(UsdPath, "TIME_PERIOD,OBS_VALUE\n2026-01-03,1.17\n");
+        FakeHttp http = new FakeHttp().Serve(UsdPath, "KEY,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,2026-01-03,1.17\n");
 
         // Act / Assert
         MarketDataException failure = await Should.ThrowAsync<MarketDataException>(() => Source(http).GetClosesAsync(EurUsd, Utc(2026, 1, 1), Utc(2026, 1, 7), Ct));
@@ -81,9 +81,13 @@ public sealed class EcbFxPriceSourceTests
 
     [Theory]
     [InlineData("DATE,VALUE\n2026-01-02,1.17\n")]
-    [InlineData("TIME_PERIOD,OBS_VALUE\n2026-01-02,NaN\n")]
-    [InlineData("TIME_PERIOD,OBS_VALUE\n2026-01-02,-1\n")]
-    [InlineData("TIME_PERIOD,OBS_VALUE\n2026-01-02\n")]
+    [InlineData("KEY,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,2026-01-02,NaN\n")]
+    [InlineData("KEY,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,2026-01-02,-1\n")]
+    [InlineData("KEY,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,2026-01-02\n")]
+    [InlineData("TIME_PERIOD,OBS_VALUE\n2026-01-02,1.17\n")]
+    [InlineData("KEY,TIME_PERIOD,OBS_VALUE\nEXR.D.GBP.EUR.SP00.A,2026-01-02,0.87\n")]
+    [InlineData("KEY,TIME_PERIOD,OBS_VALUE\n,2026-01-02,1.17\n")]
+    [InlineData("KEY,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,2026-01-02,1.17\nEXR.D.JPY.EUR.SP00.A,2026-01-02,184.1\n")]
     [InlineData("")]
     [InlineData("\n  \n")]
     public async Task GivenAResponseThatDoesNotParse_WhenRead_ThenAMarketDataExceptionIsThrown(string csv)
@@ -113,7 +117,7 @@ public sealed class EcbFxPriceSourceTests
     public async Task GivenTheSameQueryTwiceWithinARun_WhenRead_ThenTheEcbIsAskedOnceUntilTheAnswerExpires()
     {
         // Arrange
-        FakeHttp http = new FakeHttp().Serve(UsdPath, "TIME_PERIOD,OBS_VALUE\n2026-12-21,1.0707\n");
+        FakeHttp http = new FakeHttp().Serve(UsdPath, "KEY,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,2026-12-21,1.0707\n");
         FakeTimeProvider time = new(new DateTimeOffset(2026, 12, 22, 9, 0, 0, TimeSpan.Zero));
         EcbFxPriceSource source = new(http.Client(), new EcbFxOptions(), EcbFxCalendar.Create(), time);
 
@@ -136,7 +140,7 @@ public sealed class EcbFxPriceSourceTests
         int calls = 0;
         FakeHttp http = new FakeHttp().Serve(UsdPath, () => ++calls == 1
             ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
-            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("TIME_PERIOD,OBS_VALUE\n2026-12-21,1.0707\n") });
+            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("KEY,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,2026-12-21,1.0707\n") });
         EcbFxPriceSource source = Source(http);
 
         // Act

@@ -149,7 +149,7 @@ public sealed class SecEdgarFundamentalsSourceTests
     public async Task GivenAResponseThatDoesNotParse_WhenRead_ThenAMarketDataExceptionIsThrown()
     {
         // Arrange
-        FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, "{\"facts\": {\"us-gaap\": {\"Revenues\": {\"units\": {\"USD\": [{\"end\": \"not a date\"}]}}}}}");
+        FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, "{\"cik\": 21344, \"facts\": {\"us-gaap\": {\"Revenues\": {\"units\": {\"USD\": [{\"end\": \"not a date\"}]}}}}}");
 
         // Act / Assert
         await Should.ThrowAsync<MarketDataException>(() => ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2025, 12, 31), Ct));
@@ -204,7 +204,7 @@ public sealed class SecEdgarFundamentalsSourceTests
     {
         // Arrange: only a quarterly fact so far (a newly listed company before its first 10-K); no submissions list.
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath,
-            """{"facts": {"us-gaap": {"Revenues": {"units": {"USD": [{"start": "2026-01-01", "end": "2026-03-31", "val": 1, "accn": "a", "fp": "Q1", "form": "10-Q", "filed": "2026-04-20"}]}}}}}""");
+            """{"cik": 21344, "facts": {"us-gaap": {"Revenues": {"units": {"USD": [{"start": "2026-01-01", "end": "2026-03-31", "val": 1, "accn": "a", "fp": "Q1", "form": "10-Q", "filed": "2026-04-20"}]}}}}}""");
 
         // Act
         FundamentalsReading? reading = await ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 12, 31), Ct);
@@ -220,7 +220,7 @@ public sealed class SecEdgarFundamentalsSourceTests
     {
         // Arrange: facts exist, but none under any revenue concept.
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath,
-            """{"facts": {"us-gaap": {"NetIncomeLoss": {"units": {"USD": []}}}}}""");
+            """{"cik": 21344, "facts": {"us-gaap": {"NetIncomeLoss": {"units": {"USD": []}}}}}""");
 
         // Act / Assert
         (await ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 12, 31), Ct)).ShouldBeNull();
@@ -232,7 +232,7 @@ public sealed class SecEdgarFundamentalsSourceTests
         // Arrange: FY2018 first filed under the ASC 606 contract-revenue concept (2019) alone, as Apple and Microsoft do,
         // repeated restated under total Revenues (2020).
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
-            {"facts": {"us-gaap": {
+            {"cik": 21344, "facts": {"us-gaap": {
               "Revenues": {"units": {"USD": [
                 {"start": "2018-01-01", "end": "2018-12-31", "val": 999, "accn": "later", "fp": "FY", "form": "10-K", "filed": "2020-02-20"}]}},
               "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [
@@ -255,7 +255,7 @@ public sealed class SecEdgarFundamentalsSourceTests
         // Arrange: the same 10-K reports revenue from contracts with customers (900) and total revenues, lease and
         // interest income included (1,000), for the same year.
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
-            {"facts": {"us-gaap": {
+            {"cik": 21344, "facts": {"us-gaap": {
               "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [
                 {"start": "2025-01-01", "end": "2025-12-31", "val": 900, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}},
               "Revenues": {"units": {"USD": [
@@ -285,7 +285,7 @@ public sealed class SecEdgarFundamentalsSourceTests
               """
             : string.Empty;
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
-            {"facts": {"us-gaap": {
+            {"cik": 21344, "facts": {"us-gaap": {
               DILUTED
               "EarningsPerShareBasicAndDiluted": {"units": {"USD/shares": [
                 {"start": "2025-01-01", "end": "2025-12-31", "val": 2.5, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}}
@@ -403,7 +403,7 @@ public sealed class SecEdgarFundamentalsSourceTests
     {
         // Arrange: FY2024 and FY2026 are reported, FY2025 is not; a claim due 31 March 2026 is decided by FY2025.
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
-            {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+            {"cik": 21344, "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
               {"start": "2024-01-01", "end": "2024-12-31", "val": 100, "accn": "fy24", "fp": "FY", "form": "10-K", "filed": "2025-02-20"},
               {"start": "2026-01-01", "end": "2026-12-31", "val": 300, "accn": "fy26", "fp": "FY", "form": "10-K", "filed": "2027-02-20"}]}}}}}
             """).Serve(KoSubmissionsPath, Listed(("fy24", "10-K", "2024-12-31", "2025-02-20T14:00:00Z"), ("fy26", "10-K", "2026-12-31", "2027-02-20T14:00:00Z")));
@@ -421,7 +421,7 @@ public sealed class SecEdgarFundamentalsSourceTests
     {
         // Arrange: a gap long before the deciding year does not hold it back.
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
-            {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+            {"cik": 21344, "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
               {"start": "2020-01-01", "end": "2020-12-31", "val": 1, "accn": "fy20", "fp": "FY", "form": "10-K", "filed": "2021-02-20"},
               {"start": "2024-01-01", "end": "2024-12-31", "val": 100, "accn": "fy24", "fp": "FY", "form": "10-K", "filed": "2025-02-20"},
               {"start": "2025-01-01", "end": "2025-12-31", "val": 200, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}}}}}
@@ -440,7 +440,7 @@ public sealed class SecEdgarFundamentalsSourceTests
     {
         // Arrange
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
-            {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+            {"cik": 21344, "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
               {"start": "2024-01-01", "end": "2024-12-31", "val": 100, "accn": "fy24", "fp": "FY", "form": "10-K", "filed": "2025-02-20"},
               {"start": "2025-01-01", "end": "2025-12-31", "val": 99999999999999999999999, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}}}}}
             """).Serve(KoSubmissionsPath, Listed(("fy24", "10-K", "2024-12-31", "2025-02-20T14:00:00Z"), Fy25));
@@ -462,7 +462,7 @@ public sealed class SecEdgarFundamentalsSourceTests
     {
         // Arrange: FY2025 lasts a full year; its first annual filing is on the given form.
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
-            {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+            {"cik": 21344, "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
               {"start": "2024-01-01", "end": "2024-12-31", "val": 100, "accn": "fy24", "fp": "FY", "form": "10-K", "filed": "2025-02-20"},
               {"start": "2025-01-01", "end": "2025-12-31", "val": 200, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}}}}}
             """).Serve(KoSubmissionsPath, Listed(("fy24", "10-K", "2024-12-31", "2025-02-20T14:00:00Z"), ("fy25", form, "2025-12-31", "2026-02-20T14:00:00Z")));
@@ -501,7 +501,7 @@ public sealed class SecEdgarFundamentalsSourceTests
               "Revenues": {"units": {"USD": [{"start": "2025-01-01", "end": "2025-12-31", "val": {{total}}, "accn": "fy25"}] } },
             """);
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
-            {"facts": {"us-gaap": {
+            {"cik": 21344, "facts": {"us-gaap": {
               EXTRA
               "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [
                 {"start": "2025-01-01", "end": "2025-12-31", "val": 900, "accn": "fy25"}]}}
@@ -534,10 +534,10 @@ public sealed class SecEdgarFundamentalsSourceTests
         // closed; its report date (the earliest event) is the day of the release. Without one, the day is unknown and the
         // result is taken as public from the year's end; one before the year ended counts from the year's end.
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
-            {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+            {"cik": 21344, "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
               {"start": "2025-01-01", "end": "2025-12-31", "val": 200, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}}}}}
             """).Serve(KoSubmissionsPath, $$$$"""
-            {"filings": {"recent": {
+            {"cik": "0000021344", "filings": {"recent": {
               "accessionNumber": ["fy25", "release", "q3"],
               "filingDate": ["2026-02-20", "2026-02-09", "2025-10-21"],
               "reportDate": ["2025-12-31", "{{{{reportDate}}}}", "2025-10-21"],
@@ -561,7 +561,7 @@ public sealed class SecEdgarFundamentalsSourceTests
         // Arrange: the amendment uses the higher-priority revenue concept; only EDGAR's acceptance times order the two.
         // Accepted first, the amendment is not an original report, so the claim is not settled.
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
-            {"facts": {"us-gaap": {
+            {"cik": 21344, "facts": {"us-gaap": {
               "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [
                 {"start": "2025-01-01", "end": "2025-12-31", "val": 200, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}},
               "Revenues": {"units": {"USD": [
@@ -588,7 +588,7 @@ public sealed class SecEdgarFundamentalsSourceTests
     {
         // Arrange: without a submissions list no annual filing, and so no original report, is known.
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
-            {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+            {"cik": 21344, "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
               {"start": "2025-01-01", "end": "2025-12-31", "val": 200, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"},
               {"start": "2025-01-01", "end": "2025-12-31", "val": 210, "accn": "fy25a", "fp": "FY", "form": "10-K/A", "filed": "2026-02-20"}]}}}}}
             """);
@@ -605,7 +605,7 @@ public sealed class SecEdgarFundamentalsSourceTests
     public async Task GivenOneCompanysSubmissionsThatDoNotParse_WhenRead_ThenTheFailureNamesThatIssuer()
     {
         // Arrange
-        FakeHttp http = Recorded().Serve(KoSubmissionsPath, """{"filings": {"recent": {"accessionNumber": ["a"]}}}""");
+        FakeHttp http = Recorded().Serve(KoSubmissionsPath, """{"cik": "0000021344", "filings": {"recent": {"accessionNumber": ["a"]}}}""");
 
         // Act
         MarketDataException failure = await Should.ThrowAsync<MarketDataException>(() => ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2025, 6, 30), Ct));
@@ -616,13 +616,47 @@ public sealed class SecEdgarFundamentalsSourceTests
 
     private static (string Accession, string Form, string ReportDate, string Accepted) Fy25 => ("fy25", "10-K", "2025-12-31", "2026-02-20T14:46:32Z");
 
+    [Theory]
+    [InlineData("facts", "\"cik\": 21345, ")]
+    [InlineData("facts", "\"cik\": \"0000021345\", ")]
+    [InlineData("facts", "")]
+    [InlineData("submissions", "\"cik\": \"0000021345\", ")]
+    [InlineData("submissions", "\"cik\": 21345, ")]
+    [InlineData("submissions", "\"cik\": \"\", ")]
+    [InlineData("submissions", "")]
+    public async Task GivenADocumentForAnotherCompanyOrWithoutItsCik_WhenRead_ThenOnlyThatIssuerFails(string document, string cik)
+    {
+        // Arrange: Coca-Cola's 10-K year, but one of the two documents names another CIK or none.
+        string facts = """
+            {"cik": 21344, "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+              {"start": "2025-01-01", "end": "2025-12-31", "val": 1000, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}}}}}
+            """;
+        string submissions = Listed(Fy25);
+        if (document == "facts")
+        {
+            facts = facts.Replace("\"cik\": 21344, ", cik, StringComparison.Ordinal);
+        }
+        else
+        {
+            submissions = submissions.Replace("\"cik\": \"0000021344\", ", cik, StringComparison.Ordinal);
+        }
+
+        FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, facts).Serve(KoSubmissionsPath, submissions);
+
+        // Act
+        MarketDataException failure = await Should.ThrowAsync<MarketDataException>(() => ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 3, 31), Ct));
+
+        // Assert
+        failure.Subject.ShouldBe("CIK0000021344", "one company's data: only its claims wait");
+    }
+
     // A submissions list naming the given annual filings, reaching back to 2018 with an older 8-K.
     private static string Listed(params (string Accession, string Form, string ReportDate, string Accepted)[] filings)
     {
         (string Accession, string Form, string ReportDate, string Accepted)[] all = [.. filings, ("old", "8-K", "2018-01-02", "2018-01-02T14:00:00Z")];
         static string Column(IEnumerable<string> values) => "[" + string.Join(", ", values.Select(v => "\"" + v + "\"")) + "]";
         return $$"""
-            {"filings": {"recent": {
+            {"cik": "0000021344", "filings": {"recent": {
               "accessionNumber": {{Column(all.Select(f => f.Accession))}},
               "filingDate": {{Column(all.Select(f => f.Accepted[..10]))}},
               "reportDate": {{Column(all.Select(f => f.ReportDate))}},

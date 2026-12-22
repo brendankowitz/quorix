@@ -120,7 +120,7 @@ public sealed class EcbFxPriceSource : IPriceSource
         string csv = await response.Content.ReadAsStringAsync(cancellationToken);
         try
         {
-            return Parse(csv, _calendar);
+            return Parse(csv, _calendar, $"EXR.D.{currency}.EUR.SP00.A");
         }
         catch (MarketDataException exception)
         {
@@ -129,9 +129,12 @@ public sealed class EcbFxPriceSource : IPriceSource
         }
     }
 
-    /// <summary>The rates in an <c>EXR</c> CSV response, oldest first, each at its day's fixing.</summary>
-    /// <exception cref="MarketDataException">The CSV lacks its columns, a row does not parse, or a date has no fixing in the calendar.</exception>
-    internal static IReadOnlyList<PriceObservation> Parse(string csv, IMarketCalendar calendar)
+    /// <summary>
+    /// The rates in an <c>EXR</c> CSV response for the series <paramref name="key"/>, oldest first, each at its day's
+    /// fixing.
+    /// </summary>
+    /// <exception cref="MarketDataException">The CSV lacks its columns, a row names another series or does not parse, or a date has no fixing in the calendar.</exception>
+    internal static IReadOnlyList<PriceObservation> Parse(string csv, IMarketCalendar calendar, string key)
     {
         string[] lines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (lines.Length == 0)
@@ -143,17 +146,28 @@ public sealed class EcbFxPriceSource : IPriceSource
         string[] header = lines[0].Split(',');
         int dateColumn = Array.IndexOf(header, "TIME_PERIOD");
         int valueColumn = Array.IndexOf(header, "OBS_VALUE");
-        if (dateColumn < 0 || valueColumn < 0)
+        int keyColumn = Array.IndexOf(header, "KEY");
+        if (dateColumn < 0 || valueColumn < 0 || keyColumn < 0)
         {
-            throw new MarketDataException("The ECB response has no TIME_PERIOD or OBS_VALUE column.");
+            throw new MarketDataException("The ECB response has no KEY, TIME_PERIOD or OBS_VALUE column.");
         }
 
         List<PriceObservation> rates = [];
         foreach (string line in lines.Skip(1))
         {
             string[] cells = line.Split(',');
-            if (cells.Length <= Math.Max(dateColumn, valueColumn)
-                || !DateOnly.TryParseExact(cells[dateColumn], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly day)
+            if (cells.Length <= Math.Max(keyColumn, Math.Max(dateColumn, valueColumn)))
+            {
+                throw new MarketDataException("An ECB rate row does not parse.");
+            }
+
+            // The rate of the series asked for, never another currency's.
+            if (cells[keyColumn] != key)
+            {
+                throw new MarketDataException($"The ECB answered for series '{cells[keyColumn]}', not {key}.");
+            }
+
+            if (!DateOnly.TryParseExact(cells[dateColumn], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly day)
                 || !decimal.TryParse(cells[valueColumn], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal value)
                 || !Price.TryFromDecimal(value, out Price rate)
                 || rate.Micros <= 0)

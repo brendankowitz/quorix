@@ -125,6 +125,35 @@ public sealed class EdgarAnnualResultsTests
             "2025-03-31",
             Pending),
 
+        ["a fallback concept beside a blocker for one quarter inside the year: not settled"] = new(
+            [
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Block", "2024-07-01", "2024-09-30", 2, "a24"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Pending),
+
+        ["a fallback concept beside a blocker only in a comparative year decides"] = new(
+            [
+                Fy("Low", "2023-01-01", "2023-12-31", 80, "a24"),
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Block", "2023-01-01", "2023-12-31", 5, "a24"),
+                Fy("Block", "2023-10-01", "2023-12-31", 2, "a24"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Decides("2024-12-31", 90, "a24", knownBefore: "2025-12-16")),
+
+        ["a fallback concept beside a blocker straddling the year's start decides"] = new(
+            [
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Block", "2023-07-01", "2024-06-30", 5, "a24"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Decides("2024-12-31", 90, "a24", knownBefore: "2025-12-16")),
+
         ["the top concept beside a blocker decides"] = new(
             [
                 Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),

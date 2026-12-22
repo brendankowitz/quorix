@@ -403,6 +403,52 @@ public sealed class ResolveDueClaimsTests
         fundamentals.ReadFor.Zip(fundamentals.ReadFor.Skip(1)).ShouldAllBe(pair => pair.First != pair.Second);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAPageOrAPauseCheckThatEndsAfterTheWorkTime_WhenItsRowsAreDue_ThenNoClaimIsStarted(bool slowPauseCheck)
+    {
+        // Arrange: a due price claim whose page read, or the pause check after it, takes the whole work time.
+        TestHost? running = null;
+        SlowPauseCheck pauses = new(() => running!.Maintenance);
+        Action slow = () => running!.Time.Advance(ResolutionOptions.Default.WorkTime);
+        using TestHost host = new(b => b.RegisterInstance(pauses).As<IMaintenanceStore>());
+        running = host;
+        Thesis thesis = await PublishAsync(host);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+        if (slowPauseCheck)
+        {
+            // Not the run's first read, at its start, but the one before the claim.
+            int reads = 0;
+            pauses.OnRead = () =>
+            {
+                if (++reads == 2)
+                {
+                    slow();
+                }
+            };
+        }
+        else
+        {
+            host.DueClaims.OnList = (market, _) =>
+            {
+                if (market == Btc.Market)
+                {
+                    slow();
+                }
+            };
+        }
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert
+        run.ShouldBe(new JobRun(0, Finished: false));
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
+        host.DueClaims.All.ShouldHaveSingleItem().Date.ShouldBe(new DateOnly(2026, 3, 12), "left for the next run");
+    }
+
     [Fact]
     public async Task GivenPublishingPausedDuringARun_WhenTheNextClaimIsReached_ThenTheRunStopsAndRecordsNothingMore()
     {
@@ -1707,6 +1753,29 @@ public sealed class ResolveDueClaimsTests
     }
 
     // A source that can be taken down and brought back.
+    // The host's maintenance store, with a hook run inside each read of the publishing pause, as a slow read would.
+    private sealed class SlowPauseCheck(Func<IMaintenanceStore> inner) : IMaintenanceStore
+    {
+        public Action? OnRead { get; set; }
+
+        public async Task<bool> IsPublishingPausedAsync(CancellationToken cancellationToken)
+        {
+            bool paused = await inner().IsPublishingPausedAsync(cancellationToken);
+            OnRead?.Invoke();
+            return paused;
+        }
+
+        public Task SetPublishingPausedAsync(bool paused, CancellationToken cancellationToken) => inner().SetPublishingPausedAsync(paused, cancellationToken);
+
+        public Task<AggregateClearing> ClearAggregatesAsync(int max, string? continuationToken, CancellationToken cancellationToken) =>
+            inner().ClearAggregatesAsync(max, continuationToken, cancellationToken);
+
+        public Task<bool> TryHoldRebuildLeaseAsync(string owner, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken) =>
+            inner().TryHoldRebuildLeaseAsync(owner, now, duration, cancellationToken);
+
+        public Task ReleaseRebuildLeaseAsync(string owner, CancellationToken cancellationToken) => inner().ReleaseRebuildLeaseAsync(owner, cancellationToken);
+    }
+
     private sealed class SwitchableSource(InMemoryPriceSource inner) : IPriceSource
     {
         public InMemoryPriceSource Inner { get; } = inner;

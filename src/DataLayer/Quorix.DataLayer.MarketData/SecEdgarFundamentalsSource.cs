@@ -240,7 +240,7 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
         await using Stream body = await response.Content.ReadAsStreamAsync(cancellationToken);
         try
         {
-            return ParseFacts(await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken));
+            return ParseFacts(await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken), cik);
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
         {
@@ -262,7 +262,7 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
         await using Stream body = await response.Content.ReadAsStreamAsync(cancellationToken);
         try
         {
-            return ParseSubmissions(await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken));
+            return ParseSubmissions(await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken), cik);
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException or KeyNotFoundException or IndexOutOfRangeException)
         {
@@ -273,10 +273,11 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
     // {"filings": {"recent": {"accessionNumber": [...], "filingDate": [...], "reportDate": [...], "acceptanceDateTime":
     // [...], "form": [...], "items": [...]}}}: parallel arrays, newest first. Only the recent list is read (at least the
     // last year's filings); older pages are not fetched, so a period of report before it is not settled.
-    internal static Submissions ParseSubmissions(JsonDocument document)
+    internal static Submissions ParseSubmissions(JsonDocument document, int cik)
     {
         using (document)
         {
+            RequireCompany(document.RootElement, cik, "submissions");
             JsonElement recent = document.RootElement.GetProperty("filings").GetProperty("recent");
             JsonElement[] accessions = [.. recent.GetProperty("accessionNumber").EnumerateArray()];
             JsonElement[] filed = [.. recent.GetProperty("filingDate").EnumerateArray()];
@@ -319,11 +320,29 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
         }
     }
 
+    // The document must be the company asked for: its "cik" is that CIK, a number in company facts (21344) and ten
+    // zero-padded digits in submissions ("0000021344"). A missing or other CIK is that company's malformed data, so a
+    // misrouted answer can never decide its claims.
+    private static void RequireCompany(JsonElement root, int cik, string document)
+    {
+        bool matches = root.ValueKind == JsonValueKind.Object
+            && root.TryGetProperty("cik", out JsonElement value)
+            && (value.ValueKind == JsonValueKind.Number
+                ? value.TryGetInt64(out long number) && number == cik
+                : value.ValueKind == JsonValueKind.String
+                    && long.TryParse(value.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out long text) && text == cik);
+        if (!matches)
+        {
+            throw new MarketDataException($"EDGAR's {document} answered for another company than CIK {cik}.");
+        }
+    }
+
     // Keeps only the concepts and units the metrics read; the rest of a multi-megabyte document is dropped.
-    internal static CompanyFacts ParseFacts(JsonDocument document)
+    internal static CompanyFacts ParseFacts(JsonDocument document, int cik)
     {
         using (document)
         {
+            RequireCompany(document.RootElement, cik, "company facts");
             Dictionary<(string, string), IReadOnlyList<Fact>> concepts = [];
             JsonElement all = document.RootElement.GetProperty("facts");
             if (!all.TryGetProperty("us-gaap", out JsonElement gaap))
