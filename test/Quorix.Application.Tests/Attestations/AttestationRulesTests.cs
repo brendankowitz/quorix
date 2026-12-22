@@ -26,6 +26,8 @@ public sealed class AttestationRulesTests
     [InlineData("eps_diluted", 1.2, 1.21, true)]
     [InlineData("eps_diluted", 1.2, 1.22, false)]
     [InlineData("eps_diluted", -0.05, -0.07, false)]
+    [InlineData("gross_margin", 0.4, 0.9, false)]
+    [InlineData("gross_margin", 0.4, 0.402, true)]
     [InlineData("eps_diluted", 50, 50.05, true)]
     [InlineData("eps_diluted", 50, 50.051, false)]
     public void GivenAReportedValue_WhenComparedWithTheOfficialOne_ThenItsMetricsToleranceDecides(string metric, double official, double reported, bool right) =>

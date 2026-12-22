@@ -33,7 +33,8 @@ public static class AttestationRules
         ArgumentNullException.ThrowIfNull(claim);
         ArgumentNullException.ThrowIfNull(input);
         List<ValidationError> errors = [];
-        AttestedReport report = new(input.Stance, null, null, input.ObservedAt, input.Unit, null, input.SourceKind, input.SourceRef, input.RetrievedAt);
+        // Times in UTC, as storage gives them back: the report's hash is taken from them.
+        AttestedReport report = new(input.Stance, null, null, input.ObservedAt.ToUniversalTime(), input.Unit, null, input.SourceKind, input.SourceRef, input.RetrievedAt.ToUniversalTime());
         report = ClaimCondition.Of(claim) is not { } condition
             ? ReadEvent(errors, thesis, claim, input, report)
             : ReadMetric(errors, thesis, claim, condition, currency, input, report);
@@ -72,7 +73,7 @@ public static class AttestationRules
         return Math.Abs(value.ToDecimal() - observed.ToDecimal()) <= tolerance;
     }
 
-    private static bool IsFundamentals(Claim claim) => claim.Metric is not (ClaimMetrics.Price or ClaimMetrics.Return or ClaimMetrics.ExcessReturn);
+    private static bool IsFundamentals(Claim claim) => FundamentalsMetrics.All.Contains(claim.Metric, StringComparer.Ordinal);
 
     private static AttestedReport ReadEvent(List<ValidationError> errors, Thesis thesis, Claim claim, AttestationInput input, AttestedReport report)
     {
@@ -99,7 +100,7 @@ public static class AttestationRules
         if (claim.Test != ClaimTest.Touch)
         {
             Require(errors, input.Range is null, "range", "Omit range; only touch claims take one.");
-            Require(errors, Seconds(input.ObservedAt) == Seconds(claim.By), "observed_at", $"Report the value at the claim's deadline, {claim.By.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)}.");
+            Require(errors, input.ObservedAt == claim.By, "observed_at", $"Report the value at the claim's deadline, {Exact(claim.By)}.");
             Require(errors, value is null || condition.IsMetBy(value.Value) == (input.Stance == AttestationStance.Confirm), "stance", "Confirm when observed_value meets the claim's op and target; dispute when it does not.");
             return report;
         }
@@ -122,31 +123,27 @@ public static class AttestationRules
 
         Require(errors, bottom <= top, "range.low", "Set range.low at or below range.high.");
         Require(errors, value is null || (value.Value >= bottom && value.Value <= top), "observed_value", "Send an observed_value from range.low to range.high.");
-        bool reached = Reached(condition, top, bottom);
+
+        // By the values observed, as the claim evaluator decides: a range whose ends pass an exact target on either side does
+        // not show that any value equalled it.
+        bool reached = condition.IsMetBy(top) || condition.IsMetBy(bottom) || (value is { } seen && condition.IsMetBy(seen));
         if (input.Stance == AttestationStance.Confirm)
         {
-            Require(errors, reached, "stance", "Confirm only with a range that reached the claim's target.");
+            Require(errors, reached, "stance", "Confirm only when range.high, range.low or observed_value meets the claim's op and target.");
         }
         else
         {
             // As the claim evaluator does: only the whole window without a touch shows that there was none.
-            Require(errors, !reached, "stance", "This range reached the claim's target, so it confirms the claim.");
+            Require(errors, !reached, "stance", "A value you sent meets the claim's op and target, so it confirms the claim.");
             Require(
                 errors,
-                Seconds(sent.From) <= Seconds(thesis.PublishedAt) && Seconds(sent.To) >= Seconds(claim.By),
+                sent.From <= thesis.PublishedAt && sent.To >= claim.By,
                 "range",
-                "Dispute a touch claim only with a range over its whole window, from the thesis version's published_at to the claim's deadline.");
+                $"Dispute a touch claim only with a range over its whole window, from the thesis version's published_at, {Exact(thesis.PublishedAt)}, to the claim's deadline, {Exact(claim.By)}.");
         }
 
-        return report with { Range = new AttestedRange(top, bottom, sent.From, sent.To) };
+        return report with { Range = new AttestedRange(top, bottom, sent.From.ToUniversalTime(), sent.To.ToUniversalTime()) };
     }
-
-    // The value nearest to meeting the condition decides; an equality is met by any interval that contains the target.
-    private static bool Reached(ClaimCondition condition, MetricValue high, MetricValue low) => condition.Op switch
-    {
-        ComparisonOp.Eq => low <= condition.Target && condition.Target <= high,
-        _ => condition.IsMetBy(high) || condition.IsMetBy(low),
-    };
 
     private static MetricValue? Number(List<ValidationError> errors, string text, string path, bool positive)
     {
@@ -164,12 +161,12 @@ public static class AttestationRules
     private static void Within(List<ValidationError> errors, Thesis thesis, Claim claim, DateTimeOffset at, string path) =>
         Require(
             errors,
-            Seconds(at) >= Seconds(thesis.PublishedAt) && Seconds(at) <= Seconds(claim.By),
+            at >= thesis.PublishedAt && at <= claim.By,
             path,
-            "Send a time from the thesis version's published_at to the claim's deadline.");
+            $"Send a time from the thesis version's published_at, {Exact(thesis.PublishedAt)}, to the claim's deadline, {Exact(claim.By)}.");
 
-    // Agents send whole seconds; the server stores publication times to the tick.
-    private static long Seconds(DateTimeOffset time) => time.ToUnixTimeSeconds();
+    // To the tick, as the reads show it: a publication time has fractions of a second, and the window starts exactly there.
+    private static string Exact(DateTimeOffset time) => time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFZ", CultureInfo.InvariantCulture);
 
     private static void Require(List<ValidationError> errors, bool condition, string path, string message)
     {

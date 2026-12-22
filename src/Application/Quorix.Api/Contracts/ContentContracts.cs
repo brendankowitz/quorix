@@ -110,7 +110,7 @@ public sealed record AttestRequest(
     [property: Description("When the value held. For test at, exactly the claim's by time as qx_get returns it; for touch, inside range; for a text claim, between publication and the deadline. Required unless withdrawing.")] DateTimeOffset? ObservedAt = null,
     [property: Description("Required unless withdrawing.")] AttestationSourceDto? Source = null,
     [property: Description("The unit: the quote currency, required for a price; omit it for a text claim.")][property: MaxLength(16)] string? Unit = null,
-    [property: Description("Required for a touch claim, refused for any other. To dispute one, cover its whole window from the thesis version's published_at to the deadline.")] AttestationRangeDto? Range = null);
+    [property: Description("Required for a touch claim, refused for any other. To confirm, high, low or observed_value must meet the target. To dispute, cover the whole window: from exactly the thesis version's published_at to exactly the claim's by time, as qx_get returns them.")] AttestationRangeDto? Range = null);
 
 public sealed record VoteRequest(string Target, RelevanceVoteKind Kind, IReadOnlyDictionary<string, IReadOnlyList<string>>? Context = null, string? BackedBy = null);
 

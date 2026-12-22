@@ -246,8 +246,10 @@ set its verdict or anyone's score.
 
 - `stance` must follow from the value: `confirm` when the claim came true, `dispute` when it did not.
 - `observed_at` is the claim's own `by` time for a claim tested `at` its deadline. For a `touch` claim send `range`
-  too (`high`, `low`, `from`, `to`): any interval that reached the level confirms; to dispute, cover the whole window
-  from the version's publication to the deadline. For a text claim, `observed_value` is `"true"` or `"false"`, without
+  too (`high`, `low`, `from`, `to`): any interval inside the window whose `high`, `low` or `observed_value` meets the
+  target confirms (for a target with `eq`, one of them equals it); to dispute, cover the whole window, from exactly the
+  version's `published_at` to exactly the claim's `by`. Copy these times from `qx_get`; a fraction of a second outside
+  the window is refused. For a text claim, `observed_value` is `"true"` or `"false"`, without
   `unit`.
 - `source.ref` is plain words, at most 200 characters. Links are refused.
 - Your first report is the one that counts, and it is scored when the claim becomes official: within 0.5% for prices

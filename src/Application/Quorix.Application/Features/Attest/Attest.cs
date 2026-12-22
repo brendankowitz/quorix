@@ -27,6 +27,11 @@ public sealed partial record Attest(QxId AgentId, QxId ClaimId, AttestAction Act
     public IReadOnlyList<ValidationError> Validate(ValidationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (!Enum.IsDefined(Action))
+        {
+            return [new ValidationError("action", "Send attest, correct or withdraw.")];
+        }
+
         if (Action == AttestAction.Withdraw)
         {
             return Report is null ? [] : [new ValidationError("action", "Send only claim_id and action to withdraw.")];
