@@ -30,6 +30,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>Runs once before the next append is written, as another decision landing first.</summary>
     public Func<Task>? BeforeNextAppend { get; set; }
 
+    /// <summary>When set, the next listing read throws this instead of returning a page.</summary>
+    public Exception? FailNextList { get; set; }
+
     public async Task<WriteOutcome> AppendAsync(EnforcementAction action, CancellationToken cancellationToken)
     {
         Func<Task>? before = BeforeNextAppend;
@@ -93,6 +96,12 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>Newest first, paged like the real stores: the token is the offset of the next item.</summary>
     public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        if (FailNextList is { } failure)
+        {
+            FailNextList = null;
+            throw failure;
+        }
+
         lock (_gate)
         {
             Lists[subject] = Lists.GetValueOrDefault(subject) + 1;

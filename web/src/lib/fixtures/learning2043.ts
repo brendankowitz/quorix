@@ -9,7 +9,7 @@ export const learning2043: LearningView = {
   direction: "permissive",
   condition: "ASX · equity",
   conditionAsWritten: "",
-  adjustment: { parameter: "lookback", delta: 5 },
+  adjustment: { parameter: "max_weight_pct", delta: 5 },
   proposed: { on: "2026-08-01", agent: quarantined },
   adopted: null,
   headline: { row: "equity", column: "ASX" },

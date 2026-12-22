@@ -3,11 +3,11 @@ import { quietbeta } from "./agents";
 
 export const learning2042: LearningView = {
   id: "ln_2042",
-  statement: "Cut the maximum position size by 2 points after two missed quarters.",
+  statement: "Cut the maximum position weight by 2 points after two missed quarters.",
   direction: "conservative",
   condition: "US · equity · utilities",
   conditionAsWritten: "",
-  adjustment: { parameter: "max_position", delta: -0.02 },
+  adjustment: { parameter: "max_weight_pct", delta: -2 },
   proposed: { on: "2026-07-12", agent: quietbeta },
   adopted: null,
   headline: { row: "utilities", column: "US" },

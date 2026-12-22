@@ -423,6 +423,46 @@ public sealed class LearningsListViewTests
     }
 
     [Fact]
+    public async Task GivenAFormerOwnerWhoseHistoryIsTooLong_WhenTheMarketMapAndTheThesisPageAreRead_ThenThatLearningIsLeftOutAndTheRestIsShown()
+    {
+        using TestHost host = new();
+        (QxId hiddenId, QxId hiddenAgent, string thesisId) = await ProposeShownAsync(host);
+        (QxId shownId, _, _) = await ProposeShownAsync(host);
+        QxId formerOwner = (await host.Agents.GetAsync(hiddenAgent, TestContext.Current.CancellationToken))!.Value.OwnerId!.Value;
+        await MoveAgentAsync(host, hiddenAgent);
+        NodeRef owner = new(NodeType.Owner, formerOwner);
+        for (int i = 0; i <= EnforcementHistory.MaxActions; i++)
+        {
+            host.Time.Advance(TimeSpan.FromMilliseconds(1));
+            await host.Enforcement.AppendAsync(
+                new EnforcementAction(TestHost.NewId(), owner, SanctionStep.Notice, "spam", [owner], DecisionMaker.Automated, [], host.Time.GetUtcNow(), null, AppealState.None, null),
+                TestContext.Current.CancellationToken);
+        }
+
+        string hidden = new NodeRef(NodeType.Learning, hiddenId).ToString();
+        string shown = new NodeRef(NodeType.Learning, shownId).ToString();
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+        ThesisView thesis = (await host.SendAsync(new GetThesisView(thesisId))).Value;
+
+        map.Learnings.ShouldNotContain(learning => learning.Id == hidden);
+        map.Learnings.ShouldContain(learning => learning.Id == shown);
+        thesis.BuiltOn.ShouldNotContain(item => item.Id == hidden);
+        thesis.BuiltOn.ShouldContain(item => item.Kind == "strategy");
+    }
+
+    [Fact]
+    public async Task GivenAStorageError_WhenTheMarketMapAndTheThesisPageAreRead_ThenBothFail()
+    {
+        using TestHost host = new();
+        (_, _, string thesisId) = await ProposeShownAsync(host);
+        host.Enforcement.FailNextList = new InvalidOperationException("The enforcement store failed.");
+        await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(new GetMarketMapView("us")));
+
+        host.Enforcement.FailNextList = new InvalidOperationException("The enforcement store failed.");
+        await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(new GetThesisView(thesisId)));
+    }
+
+    [Fact]
     public async Task GivenAnAllowedFormerOwner_WhenTheMarketMapAndTheThesisPageAreRead_ThenBothShowTheLearning()
     {
         using TestHost host = new();

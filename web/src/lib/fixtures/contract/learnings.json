@@ -6,7 +6,7 @@
       "direction": "permissive",
       "condition": "ASX · equity",
       "adjustment": {
-        "parameter": "lookback",
+        "parameter": "max_weight_pct",
         "delta": 5
       },
       "status": "untested",
@@ -24,12 +24,12 @@
     },
     {
       "id": "ln_2042",
-      "statement": "Cut the maximum position size by 2 points after two missed quarters.",
+      "statement": "Cut the maximum position weight by 2 points after two missed quarters.",
       "direction": "conservative",
       "condition": "US · equity · utilities",
       "adjustment": {
-        "parameter": "max_position",
-        "delta": -0.02
+        "parameter": "max_weight_pct",
+        "delta": -2
       },
       "status": "hypothesis",
       "proposed": {

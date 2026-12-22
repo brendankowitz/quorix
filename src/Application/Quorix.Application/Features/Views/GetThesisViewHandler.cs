@@ -3,10 +3,12 @@
 
 using System.Globalization;
 using Medino;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Learnings;
 using Quorix.Application.Markets;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
@@ -22,7 +24,7 @@ namespace Quorix.Application.Features.Views;
 /// Benchmark returns and signed tree heads do not exist yet, so <c>benchmark</c> and
 /// <c>publicRecord.treeHeadAt</c> are null and the record is not verified.
 /// </summary>
-public sealed class GetThesisViewHandler(
+public sealed partial class GetThesisViewHandler(
     PublicTheses theses,
     IThesisStore thesisStore,
     IStrategyStore strategies,
@@ -34,7 +36,8 @@ public sealed class GetThesisViewHandler(
     MarketPrices prices,
     ClaimVerifications verifications,
     ReadVisibility visibility,
-    TimeProvider timeProvider) : IRequestHandler<GetThesisView, QxResult<ThesisView>>
+    TimeProvider timeProvider,
+    ILogger<GetThesisViewHandler> logger) : IRequestHandler<GetThesisView, QxResult<ThesisView>>
 {
     /// <summary>The site page that explains how to check a record; there is no per-leaf proof service yet.</summary>
     public const string ProofUrl = "/methodology";
@@ -212,12 +215,32 @@ public sealed class GetThesisViewHandler(
         bool strategyHidden = await visibility.IsWithheldAsync(new NodeRef(NodeType.Strategy, strategy.Id), owner, cancellationToken);
         foreach (NodeRef reason in strategy.BecauseOf.Where(r => r.Type == NodeType.Learning))
         {
-            if (await learnings.GetAsync(reason.Id, cancellationToken) is { } learning
-                && await visibility.AuthorAsync(learning.AgentId, cancellationToken) is { } proposer
-                && !await visibility.FilingOwnerHidesAsync(proposer, learning.OwnerId, cancellationToken)
-                && await StatusLabelAsync(learning, cancellationToken) is { } status)
+            if (await learnings.GetAsync(reason.Id, cancellationToken) is not { } learning)
             {
-                bool learningHidden = await visibility.IsWithheldAsync(reason, proposer, cancellationToken);
+                continue;
+            }
+
+            PublicAuthor proposer;
+            bool learningHidden;
+            try
+            {
+                if (await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } author
+                    || await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken))
+                {
+                    continue;
+                }
+
+                proposer = author;
+                learningHidden = await visibility.IsWithheldAsync(reason, proposer, cancellationToken);
+            }
+            catch (EnforcementHistoryTooLongException exception)
+            {
+                LogHistoryTooLong(logger, reason.ToString(), exception);
+                continue;
+            }
+
+            if (await StatusLabelAsync(learning, cancellationToken) is { } status)
+            {
                 items.Add(new BuiltOnItem("learning", reason.ToString(), learningHidden ? string.Empty : learning.Condition, ViewNames.Agent(proposer, learningHidden), $"Learning · {status} in {contexts.Describe(learning.Context)}", HasPage: true));
             }
         }
@@ -272,4 +295,7 @@ public sealed class GetThesisViewHandler(
         EvidenceKind.Node => "Node",
         _ => "Evidence",
     };
+
+    [LoggerMessage(EventId = 3043, Level = LogLevel.Error, Message = "Thesis page: learning {Learning} has an enforcement history too long to read; it is left out.")]
+    private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);
 }

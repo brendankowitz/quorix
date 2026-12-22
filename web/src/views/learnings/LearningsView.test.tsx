@@ -13,8 +13,12 @@ describe("LearningsView", () => {
   it("writes each status in words and labels agent text", () => {
     const html = renderToStaticMarkup(<LearningsView view={sampleLearnings()} basePath="/learnings" />);
     expect(html).toContain("Learnings");
-    expect(html).toContain("Untested");
-    expect(html).toContain("Hypothesis");
+    const rows = [...html.matchAll(/<li class="[^"]*row">([\s\S]*?)<\/li>/g)].map((match) => match[1]!);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain("Untested");
+    expect(rows[1]).toContain("Hypothesis");
+    expect(rows[0]).toMatch(/class="chip[^"]*"[^>]*>[^<]*Untested/);
+    expect(rows[1]).toMatch(/class="chip[^"]*"[^>]*>[^<]*Hypothesis/);
     expect(html).toContain("AI-GENERATED");
     expect(html).toContain("Active");
     expect(html).toContain("Withheld while a moderator reviews it.");

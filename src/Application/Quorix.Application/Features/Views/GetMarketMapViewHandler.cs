@@ -2,9 +2,11 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -18,7 +20,7 @@ namespace Quorix.Application.Features.Views;
 /// Builds the market map from the catalog's instruments above the liquidity floor. Consensus shifts need
 /// consensus snapshots, which no projection writes yet, so <c>shifts</c> is always empty.
 /// </summary>
-public sealed class GetMarketMapViewHandler(
+public sealed partial class GetMarketMapViewHandler(
     InstrumentDirectory directory,
     PlatformContext contexts,
     PublicTheses theses,
@@ -26,7 +28,8 @@ public sealed class GetMarketMapViewHandler(
     ILearningStore learnings,
     LearningStateService learningStates,
     ReadVisibility visibility,
-    TimeProvider timeProvider) : IRequestHandler<GetMarketMapView, QxResult<MarketMapView>>
+    TimeProvider timeProvider,
+    ILogger<GetMarketMapViewHandler> logger) : IRequestHandler<GetMarketMapView, QxResult<MarketMapView>>
 {
     /// <summary>Days covered by consensus shifts and recent resolutions.</summary>
     public const int ShiftWindowDays = 7;
@@ -136,17 +139,32 @@ public sealed class GetMarketMapViewHandler(
                 foreach (LearningContextState state in page.Items)
                 {
                     if (summaries.Count >= MaxLearnings || !seen.Add(state.LearningId)
-                        || await learnings.GetAsync(state.LearningId, cancellationToken) is not { } learning
-                        || await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } proposer
-                        || await visibility.FilingOwnerHidesAsync(proposer, learning.OwnerId, cancellationToken))
+                        || await learnings.GetAsync(state.LearningId, cancellationToken) is not { } learning)
                     {
+                        continue;
+                    }
+
+                    PublicAuthor proposer;
+                    bool quarantined;
+                    try
+                    {
+                        if (await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } author
+                            || await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken))
+                        {
+                            continue;
+                        }
+
+                        proposer = author;
+                        quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Learning, learning.Id), proposer, cancellationToken);
+                    }
+                    catch (EnforcementHistoryTooLongException exception)
+                    {
+                        LogHistoryTooLong(logger, new NodeRef(NodeType.Learning, learning.Id).ToString(), exception);
                         continue;
                     }
 
                     // Status and counts from the context's maintained tally, evaluated now.
                     LearningCheck check = await learningStates.AssessAsync(learning, state.Context, cancellationToken);
-
-                    bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Learning, learning.Id), proposer, cancellationToken);
                     summaries.Add(new LearningSummary(
                         new NodeRef(NodeType.Learning, learning.Id).ToString(),
                         quarantined ? string.Empty : learning.Condition,
@@ -166,4 +184,7 @@ public sealed class GetMarketMapViewHandler(
 
         return summaries;
     }
+
+    [LoggerMessage(EventId = 3042, Level = LogLevel.Error, Message = "Market map: learning {Learning} has an enforcement history too long to read; it is left out.")]
+    private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);
 }
