@@ -8,7 +8,7 @@ The per-market resolver interface and the launch resolvers: one end-of-day equit
 
 - Any market plugs in through one interface that knows its price source, calendar, benchmark and metrics.
 - Verdicts are computed by the server from delayed data, never supplied by the author.
-- A verdict is final only when the data's watermark says the data is complete, never because the wall clock passed the deadline. A watermark alone does not prove that nothing before it is missing, so a price series is trusted only up to just before the first session close, from the entry to the deadline, that it lacks: a missing close or fixing keeps the claim pending.
+- A verdict is final only when the data's watermark says the data is complete, never because the wall clock passed the deadline. A watermark alone does not prove that nothing before it is missing, so a price series is trusted only up to just before the first session close, from the entry to the deadline, that it lacks: a missing close or fixing keeps the claim pending, unless the source confirms halts.
 
 ## Key types
 
@@ -32,7 +32,7 @@ The per-market resolver interface and the launch resolvers: one end-of-day equit
 
 - **Deadline.** Map the `by` date with `DeadlineFor` once, when the thesis is published, and persist the instant as the claim's `By`. A daily-close market gives the close of the last session on or before the date (a weekend or holiday moves back). A 24/7 market includes the whole day, so "by D" resolves at the 00:00 UTC mark of D+1. `DeadlineOf` rejects any instant that is not a session close or mark of the market, so a mis-mapped `by` cannot resolve a session early. Call `CoversDate` at publish to reject a `by` the calendar data does not cover; the batch service reports such claims as failures instead of aborting.
 - **Crypto marks.** A price row dated D is the D 00:00 UTC mark, the close of the D-1 daily candle.
-- **Entry reference.** The first close strictly after acceptance, taken from the price source once its watermark has passed that close. Closes before the entry never count toward a claim.
+- **Entry reference.** The close at the first session after acceptance (INV-5: the next delayed price), taken from the price source once its watermark has passed that close and the close is there (see entry liveness). Closes before the entry never count toward a claim.
 - **Verdicts.** `touch`: supported at any close on or before the deadline. `at`: judged on the last close on or before the deadline. Rejected and inconclusive need the watermark to reach the deadline; before that the claim is pending. Text claims are pending (a jury decides them).
 - **Excess return.** The instrument's return minus the benchmark's over the same window, each truncated to a millionth (micro-units). The watermark is the earlier of the two series'.
 - **Dispatch.** `OfficialSourceFor(instrument, metric)` names the enabled source that settles a claim, or null: price and return claims need an enabled price source licensed for derived use that covers the instrument (excess return: the benchmark too); fundamentals need an enabled fundamentals source that supports the metric. Text claims have none (a jury decides them). A claim with no source is `Unavailable`, never dropped and never filled with other data.
@@ -40,7 +40,7 @@ The per-market resolver interface and the launch resolvers: one end-of-day equit
 - **Unscored markets.** A resolver whose price source is missing, disabled or not licensed for derived use reports `IsScored = false`. It stamps no entry and its price claims are `Unavailable`.
 - **Fundamentals.** Need no price source and no entry. They are always judged by the `at` rule, whatever the claim's test, and stay `NotYetAvailable` until the source's watermark reaches the deadline.
 - **Observed values.** `Observed` on a return or excess-return claim is truncated to a millionth for display; plain return verdicts use exact arithmetic. Return ratios are clamped to the `long` range, so extreme prices cannot overflow.
-- **Entry liveness.** If the instrument has no close within a week of the first mark (a long halt), stamping looks through the whole of the data up to the watermark.
+- **Entry liveness.** The entry is the close at the calendar's first session after acceptance (the mark; a weekend or holiday such as a TARGET closing day is skipped by the calendar). If the source has no close at the mark, the entry moves to a later close only when the source confirms halts (`IPriceSource.ConfirmsHalts`): then it is the first close after acceptance, looking through the whole of the data up to the watermark for a long halt. A source that cannot tell a halt from a missing close (every source so far, the ECB included) stamps nothing until the mark's close appears, so the claim stays pending rather than being measured from the wrong day.
 - **Display rights.** The API must check `PriceSource.Licence.Display` before showing entry or observed prices.
 
 ## Calendar data

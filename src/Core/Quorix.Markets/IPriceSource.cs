@@ -24,6 +24,14 @@ public interface IPriceSource
     /// </summary>
     bool Enabled { get; }
 
+    /// <summary>
+    /// True when a session the calendar expects but the source has no close for is a genuine halt of the instrument
+    /// (the source reports halts, so a missing close is never missing data). Only then may the entry be the first
+    /// close after a halt, and may a verdict rest on a series with a gap. False by default: a source that cannot tell a
+    /// halt from a missing close leaves the claim pending until the close appears.
+    /// </summary>
+    bool ConfirmsHalts => false;
+
     /// <summary>True when the source publishes closes for the instrument at all; a pure check, no I/O.</summary>
     bool Covers(InstrumentRef instrument);
 

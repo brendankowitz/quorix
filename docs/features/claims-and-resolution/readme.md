@@ -27,7 +27,7 @@ Distilled from the specification. The spec wins if the two disagree.
 - A market without a licensed price source can be discussed but its claims stay unscored.
 - Claims due are indexed in `Due` (PK market + date), each row carrying the claim's deadline. Every claim the job looks at and cannot settle moves to the next day with its deadline kept, so one that keeps failing costs one look a day and the windows run from the deadline.
 - The job and the aggregates rebuild share one maintenance lease, so runs never overlap (one EDGAR client) and no verdict is counted while tallies are rebuilt.
-- When completeness or the instrument's identity is uncertain (a missing close or fixing, a ticker on another exchange, a company with no 10-K year yet), the claim stays pending; it is never finalised on partial data.
+- When completeness or the instrument's identity is uncertain (a missing close or fixing, a missing entry-day close, a ticker on another exchange, a company with no 10-K year yet), the claim stays pending; it is never finalised on partial data. Only a source that confirms halts may skip a session for the entry or a verdict.
 - Only official results count toward scores (A1 section 8). A claim no source covers is never dropped: it shows as unverified and awaiting verification.
 
 ## Open Questions

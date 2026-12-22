@@ -141,7 +141,22 @@ public class MarketResolver : IMarketResolver
             return null;
         }
 
-        // The instrument may not have closed on the mark (a halt, or listing later): take its first close after acceptance.
+        if (!PriceSource.ConfirmsHalts)
+        {
+            // The calendar expects a close at the mark. A source that cannot confirm a halt may simply lack it, and an
+            // entry stamped from a later close would be permanent, so nothing is stamped until the mark's close appears.
+            foreach (PriceObservation close in await PriceSource.GetClosesAsync(instrument, mark, mark, cancellationToken))
+            {
+                if (close.At == mark)
+                {
+                    return close;
+                }
+            }
+
+            return null;
+        }
+
+        // A confirmed halt (or a listing after acceptance): take the instrument's first close after acceptance.
         DateTimeOffset to = watermark < mark.AddDays(7) ? watermark : mark.AddDays(7);
         IReadOnlyList<PriceObservation> closes = await PriceSource.GetClosesAsync(instrument, mark, to, cancellationToken);
         PriceObservation? entry = FirstCloseAfter(acceptedAt, closes);
@@ -276,6 +291,12 @@ public class MarketResolver : IMarketResolver
     // the claim pending rather than letting an earlier close decide it.
     private DateTimeOffset CompleteWithoutGaps(PriceSeries series, DateTimeOffset from, DateTimeOffset deadline)
     {
+        if (PriceSource is { ConfirmsHalts: true })
+        {
+            // The source reports halts, so a missing close is a session the instrument did not trade.
+            return series.CompleteThrough;
+        }
+
         DateTimeOffset through = series.CompleteThrough < deadline ? series.CompleteThrough : deadline;
         HashSet<DateTimeOffset> present = [.. series.Closes.Select(c => c.At)];
         // Every step stays at or before the deadline, a session close inside the calendar's coverage.

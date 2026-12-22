@@ -69,8 +69,10 @@ public interface IMarketResolver
     DateTimeOffset EntryMarkAfter(DateTimeOffset acceptedAt);
 
     /// <summary>
-    /// The server-stamped entry reference: the first close strictly after acceptance. Null while that close
-    /// is not yet inside the source's watermark, or when the market is unscored.
+    /// The server-stamped entry reference: the close at the first session after acceptance (<see cref="EntryMarkAfter"/>),
+    /// or, only from a source that confirms halts (<see cref="IPriceSource.ConfirmsHalts"/>), the first close after
+    /// acceptance when the instrument was halted at the mark. Null while that close is not yet inside the source's
+    /// watermark, while a source that cannot confirm a halt lacks the mark's close, or when the market is unscored.
     /// </summary>
     Task<PriceObservation?> StampEntryAsync(InstrumentRef instrument, DateTimeOffset acceptedAt, CancellationToken cancellationToken);
 

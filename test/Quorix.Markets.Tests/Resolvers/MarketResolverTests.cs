@@ -13,6 +13,11 @@ public sealed class MarketResolverTests
 
     private static InMemoryPriceSource Source(PriceLicence? licence = null) => new("fixture", licence ?? PriceLicence.Full);
 
+    private static InMemoryPriceSource HaltReportingSource() => new("fixture", PriceLicence.Full, confirmsHalts: true);
+
+    // The ECB fixing on a day: 14:10 Frankfurt time.
+    private static DateTimeOffset Fixing(EcbFxResolver resolver, int month, int day) => resolver.Calendar.SessionClose(new DateOnly(2026, month, day));
+
     [Theory]
     [InlineData(2026, 3, 7, 2026, 3, 6, 21)]   // Saturday -> Friday's close (EST)
     [InlineData(2026, 3, 8, 2026, 3, 6, 21)]   // Sunday (DST starts) -> Friday's close
@@ -60,10 +65,10 @@ public sealed class MarketResolverTests
     }
 
     [Fact]
-    public async Task GivenAThirtyDayHalt_WhenTheEntryIsStamped_ThenTheFirstCloseAfterTheHaltIsStamped()
+    public async Task GivenAThirtyDayHaltTheSourceConfirms_WhenTheEntryIsStamped_ThenTheFirstCloseAfterTheHaltIsStamped()
     {
-        // Arrange: no closes for 30 days after acceptance; the watermark is past the halt.
-        InMemoryPriceSource source = Source();
+        // Arrange: no closes for 30 days after acceptance; the watermark is past the halt, which the source reports.
+        InMemoryPriceSource source = HaltReportingSource();
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, source);
         source.Set(Fixtures.Ko, [new PriceObservation(Fixtures.Utc(2026, 4, 13, 20), Fixtures.P(51))], Fixtures.Utc(2026, 5, 1, 20));
 
@@ -176,10 +181,10 @@ public sealed class MarketResolverTests
     }
 
     [Fact]
-    public async Task GivenNoCloseOnTheMark_WhenTheEntryIsStamped_ThenTheNextCloseTheInstrumentHasIsUsed()
+    public async Task GivenAHaltTheSourceConfirmsOnTheMark_WhenTheEntryIsStamped_ThenTheNextCloseTheInstrumentHasIsUsed()
     {
-        // Arrange: a halt on Monday 2026-03-09; the next close in the data is Tuesday's.
-        InMemoryPriceSource source = Source();
+        // Arrange: a halt on Monday 2026-03-09, reported by the source; the next close in the data is Tuesday's.
+        InMemoryPriceSource source = HaltReportingSource();
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, source);
         source.Set(Fixtures.Ko, [new PriceObservation(Fixtures.Utc(2026, 3, 10, 20), Fixtures.P(51))], Fixtures.Utc(2026, 3, 12, 20));
 
@@ -407,5 +412,58 @@ public sealed class MarketResolverTests
 
         // Assert
         resolution.Verdict.ShouldBe(Verdict.Pending);
+    }
+
+    [Fact]
+    public async Task GivenNoCloseOnTheMarkFromASourceThatCannotConfirmAHalt_WhenTheEntryIsStamped_ThenNothingIsStampedUntilTheCloseAppears()
+    {
+        // Arrange: the ECB fixing of Monday 5 January is missing although 6 and 7 January are published.
+        InMemoryPriceSource source = Source();
+        EcbFxResolver resolver = new(source);
+        InstrumentRef eurUsd = InstrumentRef.Create("ECB", "EUR-USD");
+        DateTimeOffset acceptedAt = Fixing(resolver, 1, 2).AddHours(1);
+        source.Set(eurUsd, [new(Fixing(resolver, 1, 2), Fixtures.P(1.17m)), new(Fixing(resolver, 1, 6), Fixtures.P(1.18m)), new(Fixing(resolver, 1, 7), Fixtures.P(1.19m))], Fixing(resolver, 1, 7));
+
+        // Act
+        PriceObservation? whileMissing = await resolver.StampEntryAsync(eurUsd, acceptedAt, CancellationToken.None);
+        source.Set(eurUsd, [new(Fixing(resolver, 1, 2), Fixtures.P(1.17m)), new(Fixing(resolver, 1, 5), Fixtures.P(1.16m)), new(Fixing(resolver, 1, 6), Fixtures.P(1.18m)), new(Fixing(resolver, 1, 7), Fixtures.P(1.19m))], Fixing(resolver, 1, 7));
+        PriceObservation? oncePublished = await resolver.StampEntryAsync(eurUsd, acceptedAt, CancellationToken.None);
+
+        // Assert
+        whileMissing.ShouldBeNull("a later fixing must not become the entry for good");
+        oncePublished.ShouldBe(new PriceObservation(Fixing(resolver, 1, 5), Fixtures.P(1.16m)));
+    }
+
+    [Fact]
+    public async Task GivenAnAcceptanceBeforeTargetHolidays_WhenTheEntryIsStamped_ThenTheNextFixingSessionIsTheEntry()
+    {
+        // Arrange: accepted after Thursday 2 April's fixing; Good Friday and Easter Monday have no fixing.
+        InMemoryPriceSource source = Source();
+        EcbFxResolver resolver = new(source);
+        InstrumentRef eurUsd = InstrumentRef.Create("ECB", "EUR-USD");
+        source.Set(eurUsd, [new(Fixing(resolver, 4, 2), Fixtures.P(1.10m)), new(Fixing(resolver, 4, 7), Fixtures.P(1.12m))], Fixing(resolver, 4, 7));
+
+        // Act
+        PriceObservation? entry = await resolver.StampEntryAsync(eurUsd, Fixing(resolver, 4, 2).AddHours(1), CancellationToken.None);
+
+        // Assert
+        entry.ShouldBe(new PriceObservation(Fixing(resolver, 4, 7), Fixtures.P(1.12m)));
+        resolver.EntryMarkAfter(Fixing(resolver, 4, 2).AddHours(1)).ShouldBe(Fixing(resolver, 4, 7));
+    }
+
+    [Fact]
+    public void GivenASourceThatConfirmsHalts_WhenASeriesHasAGap_ThenTheVerdictRestsOnTheClosesItHas()
+    {
+        // Arrange: the 11 March close is missing because the instrument was halted, as the source reports.
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, HaltReportingSource());
+        PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
+        PriceSeries halted = new([.. Fixtures.SessionCloses(resolver.Calendar, new DateOnly(2026, 3, 9), new DateOnly(2026, 3, 13), _ => 120).Where(c => c.At != Fixtures.Utc(2026, 3, 11, 20))], Fixtures.Utc(2026, 3, 13, 20));
+        Claim claim = Fixtures.MakeClaim(ClaimMetrics.Price, ComparisonOp.Gt, 110, ClaimTest.At, Fixtures.Utc(2026, 3, 11, 20));
+
+        // Act
+        ClaimResolution resolution = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(halted, null, null), AsOf);
+
+        // Assert
+        resolution.Verdict.ShouldBe(Verdict.Supported, "the last close before the deadline during a halt is the 10 March close");
     }
 }

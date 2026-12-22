@@ -485,6 +485,45 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
+    public async Task GivenTheEntryDaysEcbFixingIsMissing_WhenTheJobRuns_ThenNothingIsStampedOrSettledUntilItIsPublished()
+    {
+        // Arrange: published Monday 2 March after the fixing, so the entry is Tuesday 3 March's fixing. "Return of 5% or
+        // more by 6 March" is supported from 3 March (1.10 to 1.20) but would be rejected from a later entry (1.20).
+        InMemoryPriceSource ecb = new("ecb-test", new PriceLicence(Display: false, Derived: true));
+        EcbFxResolver resolver = new(ecb);
+        MarketRegistry registry = new([resolver, new CryptoSpotResolver(new FailingSource())]);
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(registry);
+            b.RegisterInstance(new MarketClaimDeadlines(registry)).As<IClaimDeadlines>();
+        });
+        InstrumentRef eurUsd = InstrumentRef.Create("ECB", "EUR-USD");
+        ClaimInput gain = new(ClaimKind.Claim, ClaimMetrics.Return, ComparisonOp.Ge, MetricValue.FromDecimal(0.05m), ClaimTest.At, new DateOnly(2026, 3, 6), new Probability(6_000), null);
+        Thesis thesis = await PublishAsync(host, eurUsd, gain);
+        DateTimeOffset Fixing(int day) => resolver.Calendar.SessionClose(new DateOnly(2026, 3, day));
+        PriceObservation[] all = [new(Fixing(2), Price.FromDecimal(1.05m)), new(Fixing(3), Price.FromDecimal(1.10m)), new(Fixing(4), Price.FromDecimal(1.20m)), new(Fixing(5), Price.FromDecimal(1.20m)), new(Fixing(6), Price.FromDecimal(1.20m)), new(Fixing(9), Price.FromDecimal(1.20m))];
+        ecb.Set(eurUsd, [.. all.Where(c => c.At != Fixing(3))], Fixing(9));
+        host.Time.SetUtcNow(Fixing(9).AddHours(1));
+
+        // Act
+        await RunAsync(host);
+        PriceObservation? entryWhileMissing = await host.Theses.GetEntryAsync(thesis.Ref, Ct);
+        int verdictsWhileMissing = (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).Count;
+        ecb.Set(eurUsd, all, Fixing(9));
+        host.Time.SetUtcNow(Fixing(10).AddHours(1));
+        await RunAsync(host);
+
+        // Assert
+        entryWhileMissing.ShouldBeNull();
+        verdictsWhileMissing.ShouldBe(0);
+        (await host.Theses.GetEntryAsync(thesis.Ref, Ct)).ShouldBe(new PriceObservation(Fixing(3), Price.FromDecimal(1.10m)));
+        ClaimResolution verdict = (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem();
+        verdict.Verdict.ShouldBe(Verdict.Supported);
+        verdict.Verification.Level.ShouldBe(VerificationLevel.Official);
+        host.DueClaims.All.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenAVerdictThatIsNotOfficial_WhenItIsRecorded_ThenItIsNotCounted()
     {
         // Arrange
