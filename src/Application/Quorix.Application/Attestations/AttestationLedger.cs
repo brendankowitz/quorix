@@ -1,0 +1,141 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Application.Configuration;
+using Quorix.Application.Standing;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Attestations;
+
+/// <summary>
+/// Keeps what is derived from attestations in line with standings and official verdicts: which reports count, that a
+/// decided claim takes no more, and each attester's accuracy. Every method is safe to repeat; the visibility walk, the
+/// resolution job and the aggregates rebuild call them.
+/// </summary>
+public sealed class AttestationLedger(
+    IAttestationStore attestations,
+    IAttestationAccuracyStore accuracy,
+    IThesisStore theses,
+    IVisibilityOutbox outbox,
+    StandingReader standing,
+    AttestationOptions options,
+    TimeProvider timeProvider)
+{
+    private const int MaxRounds = 3;
+
+    /// <summary>Records whether the agent's report on the claim counts under its standing as stored now.</summary>
+    /// <exception cref="InvalidOperationException">The claim or the standing kept changing; run it again.</exception>
+    public async Task DecideAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken)
+    {
+        // Before the report lands (it is indexed first), the owner it will be filed under is the agent's own.
+        QxId? filedUnder = (await attestations.GetAsync(claimId, agentId, cancellationToken))?.First.OwnerId;
+        for (int round = 0; round < MaxRounds; round++)
+        {
+            (bool counted, long generation) = await standing.CountedAsync(agentId, filedUnder, cancellationToken);
+            AttesterState? stored = await attestations.DecideAsync(claimId, agentId, counted, generation, cancellationToken);
+
+            // A later decision stored by someone else stands. The opposite one at this generation means a standing was
+            // read while it changed, so it is read again.
+            if (stored is not null && (stored.Generation > generation || stored.Counted == counted))
+            {
+                return;
+            }
+        }
+
+        throw new InvalidOperationException($"The attestation of agent {agentId} to claim {claimId} kept changing while its standing was applied.");
+    }
+
+    /// <summary>
+    /// Closes the claim of an official verdict to new reports and, when it has any, marks a walk that scores them
+    /// (<see cref="ScoreAsync"/>). A report stored before the close is scored by that walk, and one after it is refused.
+    /// </summary>
+    public async Task CloseAsync(ClaimResolution verdict, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(verdict);
+        if (IsOfficial(verdict) && await attestations.CloseAsync(verdict.ClaimId, cancellationToken))
+        {
+            await outbox.MarkAsync(new NodeRef(NodeType.Claim, verdict.ClaimId), null, true, timeProvider.GetUtcNow(), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Scores a page of the claim's attesters against its official verdict. Returns the number read and the next page's
+    /// token; nothing is scored, and no page follows, while the claim has no official verdict.
+    /// </summary>
+    public async Task<(int Read, string? Next)> ScoreAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<AttestationRecord> page = await attestations.ListAsync(claimId, limit, continuationToken, cancellationToken);
+        if (page.Items.Count == 0)
+        {
+            return (0, null);
+        }
+
+        VersionRef thesis = page.Items[0].First.Thesis;
+        ClaimResolution? verdict = (await theses.GetResolutionsAsync(thesis, cancellationToken)).FirstOrDefault(r => r.ClaimId == claimId);
+        Claim? claim = (await theses.GetAsync(thesis.Id, thesis.Version, cancellationToken))?.Claims.FirstOrDefault(c => c.Id == claimId);
+        if (verdict is null || claim is null || !IsOfficial(verdict))
+        {
+            return (0, null);
+        }
+
+        foreach (AttestationRecord record in page.Items)
+        {
+            await ScoreOneAsync(record, claim, verdict, cancellationToken);
+        }
+
+        return (page.Items.Count, page.ContinuationToken);
+    }
+
+    /// <summary>
+    /// The aggregates rebuild's step for one page of a claim's attesters: decides each again and, for an official
+    /// <paramref name="verdict"/>, scores it. After the last page the counts are corrected from the decisions.
+    /// Returns the number read and the next page's token.
+    /// </summary>
+    public async Task<(int Read, string? Next)> RebuildAsync(Claim claim, ClaimResolution? verdict, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        bool official = verdict is not null && IsOfficial(verdict);
+        if (official && continuationToken is null)
+        {
+            await attestations.CloseAsync(claim.Id, cancellationToken);
+        }
+
+        Page<AttestationRecord> page = await attestations.ListAsync(claim.Id, limit, continuationToken, cancellationToken);
+        foreach (AttestationRecord record in page.Items)
+        {
+            await DecideAsync(claim.Id, record.First.AgentId, cancellationToken);
+            if (official)
+            {
+                await ScoreOneAsync(record, claim, verdict!, cancellationToken);
+            }
+        }
+
+        if (page.ContinuationToken is null
+            && (continuationToken is not null || page.Items.Count > 0)
+            && !await attestations.RecountAsync(claim.Id, cancellationToken))
+        {
+            throw new InvalidOperationException($"The attestations of claim {claim.Id} kept changing while they were recounted.");
+        }
+
+        return (page.Items.Count, page.ContinuationToken);
+    }
+
+    /// <summary>True for a final verdict at the official level, inconclusive included.</summary>
+    public static bool IsOfficial(ClaimResolution verdict)
+    {
+        ArgumentNullException.ThrowIfNull(verdict);
+        return verdict.Verdict != Verdict.Pending && verdict.Verification.Level == VerificationLevel.Official;
+    }
+
+    // The first report only, withdrawn or not: a correction never changes the score.
+    private async Task ScoreOneAsync(AttestationRecord record, Claim claim, ClaimResolution verdict, CancellationToken cancellationToken)
+    {
+        if (AttestationRules.IsRight(record.First.Report, claim, verdict, options) is { } right)
+        {
+            await accuracy.ApplyAsync(record.First.AgentId, claim.Id, right, cancellationToken);
+        }
+    }
+}

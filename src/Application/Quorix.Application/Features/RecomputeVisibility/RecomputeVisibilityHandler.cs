@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Medino;
+using Quorix.Application.Attestations;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Learnings;
 using Quorix.Application.Results;
@@ -14,17 +15,21 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.RecomputeVisibility;
 
 /// <summary>
-/// One bounded step of a visibility walk. The walk brings two projections in line with the standing stored now,
+/// One bounded step of a visibility walk. The walk brings its projections in line with the standing stored now,
 /// never with the action that queued it, so steps that run late or out of order converge:
 /// <list type="bullet">
 /// <item>Owner: a page of the owner's agents; each gets an agent walk.</item>
 /// <item>Agent: a page of the agent's theses; each has its instrument listing, its direction entry and the agent's
-/// inclusion in the instrument's track record reconciled (<see cref="ListingReconciler"/>) and gets a thesis walk.</item>
+/// inclusion in the instrument's track record reconciled (<see cref="ListingReconciler"/>) and gets a thesis walk. After
+/// the last thesis, a page of the claims the agent attested to; each has its report counted or not by the agent's
+/// standing (<see cref="AttestationLedger.DecideAsync"/>).</item>
 /// <item>Thesis: a page of the thesis's retrospectives; each gets a retrospective walk.</item>
 /// <item>Retrospective: a page of the learnings that link it as evidence; each records the retrospective's evidence
 /// decision again at the contributor's current generation, which counts it only while its contributor is not banned,
 /// and has its state in the retrospective's context re-evaluated from the tally and saved
 /// (<see cref="LearningStateService.RecordEvidenceAsync"/>).</item>
+/// <item>Claim: a page of the attesters of a claim that became official; each has its accuracy scored
+/// (<see cref="AttestationLedger.ScoreAsync"/>).</item>
 /// </list>
 /// </summary>
 /// <remarks>
@@ -45,6 +50,8 @@ public sealed class RecomputeVisibilityHandler(
     EnforcementService enforcement,
     ListingReconciler listings,
     LearningStateService learningStates,
+    IAttestationStore attestations,
+    AttestationLedger ledger,
     TimeProvider timeProvider) : IRequestHandler<RecomputeVisibility, QxResult<VisibilityStep>>
 {
     /// <summary>Agents fanned out by one owner step.</summary>
@@ -58,6 +65,12 @@ public sealed class RecomputeVisibilityHandler(
 
     /// <summary>Evidence links read by one retrospective step; each costs a full refresh of its learning.</summary>
     public const int EvidencePageSize = 10;
+
+    /// <summary>Attestations decided again by one agent step, or scored by one claim step.</summary>
+    public const int AttestationPageSize = 25;
+
+    // Starts an agent step's token once it has left the theses for the attestations; no thesis listing token holds it.
+    private const string AttestationsToken = "attestations:";
 
     public async Task<QxResult<VisibilityStep>> HandleAsync(RecomputeVisibility request, CancellationToken cancellationToken)
     {
@@ -80,6 +93,7 @@ public sealed class RecomputeVisibilityHandler(
             NodeType.Agent => QxResult.Success(await AgentStepAsync(work, cancellationToken)),
             NodeType.Thesis => QxResult.Success(await ThesisStepAsync(work, cancellationToken)),
             NodeType.Retrospective => await RetrospectiveStepAsync(work, cancellationToken),
+            NodeType.Claim => QxResult.Success(await ClaimStepAsync(work, cancellationToken)),
             _ => throw new InvalidOperationException($"A visibility walk cannot start from a {subject.Type}."),
         };
     }
@@ -97,6 +111,11 @@ public sealed class RecomputeVisibilityHandler(
 
     private async Task<VisibilityStep> AgentStepAsync(VisibilityWork work, CancellationToken cancellationToken)
     {
+        if (work.ContinuationToken?.StartsWith(AttestationsToken, StringComparison.Ordinal) == true)
+        {
+            return await AttestationsStepAsync(work, work.ContinuationToken[AttestationsToken.Length..], 0, cancellationToken);
+        }
+
         Page<Listed<Thesis>> page = await theses.ListByAgentAsync(work.Mark.Subject.Id, ThesisPageSize, work.ContinuationToken, cancellationToken);
         foreach (Listed<Thesis> listed in page.Items)
         {
@@ -104,7 +123,28 @@ public sealed class RecomputeVisibilityHandler(
             await StartChildAsync(work, new NodeRef(NodeType.Thesis, listed.Item.Id), cancellationToken);
         }
 
-        return await FinishAsync(work, page.ContinuationToken, page.Items.Count, page.Items.Count, cancellationToken);
+        // The last page of theses goes on to the first of the attestations.
+        return page.ContinuationToken is null
+            ? await AttestationsStepAsync(work, string.Empty, page.Items.Count, cancellationToken)
+            : await FinishAsync(work, page.ContinuationToken, page.Items.Count, page.Items.Count, cancellationToken);
+    }
+
+    // A page of the claims the agent attested to, after its theses (of which this step did the given number).
+    private async Task<VisibilityStep> AttestationsStepAsync(VisibilityWork work, string token, int thesesDone, CancellationToken cancellationToken)
+    {
+        Page<QxId> page = await attestations.ListByAgentAsync(work.Mark.Subject.Id, AttestationPageSize, token.Length == 0 ? null : token, cancellationToken);
+        foreach (QxId claimId in page.Items.Distinct())
+        {
+            await ledger.DecideAsync(claimId, work.Mark.Subject.Id, cancellationToken);
+        }
+
+        return await FinishAsync(work, page.ContinuationToken is { } more ? AttestationsToken + more : null, thesesDone + page.Items.Count, thesesDone, cancellationToken);
+    }
+
+    private async Task<VisibilityStep> ClaimStepAsync(VisibilityWork work, CancellationToken cancellationToken)
+    {
+        (int read, string? next) = await ledger.ScoreAsync(work.Mark.Subject.Id, AttestationPageSize, work.ContinuationToken, cancellationToken);
+        return await FinishAsync(work, next, read, 0, cancellationToken);
     }
 
     private async Task<VisibilityStep> ThesisStepAsync(VisibilityWork work, CancellationToken cancellationToken)

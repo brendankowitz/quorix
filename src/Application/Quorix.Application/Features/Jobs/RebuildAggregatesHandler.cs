@@ -4,6 +4,7 @@
 using System.Text.Json;
 using Medino;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Attestations;
 using Quorix.Application.Learnings;
 using Quorix.Application.Resolutions;
 using Quorix.Application.Results;
@@ -32,6 +33,7 @@ public sealed partial class RebuildAggregatesHandler(
     IContentStore content,
     ILearningEvidenceStore evidence,
     ResolutionRecorder recorder,
+    AttestationLedger attestations,
     ListingReconciler listings,
     LearningStateService states,
     IJobCheckpointStore checkpoints,
@@ -253,10 +255,21 @@ public sealed partial class RebuildAggregatesHandler(
             }
 
             await WorkAsync(run, cancellationToken);
-            foreach (ClaimResolution verdict in await theses.GetResolutionsAsync(new VersionRef(thesisId, v), cancellationToken))
+            IReadOnlyList<ClaimResolution> verdicts = await theses.GetResolutionsAsync(new VersionRef(thesisId, v), cancellationToken);
+            if (at.InnerSkip == 0 && at.Inner is null)
             {
-                await recorder.ApplyCountsAsync(verdict, cancellationToken);
+                foreach (ClaimResolution verdict in verdicts)
+                {
+                    await recorder.ApplyCountsAsync(verdict, cancellationToken);
+                }
             }
+
+            if (await RebuildAttestationsAsync(run, at with { Index = v }, verdicts, cancellationToken) is not { } next)
+            {
+                return null;
+            }
+
+            at = next;
         }
 
         if (!await listings.ReconcileAsync(latest, cancellationToken))
@@ -268,6 +281,62 @@ public sealed partial class RebuildAggregatesHandler(
         }
 
         return at;
+    }
+
+    // The attestations to the claims of version at.Index, claim by claim (at.InnerSkip of them done) and a page of attesters
+    // at a time (at.Inner). The position with both reset when the version is done, or null when the run stopped inside it
+    // (saved). Only claims past their deadline have any. Each attester is one item of the run's work, charged after its
+    // page, so claims without attestations cost no more than before and every run finishes at least one page.
+    private async Task<Position?> RebuildAttestationsAsync(Run run, Position at, IReadOnlyList<ClaimResolution> verdicts, CancellationToken cancellationToken)
+    {
+        QxId thesisId = QxId.Parse(at.Item!, null);
+        if (await theses.GetAsync(thesisId, at.Index, cancellationToken) is not { } version)
+        {
+            return at with { InnerSkip = 0, Inner = null };
+        }
+
+        bool charged = false;
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        for (int c = at.InnerSkip; c < version.Claims.Length; c++)
+        {
+            Claim claim = version.Claims[c];
+            ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
+            string? token = c == at.InnerSkip ? at.Inner : null;
+            while (claim.By <= now || verdict is not null)
+            {
+                if (charged && !run.CanWork)
+                {
+                    await SaveAsync(run, at with { InnerSkip = c, Inner = token }, cancellationToken);
+                    return null;
+                }
+
+                int read;
+                try
+                {
+                    (read, token) = await attestations.RebuildAsync(claim, verdict, PageSize, token, cancellationToken);
+                }
+                catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+                {
+                    // Contained to this claim: the thesis's other claims and versions, and their track records, go on.
+                    LogAttestationsFailed(logger, claim.Id, thesisId, exception);
+                    at = at with { Bad = true };
+                    break;
+                }
+
+                if (read > 0)
+                {
+                    charged = true;
+                    await WorkAsync(run, cancellationToken, read);
+                }
+
+                if (token is null)
+                {
+                    break;
+                }
+            }
+        }
+
+        return at with { InnerSkip = 0, Inner = null };
     }
 
     // The learning's linked retrospectives (those it was proposed from, then its supporting and contradicting edges, a
@@ -465,9 +534,9 @@ public sealed partial class RebuildAggregatesHandler(
     }
 
     // Charges one unit of item work to the run and renews the lease before it, so a lease is renewed throughout the work.
-    private async Task WorkAsync(Run run, CancellationToken cancellationToken)
+    private async Task WorkAsync(Run run, CancellationToken cancellationToken, int items = 1)
     {
-        run.Items++;
+        run.Items += items;
         await HoldLeaseAsync(run, cancellationToken);
     }
 
@@ -496,7 +565,8 @@ public sealed partial class RebuildAggregatesHandler(
     /// first) and size (<see cref="Size"/>, 0 until read), and how many of its items are done (<see cref="Skip"/>); the
     /// item in progress (<see cref="Item"/>) and its step: <see cref="Step"/> (a learning's), <see cref="Index"/> (a
     /// thesis's next version, or the next retrospective it was proposed from), <see cref="Inner"/> (the token of its edge
-    /// or context list), and whether a link of it conflicted so far (<see cref="Bad"/>). In a learning's context step,
+    /// or context list), and whether a link of it conflicted so far (<see cref="Bad"/>). In a thesis's version, <see cref="InnerSkip"/> and
+    /// <see cref="Inner"/> place the claim and the page of attesters in progress. In a learning's context step,
     /// <see cref="InnerSize"/> and <see cref="InnerSkip"/> place the context page, <see cref="Hash"/> is the context in
     /// progress, and <see cref="Lookup"/> and <see cref="LookupToken"/> place the lookup of its first counted row. In the
     /// clear phase, <see cref="Outer"/> is the clearing's token. A saved position also holds the rebuild's totals so far,
@@ -612,6 +682,9 @@ public sealed partial class RebuildAggregatesHandler(
 
     [LoggerMessage(EventId = 3034, Level = LogLevel.Warning, Message = "Aggregates rebuild: the standing of the author of thesis {ThesisId} kept changing while it was reconciled; a walk will settle it.")]
     private static partial void LogReconcileUnsettled(ILogger logger, QxId thesisId);
+
+    [LoggerMessage(EventId = 3089, Level = LogLevel.Error, Message = "Aggregates rebuild: the attestations of claim {ClaimId} of thesis {ThesisId} kept changing or failed on their own data; skipped, the rebuild goes on.")]
+    private static partial void LogAttestationsFailed(ILogger logger, QxId claimId, QxId thesisId, Exception exception);
 
     [LoggerMessage(EventId = 3036, Level = LogLevel.Information, Message = "Aggregates rebuild: cleared {Cleared} aggregate rows; recomputing from the source rows.")]
     private static partial void LogCleared(ILogger logger, int cleared);

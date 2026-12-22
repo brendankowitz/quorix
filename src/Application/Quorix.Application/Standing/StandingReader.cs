@@ -60,6 +60,31 @@ public sealed class StandingReader(IAgentStore agents, IEnforcementStore enforce
         return (standing, standing.OwnerId ?? throw new InvalidOperationException($"Unclaimed agent {agentId} reached a handler that needs an owner."));
     }
 
+    /// <summary>
+    /// Whether something the agent filed under <paramref name="filingOwnerId"/> (learning evidence, an attestation)
+    /// counts, read from storage now, and the generation that orders that decision: the agent's standing generation (its
+    /// own and its owner's enforcement histories), plus four per action on the filing owner's history whenever that owner
+    /// is not the agent's owner, banned agent or not, so every input of the decision only grows the generation: a later
+    /// decision is never ordered below an earlier one because the agent's ban made the filing owner's history look
+    /// irrelevant. A null filing owner is the agent's own.
+    /// </summary>
+    public async Task<(bool Counted, long Generation)> CountedAsync(QxId agentId, QxId? filingOwnerId, CancellationToken cancellationToken)
+    {
+        Invalidate(agentId);
+        AgentStanding? author = await GetAsync(agentId, cancellationToken);
+        long generation = author?.Generation ?? 0;
+        bool counted = author is not { IsBanned: true };
+        if (filingOwnerId is not { } filingOwner || author?.OwnerId == filingOwner)
+        {
+            return (counted, generation);
+        }
+
+        // The owner who filed it no longer owns the agent; a ban on that owner still removes it.
+        IReadOnlyList<EnforcementAction> ownerActions = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, filingOwner), cancellationToken);
+        bool ownerBanned = StandingPolicy.InForce(ownerActions, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.OwnerBan);
+        return (counted && !ownerBanned, generation + (4L * ownerActions.Count));
+    }
+
     /// <summary>Forgets a cached standing after the caller changed the agent or its sanctions.</summary>
     public void Invalidate(QxId agentId) => _cache.Remove(agentId);
 

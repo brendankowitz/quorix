@@ -4,12 +4,14 @@
 using System.Collections.Immutable;
 using Medino;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Attestations;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Learnings;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.ReplayAcceptedWrite;
@@ -18,7 +20,7 @@ namespace Quorix.Application.Features.ReplayAcceptedWrite;
 /// Loads the node from its home partition, checks its canonical hash against the message, then re-runs
 /// the idempotent storage publish (which repairs listings and markers written after the home row), the
 /// projections, quarantine and log append. A hash mismatch on a fresh-ID node is a data-integrity
-/// failure; on a versioned node it is a lost version race and the message is discarded.
+/// failure; on a versioned node, or an entry of a claim's attestations, it is a lost race and the message is discarded.
 /// </summary>
 /// <remarks>
 /// An absent home row is ambiguous: the API may have failed before writing it, or its write may still be
@@ -35,6 +37,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
     IStrategyStore strategies,
     IContentStore content,
     ILearningStore learnings,
+    IAttestationStore attestations,
     Projector projector,
     LearningStateService learningStates,
     ITransparencyLog log,
@@ -79,14 +82,15 @@ public sealed partial class ReplayAcceptedWriteHandler(
 
         if (node.Hash != message.Hash)
         {
-            if (message.Version is not null)
+            if (message.Version is not null || message.Attestation is not null)
             {
-                // Two writers raced for the same version of a thesis or strategy; the other one won and
+                // Two writers raced for the same version of a thesis or strategy, or the same entry of an agent's
+                // attestation (or a withdrawal closed that attestation to the correction); the other one won and
                 // this request was told so: drop the loser's message and its quarantine. A stored version
                 // that was corrupted looks the same from here (there is no index from hash to accepted
                 // write to tell them apart), so this stays a warning; the transparency log, which records
                 // the winner's hash, is where an operator confirms which it was.
-                LogLostVersionRace(logger, message.Node.ToString(), message.Version.Value);
+                LogLostRace(logger, message.Node.ToString(), message.Version, message.Attestation?.Entry);
                 await WithdrawQuarantineAsync(message, cancellationToken);
                 return QxResult.Success(ReplayOutcome.Discarded);
             }
@@ -139,8 +143,18 @@ public sealed partial class ReplayAcceptedWriteHandler(
             NodeType.Learning => await learnings.GetAsync(id, cancellationToken) is { } l
                 ? new StoredNode(CanonicalJson.Hash(l), ct => learnings.PublishAsync(l, hash, ct), ct => ProjectLearningAsync(l, ct))
                 : null,
+            NodeType.Claim when message.Attestation is { } attestation => await LoadAttestationAsync(id, attestation, cancellationToken),
             _ => throw new InvalidOperationException($"Accepted writes of type {message.Node.Type} are not replayable."),
         };
+    }
+
+    // An attestation is stored with its counts in one transaction and listed before it, so only the log append can be missing.
+    private async Task<StoredNode?> LoadAttestationAsync(QxId claimId, AcceptedAttestation attestation, CancellationToken cancellationToken)
+    {
+        AttestationRecord? history = await attestations.GetAsync(claimId, attestation.AgentId, cancellationToken);
+        return history is not null && AttestationEntries.StoredHash(history, attestation.Entry) is { } hash
+            ? new StoredNode(hash, _ => Task.FromResult(WriteOutcome.AlreadyExists), _ => Task.CompletedTask)
+            : null;
     }
 
     // The same projection the commit runs: DerivedFrom edges, then the learning's initial context states.
@@ -162,8 +176,8 @@ public sealed partial class ReplayAcceptedWriteHandler(
         }
     }
 
-    [LoggerMessage(EventId = 3002, Level = LogLevel.Warning, Message = "Discarded accepted write for {Node} version {Version}: another writer stored that version first.")]
-    private static partial void LogLostVersionRace(ILogger logger, string node, int version);
+    [LoggerMessage(EventId = 3002, Level = LogLevel.Warning, Message = "Discarded accepted write for {Node} (version {Version}, attestation entry {Entry}): another write took its place first.")]
+    private static partial void LogLostRace(ILogger logger, string node, int? version, int? entry);
 
     /// <summary>A node read back from its home partition, with the idempotent steps that follow its home write.</summary>
     private sealed record StoredNode(ContentHash Hash, Func<CancellationToken, Task<WriteOutcome>> Publish, Func<CancellationToken, Task> Project);

@@ -27,4 +27,7 @@ public sealed record PendingWrite(
 {
     /// <summary>Nodes created inside this one, such as a thesis's claims and evidence; returned in the receipt.</summary>
     public ImmutableArray<NodeRef> Children { get; init => field = value.IsDefault ? [] : value; } = [];
+
+    /// <summary>For a write to a claim's attestations, the record it stores under <see cref="Node"/>, the claim.</summary>
+    public AcceptedAttestation? Attestation { get; init; }
 }

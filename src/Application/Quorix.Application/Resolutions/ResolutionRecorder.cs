@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Application.Attestations;
 using Quorix.Application.Reads;
 using Quorix.Application.Standing;
 using Quorix.Application.Visibility;
@@ -15,12 +16,13 @@ namespace Quorix.Application.Resolutions;
 /// <summary>
 /// Records a claim's final verdict and brings the projections that count it in line: the author's track record, the
 /// author's record on the instrument (and the instrument's, while the author is shown), and the thesis's direction
-/// entry (a supported kill criterion closes the thesis). Every step is idempotent, so the resolver's at-least-once
+/// entry (a supported kill criterion closes the thesis). An official verdict also closes the claim to attestations and has
+/// them scored (<see cref="AttestationLedger.CloseAsync"/>). Every step is idempotent, so the resolver's at-least-once
 /// delivery, a replay after a crash part way, or the rebuild job (<see cref="ApplyAsync"/>) counts each verdict exactly
 /// once: the stores keep one contribution row per claim in the same transaction as the counts, and apply only the
 /// difference from the contribution stored.
 /// </summary>
-public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore trackRecords, ListingReconciler listings, StandingReader standing)
+public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore trackRecords, ListingReconciler listings, StandingReader standing, AttestationLedger attestations)
 {
     /// <summary>
     /// Records <paramref name="resolution"/> (the first verdict stored for a claim is final) and applies the stored
@@ -41,13 +43,14 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
 
     /// <summary>
     /// Applies a stored final verdict to the track records, then reconciles the thesis's latest version (its direction
-    /// entry and the author's inclusion on the instrument). Safe to repeat.
+    /// entry and the author's inclusion on the instrument) and closes the claim to attestations. Safe to repeat.
     /// </summary>
     /// <exception cref="ArgumentException">The thesis version or the claim is not stored.</exception>
     public async Task ApplyAsync(ClaimResolution kept, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(kept);
         await ApplyCountsAsync(kept, cancellationToken);
+        await attestations.CloseAsync(kept, cancellationToken);
         if (kept.Verdict != Verdict.Pending && await theses.GetAsync(kept.Thesis.Id, null, cancellationToken) is { } latest)
         {
             await listings.ReconcileAsync(latest, cancellationToken);

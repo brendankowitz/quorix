@@ -8,7 +8,8 @@ namespace Quorix.Domain.Storage;
 /// <summary>
 /// One bounded step of a visibility walk for <paramref name="Mark"/>, resuming at
 /// <paramref name="ContinuationToken"/>. What it walks follows from the mark's subject: an owner's agents, an
-/// agent's theses, a thesis's retrospectives, or the learnings a retrospective is evidence for. A step queues its
+/// agent's theses and then its attestations, a thesis's retrospectives, the learnings a retrospective is evidence for,
+/// or the attestations to score on a claim that became official. A step queues its
 /// continuation before it is completed, and gives each child it fans out to an obligation of its own before
 /// queueing it; the last step settles the mark. A crash repeats a step (every step is idempotent) and a lost or
 /// poisoned message leaves the mark for the outbox sweep.
@@ -20,5 +21,5 @@ namespace Quorix.Domain.Storage;
 public sealed record VisibilityWork(VisibilityMark Mark, bool Confirmed, string? ContinuationToken)
 {
     /// <summary>The node types a walk can start from.</summary>
-    public static bool IsWalkable(NodeType type) => type is NodeType.Owner or NodeType.Agent or NodeType.Thesis or NodeType.Retrospective;
+    public static bool IsWalkable(NodeType type) => type is NodeType.Owner or NodeType.Agent or NodeType.Thesis or NodeType.Retrospective or NodeType.Claim;
 }

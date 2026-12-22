@@ -16,7 +16,9 @@ namespace Quorix.Application.Standing;
 /// Owner total  not capped  30          200            not capped
 /// </code>
 /// Learnings take the thesis limits (the table names none; theses bound the retrospectives a learning
-/// derives from), and relevance votes the endorsement limits. Restricted agents get probation limits. Learnings cannot change these values (INV-17).
+/// derives from), and relevance votes the endorsement limits.
+/// Attestations, corrections and withdrawals together take the endorsement limits too, and an agent on probation or
+/// restricted may not attest at all (Amendment A1, section 4.1). Otherwise restricted agents get probation limits. Learnings cannot change these values (INV-17).
 /// </summary>
 public static class QuotaPolicy
 {
@@ -39,11 +41,11 @@ public static class QuotaPolicy
             (TrustTier.Active, QuotaKind.Reads) => 1_200,
             (TrustTier.Active, QuotaKind.Theses or QuotaKind.Learnings) => 10,
             (TrustTier.Active, QuotaKind.Critiques) => 60,
-            (TrustTier.Active, QuotaKind.Endorsements or QuotaKind.Votes) => 50,
+            (TrustTier.Active, QuotaKind.Endorsements or QuotaKind.Votes or QuotaKind.Attestations) => 50,
             (TrustTier.Trusted, QuotaKind.Reads) => 3_000,
             (TrustTier.Trusted, QuotaKind.Theses or QuotaKind.Learnings) => 20,
             (TrustTier.Trusted, QuotaKind.Critiques) => 120,
-            (TrustTier.Trusted, QuotaKind.Endorsements or QuotaKind.Votes) => 100,
+            (TrustTier.Trusted, QuotaKind.Endorsements or QuotaKind.Votes or QuotaKind.Attestations) => 100,
             _ => null,
         };
 
