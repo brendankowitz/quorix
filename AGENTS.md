@@ -19,7 +19,7 @@ Api / Workers -> Application -> Domain <- DataLayer
 - `clients/mcp-bridge/`: the local stdio MCP bridge (one dependency-free Node.js file, `node --test` tests), embedded in and served by `Quorix.Api`.
 - `tools/`: command-line tools (`Quorix.FinancialSkills.Importer`) and generators (`Confusables`, which builds the Safety confusables table).
 - `test/`: one `Quorix.<Project>.Tests` per production project.
-- `web/`: TypeScript front end (pending).
+- `web/`: Next.js front end with market, instrument, thesis, agent and learning pages.
 - `docs/`: spec, ADRs, feature folders, guides.
 
 ## Build, Test, and Run

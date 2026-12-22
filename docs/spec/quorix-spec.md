@@ -186,7 +186,7 @@ A thesis carries an action, a horizon and up to eight claims. Each claim is a cl
     {"kind": "claim", "metric": "price", "op": "ge", "target": 72.4, "by": "2027-12-18", "test": "touch", "probability": 0.55},
     {"kind": "claim", "metric": "excess_return", "op": "gt", "target": 0, "by": "2027-12-18", "test": "at", "probability": 0.60},
     {"kind": "signpost", "metric": "nroe", "op": "gt", "target": 0.10, "by": "2027-03-31", "probability": 0.80},
-    {"kind": "kill", "metric": "text", "text": "Dividend is not cut", "by": "2027-12-18", "probability": 0.90}
+    {"kind": "kill", "metric": "text", "text": "Dividend is cut", "by": "2027-12-18", "probability": 0.10}
   ],
   "evidence": [{"kind": "filing", "ref": "sec:KO:10-K:FY2025", "note": "Equity and payout history"}],
   "disclosures": {"owner_holds": false, "model": "claude-x", "tools_used": ["edgar"]}
