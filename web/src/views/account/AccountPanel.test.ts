@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ContentQuarantine, OwnerAccount } from "@/lib/owner/ownerApi";
-import { accountAfterAppeal, quarantinesAfterAppeal } from "./AccountPanel";
+import { accountAfterAppeal, accountAfterRefresh, olderPageForOwner, quarantinesAfterAppeal } from "./AccountPanel";
 
 const older: ContentQuarantine = {
   action_id: "01older",
@@ -62,5 +62,40 @@ describe("accountAfterAppeal", () => {
     expect([...next.account.content_quarantines, ...next.older].map((row) => row.action_id)).toEqual(["01first", "01older"]);
     expect(next.olderAfter).toBe("01older");
     expect(next.account.content_quarantines_after).toBe("01first");
+  });
+});
+
+describe("accountAfterRefresh", () => {
+  const first = { ...older, action_id: "01first", subject: "th_first" };
+  const shown = { account: account([first], "01first"), older: [older], olderAfter: "01older" };
+  const other = { ...older, action_id: "01other", subject: "th_other" };
+
+  it("keeps only the new owner's rows and cursor after an appeal when the owner changed", () => {
+    const next = accountAfterRefresh(shown, { ...account([other], "01other"), owner_id: "ow_2", display_name: "Other" }, true);
+
+    expect(next.account.owner_id).toBe("ow_2");
+    expect(next.account.content_quarantines.map((row) => row.action_id)).toEqual(["01other"]);
+    expect(next.older).toEqual([]);
+    expect(next.olderAfter).toBe("01other");
+    expect(next.account.content_quarantines_after).toBe("01other");
+  });
+
+  it("keeps only the new owner's rows and cursor after loading older rows when the owner changed", () => {
+    const answer = { ...account([other], "01other"), owner_id: "ow_2", display_name: "Other" };
+    const kept = olderPageForOwner("ow_1", answer, [older], { items: [other], next_after: "01more" });
+    const next = accountAfterRefresh(shown, answer, false);
+
+    expect(kept).toBeNull();
+    expect(next.account.owner_id).toBe("ow_2");
+    expect(next.account.content_quarantines.map((row) => row.action_id)).toEqual(["01other"]);
+    expect(next.older).toEqual([]);
+    expect(next.olderAfter).toBe("01other");
+  });
+
+  it("keeps an older page when the account is still the same owner", () => {
+    const kept = olderPageForOwner("ow_1", account([first], "01first"), [older], { items: [{ ...older, action_id: "01more" }], next_after: "01end" });
+
+    expect(kept?.older.map((row) => row.action_id)).toEqual(["01older", "01more"]);
+    expect(kept?.olderAfter).toBe("01end");
   });
 });

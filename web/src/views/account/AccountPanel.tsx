@@ -21,6 +21,37 @@ export function quarantinesAfterAppeal(rows: readonly ContentQuarantine[], actio
 }
 
 /**
+ * The account to show after a refresh. Rows already on screen stay only when the answer is the same
+ * owner. A different owner replaces the rows and the cursor.
+ */
+export function accountAfterRefresh(
+  shown: { readonly account: OwnerAccount; readonly older: readonly ContentQuarantine[]; readonly olderAfter: string | null },
+  answer: OwnerAccount,
+  keepOlder: boolean,
+): { readonly account: OwnerAccount; readonly older: readonly ContentQuarantine[]; readonly olderAfter: string | null } {
+  if (!keepOlder || shown.account.owner_id !== answer.owner_id) {
+    return { account: answer, older: [], olderAfter: answer.content_quarantines_after };
+  }
+  return accountAfterAppeal(shown, answer);
+}
+
+/**
+ * An older page has no owner of its own. Keep it only when the account read afterwards is still the
+ * owner who asked for the page.
+ */
+export function olderPageForOwner(
+  shownOwnerId: string,
+  answer: OwnerAccount,
+  shownOlder: readonly ContentQuarantine[],
+  page: { readonly items: readonly ContentQuarantine[]; readonly next_after: string | null },
+): { readonly older: readonly ContentQuarantine[]; readonly olderAfter: string | null } | null {
+  if (shownOwnerId !== answer.owner_id) {
+    return null;
+  }
+  return { older: [...shownOlder, ...page.items], olderAfter: page.next_after };
+}
+
+/**
  * After an appeal, keep the rows already on screen and the older-page cursor. Other account fields come
  * from the new answer. Its quarantine rows only update rows already shown, matched by action ID.
  */
@@ -70,7 +101,8 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         return;
       }
       const current = shown.current;
-      if (!keepOlder || current.stage.kind !== "signed-in") {
+      // Rows on screen belong to the owner who was signed in. A different owner replaces them.
+      if (!keepOlder || current.stage.kind !== "signed-in" || current.stage.account.owner_id !== account.owner_id) {
         const nextStage = { kind: "signed-in" as const, account };
         setOlder([]);
         setOlderAfter(account.content_quarantines_after);
@@ -78,7 +110,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         shown.current = { stage: nextStage, older: [], olderAfter: account.content_quarantines_after };
         return;
       }
-      const next = accountAfterAppeal({ account: current.stage.account, older: current.older, olderAfter: current.olderAfter }, account);
+      const next = accountAfterRefresh({ account: current.stage.account, older: current.older, olderAfter: current.olderAfter }, account, true);
       const nextStage = { kind: "signed-in" as const, account: next.account };
       setOlder(next.older);
       setOlderAfter(next.olderAfter);
@@ -246,13 +278,39 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
               className={styles.link}
               disabled={busy}
               onClick={() => {
+                const ownerId = account.owner_id;
+                const cursor = olderAfter;
                 setBusy(true);
                 setNotice(null);
-                void api!.olderContentQuarantines(olderAfter).then(
-                  (page) => {
-                    setOlder((current) => [...current, ...page.items]);
-                    setOlderAfter(page.next_after);
-                    setBusy(false);
+                void api!.olderContentQuarantines(cursor).then(
+                  async (page) => {
+                    try {
+                      // The older page does not name its owner. Read the account again before combining it
+                      // with rows already on screen.
+                      const latest = await api!.account();
+                      if (latest === null) {
+                        setOlder([]);
+                        setOlderAfter(null);
+                        setStage({ kind: "signed-out" });
+                        return;
+                      }
+                      const kept = olderPageForOwner(ownerId, latest, shown.current.older, page);
+                      if (kept === null) {
+                        const nextStage = { kind: "signed-in" as const, account: latest };
+                        setOlder([]);
+                        setOlderAfter(latest.content_quarantines_after);
+                        setStage(nextStage);
+                        shown.current = { stage: nextStage, older: [], olderAfter: latest.content_quarantines_after };
+                        return;
+                      }
+                      setOlder(kept.older);
+                      setOlderAfter(kept.olderAfter);
+                      shown.current = { ...shown.current, older: kept.older, olderAfter: kept.olderAfter };
+                    } catch (error) {
+                      setNotice(describeFailure(error));
+                    } finally {
+                      setBusy(false);
+                    }
                   },
                   (error: unknown) => {
                     setNotice(describeFailure(error));
