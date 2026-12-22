@@ -15,7 +15,7 @@ public sealed class ResolutionOptionsTests
         ResolutionOptions options = ApplicationServicesRegistration.ResolutionOptionsFrom(new ConfigurationBuilder().Build());
 
         options.ShouldBe(ResolutionOptions.Default);
-        (options.LateCheckDays, options.WindowDays).ShouldBe((365, 90));
+        options.LateCheckDays.ShouldBe(365);
     }
 
     [Fact]
@@ -26,7 +26,6 @@ public sealed class ResolutionOptionsTests
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Verification:Resolution:LateCheckDays"] = "30",
-                ["Verification:Attest:WindowDays"] = "14",
                 ["Verification:Resolution:IssuerBindDays"] = "3",
                 ["Verification:Resolution:TimeoutSeconds"] = "600",
             })
@@ -36,7 +35,7 @@ public sealed class ResolutionOptionsTests
         ResolutionOptions options = ApplicationServicesRegistration.ResolutionOptionsFrom(configuration);
 
         // Assert
-        (options.LateCheckDays, options.WindowDays, options.IssuerBindDays).ShouldBe((30, 14, 3));
+        (options.LateCheckDays, options.IssuerBindDays).ShouldBe((30, 3));
         options.JobTimeout.ShouldBe(TimeSpan.FromSeconds(600));
         options.LeaseDuration.ShouldBe(TimeSpan.FromMinutes(15), "the job's timeout and the rebuild lease's margin");
     }
@@ -63,7 +62,6 @@ public sealed class ResolutionOptionsTests
 
     [Theory]
     [InlineData("Verification:Resolution:LateCheckDays")]
-    [InlineData("Verification:Attest:WindowDays")]
     [InlineData("Verification:Resolution:IssuerBindDays")]
     public void GivenANonPositiveWindow_WhenRead_ThenTheHostRefusesIt(string key)
     {

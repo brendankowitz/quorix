@@ -29,9 +29,9 @@ namespace Quorix.Application.Features.Jobs;
 /// <item><see cref="ResolutionOutcome.NotYetAvailable"/>: looked at again daily (filed on today, so the first run after
 /// today ends reads it) while a look can fall inside <see cref="ResolutionOptions.LateCheckDays"/> after its deadline;</item>
 /// <item><see cref="ResolutionOutcome.Unavailable"/> (no enabled source covers it): looked at again every
-/// <see cref="UncoveredRecheckDays"/> days, the last look inside <see cref="ResolutionOptions.WindowDays"/> after its
-/// deadline, so it stays visible to the verification that will handle it and is picked up if a source covering it is
-/// turned on. Past the window it leaves the schedule and stays unverified, which reads show;</item>
+/// <see cref="UncoveredRecheckDays"/> days, the last look inside <see cref="ResolutionOptions.LateCheckDays"/> after its
+/// deadline (the one window every settlement row has; A1's 90-day window is the attestations'), so a resolver turned
+/// on later still settles it. Past the window it leaves the schedule and stays unverified, which reads show;</item>
 /// <item>anything that stops a claim from being decided this run (its source or its subject's data failed, its row names
 /// data that does not read, its deadline cannot be mapped) also has it looked at again daily, through
 /// <see cref="ResolutionOptions.LateCheckDays"/> after its deadline.</item>
@@ -133,7 +133,7 @@ public sealed partial class ResolveDueClaimsHandler(
     private const int PageSize = 100;
 
     /// <summary>
-    /// How many days apart a claim no enabled source covers is looked at again, through its verification window: often
+    /// How many days apart a claim no enabled source covers is looked at again, through its late-check window: often
     /// enough that a source turned on settles it within two weeks, rarely enough that such claims take little of a run.
     /// </summary>
     public const int UncoveredRecheckDays = 14;
@@ -508,7 +508,7 @@ public sealed partial class ResolveDueClaimsHandler(
                 break;
             case ResolutionOutcome.NotYetAvailable:
                 await theses.RecordClaimCheckAsync(item.Thesis, new ClaimCheck(row.ClaimId, ClaimCheckResult.AwaitingData, run.Now), cancellationToken);
-                await KeepOrDropAsync(run, row, row.Deadline.AddDays(options.LateCheckDays), cancellationToken);
+                await KeepOrDropAsync(run, row, WindowEnds(row), cancellationToken);
                 break;
             case ResolutionOutcome.Unavailable when row.Watches:
                 // Its source was turned off since acceptance: no more looks, and the deadline decides it as any claim.
@@ -526,30 +526,27 @@ public sealed partial class ResolveDueClaimsHandler(
                     await theses.RecordClaimCheckAsync(item.Thesis, new ClaimCheck(row.ClaimId, ClaimCheckResult.NotCovered, run.Now), cancellationToken);
                 }
 
-                await KeepOrDropAsync(run, row, row.Deadline.AddDays(options.WindowDays), cancellationToken, UncoveredRecheckDays);
+                await KeepOrDropAsync(run, row, WindowEnds(row), cancellationToken, UncoveredRecheckDays);
                 break;
         }
     }
 
-    // A claim that could not be decided this run: checked again tomorrow, through its longest window. A request to
+    // A claim that could not be decided this run: checked again tomorrow, through its window. A request to
     // bind an issuer is retried only through the bind window, in whole days, as binding later could name another
     // company. A claim whose verdict may be stored has no window: it is kept until a run applies the verdict.
     private Task DeferAsync(Run run, Work work, CancellationToken cancellationToken)
     {
         DueClaim row = work.Row;
-        DateTimeOffset windowEnds = work.VerdictStored ? DateTimeOffset.MaxValue
-            : row.BindsIssuer || row.Watches ? WindowEnds(row)
-            : row.Deadline.AddDays(options.LateCheckDays);
-        return KeepOrDropAsync(run, row, windowEnds, cancellationToken);
+        return KeepOrDropAsync(run, row, work.VerdictStored ? DateTimeOffset.MaxValue : WindowEnds(row), cancellationToken);
     }
 
-    // The longest a row may be looked at: a binding row through its bind window (its deadline is the acceptance); a
-    // watch row until its deadline, before its settlement row is read; a settlement row through the longer of the
-    // late-check and uncovered windows after its deadline (each outcome then files it inside its own).
+    // A row's one window: a binding row's bind window (its deadline is the acceptance); a watch row until its deadline,
+    // before its settlement row is read; a settlement row LateCheckDays after its deadline, whatever its last outcome,
+    // so a row moved, first read after an outage or filed again by a replay is held to the same window.
     private DateTimeOffset WindowEnds(DueClaim row) =>
         row.BindsIssuer ? BindWindowCloses(row.Deadline)
         : row.Watches ? row.Deadline
-        : row.Deadline.AddDays(Math.Max(options.LateCheckDays, options.WindowDays));
+        : row.Deadline.AddDays(options.LateCheckDays);
 
     // Whether the row's window has closed, against the clock as the bind window is: a row KeepOrDropAsync filed on the
     // last day it could is read before the window closes.

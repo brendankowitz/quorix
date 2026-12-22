@@ -12,11 +12,13 @@ public sealed record ResolutionOptions
     /// <summary>The defaults A1 section 14 gives.</summary>
     public static ResolutionOptions Default { get; } = new();
 
-    /// <summary>How long after its deadline a claim whose source has not published is still checked daily (A1: 365; <c>Verification:Resolution:LateCheckDays</c>).</summary>
+    /// <summary>
+    /// How long after its deadline the resolver keeps checking a claim (A1 section 7: 365;
+    /// <c>Verification:Resolution:LateCheckDays</c>): daily while its source has not published, every
+    /// <c>ResolveDueClaimsHandler.UncoveredRecheckDays</c> while no source covers it (a resolver added later still settles
+    /// it). A1's 90-day attestation window (<c>Verification:Attest:WindowDays</c>) belongs to attestations, not here.
+    /// </summary>
     public int LateCheckDays { get; init => field = Positive(value); } = 365;
-
-    /// <summary>How long after its deadline a claim no source covers stays open for other verification (A1: 90; <c>Verification:Attest:WindowDays</c>).</summary>
-    public int WindowDays { get; init => field = Positive(value); } = 90;
 
     /// <summary>
     /// How many whole UTC days after a thesis's acceptance day the issuer its fundamentals claims are read for may still

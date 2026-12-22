@@ -116,12 +116,17 @@ public sealed class ResolveDueClaimsTests
     [Fact]
     public async Task GivenNoEnabledSourceCoversTheClaim_WhenTheJobRunsDaily_ThenItIsLookedAtEveryTwoWeeksAwaitingVerificationAndLastInsideItsWindow()
     {
-        // Arrange: the default 90-day window, which closes at 11 June 00:00.
+        // Arrange: a 90-day late-check window, which closes at 11 June 00:00 (90 does not fall on a 14-day step, so the
+        // last look is capped to land inside it).
         InMemoryPriceSource disabled = new("test", PriceLicence.Full, enabled: false);
         disabled.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
-        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(disabled)])).SingleInstance());
+        using TestHost host = new(b =>
+        {
+            b.Register(_ => new MarketRegistry([new CryptoSpotResolver(disabled)])).SingleInstance();
+            b.RegisterInstance(new ResolutionOptions { LateCheckDays = 90 });
+        });
         Thesis thesis = await PublishAsync(host);
-        DateTimeOffset windowEnds = Deadline.AddDays(ResolutionOptions.Default.WindowDays);
+        DateTimeOffset windowEnds = Deadline.AddDays(90);
         List<DateOnly> filed = [];
         ThesisClaim? shown = null;
 
@@ -147,11 +152,91 @@ public sealed class ResolveDueClaimsTests
             new DateOnly(2026, 5, 21), new DateOnly(2026, 6, 4), new DateOnly(2026, 6, 9)]);
         left.ShouldBe(new DateTimeOffset(2026, 6, 10, 1, 0, 0, TimeSpan.Zero));
         left.ShouldBeLessThan(windowEnds);
-        host.DueClaims.All.ShouldBeEmpty("the verification window has closed");
+        host.DueClaims.All.ShouldBeEmpty("the late-check window has closed");
         shown!.Verification.ShouldBe(new ClaimVerificationView("unverified", "none", "verified", "Unverified", Awaiting: true, null, null, null, null));
         (await host.Theses.GetClaimChecksAsync(thesis.Ref, Ct)).ShouldBeEmpty("with no source enabled, reads tell from the configuration");
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty("nothing is faked when no source covers the claim");
         (await host.Theses.GetEntryAsync(thesis.Ref, Ct)).ShouldBeNull("no entry is stamped from a disabled source");
+    }
+
+    [Fact]
+    public async Task GivenNoEnabledSourceCoversTheClaim_WhenTheJobRunsDailyUnderTheDefaultWindow_ThenItIsLookedAtEveryTwoWeeksFor365Days()
+    {
+        // Arrange: A1's 365 days after the deadline, which closes at 13 March 2027 00:00.
+        InMemoryPriceSource disabled = new("test", PriceLicence.Full, enabled: false);
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(disabled)])).SingleInstance());
+        await PublishAsync(host);
+        int looks = 0;
+
+        // Act: a run every day at 01:00 until the claim leaves the schedule, counting the runs that read it.
+        for (int day = 0; day <= 400 && (day == 0 || host.DueClaims.All.Count > 0); day++)
+        {
+            DueClaim? before = host.DueClaims.All.SingleOrDefault();
+            host.Time.SetUtcNow(Deadline.AddDays(day).AddHours(1));
+            await RunAsync(host);
+            looks += before is null || host.DueClaims.All.SingleOrDefault() != before ? 1 : 0;
+        }
+
+        // Assert: the deadline's look, then every 14 days; the last on 12 March 2027, inside the window.
+        looks.ShouldBe(27);
+        host.Time.GetUtcNow().ShouldBe(new DateTimeOffset(2027, 3, 12, 1, 0, 0, TimeSpan.Zero));
+        host.Time.GetUtcNow().ShouldBeLessThan(Deadline.AddDays(ResolutionOptions.Default.LateCheckDays));
+        host.DueClaims.All.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("on time", 100, true)]
+    [InlineData("after an outage", 100, true)]
+    [InlineData("after a replay", 100, true)]
+    [InlineData("on time", 366, false)]
+    [InlineData("after an outage", 366, false)]
+    [InlineData("after a replay", 366, false)]
+    public async Task GivenAnUncoveredClaimWhoseSourceIsTurnedOnLater_WhenItIsReadOnTimeAfterAnOutageOrAfterAReplay_ThenItSettlesTheSameWayOnlyInsideTheWindow(string route, int turnedOnDay, bool settles)
+    {
+        // Arrange: no source covers the claim at its deadline; one is turned on the given number of days after it. On
+        // time, the job runs daily throughout; after an outage, not at all between the deadline and that day; after a
+        // replay, daily, and then the accepted write's projection files the claim's original row again.
+        SwitchableSource source = new(new InMemoryPriceSource("test", PriceLicence.Full)) { Enabled = false };
+        source.Inner.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(source)])).SingleInstance());
+        Thesis thesis = await PublishAsync(host);
+        async Task RunOnAsync(int day)
+        {
+            host.Time.SetUtcNow(Deadline.AddDays(day).AddHours(1));
+            await RunAsync(host);
+        }
+
+        await RunOnAsync(0);
+        for (int day = 1; route != "after an outage" && day < turnedOnDay; day++)
+        {
+            await RunOnAsync(day);
+        }
+
+        if (route == "after a replay")
+        {
+            await host.Root.Resolve<Projector>().ProjectThesisAsync(thesis, Ct);
+        }
+
+        // Act
+        source.Enabled = true;
+        for (int day = turnedOnDay; day <= turnedOnDay + (route == "on time" ? ResolveDueClaimsHandler.UncoveredRecheckDays : 0); day++)
+        {
+            await RunOnAsync(day);
+        }
+
+        // Assert: inside the 365 days every route records the same verdict; after them none does, nor is it scheduled.
+        IReadOnlyList<ClaimResolution> verdicts = await host.Theses.GetResolutionsAsync(thesis.Ref, Ct);
+        if (settles)
+        {
+            ClaimResolution verdict = verdicts.ShouldHaveSingleItem();
+            (verdict.Verdict, verdict.Observed, verdict.Verification.Level).ShouldBe((Verdict.Supported, MetricValue.FromDecimal(80m), VerificationLevel.Official));
+            verdict.ResolvedAt.ShouldBeLessThan(Deadline.AddDays(ResolutionOptions.Default.LateCheckDays));
+        }
+        else
+        {
+            verdicts.ShouldBeEmpty();
+            host.DueClaims.All.ShouldBeEmpty();
+        }
     }
 
     [Fact]
@@ -294,7 +379,7 @@ public sealed class ResolveDueClaimsTests
         using TestHost host = new(b =>
         {
             b.Register(_ => new MarketRegistry([new CryptoSpotResolver(probe)])).SingleInstance();
-            b.RegisterInstance(new ResolutionOptions { LateCheckDays = 3, WindowDays = 3 });
+            b.RegisterInstance(new ResolutionOptions { LateCheckDays = 3 });
         });
         Thesis thesis = await PublishAsync(host);
         prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
