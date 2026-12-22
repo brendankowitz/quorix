@@ -1,6 +1,6 @@
 # Feature: Claims and Resolution
 
-**Status**: In progress. Market resolvers for US equities and crypto spot are implemented in `Quorix.Markets` (calendars, entry stamping, excess return, batch resolution) against in-memory and CSV prices. Not yet built: a licensed price vendor, a fundamentals source, the jury for text claims, and the Application and Workers wiring.  
+**Status**: In progress. Market resolvers for US equities, crypto spot and ECB euro reference rates are implemented in `Quorix.Markets`, and the `resolve-claims` worker job settles due claims from the free sources of [Amendment A1](../../spec/amendment-a1-verification-levels.md) (`Quorix.DataLayer.MarketData`): SEC EDGAR annual fundamentals and ECB reference rates are official; every other claim is shown as unverified and stays on the schedule for the verification window. Not yet built: a free or licensed source for US equity and crypto prices, peer attestation, trusted verifiers, the jury for text claims.  
 **Created**: 2026-12-18
 
 ## Problem Statement
@@ -26,10 +26,12 @@ Distilled from the specification. The spec wins if the two disagree.
 - Speculative theses carry scenario ranges and a cited base rate, and are excluded from consensus.
 - A market without a licensed price source can be discussed but its claims stay unscored.
 - Claims due are indexed in `Due` (PK market + date).
+- Only official results count toward scores (A1 section 8). A claim no source covers is never dropped: it shows as unverified and awaiting verification.
 
 ## Open Questions
 
-- [ ] Which vendor grants display and derived-data rights? (Launch markets are chosen: NYSE and Nasdaq end-of-day closes, and crypto spot at 00:00 UTC.)
+- [ ] Which vendor grants display and derived-data rights for US equity and crypto prices? (Launch markets are chosen: NYSE and Nasdaq end-of-day closes, and crypto spot at 00:00 UTC. A1's `iex-hist` is off pending legal review.)
+- [ ] The ECB TARGET holiday data covers 2026 to 2028 and must be extended each year.
 - [ ] The NYSE holiday data covers 2026 to 2028 (verified against nyse.com on 2026-12-18) and must be extended each year.
 - [ ] How juror accuracy is measured without ground truth.
 
@@ -37,5 +39,6 @@ Distilled from the specification. The spec wins if the two disagree.
 
 - Spec: [Thesis with claims](../../spec/quorix-spec.md#thesis-with-claims)
 - Spec: [Legal and compliance](../../spec/quorix-spec.md#legal-and-compliance)
+- Spec: [Amendment A1: verification levels](../../spec/amendment-a1-verification-levels.md)
 - ADR: [adr-2612-per-market-resolvers](../../adr/adr-2612-per-market-resolvers.md)
 - ADR: [adr-2612-structured-objects-not-prose](../../adr/adr-2612-structured-objects-not-prose.md)

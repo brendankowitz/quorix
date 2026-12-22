@@ -1,8 +1,8 @@
 # Quorix.Markets
 
-The per-market resolver interface and the launch resolvers: one end-of-day equity market (NYSE and Nasdaq) and one round-the-clock crypto market.
+The per-market resolver interface and the launch resolvers: one end-of-day equity market (NYSE and Nasdaq), one round-the-clock crypto market, and the ECB's euro reference rates.
 
-**Status:** Implemented. No network vendor yet: prices come from `InMemoryPriceSource` or CSV files until a data licence is chosen.
+**Status:** Implemented. The free sources of Amendment A1 live in `Quorix.DataLayer.MarketData`: SEC EDGAR fundamentals for NYSE and Nasdaq, and ECB reference rates for the `ECB` market. No free source covers US equity or crypto prices yet, so those claims stay unverified (`Unavailable`).
 
 ## Why
 
@@ -18,11 +18,14 @@ The per-market resolver interface and the launch resolvers: one end-of-day equit
 | `UsEquityResolver` | NYSE and Nasdaq: daily close at 16:00 America/New_York, benchmark `NYSE:SPY`. |
 | `CryptoSpotResolver` | Crypto spot: fixed 00:00 UTC mark per date, benchmark `CRYPTO:BTC-USD`. |
 | `IMarketCalendar`, `SessionCalendar`, `UsEquityCalendar` | Session days, closes in UTC, next and previous close, holidays and early closes. |
-| `IPriceSource`, `PriceLicence` | Delayed closes plus a data-complete-through watermark and display and derived-use rights. |
+| `EcbFxResolver`, `EcbFxCalendar` | The ECB market: `ECB:EUR-XXX`, one session per TARGET day at the 14:10 Frankfurt fixing, no benchmark. |
+| `IPriceSource`, `PriceLicence` | Delayed closes plus a data-complete-through watermark, display and derived-use rights, an on/off flag and the instruments it covers. |
+| `DataSource` | A registered source's attribution id, short label ("EDGAR") and attribution text (A1 section 2). |
 | `IBenchmarkProvider`, `FixedBenchmark` | The benchmark for excess-return claims. |
-| `IFundamentalsSource`, `FundamentalsRule` | Annual fundamentals; the claim uses the latest fiscal year ending by the deadline. |
+| `IFundamentalsSource`, `FundamentalsRule`, `FundamentalsMetrics` | Annual fundamentals (`revenue`, `net_income`, `operating_income`, `eps_diluted`); the claim uses the latest fiscal year ending by the deadline. |
 | `MarketRegistry` | Market code to resolver. |
-| `ClaimResolutionService` | Resolves a batch of due claims: groups by market, fetches each instrument once, returns resolutions. No storage I/O. |
+| `ClaimResolutionService` | Dispatches a batch of due claims (A1 section 7): groups by market, fetches each instrument and fundamentals reading once, and returns one `ClaimOutcome` per claim. No storage I/O. |
+| `ClaimOutcome`, `ResolutionOutcome` | `Resolved` (an official verdict), `NotYetAvailable` (the source has not published the deadline's data, or no entry yet) or `Unavailable` (no enabled source covers the claim). |
 | `InMemoryPriceSource`, `CsvPriceReader` | Development, test and fixture data. |
 
 ## How resolution works
@@ -32,8 +35,10 @@ The per-market resolver interface and the launch resolvers: one end-of-day equit
 - **Entry reference.** The first close strictly after acceptance, taken from the price source once its watermark has passed that close. Closes before the entry never count toward a claim.
 - **Verdicts.** `touch`: supported at any close on or before the deadline. `at`: judged on the last close on or before the deadline. Rejected and inconclusive need the watermark to reach the deadline; before that the claim is pending. Text claims are pending (a jury decides them).
 - **Excess return.** The instrument's return minus the benchmark's over the same window, each truncated to a millionth (micro-units). The watermark is the earlier of the two series'.
-- **Unscored markets.** A resolver whose source is missing or not licensed for derived use reports `IsScored = false`. It stamps no entry and every claim stays pending.
-- **Fundamentals.** Pending when the market has no `IFundamentalsSource`. They are always judged by the `at` rule, whatever the claim's test, and stay pending until the source's watermark reaches the deadline.
+- **Dispatch.** `OfficialSourceFor(instrument, metric)` names the enabled source that settles a claim, or null: price and return claims need an enabled price source licensed for derived use that covers the instrument (excess return: the benchmark too); fundamentals need an enabled fundamentals source that supports the metric. Text claims have none (a jury decides them). A claim with no source is `Unavailable`, never dropped and never filled with other data.
+- **Verification.** A final verdict carries `ClaimVerification.ByResolver(source id, reference, observed at)`: level official, method resolver, and a platform-written reference such as `NYSE:KO close 2026-03-09 to 2026-03-20` or the EDGAR accession. A pending one is unverified.
+- **Unscored markets.** A resolver whose price source is missing, disabled or not licensed for derived use reports `IsScored = false`. It stamps no entry and its price claims are `Unavailable`.
+- **Fundamentals.** Need no price source and no entry. They are always judged by the `at` rule, whatever the claim's test, and stay `NotYetAvailable` until the source's watermark reaches the deadline.
 - **Observed values.** `Observed` on a return or excess-return claim is truncated to a millionth for display; plain return verdicts use exact arithmetic. Return ratios are clamped to the `long` range, so extreme prices cannot overflow.
 - **Entry liveness.** If the instrument has no close within a week of the first mark (a long halt), stamping looks through the whole of the data up to the watermark.
 - **Display rights.** The API must check `PriceSource.Licence.Display` before showing entry or observed prices.
@@ -42,9 +47,11 @@ The per-market resolver interface and the launch resolvers: one end-of-day equit
 
 `UsEquityCalendar` holds the NYSE holiday and early-close dates for 2026 to 2028 as data, transcribed from the NYSE published schedule and verified against nyse.com/markets/hours-calendars on 2026-12-18. It must be extended and re-checked every year; outside its coverage it throws rather than guessing from weekdays. Early closes (13:00 New York) are the days after Thanksgiving, Christmas Eve 2026 and 3 July 2028.
 
-## Plugging in a licensed vendor
+`EcbFxCalendar` holds the TARGET closing days for 2026 to 2028 as data (New Year's Day, Good Friday, Easter Monday, 1 May, 25 and 26 December), and must be extended every year in the same way.
 
-Implement `IPriceSource` (and `IFundamentalsSource` if needed) in a new project that references `Quorix.Markets`, return closes stamped with the calendar's close instants, and report an honest `GetDataCompleteThroughAsync` watermark. Pass it to the resolver constructors. The licence must grant derived use before `IsScored` turns true.
+## Plugging in a source
+
+Implement `IPriceSource` (and `IFundamentalsSource` if needed) in a DataLayer project that references `Quorix.Markets` (as `Quorix.DataLayer.MarketData` does), register its `DataSource`, return closes stamped with the calendar's close instants, and report an honest `GetDataCompleteThroughAsync` watermark. Pass it to the resolver constructors. The licence must grant derived use before `IsScored` turns true.
 
 ## Dependencies
 
