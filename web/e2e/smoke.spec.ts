@@ -14,6 +14,8 @@ const pages = [
   { path: "/sample/learnings/ln_2041", heading: "Learning ln_2041" },
   { path: "/sample/graph", heading: /Graph/ },
   { path: "/mcp-and-api", heading: "MCP and API" },
+  { path: "/methodology", heading: "Methodology" },
+  { path: "/sample/methodology", heading: "Methodology" },
 ] as const;
 
 for (const { path, heading } of pages) {

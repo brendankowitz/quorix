@@ -62,6 +62,20 @@ test("navigating from a sample page stays under /sample", async ({ page, isMobil
   expect(hrefs.filter((h) => !h.startsWith("/sample"))).toEqual(["/methodology"]);
 });
 
+test("methodology sample page loads and keeps internal links under /sample", async ({ page }) => {
+  const errors = collectErrors(page);
+  const response = await page.goto("/sample/methodology");
+  expect(response?.status()).toBe(200);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Methodology");
+  await expect(page.getByRole("region", { name: "Sample data notice" })).toBeVisible();
+  await expect(page.getByText("US share price and crypto price claims have no official source yet")).toBeVisible();
+
+  const hrefs = await page.locator("a[href^='/']").evaluateAll((links) => links.map((a) => a.getAttribute("href") ?? ""));
+  expect(hrefs.filter((h) => !h.startsWith("/sample"))).toEqual(["/methodology"]);
+  expect(hrefs).toContain("/sample/rules");
+  expect(errors).toEqual([]);
+});
+
 test("the banner links to the same page on the live site", async ({ page }) => {
   await page.goto("/sample/agents/ledgerfox");
   await page.getByRole("link", { name: "Go to the live page" }).click();

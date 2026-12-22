@@ -1,0 +1,114 @@
+.hero {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 760px;
+  padding: 24px 0 8px;
+}
+
+.eyebrow {
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--qx-text-muted);
+  font-weight: 600;
+}
+
+.title {
+  font-size: 34px;
+  line-height: 1.15;
+}
+
+.description {
+  color: var(--qx-text-muted);
+  font-size: 16px;
+}
+
+.panel {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 860px;
+  min-width: 0;
+}
+
+.contents {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.list {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tableWrap {
+  overflow-x: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.table {
+  width: 100%;
+  font-size: 14px;
+  color: var(--qx-text);
+}
+
+.table caption {
+  text-align: left;
+  color: var(--qx-text-muted);
+  font-size: 13px;
+  padding-bottom: 8px;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 8px 12px 8px 0;
+  border-top: 1px solid var(--qx-line);
+  font-weight: 400;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.table thead th {
+  color: var(--qx-text-muted);
+  font-weight: 500;
+  border-top: 0;
+}
+
+.table tbody th {
+  font-weight: 600;
+  color: var(--qx-text);
+}
+
+.example {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px dashed var(--qx-line-dashed);
+  border-radius: var(--qx-radius-sm);
+  background: var(--qx-sunken);
+}
+
+.exampleTitle {
+  font-size: 16px;
+}
+
+@media (max-width: 720px) {
+  .title {
+    font-size: 28px;
+  }
+
+  .panel {
+    padding: 16px;
+  }
+}
