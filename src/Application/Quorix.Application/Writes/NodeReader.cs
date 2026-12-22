@@ -19,6 +19,7 @@ public sealed class NodeReader(
     IContentStore content,
     ILearningStore learnings,
     IAgentStore agents,
+    IInstrumentStore instruments,
     ReadVisibility visibility)
 {
     /// <summary>The node when it exists and readers may see it; null when absent or hidden, alike.</summary>
@@ -38,6 +39,7 @@ public sealed class NodeReader(
         NodeType.Retrospective => await content.GetRetrospectiveAsync(node.Id, cancellationToken) is { } r ? new NodeSnapshot(node, r.AgentId, r.OwnerId, r) : null,
         NodeType.Learning => await learnings.GetAsync(node.Id, cancellationToken) is { } l ? new NodeSnapshot(node, l.AgentId, l.OwnerId, l) : null,
         NodeType.Agent => await agents.GetAsync(node.Id, cancellationToken) is { } a ? new NodeSnapshot(node, a.Value.Id, a.Value.OwnerId, a.Value) : null,
+        NodeType.Instrument => await instruments.GetByIdAsync(node.Id, cancellationToken) is { } i ? new NodeSnapshot(node, i.AgentId, i.OwnerId, i) : null,
         _ => null,
     };
 }

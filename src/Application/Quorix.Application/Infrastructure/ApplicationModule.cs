@@ -135,6 +135,7 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<AgentNodes>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<Features.ClaimAgent.AgentClaimer>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ClaimVerifications>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<MarketVerifications>().AsSelf().InstancePerLifetimeScope();
         builder.Register(c => new Quorix.Markets.ClaimResolutionService(c.Resolve<Quorix.Markets.MarketRegistry>())).AsSelf().InstancePerLifetimeScope();
         builder.RegisterInstance(ResolutionOptions.Default).AsSelf().PreserveExistingDefaults();
     }

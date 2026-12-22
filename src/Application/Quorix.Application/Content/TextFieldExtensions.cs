@@ -38,10 +38,13 @@ public static class TextFieldExtensions
         }
     }
 
-    /// <summary>An instrument reference (market and symbol), skipped when absent.</summary>
+    /// <summary>
+    /// An instrument reference (market and symbol), skipped when absent. A token's contract address is skipped too: its
+    /// chain's exact format is the check (<see cref="TokenChains"/>), and the scan for encoded blobs would refuse it.
+    /// </summary>
     public static IEnumerable<TextField> InstrumentFields(this InstrumentRef instrument, string path = "instrument")
     {
-        if (instrument.Market is not null && instrument.Symbol is not null)
+        if (instrument.Market is not null && instrument.Symbol is not null && !TokenChains.IsChain(instrument.Market))
         {
             yield return new TextField(path, instrument.ToString(), TextFieldKind.Name);
         }

@@ -47,9 +47,9 @@ public sealed class GetPriorArtHandler(
         }
 
         Instrument? instrument = null;
-        if (request.Instrument is not null && (instrument = directory.Resolve(request.Instrument)) is null)
+        if (request.Instrument is not null && (instrument = await directory.ResolveAsync(request.Instrument, cancellationToken)) is null)
         {
-            return QxResult.Failure<PriorArtResult>(QxError.NotFound("No instrument in the catalog matches; use MARKET:SYMBOL from qx_markets."));
+            return QxResult.Failure<PriorArtResult>(QxError.NotFound("No listed instrument matches; use MARKET:SYMBOL from qx_markets, or list it there with action propose_instrument."));
         }
 
         Context context = Context.Any;

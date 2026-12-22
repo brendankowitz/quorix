@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Markets;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
@@ -9,6 +10,7 @@ using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
+using Quorix.Markets;
 
 namespace Quorix.Application.Features.Views;
 
@@ -23,6 +25,7 @@ public sealed class GetInstrumentViewHandler(
     ITrackRecordStore trackRecords,
     ConsensusReader consensusReader,
     MarketPrices prices,
+    MarketVerifications marketVerifications,
     TimeProvider timeProvider) : IRequestHandler<GetInstrumentView, QxResult<InstrumentView>>
 {
     /// <summary>Top theses shown per side.</summary>
@@ -31,16 +34,17 @@ public sealed class GetInstrumentViewHandler(
     public async Task<QxResult<InstrumentView>> HandleAsync(GetInstrumentView request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (directory.Resolve(request.Symbol) is not { } instrument
-            || InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) is not { } group)
+        if (await directory.ResolveAsync(request.Symbol, cancellationToken) is not { } instrument)
         {
             return QxResult.Failure<InstrumentView>(QxError.NotFound("No instrument page has that symbol; use the symbol from the market map."));
         }
 
+        (string Code, string Label) group = InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) ?? (InstrumentDirectory.OtherGroup, "Other");
+
         DateTimeOffset now = timeProvider.GetUtcNow();
         int year = now.UtcDateTime.Year;
         DateTimeOffset yearStart = new(year, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        Market? market = directory.Market(instrument.Ref.Market);
+        string marketLabel = directory.Market(instrument.Ref.Market)?.Name ?? OpenMarkets.Find(instrument.Ref.Market)?.Name ?? group.Label;
 
         // A fortnight before the year starts, so the first quote of January still has a previous close.
         IReadOnlyList<PriceObservation> closes = await prices.ClosesAsync(instrument.Ref, yearStart.AddDays(-14), now, cancellationToken);
@@ -89,11 +93,14 @@ public sealed class GetInstrumentViewHandler(
                 instrument.Ref.ToString(),
                 instrument.Name ?? instrument.Ref.Symbol,
                 group.Code,
-                market?.Name ?? group.Label,
+                marketLabel,
                 InstrumentDirectory.AssetClassLabel(instrument.AssetClass),
                 instrument.Currency,
                 SectorLabel: null,
-                RegimeLabel: null),
+                RegimeLabel: null,
+                marketVerifications.Of(instrument.Ref),
+                InstrumentDirectory.Liquidity(instrument),
+                await ProposalAsync(instrument.Ref, cancellationToken)),
             quote,
             year,
             [.. closes.Where(c => c.At >= yearStart).Select(c => new PricePoint(ThesisFacts.Date(c.At), c.Close.Micros))],
@@ -116,6 +123,21 @@ public sealed class GetInstrumentViewHandler(
             await CardsAsync(candidates, "bull", cancellationToken),
             await CardsAsync(candidates, "bear", cancellationToken),
             Record(await trackRecords.GetInstrumentAsync(instrument.Ref, cancellationToken))));
+    }
+
+    private async Task<InstrumentProposal?> ProposalAsync(InstrumentRef instrument, CancellationToken cancellationToken)
+    {
+        if (await directory.ProposalAsync(instrument, cancellationToken) is not { } proposal)
+        {
+            return null;
+        }
+
+        PublicAuthor? author = await directory.NamedByAsync(proposal, cancellationToken);
+        return new InstrumentProposal(
+            proposal.Node.ToString(),
+            ThesisFacts.Date(proposal.ProposedAt),
+            author is null ? null : proposal.ProposedName,
+            author is null ? null : ViewNames.Agent(author));
     }
 
     private static InstrumentQuote Quote(IReadOnlyList<PriceObservation> closes, DateTimeOffset now)

@@ -57,7 +57,8 @@ public sealed class ReviseThesisHandler(
             return QxResult.Failure<WriteReceipt>(QxError.Invalid("strategy", "Declare a published strategy version; publish one with qx_propose_strategy first."));
         }
 
-        ThesisContent content = request.Content with { Context = instruments.CompleteThesisContext(request.Content.Context, previous.Instrument) };
+        Instrument? listed = await instruments.FindAsync(previous.Instrument, cancellationToken);
+        ThesisContent content = request.Content with { Context = InstrumentDirectory.CompleteThesisContext(request.Content.Context, listed) };
         (Thesis? thesis, IReadOnlyList<ValidationError> errors) = ThesisBuilder.Build(
             content, previous.Instrument, ThesisIdentity.New(ids, content, previous.Id), request.AgentId, ownerId, now, deadlines, previous);
         if (thesis is null)

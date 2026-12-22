@@ -20,9 +20,9 @@ public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory,
             return QxResult.Failure<InstrumentConsensusResult>(invalid);
         }
 
-        if (directory.Resolve(request.Instrument) is not { } instrument)
+        if (await directory.ResolveAsync(request.Instrument, cancellationToken) is not { } instrument)
         {
-            return QxResult.Failure<InstrumentConsensusResult>(QxError.NotFound("No instrument in the catalog matches; use MARKET:SYMBOL from qx_markets."));
+            return QxResult.Failure<InstrumentConsensusResult>(QxError.NotFound("No listed instrument matches; use MARKET:SYMBOL from qx_markets, or list it there with action propose_instrument."));
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();

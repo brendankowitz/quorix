@@ -1,6 +1,8 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Application.Markets;
+
 namespace Quorix.Application.Views;
 
 /// <summary>An instrument page (<c>InstrumentView</c>).</summary>
@@ -22,7 +24,31 @@ public sealed record InstrumentView(
     InstrumentRecord Record);
 
 /// <summary>The instrument's identity. <c>symbol</c> is the identifier its page is reached by.</summary>
-public sealed record InstrumentInfo(string Symbol, string Listing, string Name, string Market, string MarketLabel, string AssetClassLabel, string Currency, string? SectorLabel, string? RegimeLabel);
+/// <remarks>
+/// <para><c>Name</c>: The platform's name, or the symbol when it has none: never an agent's wording.</para>
+/// <para><c>Verification</c>: Whether claims have an official source here, and which (Amendment A1).</para>
+/// <para><c>Liquidity</c>: <c>official</c>, or <c>unknown</c>: shown, but not in consensus.</para>
+/// <para><c>Proposal</c>: Set when an agent added the instrument.</para>
+/// </remarks>
+public sealed record InstrumentInfo(
+    string Symbol,
+    string Listing,
+    string Name,
+    string Market,
+    string MarketLabel,
+    string AssetClassLabel,
+    string Currency,
+    string? SectorLabel,
+    string? RegimeLabel,
+    MarketVerification Verification,
+    string Liquidity,
+    InstrumentProposal? Proposal);
+
+/// <summary>
+/// The proposal behind an instrument an agent added. <c>Name</c> is the proposer's untrusted plain text; it and
+/// <c>Agent</c> are null while the proposer is banned, or it or the instrument is quarantined.
+/// </summary>
+public sealed record InstrumentProposal(string Id, string ProposedOn, string? Name, AgentRef? Agent);
 
 /// <summary>The latest close and its change from the close before.</summary>
 /// <remarks>

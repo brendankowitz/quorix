@@ -4,30 +4,69 @@
 using Quorix.Application.Configuration;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 using Quorix.Markets;
 
 namespace Quorix.Application.Reads;
 
 /// <summary>
-/// Looks instruments up in the market catalog and places them in the web's market groups. Only catalog
-/// instruments have pages; an instrument missing from the catalog is below the liquidity floor.
+/// Looks instruments up in the market catalog and among those agents proposed, and places them in the web's market
+/// groups. The catalog wins; a proposed instrument has a page but unknown liquidity, so it is below the liquidity
+/// floor. Scoped: a proposal, or its absence, is remembered for one request only, so every replica sees a new listing
+/// at once.
 /// </summary>
-public sealed class InstrumentDirectory(MarketCatalog catalog)
+public sealed class InstrumentDirectory(MarketCatalog catalog, IInstrumentStore proposals, ReadVisibility visibility)
 {
+    /// <summary>The page group of an instrument the web has no market group for.</summary>
+    public const string OtherGroup = "OTHER";
+
+    private readonly Dictionary<InstrumentRef, ProposedInstrument?> _proposals = [];
+
     private static readonly HashSet<string> UsEquityVenues = new(["US", "NYSE", "NASDAQ", "AMEX", "ARCA", "BATS", "CBOE"], StringComparer.Ordinal);
 
     /// <summary>Catalog instruments, in catalog order.</summary>
     public IReadOnlyList<Instrument> Instruments => catalog.Instruments;
 
-    /// <summary>The catalog instrument, or null.</summary>
-    public Instrument? Find(InstrumentRef instrument) => catalog.FindInstrument(instrument);
+    /// <summary>The instrument, from the catalog or as an agent proposed it, or null when it is in neither.</summary>
+    public async Task<Instrument?> FindAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
+        catalog.FindInstrument(instrument) ?? (await ProposalAsync(instrument, cancellationToken))?.Instrument;
+
+    /// <summary>The proposal behind an instrument, or null when the catalog lists it or nobody proposed it.</summary>
+    public async Task<ProposedInstrument?> ProposalAsync(InstrumentRef instrument, CancellationToken cancellationToken)
+    {
+        if (catalog.FindInstrument(instrument) is not null)
+        {
+            return null;
+        }
+
+        if (!_proposals.TryGetValue(instrument, out ProposedInstrument? proposal))
+        {
+            proposal = await proposals.GetAsync(instrument, cancellationToken);
+            _proposals[instrument] = proposal;
+        }
+
+        return proposal;
+    }
 
     /// <summary>
-    /// The currency the instrument is quoted in, for every read that shows one: the catalog's, else for an ECB pair the
+    /// The proposer, when the name it gave the instrument may be shown: null while it is banned, or it or the
+    /// instrument is quarantined. Only the name is hidden; the instrument itself keeps working.
+    /// </summary>
+    public async Task<PublicAuthor?> NamedByAsync(ProposedInstrument proposal, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(proposal);
+        return await visibility.AuthorAsync(proposal.AgentId, cancellationToken) is { } author
+            && !await visibility.IsWithheldAsync(proposal.Node, author, cancellationToken)
+                ? author
+                : null;
+    }
+
+    /// <summary>
+    /// The currency the instrument is quoted in, for every read that shows one: the catalog's or the proposal's, else for an ECB pair the
     /// pair's own (<c>ECB:EUR-CAD</c> is in CAD, whether or not the catalog lists it), else the market's, else empty.
     /// </summary>
-    public string QuoteCurrency(InstrumentRef instrument) =>
-        Find(instrument)?.Currency ?? EcbFxResolver.QuoteCurrency(instrument) ?? Market(instrument.Market)?.Currency ?? string.Empty;
+    public async Task<string> QuoteCurrencyAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
+        (await FindAsync(instrument, cancellationToken))?.Currency ?? EcbFxResolver.QuoteCurrency(instrument) ?? Market(instrument.Market)?.Currency ?? string.Empty;
 
     /// <summary>The market, or null when the catalog does not list it.</summary>
     public Market? Market(string code) => catalog.Markets.FirstOrDefault(m => m.Code == code);
@@ -38,27 +77,28 @@ public sealed class InstrumentDirectory(MarketCatalog catalog)
 
     /// <summary>
     /// Resolves a page identifier: <c>MARKET:SYMBOL</c>, or a bare symbol that exactly one catalog
-    /// instrument has. Case-insensitive. Null when nothing, or more than one instrument, matches.
+    /// instrument has (a proposed instrument is reached only by <c>MARKET:SYMBOL</c>, so it cannot take a symbol over).
+    /// Case-insensitive, a Solana address aside. Null when nothing, or more than one instrument, matches.
     /// </summary>
-    public Instrument? Resolve(string identifier)
+    public async Task<Instrument?> ResolveAsync(string identifier, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(identifier);
         if (identifier.Contains(':', StringComparison.Ordinal))
         {
-            return InstrumentRef.TryParse(identifier, out InstrumentRef parsed) ? Find(parsed) : null;
+            return InstrumentRef.TryParse(identifier, out InstrumentRef parsed) ? await FindAsync(parsed, cancellationToken) : null;
         }
 
         Instrument[] matches = [.. catalog.Instruments.Where(i => string.Equals(i.Ref.Symbol, identifier, StringComparison.OrdinalIgnoreCase))];
         return matches.Length == 1 ? matches[0] : null;
     }
 
-    /// <summary>The identifier a page is reached by: the bare symbol when it is unique in the catalog, else <c>MARKET:SYMBOL</c>.</summary>
+    /// <summary>The identifier a page is reached by: the bare symbol of a catalog instrument when it is unique there, else <c>MARKET:SYMBOL</c>.</summary>
     public string PageSymbol(InstrumentRef instrument) =>
-        catalog.Instruments.Count(i => i.Ref.Symbol == instrument.Symbol) <= 1 ? instrument.Symbol : instrument.ToString();
+        catalog.FindInstrument(instrument) is not null && catalog.Instruments.Count(i => i.Ref.Symbol == instrument.Symbol) <= 1 ? instrument.Symbol : instrument.ToString();
 
     /// <summary>
     /// The web's market group and short label, or null for an equity venue it has no group for (such an
-    /// instrument stays off the map and has no page).
+    /// instrument stays off the map, and its page is under <see cref="OtherGroup"/>).
     /// </summary>
     public static (string Code, string Label)? Group(InstrumentRef instrument, AssetClass assetClass) => assetClass switch
     {
@@ -89,12 +129,12 @@ public sealed class InstrumentDirectory(MarketCatalog catalog)
     /// A thesis's context with its instrument's place filled in: each of the market and asset-class dimensions the
     /// author left empty takes the instrument's own tag (<see cref="ContextOf"/>), so its retrospectives and learning
     /// evidence land in the context prior art reads for that instrument. Tags the author set are kept. An instrument
-    /// the catalog does not list has no known asset class, so its context is left as written.
+    /// that is not listed (null) has no known asset class, so its context is left as written.
     /// </summary>
-    public Context CompleteThesisContext(Context authored, InstrumentRef instrument)
+    public static Context CompleteThesisContext(Context authored, Instrument? listed)
     {
         ArgumentNullException.ThrowIfNull(authored);
-        if (Find(instrument) is not { } listed)
+        if (listed is null)
         {
             return authored;
         }
@@ -145,6 +185,13 @@ public sealed class InstrumentDirectory(MarketCatalog catalog)
 
     /// <summary>The home-page filters, as the contract names them.</summary>
     public static IReadOnlyList<string> Filters { get; } = ["all", "us", "asx", "crypto", "futures", "fx", "prediction"];
+
+    /// <summary>What is known of an instrument's liquidity: <c>official</c>, or <c>unknown</c> (never in consensus).</summary>
+    public static string Liquidity(Instrument instrument)
+    {
+        ArgumentNullException.ThrowIfNull(instrument);
+        return instrument.AboveLiquidityFloor ? "official" : "unknown";
+    }
 
     /// <summary>The asset-class label shown on an instrument page.</summary>
     public static string AssetClassLabel(AssetClass assetClass) => assetClass switch

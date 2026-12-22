@@ -58,6 +58,7 @@ internal sealed class TestHost : IDisposable
         LearningEvidence = new InMemoryLearningEvidenceStore(jobs);
         Maintenance = new InMemoryMaintenanceStore(jobs);
         Feedback = new InMemoryFeedbackStore(jobs);
+        Instruments = new InMemoryInstrumentStore(jobs);
         OwnerCredentials = new InMemoryOwnerCredentialStore(jobs);
         Moderators = new InMemoryModeratorStore(jobs);
         Owners = new FakeOwnerStore(Agents);
@@ -93,6 +94,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(Log).As<ITransparencyLog>();
         builder.RegisterInstance(RulesAcknowledgements).As<IRulesAcknowledgementStore>();
         builder.RegisterInstance(Reports).As<IReportStore>();
+        builder.RegisterInstance(Instruments).As<IInstrumentStore>();
         builder.RegisterInstance(NetworkSanctions).As<INetworkSanctionStore>();
         builder.RegisterInstance(VisibilityOutbox).As<IVisibilityOutbox>();
         builder.RegisterInstance(Checkpoints).As<IJobCheckpointStore>();
@@ -181,6 +183,8 @@ internal sealed class TestHost : IDisposable
     public InMemoryMaintenanceStore Maintenance { get; }
 
     public InMemoryFeedbackStore Feedback { get; }
+
+    public InMemoryInstrumentStore Instruments { get; }
 
     public ILifetimeScope Root => _container;
 
