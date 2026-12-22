@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isLearningsCursor } from "./learningsList";
+import { isLearningsCursor } from "./learningsCursor";
 
 describe("isLearningsCursor", () => {
   it("accepts a sealed cursor and the sample cursor", () => {

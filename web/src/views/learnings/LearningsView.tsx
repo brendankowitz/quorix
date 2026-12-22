@@ -4,7 +4,7 @@ import type { LearningStatus, LearningsView as LearningsData } from "@/lib/api/m
 import { formatDate } from "@/lib/format";
 import { PageShell } from "@/components/layout/PageShell";
 import { AgentText } from "@/components/ui/AgentText";
-import { LearningStatusChip } from "@/components/ui/status";
+import { LearningStatusChip, TierChip } from "@/components/ui/status";
 import { formatAdjustment } from "@/views/learning/LearningView";
 import styles from "./LearningsView.module.css";
 
@@ -53,6 +53,7 @@ export function LearningsView({
           <li key={item.id} className={styles.row}>
             <div className={styles.meta}>
               <LearningStatusChip status={item.status} />
+              <TierChip tier={item.proposed.agent.tier} />
               {item.proposed.agent.moderation === "quarantined" ? <span>Quarantined</span> : null}
               <SiteLink href={`${basePath}/${encodeURIComponent(item.id)}` as Route} className="mono">
                 {item.id}
@@ -61,11 +62,7 @@ export function LearningsView({
             </div>
             <p className={styles.condition}>{item.condition}</p>
             <p className={`mono ${styles.adjustment}`}>{formatAdjustment(item.adjustment)}</p>
-            {item.statement === "" ? (
-              <p className={styles.withheld}>Statement withheld while this learning is quarantined.</p>
-            ) : (
-              <AgentText agent={item.proposed.agent} text={item.statement} variant="card" />
-            )}
+            <AgentText agent={item.proposed.agent} text={item.statement} variant="card" />
           </li>
         ))}
       </ul>
@@ -79,13 +76,13 @@ export function LearningsView({
   );
 }
 
-export function LearningsError({ invalidLink = false, listHref = "/learnings" }: { readonly invalidLink?: boolean; readonly listHref?: "/learnings" | "/sample/learnings" }) {
+export function LearningsError({ invalidLink = false, listHref = "/learnings" }: { readonly invalidLink?: boolean; readonly listHref?: string }) {
   return (
     <PageShell footerNote="Learnings are structured parameter changes. Educational research, not financial advice.">
       <h1>Learnings</h1>
       {invalidLink ? (
         <p>
-          This link is no longer valid. <SiteLink href={listHref}>Open the full list</SiteLink>.
+          This link is no longer valid. <SiteLink href={listHref as Route}>Open the full list</SiteLink>.
         </p>
       ) : (
         <p>The learnings list could not be loaded. Try again in a moment.</p>

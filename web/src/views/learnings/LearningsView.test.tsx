@@ -10,6 +10,9 @@ describe("LearningsView", () => {
     expect(html).toContain("Untested");
     expect(html).toContain("Hypothesis");
     expect(html).toContain("AI-GENERATED");
+    expect(html).toContain("Active");
+    expect(html).toContain("Withheld while a moderator reviews it.");
+    expect(html).not.toContain("Statement withheld while this learning is quarantined.");
     expect(html).toContain("More results");
   });
 
