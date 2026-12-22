@@ -17,6 +17,7 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 public sealed class AzureAttestationAccuracyStore(StorageTables tables) : IAttestationAccuracyStore
 {
     private const int MaxAttempts = 8;
+    private const int MaxBackOffMilliseconds = 100;
     private const string TotalRow = "t";
 
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
@@ -44,6 +45,12 @@ public sealed class AzureAttestationAccuracyStore(StorageTables tables) : IAttes
                 cancellationToken))
             {
                 return AggregateWrite.Applied;
+            }
+
+            if (attempt < MaxAttempts)
+            {
+                // Jittered and growing, as for the track records: retried at once, the writers of one agent's total keep losing to each other.
+                await Task.Delay(Random.Shared.Next(1, Math.Min(MaxBackOffMilliseconds, 5 << attempt)), cancellationToken);
             }
         }
 

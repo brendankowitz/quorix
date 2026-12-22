@@ -22,4 +22,18 @@ public sealed record AcceptedAttestation(QxId AgentId, int Entry)
 
     /// <summary>The withdrawal.</summary>
     public const int WithdrawalEntry = -1;
+
+    // Every whole number between these names a record; a kind of record added later takes the next number below.
+    private const int LowestEntry = WithdrawalEntry;
+    private const int HighestEntry = AttestationRecord.MaxCorrections;
+
+    /// <exception cref="ArgumentOutOfRangeException">The entry names no record.</exception>
+    public int Entry { get; init => field = Checked(value, nameof(Entry)); } = Checked(Entry, nameof(Entry));
+
+    private static int Checked(int entry, string name)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(entry, LowestEntry, name);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(entry, HighestEntry, name);
+        return entry;
+    }
 }

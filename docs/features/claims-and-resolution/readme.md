@@ -81,11 +81,14 @@ Everything about one claim is in one partition of `Attestations`, so a report an
 | `{agent}:w` | The withdrawal, insert-only |
 | `~s:{agent}` | Derived: the report's owner and stance, whether it counts, at which standing generation, and whether it is withdrawn |
 | `~o:{owner}` | Derived: how many of the owner's counted reports confirm and dispute |
-| `~n` | Derived: the counts (`pc`, `pd`), the number of reports, and whether an official result closed the claim |
+| `closed` | An official result closed the claim to new reports, insert-only; its presence is the closure |
+| `~n` | Derived: the counts (`pc`, `pd`), the number of reports, and a copy of the closure for one-read reads |
+
+Every write reads `closed` itself, so a claim stays closed when `~n` is lost or made again. A recount corrects every derived row: the owner, stance and withdrawal of `~s:{agent}` from the insert-only rows, then the tallies, the counts and the copy of the closure. Only the decision (whether the report counts, at which generation) is not in the history; the rebuild decides it again from the standing first.
 
 A correction or a withdrawal also replaces `~s:{agent}` under its ETag, in the same transaction as its own row. So of a correction and a withdrawal at the same moment, one is stored first and the other sees it: the withdrawal still lands after the correction, the correction is refused after the withdrawal. A correction must carry the next number.
 
-Accuracy is a contribution row per agent and claim plus a total per agent (`Aggregates`, partition `aa:{agent}`), changed in one transaction.
+Accuracy is a contribution row per agent and claim plus a total per agent (`Aggregates`, partition `aa:{agent}`), changed in one transaction. Both follow from rows the aggregates rebuild does not clear, the stored reports and official verdicts, so the rebuild clears the partition with the rest of the table. Nothing writes it yet; the part that does also computes it again in the rebuild.
 
 ## Accepted Limits
 
