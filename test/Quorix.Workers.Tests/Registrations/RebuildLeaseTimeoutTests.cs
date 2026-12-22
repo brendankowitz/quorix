@@ -37,6 +37,30 @@ public sealed partial class RebuildLeaseTimeoutTests
     }
 
     [Fact]
+    public void GivenTheDeployedResolveClaimsJob_WhenItsLeaseIsConfigured_ThenTheSharedMaintenanceLeaseOutlivesTheJobsReplicaTimeout()
+    {
+        // Arrange: the resolve-claims job holds the rebuild's lease, so it too must keep it until the platform stops it.
+        string bicep = File.ReadAllText(Path.Combine(RepositoryRoot(), "infra", "main.bicep"));
+        int timeoutSeconds = int.Parse(ResolveTimeoutVariable().Match(bicep).Groups[1].Value, CultureInfo.InvariantCulture);
+        string job = bicep[bicep.IndexOf("name: 'resolve-claims'", StringComparison.Ordinal)..];
+        job = job[..job.IndexOf('}', StringComparison.Ordinal)];
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Verification:Resolution:TimeoutSeconds"] = timeoutSeconds.ToString(CultureInfo.InvariantCulture) })
+            .Build();
+
+        // Act
+        Application.Configuration.ResolutionOptions configured = ApplicationServicesRegistration.ResolutionOptionsFrom(configuration);
+        Application.Configuration.ResolutionOptions unconfigured = ApplicationServicesRegistration.ResolutionOptionsFrom(new ConfigurationBuilder().Build());
+
+        // Assert
+        job.ShouldContain("timeoutSeconds: resolveClaimsTimeoutSeconds", Case.Sensitive, "the job's timeout is the shared value");
+        bicep.ShouldContain("name: 'Verification__Resolution__TimeoutSeconds'", Case.Sensitive, "and the workers are told it");
+        bicep.ShouldContain("value: string(resolveClaimsTimeoutSeconds)", Case.Sensitive);
+        configured.LeaseDuration.ShouldBeGreaterThan(TimeSpan.FromSeconds(timeoutSeconds));
+        unconfigured.LeaseDuration.ShouldBeGreaterThan(TimeSpan.FromSeconds(timeoutSeconds), "the default matches what is deployed");
+    }
+
+    [Fact]
     public void GivenANonPositiveTimeout_WhenTheLeaseIsConfigured_ThenTheHostRefusesIt() =>
         Should.Throw<InvalidOperationException>(() => ApplicationServicesRegistration.RebuildLimitsFrom(
             new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["AggregatesRebuild:TimeoutSeconds"] = "0" }).Build()));
@@ -56,4 +80,7 @@ public sealed partial class RebuildLeaseTimeoutTests
 
     [GeneratedRegex(@"^var aggregatesRebuildTimeoutSeconds = (\d+)\s*$", RegexOptions.Multiline)]
     private static partial Regex TimeoutVariable();
+
+    [GeneratedRegex(@"^var resolveClaimsTimeoutSeconds = (\d+)\s*$", RegexOptions.Multiline)]
+    private static partial Regex ResolveTimeoutVariable();
 }

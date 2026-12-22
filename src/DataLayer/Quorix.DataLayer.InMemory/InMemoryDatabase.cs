@@ -87,9 +87,13 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, SortedDictionary<int, (Thesis Thesis, ContentHash Hash)>> Theses { get; } = [];
 
-    internal Dictionary<VersionRef, PriceObservation> Entries { get; } = [];
+    internal Dictionary<VersionRef, StampedEntry> Entries { get; } = [];
+
+    internal Dictionary<VersionRef, string> Issuers { get; } = [];
 
     internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> Resolutions { get; } = [];
+
+    internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimCheck> ClaimChecks { get; } = [];
 
     /// <summary>When each verdict was first recorded, by <see cref="Clock"/>; a replay never moves it.</summary>
     internal Dictionary<(VersionRef Thesis, QxId Claim), DateTimeOffset> ResolutionListedAt { get; } = [];
@@ -122,7 +126,7 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<(NodeRef Target, QxId Agent), (Endorsement Endorsement, VersionToken Token)> Endorsements { get; } = [];
 
-    internal Dictionary<(string Market, DateOnly Day, QxId Claim), DueClaim> Due { get; } = [];
+    internal Dictionary<(string Market, DateOnly Day, string Key), DueClaim> Due { get; } = [];
 
     internal Dictionary<QxId, EnforcementAction> Enforcement { get; } = [];
 
@@ -145,8 +149,6 @@ public sealed class InMemoryDatabase
 
     /// <summary>The owner each credential ID hash was first stored for. Never removed: a credential ID stays its first owner's.</summary>
     internal Dictionary<ContentHash, QxId> OwnerCredentialIndex { get; } = [];
-
-    internal Dictionary<(QxId Owner, OwnerChange Change), DateTimeOffset> OwnerChanges { get; } = [];
 
     internal Dictionary<(QxId Owner, ContentHash Token), OwnerSession> OwnerSessions { get; } = [];
 

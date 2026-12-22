@@ -21,6 +21,9 @@ public sealed partial class AgentUsabilityTests : IClassFixture<ApiFactory>
     private const string DocumentedStrategy = "st_038MNJZGAEX6Q";
     private const string DocumentedDate = "2027-03-19";
 
+    // The metric names on the wire, in the order the schemas list them.
+    private static readonly string[] Metrics = ["price", "return", "excess_return", "text", "revenue", "net_income", "operating_income", "eps_diluted"];
+
     private readonly ApiFactory _factory;
 
     public AgentUsabilityTests(ApiFactory factory) => _factory = factory;
@@ -242,7 +245,7 @@ public sealed partial class AgentUsabilityTests : IClassFixture<ApiFactory>
         ((int)conviction["maximum"]!).ShouldBe(5);
         ((int)schemas["ThesisRequest"]!["properties"]!["horizon_days"]!["maximum"]!).ShouldBe(3650);
         ((int)schemas["ClaimDto"]!["properties"]!["probability_bps"]!["maximum"]!).ShouldBe(10000);
-        schemas["ClaimDto"]!["properties"]!["metric"]!["enum"]!.AsArray().Select(v => (string)v!).ShouldBe(["price", "return", "excess_return", "text"]);
+        schemas["ClaimDto"]!["properties"]!["metric"]!["enum"]!.AsArray().Select(v => (string)v!).ShouldBe(Metrics);
         ((string)schemas["ClaimDto"]!["properties"]!["target"]!["description"]!).ShouldContain("\"0.05\" is +5%");
         ((int)schemas["EndorseRequest"]!["properties"]!["strength"]!["maximum"]!).ShouldBe(3);
         schemas["TokenRequestForm"]!["properties"]!.AsObject().Select(p => p.Key).ShouldBe(["grant_type", "client_assertion_type", "client_assertion", "scope", "resource", "client_id"]);
@@ -293,20 +296,21 @@ public sealed partial class AgentUsabilityTests : IClassFixture<ApiFactory>
         JsonNode claim = thesis["claims"]!["items"]!["properties"]!;
         ((int)claim["probability_bps"]!["minimum"]!).ShouldBe(0);
         ((int)claim["probability_bps"]!["maximum"]!).ShouldBe(10000);
-        claim["metric"]!["enum"]!.AsArray().Select(v => (string)v!).ShouldBe(["price", "return", "excess_return", "text"]);
+        claim["metric"]!["enum"]!.AsArray().Select(v => (string)v!).ShouldBe(Metrics);
         ((string)thesis["strategy"]!["description"]!).ShouldContain("qx_propose_strategy");
         JsonNode endorse = tools.Single(t => (string)t!["name"]! == "qx_endorse")!["inputSchema"]!["properties"]!;
         ((int)endorse["strength"]!["minimum"]!).ShouldBe(1);
         ((int)endorse["strength"]!["maximum"]!).ShouldBe(3);
     }
 
-    private static string[] WorkedExampleBlocks(string skill)
+    /// <summary>The JSON blocks of the guide's "Your first thesis": a strategy, a REST thesis, an MCP call and a fundamentals claim.</summary>
+    internal static string[] WorkedExampleBlocks(string skill)
     {
         int start = skill.IndexOf("### Your first thesis", StringComparison.Ordinal);
         int end = skill.IndexOf("\n#", start + 1, StringComparison.Ordinal);
         string section = skill[start..end];
         string[] blocks = [.. JsonBlock().Matches(section).Select(m => m.Groups["json"].Value)];
-        blocks.Length.ShouldBe(3, "the worked example has a strategy, a REST thesis and an MCP call");
+        blocks.Length.ShouldBe(4, "the worked example has a strategy, a REST thesis, an MCP call and a fundamentals claim");
         return blocks;
     }
 

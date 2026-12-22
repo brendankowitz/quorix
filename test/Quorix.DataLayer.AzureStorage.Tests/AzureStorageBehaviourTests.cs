@@ -13,7 +13,9 @@ using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Network;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
 
 namespace Quorix.DataLayer.AzureStorage.Tests;
 
@@ -117,6 +119,37 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await Should.ThrowAsync<ArgumentException>(() => store.PublishAsync(thesis, Samples.Hash("big"), Ct));
 
         (await RowKeysAsync(fixture.Tables.Theses, StorageKeys.ObjectPartition(thesis.Id))).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnEntryRowWrittenBeforeItsSourceWasRecorded_WhenRead_ThenItNamesNoSource()
+    {
+        // Rows from before entries recorded their source hold only the time and the close.
+        AzureThesisStore store = new(fixture.Tables);
+        VersionRef thesis = new(Samples.NewId(), 1);
+        await fixture.Tables.Theses.AddEntityAsync(
+            new TableEntity(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.EntryRow(thesis.Version)) { ["at"] = Samples.Now.UtcTicks, ["c"] = 61_250_000L },
+            Ct);
+
+        StampedEntry read = (await store.GetEntryAsync(thesis, Ct)).ShouldNotBeNull();
+
+        read.ShouldBe(new StampedEntry(new PriceObservation(Samples.Now, new Price(61_250_000)), null));
+    }
+
+    [Fact]
+    public async Task GivenAClaimCheckWrittenBeforeItsSourceWasRecorded_WhenRead_ThenItNamesNoSource()
+    {
+        // Rows from before checks recorded their source hold only the claim, the result and the time.
+        AzureThesisStore store = new(fixture.Tables);
+        VersionRef thesis = new(Samples.NewId(), 1);
+        QxId claim = Samples.NewId();
+        await fixture.Tables.Theses.AddEntityAsync(
+            new TableEntity(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.CheckRow(thesis.Version, claim)) { ["c"] = claim.ToString(), ["r"] = (int)ClaimCheckResult.NotCovered, ["t"] = Samples.Now.UtcTicks },
+            Ct);
+
+        ClaimCheck read = (await store.GetClaimChecksAsync(thesis, Ct)).ShouldHaveSingleItem();
+
+        read.ShouldBe(new ClaimCheck(claim, ClaimCheckResult.NotCovered, Samples.Now, null));
     }
 
     [Fact]

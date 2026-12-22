@@ -20,6 +20,7 @@ using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 using Quorix.Domain.Units;
+using Quorix.Markets;
 using Quorix.Scoring.Learnings;
 
 namespace Quorix.Application.Tests.Features.AgentReads;
@@ -361,7 +362,7 @@ public sealed class AgentReadTests
         Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
         host.Time.Advance(TimeSpan.FromDays(1));
         DigestResult before = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
-        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, thesis.PublishedAt.AddHours(1), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, thesis.PublishedAt.AddHours(1), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
         host.Time.Advance(GetDigestHandler.SettleTime);
 
         // Act
@@ -602,7 +603,7 @@ public sealed class AgentReadTests
         (QxId author, NodeRef thesis) = await PublishAsync(host);
         Thesis original = (await host.Theses.GetAsync(thesis.Id, 1, TestContext.Current.CancellationToken))!;
         await host.Theses.PublishAsync(original with { Version = 2, Claims = [] }, Quorix.Domain.Identifiers.ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
-        await host.RecordResolutionAsync(new ClaimResolution(original.Claims[0].Id, original.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), TestContext.Current.CancellationToken);
+        await host.RecordResolutionAsync(new ClaimResolution(original.Claims[0].Id, original.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), TestContext.Current.CancellationToken);
         host.Time.Advance(GetDigestHandler.SettleTime);
 
         // Act
@@ -625,7 +626,7 @@ public sealed class AgentReadTests
         DateTimeOffset asOf = host.Time.GetUtcNow();
         foreach (Claim claim in stored.Claims)
         {
-            await host.RecordResolutionAsync(new ClaimResolution(claim.Id, stored.Ref, Verdict.Rejected, asOf, null, null), TestContext.Current.CancellationToken);
+            await host.RecordResolutionAsync(new ClaimResolution(claim.Id, stored.Ref, Verdict.Rejected, asOf, null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), TestContext.Current.CancellationToken);
         }
 
         host.Time.Advance(GetDigestHandler.SettleTime);
@@ -655,8 +656,8 @@ public sealed class AgentReadTests
         (QxId author, NodeRef thesis) = await PublishAsync(host, TestHost.MetricClaim(DateOnly.FromDateTime(TestHost.Start.UtcDateTime).AddDays(10)), TestHost.MetricClaim(DateOnly.FromDateTime(TestHost.Start.UtcDateTime).AddDays(12)));
         Thesis stored = (await host.Theses.GetAsync(thesis.Id, 1, ct))!;
         DateTimeOffset now = host.Time.GetUtcNow();
-        await host.RecordResolutionAsync(new ClaimResolution(stored.Claims[0].Id, stored.Ref, Verdict.Rejected, now - TimeSpan.FromHours(2), null, null), ct);
-        await host.RecordResolutionAsync(new ClaimResolution(stored.Claims[1].Id, stored.Ref, Verdict.Supported, now - TimeSpan.FromHours(1), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(stored.Claims[0].Id, stored.Ref, Verdict.Rejected, now - TimeSpan.FromHours(2), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(stored.Claims[1].Id, stored.Ref, Verdict.Supported, now - TimeSpan.FromHours(1), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
         host.Time.Advance(GetDigestHandler.SettleTime);
 
         // Act
@@ -965,6 +966,53 @@ public sealed class AgentReadTests
         nyse.NextCloses.ShouldBeInOrder();
         nyse.NextCloses[0].ShouldBeGreaterThan(TestHost.Start);
         unknown.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+    }
+
+    [Fact]
+    public async Task GivenMarketsResolvedByFundamentalsOrByRatesInSeveralCurrencies_WhenMarketsAreRead_ThenEachSaysWhichMetricsAreScoredAndInWhatCurrencyEachInstrumentIsQuoted()
+    {
+        // Arrange: NYSE has EDGAR-like fundamentals but no price source; the ECB rates are priced; crypto has no source.
+        MarketRegistry registry = new(
+        [
+            new UsEquityResolver(UsEquityResolver.Nyse, null, new RevenueOnlyFundamentals()),
+            new EcbFxResolver(new InMemoryPriceSource("ecb-test", new PriceLicence(Display: false, Derived: true))),
+            new CryptoSpotResolver(null),
+        ]);
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(DefaultMarketCatalog.Create());
+            b.RegisterInstance(registry);
+        });
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        IReadOnlyList<MarketInfo> markets = (await host.SendAsync(new GetMarkets(reader, null, null))).Value.Markets;
+
+        // Assert
+        MarketInfo nyse = markets.Single(m => m.Code == "NYSE");
+        nyse.Scored.ShouldBeTrue("EDGAR's verdicts count although no price source is licensed");
+        nyse.ScoredMetrics.ShouldBe(["revenue"]);
+        nyse.Currency.ShouldBe("USD");
+        MarketInfo ecb = markets.Single(m => m.Code == "ECB");
+        ecb.ScoredMetrics.ShouldBe([ClaimMetrics.Price, ClaimMetrics.Return]);
+        ecb.Currency.ShouldBeNull("EUR-USD is quoted in dollars, EUR-JPY in yen");
+        ecb.Listed.Single(i => i.Symbol == "EUR-JPY").Currency.ShouldBe("JPY");
+        ecb.Listed.Single(i => i.Symbol == "EUR-USD").Currency.ShouldBe("USD");
+        MarketInfo crypto = markets.Single(m => m.Code == "CRYPTO");
+        (crypto.Scored, crypto.ScoredMetrics.Count).ShouldBe((false, 0));
+    }
+
+    private sealed class RevenueOnlyFundamentals : IFundamentalsSource
+    {
+        public DataSource Source { get; } = new("revenue-only", "Revenue only", "Source: revenue only.");
+
+        public bool Enabled => true;
+
+        public bool Supports(string metric) => metric == FundamentalsMetrics.Revenue;
+
+        public Task<string?> IdentifyAsync(InstrumentRef instrument, DateTimeOffset notBefore, CancellationToken cancellationToken) => throw new InvalidOperationException("Listing markets never asks a source.");
+
+        public Task<FundamentalsReading?> ReadAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken) => throw new InvalidOperationException("Listing markets never asks a source.");
     }
 
     [Fact]

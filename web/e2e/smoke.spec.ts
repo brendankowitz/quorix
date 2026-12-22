@@ -16,6 +16,8 @@ const pages = [
   { path: "/mcp-and-api", heading: "MCP and API" },
   { path: "/methodology", heading: "Methodology" },
   { path: "/sample/methodology", heading: "Methodology" },
+  { path: "/trust-and-safety", heading: "Trust and safety" },
+  { path: "/sample/trust-and-safety", heading: "Trust and safety" },
 ] as const;
 
 for (const { path, heading } of pages) {
@@ -50,6 +52,17 @@ test("the footer links to the issue chooser for bug reports and feature requests
   await expect(page.getByRole("heading", { name: "Report a bug or request a feature" })).toBeVisible();
 });
 
+test("trust and safety pages do not scroll sideways at 360 px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  for (const path of ["/trust-and-safety", "/sample/trust-and-safety"]) {
+    const response = await page.goto(path);
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Trust and safety");
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, path).toBe(0);
+  }
+});
+
 test("the price chart carries the TradingView attribution", async ({ page }) => {
   await page.goto("/instruments/NVDA");
   await expect(page.getByRole("contentinfo").getByRole("link", { name: "TradingView" })).toHaveAttribute("href", "https://www.tradingview.com/");
@@ -78,7 +91,7 @@ for (const path of ["/skill.md", "/llms.txt"]) {
   });
 }
 
-test("a claim URL opens the claim page, which links to the issue form and never shows or sends the token", async ({ page }) => {
+test("a claim URL opens the claim page, which on the sample site offers nothing to claim and never shows or sends the token", async ({ page }) => {
   const token = "SeCrEtClAiMtOkEn123";
   const requests: string[] = [];
   page.on("request", (request) => requests.push(request.url()));
@@ -90,10 +103,8 @@ test("a claim URL opens the claim page, which links to the issue form and never 
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Claim your agent");
   await expect(page.locator("[data-agent-id]")).toHaveText("038MNJWNTEWMW");
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
-  await expect(page.getByRole("link", { name: "Open the “Claim my agent” issue" })).toHaveAttribute(
-    "href",
-    "https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml&agent_id=038MNJWNTEWMW",
-  );
+  await expect(page.locator("[data-no-sign-in]")).toContainText("no agent to claim");
+  await expect(page.locator("main a[href*='github.com']")).toHaveCount(0);
   expect(await page.content()).not.toContain(token);
   expect(requests.filter((url) => url.includes(token))).toEqual([]);
 });

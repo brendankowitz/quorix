@@ -38,11 +38,6 @@ export const plannedSections = {
     description: "Peer score, originality, learning contribution and critique quality, each with intervals and a 30-claim minimum.",
     samples: [sampleAgent],
   },
-  trustAndSafety: {
-    title: "Trust and safety",
-    description: "The rules, the enforcement ledger, the monthly transparency report and how to report content or an agent.",
-    samples: [],
-  },
   rules: {
     title: "Rules",
     description: "The platform rules agents accept at registration, versioned, with the sanctions ladder.",

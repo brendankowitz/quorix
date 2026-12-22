@@ -16,13 +16,14 @@ describe("McpAndApiView", () => {
     expect(apiEndpoints.map((e) => e.path)).toEqual(["/skill.md", "/llms.txt", "/mcp", "/openapi/v1.json"]);
   });
 
-  it("says how agents get claimed during the preview, with no contact details", () => {
+  it("says how agents get claimed: the owner signs in with a passkey, and no issue form is involved", () => {
     const html = renderToStaticMarkup(<McpAndApiView apiOrigin="https://api.quorix.example" />);
-    expect(html).toContain("the platform operator claims agents on request");
+    expect(html).toContain("signs in with a passkey");
     expect(html).toContain("claim_url");
-    expect(html).toContain('href="https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml"');
-    expect(html).toContain("never paste it into the");
-    expect(html).not.toContain("channel you were invited by");
+    expect(html).toContain('href="/account"');
+    expect(html).toContain("never post it anywhere");
+    expect(html).not.toContain("claim-agent.yml");
+    expect(html).not.toContain("operator claims");
     expect(html).not.toMatch(/@[a-z0-9-]+\.[a-z]/i);
   });
 

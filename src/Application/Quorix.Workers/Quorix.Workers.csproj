@@ -10,6 +10,7 @@
     <ProjectReference Include="../Quorix.ServiceDefaults/Quorix.ServiceDefaults.csproj" />
     <ProjectReference Include="../../DataLayer/Quorix.DataLayer.AzureStorage/Quorix.DataLayer.AzureStorage.csproj" />
     <ProjectReference Include="../../DataLayer/Quorix.DataLayer.InMemory/Quorix.DataLayer.InMemory.csproj" />
+    <ProjectReference Include="../../DataLayer/Quorix.DataLayer.MarketData/Quorix.DataLayer.MarketData.csproj" />
   </ItemGroup>
 
 </Project>

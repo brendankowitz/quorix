@@ -66,6 +66,14 @@
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
   </ItemGroup>
 
+  <!--
+    Aspire.Hosting 17.0.2 is the latest Aspire release and still depends on YamlDotNet 18.1.0,
+    which has GHSA-r5w3-c3gf-w53h. Pin the fixed YamlDotNet until an Aspire release depends on 18.1.2 or later.
+  -->
+  <ItemGroup>
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
+  </ItemGroup>
+
   <!-- Aspire. All Aspire packages share one version. -->
   <ItemGroup>
     <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.2" />

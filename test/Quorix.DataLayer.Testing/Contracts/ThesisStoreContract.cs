@@ -200,11 +200,11 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     {
         // Arrange
         VersionRef thesis = new(Samples.NewId(), 1);
-        PriceObservation first = new(Samples.Now, Price.FromDecimal(61.25m));
-        PriceObservation second = new(Samples.Now.AddDays(1), Price.FromDecimal(70m));
+        StampedEntry first = new(new PriceObservation(Samples.Now, Price.FromDecimal(61.25m)), "ecb-fx");
+        StampedEntry second = new(new PriceObservation(Samples.Now.AddDays(1), Price.FromDecimal(70m)), "other");
 
         // Act
-        PriceObservation? before = await Store.GetEntryAsync(thesis, Ct);
+        StampedEntry? before = await Store.GetEntryAsync(thesis, Ct);
         bool stamped = await Store.TryStampEntryAsync(thesis, first, Ct);
         bool restamped = await Store.TryStampEntryAsync(thesis, second, Ct);
 
@@ -216,14 +216,33 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenAnIssuerBound_WhenBoundAgain_ThenTheFirstIssuerIsKeptForThatVersionOnly()
+    {
+        // Arrange
+        VersionRef thesis = new(Samples.NewId(), 1);
+
+        // Act
+        string? before = await Store.GetIssuerAsync(thesis, Ct);
+        bool bound = await Store.TryBindIssuerAsync(thesis, "CIK0000021344", Ct);
+        bool rebound = await Store.TryBindIssuerAsync(thesis, "CIK0000320193", Ct);
+
+        // Assert
+        before.ShouldBeNull();
+        bound.ShouldBeTrue();
+        rebound.ShouldBeFalse();
+        (await Store.GetIssuerAsync(thesis, Ct)).ShouldBe("CIK0000021344");
+        (await Store.GetIssuerAsync(thesis with { Version = 2 }, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
     public async Task GivenVerdictRecorded_WhenRecordedAgain_ThenTheFirstVerdictIsKept()
     {
         // Arrange
         Thesis thesis = Samples.Thesis();
         await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
-        ClaimResolution supported = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(5), Price.FromDecimal(61m), MetricValue.FromDecimal(73m));
+        ClaimResolution supported = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(5), Price.FromDecimal(61m), MetricValue.FromDecimal(73m), ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
         ClaimResolution rejected = supported with { Verdict = Verdict.Rejected, Observed = null };
-        ClaimResolution other = new(thesis.Claims[1].Id, thesis.Ref, Verdict.Inconclusive, Samples.Now.AddDays(6), null, null);
+        ClaimResolution other = new(thesis.Claims[1].Id, thesis.Ref, Verdict.Inconclusive, Samples.Now.AddDays(6), null, null, ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
 
         // Act
         bool first = await Store.TryRecordResolutionAsync(supported, Ct);
@@ -238,6 +257,28 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenClaimChecks_WhenRecordedAgain_ThenTheLatestOfEachClaimIsReadAndOtherRowsAreUnaffected()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        ClaimCheck first = new(thesis.Claims[0].Id, ClaimCheckResult.AwaitingData, Samples.Now);
+        ClaimCheck latest = new(thesis.Claims[0].Id, ClaimCheckResult.NotCovered, Samples.Now.AddDays(1), "sec-edgar");
+        ClaimCheck other = new(thesis.Claims[1].Id, ClaimCheckResult.AwaitingData, Samples.Now.AddDays(1));
+
+        // Act
+        await Store.RecordClaimCheckAsync(thesis.Ref, first, Ct);
+        await Store.RecordClaimCheckAsync(thesis.Ref, latest, Ct);
+        await Store.RecordClaimCheckAsync(thesis.Ref, other, Ct);
+
+        // Assert
+        (await Store.GetClaimChecksAsync(thesis.Ref, Ct)).OrderBy(c => c.ClaimId).ShouldBe(new[] { latest, other }.OrderBy(c => c.ClaimId));
+        (await Store.GetClaimChecksAsync(new VersionRef(thesis.Id, 2), Ct)).ShouldBeEmpty();
+        (await Store.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
+        (await Store.GetAsync(thesis.Id, 1, Ct)).ShouldBeEquivalentJson<Thesis?>(thesis);
+    }
+
+    [Fact]
     public async Task GivenVerdictsOnSeveralVersions_WhenReadFromAVersion_ThenThoseVersionsVerdictsComeBackInVersionOrderAndNoOtherThesis()
     {
         // Arrange
@@ -247,10 +288,10 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         await Store.PublishAsync(v1, Samples.Hash("v1"), Ct);
         await Store.PublishAsync(v2, Samples.Hash("v2"), Ct);
         await Store.PublishAsync(other, Samples.Hash("other"), Ct);
-        ClaimResolution first = new(v1.Claims[0].Id, v1.Ref, Verdict.Rejected, Samples.Now.AddDays(5), Price.FromDecimal(61m), MetricValue.FromDecimal(58m));
-        ClaimResolution kill = new(v1.Claims[1].Id, v1.Ref, Verdict.Supported, Samples.Now.AddDays(5), null, null);
-        ClaimResolution second = new(v2.Claims[0].Id, v2.Ref, Verdict.Supported, Samples.Now.AddDays(9), null, MetricValue.FromDecimal(73m));
-        ClaimResolution unrelated = new(other.Claims[0].Id, other.Ref, Verdict.Supported, Samples.Now.AddDays(9), null, null);
+        ClaimResolution first = new(v1.Claims[0].Id, v1.Ref, Verdict.Rejected, Samples.Now.AddDays(5), Price.FromDecimal(61m), MetricValue.FromDecimal(58m), ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
+        ClaimResolution kill = new(v1.Claims[1].Id, v1.Ref, Verdict.Supported, Samples.Now.AddDays(5), null, null, ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
+        ClaimResolution second = new(v2.Claims[0].Id, v2.Ref, Verdict.Supported, Samples.Now.AddDays(9), null, MetricValue.FromDecimal(73m), ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
+        ClaimResolution unrelated = new(other.Claims[0].Id, other.Ref, Verdict.Supported, Samples.Now.AddDays(9), null, null, ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
         foreach (ClaimResolution resolution in new[] { second, first, kill, unrelated })
         {
             await Store.TryRecordResolutionAsync(resolution, Ct);
@@ -275,8 +316,8 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         // Arrange
         Thesis thesis = Samples.Thesis();
         await Store.PublishAsync(thesis, Samples.Hash("t"), Ct);
-        ClaimResolution early = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(5), null, null);
-        ClaimResolution late = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, Samples.Now.AddDays(5), null, null);
+        ClaimResolution early = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(5), null, null, ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
+        ClaimResolution late = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, Samples.Now.AddDays(5), null, null, ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
         await Store.TryRecordResolutionAsync(early, Ct);
         DateTimeOffset first = (await Store.GetResolutionsFromAsync(thesis.Id, 1, Ct)).ShouldHaveSingleItem().ListedAt;
         await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
@@ -295,7 +336,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     public async Task GivenPendingVerdict_WhenRecorded_ThenItIsRefused()
     {
         // Arrange
-        ClaimResolution pending = new(Samples.NewId(), new VersionRef(Samples.NewId(), 1), Verdict.Pending, Samples.Now, null, null);
+        ClaimResolution pending = new(Samples.NewId(), new VersionRef(Samples.NewId(), 1), Verdict.Pending, Samples.Now, null, null, ClaimVerification.Unverified);
 
         // Act
         Func<Task> record = () => Store.TryRecordResolutionAsync(pending, Ct);
@@ -319,7 +360,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         }
 
         await Store.RecordExitAsync(exited.Ref, Samples.Now.AddDays(5), Ct);
-        await Store.TryRecordResolutionAsync(new ClaimResolution(killed.KillCriteria.Single().Id, killed.Ref, Verdict.Supported, Samples.Now.AddDays(10), null, null), Ct);
+        await Store.TryRecordResolutionAsync(new ClaimResolution(killed.KillCriteria.Single().Id, killed.Ref, Verdict.Supported, Samples.Now.AddDays(10), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
         DateTimeOffset asOf = Samples.Now.AddDays(45);
 
         // Act
@@ -365,7 +406,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         Page<RetrospectiveDue> page = await Store.ListAwaitingRetrospectiveAsync(agent, asOf, 1, null, Ct);
         List<RetrospectiveDue> readerA = [.. page.Items];
         RetrospectiveDue killed = new(moved.Ref, RetroTrigger.KillCriterionMet, Samples.Now.AddDays(5));
-        await Store.TryRecordResolutionAsync(new ClaimResolution(moved.KillCriteria.Single().Id, moved.Ref, Verdict.Supported, killed.OwedSince, null, null), Ct);
+        await Store.TryRecordResolutionAsync(new ClaimResolution(moved.KillCriteria.Single().Id, moved.Ref, Verdict.Supported, killed.OwedSince, null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
         IReadOnlyList<RetrospectiveDue> readerB = await Store.AllAwaitingAsync(agent, asOf, Ct);
 
         // Act
@@ -487,8 +528,8 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
         Claim kill = thesis.KillCriteria.Single();
         DateTimeOffset killedAt = Samples.Now.AddDays(10);
-        await Store.TryRecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(2), null, null), Ct);
-        await Store.TryRecordResolutionAsync(new ClaimResolution(kill.Id, thesis.Ref, Verdict.Supported, killedAt, null, null), Ct);
+        await Store.TryRecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(2), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
+        await Store.TryRecordResolutionAsync(new ClaimResolution(kill.Id, thesis.Ref, Verdict.Supported, killedAt, null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
 
         // Act
         IReadOnlyList<RetrospectiveDue> beforeKill = await Store.AllAwaitingAsync(thesis.AgentId, killedAt.AddTicks(-1), Ct);
@@ -507,7 +548,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         // Arrange
         Thesis thesis = Samples.Thesis();
         await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
-        await Store.TryRecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, Samples.Now.AddDays(10), null, null), Ct);
+        await Store.TryRecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, Samples.Now.AddDays(10), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
 
         // Act
         IReadOnlyList<RetrospectiveDue> due = await Store.AllAwaitingAsync(thesis.AgentId, Samples.Now.AddDays(20), Ct);
@@ -542,7 +583,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         DateTimeOffset exitedAt = Samples.Now.AddDays(5);
         await Store.RecordExitAsync(thesis.Ref, exitedAt, Ct);
         await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
-        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null);
+        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null, ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
         await Store.TryRecordResolutionAsync(kill, Ct);
         IReadOnlyList<RetrospectiveTrigger> projected = await Store.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct);
         await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
@@ -596,7 +637,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
 
         // Act
         await Store.RecordExitAsync(thesis.Ref, Samples.Now.AddDays(5), Ct);
-        await Store.TryRecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null), Ct);
+        await Store.TryRecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
 
         // Assert
         (await Store.ListRetrospectiveTriggersAsync(thesis.Id, 1, Ct)).Select(t => t.Trigger).ShouldBe([RetroTrigger.Expiry]);

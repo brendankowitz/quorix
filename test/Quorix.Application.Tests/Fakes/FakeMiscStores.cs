@@ -6,10 +6,11 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Fakes;
 
+// Keyed as the real stores are (market, date, row key): an add replaces the row with the same key.
 internal sealed class FakeDueClaimStore : IDueClaimStore
 {
     private readonly Lock _gate = new();
-    private readonly HashSet<DueClaim> _due = [];
+    private readonly List<DueClaim> _due = [];
 
     public IReadOnlyCollection<DueClaim> All { get { lock (_gate) { return [.. _due]; } } }
 
@@ -17,22 +18,66 @@ internal sealed class FakeDueClaimStore : IDueClaimStore
     {
         lock (_gate)
         {
-            _due.Add(due);
+            int at = _due.FindIndex(d => SameRow(d, due));
+            if (at >= 0)
+            {
+                _due[at] = due;
+            }
+            else
+            {
+                _due.Add(due);
+            }
+
             return Task.CompletedTask;
         }
     }
 
-    public Task<Page<DueClaim>> ListAsync(string market, DateOnly day, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<DueClaim>([.. All.Where(d => d.Market == market && d.Date == day)], null));
+    /// <summary>Called before each list request, with the market and the first day not listed; a test can move the clock here.</summary>
+    public Action<string, DateOnly>? OnList { get; set; }
 
-    public Task RemoveAsync(string market, DateOnly day, QxId claimId, CancellationToken cancellationToken)
+    /// <summary>When true, every list request answers with an empty page that still carries a continuation, as Azure may.</summary>
+    public bool EmptyPages { get; set; }
+
+    /// <summary>Markets whose every list request answers as <see cref="EmptyPages"/> does.</summary>
+    public HashSet<string> EmptyPagesIn { get; } = [];
+
+    public Task<Page<DueClaim>> ListAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        List(market, before, watches: false, limit, continuationToken);
+
+    public Task<Page<DueClaim>> ListWatchesAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        List(market, before, watches: true, limit, continuationToken);
+
+    // Pages of at most limit rows, as the real stores give: the continuation is the last row's position (day, then
+    // key), so a row removed or added behind it never shifts the next page.
+    private Task<Page<DueClaim>> List(string market, DateOnly before, bool watches, int limit, string? continuationToken)
+    {
+        OnList?.Invoke(market, before);
+        if (EmptyPages || EmptyPagesIn.Contains(market))
+        {
+            return Task.FromResult(new Page<DueClaim>([], "more"));
+        }
+
+        DueClaim[] rows = [.. All.Where(d => d.Market == market && d.Date < before && d.Watches == watches)
+            .Select(d => (Position: Position(d), Row: d))
+            .Where(d => continuationToken is null || string.CompareOrdinal(d.Position, continuationToken) > 0)
+            .OrderBy(d => d.Position, StringComparer.Ordinal)
+            .Select(d => d.Row)];
+        DueClaim[] page = rows[..Math.Min(limit, rows.Length)];
+        return Task.FromResult(new Page<DueClaim>(page, rows.Length > limit ? Position(page[^1]) : null));
+    }
+
+    private static string Position(DueClaim row) => row.Date.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) + "\n" + row.Key;
+
+    public Task RemoveAsync(DueClaim due, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
-            _due.RemoveWhere(d => d.Market == market && d.Date == day && d.ClaimId == claimId);
+            _due.RemoveAll(d => SameRow(d, due));
             return Task.CompletedTask;
         }
     }
+
+    private static bool SameRow(DueClaim a, DueClaim b) => a.Market == b.Market && a.Date == b.Date && a.Key == b.Key;
 }
 
 internal sealed class FakeAcceptedQueue : IAcceptedQueue

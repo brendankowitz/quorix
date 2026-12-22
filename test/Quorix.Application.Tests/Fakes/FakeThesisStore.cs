@@ -14,8 +14,9 @@ internal sealed class FakeThesisStore : IThesisStore
     private readonly Dictionary<QxId, DateTimeOffset> _listedAt = [];
     private int _versionReads;
     private readonly Dictionary<VersionRef, (Thesis Thesis, ContentHash Hash)> _versions = [];
-    private readonly Dictionary<VersionRef, PriceObservation> _entries = [];
+    private readonly Dictionary<VersionRef, StampedEntry> _entries = [];
     private readonly Dictionary<QxId, ClaimResolution> _resolutions = [];
+    private readonly Dictionary<(VersionRef Thesis, QxId Claim), ClaimCheck> _checks = [];
     private readonly Dictionary<VersionRef, DateTimeOffset> _exits = [];
 
     /// <summary>
@@ -77,8 +78,16 @@ internal sealed class FakeThesisStore : IThesisStore
 
     private int _homeReads;
 
+    /// <summary>When set and true for a thesis, reading it fails as a malformed stored thesis would.</summary>
+    public Func<QxId, bool>? FailReadingThesis { get; set; }
+
     public Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {
+        if (FailReadingThesis?.Invoke(thesisId) == true)
+        {
+            throw new InvalidDataException($"Thesis {thesisId} does not read.");
+        }
+
         Interlocked.Increment(ref _homeReads);
         if (version is not null)
         {
@@ -380,7 +389,7 @@ internal sealed class FakeThesisStore : IThesisStore
         return Task.CompletedTask;
     }
 
-    public Task<bool> TryStampEntryAsync(VersionRef thesis, PriceObservation entry, CancellationToken cancellationToken)
+    public Task<bool> TryStampEntryAsync(VersionRef thesis, StampedEntry entry, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
@@ -388,22 +397,76 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task<PriceObservation?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken)
+    /// <summary>How many entry reads were made.</summary>
+    public int EntryReads { get; private set; }
+
+    public Task<StampedEntry?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
-            return Task.FromResult(_entries.TryGetValue(thesis, out PriceObservation entry) ? entry : (PriceObservation?)null);
+            EntryReads++;
+            return Task.FromResult(_entries.GetValueOrDefault(thesis));
         }
     }
 
-    public Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
+    private readonly Dictionary<VersionRef, string> _issuers = [];
+
+    public Task<bool> TryBindIssuerAsync(VersionRef thesis, string issuer, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
-            _resolutionListedAt.TryAdd(resolution.ClaimId, Clock.GetUtcNow());
-            return Task.FromResult(_resolutions.TryAdd(resolution.ClaimId, resolution));
+            return Task.FromResult(_issuers.TryAdd(thesis, issuer));
         }
     }
+
+    public Task<string?> GetIssuerAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_issuers.GetValueOrDefault(thesis));
+        }
+    }
+
+    /// <summary>When set and true for a verdict, recording it fails as malformed stored data would.</summary>
+    public Func<ClaimResolution, bool>? FailRecording { get; set; }
+
+    /// <summary>When set and returning an exception for a verdict, recording it throws that, as a storage fault would.</summary>
+    public Func<ClaimResolution, Exception?>? RecordingFault { get; set; }
+
+    public Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
+    {
+        if (FailRecording?.Invoke(resolution) == true)
+        {
+            throw new InvalidDataException($"The verdict row for claim {resolution.ClaimId} does not read.");
+        }
+
+        if (RecordingFault?.Invoke(resolution) is { } fault)
+        {
+            throw fault;
+        }
+
+        lock (_gate)
+        {
+            _resolutionListedAt.TryAdd(resolution.ClaimId, Clock.GetUtcNow());
+            bool recorded = _resolutions.TryAdd(resolution.ClaimId, resolution);
+            ClaimResolution kept = _resolutions[resolution.ClaimId];
+
+            // As the real stores, repeated on a replay so a crash before the projection is healed.
+            if (ProjectKills
+                && kept.Verdict == Verdict.Supported
+                && _versions.TryGetValue(kept.Thesis, out (Thesis Thesis, ContentHash Hash) version)
+                && version.Thesis.KillCriteria.Any(k => k.Id == kept.ClaimId)
+                && !Triggers.Any(t => t.Thesis == kept.Thesis && t.Trigger == RetroTrigger.KillCriterionMet))
+            {
+                Triggers.Add(new RetrospectiveTrigger(kept.Thesis, RetroTrigger.KillCriterionMet, kept.ResolvedAt, Clock.GetUtcNow()));
+            }
+
+            return Task.FromResult(recorded);
+        }
+    }
+
+    /// <summary>When true, a supported kill criterion's verdict projects its trigger into <see cref="Triggers"/> as the real stores do.</summary>
+    public bool ProjectKills { get; set; }
 
     /// <summary>How many verdict reads (by version or by range) have been made.</summary>
     public int ResolutionReads => Volatile.Read(ref _resolutionReads);
@@ -413,8 +476,33 @@ internal sealed class FakeThesisStore : IThesisStore
     // When each verdict was first recorded, by Clock; a replay never moves it.
     private readonly Dictionary<QxId, DateTimeOffset> _resolutionListedAt = [];
 
+    public Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _checks[(thesis, check.ClaimId)] = check;
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<IReadOnlyList<ClaimCheck>> GetClaimChecksAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<ClaimCheck>>([.. _checks.Where(c => c.Key.Thesis == thesis).Select(c => c.Value)]);
+        }
+    }
+
+    /// <summary>When set and true for a thesis version, reading its verdicts fails as a malformed stored verdict would.</summary>
+    public Func<VersionRef, bool>? FailReadingResolutions { get; set; }
+
     public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
+        if (FailReadingResolutions?.Invoke(thesis) == true)
+        {
+            throw new InvalidDataException($"A verdict row of {thesis} does not read.");
+        }
+
         Interlocked.Increment(ref _resolutionReads);
         lock (_gate)
         {

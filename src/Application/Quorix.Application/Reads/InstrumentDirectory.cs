@@ -4,6 +4,7 @@
 using Quorix.Application.Configuration;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Nodes;
+using Quorix.Markets;
 
 namespace Quorix.Application.Reads;
 
@@ -20,6 +21,13 @@ public sealed class InstrumentDirectory(MarketCatalog catalog)
 
     /// <summary>The catalog instrument, or null.</summary>
     public Instrument? Find(InstrumentRef instrument) => catalog.FindInstrument(instrument);
+
+    /// <summary>
+    /// The currency the instrument is quoted in, for every read that shows one: the catalog's, else for an ECB pair the
+    /// pair's own (<c>ECB:EUR-CAD</c> is in CAD, whether or not the catalog lists it), else the market's, else empty.
+    /// </summary>
+    public string QuoteCurrency(InstrumentRef instrument) =>
+        Find(instrument)?.Currency ?? EcbFxResolver.QuoteCurrency(instrument) ?? Market(instrument.Market)?.Currency ?? string.Empty;
 
     /// <summary>The market, or null when the catalog does not list it.</summary>
     public Market? Market(string code) => catalog.Markets.FirstOrDefault(m => m.Code == code);

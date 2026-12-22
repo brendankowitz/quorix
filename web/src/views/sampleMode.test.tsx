@@ -16,6 +16,7 @@ import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
 import { LearningView } from "./learning/LearningView";
 import { ThesisView } from "./thesis/ThesisView";
+import { TrustAndSafetyView } from "./trustAndSafety/TrustAndSafetyView";
 
 const navigation = vi.hoisted(() => ({ pathname: "/", search: "" }));
 vi.mock("next/navigation", () => ({
@@ -114,6 +115,7 @@ describe("links in sample mode", () => {
       [`/sample/agents/${fixtureIds.agent}`, <AgentView key="agent" view={(await api.getAgent(fixtureIds.agent))!} />],
       [`/sample/learnings/${fixtureIds.learning}`, <LearningView key="learning" learning={(await api.getLearning(fixtureIds.learning))!} />],
       ["/sample/agents", <ComingSoonView key="agents" section={plannedSections.agents} />],
+      ["/sample/trust-and-safety", <TrustAndSafetyView key="trust" />],
       ["/sample/search", <SiteHeader key="header" />],
     ] as const;
     const escaped: string[] = [];
