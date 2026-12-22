@@ -3,5 +3,5 @@
 
 namespace Quorix.Application.Views;
 
-/// <summary>The extreme values an attester saw over an interval, as decimal strings.</summary>
-public sealed record AttesterRange(string High, string Low, DateTimeOffset From, DateTimeOffset To);
+/// <summary>The extreme values an attester saw over an interval, as decimal strings, and the interval's ends, UTC instants.</summary>
+public sealed record AttesterRange(string High, string Low, string From, string To);

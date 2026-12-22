@@ -26,12 +26,12 @@
         },
         "stance": "confirm",
         "observedValue": "205.4",
-        "observedAt": "2026-08-04T20:00:00+00:00",
+        "observedAt": "2026-08-04T20:00:00Z",
         "range": {
           "high": "205.4",
           "low": "181.1",
-          "from": "2026-08-01T00:00:00+00:00",
-          "to": "2026-08-31T00:00:00+00:00"
+          "from": "2026-08-01T00:00:00Z",
+          "to": "2026-08-31T00:00:00Z"
         },
         "unit": "USD",
         "sourceKind": "exchange_close",

@@ -161,14 +161,16 @@ public sealed class GetThesisViewHandler(
             ViewNames.Agent(shown.Author, withheld),
             ViewNames.Snake(first.Stance),
             first.Value?.ToString() ?? (first.Occurred == true ? "true" : "false"),
-            first.ObservedAt,
-            first.Range is { } range ? new AttesterRange(range.High.ToString(), range.Low.ToString(), range.From, range.To) : null,
+            Instant(first.ObservedAt),
+            first.Range is { } range ? new AttesterRange(range.High.ToString(), range.Low.ToString(), Instant(range.From), Instant(range.To)) : null,
             withheld ? string.Empty : first.Unit ?? string.Empty,
             ViewNames.Snake(first.SourceKind),
             withheld ? string.Empty : first.SourceRef,
             $"agent:{shown.Author.Agent.Handle}",
             !shown.Record.Corrections.IsEmpty,
             shown.Record.WithdrawnAt is not null);
+
+        static string Instant(DateTimeOffset time) => time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
     }
 
     // The log may hold more than one leaf for a version (a lost race logs the loser too); only the leaf
