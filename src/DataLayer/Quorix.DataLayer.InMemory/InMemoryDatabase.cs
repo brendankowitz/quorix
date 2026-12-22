@@ -108,6 +108,8 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, (Learning Learning, ContentHash Hash)> Learnings { get; } = [];
 
+    internal Dictionary<(QxId Agent, QxId Action), ContentQuarantinePointer> ContentQuarantines { get; } = [];
+
     internal Dictionary<(QxId Learning, string ContextHash), (LearningContextState State, VersionToken Token)> LearningStates { get; } = [];
 
     internal Dictionary<(QxId Learning, QxId Retrospective), EdgeType> EvidenceStances { get; } = [];

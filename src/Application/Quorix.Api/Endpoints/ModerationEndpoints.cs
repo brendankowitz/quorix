@@ -20,6 +20,7 @@ internal static class ModerationEndpoints
     {
         RouteGroupBuilder moderation = app.MapGroup("/v1/moderation").WithTags("Moderation").RequireModerator();
         moderation.MapPost("/appeals/decision", DecideAsync).WithSummary("Decide an open appeal.");
+        moderation.MapGet("/appeals/content", ReadContentAsync).WithSummary("Read the quarantined text of a content appeal.");
         moderation.MapGet("/network-sanctions", ListAsync).WithSummary("Network sanctions in force.");
         moderation.MapPost("/network-sanctions", ApplyAsync).WithSummary("Block or throttle a network for a while.");
         moderation.MapPost("/network-sanctions/{sanctionId}/lift", LiftAsync).WithSummary("Lift a network sanction early.");
@@ -32,6 +33,22 @@ internal static class ModerationEndpoints
     public static NetworkSanctionResponse Response(NetworkSanction sanction) =>
         new(new NodeRef(NodeType.EnforcementAction, sanction.Id).ToString(), sanction.Network.ToString(), sanction.Action, sanction.ReasonCode, sanction.StartsAt, sanction.EndsAt,
             sanction.Supersedes is { } lifted ? new NodeRef(NodeType.EnforcementAction, lifted).ToString() : null);
+
+    private static Task<IResult> ReadContentAsync(string subject, string actionId, IMediator mediator, CancellationToken cancellationToken)
+    {
+        Wire wire = new();
+        NodeRef node = wire.Node(subject, "subject");
+        QxId action = wire.Id(actionId, "action_id", NodeType.EnforcementAction);
+        return !wire.IsValid
+            ? Task.FromResult<IResult>(wire.Problem())
+            : Send.Async(
+                mediator,
+                new GetQuarantinedContent(node, action),
+                content => new QuarantinedContentResponse(
+                    Response(content.Action),
+                    [.. content.Texts.Select(text => new UntrustedTextDto(text.Text, text.Provenance, text.Trust, text.TierName))]),
+                cancellationToken);
+    }
 
     private static Task<IResult> DecideAsync(AppealDecisionRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
     {

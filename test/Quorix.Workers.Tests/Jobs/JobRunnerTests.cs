@@ -55,6 +55,7 @@ public sealed class JobRunnerTests
     [InlineData(WorkerJobs.VisibilityOutbox)]
     [InlineData(WorkerJobs.UnclaimedAgents)]
     [InlineData(WorkerJobs.VisibilityRebuild)]
+    [InlineData(WorkerJobs.QuarantinePointerRebuild)]
     public async Task GivenEmptyStorage_WhenAScheduledOrRebuildJobRunsWithoutAnIdInstance_ThenItSucceeds(string name)
     {
         // Arrange: jobs hold no ID instance, so one that tried to mint an ID would fail.

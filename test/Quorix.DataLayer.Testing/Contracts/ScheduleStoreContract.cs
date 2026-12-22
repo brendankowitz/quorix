@@ -66,6 +66,24 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
     }
 
     [Fact]
+    public async Task GivenEnforcementActions_WhenAllAreListed_ThenEachAppendedActionAppears()
+    {
+        // Arrange: the shared table holds other tests' actions, so the assertion keeps this test's own IDs.
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        EnforcementAction first = Samples.Enforcement(subject);
+        EnforcementAction second = Samples.Enforcement(subject);
+        await Storage.Enforcement.AppendAsync(first, Ct);
+        await Storage.Enforcement.AppendAsync(second, Ct);
+
+        // Act
+        List<EnforcementAction> listed = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListAllAsync(2, t, Ct));
+
+        // Assert
+        listed.Select(a => a.Id).ShouldContain(first.Id);
+        listed.Select(a => a.Id).ShouldContain(second.Id);
+    }
+
+    [Fact]
     public async Task GivenSuccessorsRacingForOneAction_WhenAppended_ThenExactlyOneWinsAndEveryCallerIsToldWhich()
     {
         for (int round = 0; round < 5; round++)

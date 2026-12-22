@@ -61,7 +61,19 @@ public sealed record OwnerAccountResponse(
     IReadOnlyList<OwnerPasskeyDto> Passkeys,
     bool EmailOnFile,
     bool IsModerator,
-    IReadOnlyList<EnforcementResponse> Sanctions);
+    IReadOnlyList<EnforcementResponse> Sanctions,
+    IReadOnlyList<ContentQuarantineDto> ContentQuarantines,
+    bool MoreContentQuarantines);
+
+/// <summary>A content quarantine the owner can still appeal. <c>text_visible</c> is true once the quarantine has ended and the text is public again.</summary>
+public sealed record ContentQuarantineDto(
+    string ActionId,
+    string Subject,
+    string ReasonCode,
+    DateTimeOffset StartsAt,
+    DateTimeOffset? EndsAt,
+    string Appeal,
+    bool TextVisible);
 
 public sealed record OwnerPasskeysResponse(int PasskeyCount);
 

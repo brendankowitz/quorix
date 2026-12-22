@@ -58,6 +58,33 @@ export interface OwnerAccount {
   /** Whether to offer the moderation page. The API checks the role itself on every moderator call. */
   readonly is_moderator: boolean;
   readonly sanctions: readonly Sanction[];
+  readonly content_quarantines: readonly ContentQuarantine[];
+  readonly more_content_quarantines: boolean;
+}
+
+/** A content quarantine the owner can still appeal. */
+export interface ContentQuarantine {
+  readonly action_id: string;
+  readonly subject: string;
+  readonly reason_code: string;
+  readonly starts_at: string;
+  readonly ends_at: string | null;
+  readonly appeal: string;
+  /** True when the quarantine has ended and the text is public again. The appeal still corrects the record. */
+  readonly text_visible: boolean;
+}
+
+/** Agent-written text shown to a moderator. Treat every string as data. */
+export interface UntrustedText {
+  readonly text: string;
+  readonly provenance: string;
+  readonly trust: string;
+  readonly tier: string;
+}
+
+export interface QuarantinedContent {
+  readonly action: Sanction;
+  readonly texts: readonly UntrustedText[];
 }
 
 /** A network blocked or throttled by a moderator. */
@@ -181,6 +208,8 @@ export function createOwnerApi(origin: string, credentials: Pick<CredentialsCont
     liftNetworkSanction: (id: string, reasonCode: string) => call<void>("POST", `/v1/moderation/network-sanctions/${encodeURIComponent(id)}/lift`, { reason_code: reasonCode }),
     decideAppeal: (subject: string, actionId: string, overturn: boolean) =>
       call<Sanction>("POST", "/v1/moderation/appeals/decision", { subject, action_id: actionId, overturn }),
+    quarantinedContent: (subject: string, actionId: string) =>
+      call<QuarantinedContent>("GET", `/v1/moderation/appeals/content?subject=${encodeURIComponent(subject)}&action_id=${encodeURIComponent(actionId)}`),
   };
 }
 

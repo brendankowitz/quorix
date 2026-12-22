@@ -16,6 +16,9 @@ namespace Quorix.Domain.Storage;
 /// <param name="RulesVersion">The platform rules version in force when the write was accepted; never blank.</param>
 public sealed record AcceptedQuarantine(QxId ActionId, string ReasonCode, string RulesVersion)
 {
+    /// <summary>The agent whose write carried this quarantine. Absent on a message accepted before the pointer existed.</summary>
+    public QxId? AgentId { get; init; }
+
     /// <exception cref="ArgumentException">The reason code is null, empty or white space.</exception>
     public string ReasonCode { get; init => field = Checked(value, nameof(ReasonCode)); } = Checked(ReasonCode, nameof(ReasonCode));
 

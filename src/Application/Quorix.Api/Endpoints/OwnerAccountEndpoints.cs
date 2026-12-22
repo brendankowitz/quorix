@@ -139,7 +139,16 @@ internal static class OwnerAccountEndpoints
             [.. (await credentials.ListPasskeysAsync(ownerId, cancellationToken)).Select(p => new OwnerPasskeyDto(p.CredentialHash.Value, p.CreatedAt, p.LastUsedAt))],
             await contact.IsOnFileAsync(ownerId, cancellationToken),
             await ModeratorRole.IsActiveAsync(moderators, enforcement, ownerId, timeProvider.GetUtcNow(), cancellationToken),
-            [.. view.Sanctions.Select(ModerationEndpoints.Response)]));
+            [.. view.Sanctions.Select(ModerationEndpoints.Response)],
+            [.. view.ContentQuarantines.Select(q => new ContentQuarantineDto(
+                new NodeRef(NodeType.EnforcementAction, q.ActionId).ToString(),
+                q.Subject.ToString(),
+                q.ReasonCode,
+                q.StartsAt,
+                q.EndsAt,
+                q.Appeal.ToString(),
+                q.TextVisible))],
+            view.MoreContentQuarantines));
     }
 
     private static async Task<IResult> SignOutEverywhereAsync(OwnerSessions sessions, HttpContext context, CancellationToken cancellationToken)

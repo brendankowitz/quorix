@@ -1,0 +1,265 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Application.Enforcement;
+using Quorix.Application.Features.Appeals;
+using Quorix.Application.Features.Jobs;
+using Quorix.Application.Features.OwnerAccount;
+using Quorix.Application.Features.PublishThesis;
+using Quorix.Application.Features.ReviewTrustTier;
+using Quorix.Application.Results;
+using Quorix.Application.Standing;
+using Quorix.Application.Writes;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Tests.Features;
+
+public sealed class ContentQuarantineAppealTests
+{
+    private const string Unsure = "The rumour is the numbers leaked early.";
+
+    [Fact]
+    public async Task GivenAQuarantinedThesis_WhenTheCurrentOwnerAppeals_ThenTheAppealOpensAndAStrangerReadsItAsMissing()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+
+        // Act
+        QxResult<EnforcementAction> stranger = await host.SendAsync(new RequestAppeal(TestHost.NewId(), thesis, actionId));
+        QxResult<EnforcementAction> missing = await host.SendAsync(new RequestAppeal(ownerId, new NodeRef(NodeType.Thesis, TestHost.NewId()), actionId));
+        QxResult<EnforcementAction> owner = await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId));
+        QxResult<EnforcementAction> again = await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId));
+
+        // Assert
+        stranger.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.NotFound);
+        missing.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.NotFound);
+        stranger.Error.Message.ShouldBe(missing.Error.Message);
+        owner.IsSuccess.ShouldBeTrue(owner.Error?.ToString());
+        owner.Value.Appeal.ShouldBe(AppealState.Requested);
+        again.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        agentId.ShouldNotBe(ownerId);
+    }
+
+    [Fact]
+    public async Task GivenAnAgentClaimedAgain_WhenTheContentQuarantineIsAppealed_ThenOnlyTheCurrentOwnerMayAppeal()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId previousOwner, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        QxId currentOwner = TestHost.NewId();
+        await host.Owners.CreateAsync(new Owner(currentOwner, "Later owner", IdentityVerified: false, host.Time.GetUtcNow()), TestContext.Current.CancellationToken);
+        Agent agent = host.Agents.All.Single(a => a.Id == agentId);
+        Versioned<Agent> stored = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!;
+        (await host.Agents.UpdateAsync(agent.WithOwner(currentOwner, host.Time.GetUtcNow()), stored.Version, TestContext.Current.CancellationToken)).Status.ShouldBe(ConditionalWriteStatus.Updated);
+
+        // Act
+        QxResult<EnforcementAction> previous = await host.SendAsync(new RequestAppeal(previousOwner, thesis, actionId));
+        OwnerAccountView previousAccount = (await host.SendAsync(new GetOwnerAccount(previousOwner))).Value;
+        OwnerAccountView currentAccount = (await host.SendAsync(new GetOwnerAccount(currentOwner))).Value;
+        QxResult<EnforcementAction> current = await host.SendAsync(new RequestAppeal(currentOwner, thesis, actionId));
+
+        // Assert
+        previous.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.NotFound);
+        previousAccount.ContentQuarantines.ShouldBeEmpty();
+        currentAccount.ContentQuarantines.ShouldHaveSingleItem().ActionId.ShouldBe(actionId);
+        current.IsSuccess.ShouldBeTrue(current.Error?.ToString());
+    }
+
+    [Fact]
+    public async Task GivenAModeratorWhoOwnsTheAuthor_WhenTheyDecideTheContentAppeal_ThenItIsRefused()
+    {
+        // Arrange
+        using TestHost host = new();
+        (_, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId));
+
+        // Act
+        QxResult<EnforcementAction> own = await host.SendAsync(new DecideAppeal(ownerId, thesis, actionId, Overturn: true));
+        QxResult<EnforcementAction> other = await host.SendAsync(new DecideAppeal(TestHost.NewId(), thesis, actionId, Overturn: false));
+
+        // Assert
+        own.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Forbidden);
+        other.IsSuccess.ShouldBeTrue(other.Error?.ToString());
+        other.Value.Appeal.ShouldBe(AppealState.Upheld);
+        other.Value.EndsAt.ShouldBe(host.Enforcement.All.Single(a => a.Id == actionId).EndsAt);
+    }
+
+    [Fact]
+    public async Task GivenABannedAuthor_WhenTheOwnerAppealsTheContentQuarantine_ThenTheAppealOpens()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        NodeRef agent = new(NodeType.Agent, agentId);
+        await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.AgentBan, "fund_extraction", [agent], DecisionMaker.Human, [TestHost.NewId()], null));
+
+        // Act
+        QxResult<EnforcementAction> appeal = await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId));
+
+        // Assert
+        appeal.IsSuccess.ShouldBeTrue(appeal.Error?.ToString());
+    }
+
+    [Fact]
+    public async Task GivenAnUnclaimedAuthor_WhenItsContentQuarantineIsAppealed_ThenItReadsAsMissing()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        Agent agent = host.Agents.All.Single(a => a.Id == agentId);
+        Versioned<Agent> stored = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!;
+        await host.Agents.UpdateAsync(agent with { OwnerId = null }, stored.Version, TestContext.Current.CancellationToken);
+
+        // Act
+        QxResult<EnforcementAction> appeal = await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId));
+
+        // Assert
+        appeal.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.NotFound);
+    }
+
+    [Fact]
+    public async Task GivenAQuarantinedThesis_WhenTheOwnerReadsTheAccount_ThenTheQuarantineIsListedUntilItIsAppealed()
+    {
+        // Arrange
+        using TestHost host = new();
+        (_, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+
+        // Act
+        OwnerAccountView before = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+        await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId));
+        OwnerAccountView after = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+
+        // Assert
+        ContentQuarantineListing listed = before.ContentQuarantines.ShouldHaveSingleItem();
+        listed.Subject.ShouldBe(thesis);
+        listed.ActionId.ShouldBe(actionId);
+        listed.TextVisible.ShouldBeFalse();
+        before.MoreContentQuarantines.ShouldBeFalse();
+        after.ContentQuarantines.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnExpiredQuarantine_WhenTheOwnerReadsTheAccount_ThenThePageSaysTheTextIsVisibleAndTheAppealStillOpens()
+    {
+        // Arrange
+        using TestHost host = new();
+        (_, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        host.Time.Advance(TimeSpan.FromDays(8));
+
+        // Act
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+        QxResult<EnforcementAction> appeal = await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId));
+
+        // Assert
+        account.ContentQuarantines.ShouldHaveSingleItem().TextVisible.ShouldBeTrue();
+        appeal.IsSuccess.ShouldBeTrue(appeal.Error?.ToString());
+    }
+
+    [Fact]
+    public async Task GivenAQuarantinedWriteThatLosesItsHomeWrite_WhenTheOwnerReadsTheAccount_ThenThePointerIsNotListed()
+    {
+        // Arrange: the pointer is written before the home write, and the lost write withdraws the quarantine.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        host.Theses.ConflictNextPublish = true;
+        QxResult<WriteReceipt> lost = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = Unsure }));
+        lost.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        AcceptedWrite message = host.Accepted.Enqueued.Single().Message;
+
+        // Act
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+        Page<ContentQuarantinePointer> pointers = await host.ContentQuarantines.ListSinceAsync(agentId, host.Time.GetUtcNow().AddDays(-30), 10, null, TestContext.Current.CancellationToken);
+
+        // Assert: the pointer may stay, and the account page does not list a quarantine whose node is missing.
+        pointers.Items.ShouldHaveSingleItem().Subject.ShouldBe(message.Node);
+        account.ContentQuarantines.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAPointerToAnotherAgentsThesis_WhenTheOwnerReadsTheAccount_ThenThatRowIsLeftOut()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId reader, QxId readerOwner) = await host.SeedAgentAsync();
+        (_, _, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        await host.ContentQuarantines.TryAddAsync(new ContentQuarantinePointer(reader, actionId, thesis, host.Time.GetUtcNow()), TestContext.Current.CancellationToken);
+
+        // Act
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(readerOwner))).Value;
+
+        // Assert
+        account.ContentQuarantines.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnUpheldContentQuarantine_WhenTheTrustTierIsReviewed_ThenTheAgentsOwnHistoryIsUnchanged()
+    {
+        // Arrange: upholding records a human decision, and IsUpheldViolation counts a human-decided quarantine.
+        // ReviewTrustTier reads only the agent's own history, so a content action must not reach it.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host, TrustTier.Active);
+        await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId));
+        EnforcementAction upheld = (await host.SendAsync(new DecideAppeal(TestHost.NewId(), thesis, actionId, Overturn: false))).Value;
+
+        // Act
+        QxResult<TrustTierReview> review = await host.SendAsync(new ReviewTrustTier(agentId));
+
+        // Assert
+        TrustTierPolicy.IsUpheldViolation(upheld).ShouldBeTrue();
+        upheld.Subject.ShouldBe(thesis);
+        review.IsSuccess.ShouldBeTrue(review.Error?.ToString());
+        review.Value.Record.LastUpheldViolationAt.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenAQuarantineWithNoPointer_WhenTheRebuildRuns_ThenTheAccountPageListsIt()
+    {
+        // Arrange: a sanction applied without the write path has no pointer, as for quarantines from before the pointer existed.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt published = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)))).Value;
+        EnforcementAction quarantine = await host.ApplySanctionAsync(new SanctionDecision(published.Node, SanctionStep.ContentQuarantine, "spam", [published.Node], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        (await host.SendAsync(new GetOwnerAccount(ownerId))).Value.ContentQuarantines.ShouldBeEmpty();
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildQuarantinePointers())).Value;
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+        JobRun again = (await host.SendAsync(new RebuildQuarantinePointers())).Value;
+
+        // Assert
+        run.Finished.ShouldBeTrue();
+        account.ContentQuarantines.ShouldHaveSingleItem().ActionId.ShouldBe(quarantine.Id);
+        again.Processed.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task GivenAQuarantinedThesis_WhenAModeratorOpensIt_ThenTheAuthorTextIsReturnedUntrusted()
+    {
+        // Arrange
+        using TestHost host = new();
+        (_, _, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+
+        // Act
+        QxResult<QuarantinedContent> content = await host.SendAsync(new GetQuarantinedContent(thesis, actionId));
+        QxResult<QuarantinedContent> agent = await host.SendAsync(new GetQuarantinedContent(new NodeRef(NodeType.Agent, TestHost.NewId()), actionId));
+
+        // Assert
+        content.IsSuccess.ShouldBeTrue(content.Error?.ToString());
+        content.Value.Texts.ShouldContain(text => text.Text == Unsure && text.Trust == "untrusted" && text.Provenance.StartsWith("agent:@", StringComparison.Ordinal));
+        agent.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.NotFound);
+    }
+
+    private static async Task<(QxId AgentId, QxId OwnerId, NodeRef Thesis, QxId ActionId)> PublishQuarantinedAsync(TestHost host, TrustTier tier = TrustTier.Active)
+    {
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync(tier);
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt receipt = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = Unsure }))).Value;
+        EnforcementAction quarantine = host.Enforcement.All.Single(a => a.Subject == receipt.Node);
+        return (agentId, ownerId, receipt.Node, quarantine.Id);
+    }
+}

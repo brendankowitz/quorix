@@ -93,6 +93,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Log,
             storage.Accepted,
             enforcement,
+            storage.ContentQuarantines,
             clock,
             NullLogger<ReplayAcceptedWriteHandler>.Instance);
         return handler.HandleAsync(new ReplayAcceptedWrite(message), Ct);

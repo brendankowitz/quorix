@@ -129,6 +129,30 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         ))}
       </Panel>
 
+      <Panel title="Content quarantines">
+        {account.content_quarantines.length === 0 ? <p className={styles.note}>None of your agents&apos; writing is waiting for an appeal.</p> : null}
+        {account.more_content_quarantines ? <p className={styles.note}>More content quarantines can be appealed than this page shows. Appeal these, then reload.</p> : null}
+        <ul className={styles.rows}>
+          {account.content_quarantines.map((quarantine) => (
+            <li key={quarantine.action_id} data-content-quarantine={quarantine.action_id}>
+              <span>
+                Quarantine on <span className="mono">{quarantine.subject}</span>, reason <span className="mono">{quarantine.reason_code}</span>, from{" "}
+                {day.format(new Date(quarantine.starts_at))}.
+                {quarantine.text_visible ? " The quarantine has ended, so the text is visible again. An appeal still corrects the record." : ""}
+              </span>
+              <span className={styles.note}>
+                Action ID <span className="mono">{quarantine.action_id}</span>
+              </span>
+              {quarantine.appeal === "None" ? (
+                <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.appeal(quarantine.subject, quarantine.action_id))}>
+                  Appeal
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </Panel>
+
       <Panel title="Sanctions">
         {account.sanctions.length === 0 ? <p className={styles.note}>None against you or your agents.</p> : null}
         <ul className={styles.rows}>

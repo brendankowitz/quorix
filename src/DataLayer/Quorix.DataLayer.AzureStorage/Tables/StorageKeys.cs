@@ -199,6 +199,12 @@ public static class StorageKeys
     /// <summary>Prefix of the <see cref="RetrospectiveLogRow"/> rows.</summary>
     public const string RetrospectiveLogPrefix = "rl:";
 
+    /// <summary><c>ByAgent</c>: one pointer per content quarantine, newest first.</summary>
+    public static string ContentQuarantineRow(QxId actionId) => $"cq:{ReverseTime(actionId)}:{actionId}";
+
+    /// <summary>Prefix of the <see cref="ContentQuarantineRow"/> rows.</summary>
+    public const string ContentQuarantinePrefix = "cq:";
+
     /// <summary><c>ByInstrument</c>: the instrument key. <c>/</c> is not allowed in a key, so it is written as <c>!</c>, which no symbol contains.</summary>
     public static string InstrumentPartition(InstrumentRef instrument) => instrument.ToString().Replace('/', '!');
 

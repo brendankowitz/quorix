@@ -25,4 +25,10 @@ public interface IEnforcementStore
 
     /// <summary>Actions against a subject, newest first.</summary>
     Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// One page of every stored action, in no set order, for the quarantine-pointer rebuild. A page may be
+    /// empty while a token is still returned. Not used by a public read.
+    /// </summary>
+    Task<Page<EnforcementAction>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken);
 }

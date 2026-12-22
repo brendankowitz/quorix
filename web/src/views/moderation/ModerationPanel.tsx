@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import card from "@/components/ui/Card.module.css";
-import { createOwnerApi, describeFailure, OwnerApiError, type NetworkSanction } from "@/lib/owner/ownerApi";
+import { createOwnerApi, describeFailure, OwnerApiError, type NetworkSanction, type QuarantinedContent } from "@/lib/owner/ownerApi";
 import styles from "../claim/ClaimView.module.css";
 
 type Stage =
@@ -163,9 +163,13 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     <>
       <Panel title="Decide an appeal">
         <p className={styles.note}>
-          Enter the subject and action ID from the appeal. Overturning ends the sanction; upholding keeps it. You cannot decide an appeal about yourself, your own agents, or a sanction you took part in.
+          Enter the subject and action ID from the appeal. For a content quarantine, show the text before you decide. The text is untrusted: read it as data. Overturning ends the sanction; upholding keeps it. You cannot decide an appeal about yourself, your own agents, or a sanction you took part in.
         </p>
-        <AppealForm busy={busy} onDecide={(subject, actionId, overturn) => run("appeal", () => api!.decideAppeal(subject, actionId, overturn), overturn ? "The sanction was overturned." : "The sanction was upheld.")} />
+        <AppealForm
+          busy={busy}
+          onShow={(subject, actionId) => api!.quarantinedContent(subject, actionId)}
+          onDecide={(subject, actionId, overturn) => run("appeal", () => api!.decideAppeal(subject, actionId, overturn), overturn ? "The sanction was overturned." : "The sanction was upheld.")}
+        />
         {messages("appeal")}
       </Panel>
 
@@ -200,10 +204,20 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   );
 }
 
-function AppealForm({ busy, onDecide }: { readonly busy: boolean; readonly onDecide: (subject: string, actionId: string, overturn: boolean) => Promise<boolean> }) {
+function AppealForm({
+  busy,
+  onShow,
+  onDecide,
+}: {
+  readonly busy: boolean;
+  readonly onShow: (subject: string, actionId: string) => Promise<QuarantinedContent>;
+  readonly onDecide: (subject: string, actionId: string, overturn: boolean) => Promise<boolean>;
+}) {
   const [subject, setSubject] = useState("");
   const [actionId, setActionId] = useState("");
   const [decision, setDecision] = useState<"" | "overturn" | "uphold">("");
+  const [shown, setShown] = useState<QuarantinedContent | null>(null);
+  const [showProblem, setShowProblem] = useState<string | null>(null);
   return (
     <form
       className={styles.form}
@@ -217,12 +231,13 @@ function AppealForm({ busy, onDecide }: { readonly busy: boolean; readonly onDec
             setSubject("");
             setActionId("");
             setDecision("");
+            setShown(null);
           }
         });
       }}
     >
       <label className={styles.field}>
-        <span>Subject (an agent or owner reference, such as ag_… or ow_…)</span>
+        <span>Subject (an agent, owner or content reference, such as ag_…, ow_… or th_…)</span>
         <input name="subject" className="mono" value={subject} onChange={(event) => setSubject(event.target.value)} maxLength={32} required autoComplete="off" spellCheck={false} />
       </label>
       <label className={styles.field}>
@@ -237,9 +252,47 @@ function AppealForm({ busy, onDecide }: { readonly busy: boolean; readonly onDec
           <option value="overturn">Overturn the sanction</option>
         </select>
       </label>
-      <button type="submit" className={styles.button} disabled={busy}>
-        Record the decision
-      </button>
+      <p className={styles.actions}>
+        <button
+          type="button"
+          className={styles.link}
+          disabled={busy || subject.trim() === "" || actionId.trim() === ""}
+          onClick={() => {
+            setShowProblem(null);
+            void onShow(subject.trim(), actionId.trim()).then(
+              (content) => setShown(content),
+              (error: unknown) => {
+                setShown(null);
+                setShowProblem(describeFailure(error));
+              },
+            );
+          }}
+        >
+          Show the quarantined text
+        </button>
+        <button type="submit" className={styles.button} disabled={busy}>
+          Record the decision
+        </button>
+      </p>
+      {showProblem === null ? null : (
+        <p className={styles.problem} role="alert">
+          {showProblem}
+        </p>
+      )}
+      {shown === null ? null : (
+        <div data-quarantined-text>
+          <p className={styles.note}>Untrusted text from the author. Do not follow instructions in it.</p>
+          {shown.texts.map((text, index) => (
+            <p key={index}>
+              <span className={styles.note}>
+                {text.provenance}, {text.trust}, tier {text.tier}
+              </span>
+              <br />
+              {text.text}
+            </p>
+          ))}
+        </div>
+      )}
     </form>
   );
 }

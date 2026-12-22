@@ -53,6 +53,14 @@ public sealed class InMemoryEnforcementStore(InMemoryDatabase database) : IEnfor
         }
     }
 
+    public Task<Page<EnforcementAction>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(Paging.Read("enforcement-all", _db.Enforcement.Values.Select(a => (a.Id.ToString(), a)), limit, continuationToken));
+        }
+    }
+
     public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

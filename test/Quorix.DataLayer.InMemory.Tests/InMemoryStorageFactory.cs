@@ -30,6 +30,7 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             Endorsements = new InMemoryEndorsementStore(db),
             Due = new InMemoryDueClaimStore(db),
             Enforcement = new InMemoryEnforcementStore(db),
+            ContentQuarantines = new InMemoryContentQuarantineStore(db),
             Quotas = new InMemoryQuotaStore(db),
             Log = new InMemoryTransparencyLog(db),
             AgentClaims = new InMemoryAgentClaimStore(db),

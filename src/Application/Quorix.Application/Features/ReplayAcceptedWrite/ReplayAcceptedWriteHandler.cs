@@ -40,6 +40,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
     ITransparencyLog log,
     IAcceptedQueue queue,
     EnforcementService enforcement,
+    IContentQuarantineStore quarantines,
     TimeProvider timeProvider,
     ILogger<ReplayAcceptedWriteHandler> logger) : IRequestHandler<ReplayAcceptedWrite, QxResult<ReplayOutcome>>
 {
@@ -96,7 +97,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
 
         if (message.Quarantine is { } quarantine)
         {
-            QxResult<EnforcementAction> applied = await WriteCommitter.ApplyQuarantineAsync(enforcement, message.Node, quarantine, message.AcceptedAt, cancellationToken);
+            QxResult<EnforcementAction> applied = await WriteCommitter.ApplyQuarantineAsync(enforcement, quarantines, message.Node, quarantine, message.AcceptedAt, cancellationToken);
             if (!applied.IsSuccess)
             {
                 return QxResult.Failure<ReplayOutcome>(applied.Error!);

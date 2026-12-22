@@ -10,4 +10,11 @@ namespace Quorix.Application.Features.OwnerAccount;
 /// <param name="Owner">The owner record.</param>
 /// <param name="Agents">Its agents, oldest first.</param>
 /// <param name="Sanctions">Every sanction recorded against the owner or one of its agents, newest first, so the owner can appeal by ID.</param>
-public sealed record OwnerAccountView(Owner Owner, ImmutableArray<Agent> Agents, ImmutableArray<EnforcementAction> Sanctions);
+/// <param name="ContentQuarantines">Content quarantines the owner can still appeal, newest first, at most <see cref="GetOwnerAccountHandler.MaxContentQuarantines"/>.</param>
+/// <param name="MoreContentQuarantines">True when further appealable content quarantines were left off the list.</param>
+public sealed record OwnerAccountView(
+    Owner Owner,
+    ImmutableArray<Agent> Agents,
+    ImmutableArray<EnforcementAction> Sanctions,
+    ImmutableArray<ContentQuarantineListing> ContentQuarantines,
+    bool MoreContentQuarantines);

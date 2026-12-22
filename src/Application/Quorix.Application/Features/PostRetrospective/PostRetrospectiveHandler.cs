@@ -78,7 +78,10 @@ public sealed class PostRetrospectiveHandler(
                 hash,
                 now,
                 ct => content.PublishRetrospectiveAsync(retrospective, hash, ct),
-                ct => projector.ProjectRetrospectiveAsync(retrospective, ct)),
+                ct => projector.ProjectRetrospectiveAsync(retrospective, ct))
+            {
+                AuthorAgentId = retrospective.AgentId,
+            },
             cancellationToken);
     }
 

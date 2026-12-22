@@ -30,6 +30,8 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required IEnforcementStore Enforcement { get; init; }
 
+    public required IContentQuarantineStore ContentQuarantines { get; init; }
+
     public required IQuotaStore Quotas { get; init; }
 
     public required ITransparencyLog Log { get; init; }

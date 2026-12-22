@@ -51,6 +51,13 @@ public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementSt
         return new SuccessorAppend(winner, await AppendAsync(winner, cancellationToken));
     }
 
+    public async Task<Page<EnforcementAction>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        string filter = TableClient.CreateQueryFilter($"RowKey eq {StorageKeys.Head}");
+        Page<TableEntity> page = await _tables.Enforcement.QueryFilteredPageAsync(filter, "enforcement\nhead", limit, continuationToken, cancellationToken);
+        return new Page<EnforcementAction>([.. page.Items.Select(GraphEntities.ToEnforcement)], page.ContinuationToken);
+    }
+
     public async Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<TableEntity> page = await _tables.Enforcement.QueryPageAsync(StorageKeys.NodePartition(subject), null, limit, continuationToken, cancellationToken);

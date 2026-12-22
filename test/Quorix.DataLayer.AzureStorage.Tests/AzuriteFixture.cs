@@ -134,6 +134,7 @@ public sealed class AzuriteFixture : IAsyncLifetime, IStorageFactory
             Endorsements = new AzureEndorsementStore(Tables),
             Due = new AzureDueClaimStore(Tables),
             Enforcement = new AzureEnforcementStore(Tables),
+            ContentQuarantines = new AzureContentQuarantineStore(Tables),
             Quotas = new AzureQuotaStore(Tables),
             Log = new AzureTransparencyLog(LogContainer, Tables, TimeProvider.System),
             AgentClaims = new AzureAgentClaimStore(Tables),
