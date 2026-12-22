@@ -57,7 +57,7 @@ public sealed class GetLearningViewHandler(
         if (!NodeRef.TryParse(request.Id, out NodeRef node) || node.Type != NodeType.Learning
             || await learnings.GetAsync(node.Id, cancellationToken) is not { } learning
             || await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } proposer
-            || (proposer.Agent.OwnerId != learning.OwnerId && await visibility.IsOwnerBannedAsync(learning.OwnerId, cancellationToken)))
+            || await visibility.FilingOwnerHidesAsync(proposer, learning.OwnerId, cancellationToken))
         {
             return QxResult.Failure<LearningView>(QxError.NotFound("No learning page has that ID."));
         }

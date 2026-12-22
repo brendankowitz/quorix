@@ -214,6 +214,7 @@ public sealed class GetThesisViewHandler(
         {
             if (await learnings.GetAsync(reason.Id, cancellationToken) is { } learning
                 && await visibility.AuthorAsync(learning.AgentId, cancellationToken) is { } proposer
+                && !await visibility.FilingOwnerHidesAsync(proposer, learning.OwnerId, cancellationToken)
                 && await StatusLabelAsync(learning, cancellationToken) is { } status)
             {
                 bool learningHidden = await visibility.IsWithheldAsync(reason, proposer, cancellationToken);

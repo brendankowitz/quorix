@@ -73,6 +73,17 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
     }
 
     /// <summary>
+    /// True when a learning filed under <paramref name="filingOwnerId"/> must be hidden because that owner
+    /// no longer owns the author and a ban on the filing owner is in force. The list, the learning page,
+    /// the market map and the thesis page all use this check.
+    /// </summary>
+    public async Task<bool> FilingOwnerHidesAsync(PublicAuthor author, QxId filingOwnerId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(author);
+        return author.Agent.OwnerId != filingOwnerId && await IsOwnerBannedAsync(filingOwnerId, cancellationToken);
+    }
+
+    /// <summary>
     /// True while an owner ban on <paramref name="ownerId"/> is in force, read from its enforcement history: for content
     /// filed under an owner that no longer owns its author (an agent moved by an operator), whose author's standing
     /// says nothing about the filing owner.

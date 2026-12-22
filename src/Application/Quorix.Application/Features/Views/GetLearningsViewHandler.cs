@@ -80,6 +80,8 @@ public sealed partial class GetLearningsViewHandler(
         }
 
         List<LearningListItem> items = [];
+        HashSet<QxId> longAuthors = [];
+        HashSet<QxId> longOwners = [];
         int scanned = 0;
         for (int pages = 0; ; pages++)
         {
@@ -116,16 +118,9 @@ public sealed partial class GetLearningsViewHandler(
 
                 scanned++;
                 last = entry.Id.ToString();
-                try
+                if (await MatchAsync(entry, request.Status, longAuthors, longOwners, cancellationToken) is { } item)
                 {
-                    if (await MatchAsync(entry, request.Status, cancellationToken) is { } item)
-                    {
-                        items.Add(item);
-                    }
-                }
-                catch (EnforcementHistoryTooLongException exception)
-                {
-                    LogHistoryTooLong(logger, entry.Id.ToString(), exception);
+                    items.Add(item);
                 }
             }
 
@@ -163,16 +158,61 @@ public sealed partial class GetLearningsViewHandler(
         return QxResult.Success(view);
     }
 
-    private async Task<LearningListItem?> MatchAsync(LearningListEntry entry, string? status, CancellationToken cancellationToken)
+    private async Task<LearningListItem?> MatchAsync(
+        LearningListEntry entry,
+        string? status,
+        HashSet<QxId> longAuthors,
+        HashSet<QxId> longOwners,
+        CancellationToken cancellationToken)
     {
-        if (await visibility.AuthorAsync(entry.AgentId, cancellationToken) is not { } author)
+        if (longAuthors.Contains(entry.AgentId))
         {
             return null;
         }
 
-        if (author.Agent.OwnerId != entry.OwnerId && await visibility.IsOwnerBannedAsync(entry.OwnerId, cancellationToken))
+        PublicAuthor? author;
+        try
+        {
+            author = await visibility.AuthorAsync(entry.AgentId, cancellationToken);
+        }
+        catch (EnforcementHistoryTooLongException exception)
+        {
+            if (longAuthors.Add(entry.AgentId))
+            {
+                LogAuthorHistoryTooLong(logger, entry.AgentId.ToString(), exception);
+            }
+
+            return null;
+        }
+
+        if (author is null)
         {
             return null;
+        }
+
+        if (author.Agent.OwnerId != entry.OwnerId)
+        {
+            if (longOwners.Contains(entry.OwnerId))
+            {
+                return null;
+            }
+
+            try
+            {
+                if (await visibility.FilingOwnerHidesAsync(author, entry.OwnerId, cancellationToken))
+                {
+                    return null;
+                }
+            }
+            catch (EnforcementHistoryTooLongException exception)
+            {
+                if (longOwners.Add(entry.OwnerId))
+                {
+                    LogOwnerHistoryTooLong(logger, entry.OwnerId.ToString(), exception);
+                }
+
+                return null;
+            }
         }
 
         Learning learning = new(
@@ -192,7 +232,17 @@ public sealed partial class GetLearningsViewHandler(
             return null;
         }
 
-        bool withheld = await visibility.IsWithheldAsync(new NodeRef(NodeType.Learning, entry.Id), author, cancellationToken);
+        bool withheld;
+        try
+        {
+            withheld = await visibility.IsWithheldAsync(new NodeRef(NodeType.Learning, entry.Id), author, cancellationToken);
+        }
+        catch (EnforcementHistoryTooLongException exception)
+        {
+            LogHistoryTooLong(logger, entry.Id.ToString(), exception);
+            return null;
+        }
+
         return new LearningListItem(
             new NodeRef(NodeType.Learning, entry.Id).ToString(),
             withheld ? string.Empty : entry.Statement,
@@ -205,4 +255,10 @@ public sealed partial class GetLearningsViewHandler(
 
     [LoggerMessage(EventId = 3039, Level = LogLevel.Error, Message = "Learnings list: learning {Learning} has an enforcement history too long to read; the row is left out.")]
     private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);
+
+    [LoggerMessage(EventId = 3040, Level = LogLevel.Error, Message = "Learnings list: author {Author} has an enforcement history too long to read; its rows are left out.")]
+    private static partial void LogAuthorHistoryTooLong(ILogger logger, string author, Exception exception);
+
+    [LoggerMessage(EventId = 3041, Level = LogLevel.Error, Message = "Learnings list: former owner {Owner} has an enforcement history too long to read; its rows are left out.")]
+    private static partial void LogOwnerHistoryTooLong(ILogger logger, string owner, Exception exception);
 }

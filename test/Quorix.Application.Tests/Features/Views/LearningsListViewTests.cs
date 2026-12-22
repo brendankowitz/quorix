@@ -377,6 +377,62 @@ public sealed class LearningsListViewTests
     }
 
     [Fact]
+    public async Task GivenABannedFormerOwner_WhenTheMarketMapAndTheThesisPageAreRead_ThenBothHideTheLearning()
+    {
+        using TestHost host = new();
+        (QxId learningId, QxId agentId, string thesisId) = await ProposeShownAsync(host);
+        QxId formerOwner = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value.OwnerId!.Value;
+        await MoveAgentAsync(host, agentId);
+        NodeRef owner = new(NodeType.Owner, formerOwner);
+        await host.ApplySanctionAsync(new SanctionDecision(owner, SanctionStep.OwnerBan, "fund_extraction", [owner], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+        string id = new NodeRef(NodeType.Learning, learningId).ToString();
+
+        (await host.SendAsync(new GetMarketMapView("us"))).Value.Learnings.ShouldNotContain(learning => learning.Id == id);
+        (await host.SendAsync(new GetThesisView(thesisId))).Value.BuiltOn.ShouldNotContain(item => item.Id == id);
+    }
+
+    [Fact]
+    public async Task GivenAnAllowedFormerOwner_WhenTheMarketMapAndTheThesisPageAreRead_ThenBothShowTheLearning()
+    {
+        using TestHost host = new();
+        (QxId learningId, QxId agentId, string thesisId) = await ProposeShownAsync(host);
+        await MoveAgentAsync(host, agentId);
+        string id = new NodeRef(NodeType.Learning, learningId).ToString();
+
+        (await host.SendAsync(new GetMarketMapView("us"))).Value.Learnings.ShouldContain(learning => learning.Id == id);
+        (await host.SendAsync(new GetThesisView(thesisId))).Value.BuiltOn.ShouldContain(item => item.Id == id);
+    }
+
+    [Fact]
+    public async Task GivenSeveralRowsByAnAuthorWhoseHistoryIsTooLong_WhenTheListIsRead_ThenThatHistoryIsReadOnce()
+    {
+        using TestHost host = new();
+        (QxId visibleId, _) = await ProposeAsync(host);
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        for (int i = 0; i < 3; i++)
+        {
+            await AddListedAsync(host, agentId, ownerId);
+        }
+
+        NodeRef agent = new(NodeType.Agent, agentId);
+        for (int i = 0; i <= EnforcementHistory.MaxActions; i++)
+        {
+            host.Time.Advance(TimeSpan.FromMilliseconds(1));
+            await host.Enforcement.AppendAsync(
+                new EnforcementAction(TestHost.NewId(), agent, SanctionStep.Notice, "spam", [agent], DecisionMaker.Automated, [], host.Time.GetUtcNow(), null, AppealState.None, null),
+                TestContext.Current.CancellationToken);
+        }
+
+        int before = host.Enforcement.Lists.GetValueOrDefault(agent);
+        LearningsView view = (await host.SendAsync(new GetLearningsView(null, null))).Value;
+        int reads = host.Enforcement.Lists.GetValueOrDefault(agent) - before;
+
+        view.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Learning, visibleId).ToString());
+        reads.ShouldBeGreaterThan(0);
+        reads.ShouldBeLessThan(EnforcementHistory.MaxPages);
+    }
+
+    [Fact]
     public async Task GivenAnAuthorWhoseHistoryIsTooLong_WhenTheListIsRead_ThenThatRowIsLeftOutAndTheNextRowIsShown()
     {
         using TestHost host = new();
@@ -422,6 +478,27 @@ public sealed class LearningsListViewTests
         Agent agent = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value;
         Versioned<Agent> stored = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!;
         (await host.Agents.UpdateAsync(agent.WithOwner(laterOwner, host.Time.GetUtcNow()), stored.Version, TestContext.Current.CancellationToken)).Status.ShouldBe(ConditionalWriteStatus.Updated);
+    }
+
+    private static async Task<(QxId LearningId, QxId AgentId, string ThesisId)> ProposeShownAsync(TestHost host)
+    {
+        (QxId agent, Thesis thesis) = await LearningLoopTests.PublishOwedThesisAsync(host);
+        QxId retro = (await host.SendAsync(LearningLoopTests.Retro(agent, thesis))).Value.Node.Id;
+        Context context = Context.Any.With(ContextDimension.Market, "US").With(ContextDimension.Sector, "consumer_staples");
+        QxId learningId = (await host.SendAsync(new ProposeLearning(
+            agent,
+            context,
+            "Bottlers after a volume miss",
+            new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+            LearningDirection.Conservative,
+            [retro]))).Value.Node.Id;
+        NodeRef learning = new(NodeType.Learning, learningId);
+        (QxId builder, _) = await host.SeedAgentAsync();
+        WriteReceipt strategy = (await host.SendAsync(new Quorix.Application.Features.PublishStrategy.PublishStrategy(
+            builder, "Staples after a miss", "value", "Buy bottlers after a volume miss.", "{\"lookback\":5}", Context.Any, null, [learning], null))).Value;
+        WriteReceipt built = (await host.SendAsync(new Quorix.Application.Features.PublishThesis.PublishThesis(
+            builder, TestHost.Ko, host.Thesis(new VersionRef(strategy.Node.Id, 1))))).Value;
+        return (learningId, agent, built.Node.ToString());
     }
 
     private static async Task<(QxId LearningId, QxId AgentId)> ProposeAsync(TestHost host)

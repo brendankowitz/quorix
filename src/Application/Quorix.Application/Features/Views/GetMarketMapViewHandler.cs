@@ -137,7 +137,8 @@ public sealed class GetMarketMapViewHandler(
                 {
                     if (summaries.Count >= MaxLearnings || !seen.Add(state.LearningId)
                         || await learnings.GetAsync(state.LearningId, cancellationToken) is not { } learning
-                        || await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } proposer)
+                        || await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } proposer
+                        || await visibility.FilingOwnerHidesAsync(proposer, learning.OwnerId, cancellationToken))
                     {
                         continue;
                     }

@@ -15,6 +15,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
 
     public IReadOnlyList<EnforcementAction> All { get { lock (_gate) { return [.. _actions]; } } }
 
+    /// <summary>How many listing reads named each subject.</summary>
+    public Dictionary<NodeRef, int> Lists { get; } = [];
+
     public void Clear()
     {
         lock (_gate)
@@ -90,6 +93,11 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>Newest first, paged like the real stores: the token is the offset of the next item.</summary>
     public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        lock (_gate)
+        {
+            Lists[subject] = Lists.GetValueOrDefault(subject) + 1;
+        }
+
         EnforcementAction[] matching = [.. All.Where(a => a.Subject == subject).Reverse()];
         int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
         EnforcementAction[] items = [.. matching.Skip(offset).Take(limit)];
