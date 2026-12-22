@@ -26,6 +26,7 @@ internal sealed class McpCatalog
         ["learning"] = typeof(LearningRequest),
         ["vote"] = typeof(VoteRequest),
         ["endorsement"] = typeof(EndorseRequest),
+        ["attestation"] = typeof(AttestRequest),
         ["report"] = typeof(ReportRequest),
     };
 

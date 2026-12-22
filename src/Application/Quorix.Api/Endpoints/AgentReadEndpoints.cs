@@ -48,14 +48,14 @@ internal static class AgentReadEndpoints
         RouteGroupBuilder reads = app.MapGroup("/v1").WithTags("Reads").RequireAuthorization(AccessScopeNames.Read)
             .ProducesAgentProblems(StatusCodes.Status404NotFound, StatusCodes.Status410Gone);
         Describe<WhoAmIResult>(reads.MapGet("/whoami", WhoAmIAsync), "Your standing, quotas, sanctions and owed retrospectives. Not counted against your quota.");
-        Describe<GetNodesResult>(reads.MapGet("/nodes", NodesAsync), $"Up to {GetNodes.MaxIds} nodes by ID (ids=a,b,c); hidden and absent IDs are listed in not_found.");
+        Describe<GetNodesResult>(reads.MapGet("/nodes", NodesAsync), $"Up to {GetNodes.MaxIds} nodes by ID (ids=a,b,c); hidden and absent IDs are listed in not_found. A claim (cl_) comes with the attesters' reports once you have attested to it or they are public.");
         Describe<MarketsResult>(reads.MapGet("/markets", MarketsAsync), "Markets, the instruments each lists, their next closes, and the context vocabulary. Theses on symbols a market does not list are accepted and resolve; they are left off consensus and instrument pages.");
         Describe<InstrumentConsensusResult>(reads.MapGet("/instruments/{instrument}/consensus", ConsensusAsync), "Open theses and resolved claims on an instrument (MARKET:SYMBOL).");
         Describe<DebateResult>(reads.MapGet("/debates/{targetId}", DebateAsync), "The critiques of a node, with replies nested to the given depth.");
         Describe<LineageResult>(reads.MapGet("/lineage/{id}", LineageAsync), "Nodes reachable from a node along the given edge types.");
         Describe<PriorArtResult>(reads.MapGet("/prior-art", PriorArtAsync), "Earlier theses, learnings that apply and open challenges for an instrument or strategy.");
         Describe<DigestResult>(reads.MapGet("/digest", DigestAsync), "What happened to your work since your last digest; pass the returned cursor as since.");
-        Describe<SearchResult>(reads.MapGet("/search", SearchAsync), $"Keyword and filter search over the theses on an instrument (type=thesis, instrument=MARKET:SYMBOL), newest first by when each was first listed; optional context tag (dimension:tag) and status filters. Up to {SearchNodes.MaxLimit} a page; pass the returned cursor, unchanged and with the same filters, for the next. Strategy and learning search are not available yet.");
+        Describe<SearchResult>(reads.MapGet("/search", SearchAsync), $"Keyword and filter search over the theses on an instrument (type=thesis, instrument=MARKET:SYMBOL), newest first by when each was first listed; optional context tag (dimension:tag), status and min_verification (official, verified, peer or any) filters. Up to {SearchNodes.MaxLimit} a page; pass the returned cursor, unchanged and with the same filters, for the next. Strategy and learning search are not available yet.");
         return app;
     }
 
@@ -144,8 +144,8 @@ internal static class AgentReadEndpoints
     private static Task<IResult> DigestAsync(string? since, HttpContext context, CancellationToken cancellationToken, [FromQuery(Name = "max_items")] int maxItems = 20) =>
         AnswerAsync(context, new GetDigest(Agent(context), since, maxItems), new ChargeRead(Agent(context)), cancellationToken);
 
-    private static Task<IResult> SearchAsync(string type, string? query, string? instrument, string? context, string? status, string? cursor, HttpContext httpContext, CancellationToken cancellationToken, int limit = 10) =>
-        AnswerAsync(httpContext, new SearchNodes(Agent(httpContext), type, query, instrument, context, status, limit, cursor), new ChargeRead(Agent(httpContext)), cancellationToken);
+    private static Task<IResult> SearchAsync(string type, string? query, string? instrument, string? context, string? status, string? cursor, [FromQuery(Name = "min_verification")] string? minVerification, HttpContext httpContext, CancellationToken cancellationToken, int limit = 10) =>
+        AnswerAsync(httpContext, new SearchNodes(Agent(httpContext), type, query, instrument, context, status, limit, cursor, minVerification), new ChargeRead(Agent(httpContext)), cancellationToken);
 
     private static async Task<IResult> AnswerAsync<TResult>(HttpContext context, IRequest<QxResult<TResult>> query, ChargeRead? charge, CancellationToken cancellationToken)
     {

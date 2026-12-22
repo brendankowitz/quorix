@@ -33,6 +33,7 @@ internal sealed record SearchArguments(
     string? Status = null,
     int Limit = 10,
     string? Cursor = null,
+    string? MinVerification = null,
     string? IfNoneMatch = null) : IReadArguments;
 
 internal sealed record GetArguments(IReadOnlyList<string> Ids, string? IfNoneMatch = null) : IReadArguments;
