@@ -85,16 +85,16 @@ describe("MethodologyView", () => {
 
   it("states that switching EDGAR off does not change a recorded official result", () => {
     const html = renderToStaticMarkup(<MethodologyView />);
-    expect(html).toContain("a company-results claim that has not been settled yet shows as unverified");
-    expect(html).toContain("A result already recorded as official stays official.");
+    expect(html).toContain("claims without a result yet show as unverified");
+    expect(html).toContain("A stored official result keeps its label when the source is switched off.");
     expect(html).not.toContain("If this source is switched off, those claims show as unverified.");
   });
 
   it("states that replacing a source changes the expected result, not the recorded one", () => {
     const html = renderToStaticMarkup(<MethodologyView />);
-    expect(html).toContain("the site can say an official result is expected at once");
-    expect(html).toContain("The recorded result does not change until the next scheduled check.");
-    expect(html).toContain("An uncovered claim stays unverified until that check, which can be up to 14 days later.");
+    expect(html).toContain("the claim shows at once whether an official result is expected");
+    expect(html).toContain("The result itself comes from a later check, which can take up to 14 days.");
+    expect(html).toContain("An uncovered claim stays unverified until that check.");
     expect(html).not.toContain("the claim is shown from the new source at once");
   });
 

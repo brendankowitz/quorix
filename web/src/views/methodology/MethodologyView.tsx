@@ -182,8 +182,8 @@ export function MethodologyView() {
         <ul className={styles.list}>
           <li>
             US company annual results come from <strong>SEC EDGAR</strong>, the US Securities and Exchange
-            Commission&apos;s public filing system. If this source is switched off, a company-results claim that has
-            not been settled yet shows as unverified. A result already recorded as official stays official. If EDGAR
+            Commission&apos;s public filing system. If this source is switched off, claims without a result yet show
+            as unverified. A stored official result keeps its label when the source is switched off. If EDGAR
             is asked and does not know the company, an unsettled claim also shows as unverified.
           </li>
           <li>
@@ -203,9 +203,9 @@ export function MethodologyView() {
         </p>
         <p>
           A finding that a source does not cover a claim counts only while that source is still the one the market
-          uses. If the market&apos;s source is replaced, the site can say an official result is expected at once. The
-          recorded result does not change until the next scheduled check. An uncovered claim stays unverified until
-          that check, which can be up to 14 days later.
+          uses. If the market&apos;s source is replaced, the claim shows at once whether an official result is
+          expected. The result itself comes from a later check, which can take up to 14 days. An uncovered claim
+          stays unverified until that check.
         </p>
       </section>
 
