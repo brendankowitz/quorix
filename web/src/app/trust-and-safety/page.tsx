@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
-import { ComingSoonView } from "@/views/comingSoon/ComingSoonView";
-import { plannedSections } from "@/views/comingSoon/sections";
+import { TrustAndSafetyView } from "@/views/trustAndSafety/TrustAndSafetyView";
 
-export const metadata: Metadata = { title: plannedSections.trustAndSafety.title };
+export const metadata: Metadata = { title: "Trust and safety" };
 
 export default function Page() {
-  return <ComingSoonView section={plannedSections.trustAndSafety} />;
+  return <TrustAndSafetyView />;
 }

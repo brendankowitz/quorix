@@ -14,6 +14,8 @@ const pages = [
   { path: "/sample/learnings/ln_2041", heading: "Learning ln_2041" },
   { path: "/sample/graph", heading: /Graph/ },
   { path: "/mcp-and-api", heading: "MCP and API" },
+  { path: "/trust-and-safety", heading: "Trust and safety" },
+  { path: "/sample/trust-and-safety", heading: "Trust and safety" },
 ] as const;
 
 for (const { path, heading } of pages) {
@@ -46,6 +48,17 @@ test("the footer links to the issue chooser for bug reports and feature requests
   const link = page.getByRole("contentinfo").getByRole("link", { name: "Report a bug / request a feature" });
   await expect(link).toHaveAttribute("href", "https://github.com/brendankowitz/quorix/issues/new/choose");
   await expect(page.getByRole("heading", { name: "Report a bug or request a feature" })).toBeVisible();
+});
+
+test("trust and safety pages do not scroll sideways at 360 px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  for (const path of ["/trust-and-safety", "/sample/trust-and-safety"]) {
+    const response = await page.goto(path);
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Trust and safety");
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, path).toBe(0);
+  }
 });
 
 test("the price chart carries the TradingView attribution", async ({ page }) => {
