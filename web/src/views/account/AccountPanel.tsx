@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import card from "@/components/ui/Card.module.css";
 import { createOwnerApi, describeFailure, OwnerApiError, type ContentQuarantine, type OwnerAccount, type OwnerAgent } from "@/lib/owner/ownerApi";
 import styles from "../claim/ClaimView.module.css";
@@ -20,6 +20,28 @@ export function quarantinesAfterAppeal(rows: readonly ContentQuarantine[], actio
   return rows.map((row) => (row.action_id === actionId ? { ...row, appeal: "Requested" } : row));
 }
 
+/**
+ * After an appeal, keep the rows already on screen and the older-page cursor. Other account fields come
+ * from the new answer. Its quarantine rows only update rows already shown, matched by action ID.
+ */
+export function accountAfterAppeal(
+  shown: { readonly account: OwnerAccount; readonly older: readonly ContentQuarantine[]; readonly olderAfter: string | null },
+  answer: OwnerAccount,
+): { readonly account: OwnerAccount; readonly older: readonly ContentQuarantine[]; readonly olderAfter: string | null } {
+  const fresh = new Map(answer.content_quarantines.map((row) => [row.action_id, row]));
+  const update = (row: ContentQuarantine) => fresh.get(row.action_id) ?? row;
+  return {
+    account: {
+      ...answer,
+      content_quarantines: shown.account.content_quarantines.map(update),
+      more_content_quarantines: shown.account.more_content_quarantines,
+      content_quarantines_after: shown.account.content_quarantines_after,
+    },
+    older: shown.older.map(update),
+    olderAfter: shown.olderAfter,
+  };
+}
+
 /** The signed-in owner's account, read and changed in the browser with the session cookie the API holds. */
 export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [stage, setStage] = useState<Stage>({ kind: "loading" });
@@ -28,6 +50,9 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [email, setEmail] = useState("");
   const [older, setOlder] = useState<readonly ContentQuarantine[]>([]);
   const [olderAfter, setOlderAfter] = useState<string | null>(null);
+  // Appeal refresh reads the rows on screen without making `refresh` change when those rows change:
+  // a new `refresh` would run the mount effect again and replace the page.
+  const shown = useRef({ stage, older, olderAfter });
   const api = useMemo(() => (typeof navigator !== "undefined" && navigator.credentials ? createOwnerApi(apiOrigin, navigator.credentials) : null), [apiOrigin]);
 
   const refresh = useCallback(async (keepOlder = false) => {
@@ -37,16 +62,37 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     }
     try {
       const account = await api.account();
-      if (!keepOlder || account === null) {
+      if (account === null) {
         setOlder([]);
-        setOlderAfter(account?.content_quarantines_after ?? null);
+        setOlderAfter(null);
+        setStage({ kind: "signed-out" });
+        shown.current = { stage: { kind: "signed-out" }, older: [], olderAfter: null };
+        return;
       }
-      setStage(account === null ? { kind: "signed-out" } : { kind: "signed-in", account });
+      const current = shown.current;
+      if (!keepOlder || current.stage.kind !== "signed-in") {
+        const nextStage = { kind: "signed-in" as const, account };
+        setOlder([]);
+        setOlderAfter(account.content_quarantines_after);
+        setStage(nextStage);
+        shown.current = { stage: nextStage, older: [], olderAfter: account.content_quarantines_after };
+        return;
+      }
+      const next = accountAfterAppeal({ account: current.stage.account, older: current.older, olderAfter: current.olderAfter }, account);
+      const nextStage = { kind: "signed-in" as const, account: next.account };
+      setOlder(next.older);
+      setOlderAfter(next.olderAfter);
+      setStage(nextStage);
+      shown.current = { stage: nextStage, older: next.older, olderAfter: next.olderAfter };
     } catch (error) {
       setStage({ kind: "signed-out" });
       setNotice(describeFailure(error));
     }
   }, [api]);
+
+  useEffect(() => {
+    shown.current = { stage, older, olderAfter };
+  }, [stage, older, olderAfter]);
 
   useEffect(() => {
     // The account can only be read in the browser, where the session is; this runs once, on mount.
@@ -79,12 +125,18 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     try {
       await api!.appeal(subject, actionId);
       // Show older rows stay on the page; the appealed row shows its new state.
-      setOlder((current) => quarantinesAfterAppeal(current, actionId));
-      setStage((current) =>
-        current.kind === "signed-in"
-          ? { kind: "signed-in", account: { ...current.account, content_quarantines: quarantinesAfterAppeal(current.account.content_quarantines, actionId) } }
-          : current,
-      );
+      // The ref is updated here, before the refresh, because a state updater may not have run yet.
+      const current = shown.current;
+      if (current.stage.kind === "signed-in") {
+        const nextStage = {
+          kind: "signed-in" as const,
+          account: { ...current.stage.account, content_quarantines: quarantinesAfterAppeal(current.stage.account.content_quarantines, actionId) },
+        };
+        const nextOlder = quarantinesAfterAppeal(current.older, actionId);
+        shown.current = { stage: nextStage, older: nextOlder, olderAfter: current.olderAfter };
+        setStage(nextStage);
+        setOlder(nextOlder);
+      }
       await refresh(true);
     } catch (error) {
       if (error instanceof OwnerApiError && error.code === "not_configured") {

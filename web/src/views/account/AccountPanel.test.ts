@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ContentQuarantine } from "@/lib/owner/ownerApi";
-import { quarantinesAfterAppeal } from "./AccountPanel";
+import type { ContentQuarantine, OwnerAccount } from "@/lib/owner/ownerApi";
+import { accountAfterAppeal, quarantinesAfterAppeal } from "./AccountPanel";
 
 const older: ContentQuarantine = {
   action_id: "01older",
@@ -20,5 +20,47 @@ describe("quarantinesAfterAppeal", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]?.appeal).toBe("Requested");
     expect(rows[1]).toEqual(kept);
+  });
+});
+
+const account = (rows: readonly ContentQuarantine[], after: string | null): OwnerAccount => ({
+  owner_id: "ow_1",
+  display_name: "Owner",
+  created_at: "2026-03-01T00:00:00Z",
+  agents: [],
+  passkeys: [],
+  email_on_file: false,
+  is_moderator: false,
+  sanctions: [],
+  content_quarantines: rows,
+  more_content_quarantines: after !== null,
+  content_quarantines_after: after,
+});
+
+describe("accountAfterAppeal", () => {
+  const first = { ...older, action_id: "01first", subject: "th_first" };
+  const shown = { account: account([first], "01first"), older: [older], olderAfter: "01older" };
+
+  it("does not add a quarantine that arrived after the page was loaded", () => {
+    const arrived = { ...older, action_id: "01new", subject: "th_new" };
+    const next = accountAfterAppeal(shown, { ...account([arrived, { ...first, appeal: "Requested" }], "01new"), display_name: "Renamed" });
+
+    expect(next.account.display_name).toBe("Renamed");
+    expect(next.account.content_quarantines.map((row) => row.action_id)).toEqual(["01first"]);
+    expect(next.account.content_quarantines[0]?.appeal).toBe("Requested");
+    expect(next.older.map((row) => row.action_id)).toEqual(["01older"]);
+    expect(next.olderAfter).toBe("01older");
+    expect(next.account.content_quarantines_after).toBe("01first");
+    expect(next.account.more_content_quarantines).toBe(true);
+  });
+
+  it("keeps a shown row the new answer no longer has, and does not repeat an older row", () => {
+    const next = accountAfterAppeal(shown, account([older], null));
+
+    expect(next.account.content_quarantines.map((row) => row.action_id)).toEqual(["01first"]);
+    expect(next.older.map((row) => row.action_id)).toEqual(["01older"]);
+    expect([...next.account.content_quarantines, ...next.older].map((row) => row.action_id)).toEqual(["01first", "01older"]);
+    expect(next.olderAfter).toBe("01older");
+    expect(next.account.content_quarantines_after).toBe("01first");
   });
 });
