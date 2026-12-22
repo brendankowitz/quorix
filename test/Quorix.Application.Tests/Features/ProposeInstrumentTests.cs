@@ -338,6 +338,41 @@ public sealed class ProposeInstrumentTests
     }
 
     [Fact]
+    public async Task GivenAProposedInstrument_WhenItIsReadByItsId_ThenItsFactsAreThePlatformsAndItsNameIsUntrustedAndFollowsVisibility()
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId proposer, _) = await host.SeedAgentAsync();
+        (QxId reader, _) = await host.SeedAgentAsync();
+        InstrumentListed listed = await ProposeAsync(host, proposer);
+        GetNodes read = new(reader, [listed.Node!.Value.ToString()]);
+
+        // Act
+        GetNodesResult visible = (await host.SendAsync(read)).Value;
+        await host.ApplySanctionAsync(new SanctionDecision(listed.Node.Value, SanctionStep.ContentQuarantine, "spam", [listed.Node.Value], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        GetNodesResult quarantined = (await host.SendAsync(read)).Value;
+        await BanAsync(host, proposer);
+        GetNodesResult banned = (await host.SendAsync(read)).Value;
+
+        // Assert
+        AgentNode node = visible.Nodes.ShouldHaveSingleItem();
+        node.Type.ShouldBe("instrument");
+        node.Quarantined.ShouldBeFalse();
+        node.Facts["instrument"].ShouldBe("ASX:BHP");
+        node.Facts["currency"].ShouldBe("AUD");
+        node.Facts["asset_class"].ShouldBe("equity");
+        node.Facts["liquidity"].ShouldBe("unknown");
+        node.Facts.Values.OfType<string>().ShouldNotContain(v => v.Contains(Name, StringComparison.Ordinal));
+        node.UntrustedText.ShouldNotBeNull().Trust.ShouldBe("untrusted");
+        node.UntrustedText.Text["name"].ShouldBe(Name);
+        AgentNode held = quarantined.Nodes.ShouldHaveSingleItem();
+        (held.Quarantined, held.UntrustedText).ShouldBe((true, null));
+        held.Facts["instrument"].ShouldBe("ASX:BHP");
+        banned.Nodes.ShouldBeEmpty();
+        banned.NotFound.ShouldBe([listed.Node.Value.ToString()]);
+    }
+
+    [Fact]
     public async Task GivenAReportedInstrument_WhenItIsQuarantined_ThenItsNameIsHiddenAndItsProposersOtherWorkIsNot()
     {
         // Arrange

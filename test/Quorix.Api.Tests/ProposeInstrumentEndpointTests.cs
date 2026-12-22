@@ -77,6 +77,31 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenAListedInstrument_WhenItsIdIsReadOverRestAndMcp_ThenBothReturnItWithItsNameOnlyInTheUntrustedEnvelope()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        string id = (string)(await CallAsync(agent, "qx_markets", Propose("HKEX", "0700", "Tencent")))["data"]!["id"]!;
+
+        // Act
+        using HttpResponseMessage rest = await agent.SignedAsync(HttpMethod.Get, $"/v1/nodes?ids={id}", null);
+        JsonObject restBody = await TestAgent.Json(rest);
+        (JsonObject mcp, _) = await McpWire.ToolAsync(await McpWire.PostAsync(agent, McpWire.Call("qx_get", new { ids = new[] { id } })));
+
+        // Assert
+        foreach (JsonObject body in (JsonObject[])[restBody, mcp["data"]!.AsObject()])
+        {
+            body["not_found"]!.AsArray().ShouldBeEmpty();
+            JsonObject node = body["nodes"]!.AsArray().ShouldHaveSingleItem()!.AsObject();
+            ((string)node["id"]!).ShouldBe(id);
+            ((string)node["facts"]!["instrument"]!).ShouldBe("HKEX:0700");
+            ((string)node["untrusted_text"]!["text"]!["name"]!).ShouldBe("Tencent");
+            node.Remove("untrusted_text");
+            node.ToJsonString().ShouldNotContain("Tencent");
+        }
+    }
+
+    [Fact]
     public async Task GivenAnUnsignedOrUnscopedProposal_WhenSent_ThenItIsRefusedThoughTheToolCanBeReadWithTheSameToken()
     {
         // Arrange

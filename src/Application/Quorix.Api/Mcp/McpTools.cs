@@ -97,7 +97,7 @@ internal static class McpTools
         Read<GetArguments>(
             "qx_get",
             "Get nodes",
-            $"Up to {GetNodes.MaxIds} nodes by ID (th_, st_, cr_, rt_, ln_ ...); hidden and absent IDs are listed in not_found.",
+            $"Up to {GetNodes.MaxIds} nodes by ID (th_, st_, cr_, rt_, ln_, in_, ag_); hidden and absent IDs are listed in not_found.",
             (call, a) => call.ReadAsync(new GetNodes(call.Agent, a.Ids), a)),
         Read<MarketsArguments>(
             "qx_markets",
