@@ -252,7 +252,7 @@ public sealed class MarketResolverTests
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
         PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
         PriceSeries prices = new(
-            [new PriceObservation(Fixtures.Utc(2026, 3, 6, 21), Fixtures.P(200)), entry],
+            [new PriceObservation(Fixtures.Utc(2026, 3, 6, 21), Fixtures.P(200)), .. Fixtures.SessionCloses(resolver.Calendar, new DateOnly(2026, 3, 9), new DateOnly(2026, 3, 13), _ => 100)],
             Fixtures.Utc(2026, 3, 13, 20));
         Claim claim = Fixtures.MakeClaim(ClaimMetrics.Price, ComparisonOp.Gt, 150, ClaimTest.Touch, Fixtures.Utc(2026, 3, 13, 20));
 
@@ -269,8 +269,8 @@ public sealed class MarketResolverTests
         DateTimeOffset entryAt = Fixtures.Utc(2026, 3, 9, 20);
         DateTimeOffset laterAt = Fixtures.Utc(2026, 3, 13, 20);
         PriceObservation entry = new(entryAt, Fixtures.P(100));
-        PriceSeries ko = new([entry, new PriceObservation(laterAt, Fixtures.P(110))], laterAt);
-        PriceSeries spy = new([new PriceObservation(entryAt, Fixtures.P(500)), new PriceObservation(laterAt, Fixtures.P(520))], laterAt);
+        PriceSeries ko = new(Fixtures.SessionCloses(resolver.Calendar, new DateOnly(2026, 3, 9), new DateOnly(2026, 3, 13), i => i == 4 ? 110 : 100), laterAt);
+        PriceSeries spy = new(Fixtures.SessionCloses(resolver.Calendar, new DateOnly(2026, 3, 9), new DateOnly(2026, 3, 13), i => i == 4 ? 520 : 500), laterAt);
 
         Claim beats = Fixtures.MakeClaim(ClaimMetrics.ExcessReturn, ComparisonOp.Ge, 0.06m, ClaimTest.At, laterAt);
         Claim beatsBigger = Fixtures.MakeClaim(ClaimMetrics.ExcessReturn, ComparisonOp.Gt, 0.07m, ClaimTest.At, laterAt);
@@ -367,6 +367,45 @@ public sealed class MarketResolverTests
 
         ClaimResolution resolution = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry: null), new ResolutionData(prices, null, null), AsOf);
 
+        resolution.Verdict.ShouldBe(Verdict.Pending);
+    }
+
+    [Fact]
+    public void GivenASeriesMissingASessionTheWatermarkHasPassed_WhenAnAtClaimIsJudged_ThenItStaysPendingUntilTheGapIsFilled()
+    {
+        // Arrange: 11 March is missing although the source's watermark is past the 12 March deadline, so the last close
+        // on record (10 March, 120) must not decide "price > 110 at 11 March".
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
+        PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
+        PriceObservation[] all = Fixtures.SessionCloses(resolver.Calendar, new DateOnly(2026, 3, 9), new DateOnly(2026, 3, 13), i => i == 2 ? 105 : 120);
+        PriceSeries gappy = new([.. all.Where(c => c.At != Fixtures.Utc(2026, 3, 11, 20))], Fixtures.Utc(2026, 3, 13, 20));
+        PriceSeries whole = new(all, Fixtures.Utc(2026, 3, 13, 20));
+        Claim claim = Fixtures.MakeClaim(ClaimMetrics.Price, ComparisonOp.Gt, 110, ClaimTest.At, Fixtures.Utc(2026, 3, 11, 20));
+
+        // Act
+        ClaimResolution withGap = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(gappy, null, null), AsOf);
+        ClaimResolution filled = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(whole, null, null), AsOf);
+
+        // Assert
+        withGap.Verdict.ShouldBe(Verdict.Pending);
+        withGap.Verification.ShouldBe(ClaimVerification.Unverified);
+        filled.Verdict.ShouldBe(Verdict.Rejected, "the 11 March close was 105");
+    }
+
+    [Fact]
+    public void GivenABenchmarkMissingASession_WhenAnExcessReturnClaimIsJudged_ThenItStaysPending()
+    {
+        // Arrange
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
+        PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
+        PriceSeries ko = new(Fixtures.SessionCloses(resolver.Calendar, new DateOnly(2026, 3, 9), new DateOnly(2026, 3, 13), _ => 110), Fixtures.Utc(2026, 3, 13, 20));
+        PriceSeries spy = new([.. Fixtures.SessionCloses(resolver.Calendar, new DateOnly(2026, 3, 9), new DateOnly(2026, 3, 13), _ => 500).Where(c => c.At != Fixtures.Utc(2026, 3, 12, 20))], Fixtures.Utc(2026, 3, 13, 20));
+        Claim claim = Fixtures.MakeClaim(ClaimMetrics.ExcessReturn, ComparisonOp.Lt, 0, ClaimTest.At, Fixtures.Utc(2026, 3, 13, 20));
+
+        // Act
+        ClaimResolution resolution = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(ko, spy, null), AsOf);
+
+        // Assert
         resolution.Verdict.ShouldBe(Verdict.Pending);
     }
 }

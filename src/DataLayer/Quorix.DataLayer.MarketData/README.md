@@ -8,7 +8,7 @@ The free data sources of [Amendment A1](../../../docs/spec/amendment-a1-verifica
 
 | Type or member | Purpose |
 | --- | --- |
-| `SecEdgarFundamentalsSource` | `sec-edgar`: US company annual fundamentals from XBRL company facts (`revenue`, `net_income`, `operating_income`, `eps_diluted`). A fiscal year's value is the one first reported in a 10-K; the reference names the accession and concept. |
+| `SecEdgarFundamentalsSource` | `sec-edgar`: US company annual fundamentals from XBRL company facts (`revenue`, `net_income`, `operating_income`, `eps_diluted`). A fiscal year (a 10-K `FY` fact of 349 to 379 days) takes the value first reported in a 10-K, under whichever of the metric's concepts it was filed (concept priority only breaks a tie within one filing); the reference names the accession and concept. An instrument is covered only when its market's exchange and symbol both match EDGAR's ticker map with exchanges (`NYSE:AAPL` is not Apple; a ticker two companies share is not covered). The watermark stops before the earliest day the next fiscal year could end (latest year end + 350 days), and a company that reports the metric but has no 10-K year yet has no watermark, so its claims wait. A payload without `facts` or a ticker map without its fields is a source failure, and a response body is read under the client's time-out. |
 | `EcbFxPriceSource` | `ecb-fx`: the ECB's daily euro reference rates (`ECB:EUR-XXX`, 29 currencies) from the EXR series, each at its day's 14:10 Frankfurt fixing. Licensed for derived use, not displayed as a series. |
 | `MarketResolvers` | The production markets: NYSE and Nasdaq with EDGAR fundamentals and no price source, crypto spot with no source, and the ECB market. The API and the workers both build their markets here, so they agree on which claims are covered. |
 | `MarketDataOptions`, `MarketDataConfiguration` | The `Resolvers:*` settings, read and validated at startup. |
@@ -20,8 +20,8 @@ The free data sources of [Amendment A1](../../../docs/spec/amendment-a1-verifica
 | --- | --- | --- |
 | `Resolvers:SecEdgar:UserAgent` | none | Required by SEC's fair-access policy: the operator's name and a contact address. Unset leaves EDGAR off (fundamentals claims stay unverified). Set from the `secEdgarUserAgent` Bicep parameter. |
 | `Resolvers:SecEdgar:Enabled` | `true` | |
-| `Resolvers:SecEdgar:MaxRequestsPerSecond` | `8` | SEC allows 10. Only the `resolve-claims` job calls EDGAR, one execution at a time in practice, so the limit is per process. |
-| `Resolvers:SecEdgar:DataUrl`, `TickersUrl` | `https://data.sec.gov/`, `https://www.sec.gov/files/company_tickers.json` | https only. |
+| `Resolvers:SecEdgar:MaxRequestsPerSecond` | `8` | SEC allows 10. Only the `resolve-claims` job calls EDGAR, and its runs hold an exclusive lease, so one process is the only client and the limit is per process. |
+| `Resolvers:SecEdgar:DataUrl`, `TickersUrl` | `https://data.sec.gov/`, `https://www.sec.gov/files/company_tickers_exchange.json` | https only. |
 | `Resolvers:EcbFx:Enabled` | `true` | |
 | `Resolvers:EcbFx:DataUrl` | `https://data-api.ecb.europa.eu/service/` | Requests carry the generic `User-Agent` `Quorix-Resolver/1.0`. |
 

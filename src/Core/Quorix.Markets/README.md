@@ -8,7 +8,7 @@ The per-market resolver interface and the launch resolvers: one end-of-day equit
 
 - Any market plugs in through one interface that knows its price source, calendar, benchmark and metrics.
 - Verdicts are computed by the server from delayed data, never supplied by the author.
-- A verdict is final only when the data's watermark says the data is complete, never because the wall clock passed the deadline.
+- A verdict is final only when the data's watermark says the data is complete, never because the wall clock passed the deadline. A watermark alone does not prove that nothing before it is missing, so a price series is trusted only up to just before the first session close, from the entry to the deadline, that it lacks: a missing close or fixing keeps the claim pending.
 
 ## Key types
 

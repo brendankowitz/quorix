@@ -218,7 +218,7 @@ public class MarketResolver : IMarketResolver
                 }
 
                 PriceObservation[] closes = [.. data.Prices.Closes.Where(c => c.At >= stamped.At)];
-                Verdict byCloses = ClaimEvaluator.Evaluate(claim, stamped.Close, closes, data.Prices.CompleteThrough);
+                Verdict byCloses = ClaimEvaluator.Evaluate(claim, stamped.Close, closes, CompleteWithoutGaps(data.Prices, stamped.At, claim.By));
                 MetricObservation[] series = [.. closes.Select(c => new MetricObservation(c.At, claim.Metric == ClaimMetrics.Price ? c.Close.AsMetric() : new MetricValue(ReturnMicros(stamped.Close, c.Close))))];
                 MetricObservation? observed = Observed(claim, byCloses, series);
                 return new Judgement(byCloses, observed, source, PriceReference(instrument, null, stamped, observed));
@@ -230,7 +230,9 @@ public class MarketResolver : IMarketResolver
                 }
 
                 MetricObservation[] excess = ExcessSeries(start, data.Prices, data.Benchmark);
-                DateTimeOffset watermark = data.Prices.CompleteThrough < data.Benchmark.CompleteThrough ? data.Prices.CompleteThrough : data.Benchmark.CompleteThrough;
+                DateTimeOffset pricesComplete = CompleteWithoutGaps(data.Prices, start.At, claim.By);
+                DateTimeOffset benchmarkComplete = CompleteWithoutGaps(data.Benchmark, start.At, claim.By);
+                DateTimeOffset watermark = pricesComplete < benchmarkComplete ? pricesComplete : benchmarkComplete;
                 Verdict byExcess = ClaimEvaluator.Evaluate(claim, excess, watermark);
                 MetricObservation? beat = Observed(claim, byExcess, excess);
                 return new Judgement(byExcess, beat, source, PriceReference(instrument, benchmark, start, beat));
@@ -266,6 +268,33 @@ public class MarketResolver : IMarketResolver
             ? read.Reference ?? $"{instrument} {claim.Metric} fiscal year ended {read.FiscalYearEnd:yyyy-MM-dd}"
             : $"{instrument} {claim.Metric}: no fiscal year reported by the deadline";
         return new Judgement(verdict, Observed(atClaim, verdict, series), source, reference);
+    }
+
+    // How far the series can be trusted to be complete for a claim: its watermark, or just before the first session
+    // close from the entry to the deadline that the watermark has passed but the series lacks. A source's watermark
+    // says only that it has published up to a time, not that it left nothing out, so a missing fixing or close keeps
+    // the claim pending rather than letting an earlier close decide it.
+    private DateTimeOffset CompleteWithoutGaps(PriceSeries series, DateTimeOffset from, DateTimeOffset deadline)
+    {
+        DateTimeOffset through = series.CompleteThrough < deadline ? series.CompleteThrough : deadline;
+        HashSet<DateTimeOffset> present = [.. series.Closes.Select(c => c.At)];
+        // Every step stays at or before the deadline, a session close inside the calendar's coverage.
+        for (DateTimeOffset close = from; close <= through;)
+        {
+            if (!present.Contains(close))
+            {
+                return close.AddTicks(-1);
+            }
+
+            if (close == through)
+            {
+                break;
+            }
+
+            close = Calendar.NextClose(close);
+        }
+
+        return series.CompleteThrough;
     }
 
     // The instrument's return minus the benchmark's, on closes both have, from the entry onward.

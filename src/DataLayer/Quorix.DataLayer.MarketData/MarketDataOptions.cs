@@ -36,7 +36,7 @@ public sealed record SecEdgarOptions
     public Uri DataUrl { get; init; } = new("https://data.sec.gov/");
 
     /// <summary>The ticker-to-CIK map.</summary>
-    public Uri TickersUrl { get; init; } = new("https://www.sec.gov/files/company_tickers.json");
+    public Uri TickersUrl { get; init; } = new("https://www.sec.gov/files/company_tickers_exchange.json");
 
     /// <summary>True when the source may be called: enabled and given a declared User-Agent.</summary>
     public bool IsUsable => Enabled && !string.IsNullOrWhiteSpace(UserAgent);

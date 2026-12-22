@@ -18,15 +18,23 @@ namespace Quorix.DataLayer.MarketData;
 /// <para>
 /// <b>Which value.</b> For each metric the source reads the us-gaap concepts below, in priority order, in the metric's
 /// unit (USD; USD per share for earnings per share). A fiscal year is an annual (<c>fp</c> FY) fact from a 10-K whose
-/// period lasts 350 to 380 days; each 10-K also repeats earlier years, so the fact from the earliest filing for a
-/// period end is the one used. Where a company switched concepts (revenue moved to the ASC 606 concept in 2018), each
-/// year takes the first concept, in priority order, that reports it.
+/// period runs <see cref="MinYearDays"/> to <see cref="MaxYearDays"/> days from its start to its end; each 10-K also
+/// repeats earlier years, so for each period end the fact from the earliest filing is the one used, whichever concept
+/// it was reported under. Concept priority only breaks a tie between facts of the same filing (a company that moved
+/// revenue to the ASC 606 concept in 2018 keeps its earlier years' first-reported values).
 /// </para>
 /// <para>
-/// <b>Watermark.</b> Once a 10-K reports the fiscal year ending E, no other fiscal year can end before the next one,
-/// which ends at least 364 days later (a 52-week year; calendar years are 365 days). So every fiscal year ending up to
-/// the day before E + 364 days is reported, and that is the watermark. A company that shortens its fiscal year (a
-/// transition period) breaks the assumption; such periods are under 350 days and are never read as a fiscal year.
+/// <b>Watermark.</b> Once a 10-K reports the fiscal year ending E, the next fiscal year read as one starts on E + 1 and
+/// ends at least <see cref="MinYearDays"/> days after its start, so no unreported year can end before
+/// E + 1 + <see cref="MinYearDays"/>. Every fiscal year ending before that day is reported, and the watermark is the
+/// end of the day before it (UTC). A company with a known metric but no 10-K year yet has a reading with no point and
+/// no watermark, so its claims wait for the first 10-K. A company that shortens its fiscal year (a transition period)
+/// files a period shorter than <see cref="MinYearDays"/>, which is never read as a fiscal year.
+/// </para>
+/// <para>
+/// <b>Identity.</b> The ticker map names each company's exchange (<c>company_tickers_exchange.json</c>); an instrument
+/// is covered only when its market and symbol both match, so <c>NYSE:AAPL</c> is not Apple. A ticker listed for two
+/// companies on the same exchange is ambiguous and not covered.
 /// </para>
 /// <para>
 /// <b>Fair access.</b> Every request carries the configured <c>User-Agent</c>, requests are spaced to
@@ -38,6 +46,19 @@ namespace Quorix.DataLayer.MarketData;
 /// </remarks>
 public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
 {
+    /// <summary>The fewest days from a fiscal year's start to its end for it to be read as a year.</summary>
+    public const int MinYearDays = 349;
+
+    /// <summary>The most days from a fiscal year's start to its end for it to be read as a year.</summary>
+    public const int MaxYearDays = 379;
+
+    // The exchange EDGAR names for each market code.
+    private static readonly Dictionary<string, string> Exchanges = new(StringComparer.Ordinal)
+    {
+        [UsEquityResolver.Nyse] = "NYSE",
+        [UsEquityResolver.Nasdaq] = "Nasdaq",
+    };
+
     private static readonly TimeSpan CacheLifetime = TimeSpan.FromHours(1);
 
     private static readonly Dictionary<string, (string Unit, string[] Concepts)> Metrics = new(StringComparer.Ordinal)
@@ -51,7 +72,7 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
     private readonly HttpClient _http;
     private readonly SecEdgarOptions _options;
     private readonly RequestThrottle _throttle;
-    private readonly TimedCache<string, IReadOnlyDictionary<string, int>> _tickers;
+    private readonly TimedCache<string, IReadOnlyDictionary<(string Exchange, string Ticker), int>> _tickers;
     private readonly TimedCache<int, CompanyFacts?> _facts;
 
     /// <param name="http">The client; the source sets the User-Agent on each request.</param>
@@ -82,66 +103,79 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
             return null;
         }
 
-        IReadOnlyDictionary<string, int> ciks = await _tickers.GetAsync(string.Empty, () => LoadTickersAsync(cancellationToken));
-        if (!ciks.TryGetValue(EdgarTicker(instrument.Symbol), out int cik)
-            || await _facts.GetAsync(cik, () => LoadFactsAsync(cik, cancellationToken)) is not { } facts)
+        if (!Exchanges.TryGetValue(instrument.Market, out string? exchange))
         {
             return null;
         }
 
+        IReadOnlyDictionary<(string Exchange, string Ticker), int> ciks = await _tickers.GetAsync(string.Empty, () => LoadTickersAsync(cancellationToken));
+        if (!ciks.TryGetValue((exchange, EdgarTicker(instrument.Symbol)), out int cik)
+            || cik <= 0
+            || await _facts.GetAsync(cik, () => LoadFactsAsync(cik, cancellationToken)) is not { } facts
+            || !wanted.Concepts.Any(c => facts.Concepts.ContainsKey((c, wanted.Unit))))
+        {
+            return null;
+        }
+
+        // The company reports the metric; until its first 10-K year there is nothing complete to judge by.
         List<FundamentalsPoint> years = AnnualPoints(facts, wanted.Unit, wanted.Concepts);
         if (years.Count == 0)
         {
-            return null;
+            return new FundamentalsReading(null, DateTimeOffset.MinValue);
         }
 
-        DateOnly latest = years.Max(p => p.FiscalYearEnd);
-        DateTimeOffset completeThrough = new DateTimeOffset(latest.AddDays(364).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddTicks(-1);
-        return new FundamentalsReading(FundamentalsRule.LatestFiscalYearEndingBy(years, deadline), completeThrough);
+        return new FundamentalsReading(FundamentalsRule.LatestFiscalYearEndingBy(years, deadline), CompleteThrough(years.Max(p => p.FiscalYearEnd)));
     }
+
+    /// <summary>The end of the last day on which no fiscal year after the one ending <paramref name="latest"/> can end.</summary>
+    internal static DateTimeOffset CompleteThrough(DateOnly latest) =>
+        new DateTimeOffset(latest.AddDays(1 + MinYearDays).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddTicks(-1);
 
     // EDGAR writes share classes with a hyphen (BRK-B); exchanges often use a dot.
     internal static string EdgarTicker(string symbol) => symbol.Replace('.', '-').ToUpperInvariant();
 
-    // One point per fiscal year end: the first concept in priority order that reports it, from its earliest 10-K.
+    // One point per fiscal year end: the fact from the earliest 10-K that reported it, under any of the metric's
+    // concepts; the concepts' priority order breaks a tie within one filing.
     internal static List<FundamentalsPoint> AnnualPoints(CompanyFacts facts, string unit, string[] concepts)
     {
-        Dictionary<DateOnly, FundamentalsPoint> byEnd = [];
-        foreach (string concept in concepts)
+        Dictionary<DateOnly, (Fact Fact, int Priority, string Concept)> first = [];
+        for (int priority = 0; priority < concepts.Length; priority++)
         {
-            if (!facts.Concepts.TryGetValue((concept, unit), out IReadOnlyList<Fact>? reported))
+            if (!facts.Concepts.TryGetValue((concepts[priority], unit), out IReadOnlyList<Fact>? reported))
             {
                 continue;
             }
 
-            Dictionary<DateOnly, Fact> first = [];
             foreach (Fact fact in reported.Where(IsAnnual))
             {
-                if (!first.TryGetValue(fact.End, out Fact? earlier) || fact.Filed < earlier.Filed)
+                if (!first.TryGetValue(fact.End, out (Fact Fact, int Priority, string Concept) earlier)
+                    || fact.Filed < earlier.Fact.Filed
+                    || (fact.Filed == earlier.Fact.Filed && priority < earlier.Priority))
                 {
-                    first[fact.End] = fact;
-                }
-            }
-
-            foreach ((DateOnly end, Fact fact) in first)
-            {
-                if (!byEnd.ContainsKey(end) && MetricValue.TryFromDecimal(fact.Value, out MetricValue value))
-                {
-                    byEnd[end] = new FundamentalsPoint(end, value, $"EDGAR {fact.Accession} us-gaap:{concept} {fact.Form} fiscal year ended {end:yyyy-MM-dd}");
+                    first[fact.End] = (fact, priority, concepts[priority]);
                 }
             }
         }
 
-        return [.. byEnd.Values.OrderBy(p => p.FiscalYearEnd)];
+        List<FundamentalsPoint> points = [];
+        foreach ((DateOnly end, (Fact fact, _, string concept)) in first)
+        {
+            if (MetricValue.TryFromDecimal(fact.Value, out MetricValue value))
+            {
+                points.Add(new FundamentalsPoint(end, value, $"EDGAR {fact.Accession} us-gaap:{concept} {fact.Form} fiscal year ended {end:yyyy-MM-dd}"));
+            }
+        }
+
+        return [.. points.OrderBy(p => p.FiscalYearEnd)];
     }
 
     private static bool IsAnnual(Fact fact) =>
         fact.Form.StartsWith("10-K", StringComparison.Ordinal)
         && fact.FiscalPeriod == "FY"
         && fact.Start is { } start
-        && fact.End.DayNumber - start.DayNumber is >= 349 and <= 379;
+        && fact.End.DayNumber - start.DayNumber is >= MinYearDays and <= MaxYearDays;
 
-    private async Task<IReadOnlyDictionary<string, int>> LoadTickersAsync(CancellationToken cancellationToken)
+    private async Task<IReadOnlyDictionary<(string Exchange, string Ticker), int>> LoadTickersAsync(CancellationToken cancellationToken)
     {
         using HttpResponseMessage response = await GetAsync(_options.TickersUrl, cancellationToken);
         response.EnsureSuccessStatusCode();
@@ -150,21 +184,38 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
         {
             return ParseTickers(await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken));
         }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException or KeyNotFoundException or IndexOutOfRangeException)
         {
             throw new MarketDataException("EDGAR's ticker map did not parse.", exception);
         }
     }
 
-    internal static IReadOnlyDictionary<string, int> ParseTickers(JsonDocument document)
+    // {"fields": ["cik", "name", "ticker", "exchange"], "data": [[320193, "Apple Inc.", "AAPL", "Nasdaq"], ...]}. A
+    // ticker two companies share on one exchange maps to 0, which is never a company: it is ambiguous, not covered.
+    internal static IReadOnlyDictionary<(string Exchange, string Ticker), int> ParseTickers(JsonDocument document)
     {
         using (document)
         {
-            Dictionary<string, int> ciks = new(StringComparer.Ordinal);
-            foreach (JsonProperty entry in document.RootElement.EnumerateObject())
+            string?[] fields = [.. document.RootElement.GetProperty("fields").EnumerateArray().Select(f => f.GetString())];
+            int cikAt = Array.IndexOf(fields, "cik");
+            int tickerAt = Array.IndexOf(fields, "ticker");
+            int exchangeAt = Array.IndexOf(fields, "exchange");
+            if (cikAt < 0 || tickerAt < 0 || exchangeAt < 0)
             {
-                string ticker = entry.Value.GetProperty("ticker").GetString() ?? throw new FormatException("A ticker entry has no ticker.");
-                ciks.TryAdd(ticker.ToUpperInvariant(), entry.Value.GetProperty("cik_str").GetInt32());
+                throw new FormatException("The ticker map has no cik, ticker or exchange field.");
+            }
+
+            Dictionary<(string, string), int> ciks = [];
+            foreach (JsonElement entry in document.RootElement.GetProperty("data").EnumerateArray())
+            {
+                if (entry[exchangeAt].GetString() is not { } exchange || entry[tickerAt].GetString() is not { } ticker)
+                {
+                    continue;
+                }
+
+                (string, string) key = (exchange, ticker.ToUpperInvariant());
+                int cik = entry[cikAt].GetInt32();
+                ciks[key] = ciks.TryGetValue(key, out int other) && other != cik ? 0 : cik;
             }
 
             return ciks;
@@ -198,8 +249,10 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
         using (document)
         {
             Dictionary<(string, string), IReadOnlyList<Fact>> concepts = [];
-            if (!document.RootElement.TryGetProperty("facts", out JsonElement all) || !all.TryGetProperty("us-gaap", out JsonElement gaap))
+            JsonElement all = document.RootElement.GetProperty("facts");
+            if (!all.TryGetProperty("us-gaap", out JsonElement gaap))
             {
+                // A filer that reports no US-GAAP facts (a fund, a foreign filer) is a company the source does not cover.
                 return new CompanyFacts(concepts);
             }
 
@@ -237,7 +290,9 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
         await _throttle.WaitAsync(cancellationToken);
         using HttpRequestMessage request = new(HttpMethod.Get, uri);
         request.Headers.TryAddWithoutValidation("User-Agent", _options.UserAgent);
-        return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        // The whole body is read under the client's time-out (ResponseContentRead), so a server that sends headers and
+        // then stalls fails as the source, not by holding the job until the platform stops it.
+        return await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken);
     }
 
     /// <summary>A company's facts for the concepts the metrics read, keyed by concept and unit.</summary>

@@ -23,7 +23,7 @@ public sealed class MarketResolversTests
     {
         // Arrange
         FakeHttp http = new FakeHttp()
-            .ServeFixture("/files/company_tickers.json", "company_tickers.json")
+            .ServeFixture("/files/company_tickers_exchange.json", "company_tickers_exchange.json")
             .ServeFixture("/api/xbrl/companyfacts/CIK0000021344.json", "companyfacts-CIK0000021344.json")
             .ServeFixture("/service/data/EXR/D.USD.EUR.SP00.A", "ecb-exr-usd.csv");
         MarketRegistry registry = new(MarketResolvers.Create(Options(), TimeProvider.System, http.Client()));
@@ -54,6 +54,27 @@ public sealed class MarketResolversTests
         byEcb.Verification.ObservedAt.ShouldBe(new DateTimeOffset(2026, 1, 6, 13, 10, 0, TimeSpan.Zero));
         batch.Outcomes.Single(o => o.ClaimId == usPrice.Id).Outcome.ShouldBe(ResolutionOutcome.Unavailable);
         Market(registry, "CRYPTO").OfficialSourceFor(InstrumentRef.Create("CRYPTO", "BTC-USD"), ClaimMetrics.Price).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenAnEcbSeriesMissingAFixingBeforeItsLatest_WhenAClaimOnThatDayIsDispatched_ThenItStaysPending()
+    {
+        // Arrange: 5 January is missing although 6 January is published, so 2 January's 1.1721 must not decide a
+        // claim on 5 January.
+        string fixture = FakeHttp.Fixture("ecb-exr-usd.csv");
+        string gappy = string.Join('\n', fixture.Split('\n').Where(line => !line.Contains("2026-01-05", StringComparison.Ordinal)));
+        FakeHttp http = new FakeHttp().Serve("/service/data/EXR/D.USD.EUR.SP00.A", gappy);
+        MarketRegistry registry = new(MarketResolvers.Create(Options(), TimeProvider.System, http.Client()));
+        IMarketResolver ecb = Market(registry, "ECB");
+        Claim rate = Claim(ClaimMetrics.Price, ComparisonOp.Ge, 1.17m, ClaimTest.At, ecb.DeadlineFor(new DateOnly(2026, 1, 5)));
+        PriceObservation entry = new(new DateTimeOffset(2026, 1, 2, 13, 10, 0, TimeSpan.Zero), Price.FromDecimal(1.1721m));
+
+        // Act
+        ResolutionBatch batch = await new ClaimResolutionService(registry).ResolveAsync([new ClaimToResolve(rate, Thesis(), InstrumentRef.Create("ECB", "EUR-USD"), entry)], AsOf, Ct);
+
+        // Assert
+        batch.Failures.ShouldBeEmpty();
+        batch.Outcomes.ShouldHaveSingleItem().Outcome.ShouldBe(ResolutionOutcome.NotYetAvailable);
     }
 
     private static IMarketResolver Market(MarketRegistry registry, string code) =>
