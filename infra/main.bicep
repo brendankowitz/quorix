@@ -600,7 +600,7 @@ resource rebuild 'Microsoft.App/jobs@2025-01-01' = {
 // quarantines started in the last 30 days. It does not clear rows, so publishing may continue. Start it until
 // the run logs finished.
 resource quarantinePointers 'Microsoft.App/jobs@2025-01-01' = {
-  name: '${name}-quarantine-pointer-rebuild'
+  name: '${name}-quarantine-pointers'
   location: location
   identity: identity
   properties: {

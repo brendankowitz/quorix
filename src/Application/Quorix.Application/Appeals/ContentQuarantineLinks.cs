@@ -18,8 +18,14 @@ internal static class ContentQuarantineLinks
             return null;
         }
 
+        HashSet<QxId> seen = [current.Id];
         while (history.FirstOrDefault(action => action.Supersedes == current.Id) is { } newer)
         {
+            if (!seen.Add(newer.Id))
+            {
+                throw new InvalidOperationException($"The enforcement history for {actionId} loops.");
+            }
+
             current = newer;
         }
 
@@ -37,7 +43,31 @@ internal static class ContentQuarantineLinks
         && current.EndsAt is { } currentEnd
         && currentEnd < originalEnd;
 
-    /// <summary>The action the chain of <paramref name="actionId"/> started from, or null when that ID is absent.</summary>
-    public static EnforcementAction? Original(IReadOnlyList<EnforcementAction> history, QxId actionId) =>
-        history.FirstOrDefault(action => action.Id == actionId);
+    /// <summary>The first action of the chain that contains <paramref name="actionId"/>, or null when that ID is absent.</summary>
+    public static EnforcementAction? Original(IReadOnlyList<EnforcementAction> history, QxId actionId)
+    {
+        EnforcementAction? current = history.FirstOrDefault(action => action.Id == actionId);
+        if (current is null)
+        {
+            return null;
+        }
+
+        HashSet<QxId> seen = [current.Id];
+        while (current.Supersedes is { } previous)
+        {
+            if (history.FirstOrDefault(action => action.Id == previous) is not { } earlier)
+            {
+                return current;
+            }
+
+            if (!seen.Add(earlier.Id))
+            {
+                throw new InvalidOperationException($"The enforcement history for {actionId} loops.");
+            }
+
+            current = earlier;
+        }
+
+        return current;
+    }
 }

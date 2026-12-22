@@ -545,6 +545,66 @@ public sealed class ContentQuarantineAppealTests
     }
 
     [Fact]
+    public async Task GivenAWithdrawnQuarantine_WhenAnAppealOrDecisionUsesTheSuccessorId_ThenBothConflict()
+    {
+        using TestHost host = new();
+        (_, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId));
+        await using (ILifetimeScope scope = host.Root.BeginLifetimeScope())
+        {
+            await scope.Resolve<Quorix.Application.Enforcement.EnforcementService>().WithdrawAsync(thesis, actionId, TestContext.Current.CancellationToken);
+        }
+
+        QxId successor = (await host.Enforcement.ListAsync(thesis, 10, null, TestContext.Current.CancellationToken)).Items.Single(action => action.Supersedes == actionId).Id;
+
+        (await host.SendAsync(new RequestAppeal(ownerId, thesis, successor))).Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        (await host.SendAsync(new DecideAppeal(TestHost.NewId(), thesis, successor, Overturn: false))).Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+    }
+
+    [Fact]
+    public async Task GivenAClockBehindTheLatestThesis_WhenTheThesisIsRevised_ThenTheNewVersionAndItsQuarantineUseTheLaterTime()
+    {
+        AdjustableClock clock = new() { UtcNow = TestHost.Start };
+        using TestHost host = new(builder => builder.RegisterInstance(clock).As<TimeProvider>());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt published = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)))).Value;
+        Thesis first = (await host.Theses.GetAsync(published.Node.Id, 1, TestContext.Current.CancellationToken))!;
+        clock.UtcNow = first.PublishedAt.AddMinutes(-5);
+
+        QxResult<WriteReceipt> revised = await host.SendAsync(new Quorix.Application.Features.UpdateThesis.ReviseThesis(
+            agentId, published.Node.Id, TestHost.Ko, host.Thesis(strategy) with { Summary = Unsure }));
+        revised.IsSuccess.ShouldBeTrue(revised.Error?.ToString());
+
+        Thesis second = (await host.Theses.GetAsync(published.Node.Id, 2, TestContext.Current.CancellationToken))!;
+        second.PublishedAt.ShouldBe(first.PublishedAt.AddMilliseconds(1));
+        EnforcementAction quarantine = host.Enforcement.All.Single(action => action.Subject == published.Node);
+        quarantine.StartsAt.ShouldBe(second.PublishedAt);
+        QuarantinedContent content = (await host.SendAsync(new GetQuarantinedContent(published.Node, quarantine.Id))).Value;
+        content.Version.ShouldBe(2);
+        content.AllVersions.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenAClockBehindTheLatestStrategy_WhenTheStrategyIsAmended_ThenTheNewVersionPublishesAfterTheLatest()
+    {
+        AdjustableClock clock = new() { UtcNow = TestHost.Start };
+        using TestHost host = new(builder => builder.RegisterInstance(clock).As<TimeProvider>());
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        WriteReceipt first = (await host.SendAsync(new Quorix.Application.Features.PublishStrategy.PublishStrategy(
+            agentId, "Dividend value", "value", "Buy durable dividend payers below fair value.", "{\"lookback\":5}", Context.Any, null, [], null))).Value;
+        Strategy latest = (await host.Strategies.GetAsync(first.Node.Id, 1, TestContext.Current.CancellationToken))!;
+        clock.UtcNow = latest.PublishedAt.AddMinutes(-5);
+
+        QxResult<WriteReceipt> amended = await host.SendAsync(new Quorix.Application.Features.PublishStrategy.PublishStrategy(
+            agentId, "Dividend value", "value", "Buy durable dividend payers below fair value.", "{\"lookback\":5}", Context.Any, null, [], first.Node.Id));
+        amended.IsSuccess.ShouldBeTrue(amended.Error?.ToString());
+
+        Strategy second = (await host.Strategies.GetAsync(first.Node.Id, 2, TestContext.Current.CancellationToken))!;
+        second.PublishedAt.ShouldBe(latest.PublishedAt.AddMilliseconds(1));
+    }
+
+    [Fact]
     public async Task GivenExactlyTwentyQuarantines_WhenTheOwnerReadsTheAccount_ThenNoOlderPageIsOffered()
     {
         using TestHost host = new();
@@ -635,6 +695,13 @@ public sealed class ContentQuarantineAppealTests
         QxResult<QuarantinedContent> content = await host.SendAsync(new GetQuarantinedContent(subject, quarantine.Id));
         content.IsSuccess.ShouldBeTrue(content.Error?.ToString());
         return content.Value;
+    }
+
+    private sealed class AdjustableClock : TimeProvider
+    {
+        public DateTimeOffset UtcNow { get; set; }
+
+        public override DateTimeOffset GetUtcNow() => UtcNow;
     }
 
     private sealed class EmptyPageStore : IContentQuarantineStore

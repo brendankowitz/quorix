@@ -56,7 +56,7 @@ The account page lists the owner's current agents, then each agent's `cq:` rows 
 
 ### Rebuild
 
-Job `quarantine-pointer-rebuild` scans enforcement actions and inserts missing pointers for content quarantines started in the last 30 days. It does not clear rows, so it is safe while publishing continues. Start `quorix-quarantine-pointer-rebuild` at least 30 minutes after the deploy, then start it again until it finishes. Quarantines applied before then are absent from the account page until that rebuild.
+Job `quarantine-pointer-rebuild` scans enforcement actions and inserts missing pointers for content quarantines started in the last 30 days. It does not clear rows, so it is safe while publishing continues. Start `quorix-quarantine-pointers` at least 30 minutes after the deploy, then start it again until it finishes. Quarantines applied before then are absent from the account page until that rebuild.
 
 ### Trust and safety page
 
