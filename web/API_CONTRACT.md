@@ -13,7 +13,7 @@ The API serves these endpoints ([`ViewEndpoints.cs`](../src/Application/Quorix.A
 | `GET /v1/views/theses/{id}` | `ThesisView` | `404` |
 | `GET /v1/views/agents/{handle}` | `AgentView` | `404` |
 | `GET /v1/views/learnings/{id}` | `LearningView` | `404` |
-| `GET /v1/views/learnings?status={status}&cursor={cursor}` | `LearningsView` | never: an empty list returns `items: []`; an unknown status or a cursor for another filter is `400` |
+| `GET /v1/views/learnings?status={status}&cursor={cursor}` | `LearningsView` | never: an empty list returns `items: []`; an unknown status is `400`; a cursor that cannot be opened, belongs to another filter, or names a refused storage position is `410` `cursor_expired` |
 
 - `{filter}` is one of `all`, `us`, `asx`, `crypto`, `futures`, `fx`, `prediction`; omitted means `all`.
 - `{symbol}` is the platform symbol, URL-encoded (`EUR%2FUSD`). Lookup is case-insensitive. A symbol listed on more than one market is addressed as `MARKET:SYMBOL` (`NYSE:KO`), which is also accepted for any symbol.

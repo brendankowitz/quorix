@@ -44,12 +44,22 @@ internal sealed class FakeLearningStore : ILearningStore
     /// <summary>How many learning ID pages were read.</summary>
     public int IdPageReads => Volatile.Read(ref _idPageReads);
 
+    /// <summary>How many empty pages <see cref="ListLearningIdsAsync"/> still returns before the stored IDs.</summary>
+    public int EmptyIdPages { get; set; }
+
     public Task<Page<QxId>> ListLearningIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _idPageReads);
         lock (_gate)
         {
-            return Task.FromResult(FakePaging.Read(_learnings.Keys.Select(id => (id.ToString(), id)), limit, continuationToken));
+            if (EmptyIdPages > 0 && continuationToken is null or "empty")
+            {
+                EmptyIdPages--;
+                return Task.FromResult(new Page<QxId>([], EmptyIdPages > 0 ? "empty" : "after-empty"));
+            }
+
+            string? token = continuationToken == "after-empty" ? null : continuationToken;
+            return Task.FromResult(FakePaging.Read(_learnings.Keys.Select(id => (id.ToString(), id)), limit, token));
         }
     }
 

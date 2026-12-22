@@ -58,7 +58,7 @@ public sealed class GetLearningsViewHandler(
             {
                 case CursorOpening.Malformed:
                 case CursorOpening.NotAuthentic:
-                    return QxResult.Failure<LearningsView>(QxError.Invalid("cursor", "Start the list again; this cursor does not match the current filter."));
+                    return ExpiredCursor();
             }
 
             cursor = opened;
@@ -71,7 +71,7 @@ public sealed class GetLearningsViewHandler(
         {
             if (!QxId.TryParse(last, out QxId parsed))
             {
-                return QxResult.Failure<LearningsView>(QxError.Invalid("cursor", "Start the list again; this cursor does not match the current filter."));
+                return ExpiredCursor();
             }
 
             resumeAfter = parsed;
@@ -93,7 +93,7 @@ public sealed class GetLearningsViewHandler(
             }
             catch (ArgumentException) when (pages == 0 && cursor?.PageToken is not null)
             {
-                return QxResult.Failure<LearningsView>(QxError.Invalid("cursor", "Start the list again; this cursor does not match the current filter."));
+                return ExpiredCursor();
             }
 
             // Newest first. Rows at or above the last examined ID were already passed, or were published
@@ -135,6 +135,9 @@ public sealed class GetLearningsViewHandler(
             }
         }
     }
+
+    private static QxResult<LearningsView> ExpiredCursor() =>
+        QxResult.Failure<LearningsView>(QxError.CursorExpired("Start the list again; this cursor cannot be used."));
 
     private QxResult<LearningsView> Done(List<LearningListItem> items, string? status, string filter, string? token, string? last)
     {

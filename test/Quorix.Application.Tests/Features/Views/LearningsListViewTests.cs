@@ -198,7 +198,36 @@ public sealed class LearningsListViewTests
 
         continued.Items.ShouldNotBeEmpty();
         (await host.SendAsync(new GetLearningsView("famous", null))).Error!.Code.ShouldBe(QxErrorCodes.Invalid);
-        (await host.SendAsync(new GetLearningsView("retired", cursor))).Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+        (await host.SendAsync(new GetLearningsView("retired", cursor))).Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
+        (await host.SendAsync(new GetLearningsView(null, "nope"))).Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
+    }
+
+    [Fact]
+    public async Task GivenEmptyLearningIdPages_WhenTheRebuildRuns_ThenItStopsAtThePageBudgetAndResumes()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Learning learning = new(
+            TestHost.NewId(),
+            agentId,
+            ownerId,
+            Context.Any,
+            "Stored before the list existed.",
+            new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+            LearningDirection.Conservative,
+            [TestHost.NewId()],
+            host.Time.GetUtcNow());
+        await host.Learnings.PublishAsync(learning, Quorix.Application.Writes.CanonicalJson.Hash(learning), TestContext.Current.CancellationToken);
+        host.Learnings.EmptyIdPages = RebuildLearningListHandler.MaxPagesPerRun + 3;
+
+        JobRun first = (await host.SendAsync(new RebuildLearningList())).Value;
+        int reads = host.Learnings.IdPageReads;
+        JobRun second = (await host.SendAsync(new RebuildLearningList())).Value;
+
+        first.Finished.ShouldBeFalse();
+        reads.ShouldBe(RebuildLearningListHandler.MaxPagesPerRun);
+        second.Finished.ShouldBeTrue();
+        (await host.LearningList.ListAsync(10, null, TestContext.Current.CancellationToken)).Items.ShouldHaveSingleItem().Id.ShouldBe(learning.Id);
     }
 
     [Fact]

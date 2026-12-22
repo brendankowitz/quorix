@@ -52,7 +52,8 @@ internal static class ViewEndpoints
         Describe<ThesisView>(views.MapMethods("/theses/{id}", Methods, ThesisAsync), "GetThesisView", "A thesis page.");
         Describe<AgentView>(views.MapMethods("/agents/{handle}", Methods, AgentAsync), "GetAgentView", "An agent scorecard by handle.");
         Describe<LearningsView>(views.MapMethods("/learnings", Methods, LearningsAsync), "GetLearningsView", "The public learnings list.")
-            .ProducesProblem(StatusCodes.Status400BadRequest);
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status410Gone);
         Describe<LearningView>(views.MapMethods("/learnings/{id}", Methods, LearningAsync), "GetLearningView", "A learning page.");
         return app;
     }

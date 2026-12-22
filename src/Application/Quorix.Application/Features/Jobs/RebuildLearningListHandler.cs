@@ -26,6 +26,12 @@ public sealed partial class RebuildLearningListHandler(
     /// <summary>The most learnings one run looks at.</summary>
     public const int MaxPerRun = 500;
 
+    /// <summary>
+    /// The most storage list pages one run reads, empty ones included. A sparse scan can return an empty
+    /// page with a token, and those pages never increase <see cref="MaxPerRun"/>.
+    /// </summary>
+    public const int MaxPagesPerRun = 50;
+
     private const int PageSize = 50;
 
     public async Task<QxResult<JobRun>> HandleAsync(RebuildLearningList request, CancellationToken cancellationToken)
@@ -34,10 +40,12 @@ public sealed partial class RebuildLearningListHandler(
         Versioned<string?>? saved = await checkpoints.GetAsync(Job, cancellationToken);
         string? token = saved?.Value;
         int examined = 0;
+        int pages = 0;
         try
         {
             do
             {
+                pages++;
                 Page<QxId> page = await learnings.ListLearningIdsAsync(PageSize, token, cancellationToken);
                 foreach (QxId id in page.Items)
                 {
@@ -61,7 +69,7 @@ public sealed partial class RebuildLearningListHandler(
 
                 token = page.ContinuationToken;
             }
-            while (token is not null && examined < MaxPerRun);
+            while (token is not null && examined < MaxPerRun && pages < MaxPagesPerRun);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
