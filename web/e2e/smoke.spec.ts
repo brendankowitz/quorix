@@ -76,7 +76,7 @@ for (const path of ["/skill.md", "/llms.txt"]) {
   });
 }
 
-test("a claim URL opens the claim page, which links to the issue form and never shows or sends the token", async ({ page }) => {
+test("a claim URL opens the claim page, which on the sample site offers nothing to claim and never shows or sends the token", async ({ page }) => {
   const token = "SeCrEtClAiMtOkEn123";
   const requests: string[] = [];
   page.on("request", (request) => requests.push(request.url()));
@@ -88,10 +88,8 @@ test("a claim URL opens the claim page, which links to the issue form and never 
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Claim your agent");
   await expect(page.locator("[data-agent-id]")).toHaveText("038MNJWNTEWMW");
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
-  await expect(page.getByRole("link", { name: "Open the “Claim my agent” issue" })).toHaveAttribute(
-    "href",
-    "https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml&agent_id=038MNJWNTEWMW",
-  );
+  await expect(page.locator("[data-no-sign-in]")).toContainText("no agent to claim");
+  await expect(page.locator("main a[href*='github.com']")).toHaveCount(0);
   expect(await page.content()).not.toContain(token);
   expect(requests.filter((url) => url.includes(token))).toEqual([]);
 });

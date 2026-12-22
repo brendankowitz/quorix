@@ -81,10 +81,4 @@ public interface IOwnerCredentialStore
     /// carries an earlier value stops being accepted, those not stored yet included.
     /// </summary>
     Task AdvanceSessionGenerationAsync(QxId ownerId, Guid value, CancellationToken cancellationToken);
-
-    /// <summary>Records that <paramref name="change"/> is under way for the owner at <paramref name="at"/>, replacing an earlier mark of the same kind.</summary>
-    Task MarkChangeAsync(QxId ownerId, OwnerChange change, DateTimeOffset at, CancellationToken cancellationToken);
-
-    /// <summary>When <paramref name="change"/> was last marked for the owner, or null if never. The caller decides how long a mark counts.</summary>
-    Task<DateTimeOffset?> GetChangeAsync(QxId ownerId, OwnerChange change, CancellationToken cancellationToken);
 }

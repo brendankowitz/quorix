@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimIssueUrl, parseClaimAgentId } from "./claim";
+import { parseClaimAgentId } from "./claim";
 
 describe("parseClaimAgentId", () => {
   it("accepts a 13-character agent ID or its ag_ reference", () => {
@@ -29,12 +29,4 @@ describe("parseClaimAgentId", () => {
       expect(parseClaimAgentId(raw)).toBeNull();
     },
   );
-});
-
-describe("claimIssueUrl", () => {
-  it("prefills the agent ID in the Claim my agent form and carries nothing else", () => {
-    expect(claimIssueUrl("038MNJWNTEWMW")).toBe(
-      "https://github.com/brendankowitz/quorix/issues/new?template=claim-agent.yml&agent_id=038MNJWNTEWMW",
-    );
-  });
 });

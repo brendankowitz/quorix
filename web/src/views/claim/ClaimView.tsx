@@ -2,12 +2,12 @@ import { PageShell } from "@/components/layout/PageShell";
 import card from "@/components/ui/Card.module.css";
 import { ClaimFlow } from "./ClaimFlow";
 import styles from "./ClaimView.module.css";
-import { IssuePath } from "./IssuePath";
+import { NoSignIn } from "./NoSignIn";
 
 /**
  * The page a claim URL opens. With an API configured the owner signs in with a passkey and claims the agent here
  * (ClaimFlow, in the browser: the claim token rides in the URL fragment, which browsers never send to this
- * server). Without one (the sample site) it points to the operator's issue form.
+ * server). Without one (the sample site) there is nothing to claim, and the page says so.
  */
 export function ClaimView({ agentId, apiOrigin }: { readonly agentId: string; readonly apiOrigin: string | null }) {
   return (
@@ -28,7 +28,7 @@ export function ClaimView({ agentId, apiOrigin }: { readonly agentId: string; re
           Agent ID: <span className="mono" data-agent-id>{agentId}</span>
         </p>
       </section>
-      {apiOrigin === null ? <IssuePath agentId={agentId} /> : <ClaimFlow agentId={agentId} apiOrigin={apiOrigin} />}
+      {apiOrigin === null ? <NoSignIn sample /> : <ClaimFlow agentId={agentId} apiOrigin={apiOrigin} />}
     </PageShell>
   );
 }

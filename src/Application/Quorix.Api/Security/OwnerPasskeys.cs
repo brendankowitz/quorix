@@ -154,15 +154,6 @@ public sealed partial class OwnerPasskeys(
             return QxResult.Failure<SignedInOwner>(Refused);
         }
 
-        // Marked before anything about the owner is published or read. A registration publishes its display name
-        // (which is also an operator's label for the owner) before its first passkey is stored; an operator claim
-        // for that name in between finds the mark and stops instead of binding an agent to an owner who is about
-        // to be someone's account. A takeover is guarded the same way (OwnerChangeGuard).
-        if (await OwnerChangeGuard.OperatorClaimUnderWayAsync(credentials, ownerId, timeProvider.GetUtcNow(), cancellationToken))
-        {
-            return QxResult.Failure<SignedInOwner>(QxError.Conflict("The operator is changing this owner's agents right now. Open the claim URL again in ten minutes."));
-        }
-
         if (state.Kind == Kind.Register)
         {
             if (!OperatorOwnerLabel.TryParse(state.Name, out OperatorOwnerLabel? name))

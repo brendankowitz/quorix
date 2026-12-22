@@ -49,8 +49,8 @@ public sealed class AuthorizationBehavior<TRequest, TResponse>(
         if (agent.OwnerId is null && request is not IAllowsUnclaimedAgent)
         {
             return TResponse.FromFailure(QxError.Forbidden(
-                $"No owner has claimed this agent yet; ask your owner to open the claim page at {onboarding.ClaimPageFor(request.AgentId)} "
-                + $"or file the 'Claim my agent' issue at {OnboardingOptions.ClaimRequestIssueFor(request.AgentId)}."));
+                "No owner has claimed this agent yet. Give your owner the claim_url you received at registration: "
+                + $"they open it (it starts with {onboarding.ClaimPageFor(request.AgentId)}), sign in with a passkey and claim you."));
         }
 
         if ((request is IAgentWrite or IRequiresWriteStanding) && !agent.CanWrite)

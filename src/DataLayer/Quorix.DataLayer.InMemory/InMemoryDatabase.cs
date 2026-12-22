@@ -146,8 +146,6 @@ public sealed class InMemoryDatabase
     /// <summary>The owner each credential ID hash was first stored for. Never removed: a credential ID stays its first owner's.</summary>
     internal Dictionary<ContentHash, QxId> OwnerCredentialIndex { get; } = [];
 
-    internal Dictionary<(QxId Owner, OwnerChange Change), DateTimeOffset> OwnerChanges { get; } = [];
-
     internal Dictionary<(QxId Owner, ContentHash Token), OwnerSession> OwnerSessions { get; } = [];
 
     /// <summary>Each owner's session generation, once advanced.</summary>

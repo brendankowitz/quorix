@@ -5,6 +5,11 @@
 //   az deployment group create -g quorix -f infra/main.bicep \
 //     -p apiImage=<registry>/quorix/api:<tag> workersImage=<registry>/quorix/workers:<tag> \
 //        webImage=<registry>/quorix/web:<tag>
+//
+// A deployment made before the operator claim path was removed still has the job quorix-claim-agent, which this
+// template no longer declares and so does not delete. deploy.yml retires it; before deploying this template directly
+// to such a deployment, wait for the job's executions to finish and delete it:
+//   az containerapp job delete -g quorix -n quorix-claim-agent --yes
 
 targetScope = 'resourceGroup'
 
@@ -45,7 +50,7 @@ param apiPublicBaseUrl string = ''
 @secure()
 param registrationChallengeKey string = base64('${newGuid()}${newGuid()}')
 
-@description('Server secret (base64, at least 32 bytes) that seals owner passkey records, owner emails and sign-in ceremony state (Owners:DataKey). It has no default on purpose: it must be the same on every deployment, because nothing sealed under it can be read with another. Generate it once (openssl rand -base64 32) and keep it; the deploy workflow passes the OWNER_DATA_KEY secret. Empty leaves owner and moderator sign-in off, and their endpoints closed; the site origins are still configured, so its claim page can read that and offer the operator form.')
+@description('Server secret (base64, at least 32 bytes) that seals owner passkey records, owner emails and sign-in ceremony state (Owners:DataKey). It has no default on purpose: it must be the same on every deployment, because nothing sealed under it can be read with another. Generate it once (openssl rand -base64 32) and keep it; the deploy workflow passes the OWNER_DATA_KEY secret. Empty leaves owner and moderator sign-in off, and their endpoints closed; the site origins are still configured, so its claim page can read that and say so.')
 @secure()
 param ownerDataKey string = ''
 
@@ -298,7 +303,7 @@ var apiBaseUrl = !empty(apiPublicBaseUrl) ? apiPublicBaseUrl : (!empty(apiDomain
 var webApiBaseUrl = webApiUrl == 'fixtures' ? '' : (empty(webApiUrl) ? apiBaseUrl : webApiUrl)
 
 // The workers record enforcement actions (a replay withdraws a quarantine) under the same rules version as the API.
-// The claim page owners open; the operator's claim job reads the same onboarding settings as the API.
+// The claim page owners open.
 var claimPageUrl = !empty(claimPage) ? claimPage : (!empty(webDomains) ? 'https://${webDomains[0]}/claim' : 'https://${web.properties.configuration.ingress.fqdn}/claim')
 
 // Owner sign-in: the pages that may run a passkey ceremony or call an owner endpoint are exactly the web site's
@@ -588,50 +593,6 @@ resource rebuild 'Microsoft.App/jobs@2025-01-01' = {
   dependsOn: [
     storageAccess
     queues
-  ]
-}
-
-// Started by an operator through the "Operator: claim agent" workflow, never on a schedule, while owner passkey
-// sign-in is not built: claims one agent for an operator-managed owner. The workflow starts it with the arguments
-// replaced (`job claim-agent --agent <id> --owner <label> --operator github:<login>`); started as deployed, with no
-// arguments, it only logs its usage and exits 2. It mints the owner's ID, so it leases an ID instance like the
-// workers. Not retried: a refused claim (exit 3) will not change on its own, and the job is safe to start again.
-resource claimAgent 'Microsoft.App/jobs@2025-01-01' = {
-  name: '${name}-claim-agent'
-  location: location
-  identity: identity
-  properties: {
-    environmentId: environment.id
-    configuration: {
-      triggerType: 'Manual'
-      replicaTimeout: 300
-      replicaRetryLimit: 0
-      manualTriggerConfig: {
-        parallelism: 1
-        replicaCompletionCount: 1
-      }
-      registries: registries
-    }
-    template: {
-      containers: [
-        {
-          name: 'job'
-          image: workersImage
-          args: [
-            'job'
-            'claim-agent'
-          ]
-          resources: {
-            cpu: cpu
-            memory: memory
-          }
-          env: workersEnv
-        }
-      ]
-    }
-  }
-  dependsOn: [
-    storageAccess
   ]
 }
 

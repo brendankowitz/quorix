@@ -20,8 +20,7 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// first owner that offered it, so no later write can strand a stored passkey without its index row. An index row
 /// whose passkey is not stored (an addition that lost a race, or a removed passkey) is harmless: it names nobody
 /// until its owner stores that passkey (<see cref="FindPasskeyOwnerAsync"/> checks), and an authenticator never
-/// issues the same credential ID to another account. <c>mark:{change}</c> rows (<c>t</c> ticks) hold
-/// <see cref="OwnerChange"/> marks.
+/// issues the same credential ID to another account.
 /// </summary>
 public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCredentialStore
 {
@@ -259,19 +258,6 @@ public sealed class AzureOwnerCredentialStore(StorageTables tables) : IOwnerCred
 
     public Task AdvanceSessionGenerationAsync(QxId ownerId, Guid value, CancellationToken cancellationToken) =>
         Table.UpsertEntityAsync(new TableEntity(StorageKeys.ObjectPartition(ownerId), GenerationRow) { ["g"] = value.ToString("N") }, TableUpdateMode.Replace, cancellationToken);
-
-    public Task MarkChangeAsync(QxId ownerId, OwnerChange change, DateTimeOffset at, CancellationToken cancellationToken) =>
-        Table.UpsertEntityAsync(new TableEntity(StorageKeys.ObjectPartition(ownerId), MarkRow(change)) { ["t"] = Values.Ticks(at) }, TableUpdateMode.Replace, cancellationToken);
-
-    public async Task<DateTimeOffset?> GetChangeAsync(QxId ownerId, OwnerChange change, CancellationToken cancellationToken) =>
-        await Table.GetAsync(StorageKeys.ObjectPartition(ownerId), MarkRow(change), cancellationToken) is { } row ? Values.Time(row, "t") : null;
-
-    private static string MarkRow(OwnerChange change) => change switch
-    {
-        OwnerChange.OperatorClaim => "mark:operator-claim",
-        OwnerChange.Takeover => "mark:takeover",
-        _ => throw new ArgumentOutOfRangeException(nameof(change), change, "Unknown owner change."),
-    };
 
     private static async Task BackOffAsync(int attempt, CancellationToken cancellationToken)
     {
