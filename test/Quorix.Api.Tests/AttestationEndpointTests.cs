@@ -84,8 +84,9 @@ public sealed class AttestationEndpointTests
         Refused(incomplete, 400, "observed_value", "observed_at", "source");
         Refused(withdrawWithReport, 400, "action");
         Refused(wrongNode, 400, "claim_id");
-        scope.ToJsonString().ShouldNotContain("attested_at");
-        ((int)(await ClaimAsync(active, claim))["verification"]!["peer"]!["confirm"]!).ShouldBe(0);
+        Refused(scope, 403);
+        ((string)scope["code"]!).ShouldBe("insufficient_scope");
+        ((string)(await ClaimAsync(active, claim))["verification"]!["level"]!).ShouldBe("unverified");
     }
 
     [Fact]
@@ -126,7 +127,7 @@ public sealed class AttestationEndpointTests
             return await TestAgent.Json(response);
         }
 
-        HttpResponseMessage answered = await McpWire.SignedAsync(agent, McpWire.Call("qx_attest", request), Guid.NewGuid().ToString("N"));
+        using HttpResponseMessage answered = await McpWire.SignedAsync(agent, McpWire.Call("qx_attest", request), Guid.NewGuid().ToString("N"));
         if (!answered.IsSuccessStatusCode)
         {
             return await TestAgent.Json(answered);

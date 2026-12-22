@@ -166,7 +166,8 @@ public static class AttestationRules
             $"Send a time from the thesis version's published_at, {Exact(thesis.PublishedAt)}, to the claim's deadline, {Exact(claim.By)}.");
 
     // To the tick, as the reads show it: a publication time has fractions of a second, and the window starts exactly there.
-    private static string Exact(DateTimeOffset time) => time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFZ", CultureInfo.InvariantCulture);
+    /// <summary>A time as reports compare it: in UTC, with every digit it has.</summary>
+    public static string Exact(DateTimeOffset time) => time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFZ", CultureInfo.InvariantCulture);
 
     private static void Require(List<ValidationError> errors, bool condition, string path, string message)
     {

@@ -161,6 +161,43 @@ public sealed class AttestationDisclosureTests
     }
 
     [Fact]
+    public async Task GivenAReportOfFractionalTimes_WhenThePageShowsIt_ThenItsTimesAreExactlyThoseReported()
+    {
+        TestHost host = new();
+        host.Time.Advance(TimeSpan.FromTicks(1_234_567));
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: TestHost.MetricClaim(host.Today.AddDays(10)) with { Test = ClaimTest.Touch });
+        DateTimeOffset from = s.Thesis.PublishedAt;
+        await s.AttesterAsync(s.Confirming() with { ObservedAt = from, Range = new AttestationRangeInput("71.25", "69", from, s.Claim.By) });
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+
+        ThesisView page = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, s.Thesis.Id).ToString()))).Value;
+
+        AttesterReport report = page.Claims.ShouldHaveSingleItem().Verification.Reports.ShouldNotBeNull().Items.ShouldHaveSingleItem();
+        from.Ticks.ShouldNotBe(from.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond);
+        DateTimeOffset.Parse(report.ObservedAt, System.Globalization.CultureInfo.InvariantCulture).ShouldBe(from);
+        DateTimeOffset.Parse(report.Range.ShouldNotBeNull().From, System.Globalization.CultureInfo.InvariantCulture).ShouldBe(from);
+        DateTimeOffset.Parse(report.Range.To, System.Globalization.CultureInfo.InvariantCulture).ShouldBe(s.Claim.By);
+    }
+
+    // The counts row's number of reports includes those that count for nobody, so the page asks for them.
+    [Fact]
+    public async Task GivenOnlyReportsThatDoNotCount_WhenPublic_ThenThePageStillListsThem()
+    {
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId withdrew, QxId owner) = await s.AttesterAsync(s.Confirming("73.5"));
+        await s.SendAsync(withdrew, AttestAction.Withdraw);
+        await s.AttesterAsync(s.Confirming("74.5"), owner);
+        await s.AttesterAsync(s.Disputing("69.5"), owner);
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+
+        ThesisView page = (await s.Host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, s.Thesis.Id).ToString()))).Value;
+
+        ClaimVerificationView shown = page.Claims.ShouldHaveSingleItem().Verification;
+        shown.Peer.ShouldBe(new PeerCounts(0, 0, false));
+        shown.Reports.ShouldNotBeNull().Items.Select(r => r.ObservedValue).ShouldBe(["73.5", "74.5", "69.5"], ignoreOrder: true);
+    }
+
+    [Fact]
     public async Task GivenPublicReports_WhenAnAttesterIsBannedAndTheBanOverturned_ThenItsReportLeavesTheReadsAndReturns()
     {
         using AttestationScenario s = await AttestationScenario.CreateAsync();

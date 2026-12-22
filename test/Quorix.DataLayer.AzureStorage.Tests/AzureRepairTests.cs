@@ -27,6 +27,24 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAClaim_WhenItsVersionIsFound_ThenTheLookupRowIsEnoughAndTheVersionRowsAnswerWithoutIt(bool lookup)
+    {
+        // Arrange: only one of the two ways to find the claim is left.
+        AzureThesisStore store = new(fixture.Tables);
+        Thesis thesis = Samples.Thesis();
+        await store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        string removed = lookup ? StorageKeys.ClaimRow(1, 0) : StorageKeys.ClaimVersionRow(thesis.Claims[0].Id);
+        (await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), removed, ETag.All, Ct)).Status.ShouldBe(204);
+
+        // Act and assert; publishing again, as a replay does, brings the lookup row back.
+        (await store.FindClaimVersionAsync(thesis.Id, thesis.Claims[0].Id, Ct)).ShouldBe(thesis.Ref);
+        (await store.PublishAsync(thesis, Samples.Hash("v1"), Ct)).ShouldBe(WriteOutcome.AlreadyExists);
+        (await fixture.Tables.Theses.GetEntityIfExistsAsync<TableEntity>(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ClaimVersionRow(thesis.Claims[0].Id), cancellationToken: Ct)).HasValue.ShouldBeTrue();
+    }
+
     [Fact]
     public async Task GivenTheOwnerQuotaStepFails_WhenConsuming_ThenTheAgentUnitIsGivenBackAndTheErrorSurfaces()
     {

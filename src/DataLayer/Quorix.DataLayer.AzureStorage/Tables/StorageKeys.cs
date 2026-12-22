@@ -86,6 +86,9 @@ public static class StorageKeys
     /// <summary><c>Theses</c>: claim <paramref name="index"/> of a version.</summary>
     public static string ClaimRow(int version, int index) => $"{VersionRow(version)}:claim:{index.ToString("D3", CultureInfo.InvariantCulture)}";
 
+    /// <summary><c>Theses</c>: which version asserts a claim. One row per claim, outside the <see cref="VersionRowPrefix"/> range.</summary>
+    public static string ClaimVersionRow(QxId claimId) => $"claim:{claimId}";
+
     /// <summary><c>Theses</c>: the server-stamped entry reference of a version.</summary>
     public static string EntryRow(int version) => $"{VersionRow(version)}:entry";
 

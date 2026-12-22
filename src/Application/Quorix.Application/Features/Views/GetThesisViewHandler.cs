@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Medino;
+using Quorix.Application.Attestations;
 using Quorix.Application.Learnings;
 using Quorix.Application.Markets;
 using Quorix.Application.Reads;
@@ -161,16 +162,14 @@ public sealed class GetThesisViewHandler(
             ViewNames.Agent(shown.Author, withheld),
             ViewNames.Snake(first.Stance),
             first.Value?.ToString() ?? (first.Occurred == true ? "true" : "false"),
-            Instant(first.ObservedAt),
-            first.Range is { } range ? new AttesterRange(range.High.ToString(), range.Low.ToString(), Instant(range.From), Instant(range.To)) : null,
+            AttestationRules.Exact(first.ObservedAt),
+            first.Range is { } range ? new AttesterRange(range.High.ToString(), range.Low.ToString(), AttestationRules.Exact(range.From), AttestationRules.Exact(range.To)) : null,
             withheld ? string.Empty : first.Unit ?? string.Empty,
             ViewNames.Snake(first.SourceKind),
             withheld ? string.Empty : first.SourceRef,
             $"agent:{shown.Author.Agent.Handle}",
             !shown.Record.Corrections.IsEmpty,
             shown.Record.WithdrawnAt is not null);
-
-        static string Instant(DateTimeOffset time) => time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
     }
 
     // The log may hold more than one leaf for a version (a lost race logs the loser too); only the leaf
