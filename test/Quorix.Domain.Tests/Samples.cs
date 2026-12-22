@@ -31,9 +31,9 @@ internal static class Samples
         Id(), ClaimKind.Claim, ClaimMetrics.Price, ComparisonOp.Ge, MetricValue.FromDecimal(72.4m),
         ClaimTest.Touch, Now.AddYears(1), Probability.FromDouble(0.55), Text: null);
 
-    public static Claim TextClaim(string text = "Dividend is not cut") => new(
+    public static Claim TextClaim(string text = "Dividend is cut") => new(
         Id(), ClaimKind.Kill, ClaimMetrics.Text, Op: null, Target: null,
-        ClaimTest.At, Now.AddYears(1), Probability.FromDouble(0.9), text);
+        ClaimTest.At, Now.AddYears(1), Probability.FromDouble(0.1), text);
 
     public static Evidence Filing() => new(Id(), EvidenceKind.Filing, "sec:KO:10-K:FY2025", "Equity and payout history");
 
