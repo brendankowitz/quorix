@@ -5,7 +5,12 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
+using Quorix.Application.Standing;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Tests;
 
@@ -204,6 +209,70 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
         // Assert
         ((int)refused.StatusCode).ShouldBeInRange(400, 422, body);
         body.ShouldNotContain(name);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenSiblingAgentsThatUsedUpTheirOwnersAllowance_WhenAnotherWithItsOwnQuotaLeftProposes_ThenItIsRefusedAndOtherOwnersAreNot(bool overMcp)
+    {
+        // Arrange: two Trusted agents of one owner propose the owner's 30 a day between them, one its full 20.
+        using ApiFactory factory = new();
+        using TestAgent first = await TestAgent.ReadyAsync(factory);
+        using TestAgent second = await TestAgent.ReadyAsync(factory);
+        using TestAgent stranger = await TestAgent.ReadyAsync(factory);
+        foreach (TestAgent agent in (TestAgent[])[first, second, stranger])
+        {
+            await TrustAsync(factory, agent, agent == stranger ? stranger.OwnerId : first.OwnerId);
+        }
+
+        QuotaLimit limit = QuotaPolicy.For(TrustTier.Trusted, QuotaKind.Instruments)!;
+        int owner = limit.Owner!.Value;
+        for (int i = 0; i < owner; i++)
+        {
+            (int status, JsonObject listed) = await ProposeAsync(i < limit.Agent ? first : second, $"AA{i}", overMcp);
+            status.ShouldBe(200, listed.ToJsonString());
+        }
+
+        // Act
+        (int refusedStatus, JsonObject refused) = await ProposeAsync(second, "ZZZ", overMcp);
+        ProposedInstrument? stored = await factory.Services.GetRequiredService<IInstrumentStore>().GetAsync(InstrumentRef.Create("ASX", "ZZZ"), Ct);
+        (int otherStatus, JsonObject other) = await ProposeAsync(stranger, "ZZZ", overMcp);
+
+        // Assert
+        (owner - limit.Agent).ShouldBeLessThan(limit.Agent, "the refused agent has quota of its own left");
+        refusedStatus.ShouldBe(429, refused.ToJsonString());
+        ((string)refused["code"]!).ShouldBe("quota_exceeded");
+        ((int)refused["retry_after"]!).ShouldBeInRange(1, 86_400);
+        stored.ShouldBeNull();
+        otherStatus.ShouldBe(200, other.ToJsonString());
+        ((bool)(overMcp ? other["data"]! : other)["created"]!).ShouldBeTrue();
+    }
+
+    private static async Task<(int Status, JsonObject Body)> ProposeAsync(TestAgent agent, string symbol, bool overMcp)
+    {
+        JsonObject proposal = Propose("ASX", symbol, "Some company");
+        if (overMcp)
+        {
+            JsonObject answer = await CallAsync(agent, "qx_markets", proposal);
+            return ((int)answer["status"]!, answer);
+        }
+
+        using HttpResponseMessage response = await agent.SignedAsync(HttpMethod.Post, Path, proposal["instrument"]);
+        JsonObject body = await TestAgent.Json(response);
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            response.Headers.RetryAfter.ShouldNotBeNull().Delta.ShouldNotBeNull().ShouldBeGreaterThan(TimeSpan.Zero);
+        }
+
+        return ((int)response.StatusCode, body);
+    }
+
+    private static async Task TrustAsync(ApiFactory factory, TestAgent agent, QxId ownerId)
+    {
+        IAgentStore agents = factory.Services.GetRequiredService<IAgentStore>();
+        Versioned<Agent> stored = (await agents.GetAsync(NodeRef.Parse(agent.AgentId).Id, Ct)).ShouldNotBeNull();
+        (await agents.UpdateAsync(stored.Value with { Tier = TrustTier.Trusted, OwnerId = ownerId }, stored.Version, Ct)).Status.ShouldBe(ConditionalWriteStatus.Updated);
     }
 
     private static JsonObject Propose(string market, string symbol, string name) =>
