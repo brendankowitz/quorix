@@ -390,12 +390,21 @@ public sealed partial class ResolveDueClaimsHandler(
             return;
         }
 
-        string? issuer = market is not null && market.NeedsOf(claim).HasFlag(ResolutionNeeds.Fundamentals)
-            ? await IssuerAsync(thesis, market, cancellationToken)
-            : null;
+        bool needsIssuer = market is not null && market.NeedsOf(claim).HasFlag(ResolutionNeeds.Fundamentals);
+        string? issuer = needsIssuer ? await IssuerAsync(thesis, market!, cancellationToken) : null;
         if (issuer is not null && Blocked(run, work.Source, issuer))
         {
             await DeferAsync(run, work, cancellationToken);
+            return;
+        }
+
+        // A claim due inside the bind window (the acceptance day and IssuerBindDays after it) whose issuer the source
+        // does not name yet may still have one bound: it waits, looked at daily, rather than reading as uncovered, so a
+        // check finding it uncovered is only ever recorded once nothing can be bound.
+        if (needsIssuer && issuer is null && work.Source is not null && timeProvider.GetUtcNow() < BindWindowCloses(thesis.PublishedAt))
+        {
+            ClaimToResolve waiting = new(claim, thesis.Ref, thesis.Instrument, entry?.Observation, null, thesis.PublishedAt);
+            await SettleOneAsync(run, work, waiting, ClaimOutcome.NotYetAvailable(claim.Id, thesis.Ref, "No issuer is bound yet, and the bind window is open."), cancellationToken);
             return;
         }
 
@@ -494,6 +503,11 @@ public sealed partial class ResolveDueClaimsHandler(
         DueClaim row = work.Row;
         switch (outcome.Outcome)
         {
+            case ResolutionOutcome.Resolved when WindowClosed(row):
+                // The source was asked inside the window but answered after it closed: a late verdict is never scored,
+                // so the row leaves the schedule as at its last look (a watch row's settlement row still decides it).
+                await KeepOrDropAsync(run, row, WindowEnds(row), cancellationToken);
+                break;
             case ResolutionOutcome.Resolved:
                 // From here the verdict may be stored, so a failure keeps the row until a run applies it.
                 work.VerdictStored = true;
@@ -507,7 +521,7 @@ public sealed partial class ResolveDueClaimsHandler(
                 await KeepOrDropAsync(run, row, row.Deadline, cancellationToken);
                 break;
             case ResolutionOutcome.NotYetAvailable:
-                await theses.RecordClaimCheckAsync(item.Thesis, new ClaimCheck(row.ClaimId, ClaimCheckResult.AwaitingData, run.Now), cancellationToken);
+                await theses.RecordClaimCheckAsync(item.Thesis, new ClaimCheck(row.ClaimId, ClaimCheckResult.AwaitingData, run.Now, work.Source?.Id), cancellationToken);
                 await KeepOrDropAsync(run, row, WindowEnds(row), cancellationToken);
                 break;
             case ResolutionOutcome.Unavailable when row.Watches:
@@ -523,7 +537,7 @@ public sealed partial class ResolveDueClaimsHandler(
                 // once instead of after the next look.
                 if (work.Source is not null)
                 {
-                    await theses.RecordClaimCheckAsync(item.Thesis, new ClaimCheck(row.ClaimId, ClaimCheckResult.NotCovered, run.Now), cancellationToken);
+                    await theses.RecordClaimCheckAsync(item.Thesis, new ClaimCheck(row.ClaimId, ClaimCheckResult.NotCovered, run.Now, work.Source.Id), cancellationToken);
                 }
 
                 await KeepOrDropAsync(run, row, WindowEnds(row), cancellationToken, UncoveredRecheckDays);

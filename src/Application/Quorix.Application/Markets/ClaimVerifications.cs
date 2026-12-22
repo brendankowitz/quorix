@@ -21,8 +21,9 @@ public sealed class ClaimVerifications(MarketRegistry markets)
 {
     /// <summary>
     /// <see cref="VerificationLevel.Official"/> for a text claim (a jury decides it) or one an enabled source covers and
-    /// the job has not found uncovered (<paramref name="check"/>); otherwise <see cref="VerificationLevel.Verified"/>,
-    /// the most other verification can reach.
+    /// the job has not found uncovered at that same source (<paramref name="check"/>: a finding of another source, a
+    /// replaced one, or of no recorded source does not count); otherwise <see cref="VerificationLevel.Verified"/>, the most
+    /// other verification can reach.
     /// </summary>
     public VerificationLevel Expected(InstrumentRef instrument, Claim claim, ClaimCheck? check = null)
     {
@@ -33,8 +34,8 @@ public sealed class ClaimVerifications(MarketRegistry markets)
         }
 
         return markets.TryGet(instrument.Market, out IMarketResolver? resolver)
-            && resolver.OfficialSourceFor(instrument, claim) is not null
-            && check?.Result != ClaimCheckResult.NotCovered
+            && resolver.OfficialSourceFor(instrument, claim) is { } source
+            && !(check is { Result: ClaimCheckResult.NotCovered } && source.Supplied(check.Source))
                 ? VerificationLevel.Official
                 : VerificationLevel.Verified;
     }

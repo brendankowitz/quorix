@@ -137,6 +137,22 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAClaimCheckWrittenBeforeItsSourceWasRecorded_WhenRead_ThenItNamesNoSource()
+    {
+        // Rows from before checks recorded their source hold only the claim, the result and the time.
+        AzureThesisStore store = new(fixture.Tables);
+        VersionRef thesis = new(Samples.NewId(), 1);
+        QxId claim = Samples.NewId();
+        await fixture.Tables.Theses.AddEntityAsync(
+            new TableEntity(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.CheckRow(thesis.Version, claim)) { ["c"] = claim.ToString(), ["r"] = (int)ClaimCheckResult.NotCovered, ["t"] = Samples.Now.UtcTicks },
+            Ct);
+
+        ClaimCheck read = (await store.GetClaimChecksAsync(thesis, Ct)).ShouldHaveSingleItem();
+
+        read.ShouldBe(new ClaimCheck(claim, ClaimCheckResult.NotCovered, Samples.Now, null));
+    }
+
+    [Fact]
     public async Task GivenARedemptionRowWrittenBeforeTheMethodWasRecorded_WhenRead_ThenItIsAnOwnerRedemption()
     {
         // Rows from before operator claims hold only the owner and the time; the owner path was the only one then.

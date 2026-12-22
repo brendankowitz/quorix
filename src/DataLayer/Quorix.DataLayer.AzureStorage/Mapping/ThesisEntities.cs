@@ -128,10 +128,11 @@ internal static class ThesisEntities
             ["c"] = check.ClaimId.ToString(),
             ["r"] = (int)check.Result,
             ["t"] = Values.Ticks(check.CheckedAt),
+            ["s"] = check.Source,
         };
 
     public static ClaimCheck ToCheck(TableEntity e) =>
-        new(Values.Id(e, "c"), Values.Enum<ClaimCheckResult>(e, "r"), Values.Time(e, "t"));
+        new(Values.Id(e, "c"), Values.Enum<ClaimCheckResult>(e, "r"), Values.Time(e, "t"), e.GetString("s"));
 
     public static TableEntity Verdict(ClaimResolution r) =>
         new TableEntity(StorageKeys.ObjectPartition(r.Thesis.Id), StorageKeys.VerdictRow(r.Thesis.Version, r.ClaimId))

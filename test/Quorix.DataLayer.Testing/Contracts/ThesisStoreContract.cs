@@ -263,7 +263,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         Thesis thesis = Samples.Thesis();
         await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
         ClaimCheck first = new(thesis.Claims[0].Id, ClaimCheckResult.AwaitingData, Samples.Now);
-        ClaimCheck latest = new(thesis.Claims[0].Id, ClaimCheckResult.NotCovered, Samples.Now.AddDays(1));
+        ClaimCheck latest = new(thesis.Claims[0].Id, ClaimCheckResult.NotCovered, Samples.Now.AddDays(1), "sec-edgar");
         ClaimCheck other = new(thesis.Claims[1].Id, ClaimCheckResult.AwaitingData, Samples.Now.AddDays(1));
 
         // Act

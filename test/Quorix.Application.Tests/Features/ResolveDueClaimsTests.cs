@@ -395,6 +395,35 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
+    public async Task GivenASourceAskedJustBeforeTheWindowCloses_WhenItAnswersAfterIt_ThenNoVerdictIsRecordedAndTheRowLeaves()
+    {
+        // Arrange: the window closes 16 March 00:00; the run starts a minute before, and the source takes two minutes.
+        InMemoryPriceSource prices = new("test", new PriceLicence(Display: true, Derived: true));
+        TestHost? running = null;
+        ProbeSource slow = new(prices, () =>
+        {
+            running!.Time.Advance(TimeSpan.FromMinutes(2));
+            return Task.CompletedTask;
+        });
+        using TestHost host = new(b =>
+        {
+            b.Register(_ => new MarketRegistry([new CryptoSpotResolver(slow)])).SingleInstance();
+            b.RegisterInstance(new ResolutionOptions { LateCheckDays = 3 });
+        });
+        running = host;
+        Thesis thesis = await PublishAsync(host);
+        prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddDays(3).AddMinutes(-1));
+
+        // Act
+        await RunAsync(host);
+
+        // Assert: the data settles the claim, but the answer came after the window: no verdict, no counts, no row.
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
+        host.DueClaims.All.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenARowNamingAThesisThatIsNotStored_WhenTheJobRuns_ThenItMovesToTomorrowAndOtherClaimsStillSettle()
     {
         // Arrange
@@ -462,6 +491,48 @@ public sealed class ResolveDueClaimsTests
         run.ShouldBe(new JobRun(ResolveDueClaimsHandler.MaxPerRun, Finished: false));
         host.DueClaims.All.Single(r => r.Market == UsEquityResolver.Nyse).Date.ShouldBe(new DateOnly(2026, 3, 13));
         host.DueClaims.All.Count(r => r.Market == "CRYPTO" && r.Date == day).ShouldBe(ResolveDueClaimsHandler.MaxPerRun + 1);
+    }
+
+    [Fact]
+    public async Task GivenListingsOfSeveralPagesWhoseRowsMoveAsTheyAreRead_WhenTheJobRuns_ThenEveryRowIsReadOnceAndTheMarketsKeepLevel()
+    {
+        // Arrange: 180 due rows in each of two markets and 130 watch rows in one, all failing on their own data (their
+        // theses are missing), so each row read is moved to today while its listing pages on past it, 100 rows a page.
+        using TestHost host = new();
+        DateOnly day = new(2026, 3, 12);
+        for (int i = 0; i < 180; i++)
+        {
+            await host.DueClaims.AddAsync(new DueClaim("CRYPTO", day, TestHost.NewId(), new VersionRef(TestHost.NewId(), 1)), Ct);
+            await host.DueClaims.AddAsync(new DueClaim(UsEquityResolver.Nyse, day, TestHost.NewId(), new VersionRef(TestHost.NewId(), 1)), Ct);
+        }
+
+        for (int i = 0; i < 130; i++)
+        {
+            await host.DueClaims.AddAsync(new DueClaim("CRYPTO", day, TestHost.NewId(), new VersionRef(TestHost.NewId(), 1), Deadline.AddDays(20), Watches: true), Ct);
+        }
+
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+        DateOnly today = new(2026, 3, 13);
+        List<string> listed = [];
+        List<int> gaps = [];
+        host.DueClaims.OnList = (market, _) =>
+        {
+            listed.Add(market);
+            int Moved(string m) => host.DueClaims.All.Count(r => r.Market == m && !r.Watches && r.Date == today);
+            gaps.Add(Math.Abs(Moved("CRYPTO") - Moved(UsEquityResolver.Nyse)));
+        };
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert: every row read exactly once and moved; due pages of 100 and 80 per market, watch pages of 100 and 30
+        // (and one empty watch listing for NYSE); the markets never more than a row apart at any page read.
+        run.ShouldBe(new JobRun(490, Finished: true));
+        host.DueClaims.All.Count.ShouldBe(490);
+        host.DueClaims.All.ShouldAllBe(r => r.Date == today);
+        listed.Count(m => m == "CRYPTO").ShouldBe(4);
+        listed.Count(m => m == UsEquityResolver.Nyse).ShouldBe(3);
+        gaps.ShouldAllBe(g => g <= 1);
     }
 
     [Fact]
@@ -1191,6 +1262,52 @@ public sealed class ResolveDueClaimsTests
         after.Verification.Awaiting.ShouldBeTrue();
         fundamentals.Reads.ShouldBe(asked, "a read never asks a data source");
         (await host.Theses.GetClaimChecksAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Result.ShouldBe(ClaimCheckResult.NotCovered);
+    }
+
+    [Fact]
+    public async Task GivenAClaimDueInsideTheBindWindowWhoseTickerIsNotMappedYet_WhenTheJobLooks_ThenItWaitsDailyAndSettlesFromTheIssuerBoundLater()
+    {
+        // Arrange: "revenue > 1,000 by 4 March", accepted 2 March; the bind window runs to 10 March 00:00, and EDGAR's
+        // map names the ticker only from 5 March.
+        ListedFundamentals fundamentals = new();
+        fundamentals.Revenue["CIK-A"] = 1_200m;
+        using TestHost host = FundamentalsHost(fundamentals);
+        Thesis thesis = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 4)));
+        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 5, 1, 0, 0, TimeSpan.Zero));
+
+        // Act
+        await RunAsync(host);
+        ClaimCheck waiting = (await host.Theses.GetClaimChecksAsync(thesis.Ref, Ct)).ShouldHaveSingleItem();
+        DueClaim moved = host.DueClaims.All.Single(r => !r.BindsIssuer);
+        fundamentals.Tickers["KO"] = "CIK-A";
+        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 6, 1, 0, 0, TimeSpan.Zero));
+        await RunAsync(host);
+
+        // Assert: not uncovered while an issuer can still be bound, so looked at the next day, which binds it.
+        waiting.Result.ShouldBe(ClaimCheckResult.AwaitingData);
+        waiting.Source.ShouldBe(fundamentals.Source.Id);
+        moved.Date.ShouldBe(new DateOnly(2026, 3, 5));
+        (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe("CIK-A");
+    }
+
+    [Theory]
+    [InlineData("test", "verified")]
+    [InlineData("replaced", "official")]
+    [InlineData(null, "official")]
+    public async Task GivenAClaimCheckedAsNotCovered_WhenTheSourceThatFoundItIsOrIsNotTheCurrentOne_ThenOnlyTheCurrentSourcesFindingCounts(string? checkedAt, string expected)
+    {
+        // Arrange: the market's price source is "test"; the check came from it, from a source since replaced, or from a
+        // row stored before checks named their source.
+        using TestHost host = new();
+        Thesis thesis = await PublishAsync(host, Btc, TestHost.MetricClaim(new DateOnly(2026, 3, 12)));
+        host.Time.SetUtcNow(Deadline.AddDays(2));
+        await host.Theses.RecordClaimCheckAsync(thesis.Ref, new ClaimCheck(thesis.Claims[0].Id, ClaimCheckResult.NotCovered, Deadline, checkedAt), Ct);
+
+        // Act
+        ThesisClaim shown = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value.Claims[0];
+
+        // Assert
+        shown.Verification.Expected.ShouldBe(expected);
     }
 
     [Fact]
