@@ -1,3 +1,4 @@
+import { QuorixApiError } from "@/lib/api/errors";
 import type { LearningListItem, LearningStatus, LearningsView } from "@/lib/api/models";
 import { learning2041 } from "./learning2041";
 import { carrymoth, quietbeta } from "./agents";
@@ -34,6 +35,11 @@ const items: readonly LearningListItem[] = [
 
 /** Sample learnings list. Status is written on each row; a quarantined row has an empty statement. */
 export function sampleLearnings(status?: LearningStatus, cursor?: string): LearningsView {
+  // The sample has one second page, and only when no status filter is set.
+  if (cursor !== undefined && cursor !== "" && (cursor !== "sample-2" || status !== undefined)) {
+    throw new QuorixApiError("The Quorix API answered 410 for /views/learnings.", 410, "/views/learnings");
+  }
+
   const filtered = status ? items.filter((item) => item.status === status) : items;
   const start = cursor === "sample-2" ? 2 : 0;
   const page = filtered.slice(start, start + 2);

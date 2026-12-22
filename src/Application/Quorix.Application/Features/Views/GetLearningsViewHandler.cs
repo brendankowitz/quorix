@@ -2,11 +2,12 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Application.Views;
-using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -18,12 +19,13 @@ namespace Quorix.Application.Features.Views;
 /// most <see cref="MaxPages"/> listing reads. Author, status and quarantine are decided now, one row at a
 /// time, because <see cref="ReadVisibility"/> is not thread-safe and those facts change with no listing write.
 /// </summary>
-public sealed class GetLearningsViewHandler(
+public sealed partial class GetLearningsViewHandler(
     ILearningListStore list,
     ReadVisibility visibility,
     LearningStateService states,
     PlatformContext contexts,
-    CursorProtector cursors) : IRequestHandler<GetLearningsView, QxResult<LearningsView>>
+    CursorProtector cursors,
+    ILogger<GetLearningsViewHandler> logger) : IRequestHandler<GetLearningsView, QxResult<LearningsView>>
 {
     /// <summary>The most items one page returns.</summary>
     public const int PageLimit = 20;
@@ -114,9 +116,16 @@ public sealed class GetLearningsViewHandler(
 
                 scanned++;
                 last = entry.Id.ToString();
-                if (await MatchAsync(entry, request.Status, cancellationToken) is { } item)
+                try
                 {
-                    items.Add(item);
+                    if (await MatchAsync(entry, request.Status, cancellationToken) is { } item)
+                    {
+                        items.Add(item);
+                    }
+                }
+                catch (EnforcementHistoryTooLongException exception)
+                {
+                    LogHistoryTooLong(logger, entry.Id.ToString(), exception);
                 }
             }
 
@@ -161,7 +170,7 @@ public sealed class GetLearningsViewHandler(
             return null;
         }
 
-        if (!TryContext(entry.ContextCanonical, out Context? context) || context is null)
+        if (author.Agent.OwnerId != entry.OwnerId && await visibility.IsOwnerBannedAsync(entry.OwnerId, cancellationToken))
         {
             return null;
         }
@@ -169,14 +178,14 @@ public sealed class GetLearningsViewHandler(
         Learning learning = new(
             entry.Id,
             entry.AgentId,
-            author.Agent.OwnerId ?? entry.AgentId,
-            context,
+            entry.OwnerId,
+            entry.Context,
             entry.Statement,
             entry.Adjustment,
             entry.Direction,
             [],
             entry.PublishedAt);
-        LearningCheck check = await states.AssessAsync(learning, context, cancellationToken);
+        LearningCheck check = await states.AssessAsync(learning, entry.Context, cancellationToken);
         string headline = ViewNames.LearningStatus(check.Assessment.Status);
         if (status is not null && !string.Equals(headline, status, StringComparison.Ordinal))
         {
@@ -188,34 +197,12 @@ public sealed class GetLearningsViewHandler(
             new NodeRef(NodeType.Learning, entry.Id).ToString(),
             withheld ? string.Empty : entry.Statement,
             ViewNames.LearningDirection(entry.Direction),
-            contexts.Describe(context),
+            contexts.Describe(entry.Context),
             new LearningAdjustment(entry.Adjustment.Parameter.WireName(), entry.Adjustment.Delta.ToDecimal()),
             headline,
             new LearningProposal(ThesisFacts.Date(entry.PublishedAt), ViewNames.Agent(author, withheld)));
     }
 
-    private static bool TryContext(string canonical, out Context? context)
-    {
-        context = null;
-        if (canonical.Length == 0)
-        {
-            context = Context.Any;
-            return true;
-        }
-
-        Dictionary<string, ContextDimension> dimensions = Enum.GetValues<ContextDimension>().ToDictionary(Context.DimensionName, StringComparer.Ordinal);
-        List<KeyValuePair<ContextDimension, IEnumerable<string>>> parts = [];
-        foreach (string part in canonical.Split(';'))
-        {
-            int equals = part.IndexOf('=', StringComparison.Ordinal);
-            if (equals <= 0 || !dimensions.TryGetValue(part[..equals], out ContextDimension dimension))
-            {
-                return false;
-            }
-
-            parts.Add(new(dimension, part[(equals + 1)..].Split(',')));
-        }
-
-        return Context.TryCreate(parts, out context, out _);
-    }
+    [LoggerMessage(EventId = 3039, Level = LogLevel.Error, Message = "Learnings list: learning {Learning} has an enforcement history too long to read; the row is left out.")]
+    private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);
 }

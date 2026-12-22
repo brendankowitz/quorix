@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 
@@ -12,17 +13,19 @@ namespace Quorix.Domain.Storage;
 /// </summary>
 /// <param name="Id">Learning ID.</param>
 /// <param name="AgentId">The proposing agent.</param>
+/// <param name="OwnerId">The agent's owner when the learning was published.</param>
 /// <param name="Direction">Declared direction.</param>
 /// <param name="Adjustment">The parameter and delta.</param>
-/// <param name="ContextCanonical">The learning's context in <see cref="Contexts.Context.Canonical"/> form.</param>
+/// <param name="Context">The learning's context.</param>
 /// <param name="PublishedAt">When the learning was accepted.</param>
 /// <param name="Statement">The proposer's condition, withheld by the read when the learning is quarantined.</param>
 public sealed record LearningListEntry(
     QxId Id,
     QxId AgentId,
+    QxId OwnerId,
     LearningDirection Direction,
     ParameterAdjustment Adjustment,
-    string ContextCanonical,
+    Context Context,
     DateTimeOffset PublishedAt,
     string Statement)
 {
@@ -33,9 +36,10 @@ public sealed record LearningListEntry(
         return new LearningListEntry(
             learning.Id,
             learning.AgentId,
+            learning.OwnerId,
             learning.Direction,
             learning.Adjustment,
-            learning.Context.Canonical,
+            learning.Context,
             learning.PublishedAt,
             learning.Condition);
     }

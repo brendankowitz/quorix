@@ -41,10 +41,11 @@ public sealed class AzureLearningListStore(StorageTables tables) : ILearningList
         {
             ["i"] = entry.Id.ToString(),
             ["a"] = entry.AgentId.ToString(),
+            ["o"] = entry.OwnerId.ToString(),
             ["dr"] = (int)entry.Direction,
             ["pm"] = (int)entry.Adjustment.Parameter,
             ["dl"] = entry.Adjustment.Delta.Micros,
-            ["cx"] = entry.ContextCanonical,
+            ["cx"] = entry.Context.Canonical,
             ["p"] = Values.Ticks(entry.PublishedAt),
             ["cd"] = entry.Statement,
             ["h"] = hash.Value,
@@ -53,9 +54,10 @@ public sealed class AzureLearningListStore(StorageTables tables) : ILearningList
     private static LearningListEntry ToEntry(TableEntity row) => new(
         Values.Id(row, "i"),
         Values.Id(row, "a"),
+        Values.Id(row, "o"),
         Values.Enum<LearningDirection>(row, "dr"),
         new ParameterAdjustment(Values.Enum<StrategyParameter>(row, "pm"), new MetricValue(Values.Long(row, "dl"))),
-        Values.String(row, "cx"),
+        Values.Context(row, "cx"),
         Values.Time(row, "p"),
         Values.String(row, "cd"));
 
@@ -65,10 +67,11 @@ public sealed class AzureLearningListStore(StorageTables tables) : ILearningList
             '\n',
             entry.Id,
             entry.AgentId,
+            entry.OwnerId,
             ((int)entry.Direction).ToString(CultureInfo.InvariantCulture),
             ((int)entry.Adjustment.Parameter).ToString(CultureInfo.InvariantCulture),
             entry.Adjustment.Delta.Micros.ToString(CultureInfo.InvariantCulture),
-            entry.ContextCanonical,
+            entry.Context.Canonical,
             entry.PublishedAt.UtcTicks.ToString(CultureInfo.InvariantCulture),
             entry.Statement);
         return ContentHash.Of(System.Text.Encoding.UTF8.GetBytes(canonical));

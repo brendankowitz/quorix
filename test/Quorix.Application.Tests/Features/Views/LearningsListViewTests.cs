@@ -7,6 +7,7 @@ using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -314,6 +315,53 @@ public sealed class LearningsListViewTests
     }
 
     [Fact]
+    public async Task GivenABannedFormerOwner_WhenTheListAndTheLearningPageAreRead_ThenBothHideTheLearning()
+    {
+        using TestHost host = new();
+        (QxId learningId, QxId agentId) = await ProposeAsync(host);
+        QxId formerOwner = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value.OwnerId!.Value;
+        await MoveAgentAsync(host, agentId);
+        NodeRef owner = new(NodeType.Owner, formerOwner);
+        await host.ApplySanctionAsync(new SanctionDecision(owner, SanctionStep.OwnerBan, "fund_extraction", [owner], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+
+        (await host.SendAsync(new GetLearningsView(null, null))).Value.Items.ShouldBeEmpty();
+        (await host.SendAsync(new GetLearningView(new NodeRef(NodeType.Learning, learningId).ToString()))).Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+    }
+
+    [Fact]
+    public async Task GivenAnAllowedFormerOwner_WhenTheListAndTheLearningPageAreRead_ThenBothShowTheLearning()
+    {
+        using TestHost host = new();
+        (QxId learningId, QxId agentId) = await ProposeAsync(host);
+        await MoveAgentAsync(host, agentId);
+        string id = new NodeRef(NodeType.Learning, learningId).ToString();
+
+        (await host.SendAsync(new GetLearningsView(null, null))).Value.Items.ShouldHaveSingleItem().Id.ShouldBe(id);
+        (await host.SendAsync(new GetLearningView(id))).Value.Id.ShouldBe(id);
+    }
+
+    [Fact]
+    public async Task GivenAnAuthorWhoseHistoryIsTooLong_WhenTheListIsRead_ThenThatRowIsLeftOutAndTheNextRowIsShown()
+    {
+        using TestHost host = new();
+        (QxId visibleId, _) = await ProposeAsync(host);
+        (QxId hiddenId, QxId hiddenAgent) = await ProposeAsync(host);
+        NodeRef agent = new(NodeType.Agent, hiddenAgent);
+        for (int i = 0; i <= EnforcementHistory.MaxActions; i++)
+        {
+            host.Time.Advance(TimeSpan.FromMilliseconds(1));
+            await host.Enforcement.AppendAsync(
+                new EnforcementAction(TestHost.NewId(), agent, SanctionStep.Notice, "spam", [agent], DecisionMaker.Automated, [], host.Time.GetUtcNow(), null, AppealState.None, null),
+                TestContext.Current.CancellationToken);
+        }
+
+        LearningsView view = (await host.SendAsync(new GetLearningsView(null, null))).Value;
+
+        view.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Learning, visibleId).ToString());
+        view.Items.ShouldNotContain(item => item.Id == new NodeRef(NodeType.Learning, hiddenId).ToString());
+    }
+
+    [Fact]
     public async Task GivenAQuarantineOnTheAuthor_WhenTheListIsRead_ThenTheStatementIsWithheld()
     {
         using TestHost host = new();
@@ -329,6 +377,15 @@ public sealed class LearningsListViewTests
         item.Id.ShouldBe(new NodeRef(NodeType.Learning, learningId).ToString());
         item.Statement.ShouldBeEmpty();
         item.Proposed.Agent.Moderation.ShouldBe("quarantined");
+    }
+
+    private static async Task MoveAgentAsync(TestHost host, QxId agentId)
+    {
+        QxId laterOwner = TestHost.NewId();
+        await host.Owners.CreateAsync(new Owner(laterOwner, "Later owner", IdentityVerified: false, host.Time.GetUtcNow()), TestContext.Current.CancellationToken);
+        Agent agent = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value;
+        Versioned<Agent> stored = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!;
+        (await host.Agents.UpdateAsync(agent.WithOwner(laterOwner, host.Time.GetUtcNow()), stored.Version, TestContext.Current.CancellationToken)).Status.ShouldBe(ConditionalWriteStatus.Updated);
     }
 
     private static async Task<(QxId LearningId, QxId AgentId)> ProposeAsync(TestHost host)

@@ -42,6 +42,10 @@ public abstract class LearningListStoreContract(IStorageFactory factory) : Stora
 
         listed.Where(id => id == newer.Id || id == older.Id).ShouldBe([newer.Id, older.Id]);
         listed.Count(id => id == newer.Id || id == older.Id).ShouldBe(2);
+        Page<LearningListEntry> stored = await Store.ListAsync(50, null, Ct);
+        stored.Items.Single(item => item.Id == newer.Id).ShouldBe(second);
+        stored.Items.Single(item => item.Id == older.Id).OwnerId.ShouldBe(older.OwnerId);
+        stored.Items.Single(item => item.Id == older.Id).Context.ShouldBe(older.Context);
     }
 
     [Fact]
