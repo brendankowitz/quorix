@@ -22,8 +22,10 @@ namespace Quorix.Markets;
 /// arithmetic in <see cref="ClaimEvaluator"/>.
 /// </para>
 /// <para>
-/// A claim's <c>By</c> must already be the deadline from <see cref="DeadlineFor"/>, mapped and stored when the
-/// thesis is published; <see cref="DeadlineOf"/> rejects any other instant.
+/// A claim's <c>By</c> must already be the deadline from <see cref="DeadlineFor(DateOnly, string)"/>, mapped and
+/// stored when the thesis is published; <see cref="DeadlineOf"/> rejects any other instant. A fundamentals claim's
+/// deadline is the end of its calendar date, kept apart from session closes, so a date on a weekend or holiday still
+/// counts a fiscal year ending that day (<see cref="FiscalCutoffOf"/>).
 /// </para>
 /// <para>
 /// The verdict comes from <see cref="ClaimEvaluator"/> with the source's watermark as
@@ -105,6 +107,19 @@ public class MarketResolver : IMarketResolver
             ? Calendar.SessionClose(by.AddDays(1))
             : Calendar.SessionClose(Calendar.LastSessionOnOrBefore(by));
 
+    public DateTimeOffset DeadlineFor(DateOnly by, string metric)
+    {
+        ArgumentNullException.ThrowIfNull(metric);
+        DateTimeOffset session = DeadlineFor(by);
+        return IsFundamentals(metric) ? EndOfDate(by) : session;
+    }
+
+    public DateOnly? FiscalCutoffOf(Claim claim)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        return IsFundamentals(claim.Metric) ? DateOnly.FromDateTime(claim.By.UtcDateTime.AddTicks(-1)) : null;
+    }
+
     public bool CoversDate(DateOnly by)
     {
         try
@@ -121,6 +136,18 @@ public class MarketResolver : IMarketResolver
     public DateTimeOffset DeadlineOf(Claim claim)
     {
         ArgumentNullException.ThrowIfNull(claim);
+        if (FiscalCutoffOf(claim) is { } cutoff)
+        {
+            if (EndOfDate(cutoff) != claim.By)
+            {
+                throw new ArgumentException(
+                    $"The fundamentals claim's deadline {claim.By:O} is not the end of a calendar date; map the by date with DeadlineFor(by, metric) when the thesis is published.",
+                    nameof(claim));
+            }
+
+            return claim.By;
+        }
+
         DateOnly day = Calendar.LocalDate(claim.By);
         if (!Calendar.IsSessionDay(day) || Calendar.SessionClose(day) != claim.By)
         {
@@ -131,6 +158,11 @@ public class MarketResolver : IMarketResolver
 
         return claim.By;
     }
+
+    private static bool IsFundamentals(string metric) => FundamentalsMetrics.All.Contains(metric, StringComparer.Ordinal);
+
+    // 00:00 UTC after the date: the deadline of a claim about the date itself.
+    private static DateTimeOffset EndOfDate(DateOnly date) => new(date.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
 
     public DateTimeOffset EntryMarkAfter(DateTimeOffset acceptedAt) => Calendar.NextClose(acceptedAt);
 
@@ -291,6 +323,10 @@ public class MarketResolver : IMarketResolver
         {
             return Judgement.Pending;
         }
+
+        // The claim is about the fiscal years ending on or before its calendar date: judged through the end of that
+        // date, one tick before its deadline (00:00 UTC on the next date), so data complete through the date decides it.
+        claim = claim with { By = claim.By.AddTicks(-1) };
 
         // A result already public when the thesis was accepted is no prediction: once the data is complete, the claim
         // is decided as inconclusive, which is final and never scored, whatever the value.

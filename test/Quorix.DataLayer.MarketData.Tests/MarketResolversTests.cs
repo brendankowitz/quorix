@@ -33,9 +33,9 @@ public sealed class MarketResolversTests
         IMarketResolver ecb = Market(registry, "ECB");
         InstrumentRef ko = InstrumentRef.Create("NYSE", "KO");
         InstrumentRef eurUsd = InstrumentRef.Create("ECB", "EUR-USD");
-        Claim revenue = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31)));
-        Claim known = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31)));
-        Claim unbound = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31)));
+        Claim revenue = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31), "revenue"));
+        Claim known = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31), "revenue"));
+        Claim unbound = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31), "revenue"));
         string issuer = (await nyse.Fundamentals!.IdentifyAsync(ko, Ct)).ShouldNotBeNull();
         Claim rate = Claim(ClaimMetrics.Price, ComparisonOp.Ge, 1.17m, ClaimTest.At, ecb.DeadlineFor(new DateOnly(2026, 1, 6)));
         Claim usPrice = Claim(ClaimMetrics.Price, ComparisonOp.Gt, 50m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 13)));

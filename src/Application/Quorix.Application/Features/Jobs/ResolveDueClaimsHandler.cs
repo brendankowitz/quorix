@@ -49,6 +49,13 @@ namespace Quorix.Application.Features.Jobs;
 /// <see cref="ResolutionOptions.WorkTime"/>, so a run the platform stops keeps all it did and the next goes on.
 /// </para>
 /// <para>
+/// <b>Sharing the run between markets.</b> One market's backlog cannot take every run: a first pass gives each market
+/// up to an equal share of <see cref="MaxPerRun"/>, and a second pass gives what is left to markets with rows still
+/// due. Both passes start from a different market each hour, so when the work time, not the bound, ends runs, each market
+/// still comes first in turn. Each market so gets at least its share of every run, oldest day first; only a total load
+/// above the job's capacity (<see cref="MaxPerRun"/> a run) makes claims wait longer, and then in every market alike.
+/// </para>
+/// <para>
 /// <b>Stored verdicts.</b> Once a claim's verdict may be stored (it is being recorded, or is being applied again), its
 /// row never leaves the schedule by a window: if applying it or reviewing the author's tier fails, the row moves to
 /// tomorrow whatever its age, with an error logged each time (3070), until a run finishes it.
@@ -131,25 +138,79 @@ public sealed partial class ResolveDueClaimsHandler(
 
     private async Task<JobRun> RunAsync(Run run, CancellationToken cancellationToken)
     {
-        DateOnly today = run.Today;
-        foreach (string market in markets.Codes)
+        string[] order = StartingOrder(markets.Codes, run.Now);
+        if (order.Length == 0)
         {
-            for (DateOnly day = today.AddDays(-options.LookbackDays); day <= today; day = day.AddDays(1))
+            return new JobRun(0, Finished: true);
+        }
+
+        // First pass: each market up to its share, so a market with more due rows than the bound cannot take the run.
+        int share = Math.Max(1, MaxPerRun / order.Length);
+        List<string> left = [];
+        foreach (string market in order)
+        {
+            switch (await ResolveMarketAsync(run, market, run.Processed + share, cancellationToken))
             {
-                if (!await ResolveDayAsync(run, market, day, cancellationToken))
-                {
+                case Stop.RunOver:
                     return new JobRun(run.Processed, Finished: false);
-                }
+                case Stop.ShareUsed:
+                    left.Add(market);
+                    break;
+            }
+        }
+
+        // Second pass: what is left of the bound, to the markets that still had rows due, in the same order.
+        foreach (string market in left)
+        {
+            if (await ResolveMarketAsync(run, market, MaxPerRun, cancellationToken) != Stop.Drained)
+            {
+                return new JobRun(run.Processed, Finished: false);
             }
         }
 
         return new JobRun(run.Processed, Finished: true);
     }
 
+    // The markets in code order, rotated by the hour of the run, so each comes first in turn on the hourly schedule.
+    private static string[] StartingOrder(IReadOnlyCollection<string> codes, DateTimeOffset now)
+    {
+        string[] sorted = [.. codes.Order(StringComparer.Ordinal)];
+        if (sorted.Length == 0)
+        {
+            return sorted;
+        }
+
+        int start = (int)(now.ToUnixTimeSeconds() / 3600 % sorted.Length);
+        return [.. sorted[start..], .. sorted[..start]];
+    }
+
+    // Why a market's pass ended: no due rows left, its share of this pass used, or the run's bound or time reached.
+    private enum Stop
+    {
+        Drained,
+        ShareUsed,
+        RunOver,
+    }
+
+    // One market's days, oldest first, until it has no due rows left or the run has looked at limit rows in all.
+    private async Task<Stop> ResolveMarketAsync(Run run, string market, int limit, CancellationToken cancellationToken)
+    {
+        DateOnly today = run.Today;
+        for (DateOnly day = today.AddDays(-options.LookbackDays); day <= today; day = day.AddDays(1))
+        {
+            Stop stop = await ResolveDayAsync(run, market, day, limit, cancellationToken);
+            if (stop != Stop.Drained)
+            {
+                return stop;
+            }
+        }
+
+        return Stop.Drained;
+    }
+
     // One market's day, page by page, one row at a time: each row's outcome is stored before the next row is read, so
-    // a run stopped by the platform keeps everything it did. False when the run reached its bound or its time with due
-    // rows left.
-    private async Task<bool> ResolveDayAsync(Run run, string market, DateOnly day, CancellationToken cancellationToken)
+    // a run stopped by the platform keeps everything it did.
+    private async Task<Stop> ResolveDayAsync(Run run, string market, DateOnly day, int limit, CancellationToken cancellationToken)
     {
         string? token = null;
         do
@@ -160,7 +221,12 @@ public sealed partial class ResolveDueClaimsHandler(
             {
                 if (run.Processed == MaxPerRun || timeProvider.GetUtcNow() - run.Now >= options.WorkTime)
                 {
-                    return false;
+                    return Stop.RunOver;
+                }
+
+                if (run.Processed >= limit)
+                {
+                    return Stop.ShareUsed;
                 }
 
                 run.Processed++;
@@ -171,7 +237,7 @@ public sealed partial class ResolveDueClaimsHandler(
         }
         while (token is not null);
 
-        return true;
+        return Stop.Drained;
     }
 
     // One row, settled, moved or dropped. A failure is charged to what failed: the source as a whole (not asked again

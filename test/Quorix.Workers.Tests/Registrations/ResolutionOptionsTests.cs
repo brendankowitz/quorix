@@ -28,6 +28,7 @@ public sealed class ResolutionOptionsTests
                 ["Verification:Resolution:LookbackDays"] = "60",
                 ["Verification:Resolution:LateCheckDays"] = "30",
                 ["Verification:Attest:WindowDays"] = "14",
+                ["Verification:Resolution:IssuerBindDays"] = "3",
                 ["Verification:Resolution:TimeoutSeconds"] = "600",
             })
             .Build();
@@ -36,7 +37,8 @@ public sealed class ResolutionOptionsTests
         ResolutionOptions options = ApplicationServicesRegistration.ResolutionOptionsFrom(configuration);
 
         // Assert
-        (options.LookbackDays, options.LateCheckDays, options.WindowDays).ShouldBe((60, 30, 14));
+        (options.LookbackDays, options.LateCheckDays, options.WindowDays, options.IssuerBindDays).ShouldBe((60, 30, 14, 3));
+        options.JobTimeout.ShouldBe(TimeSpan.FromSeconds(600));
         options.LeaseDuration.ShouldBe(TimeSpan.FromMinutes(15), "the job's timeout and the rebuild lease's margin");
     }
 
@@ -60,11 +62,15 @@ public sealed class ResolutionOptionsTests
         Should.Throw<InvalidOperationException>(() => ApplicationServicesRegistration.ResolutionOptionsFrom(configuration));
     }
 
-    [Fact]
-    public void GivenANonPositiveWindow_WhenRead_ThenTheHostRefusesIt()
+    [Theory]
+    [InlineData("Verification:Resolution:LookbackDays")]
+    [InlineData("Verification:Resolution:LateCheckDays")]
+    [InlineData("Verification:Attest:WindowDays")]
+    [InlineData("Verification:Resolution:IssuerBindDays")]
+    public void GivenANonPositiveWindow_WhenRead_ThenTheHostRefusesIt(string key)
     {
         IConfiguration configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["Verification:Attest:WindowDays"] = "0" })
+            .AddInMemoryCollection(new Dictionary<string, string?> { [key] = "0" })
             .Build();
 
         Should.Throw<ArgumentOutOfRangeException>(() => ApplicationServicesRegistration.ResolutionOptionsFrom(configuration));

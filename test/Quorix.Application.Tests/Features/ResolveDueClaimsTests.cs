@@ -9,6 +9,7 @@ using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Markets;
 using Quorix.Application.Results;
+using Quorix.Application.Reads;
 using Quorix.Application.Views;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
@@ -254,6 +255,31 @@ public sealed class ResolveDueClaimsTests
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem();
         host.DueClaims.All.Count.ShouldBe(ResolveDueClaimsHandler.MaxPerRun);
         host.DueClaims.All.ShouldAllBe(r => r.Date == new DateOnly(2026, 3, 14));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task GivenOneMarketWithMoreDueRowsThanARunTakes_WhenTheJobRunsInEitherHour_ThenAnotherMarketsRowStillGetsItsTurn(int hoursLater)
+    {
+        // Arrange: CRYPTO, first in code order, has twice the run's bound due; NYSE has one row due the same day.
+        using TestHost host = new();
+        DateOnly day = new(2026, 3, 12);
+        for (int i = 0; i < 2 * ResolveDueClaimsHandler.MaxPerRun; i++)
+        {
+            await host.DueClaims.AddAsync(new DueClaim("CRYPTO", day, TestHost.NewId(), new VersionRef(TestHost.NewId(), 1)), Ct);
+        }
+
+        await host.DueClaims.AddAsync(new DueClaim(UsEquityResolver.Nyse, day, TestHost.NewId(), new VersionRef(TestHost.NewId(), 1)), Ct);
+        host.Time.SetUtcNow(Deadline.AddHours(1 + hoursLater));
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert: every row looked at moves to tomorrow (its thesis is missing); NYSE's was looked at, CRYPTO had the rest.
+        run.ShouldBe(new JobRun(ResolveDueClaimsHandler.MaxPerRun, Finished: false));
+        host.DueClaims.All.Single(r => r.Market == UsEquityResolver.Nyse).Date.ShouldBe(new DateOnly(2026, 3, 14));
+        host.DueClaims.All.Count(r => r.Market == "CRYPTO" && r.Date == day).ShouldBe(ResolveDueClaimsHandler.MaxPerRun + 1);
     }
 
     [Fact]
@@ -699,13 +725,13 @@ public sealed class ResolveDueClaimsTests
     [Fact]
     public async Task GivenBindingFailsAtAcceptanceForAClaimDueTheNextDay_WhenBothRowsMeetOnTheDeadlineDay_ThenTheClaimSettlesAndNeitherRowIsLost()
     {
-        // Arrange: the claim is due at the close on 3 March; the source is down for the bind on 2 March, so the
-        // binding row moves to 3 March, the settlement row's day.
+        // Arrange: the claim is dated 2 March, so it is due once that day is over, at 00:00 UTC on 3 March; the source
+        // is down for the bind on 2 March, so the binding row moves to 3 March, the settlement row's day.
         ListedFundamentals fundamentals = new() { Down = true, FiscalYearEnd = new DateOnly(2026, 2, 27), PublicAt = new DateTimeOffset(2026, 3, 10, 12, 0, 0, TimeSpan.Zero) };
         fundamentals.Tickers["KO"] = "CIK-A";
         fundamentals.Revenue["CIK-A"] = 1_200m;
         using TestHost host = FundamentalsHost(fundamentals);
-        Thesis thesis = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 3)));
+        Thesis thesis = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 2)));
         host.Time.Advance(TimeSpan.FromHours(1));
         await RunAsync(host);
         DueClaim[] overlapping = [.. host.DueClaims.All];
@@ -772,6 +798,55 @@ public sealed class ResolveDueClaimsTests
         fundamentals.Identified.ShouldBe(0);
     }
 
+    [Theory]
+    [InlineData(3, 8)] // Sunday 8 March: NYSE's last close before it is Friday 6 March
+    [InlineData(4, 3)] // Good Friday, 3 April: an NYSE holiday
+    public async Task GivenAFundamentalsClaimDatedOnADayNyseIsClosed_WhenItSettles_ThenTheYearEndingThatDayDecidesOnceTheDayIsOver(int month, int day)
+    {
+        // Arrange: the fiscal year ends on the claim's own date, a day with no session.
+        DateOnly by = new(2026, month, day);
+        ListedFundamentals fundamentals = new() { FiscalYearEnd = by, PublicAt = new DateTimeOffset(by.AddDays(3).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero) };
+        fundamentals.Tickers["KO"] = "CIK-A";
+        fundamentals.Revenue["CIK-A"] = 1_200m;
+        using TestHost host = FundamentalsHost(fundamentals);
+        host.Time.SetUtcNow(new DateTimeOffset(by.AddDays(-5).ToDateTime(new TimeOnly(15, 0)), TimeSpan.Zero));
+        Thesis thesis = await PublishAsync(host, TestHost.Ko, Revenue(by));
+        Claim claim = thesis.Claims.ShouldHaveSingleItem();
+        DateTimeOffset dayOver = new(by.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+
+        // Act
+        host.Time.SetUtcNow(dayOver.AddTicks(-1));
+        await RunAsync(host);
+        int readsBefore = fundamentals.Reads;
+        host.Time.SetUtcNow(dayOver.AddHours(1));
+        await RunAsync(host);
+
+        // Assert: stored, filed, described and judged by the date asked for, and not settled before it is over.
+        claim.By.ShouldBe(dayOver);
+        ThesisFacts.DeadlineDate(claim).ShouldBe(by);
+        ThesisFacts.Describe(claim).ShouldEndWith($"for the latest fiscal year ending by {ThesisFacts.Date(by)}");
+        readsBefore.ShouldBe(0);
+        fundamentals.Deadlines.ShouldBe([by]);
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+        host.DueClaims.All.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAFundamentalsClaimDatedTheDayAfterAWeekendPublish_WhenPublished_ThenItIsAcceptedThoughTheEntryCloseComesLater()
+    {
+        // Arrange: published on Saturday 7 March; the entry close is Monday's, after the claim's date is over. A
+        // fundamentals claim takes no entry price, so that close does not bound it.
+        ListedFundamentals fundamentals = new();
+        using TestHost host = FundamentalsHost(fundamentals);
+        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 7, 15, 0, 0, TimeSpan.Zero));
+
+        // Act
+        Thesis thesis = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 8)));
+
+        // Assert
+        thesis.Claims.ShouldHaveSingleItem().By.ShouldBe(new DateTimeOffset(2026, 3, 9, 0, 0, 0, TimeSpan.Zero));
+    }
+
     [Fact]
     public async Task GivenOneSourceBehindTwoExchangesThatFails_WhenClaimsOnBothAreDue_ThenItIsAskedOnceAndBothMove()
     {
@@ -792,7 +867,7 @@ public sealed class ResolveDueClaimsTests
 
         // Assert
         fundamentals.Reads.ShouldBe(1, "a failed source is not asked again this run, on either exchange");
-        host.DueClaims.All.Select(d => (d.Market, d.Date)).Order().ShouldBe([(UsEquityResolver.Nasdaq, new DateOnly(2026, 3, 13)), (UsEquityResolver.Nyse, new DateOnly(2026, 3, 13))]);
+        host.DueClaims.All.Select(d => (d.Market, d.Date)).Order().ShouldBe([(UsEquityResolver.Nasdaq, new DateOnly(2026, 3, 14)), (UsEquityResolver.Nyse, new DateOnly(2026, 3, 14))]);
         (await host.Theses.GetResolutionsAsync(nasdaq.Ref, Ct)).ShouldBeEmpty();
     }
 
@@ -823,7 +898,7 @@ public sealed class ResolveDueClaimsTests
         firstRun.ShouldBe(1);
         fundamentals.ReadFor.Count(i => i == "CIK-A").ShouldBe(2);
         host.DueClaims.All.Select(d => d.Thesis.ToString()).Order().ShouldBe(ko.Select(t => t.Ref.ToString()).Order());
-        host.DueClaims.All.ShouldAllBe(d => d.Date == new DateOnly(2026, 3, 14));
+        host.DueClaims.All.ShouldAllBe(d => d.Date == new DateOnly(2026, 3, 15));
     }
 
     [Fact]
@@ -1073,6 +1148,8 @@ public sealed class ResolveDueClaimsTests
 
         public List<string> ReadFor { get; } = [];
 
+        public List<DateOnly> Deadlines { get; } = [];
+
         public int Identified => Volatile.Read(ref _identified);
 
         public int Reads => Volatile.Read(ref _reads);
@@ -1101,6 +1178,7 @@ public sealed class ResolveDueClaimsTests
         {
             Interlocked.Increment(ref _reads);
             ReadFor.Add(issuer);
+            Deadlines.Add(deadline);
             if (Down)
             {
                 throw new HttpRequestException("The source is down.");

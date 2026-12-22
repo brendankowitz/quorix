@@ -184,7 +184,7 @@ internal static class EdgarAnnualResults
 
             if (transition.Length > 0)
             {
-                return EndOfDayBefore(Min(limit, transition.Max(s => s.End)));
+                return EndOfDayBefore(Min(limit, transition.Min(s => s.End)));
             }
 
             if (following is null)

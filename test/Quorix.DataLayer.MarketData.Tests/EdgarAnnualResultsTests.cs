@@ -193,6 +193,16 @@ public sealed class EdgarAnnualResultsTests
             "2027-09-30",
             Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
 
+        ["two periods after the deciding year from the same start: known only to before the earlier ends"] = new(
+            [
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
+                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27", "10-KT", "2027-08-20"),
+                Fy("Top", "2027-01-01", "2027-03-31", 20, "t27", "10-KT", "2027-08-20"),
+            ],
+            [],
+            "2027-09-30",
+            Decides("2026-12-31", 100, "a26", knownBefore: "2027-03-31")),
+
         ["a transition report beside a full year starting the same day stops the chain"] = new(
             [
                 Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),

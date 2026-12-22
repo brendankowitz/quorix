@@ -40,12 +40,24 @@ const official: ClaimVerification = {
 };
 
 describe("ThesisView verification column", () => {
-  const html = renderToStaticMarkup(<ThesisView thesis={thesis7Q3k} />);
+  // The fixture's annual claims are not decided yet; two of them settled officially here.
+  const settled = {
+    ...thesis7Q3k,
+    claims: thesis7Q3k.claims.map((c) => (c.key === "c3" || c.key === "s1" ? { ...c, verdict: "supported" as const, verification: official } : c)),
+  };
+  const html = renderToStaticMarkup(<ThesisView thesis={settled} />);
 
   it("adds a Verification column with a chip per claim", () => {
     expect(html).toContain(">Verification</th>");
     expect(html.match(/aria-label="Official \u00B7 EDGAR: show verification details"/g)).toHaveLength(2);
     expect(html.match(/>Unverified</g)).toHaveLength(5);
+  });
+
+  it("shows the fixture's annual claims as expected from an official source, not yet settled", () => {
+    const sample = renderToStaticMarkup(<ThesisView thesis={thesis7Q3k} />);
+    expect(sample).not.toContain("Official \u00B7 EDGAR");
+    expect(sample.match(/>Unverified</g)).toHaveLength(7);
+    expect(thesis7Q3k.claims.filter((c) => c.test === "fundamentals").map((c) => c.verification.expected)).toEqual(["official", "official", "official"]);
   });
 
   it("gives each kill criterion its verification too", () => {

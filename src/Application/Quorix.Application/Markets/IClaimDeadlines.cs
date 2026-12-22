@@ -22,16 +22,18 @@ namespace Quorix.Application.Markets;
 /// <para>
 /// Due-claim index: the write path files each metric claim under the UTC calendar date of its deadline
 /// instant (<c>DueClaim.Date</c>), so a New York close of 16:00 on D files under D, and a 24/7 market's
-/// "by D" (00:00 UTC of D+1) files under D+1. The resolution worker scans by that UTC date.
+/// "by D" or a fundamentals claim's (00:00 UTC of D+1) files under D+1. The resolution worker scans by that UTC date.
 /// </para>
 /// </remarks>
 public interface IClaimDeadlines
 {
     /// <summary>
-    /// The deadline instant for a claim on <paramref name="instrument"/> dated <paramref name="claimDate"/>,
-    /// or false with a plain-sentence <paramref name="refusal"/> (unknown market, date outside the calendar).
+    /// The deadline instant for a claim on <paramref name="metric"/> about <paramref name="instrument"/> dated
+    /// <paramref name="claimDate"/>, or false with a plain-sentence <paramref name="refusal"/> (unknown market, date
+    /// outside the calendar). A fundamentals claim's deadline is the end of the date itself (00:00 UTC on the next date),
+    /// whether or not the market trades that day; every other claim's is the market's close or mark for the date.
     /// </summary>
-    bool TryGetDeadline(InstrumentRef instrument, DateOnly claimDate, out DateTimeOffset deadline, [NotNullWhen(false)] out string? refusal);
+    bool TryGetDeadline(InstrumentRef instrument, DateOnly claimDate, string? metric, out DateTimeOffset deadline, [NotNullWhen(false)] out string? refusal);
 
     /// <summary>
     /// The close the entry reference will be taken from for a thesis accepted at

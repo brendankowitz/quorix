@@ -77,7 +77,8 @@ public static class ThesisBuilder
                     "A fundamentals claim is judged on one value, the latest fiscal year ending by its date, so it has no touch test; set test to at."));
             }
 
-            if (!deadlines.TryGetDeadline(instrument, input.By, out DateTimeOffset deadline, out string? refusal))
+            bool fundamentals = FundamentalsMetrics.All.Contains(metric, StringComparer.Ordinal);
+            if (!deadlines.TryGetDeadline(instrument, input.By, metric, out DateTimeOffset deadline, out string? refusal))
             {
                 errors.Add(new ValidationError(path, refusal));
             }
@@ -89,7 +90,7 @@ public static class ThesisBuilder
                         ? $"{input.By:yyyy-MM-dd} has no trading session, so the claim would resolve at the last close before it, which has already passed; set by to a later trading day."
                         : "Set by to a future date; retroactive claims and backtests are rejected."));
             }
-            else if (entryMark is { } entry && deadline <= entry)
+            else if (!fundamentals && entryMark is { } entry && deadline <= entry)
             {
                 errors.Add(new ValidationError(path, "Set by to a date after the entry close; this claim would resolve on the same close its entry price is taken from."));
             }

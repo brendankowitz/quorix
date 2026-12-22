@@ -127,7 +127,7 @@ public sealed class MarketResolverTests
         // Arrange: a fundamentals claim stored with test touch (refused at publish now); the same claim with test at.
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source(), new Fixtures.StubFundamentals());
         PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
-        DateTimeOffset deadline = resolver.DeadlineFor(new DateOnly(2026, 12, 31));
+        DateTimeOffset deadline = resolver.DeadlineFor(new DateOnly(2026, 12, 31), "revenue");
         Claim touch = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.Touch, deadline);
         Claim at = touch with { Test = ClaimTest.At };
         FundamentalsReading complete = new(new FundamentalsPoint(new DateOnly(2026, 12, 31), MetricValue.FromDecimal(1200)), deadline);
@@ -387,12 +387,55 @@ public sealed class MarketResolverTests
         resolver.SupportsMetric(InstrumentRef.Create("FUT", "ES"), ClaimMetrics.ExcessReturn).ShouldBeFalse();
     }
 
+    [Theory]
+    [InlineData(2026, 5, 31, 2026, 5, 29)] // a Sunday
+    [InlineData(2026, 12, 25, 2026, 12, 24)] // Christmas, an NYSE holiday
+    [InlineData(2026, 6, 30, 2026, 6, 30)] // a session day
+    public void GivenAFundamentalsBy_WhenTheDeadlineIsMapped_ThenItIsTheEndOfThatCalendarDateNotASessionClose(int y, int m, int d, int sy, int sm, int sd)
+    {
+        // Arrange
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source(), new Fixtures.StubFundamentals());
+        DateOnly by = new(y, m, d);
+
+        // Act
+        DateTimeOffset deadline = resolver.DeadlineFor(by, "revenue");
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, deadline);
+        Claim price = Fixtures.MakeClaim(ClaimMetrics.Price, ComparisonOp.Gt, 1, ClaimTest.At, resolver.DeadlineFor(by, ClaimMetrics.Price));
+
+        // Assert: the fiscal cutoff is the date asked for; the session close stays the deadline of a price claim.
+        deadline.ShouldBe(new DateTimeOffset(by.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero));
+        resolver.FiscalCutoffOf(claim).ShouldBe(by);
+        resolver.DeadlineOf(claim).ShouldBe(deadline);
+        resolver.Calendar.LocalDate(resolver.DeadlineOf(price)).ShouldBe(new DateOnly(sy, sm, sd));
+        resolver.FiscalCutoffOf(price).ShouldBeNull();
+        Should.Throw<ArgumentException>(() => resolver.DeadlineOf(claim with { By = price.By }));
+    }
+
+    [Fact]
+    public void GivenAFundamentalsReadingCompleteThroughTheCutoffDay_WhenJudged_ThenItIsDecidedOnlyOnceThatDayIsOver()
+    {
+        // Arrange: a year ending Sunday 31 May; the data is complete through the end of that day, or one tick short.
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source(), new Fixtures.StubFundamentals());
+        PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 5, 31), "revenue"));
+        FundamentalsPoint year = new(new DateOnly(2026, 5, 31), MetricValue.FromDecimal(1200));
+        DateTimeOffset endOfDay = Fixtures.Utc(2026, 6, 1).AddTicks(-1);
+
+        // Act
+        ClaimResolution complete = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(null, null, new FundamentalsReading(year, endOfDay)), AsOf);
+        ClaimResolution shortOfIt = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(null, null, new FundamentalsReading(year, endOfDay.AddTicks(-1))), AsOf);
+
+        // Assert
+        complete.Verdict.ShouldBe(Verdict.Supported);
+        shortOfIt.Verdict.ShouldBe(Verdict.Pending);
+    }
+
     [Fact]
     public void GivenAFundamentalsClaimWithNoSource_WhenResolved_ThenItIsPending()
     {
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
         PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
-        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, Fixtures.Utc(2026, 12, 31, 21));
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, Fixtures.Utc(2027, 1, 1));
 
         ClaimResolution resolution = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), ResolutionData.Empty, AsOf);
 
@@ -406,7 +449,7 @@ public sealed class MarketResolverTests
         // Arrange
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source(), new Fixtures.StubFundamentals());
         PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
-        DateTimeOffset deadline = resolver.DeadlineFor(new DateOnly(2026, 12, 31));
+        DateTimeOffset deadline = resolver.DeadlineFor(new DateOnly(2026, 12, 31), "revenue");
         Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, deadline);
         FundamentalsPoint latest = FundamentalsRule.LatestFiscalYearEndingBy(
             [new FundamentalsPoint(new DateOnly(2025, 12, 31), MetricValue.FromDecimal(900)), new FundamentalsPoint(new DateOnly(2026, 12, 31), MetricValue.FromDecimal(1200)), new FundamentalsPoint(new DateOnly(2027, 12, 31), MetricValue.FromDecimal(5))],

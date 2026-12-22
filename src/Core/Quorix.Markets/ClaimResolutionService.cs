@@ -121,7 +121,9 @@ public sealed class ClaimResolutionService(MarketRegistry registry)
                     continue;
                 }
 
-                DateOnly deadline = resolver.Calendar.LocalDate(resolver.DeadlineOf(item.Claim));
+                // The calendar date the claim was dated by, not a session's: a fiscal year ending on a weekend or
+                // holiday is the one the author asked about.
+                DateOnly deadline = resolver.FiscalCutoffOf(item.Claim) ?? resolver.Calendar.LocalDate(resolver.DeadlineOf(item.Claim));
                 (string, string, DateOnly) key = (issuer, item.Claim.Metric, deadline);
                 if (!readings.TryGetValue(key, out fundamentals))
                 {

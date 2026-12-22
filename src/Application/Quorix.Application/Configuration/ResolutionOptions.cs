@@ -20,15 +20,16 @@ public sealed record ResolutionOptions
     /// </summary>
     public int LookbackDays { get; init => field = Positive(value); } = 31;
 
-    /// <summary>How long after its deadline a claim whose source has not published is still checked daily (A1: 365).</summary>
+    /// <summary>How long after its deadline a claim whose source has not published is still checked daily (A1: 365; <c>Verification:Resolution:LateCheckDays</c>).</summary>
     public int LateCheckDays { get; init => field = Positive(value); } = 365;
 
-    /// <summary>How long after its deadline a claim no source covers stays open for other verification (A1: 90).</summary>
+    /// <summary>How long after its deadline a claim no source covers stays open for other verification (A1: 90; <c>Verification:Attest:WindowDays</c>).</summary>
     public int WindowDays { get; init => field = Positive(value); } = 90;
 
     /// <summary>
     /// How long after a thesis's acceptance the issuer its fundamentals claims are read for may still be bound. Later,
-    /// the ticker could name another company than at acceptance, so the claims stay unverified instead.
+    /// the ticker could name another company than at acceptance, so the claims stay unverified instead
+    /// (<c>Verification:Resolution:IssuerBindDays</c>).
     /// </summary>
     public int IssuerBindDays { get; init => field = Positive(value); } = 7;
 

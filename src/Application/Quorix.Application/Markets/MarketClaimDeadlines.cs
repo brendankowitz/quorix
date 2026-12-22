@@ -14,9 +14,13 @@ namespace Quorix.Application.Markets;
 /// </summary>
 public sealed class MarketClaimDeadlines(MarketRegistry registry) : IClaimDeadlines
 {
-    private static readonly string[] KnownMetrics = [ClaimMetrics.Price, ClaimMetrics.Return, ClaimMetrics.ExcessReturn, ClaimMetrics.Text, .. FundamentalsMetrics.All];
+    /// <summary>
+    /// Every metric a claim can name, in the order the contracts list them: the one list the published schemas' metric
+    /// enum is built from, so a metric a market scores can always be sent.
+    /// </summary>
+    public static IReadOnlyList<string> KnownMetrics { get; } = [ClaimMetrics.Price, ClaimMetrics.Return, ClaimMetrics.ExcessReturn, ClaimMetrics.Text, .. FundamentalsMetrics.All];
 
-    public bool TryGetDeadline(InstrumentRef instrument, DateOnly claimDate, out DateTimeOffset deadline, [NotNullWhen(false)] out string? refusal)
+    public bool TryGetDeadline(InstrumentRef instrument, DateOnly claimDate, string? metric, out DateTimeOffset deadline, [NotNullWhen(false)] out string? refusal)
     {
         deadline = default;
         if (!TryResolver(instrument, out IMarketResolver? resolver, out refusal))
@@ -32,7 +36,7 @@ public sealed class MarketClaimDeadlines(MarketRegistry registry) : IClaimDeadli
                 return false;
             }
 
-            deadline = resolver.DeadlineFor(claimDate);
+            deadline = metric is null ? resolver.DeadlineFor(claimDate) : resolver.DeadlineFor(claimDate, metric);
             return true;
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)

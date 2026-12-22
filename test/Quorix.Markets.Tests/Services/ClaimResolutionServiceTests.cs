@@ -87,7 +87,7 @@ public sealed class ClaimResolutionServiceTests
         // Arrange
         FakeFundamentals fundamentals = new();
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
-        DateTimeOffset deadline = resolver.DeadlineFor(new DateOnly(2026, 12, 31));
+        DateTimeOffset deadline = resolver.DeadlineFor(new DateOnly(2026, 12, 31), "revenue");
         ClaimToResolve[] claims =
         [
             Fixtures.Item(Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, deadline), Fixtures.Ko, entry: null),
@@ -107,13 +107,34 @@ public sealed class ClaimResolutionServiceTests
         first.Verification.ObservedAt.ShouldBe(Fixtures.Utc(2026, 12, 31));
     }
 
+    [Theory]
+    [InlineData(2026, 5, 31)] // a Sunday: NYSE's last close before it is 29 May
+    [InlineData(2026, 12, 25)] // a holiday: NYSE's last close before it is 24 December
+    [InlineData(2026, 6, 30)] // a session day
+    public async Task GivenAFundamentalsClaimDatedOnAnyDay_WhenResolved_ThenTheSourceIsAskedForThatCalendarDate(int y, int m, int d)
+    {
+        // Arrange: the fiscal year ending on the claim's own date must count, whether or not NYSE trades that day.
+        FakeFundamentals fundamentals = new() { CompleteThrough = Fixtures.Utc(2027, 12, 31) };
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
+        DateOnly by = new(y, m, d);
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(by, "revenue"));
+
+        // Act
+        ResolutionBatch batch = await Service(resolver).ResolveAsync([Fixtures.Item(claim, Fixtures.Ko, entry: null)], AsOf, CancellationToken.None);
+
+        // Assert
+        fundamentals.Deadlines.ShouldBe([by]);
+        batch.Failures.ShouldBeEmpty();
+        batch.Outcomes.ShouldHaveSingleItem().Resolution.ShouldNotBeNull().Verification.Level.ShouldBe(VerificationLevel.Official);
+    }
+
     [Fact]
     public async Task GivenAFundamentalsClaimWithoutABoundIssuer_WhenResolved_ThenItIsUnavailableAndTheSourceIsNotAsked()
     {
         // Arrange: no issuer was established near acceptance; today's ticker map may name another company.
         FakeFundamentals fundamentals = new();
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
-        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 12, 31)));
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 12, 31), "revenue"));
 
         // Act
         ResolutionBatch batch = await Service(resolver).ResolveAsync([Fixtures.Item(claim, Fixtures.Ko, null) with { Issuer = null }], AsOf, CancellationToken.None);
@@ -133,7 +154,7 @@ public sealed class ClaimResolutionServiceTests
         DateTimeOffset announced = Fixtures.Utc(2027, 2, 10, 12);
         FakeFundamentals fundamentals = new() { PublicAt = announced };
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
-        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2027, 3, 31)));
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2027, 3, 31), "revenue"));
         ClaimToResolve item = Fixtures.Item(claim, Fixtures.Ko, null) with { AcceptedAt = announced.AddTicks(acceptedTicksAfterPublic) };
 
         // Act
@@ -151,7 +172,7 @@ public sealed class ClaimResolutionServiceTests
         // Arrange: the source cannot say when FY2026's result was public, so it counts as public from 31 December 2026.
         FakeFundamentals fundamentals = new();
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
-        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2027, 3, 31)));
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2027, 3, 31), "revenue"));
         ClaimToResolve before = Fixtures.Item(claim, Fixtures.Ko, null) with { AcceptedAt = Fixtures.Utc(2026, 12, 30, 23) };
         ClaimToResolve after = Fixtures.Item(claim, Fixtures.Ko, null) with { AcceptedAt = Fixtures.Utc(2027, 1, 15) };
 
@@ -168,7 +189,7 @@ public sealed class ClaimResolutionServiceTests
         // Arrange
         FakeFundamentals fundamentals = new();
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
-        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 12, 31)));
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 12, 31), "revenue"));
 
         // Act
         ResolutionBatch batch = await Service(resolver).ResolveAsync([Fixtures.Item(claim, Fixtures.Ko, null) with { AcceptedAt = null }], AsOf, CancellationToken.None);
@@ -183,7 +204,7 @@ public sealed class ClaimResolutionServiceTests
         // Arrange
         FakeFundamentals fundamentals = new() { Covered = false };
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
-        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 12, 31)));
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 12, 31), "revenue"));
 
         // Act
         ResolutionBatch batch = await Service(resolver).ResolveAsync([Fixtures.Item(claim, Fixtures.Ko, null)], AsOf, CancellationToken.None);
@@ -198,7 +219,7 @@ public sealed class ClaimResolutionServiceTests
         // Arrange: the watermark stops before the deadline, as when the fiscal year's 10-K is not filed yet.
         FakeFundamentals fundamentals = new() { CompleteThrough = Fixtures.Utc(2026, 6, 1) };
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
-        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 12, 31)));
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 12, 31), "revenue"));
 
         // Act
         ResolutionBatch batch = await Service(resolver).ResolveAsync([Fixtures.Item(claim, Fixtures.Ko, null)], AsOf, CancellationToken.None);
@@ -220,7 +241,7 @@ public sealed class ClaimResolutionServiceTests
         ClaimToResolve[] claims =
         [
             Fixtures.Item(Fixtures.MakeClaim(ClaimMetrics.Price, ComparisonOp.Gt, 105, ClaimTest.Touch, Fixtures.Utc(2026, 3, 20, 20)), Fixtures.Ko, entry),
-            Fixtures.Item(Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 12, 31))), Fixtures.Ko, null),
+            Fixtures.Item(Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 12, 31), "revenue")), Fixtures.Ko, null),
         ];
 
         // Act
@@ -347,6 +368,8 @@ public sealed class ClaimResolutionServiceTests
     {
         public int Calls { get; private set; }
 
+        public List<DateOnly> Deadlines { get; } = [];
+
         public bool Covered { get; init; } = true;
 
         public DateTimeOffset CompleteThrough { get; init; } = Fixtures.Utc(2027, 6, 1);
@@ -365,6 +388,7 @@ public sealed class ClaimResolutionServiceTests
         {
             issuer.ShouldBe(Fixtures.Issuer);
             Calls++;
+            Deadlines.Add(deadline);
             FundamentalsPoint point = new(new DateOnly(2026, 12, 31), MetricValue.FromDecimal(1200), "filing 0001 FY2026", PublicAt);
             return Task.FromResult(Covered ? new FundamentalsReading(point, CompleteThrough) : null);
         }

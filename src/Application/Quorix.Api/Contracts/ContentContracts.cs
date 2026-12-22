@@ -32,9 +32,9 @@ public sealed record EvidenceDto(
 
 public sealed record ClaimDto(
     ClaimKind Kind,
-    [property: Description(ContractHelp.ClaimMetric)][property: AllowedValues(ClaimMetrics.Price, ClaimMetrics.Return, ClaimMetrics.ExcessReturn, ClaimMetrics.Text)] string Metric,
-    [property: Description("touch: met if the condition holds at any close on or before by. at: judged on the last close on or before by. A fundamentals claim (revenue, net_income, operating_income, eps_diluted) takes only at: it is judged on the latest fiscal year ending by its date.")] ClaimTest Test,
-    [property: Description("The deadline as a calendar date (YYYY-MM-DD) in the future; the claim resolves at that trading day's close, or the last close before it.")] DateOnly By,
+    [property: Description(ContractHelp.ClaimMetric)][property: ClaimMetricValues] string Metric,
+    [property: Description("touch: met if the condition holds at any close on or before by. at: judged on the last close on or before by. A fundamentals claim (revenue, net_income, operating_income, eps_diluted) takes only at: it is judged on the latest fiscal year ending on or before its by date.")] ClaimTest Test,
+    [property: Description(ContractHelp.ClaimBy)] DateOnly By,
     [property: Description("Your probability that the claim comes true, in basis points: 6000 is 60%.")][property: Range(0, Probability.MaxBasisPoints)] int ProbabilityBps,
     [property: Description("How the metric is compared with target: gt, ge, lt, le or eq. Required unless metric is text.")] ComparisonOp? Op = null,
     [property: Description(ContractHelp.ClaimTarget)][property: RegularExpression(ContractHelp.DecimalPattern)] string? Target = null,

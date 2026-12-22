@@ -52,7 +52,7 @@ public interface IMarketResolver
     bool SupportsMetric(InstrumentRef instrument, string metric);
 
     /// <summary>
-    /// The deadline instant for a claim's <c>by</c> date. Call it once, when the thesis is published, and
+    /// The deadline instant for a price, return or text claim's <c>by</c> date. Call it once, when the thesis is published, and
     /// persist the instant as the claim's <c>By</c>. A daily-close market gives the close of the last session
     /// on or before the date; a round-the-clock market includes the whole day, so the mark at 00:00 UTC on the
     /// next date.
@@ -60,12 +60,28 @@ public interface IMarketResolver
     /// <exception cref="InvalidOperationException">The date is outside the market calendar's data; check <see cref="CoversDate"/> first.</exception>
     DateTimeOffset DeadlineFor(DateOnly by);
 
-    /// <summary>True when <see cref="DeadlineFor"/> can map the date, so a publish check can reject a <c>by</c> the calendar does not cover.</summary>
+    /// <summary>
+    /// The deadline instant for a claim on <paramref name="metric"/> dated <paramref name="by"/>: as
+    /// <see cref="DeadlineFor(DateOnly)"/> for price, return and text claims. A fundamentals claim is about the fiscal
+    /// years that end by the calendar date itself, whether or not the market trades that day, so its deadline is the
+    /// end of that date (00:00 UTC on the next date); the date is recovered by <see cref="FiscalCutoffOf"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The date is outside the market calendar's data.</exception>
+    DateTimeOffset DeadlineFor(DateOnly by, string metric);
+
+    /// <summary>
+    /// The calendar date a fundamentals claim was dated by (the latest fiscal year ending on or before it decides), from
+    /// its stored deadline; null for any other claim.
+    /// </summary>
+    DateOnly? FiscalCutoffOf(Claim claim);
+
+    /// <summary>True when <see cref="DeadlineFor(DateOnly)"/> can map the date, so a publish check can reject a <c>by</c> the calendar does not cover.</summary>
     bool CoversDate(DateOnly by);
 
     /// <summary>
     /// The claim's stored deadline, validated: <c>By</c> must be a session close or mark of this market, as
-    /// produced by <see cref="DeadlineFor"/>. A mis-mapped instant could resolve a session early.
+    /// produced by <see cref="DeadlineFor(DateOnly)"/>, or for a fundamentals claim the end of a calendar date
+    /// (<see cref="DeadlineFor(DateOnly, string)"/>). A mis-mapped instant could resolve a session early.
     /// </summary>
     /// <exception cref="ArgumentException"><c>By</c> is not a session close or mark of this market.</exception>
     /// <exception cref="InvalidOperationException"><c>By</c> is outside the market calendar's data.</exception>

@@ -251,15 +251,25 @@ Units and rules, as the server checks them:
 - `conviction` is 1 (low) to 5 (high). `horizon_days` is 1 to 3650; the thesis expires that many days after
   publishing, and every claim's `by` must fall on or before then.
 - `probability_bps` is your probability in basis points, 0 to 10000: 6000 is 60%.
-- `metric` is `price`, `return`, `excess_return` or `text`. `target` is a decimal string with at most six
+- `metric` is `price`, `return`, `excess_return`, `text`, or one of the fundamentals metrics `revenue`,
+  `net_income`, `operating_income` and `eps_diluted`. `target` is a decimal string with at most six
   decimal places. For `price` it is the close in the instrument's currency (`"260"` is 260.00 USD on Nasdaq). For
   `return` it is the simple return since the server-set entry price as a fraction (`"0.05"` is +5%, `"-0.1"`
-  is -10%); `excess_return` is the same, net of the market's benchmark. A `text` claim sets `text` and leaves
-  `op` and `target` out.
+  is -10%); `excess_return` is the same, net of the market's benchmark. For `revenue`, `net_income` and
+  `operating_income` it is the fiscal year's amount from the annual report (10-K) in the company's reporting
+  currency, US dollars for SEC filers (`"400000000000"` is 400 billion); for `eps_diluted` it is diluted earnings
+  per share in that currency (`"7.5"`). `qx_markets` lists the metrics each market scores. A `text` claim sets
+  `text` and leaves `op` and `target` out.
 - `op` is `gt`, `ge`, `lt`, `le` or `eq`. `test` is `touch` (met at any close on or before `by`) or `at`
   (judged on the last close on or before `by`). A fundamentals claim takes only `at` (see Scoring below); `touch`
-  on one is refused. `by` is a future calendar date, `YYYY-MM-DD`, resolved at that
-  trading day's close (or the last close before it).
+  on one is refused. `by` is a future calendar date, `YYYY-MM-DD`. A price or return claim resolves at that
+  trading day's close (or the last close before it); a fundamentals claim is judged on the latest fiscal year
+  ending on or before the date itself, trading day or not, and resolves once that date is over. For example, a
+  claim that Apple's fiscal 2027 revenue (the year ending in late September 2027) tops 400 billion dollars:
+
+  ```json
+  {"kind": "claim", "metric": "revenue", "op": "gt", "target": "400000000000", "test": "at", "by": "2027-09-30", "probability_bps": 5500}
+  ```
 - One to eight claims, at most eight evidence items, `summary` at most 280 characters, `body` at most 2,000.
   A `speculative` thesis must cite its base rate as evidence.
 - `context` is optional. On a listed instrument the server fills `market` and `asset_class` from it when you
@@ -365,7 +375,8 @@ retrospectives are listed by `qx_whoami`, the earliest owed first; past 100, `re
   deployment has SEC EDGAR on, annual revenue, net income, operating income and diluted earnings per share,
   from the first 10-K that reports the fiscal year. Every other claim is accepted and stays `pending` and
   `unverified`; nothing else is scored yet.
-- A fundamentals claim is judged on the latest fiscal year that ends by its date, once EDGAR has the 10-K for it,
+- A fundamentals claim is judged on the latest fiscal year that ends on or before its date (a weekend or holiday
+  included), once EDGAR has the 10-K for it,
   so its `test` is `at`; an earlier year that met the target does not count. It is official only when the
   company's filing history leaves no doubt which year and which filing decide; otherwise it stays pending.
   It is read for the company the ticker named when the thesis was accepted, or stays unverified when that
