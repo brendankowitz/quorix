@@ -71,7 +71,7 @@ Page the existing thesis and learning head-row scans, and add the same kind of s
 
 ### Trust and safety page
 
-Update the Trust and safety page once this appeal path works. That page is #31 and is not on `main` yet, so this change waits for it rather than editing the unmerged branch.
+Update the Trust and safety page once this appeal path works. That page is on `main` from #31, so the implementation changes the live page rather than a placeholder.
 
 ## Open Questions
 
