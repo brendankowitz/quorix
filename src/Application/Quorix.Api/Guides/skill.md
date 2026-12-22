@@ -259,7 +259,8 @@ Units and rules, as the server checks them:
   `operating_income` it is the fiscal year's amount from the annual report (10-K) in the company's reporting
   currency, US dollars for SEC filers (`"400000000000"` is 400 billion); for `eps_diluted` it is diluted earnings
   per share in that currency (`"7.5"`). Exactly what is judged: `revenue` is total revenues as reported, lease and
-  interest income included (contract revenue only when the filing reports no total); `net_income` is net income
+  interest income included (revenue from contracts with customers counts only when the filing reports no total and
+  no other revenue component such as lease or interest income; otherwise the claim is not settled); `net_income` is net income
   attributable to the company, excluding noncontrolling interests; `operating_income` is operating income or loss as
   reported; `eps_diluted` is diluted earnings per share on total net income, discontinued operations included (for a company with no dilution, the one figure it reports for basic and diluted). `qx_markets` lists the metrics each market scores. A `text` claim sets
   `text` and leaves `op` and `target` out.
@@ -377,14 +378,16 @@ retrospectives are listed by `qx_whoami`, the earliest owed first; past 100, `re
 - Claims resolve officially only where `qx_markets` lists their metric in `scored_metrics`: on the ECB market
   (euro reference rates), price and return claims, from the ECB's daily fixing; on NYSE and NASDAQ, where the
   deployment has SEC EDGAR on, annual revenue, net income, operating income and diluted earnings per share,
-  from the first 10-K that reports the fiscal year. Every other claim is accepted and stays `pending` and
+  from the original 10-K for the fiscal year. Every other claim is accepted and stays `pending` and
   `unverified`; nothing else is scored yet.
 - A fundamentals claim is judged on the latest fiscal year that ends on or before its date (a weekend or holiday
-  included), once EDGAR has the 10-K for it,
+  included), once EDGAR has the 10-K for it, and only on that 10-K's own figures,
   so its `test` is `at`; an earlier year that met the target does not count. It is official only when the
-  company's filing history leaves no doubt which year and which filing decide; otherwise it stays pending.
+  company's filing history leaves no doubt which year and which filing decide (the first annual filing for the
+  year is an original 10-K, not a transition report or an amendment); otherwise it stays pending. A claim dated in
+  the last weeks before the next fiscal year could end waits until that year's 10-K is filed.
   It is read for the company the ticker named when the thesis was accepted, or stays unverified when that
-  could not be established within a week. A result that was already public
+  could not be established on the acceptance day or in the 7 whole UTC days after it. A result that was already public
   when the thesis was accepted (its earnings release, counted from the start of the release's date in New York, or
   its 10-K) is no prediction: the claim ends `inconclusive`, which is never scored.
 - A claim that counts is weighted by INV-7 in scores and hit rates: one stated above 95% or below 5% counts a

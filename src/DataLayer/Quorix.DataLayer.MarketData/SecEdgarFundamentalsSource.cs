@@ -16,11 +16,11 @@ namespace Quorix.DataLayer.MarketData;
 /// <remarks>
 /// <para>
 /// <b>Which value.</b> For each metric the source reads the us-gaap concepts below, in priority order, in the metric's
-/// unit (USD; USD per share for earnings per share). A claim's value is its fiscal year's as first reported in a 10-K
-/// (or 10-K/A), so a later restatement never changes a verdict. The year, the filing that decides it and how far the
-/// years are known follow one rule: a result is official only when the filing history is unambiguous, and otherwise
-/// the claim stays pending (<see cref="EdgarAnnualResults"/>). A value outside the range a metric can hold is a
-/// <see cref="MarketDataException"/>, not a missing year.
+/// unit (USD; USD per share for earnings per share). The company's annual filings lead: the claim's fiscal year is the
+/// latest period of report on or before its date, and its value comes only from the original 10-K for that period, so
+/// a later restatement never changes a verdict. A result is official only when the filing history is unambiguous, and
+/// otherwise the claim stays pending (<see cref="EdgarAnnualResults"/>). A value outside the range a metric can hold is
+/// a <see cref="MarketDataException"/>, not a missing year.
 /// </para>
 /// <para>
 /// <b>When a result was public.</b> From the company's submissions list: the earliest of its 10-K's acceptance and
@@ -65,22 +65,33 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
 
     private static readonly TimeZoneInfo Eastern = TimeZoneInfo.FindSystemTimeZoneById(UsEquityCalendar.TimeZoneId);
 
+    // Revenue outside contracts with customers, as large filers tag it in their 10-Ks (General Motors and Alphabet report
+    // RevenueNotFromContractWithCustomer; Realty Income, Caterpillar and the banks lease income; JPMorgan Chase and Bank
+    // of America interest income). Any of them in the deciding filing means contract revenue may not be the total.
+    private static readonly string[] RevenueBlockers =
+    [
+        "RevenueNotFromContractWithCustomer", "LeaseIncome", "OperatingLeaseLeaseIncome", "OperatingLeaseVariableLeaseIncome",
+        "SalesTypeAndDirectFinancingLeasesLeaseIncome", "InterestAndDividendIncomeOperating", "InterestIncomeOperating",
+    ];
+
     // Each metric's concepts, highest priority first; priority applies only within the filing that decides a year. Each
     // has one meaning, stated in the Markets README and the agents' guide:
     // - revenue: total revenue as reported (Revenues, which includes revenue not from contracts with customers, such as
-    //   lease or interest income), else revenue from contracts with customers net of sales taxes, then the older
-    //   SalesRevenueNet, then contract revenue including sales taxes;
+    //   lease or interest income). Many large filers (Apple, Microsoft, Ford) tag only revenue from contracts with
+    //   customers, which is then their total, so it counts (net of sales taxes, then the older SalesRevenueNet, then
+    //   including sales taxes) only when the deciding filing reports no Revenues and none of the revenue components
+    //   outside contracts with customers (RevenueBlockers); otherwise the claim is not settled;
     // - net_income: net income attributable to the parent (NetIncomeLoss), excluding noncontrolling interests;
     // - operating_income: operating income or loss as reported (OperatingIncomeLoss);
     // - eps_diluted: diluted earnings per share on total net income (EarningsPerShareDiluted), discontinued operations
     //   included, not the continuing-operations figure; else the one figure a company with no dilutive securities
     //   reports for both (EarningsPerShareBasicAndDiluted), which is its diluted earnings per share.
-    private static readonly Dictionary<string, (string Unit, string[] Concepts)> Metrics = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, Metric> Metrics = new(StringComparer.Ordinal)
     {
-        [FundamentalsMetrics.Revenue] = ("USD", ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet", "RevenueFromContractWithCustomerIncludingAssessedTax"]),
-        [FundamentalsMetrics.NetIncome] = ("USD", ["NetIncomeLoss"]),
-        [FundamentalsMetrics.OperatingIncome] = ("USD", ["OperatingIncomeLoss"]),
-        [FundamentalsMetrics.EpsDiluted] = ("USD/shares", ["EarningsPerShareDiluted", "EarningsPerShareBasicAndDiluted"]),
+        [FundamentalsMetrics.Revenue] = new("USD", ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet", "RevenueFromContractWithCustomerIncludingAssessedTax"], RevenueBlockers),
+        [FundamentalsMetrics.NetIncome] = new("USD", ["NetIncomeLoss"], []),
+        [FundamentalsMetrics.OperatingIncome] = new("USD", ["OperatingIncomeLoss"], []),
+        [FundamentalsMetrics.EpsDiluted] = new("USD/shares", ["EarningsPerShareDiluted", "EarningsPerShareBasicAndDiluted"], []),
     };
 
     private readonly HttpClient _http;
@@ -142,7 +153,7 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
     private async Task<FundamentalsReading?> ReadIssuerAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken)
     {
         if (!Enabled
-            || !Metrics.TryGetValue(metric, out (string Unit, string[] Concepts) wanted)
+            || !Metrics.TryGetValue(metric, out Metric? wanted)
             || !TryParseIssuer(issuer, out int cik)
             || await _facts.GetAsync(cik, () => LoadFactsAsync(cik, cancellationToken)) is not { } facts
             || !wanted.Concepts.Any(c => facts.Concepts.ContainsKey((c, wanted.Unit))))
@@ -151,7 +162,7 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
         }
 
         Submissions filings = await _submissions.GetAsync(cik, () => LoadSubmissionsAsync(cik, cancellationToken));
-        return EdgarAnnualResults.Read(facts, wanted.Unit, wanted.Concepts, filings, deadline);
+        return EdgarAnnualResults.Read(facts, wanted, filings, deadline);
     }
 
     /// <summary>The issuer id of a CIK: <c>CIK</c> and ten digits.</summary>
@@ -243,7 +254,7 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
         using HttpResponseMessage response = await GetAsync(uri, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
-            // No list: every result's date is unknown, so each is taken as public from its year's end.
+            // No list: no annual filing is known, so no claim settles.
             return Submissions.None;
         }
 
@@ -260,8 +271,8 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
     }
 
     // {"filings": {"recent": {"accessionNumber": [...], "filingDate": [...], "reportDate": [...], "acceptanceDateTime":
-    // [...], "form": [...], "items": [...]}}}: parallel arrays, newest first. Only the recent list is read; older pages are not fetched, so
-    // a year before it has an unknown date.
+    // [...], "form": [...], "items": [...]}}}: parallel arrays, newest first. Only the recent list is read (at least the
+    // last year's filings); older pages are not fetched, so a period of report before it is not settled.
     internal static Submissions ParseSubmissions(JsonDocument document)
     {
         using (document)
@@ -278,7 +289,7 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
                 throw new FormatException("The submissions list's columns differ in length.");
             }
 
-            Dictionary<string, DateTimeOffset> byAccession = new(StringComparer.Ordinal);
+            List<AnnualFiling> annual = [];
             List<Announcement> announcements = [];
             DateOnly? earliest = null;
             for (int i = 0; i < accessions.Length; i++)
@@ -287,19 +298,24 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
                 earliest = earliest is { } e && e < day ? e : day;
                 // EDGAR writes the acceptance time in UTC ("2025-02-11T11:59:06.000Z").
                 DateTimeOffset at = DateTimeOffset.Parse(accepted[i].GetString() ?? throw new FormatException("A filing has no acceptance time."), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
-                byAccession[accessions[i].GetString() ?? throw new FormatException("A filing has no accession number.")] = at;
-                if (forms[i].GetString() is "8-K" or "8-K/A" && (items[i].GetString() ?? string.Empty).Split(',').Contains("2.02"))
+                string accession = accessions[i].GetString() ?? throw new FormatException("A filing has no accession number.");
+                string form = forms[i].GetString() ?? string.Empty;
+                // Read only for the filings used, so another form's report date cannot fail the list.
+                DateOnly? ReportDate() => reported[i].GetString() is { Length: > 0 } text ? DateOnly.ParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
+                if (form.StartsWith("10-K", StringComparison.Ordinal))
+                {
+                    // Every annual form (10-K, 10-KT, their amendments and older variants); only an original 10-K decides.
+                    annual.Add(new AnnualFiling(accession, form, ReportDate(), day, at));
+                }
+                else if (form is "8-K" or "8-K/A" && (items[i].GetString() ?? string.Empty).Split(',', StringSplitOptions.TrimEntries).Contains("2.02"))
                 {
                     // An 8-K's report date is its cover's "date of earliest event reported": for item 2.02 the day the
                     // results were released, which can be days before the filing. Absent, the day is unknown.
-                    DateTimeOffset? eventDay = reported[i].GetString() is { Length: > 0 } text
-                        ? StartOfEasternDay(DateOnly.ParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture))
-                        : null;
-                    announcements.Add(new Announcement(at, eventDay));
+                    announcements.Add(new Announcement(at, ReportDate() is { } eventDay ? StartOfEasternDay(eventDay) : null));
                 }
             }
 
-            return new Submissions(earliest, byAccession, announcements);
+            return new Submissions(earliest, annual, announcements);
         }
     }
 
@@ -316,15 +332,15 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
                 return new CompanyFacts(concepts);
             }
 
-            foreach ((string unit, string[] names) in Metrics.Values)
+            foreach (Metric metric in Metrics.Values)
             {
-                foreach (string name in names)
+                foreach (string name in metric.Concepts.Concat(metric.Blockers))
                 {
                     if (gaap.TryGetProperty(name, out JsonElement concept)
                         && concept.TryGetProperty("units", out JsonElement units)
-                        && units.TryGetProperty(unit, out JsonElement rows))
+                        && units.TryGetProperty(metric.Unit, out JsonElement rows))
                     {
-                        concepts[(name, unit)] = [.. rows.EnumerateArray().Select(ParseFact)];
+                        concepts[(name, metric.Unit)] = [.. rows.EnumerateArray().Select(ParseFact)];
                     }
                 }
             }
@@ -337,10 +353,7 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
         row.TryGetProperty("start", out JsonElement start) ? Date(start) : null,
         Date(row.GetProperty("end")),
         row.GetProperty("val").GetDecimal(),
-        row.GetProperty("accn").GetString() ?? throw new FormatException("A fact has no accession number."),
-        row.TryGetProperty("fp", out JsonElement fp) ? fp.GetString() : null,
-        row.GetProperty("form").GetString() ?? throw new FormatException("A fact has no form."),
-        Date(row.GetProperty("filed")));
+        row.GetProperty("accn").GetString() ?? throw new FormatException("A fact has no accession number."));
 
     private static DateOnly Date(JsonElement value) =>
         DateOnly.ParseExact(value.GetString() ?? throw new FormatException("A date is missing."), "yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -361,27 +374,33 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
     /// <summary>A results announcement (8-K item 2.02): when it was accepted, and the start of its event day (US Eastern), or null when it has no report date.</summary>
     internal sealed record Announcement(DateTimeOffset Accepted, DateTimeOffset? EventDay);
 
-    /// <summary>A company's recent filings: when each was accepted, and when each results announcement was.</summary>
+    /// <summary>A metric's unit, its concepts (highest priority first), and the concepts whose presence in the deciding filing stops a fallback concept from counting.</summary>
+    internal sealed record Metric(string Unit, string[] Concepts, string[] Blockers);
+
+    /// <summary>An annual-form filing (10-K, 10-KT and their amendments): its period of report (null when it has none), filing day and acceptance time.</summary>
+    internal sealed record AnnualFiling(string Accession, string Form, DateOnly? ReportDate, DateOnly Filed, DateTimeOffset Accepted);
+
+    /// <summary>A company's recent filings: its annual filings and its results announcements.</summary>
     /// <param name="Earliest">The filing date of the oldest filing listed, or null when none is.</param>
-    /// <param name="Accepted">Each listed filing's acceptance time, by accession number.</param>
+    /// <param name="Annual">The annual-form filings, in any order.</param>
     /// <param name="Announcements">The results announcements (8-K item 2.02), in any order.</param>
-    internal sealed record Submissions(DateOnly? Earliest, IReadOnlyDictionary<string, DateTimeOffset> Accepted, IReadOnlyList<Announcement> Announcements)
+    internal sealed record Submissions(DateOnly? Earliest, IReadOnlyList<AnnualFiling> Annual, IReadOnlyList<Announcement> Announcements)
     {
-        public static Submissions None { get; } = new(null, new Dictionary<string, DateTimeOffset>(), []);
+        public static Submissions None { get; } = new(null, [], []);
 
         /// <summary>
-        /// When the result of the year ending <paramref name="yearEnd"/>, first reported in the 10-K
-        /// <paramref name="accession"/>, became public: the earliest of that 10-K's acceptance and every results
+        /// When the result of the year ending <paramref name="yearEnd"/>, first reported in a 10-K accepted at
+        /// <paramref name="tenK"/>, became public: the earliest of that 10-K's acceptance and every results
         /// announcement accepted after the year ended, each at its acceptance or from the start of its event day (US
         /// Eastern), whichever came first, but never before the year's end. Null (public from the year's end) when the
-        /// list does not reach back past the year's end or does not name the 10-K, as an announcement may be missing
+        /// list does not reach back to the year's end, as an announcement may be missing
         /// from it, and when an announcement accepted after the year ended and no later than the 10-K has no report
         /// date, as it may have been made any day before it was filed. An announcement first filed after the 10-K
         /// without a report date is not counted: that is an accepted limit.
         /// </summary>
-        public DateTimeOffset? PublicAt(DateOnly yearEnd, string accession)
+        public DateTimeOffset? PublicAt(DateOnly yearEnd, DateTimeOffset tenK)
         {
-            if (Earliest is not { } earliest || earliest > yearEnd || !Accepted.TryGetValue(accession, out DateTimeOffset tenK))
+            if (Earliest is not { } earliest || earliest > yearEnd)
             {
                 return null;
             }
@@ -417,5 +436,5 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
     }
 
     /// <summary>One reported value.</summary>
-    internal sealed record Fact(DateOnly? Start, DateOnly End, decimal Value, string Accession, string? FiscalPeriod, string Form, DateOnly Filed);
+    internal sealed record Fact(DateOnly? Start, DateOnly End, decimal Value, string Accession);
 }

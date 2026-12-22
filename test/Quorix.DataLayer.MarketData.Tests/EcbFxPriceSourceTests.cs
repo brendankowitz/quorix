@@ -51,7 +51,9 @@ public sealed class EcbFxPriceSourceTests
 
         // Assert
         watermark.ShouldBe(new DateTimeOffset(2026, 12, 21, 13, 10, 0, TimeSpan.Zero));
-        http.Requests.ShouldHaveSingleItem().RequestUri!.Query.ShouldContain("lastNObservations=1");
+        string query = http.Requests.ShouldHaveSingleItem().RequestUri!.Query;
+        query.ShouldContain("lastNObservations=1");
+        query.ShouldContain($"endPeriod={EcbFxCalendar.CoverageTo:yyyy-MM-dd}", customMessage: "a rate past the calendar's last date could not be dated");
     }
 
     [Theory]

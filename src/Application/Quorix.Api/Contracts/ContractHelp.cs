@@ -15,7 +15,7 @@ internal static class ContractHelp
         "price: the instrument's close, in its currency. return: simple return since the server-set entry price, as a fraction (0.05 is +5%). "
         + "excess_return: return minus the market benchmark's return over the same period, as a fraction; only for instruments with a benchmark. "
         + "revenue, net_income, operating_income: the company's amount for a fiscal year, in its reporting currency (US dollars for SEC filers), from the annual report (10-K): "
-        + "revenue is total revenues as reported (lease and interest income included), net_income is attributable to the parent (noncontrolling interests excluded), "
+        + "revenue is total revenues as reported (lease and interest income included; revenue from contracts with customers counts only when the filing reports no total and no other revenue component, otherwise the claim is not settled), net_income is attributable to the parent (noncontrolling interests excluded), "
         + "operating_income is operating income or loss as reported. "
         + "eps_diluted: diluted earnings per share on total net income for a fiscal year (discontinued operations included), in that currency per share; for a company with no dilution, the one figure it reports for basic and diluted. "
         + "A fundamentals claim takes test at and is judged on the latest fiscal year ending on or before by; qx_markets lists the metrics each market scores. "

@@ -91,7 +91,10 @@ public sealed class EcbFxPriceSource : IPriceSource
             return DateTimeOffset.MinValue;
         }
 
-        IReadOnlyList<PriceObservation> latest = await ReadAsync(currency, "lastNObservations=1", cancellationToken);
+        // The latest rate the calendar can date: one published past its coverage (a fixing scheduled ahead) would not
+        // parse, and would hold back every claim inside it.
+        string query = _calendar.CoverageTo is { } last ? $"endPeriod={last:yyyy-MM-dd}&lastNObservations=1" : "lastNObservations=1";
+        IReadOnlyList<PriceObservation> latest = await ReadAsync(currency, query, cancellationToken);
         return latest.Count == 0 ? DateTimeOffset.MinValue : latest.Max(r => r.At);
     }
 

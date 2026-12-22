@@ -347,6 +347,30 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
+    public async Task GivenAMarketThatUsesItsShareInTheFirstPass_WhenTheSecondPassGivesItTheRest_ThenItContinuesItsListingInsteadOfReadingItAgain()
+    {
+        // Arrange: CRYPTO has twice the run's bound due; NYSE has one row due the same day.
+        using TestHost host = new();
+        DateOnly day = new(2026, 3, 12);
+        for (int i = 0; i < 2 * ResolveDueClaimsHandler.MaxPerRun; i++)
+        {
+            await host.DueClaims.AddAsync(new DueClaim("CRYPTO", day, TestHost.NewId(), new VersionRef(TestHost.NewId(), 1)), Ct);
+        }
+
+        await host.DueClaims.AddAsync(new DueClaim(UsEquityResolver.Nyse, day, TestHost.NewId(), new VersionRef(TestHost.NewId(), 1)), Ct);
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+        List<string> listed = [];
+        host.DueClaims.OnList = (market, _) => listed.Add(market);
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert
+        run.ShouldBe(new JobRun(ResolveDueClaimsHandler.MaxPerRun, Finished: false));
+        listed.Count(m => m == "CRYPTO").ShouldBe(1, "the second pass goes on from where the first stopped");
+    }
+
+    [Fact]
     public async Task GivenAStoredVerdictWhoseCountsWereNotApplied_WhenTheJobRuns_ThenItIsReplayedWithoutAskingTheSource()
     {
         // Arrange: a run stored the verdict and stopped before counting it; the source has since been turned off.
@@ -982,37 +1006,69 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Theory]
-    [InlineData(9, true)] // recovers on the final morning, before the cutoff at noon: that run binds
-    [InlineData(12, false)] // recovers at the cutoff: too late, the row leaves
-    public async Task GivenANoonAcceptanceAndASourceDownAllWeek_WhenItRecoversOnTheFinalDay_ThenEveryRunBeforeTheExactCutoffStillTriesToBind(int recoversAtHour, bool bound)
+    [InlineData(true)] // recovers before the final day's look: that look binds
+    [InlineData(false)] // recovers after it: no later run that day looks again, and the row has left
+    public async Task GivenANoonAcceptanceAndASourceDownAllWeek_WhenItRecoversOnTheFinalDay_ThenOnlyThatDaysOneLookCanBind(bool beforeTheLook)
     {
-        // Arrange: accepted at noon on 3 March, so the bind window ends at noon on 10 March; the source is down until
-        // the final day, and the job runs every morning at 00:30.
+        // Arrange: accepted at noon on 3 March, so the bind window is 3 March and the seven whole UTC days after it,
+        // through 10 March; the source is down, and the job runs every morning at 00:30.
         ListedFundamentals fundamentals = new() { Down = true };
         fundamentals.Tickers["KO"] = "CIK-A";
         using TestHost host = FundamentalsHost(fundamentals);
         host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 3, 12, 0, 0, TimeSpan.Zero));
         Thesis thesis = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 31)));
-        DateTimeOffset cutoff = thesis.PublishedAt.AddDays(ResolutionOptions.Default.IssuerBindDays);
-        for (DateTimeOffset run = new(2026, 3, 4, 0, 30, 0, TimeSpan.Zero); run <= new DateTimeOffset(2026, 3, 10, 0, 30, 0, TimeSpan.Zero); run = run.AddDays(1))
+        List<DateOnly> filedOn = [];
+        for (DateTimeOffset run = new(2026, 3, 4, 0, 30, 0, TimeSpan.Zero); run.Day < 10; run = run.AddDays(1))
         {
             host.Time.SetUtcNow(run);
             await RunAsync(host);
+            filedOn.Add(host.DueClaims.All.Single(d => d.BindsIssuer).Date);
         }
 
-        DueClaim[] afterTheFinalMidnight = [.. host.DueClaims.All.Where(d => d.BindsIssuer)];
-
-        // Act: the source recovers on the final day and the hourly run after it binds, if the window is still open.
+        // Act: the final day's look, then a later run that day.
+        fundamentals.Down = !beforeTheLook;
+        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 10, 0, 30, 0, TimeSpan.Zero));
+        await RunAsync(host);
         fundamentals.Down = false;
-        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 10, recoversAtHour, 30, 0, TimeSpan.Zero));
+        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 10, 23, 30, 0, TimeSpan.Zero));
+        await RunAsync(host);
+
+        // Assert: moved a day at a time, one look a day; never kept on a day it was read on.
+        filedOn.ShouldBe([new(2026, 3, 4), new(2026, 3, 5), new(2026, 3, 6), new(2026, 3, 7), new(2026, 3, 8), new(2026, 3, 9)]);
+        (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe(beforeTheLook ? "CIK-A" : null);
+        host.DueClaims.All.ShouldHaveSingleItem().BindsIssuer.ShouldBeFalse("bound, or the window closed");
+    }
+
+    [Fact]
+    public async Task GivenARunThatCrossesTheEndOfTheBindWindow_WhenTheIssuerIsIdentified_ThenTheClockNotTheRunsStartDecidesAndNothingIsBound()
+    {
+        // Arrange: two versions accepted at noon on 3 March, whose window closes at 00:00 UTC on 11 March; the source is
+        // off until the final day's run, which starts at 23:59 on 10 March, and the first identification takes two
+        // minutes, so it answers after the window closed and the second row is reached after it too.
+        ListedFundamentals fundamentals = new() { Enabled = false };
+        fundamentals.Tickers["KO"] = "CIK-A";
+        using TestHost host = FundamentalsHost(fundamentals);
+        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 3, 12, 0, 0, TimeSpan.Zero));
+        Thesis first = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 31)));
+        Thesis second = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 31)));
+        for (int day = 4; day <= 9; day++)
+        {
+            host.Time.SetUtcNow(new DateTimeOffset(2026, 3, day, 0, 30, 0, TimeSpan.Zero));
+            await RunAsync(host);
+        }
+
+        fundamentals.Enabled = true;
+        fundamentals.OnIdentify = () => host.Time.Advance(TimeSpan.FromMinutes(2));
+        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 10, 23, 59, 0, TimeSpan.Zero));
+
+        // Act
         await RunAsync(host);
 
         // Assert
-        cutoff.ShouldBe(new DateTimeOffset(2026, 3, 10, 12, 0, 0, TimeSpan.Zero));
-        afterTheFinalMidnight.ShouldHaveSingleItem().Date.ShouldBe(new DateOnly(2026, 3, 9), "kept on a day that is over, so the final morning's runs read it");
-        (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe(bound ? "CIK-A" : null);
-        host.DueClaims.All.ShouldNotContain(d => d.BindsIssuer, "bound, or the window closed");
-        host.DueClaims.All.ShouldHaveSingleItem().BindsIssuer.ShouldBeFalse();
+        fundamentals.Identified.ShouldBe(1, "the second row is reached after the window closed, so its issuer is not asked for");
+        (await host.Theses.GetIssuerAsync(first.Ref, Ct)).ShouldBeNull("identified after the window closed");
+        (await host.Theses.GetIssuerAsync(second.Ref, Ct)).ShouldBeNull();
+        host.DueClaims.All.ShouldNotContain(d => d.BindsIssuer);
     }
 
     [Fact]
@@ -1518,11 +1574,15 @@ public sealed class ResolveDueClaimsTests
 
         public bool Enabled { get; set; } = true;
 
+        // Runs inside each identification, as a slow answer would.
+        public Action? OnIdentify { get; set; }
+
         public bool Supports(string metric) => metric == "revenue";
 
         public Task<string?> IdentifyAsync(InstrumentRef instrument, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _identified);
+            OnIdentify?.Invoke();
             return Down ? throw new HttpRequestException("The source is down.") : Task.FromResult(Tickers.GetValueOrDefault(instrument.Symbol));
         }
 

@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Quorix.Domain.Units;
 using Quorix.Markets;
 using static Quorix.DataLayer.MarketData.SecEdgarFundamentalsSource;
@@ -8,367 +9,481 @@ using static Quorix.DataLayer.MarketData.SecEdgarFundamentalsSource;
 namespace Quorix.DataLayer.MarketData.Tests;
 
 /// <summary>
-/// The selection of the annual result that decides a fundamentals claim, case by case: which year, which filing, how
-/// far the years are known, and when the result was public. One rule throughout: a result is official only when the
-/// filing history is unambiguous; otherwise the reading stays pending.
+/// The selection of the annual result that decides a fundamentals claim, case by case, led by the annual filings: which
+/// period, which filing, how far the periods are known, and when the result was public. One rule throughout: a result is
+/// official only when the filing history is unambiguous; otherwise the reading stays pending.
 /// </summary>
 public sealed class EdgarAnnualResultsTests
 {
     private const string Unit = "USD";
 
-    // Priority order: "Top" before "Low".
-    private static readonly string[] Concepts = ["Top", "Low"];
+    // Priority order: "Top" before "Low"; "Block" stops "Low" from counting.
+    private static readonly Metric Wanted = new(Unit, ["Top", "Low"], ["Block"]);
 
     private static readonly Dictionary<string, SelectionCase> Selections = new(StringComparer.Ordinal)
     {
         ["one year"] = new(
-            [Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20")],
-            [],
+            [Fy("Top", "2024-01-01", "2024-12-31", 100, "a24")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
             "2025-03-31",
             Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16")),
 
         ["restated in a later 10-K: the first report decides"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2024-01-01", "2024-12-31", 110, "a25", "10-K", "2026-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2024-01-01", "2024-12-31", 110, "a25"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-12-31", "2026-02-20")],
             "2025-03-31",
-            Decides("2024-12-31", 100, "a24", knownBefore: "2026-12-16")),
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-31")),
 
         ["amended on a later day: the original decides"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2024-01-01", "2024-12-31", 90, "a24A", "10-K/A", "2025-03-01"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2024-01-01", "2024-12-31", 90, "a24A"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a24A", "10-K/A", "2024-12-31", "2025-03-01")],
+            "2025-03-31",
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16")),
+
+        ["amended later without facts (a Part III amendment): the original decides"] = new(
+            [Fy("Top", "2024-01-01", "2024-12-31", 100, "a24")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a24A", "10-K/A", "2024-12-31", "2025-04-29")],
             "2025-03-31",
             Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16")),
 
         ["amended the same day under a higher-priority concept, accepted after the original"] = new(
             [
-                Fy("Low", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2024-01-01", "2024-12-31", 90, "a24A", "10-K/A", "2025-02-20"),
+                Fy("Low", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2024-01-01", "2024-12-31", 90, "a24A"),
             ],
-            [("a24", "2025-02-20T14:00:00Z"), ("a24A", "2025-02-20T16:00:00Z")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20T14:00:00Z"), K("a24A", "10-K/A", "2024-12-31", "2025-02-20T16:00:00Z")],
             "2025-03-31",
             Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16")),
 
-        ["two filings the same day: the one accepted first decides"] = new(
+        // Changed in the filing-led design: settled on the amendment before.
+        ["two filings the same day, the amendment accepted first: not an original report"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2024-01-01", "2024-12-31", 90, "a24A", "10-K/A", "2025-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2024-01-01", "2024-12-31", 90, "a24A"),
             ],
-            [("a24", "2025-02-20T16:00:00Z"), ("a24A", "2025-02-20T14:00:00Z")],
-            "2025-03-31",
-            Decides("2024-12-31", 90, "a24A", knownBefore: "2025-12-16")),
-
-        ["two filings the same day, one not on the submissions list: order unknown"] = new(
-            [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2024-01-01", "2024-12-31", 90, "a24A", "10-K/A", "2025-02-20"),
-            ],
-            [("a24", "2025-02-20T14:00:00Z")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20T16:00:00Z"), K("a24A", "10-K/A", "2024-12-31", "2025-02-20T14:00:00Z")],
             "2025-03-31",
             Pending),
 
+        // Changed: pending before. A list that reaches back to the period names every filing of it, so facts carrying an
+        // accession it does not name are not read.
+        ["facts of a filing the submissions list does not name are not read"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2024-01-01", "2024-12-31", 90, "a24A"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20T14:00:00Z")],
+            "2025-03-31",
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16")),
+
         ["two filings accepted at the same time: order unknown"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2024-01-01", "2024-12-31", 90, "a24A", "10-K/A", "2025-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2024-01-01", "2024-12-31", 90, "a24A"),
             ],
-            [("a24", "2025-02-20T14:00:00Z"), ("a24A", "2025-02-20T14:00:00Z")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20T14:00:00Z"), K("a24A", "10-K/A", "2024-12-31", "2025-02-20T14:00:00Z")],
             "2025-03-31",
             Pending),
 
         ["one filing, two concepts: the higher priority decides"] = new(
             [
-                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
             "2025-03-31",
             Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16")),
 
         ["one filing whose top concept disagrees with itself"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2024-01-01", "2024-12-31", 101, "a24", "10-K", "2025-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2024-01-01", "2024-12-31", 101, "a24"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
             "2025-03-31",
             Pending),
 
-        ["reports disagree on the year's start"] = new(
+        ["a fallback concept with no blocker in the filing decides"] = new(
+            [Fy("Low", "2024-01-01", "2024-12-31", 90, "a24")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Decides("2024-12-31", 90, "a24", knownBefore: "2025-12-16")),
+
+        ["a fallback concept beside a blocker in the filing: not settled"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2024-01-02", "2024-12-31", 100, "a25", "10-K", "2026-02-20"),
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Block", "2024-01-01", "2024-12-31", 5, "a24"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Pending),
+
+        ["the top concept beside a blocker decides"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Block", "2024-01-01", "2024-12-31", 5, "a24"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16")),
+
+        ["a blocker in another filing does not stop the fallback"] = new(
+            [
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Block", "2024-01-01", "2024-12-31", 5, "a25"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-12-31", "2026-02-20")],
+            "2025-03-31",
+            Decides("2024-12-31", 90, "a24", knownBefore: "2025-12-31")),
+
+        // Changed: pending before. Only the original's facts are read.
+        ["a later report disagrees on the year's start"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2024-01-02", "2024-12-31", 100, "a25"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-12-31", "2026-02-20")],
+            "2025-03-31",
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-31")),
+
+        ["the original reports the year under another concept; a later 10-K first uses a supported one: not settled"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a25"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-12-31", "2026-02-20")],
             "2025-03-31",
             Pending),
 
         ["years listed out of order"] = new(
             [
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
-                Fy("Top", "2023-01-01", "2023-12-31", 50, "a23", "10-K", "2024-02-20"),
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25"),
+                Fy("Top", "2023-01-01", "2023-12-31", 50, "a23"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
             ],
-            [],
+            [K("a25", "10-K", "2025-12-31", "2026-02-20"), K("a23", "10-K", "2023-12-31", "2024-02-20"), K("a24", "10-K", "2024-12-31", "2025-02-20")],
             "2025-06-30",
-            Decides("2024-12-31", 100, "a24", knownBefore: "2026-12-16")),
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-31")),
 
-        ["a missing year: known only to before it could end"] = new(
+        ["a missing year: not settled after it could have ended"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2026-01-01", "2026-12-31", 300, "a26", "10-K", "2027-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2026-01-01", "2026-12-31", 300, "a26"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a26", "10-K", "2026-12-31", "2027-02-20")],
             "2026-03-31",
+            Pending),
+
+        ["a missing year: settled before it could have ended"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2026-01-01", "2026-12-31", 300, "a26"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a26", "10-K", "2026-12-31", "2027-02-20")],
+            "2025-06-30",
             Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16")),
 
-        ["an unreported stretch shorter than a year: known only to before it ends"] = new(
+        ["an unreported stretch shorter than a year: not settled after it could have ended"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2025-04-01", "2026-03-31", 300, "a26", "10-K", "2026-05-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2025-04-01", "2026-03-31", 300, "a26"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a26", "10-K", "2026-03-31", "2026-05-20")],
             "2025-06-30",
-            Decides("2024-12-31", 100, "a24", knownBefore: "2025-03-31")),
+            Pending),
+
+        ["an unreported stretch: settled before the earliest day it could have ended"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2025-04-01", "2026-03-31", 300, "a26"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a26", "10-K", "2026-03-31", "2026-05-20")],
+            "2025-03-15",
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-03-16")),
 
         ["52/53-week years follow one another with no tolerance"] = new(
             [
-                Fy("Top", "2022-01-02", "2022-12-31", 80, "a22", "10-K", "2023-02-20"),
-                Fy("Top", "2023-01-01", "2023-12-30", 90, "a23", "10-K", "2024-02-20"),
-                Fy("Top", "2023-12-31", "2025-01-04", 100, "a24", "10-K", "2025-02-20"),
+                Fy("Top", "2022-01-02", "2022-12-31", 80, "a22"),
+                Fy("Top", "2023-01-01", "2023-12-30", 90, "a23"),
+                Fy("Top", "2023-12-31", "2025-01-04", 100, "a24"),
             ],
-            [],
+            [K("a22", "10-K", "2022-12-31", "2023-02-20"), K("a23", "10-K", "2023-12-30", "2024-02-20"), K("a24", "10-K", "2025-01-04", "2025-02-20")],
             "2024-12-31",
-            Decides("2023-12-30", 90, "a23", knownBefore: "2025-12-20")),
+            Decides("2023-12-30", 90, "a23", knownBefore: "2025-01-04")),
 
-        ["a 379-day year right after the deciding one continues the chain"] = new(
+        ["the next period of report a year's length later bounds the deciding one"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2025-01-01", "2026-01-15", 200, "a25", "10-K", "2026-03-01"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2025-01-01", "2026-01-15", 200, "a25"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2026-01-15", "2026-03-01")],
             "2025-12-31",
-            Decides("2024-12-31", 100, "a24", knownBefore: "2026-12-31")),
+            Decides("2024-12-31", 100, "a24", knownBefore: "2026-01-15")),
 
-        ["a 380-day period is not a year: the chain stops before the next could end"] = new(
+        ["a next period of report more than a year's length later: a stretch went unreported"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2025-01-01", "2026-01-16", 200, "a25", "10-K", "2026-03-01"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2025-01-01", "2026-01-16", 200, "a25"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2026-01-16", "2026-03-01")],
             "2025-12-31",
-            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16")),
+            Pending),
 
-        ["a 349-day year is a year; 348 days is not"] = new(
+        ["a 348-day period is not a year"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-15", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2024-12-16", "2025-11-30", 200, "a25", "10-K", "2026-02-20"),
-                Fy("Top", "2025-12-01", "2026-11-14", 300, "a26", "10-K", "2027-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-15", 100, "a24"),
+                Fy("Top", "2024-12-16", "2025-11-30", 200, "a25"),
+                Fy("Top", "2025-12-01", "2026-11-14", 300, "a26"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-15", "2025-02-20"), K("a25", "10-K", "2025-11-30", "2026-02-20"), K("a26", "10-K", "2026-11-14", "2027-02-20")],
             "2026-11-30",
+            Pending),
+
+        ["a 349-day period is a year"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-15", 100, "a24"),
+                Fy("Top", "2024-12-16", "2025-11-30", 200, "a25"),
+                Fy("Top", "2025-12-01", "2026-11-14", 300, "a26"),
+            ],
+            [K("a24", "10-K", "2024-12-15", "2025-02-20"), K("a25", "10-K", "2025-11-30", "2026-02-20"), K("a26", "10-K", "2026-11-14", "2027-02-20")],
+            "2026-11-13",
             Decides("2025-11-30", 200, "a25", knownBefore: "2026-11-14")),
 
-        ["a transition report after the deciding year: known only to before it ends"] = new(
+        ["a claim in the last weeks before the next year could end: pending until the next annual filing is listed"] = new(
+            [Fy("Top", "2025-01-01", "2025-12-31", 200, "a25")],
+            [K("a25", "10-K", "2025-12-31", "2026-02-20")],
+            "2026-12-20",
+            Pending),
+
+        ["a claim in the last weeks before the next year ends, once that year's filing is listed"] = new(
+            [Fy("Top", "2025-01-01", "2025-12-31", 200, "a25")],
+            [K("a25", "10-K", "2025-12-31", "2026-02-20"), K("a26", "10-K", "2026-12-31", "2027-02-20")],
+            "2026-12-20",
+            Decides("2025-12-31", 200, "a25", knownBefore: "2026-12-31")),
+
+        ["a transition report after the deciding year: the transition period is the claim's and decides nothing"] = new(
             [
-                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
-                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27", "10-KT", "2027-08-20"),
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27"),
             ],
-            [],
+            [K("a26", "10-K", "2026-12-31", "2027-02-20"), K("t27", "10-KT", "2027-06-30", "2027-08-20")],
             "2027-09-30",
+            Pending),
+
+        ["a transition report after a gap: the year decides before the transition period ends"] = new(
+            [
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2027-01-02", "2027-06-30", 50, "t27"),
+            ],
+            [K("a26", "10-K", "2026-12-31", "2027-02-20"), K("t27", "10-KT", "2027-06-30", "2027-08-20")],
+            "2027-03-31",
             Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
 
-        ["a transition report after a gap from the deciding year: known only to before it ends"] = new(
+        ["a transition report overlapping the deciding year: the transition period is the claim's"] = new(
             [
-                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
-                Fy("Top", "2027-01-02", "2027-06-30", 50, "t27", "10-KT", "2027-08-20"),
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2026-12-01", "2027-06-30", 50, "t27"),
             ],
-            [],
+            [K("a26", "10-K", "2026-12-31", "2027-02-20"), K("t27", "10-KT", "2027-06-30", "2027-08-20")],
             "2027-09-30",
-            Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
-
-        ["a transition report overlapping the deciding year: known only to before it ends"] = new(
-            [
-                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
-                Fy("Top", "2026-12-01", "2027-06-30", 50, "t27", "10-KT", "2027-08-20"),
-            ],
-            [],
-            "2027-09-30",
-            Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
+            Pending),
 
         ["a transition report after later contiguous years bounds only what follows it"] = new(
             [
-                Fy("Top", "2025-01-01", "2025-12-31", 90, "a25", "10-K", "2026-02-20"),
-                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
-                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27", "10-KT", "2027-08-20"),
+                Fy("Top", "2025-01-01", "2025-12-31", 90, "a25"),
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27"),
             ],
-            [],
+            [K("a25", "10-K", "2025-12-31", "2026-02-20"), K("a26", "10-K", "2026-12-31", "2027-02-20"), K("t27", "10-KT", "2027-06-30", "2027-08-20")],
             "2026-09-30",
-            Decides("2025-12-31", 90, "a25", knownBefore: "2027-06-30")),
+            Decides("2025-12-31", 90, "a25", knownBefore: "2026-12-31")),
 
-        ["a transition period filed on a 10-K: known only to before it ends"] = new(
+        ["a transition period filed on a 10-K: its original report has no year"] = new(
             [
-                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
-                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27", "10-K", "2027-08-20"),
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27"),
             ],
-            [],
+            [K("a26", "10-K", "2026-12-31", "2027-02-20"), K("t27", "10-K", "2027-06-30", "2027-08-20")],
             "2027-09-30",
-            Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
+            Pending),
 
         ["a transition period repeated as a fiscal year in a later 10-K stays a transition"] = new(
             [
-                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
-                Fy("Top", "2027-01-01", "2027-12-25", 150, "t27", "10-KT", "2028-02-20"),
-                Fy("Top", "2027-01-01", "2027-12-25", 150, "a28", "10-K", "2029-02-20"),
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2027-01-01", "2027-12-25", 150, "t27"),
+                Fy("Top", "2027-01-01", "2027-12-25", 150, "a28"),
             ],
-            [],
+            [K("a26", "10-K", "2026-12-31", "2027-02-20"), K("t27", "10-KT", "2027-12-25", "2028-02-20"), K("a28", "10-K", "2028-12-30", "2029-02-20")],
             "2028-03-31",
-            Decides("2026-12-31", 100, "a26", knownBefore: "2027-12-16")),
+            Pending),
 
         ["a fiscal year repeated in a later transition report stays a year"] = new(
             [
-                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
-                Fy("Top", "2026-01-01", "2026-12-31", 100, "t27", "10-KT", "2027-08-20"),
-                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27", "10-KT", "2027-08-20"),
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "t27"),
+                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27"),
             ],
-            [],
+            [K("a26", "10-K", "2026-12-31", "2027-02-20"), K("t27", "10-KT", "2027-06-30", "2027-08-20")],
             "2027-03-31",
             Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
 
-        ["two periods after the deciding year from the same start: known only to before the earlier ends"] = new(
+        ["two periods in a transition report: the transition period is the claim's"] = new(
             [
-                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
-                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27", "10-KT", "2027-08-20"),
-                Fy("Top", "2027-01-01", "2027-03-31", 20, "t27", "10-KT", "2027-08-20"),
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27"),
+                Fy("Top", "2027-01-01", "2027-03-31", 20, "t27"),
             ],
-            [],
+            [K("a26", "10-K", "2026-12-31", "2027-02-20"), K("t27", "10-KT", "2027-06-30", "2027-08-20")],
             "2027-09-30",
-            Decides("2026-12-31", 100, "a26", knownBefore: "2027-03-31")),
+            Pending),
 
-        ["a transition report beside a full year starting the same day: known only to before it ends"] = new(
+        ["a transition report beside a later full year: the year before decides before the transition period ends"] = new(
             [
-                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
-                Fy("Top", "2027-01-01", "2027-12-31", 200, "a27", "10-K", "2028-02-20"),
-                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27", "10-KT", "2027-08-20"),
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2027-01-01", "2027-12-31", 200, "a27"),
+                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27"),
             ],
-            [],
+            [K("a26", "10-K", "2026-12-31", "2027-02-20"), K("a27", "10-K", "2027-12-31", "2028-02-20"), K("t27", "10-KT", "2027-06-30", "2027-08-20")],
             "2027-03-31",
             Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
 
-        ["a quarter of the next year in its 10-K is not a transition"] = new(
+        ["a quarter of the next year in its 10-K is not a period of report"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
-                Fy("Top", "2025-01-01", "2025-03-31", 40, "a25", "10-K", "2026-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25"),
+                Fy("Top", "2025-01-01", "2025-03-31", 40, "a25"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-12-31", "2026-02-20")],
             "2025-03-31",
-            Decides("2024-12-31", 100, "a24", knownBefore: "2026-12-16")),
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-31")),
 
+        // Changed: pending before. The original 10-K reports a full year ending on its period of report.
         ["the deciding year overlaps an earlier one"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2024-07-01", "2025-06-30", 200, "a25", "10-K", "2025-08-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2024-07-01", "2025-06-30", 200, "a25"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-06-30", "2025-08-20")],
             "2025-09-30",
-            Pending),
+            Decides("2025-06-30", 200, "a25", knownBefore: "2026-06-15")),
 
+        // Changed: pending before. No period of report ends between the two.
         ["the deciding year overlaps a later one"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2024-07-01", "2025-06-30", 200, "a25", "10-K", "2025-08-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2024-07-01", "2025-06-30", 200, "a25"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-06-30", "2025-08-20")],
             "2025-03-31",
-            Pending),
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-06-30")),
 
-        ["a later year whose filing order is unknown still continues the chain"] = new(
+        ["a later period whose filing order is unknown still bounds the deciding one"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 210, "a25A", "10-K/A", "2026-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25"),
+                Fy("Top", "2025-01-01", "2025-12-31", 210, "a25A"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-12-31", "2026-02-20T14:00:00Z"), K("a25A", "10-K/A", "2025-12-31", "2026-02-20T14:00:00Z")],
             "2025-03-31",
-            Decides("2024-12-31", 100, "a24", knownBefore: "2026-12-16")),
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-31")),
 
-        ["no year ends by the deadline"] = new(
-            [Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20")],
-            [],
+        ["no period of report by the deadline"] = new(
+            [Fy("Top", "2025-01-01", "2025-12-31", 200, "a25")],
+            [K("a25", "10-K", "2025-12-31", "2026-02-20")],
             "2024-12-31",
             Pending),
 
         ["quarterly reports only"] = new(
-            [Fy("Top", "2024-01-01", "2024-12-31", 100, "q", "10-Q", "2025-02-20")],
+            [Fy("Top", "2024-01-01", "2024-12-31", 100, "q")],
             [],
             "2025-03-31",
             Pending),
 
         ["a 10-K and a 10-KT of one period filed the same day, the 10-K accepted first: a year that decides"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25", "10-KT", "2026-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25"),
             ],
-            [("a25", "2026-02-20T14:00:00Z"), ("t25", "2026-02-20T16:00:00Z")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-12-31", "2026-02-20T14:00:00Z"), K("t25", "10-KT", "2025-12-31", "2026-02-20T16:00:00Z")],
             "2026-03-31",
             Decides("2025-12-31", 200, "a25", knownBefore: "2026-12-16")),
 
-        ["a 10-K and a 10-KT of one period filed the same day, the 10-K accepted first: no transition bound before it"] = new(
+        ["a 10-K and a 10-KT of one period filed the same day, the 10-K accepted first: the year before decides before it"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25", "10-KT", "2026-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25"),
             ],
-            [("a25", "2026-02-20T14:00:00Z"), ("t25", "2026-02-20T16:00:00Z")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-12-31", "2026-02-20T14:00:00Z"), K("t25", "10-KT", "2025-12-31", "2026-02-20T16:00:00Z")],
             "2025-03-31",
-            Decides("2024-12-31", 100, "a24", knownBefore: "2026-12-16")),
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-31")),
 
         ["a 10-K and a 10-KT of one period filed the same day, the 10-KT accepted first: a transition, not a year"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25", "10-KT", "2026-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25"),
             ],
-            [("t25", "2026-02-20T14:00:00Z"), ("a25", "2026-02-20T16:00:00Z")],
-            "2026-03-31",
-            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16")),
-
-        ["a 10-K and a 10-KT of one period filed the same day in an unknown order: the period decides nothing"] = new(
-            [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25", "10-KT", "2026-02-20"),
-            ],
-            [("a25", "2026-02-20T14:00:00Z")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-12-31", "2026-02-20T16:00:00Z"), K("t25", "10-KT", "2025-12-31", "2026-02-20T14:00:00Z")],
             "2026-03-31",
             Pending),
 
-        ["a 10-K and a 10-KT of one period accepted at the same time: the year before is known only to before it ends"] = new(
+        ["a 10-K and a 10-KT of one period accepted at the same time: the period decides nothing"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25", "10-KT", "2026-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25"),
             ],
-            [("a25", "2026-02-20T14:00:00Z"), ("t25", "2026-02-20T14:00:00Z")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-12-31", "2026-02-20T14:00:00Z"), K("t25", "10-KT", "2025-12-31", "2026-02-20T14:00:00Z")],
+            "2026-03-31",
+            Pending),
+
+        ["a 10-K and a 10-KT of one period accepted at the same time: the year before decides before it"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-12-31", "2026-02-20T14:00:00Z"), K("t25", "10-KT", "2025-12-31", "2026-02-20T14:00:00Z")],
             "2025-03-31",
             Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-31")),
 
         ["a year from a transition report alone is not a year"] = new(
             [
-                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
-                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25", "10-KT", "2026-02-20"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25"),
             ],
-            [],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("t25", "10-KT", "2025-12-31", "2026-02-20")],
             "2026-03-31",
-            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16")),
+            Pending),
+
+        ["an annual filing without a period of report filed after the period: not settled"] = new(
+            [Fy("Top", "2024-01-01", "2024-12-31", 100, "a24")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("x25", "10-K", null, "2025-03-01")],
+            "2025-03-31",
+            Pending),
+
+        ["a submissions list that starts after the period of report: not settled"] = new(
+            [Fy("Top", "2024-01-01", "2024-12-31", 100, "a24")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Pending,
+            Earliest: "2025-01-01"),
+
+        ["a submissions list that starts on the period of report reaches every filing of it"] = new(
+            [Fy("Top", "2024-01-01", "2024-12-31", 100, "a24")],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16"),
+            Earliest: "2024-12-31"),
     };
 
     private static readonly Dictionary<string, PublicCase> PublicTimes = new(StringComparer.Ordinal)
@@ -404,6 +519,8 @@ public sealed class EdgarAnnualResultsTests
             "2025-02-20T14:00:00Z"),
     };
 
+    private static readonly DateTimeOffset TenKAccepted = At("2025-02-20T14:00:00Z");
+
     public static TheoryData<string> SelectionNames => [.. Selections.Keys];
 
     public static TheoryData<string> PublicTimeNames => [.. PublicTimes.Keys];
@@ -417,13 +534,10 @@ public sealed class EdgarAnnualResultsTests
         // Arrange
         SelectionCase given = Selections[name];
         CompanyFacts facts = new(given.Facts.GroupBy(f => f.Concept).ToDictionary(g => (g.Key, Unit), g => (IReadOnlyList<Fact>)[.. g.Select(f => f.Fact)]));
-        Submissions filings = new(
-            new DateOnly(2020, 1, 1),
-            given.Accepted.ToDictionary(a => a.Accession, a => DateTimeOffset.Parse(a.At, System.Globalization.CultureInfo.InvariantCulture), StringComparer.Ordinal),
-            []);
+        Submissions filings = new(Day(given.Earliest ?? "2020-01-01"), given.Filings, []);
 
         // Act
-        FundamentalsReading reading = EdgarAnnualResults.Read(facts, Unit, Concepts, filings, Day(given.Deadline));
+        FundamentalsReading reading = EdgarAnnualResults.Read(facts, Wanted, filings, Day(given.Deadline));
 
         // Assert
         Expected expected = given.Expected;
@@ -449,43 +563,46 @@ public sealed class EdgarAnnualResultsTests
         PublicCase given = PublicTimes[name];
         Submissions filings = new(
             new DateOnly(2024, 1, 1),
-            new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal) { ["a24"] = DateTimeOffset.Parse("2025-02-20T14:00:00Z", System.Globalization.CultureInfo.InvariantCulture) },
-            [.. given.Announcements.Select(a => new Announcement(
-                DateTimeOffset.Parse(a.Accepted, System.Globalization.CultureInfo.InvariantCulture),
-                a.ReportDate is null ? null : StartOfEasternDay(Day(a.ReportDate))))]);
+            [],
+            [.. given.Announcements.Select(a => new Announcement(At(a.Accepted), a.ReportDate is null ? null : StartOfEasternDay(Day(a.ReportDate))))]);
 
         // Act
-        DateTimeOffset? publicAt = filings.PublicAt(new DateOnly(2024, 12, 31), "a24");
+        DateTimeOffset? publicAt = filings.PublicAt(new DateOnly(2024, 12, 31), TenKAccepted);
 
         // Assert
-        publicAt.ShouldBe(given.PublicAt is null ? null : DateTimeOffset.Parse(given.PublicAt, System.Globalization.CultureInfo.InvariantCulture));
+        publicAt.ShouldBe(given.PublicAt is null ? null : At(given.PublicAt));
     }
 
     [Theory]
-    [InlineData("2025-01-01", "a24", false)]
-    [InlineData("2024-01-01", "missing", false)]
-    [InlineData("2024-01-01", "a24", true)]
-    public void GivenASubmissionsListThatMayMissFilings_WhenThePublicTimeIsTaken_ThenItIsUnknown(string earliest, string accession, bool known)
+    [InlineData("2025-01-01", false)]
+    [InlineData("2024-12-31", true)]
+    public void GivenASubmissionsListThatMayMissFilings_WhenThePublicTimeIsTaken_ThenItIsUnknown(string earliest, bool known)
     {
-        // Arrange: a list that starts after the year ended, or does not name the 10-K, may miss an announcement.
-        Submissions filings = new(
-            Day(earliest),
-            new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal) { ["a24"] = DateTimeOffset.Parse("2025-02-20T14:00:00Z", System.Globalization.CultureInfo.InvariantCulture) },
-            []);
+        // Arrange: a list that starts after the year ended may miss an announcement.
+        Submissions filings = new(Day(earliest), [], []);
 
         // Act
-        DateTimeOffset? publicAt = filings.PublicAt(new DateOnly(2024, 12, 31), accession);
+        DateTimeOffset? publicAt = filings.PublicAt(new DateOnly(2024, 12, 31), TenKAccepted);
 
         // Assert
         (publicAt is not null).ShouldBe(known);
     }
 
-    private static (string Concept, Fact Fact) Fy(string concept, string start, string end, decimal value, string accession, string form, string filed) =>
-        (concept, new Fact(Day(start), Day(end), value, accession, "FY", form, Day(filed)));
+    private static (string Concept, Fact Fact) Fy(string concept, string start, string end, decimal value, string accession) =>
+        (concept, new Fact(Day(start), Day(end), value, accession));
+
+    // An annual filing; an acceptance given as a day is taken at 14:00 UTC that day.
+    private static AnnualFiling K(string accession, string form, string? reportDate, string accepted)
+    {
+        DateTimeOffset at = At(accepted.Length == 10 ? accepted + "T14:00:00Z" : accepted);
+        return new AnnualFiling(accession, form, reportDate is null ? null : Day(reportDate), DateOnly.FromDateTime(at.UtcDateTime), at);
+    }
 
     private static Expected Decides(string year, decimal value, string accession, string knownBefore) => new(year, value, accession, knownBefore);
 
-    private static DateOnly Day(string text) => DateOnly.ParseExact(text, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+    private static DateOnly Day(string text) => DateOnly.ParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private static DateTimeOffset At(string text) => DateTimeOffset.Parse(text, CultureInfo.InvariantCulture);
 
     /// <param name="Year">The deciding year's end, or null when the reading is pending.</param>
     /// <param name="Value">The deciding value.</param>
@@ -493,7 +610,12 @@ public sealed class EdgarAnnualResultsTests
     /// <param name="KnownBefore">The watermark is the end of the day before this day.</param>
     private sealed record Expected(string? Year, decimal Value, string? Accession, string? KnownBefore);
 
-    private sealed record SelectionCase((string Concept, Fact Fact)[] Facts, (string Accession, string At)[] Accepted, string Deadline, Expected Expected);
+    /// <param name="Facts">The company's facts.</param>
+    /// <param name="Filings">The annual filings on its submissions list.</param>
+    /// <param name="Deadline">The claim's date.</param>
+    /// <param name="Expected">The reading.</param>
+    /// <param name="Earliest">The filing date of the oldest filing listed (default 2020-01-01).</param>
+    private sealed record SelectionCase((string Concept, Fact Fact)[] Facts, AnnualFiling[] Filings, string Deadline, Expected Expected, string? Earliest = null);
 
     private sealed record PublicCase((string Accepted, string? ReportDate)[] Announcements, string? PublicAt);
 }

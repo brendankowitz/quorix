@@ -82,9 +82,10 @@ namespace Quorix.Application.Features.Jobs;
 /// <b>Binding.</b> A thesis version with a fundamentals claim has a binding row (<see cref="DueClaim.BindsIssuer"/>)
 /// on the day before its acceptance, already over, keyed apart from the claim's settlement row: the next run binds the
 /// issuer the source names for the instrument then. While none is bound (the source disabled, failing, or not knowing
-/// the ticker) the row is looked at again daily, through <see cref="ResolutionOptions.IssuerBindDays"/> from
-/// acceptance to the exact time: on the window's last day the row stays on a day that is over, so every run before
-/// that time tries again (acceptance at noon keeps the final morning's runs). It never touches the settlement row.
+/// the ticker) the row is looked at again once a day, moving a day at a time like every other row, for
+/// <see cref="ResolutionOptions.IssuerBindDays"/> whole UTC days after the acceptance day, then dropped. The window is
+/// checked against the clock just before and just after the source names the issuer, so nothing is bound once it has
+/// closed, whenever the run started. It never touches the settlement row.
 /// </para>
 /// <para>
 /// <b>Exclusion.</b> A run holds the maintenance lease the aggregates rebuild takes
@@ -174,23 +175,25 @@ public sealed partial class ResolveDueClaimsHandler(
 
         // First pass: each market up to its share, so a market with more due rows than the bound cannot take the run.
         int share = Math.Max(1, MaxPerRun / order.Length);
-        List<string> left = [];
+        List<Listing> left = [];
         foreach (string market in order)
         {
-            switch (await ResolveMarketAsync(run, market, run.Processed + share, cancellationToken))
+            Listing listing = new(market, watches: false);
+            switch (await ResolveMarketAsync(run, listing, run.Processed + share, cancellationToken))
             {
                 case Stop.RunOver:
                     return new JobRun(run.Processed, Finished: false);
                 case Stop.ShareUsed:
-                    left.Add(market);
+                    left.Add(listing);
                     break;
             }
         }
 
-        // Second pass: what is left of the bound, to the markets that still had rows due, in the same order.
-        foreach (string market in left)
+        // Second pass: what is left of the bound, to the markets that still had rows due, in the same order, each
+        // continuing its listing where the first pass stopped.
+        foreach (Listing listing in left)
         {
-            if (await ResolveMarketAsync(run, market, MaxPerRun, cancellationToken) != Stop.Drained)
+            if (await ResolveMarketAsync(run, listing, MaxPerRun, cancellationToken) != Stop.Drained)
             {
                 return new JobRun(run.Processed, Finished: false);
             }
@@ -199,7 +202,7 @@ public sealed partial class ResolveDueClaimsHandler(
         // Last, once every due row is done: the daily looks at touch kill criteria before their deadlines.
         foreach (string market in order)
         {
-            if (await ResolveMarketAsync(run, market, MaxPerRun, cancellationToken, watches: true) != Stop.Drained)
+            if (await ResolveMarketAsync(run, new Listing(market, watches: true), MaxPerRun, cancellationToken) != Stop.Drained)
             {
                 return new JobRun(run.Processed, Finished: false);
             }
@@ -232,10 +235,10 @@ public sealed partial class ResolveDueClaimsHandler(
     // One market's rows on days that are over, oldest day first, in one ordered listing however far back they go, until
     // none is left or the run has looked at limit rows in all. Every such row is due: it is filed on the day its deadline
     // ends (DueClaim.DayEnding). Each row's outcome is stored before the next row is read, so a run stopped by the
-    // platform keeps everything it did; a row moved goes to today or later, outside the listing.
-    private async Task<Stop> ResolveMarketAsync(Run run, string market, int limit, CancellationToken cancellationToken, bool watches = false)
+    // platform keeps everything it did; a row moved goes to today or later, outside the listing. A listing stopped at its
+    // share keeps its page and position, so a later pass goes on from the next row rather than from the start.
+    private async Task<Stop> ResolveMarketAsync(Run run, Listing listing, int limit, CancellationToken cancellationToken)
     {
-        string? token = null;
         do
         {
             // Before every request too: a store can answer with empty pages that still carry a continuation.
@@ -244,11 +247,16 @@ public sealed partial class ResolveDueClaimsHandler(
                 return Stop.RunOver;
             }
 
-            await HoldLeaseAsync(run, cancellationToken);
-            Page<DueClaim> page = watches
-                ? await due.ListWatchesAsync(market, run.Today, PageSize, token, cancellationToken)
-                : await due.ListAsync(market, run.Today, PageSize, token, cancellationToken);
-            foreach (DueClaim row in page.Items)
+            if (listing.Rows.Count == 0)
+            {
+                await HoldLeaseAsync(run, cancellationToken);
+                Page<DueClaim> page = listing.Watches
+                    ? await due.ListWatchesAsync(listing.Market, run.Today, PageSize, listing.Token, cancellationToken)
+                    : await due.ListAsync(listing.Market, run.Today, PageSize, listing.Token, cancellationToken);
+                listing.Next(page);
+            }
+
+            while (listing.Rows.Count > 0)
             {
                 if (run.Processed == MaxPerRun || WorkTimeUsed(run))
                 {
@@ -261,12 +269,10 @@ public sealed partial class ResolveDueClaimsHandler(
                 }
 
                 run.Processed++;
-                await ProcessAsync(run, row, cancellationToken);
+                await ProcessAsync(run, listing.Rows.Dequeue(), cancellationToken);
             }
-
-            token = page.ContinuationToken;
         }
-        while (token is not null);
+        while (!listing.Done);
 
         return Stop.Drained;
     }
@@ -365,7 +371,7 @@ public sealed partial class ResolveDueClaimsHandler(
         }
 
         string? issuer = market is not null && market.NeedsOf(claim).HasFlag(ResolutionNeeds.Fundamentals)
-            ? await IssuerAsync(run, thesis, market, cancellationToken)
+            ? await IssuerAsync(thesis, market, cancellationToken)
             : null;
         if (issuer is not null && Blocked(run, work.Source, issuer))
         {
@@ -376,9 +382,9 @@ public sealed partial class ResolveDueClaimsHandler(
         await SettleAsync(run, work, new ClaimToResolve(claim, thesis.Ref, thesis.Instrument, entry, issuer, thesis.PublishedAt), cancellationToken);
     }
 
-    // A binding row: kept for the whole bind window, moved to tomorrow while no issuer is bound for whatever reason
-    // (the source disabled, failing or not yet knowing the instrument), and taken off once one is bound or the window
-    // has closed. It is a row of its own: finishing it never touches the claim's settlement row.
+    // A binding row: looked at once a day through the bind window, moved to tomorrow while no issuer is bound for
+    // whatever reason (the source disabled, failing or not yet knowing the instrument), and taken off once one is bound
+    // or the window has closed. It is a row of its own: finishing it never touches the claim's settlement row.
     private async Task BindIssuerAsync(Run run, Work work, CancellationToken cancellationToken)
     {
         (Thesis thesis, _) = await LoadAsync(work.Row, cancellationToken);
@@ -387,7 +393,7 @@ public sealed partial class ResolveDueClaimsHandler(
         string? issuer = await theses.GetIssuerAsync(thesis.Ref, cancellationToken);
         if (issuer is null && work.Source is not null && !Blocked(run, work.Source, subject: null))
         {
-            issuer = await IssuerAsync(run, thesis, market!, cancellationToken);
+            issuer = await IssuerAsync(thesis, market!, cancellationToken);
         }
 
         if (issuer is null)
@@ -409,19 +415,23 @@ public sealed partial class ResolveDueClaimsHandler(
         return (thesis, claim);
     }
 
-    // The issuer bound to the version, binding it first while the bind window from acceptance is open. Null when none
+    // The issuer bound to the version, binding it first while the bind window (whole UTC days) is open. Null when none
     // is bound and none can be now: the market has no enabled fundamentals source, the source knows no single issuer
     // for the instrument, or the window has closed. Insert-if-absent, so of two runs binding at once the first wins.
-    private async Task<string?> IssuerAsync(Run run, Thesis thesis, IMarketResolver market, CancellationToken cancellationToken)
+    private async Task<string?> IssuerAsync(Thesis thesis, IMarketResolver market, CancellationToken cancellationToken)
     {
         if (await theses.GetIssuerAsync(thesis.Ref, cancellationToken) is { } bound)
         {
             return bound;
         }
 
-        if (run.Now >= thesis.PublishedAt.AddDays(options.IssuerBindDays)
+        // Against the clock, not the run's start, just before and just after the source names the issuer: a run can
+        // reach the row, or the source can answer, after the window closed.
+        DateTimeOffset closes = BindWindowCloses(thesis.PublishedAt);
+        if (timeProvider.GetUtcNow() >= closes
             || market.Fundamentals is not { Enabled: true } source
-            || await AskAsync(source.Source, () => source.IdentifyAsync(thesis.Instrument, cancellationToken), cancellationToken) is not { } identified)
+            || await AskAsync(source.Source, () => source.IdentifyAsync(thesis.Instrument, cancellationToken), cancellationToken) is not { } identified
+            || timeProvider.GetUtcNow() >= closes)
         {
             return null;
         }
@@ -429,6 +439,11 @@ public sealed partial class ResolveDueClaimsHandler(
         await theses.TryBindIssuerAsync(thesis.Ref, identified, cancellationToken);
         return await theses.GetIssuerAsync(thesis.Ref, cancellationToken);
     }
+
+    // The end of the bind window: the start of the day IssuerBindDays whole UTC days after the acceptance day, so the
+    // window is the acceptance day and IssuerBindDays days after it.
+    private DateTimeOffset BindWindowCloses(DateTimeOffset acceptedAt) =>
+        new(DateOnly.FromDateTime(acceptedAt.UtcDateTime).AddDays(options.IssuerBindDays + 1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
 
     // Whether this run already found the claim's source, or its subject at that source, failing.
     private static bool Blocked(Run run, DataSource? source, string? subject) =>
@@ -497,14 +512,14 @@ public sealed partial class ResolveDueClaimsHandler(
     }
 
     // A claim that could not be decided this run: checked again tomorrow, through its longest window. A request to
-    // bind an issuer is retried only through the bind window, as binding later could name another company, and up to
-    // its exact end. A claim whose verdict may be stored has no window: it is kept until a run applies the verdict.
+    // bind an issuer is retried only through the bind window, in whole days, as binding later could name another
+    // company. A claim whose verdict may be stored has no window: it is kept until a run applies the verdict.
     private Task DeferAsync(Run run, Work work, CancellationToken cancellationToken)
     {
         DueClaim row = work.Row;
         if (row.BindsIssuer)
         {
-            return KeepOrDropAsync(run, row, row.Deadline.AddDays(options.IssuerBindDays), cancellationToken, throughCutoff: true);
+            return KeepOrDropAsync(run, row, BindWindowCloses(row.Deadline), cancellationToken);
         }
 
         if (row.Watches && !work.VerdictStored)
@@ -537,17 +552,11 @@ public sealed partial class ResolveDueClaimsHandler(
 
     // Files the claim to be looked at again, keeping its deadline: on today by default, so the first run after today
     // ends reads it, or intervalDays on, but never on a day that ends at or after its window's end, as no run could read
-    // it inside the window then. A claim no run can read inside its window leaves the schedule. With throughCutoff, a
-    // row whose window ends later today instead stays where it is, on a day that is over, so every run before the exact
-    // end reads it again (at most a day of hourly looks); the first run at or after the end drops it.
-    private async Task KeepOrDropAsync(Run run, DueClaim row, DateTimeOffset windowEnds, CancellationToken cancellationToken, int intervalDays = 1, bool throughCutoff = false)
+    // it inside the window then. A claim no run can read inside its window leaves the schedule.
+    private async Task KeepOrDropAsync(Run run, DueClaim row, DateTimeOffset windowEnds, CancellationToken cancellationToken, int intervalDays = 1)
     {
         DateOnly next = run.Today.AddDays(intervalDays - 1);
         DateOnly lastInside = windowEnds == DateTimeOffset.MaxValue ? DateOnly.MaxValue : DueClaim.DayEnding(windowEnds).AddDays(-1);
-        if (throughCutoff && lastInside < run.Today && run.Now < windowEnds)
-        {
-            return;
-        }
 
         if (lastInside >= run.Today)
         {
@@ -657,6 +666,34 @@ public sealed partial class ResolveDueClaimsHandler(
 
         // One subject (an issuer, a series) whose data at a source did not read this run.
         public HashSet<(string Source, string Subject)> FailedSubjects { get; } = [];
+    }
+
+    // One market's listing of due or watch rows: the rows of the page read and not yet looked at, and the continuation
+    // to the next page, so a pass stopped at its share can be continued.
+    private sealed class Listing(string market, bool watches)
+    {
+        private bool _read;
+
+        public string Market { get; } = market;
+
+        public bool Watches { get; } = watches;
+
+        public Queue<DueClaim> Rows { get; } = new();
+
+        public string? Token { get; private set; }
+
+        // True once the last page was read and every row of it looked at.
+        public bool Done => _read && Token is null && Rows.Count == 0;
+
+        public void Next(Page<DueClaim> page)
+        {
+            _read = true;
+            Token = page.ContinuationToken;
+            foreach (DueClaim row in page.Items)
+            {
+                Rows.Enqueue(row);
+            }
+        }
     }
 
     // The row being worked on, the source its claim is settled from, once known (a source this run found failing is not
