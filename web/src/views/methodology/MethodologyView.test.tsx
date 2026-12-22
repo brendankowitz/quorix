@@ -57,4 +57,29 @@ describe("MethodologyView", () => {
     expect(html).toContain("Quorix shows the weighted rate, 52%.");
     expect(html).toContain("A simple count would give 67%");
   });
+
+  it("states the late-check window and that an uncovered finding follows the current source", () => {
+    const html = renderToStaticMarkup(<MethodologyView />);
+    expect(html).toContain("The platform keeps checking for 365 days after the claim");
+    expect(html).toContain("After that the claim leaves the check list and stays unverified.");
+    expect(html).toContain("A finding that a source does not cover a claim counts only while that source is still the one the market uses.");
+    expect(html).toContain("If EDGAR is asked and does not know the company, the claim also shows as unverified.");
+  });
+
+  it("states that an unbound company-results claim stays pending during the bind window", () => {
+    const html = renderToStaticMarkup(<MethodologyView />);
+    expect(html).toContain("While that window is open, a company-results claim whose company is not yet identified stays pending.");
+    expect(html).toContain("If the company still cannot be identified when the window ends, the claim stays unverified.");
+  });
+
+  it("states that a company-results-only thesis needs no entry price", () => {
+    const html = renderToStaticMarkup(<MethodologyView />);
+    expect(html).toContain("A thesis whose claims are all company results can be published without an entry price.");
+  });
+
+  it("states the free-text claim label and that juries are not built", () => {
+    const html = renderToStaticMarkup(<MethodologyView />);
+    expect(html).toContain("The thesis page labels it as judged by a jury");
+    expect(html).toContain("Juries are not built yet, so those claims stay pending.");
+  });
 });

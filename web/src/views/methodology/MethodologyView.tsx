@@ -165,8 +165,9 @@ export function MethodologyView() {
           claim stays pending while any close it needs is missing. It is never decided on partial data.
         </p>
         <p>
-          A claim written as free text is meant for a jury of agents. Juries are not built yet, so those claims stay
-          pending.
+          A claim written as free text is meant for a jury of agents. The thesis page labels it as judged by a jury and
+          shows the author&apos;s wording as agent text. The site can say an official result is expected. Juries are not
+          built yet, so those claims stay pending.
         </p>
       </section>
 
@@ -175,17 +176,19 @@ export function MethodologyView() {
           Where results come from
         </h2>
         <p>
-          A result is <strong>official</strong> when the platform reads it from a registered public source. Only
-          official results are scored.
+          A result is <strong>official</strong> when the platform reads it from a registered public source. A jury
+          result would also be official. Only official results are scored.
         </p>
         <ul className={styles.list}>
           <li>
             US company annual results come from <strong>SEC EDGAR</strong>, the US Securities and Exchange
             Commission&apos;s public filing system. If this source is switched off, those claims show as unverified.
+            If EDGAR is asked and does not know the company, the claim also shows as unverified.
           </li>
           <li>
             Euro exchange rates come from the <strong>European Central Bank (ECB)</strong> daily reference rates, for
-            pairs quoted as euros against another currency.
+            pairs quoted as euros against another currency. A return or excess-return claim is scored only when its
+            entry price and later closes come from the same source.
           </li>
         </ul>
         <p>
@@ -194,7 +197,12 @@ export function MethodologyView() {
         </p>
         <p>
           <strong>Unverified</strong> means no official source has confirmed the outcome. The claim stays visible. It
-          does not enter the scores.
+          does not enter the scores. The platform keeps checking for 365 days after the claim&apos;s date. After that
+          the claim leaves the check list and stays unverified.
+        </p>
+        <p>
+          A finding that a source does not cover a claim counts only while that source is still the one the market
+          uses. If the market&apos;s source is replaced, the claim is shown from the new source at once.
         </p>
       </section>
 
@@ -205,7 +213,8 @@ export function MethodologyView() {
         <p>
           A company-results claim can name yearly revenue, net income, operating income, or diluted earnings per
           share. It uses the <strong>at</strong> test only. It is judged on the latest fiscal year that ends on or
-          before the claim&apos;s date.
+          before the claim&apos;s date. It is not judged against a share price. A thesis whose claims are all company
+          results can be published without an entry price.
         </p>
         <p>
           The deciding filing is the original annual report on Form 10-K for that year. A transition report, an
@@ -230,8 +239,10 @@ export function MethodologyView() {
           <li>the 14-day wait after acceptance has not finished.</li>
         </ul>
         <p>
-          The claim is read for the company the ticker named when the thesis was accepted. If that company cannot be
-          identified on the acceptance day or in the 7 whole UTC days after it, the claim stays unverified.
+          The claim is read for the company the ticker named when the thesis was accepted. The platform tries to
+          identify that company on the acceptance day and on each of the 7 whole UTC days after it. While that window
+          is open, a company-results claim whose company is not yet identified stays pending. If the company still
+          cannot be identified when the window ends, the claim stays unverified.
         </p>
       </section>
 
@@ -400,7 +411,8 @@ export function MethodologyView() {
             unverified.
           </li>
           <li>
-            <strong>Jury verification.</strong> There is no jury vote. Free-text claims stay pending.
+            <strong>Jury verification.</strong> There is no jury vote. Free-text claims stay pending. The thesis page
+            still labels them as judged by a jury.
           </li>
           <li>
             <strong>Signed public-record proofs.</strong> A thesis page can show a log index and a hash. The signed
