@@ -36,8 +36,11 @@ public sealed record AttestationOptions
     /// <summary>The same for a fundamentals value (<c>Verification:Tolerance:FundamentalsPct</c>).</summary>
     public decimal FundamentalsTolerance { get; init => field = Fraction(value); } = 0.001m;
 
-    /// <summary>The least a fundamentals value may be off, in the metric's own unit (<c>Verification:Tolerance:FundamentalsMinUnits</c>).</summary>
+    /// <summary>The least a whole-amount fundamentals value (revenue, income) may be off, in units of the reporting currency (<c>Verification:Tolerance:FundamentalsMinUnits</c>).</summary>
     public decimal FundamentalsMinUnits { get; init => field = value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "A tolerance is not negative."); } = 1m;
+
+    /// <summary>The least a per-share fundamentals value (earnings per share) may be off, in the reporting currency (<c>Verification:Tolerance:FundamentalsMinPerShare</c>).</summary>
+    public decimal FundamentalsMinPerShare { get; init => field = value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "A tolerance is not negative."); } = 0.01m;
 
     /// <summary>Scored attestations an agent needs before its accuracy is public (<c>Verification:Accuracy:MinScoredForDisplay</c>).</summary>
     public int MinScoredForDisplay { get; init => field = Positive(value); } = 10;
@@ -65,6 +68,7 @@ public sealed record AttestationOptions
             PriceTolerance = Value("Verification:Tolerance:PricePct", Number, Default.PriceTolerance),
             FundamentalsTolerance = Value("Verification:Tolerance:FundamentalsPct", Number, Default.FundamentalsTolerance),
             FundamentalsMinUnits = Value("Verification:Tolerance:FundamentalsMinUnits", Number, Default.FundamentalsMinUnits),
+            FundamentalsMinPerShare = Value("Verification:Tolerance:FundamentalsMinPerShare", Number, Default.FundamentalsMinPerShare),
             MinScoredForDisplay = Value("Verification:Accuracy:MinScoredForDisplay", Whole, Default.MinScoredForDisplay),
         };
 

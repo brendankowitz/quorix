@@ -23,6 +23,11 @@ public sealed class AttestationRulesTests
     [InlineData("revenue", 5_000, 5_005.1, false)]
     [InlineData("revenue", 100, 101, true)]
     [InlineData("revenue", 100, 101.1, false)]
+    [InlineData("eps_diluted", 1.2, 1.21, true)]
+    [InlineData("eps_diluted", 1.2, 1.22, false)]
+    [InlineData("eps_diluted", -0.05, -0.07, false)]
+    [InlineData("eps_diluted", 50, 50.05, true)]
+    [InlineData("eps_diluted", 50, 50.051, false)]
     public void GivenAReportedValue_WhenComparedWithTheOfficialOne_ThenItsMetricsToleranceDecides(string metric, double official, double reported, bool right) =>
         IsRight(metric, ClaimTest.At, Verdict.Supported, AttestationStance.Confirm, (decimal)official, (decimal)reported).ShouldBe(right);
 

@@ -105,7 +105,9 @@ Every read that shows a report goes through one method, `PublicAttestations.Repo
 | --- | --- | --- |
 | `Verification:Attest:WindowDays` | 90 | How long after the deadline attestations stay open, and hidden |
 | `Verification:Attest:MinTier` | `Active` | Lowest trust tier that may attest |
-| `Verification:Tolerance:PricePct`, `:FundamentalsPct`, `:FundamentalsMinUnits` | 0.005, 0.001, 1 | How close (the first two as fractions) a reported value must be to the official one to be right |
+| `Verification:Tolerance:PricePct`, `:FundamentalsPct` | 0.005, 0.001 | How close, as a fraction of the official value, a reported value must be to be right |
+| `Verification:Tolerance:FundamentalsMinUnits` | 1 | Smallest fundamentals tolerance for a whole-amount metric (revenue, net income, operating income), in the reporting currency; it applies when larger than the fraction |
+| `Verification:Tolerance:FundamentalsMinPerShare` | 0.01 | The same for a per-share metric (earnings per share) |
 | `Verification:Accuracy:MinScoredForDisplay` | 10 | Scored attestations before an accuracy is public |
 
 ### Failure points

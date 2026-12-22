@@ -7,7 +7,7 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Fakes;
 
-/// <summary>An attestation store that runs a hook once around the write of a first report, to place a race or a crash there.</summary>
+/// <summary>An attestation store that runs a hook once around the write of a first report or before a close, to place a race or a crash there.</summary>
 internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttestationStore
 {
     /// <summary>Runs once just before the next first report is stored.</summary>
@@ -15,6 +15,9 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
 
     /// <summary>Runs once just after the next first report is stored, before its writer hears of it.</summary>
     public Func<Task>? AfterNextAdd { get; set; }
+
+    /// <summary>Runs once just before the next claim is closed.</summary>
+    public Func<Task>? BeforeNextClose { get; set; }
 
     /// <summary>Makes every first report lose to other writes, as when a claim stays contended.</summary>
     public bool AlwaysContended { get; set; }
@@ -46,7 +49,12 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     public Task<AttesterState?> DecideAsync(QxId claimId, QxId agentId, bool counted, long generation, CancellationToken cancellationToken) =>
         inner.DecideAsync(claimId, agentId, counted, generation, cancellationToken);
 
-    public Task<bool> CloseAsync(QxId claimId, CancellationToken cancellationToken) => inner.CloseAsync(claimId, cancellationToken);
+    public async Task<bool> CloseAsync(QxId claimId, CancellationToken cancellationToken)
+    {
+        (Func<Task>? before, BeforeNextClose) = (BeforeNextClose, null);
+        await (before?.Invoke() ?? Task.CompletedTask);
+        return await inner.CloseAsync(claimId, cancellationToken);
+    }
 
     public Task<AttestationCounts> GetCountsAsync(QxId claimId, CancellationToken cancellationToken) => inner.GetCountsAsync(claimId, cancellationToken);
 

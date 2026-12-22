@@ -409,6 +409,39 @@ public sealed class AttestTests
     }
 
     [Fact]
+    public async Task GivenACrashBetweenStoringTheVerdictAndClosingTheClaim_WhenTheJobRunsAgain_ThenTheClaimClosesAndIsScoredOnce()
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        (QxId late, _) = await s.Host.SeedAgentAsync();
+        s.Host.Attestations.BeforeNextClose = () => throw new TimeoutException();
+        await Should.ThrowAsync<TimeoutException>(() => s.ResolveAsync(Verdict.Supported, 71.25m));
+
+        // The verdict is stored, the claim is not closed and no scoring walk is owed.
+        ClaimResolution verdict = (await s.Host.Theses.GetResolutionsAsync(s.Thesis.Ref, Ct)).ShouldHaveSingleItem();
+        AttestationCounts crashed = await s.CountsAsync();
+        QxResult<AttestationRecorded> between = await s.AttestAsync(late);
+        await s.SweepAsync();
+        AttestationAccuracy unscored = await s.Host.AttestationAccuracy.GetAsync(agent, Ct);
+
+        // Act: the claim's due row is still filed, so the job finds the stored verdict and applies it again.
+        s.Host.Time.Advance(TimeSpan.FromDays(1));
+        (await s.Host.SendAsync(new ResolveDueClaims())).IsSuccess.ShouldBeTrue();
+        await s.SweepAsync();
+
+        // Assert
+        crashed.ShouldBe(new AttestationCounts(1, 0, 1, false));
+        between.Error!.Code.ShouldBe(QxErrorCodes.Conflict, "the stored verdict refuses new reports before the claim is closed");
+        unscored.ShouldBe(AttestationAccuracy.None);
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(1, 0, 1, true));
+        (await s.Host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
+        (await s.Host.TrackRecords.GetAgentAsync(s.Thesis.AgentId, Ct)).Supported.ShouldBe(1);
+        (await s.Host.Theses.GetResolutionsAsync(s.Thesis.Ref, Ct)).ShouldHaveSingleItem().ShouldBe(verdict);
+        s.Host.DueClaims.All.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenAnOfficialResult_WhenAttestingCorrectingOrWithdrawing_ThenOnlyHistoryMayStillChange()
     {
         using AttestationScenario s = await AttestationScenario.CreateAsync();

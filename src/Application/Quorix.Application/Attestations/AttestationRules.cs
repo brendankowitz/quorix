@@ -9,6 +9,7 @@ using Quorix.Domain.Content;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Units;
+using Quorix.Markets;
 
 namespace Quorix.Application.Attestations;
 
@@ -66,7 +67,7 @@ public static class AttestationRules
 
         decimal size = Math.Abs(observed.ToDecimal());
         decimal tolerance = IsFundamentals(claim)
-            ? Math.Max(size * options.FundamentalsTolerance, options.FundamentalsMinUnits)
+            ? Math.Max(size * options.FundamentalsTolerance, FundamentalsMetrics.IsPerShare(claim.Metric) ? options.FundamentalsMinPerShare : options.FundamentalsMinUnits)
             : size * options.PriceTolerance;
         return Math.Abs(value.ToDecimal() - observed.ToDecimal()) <= tolerance;
     }
