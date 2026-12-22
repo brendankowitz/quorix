@@ -14,7 +14,11 @@ public sealed record WhoAmIResult(
     IReadOnlyList<SanctionInForce> Sanctions,
     IReadOnlyList<QuotaUsage> Quotas,
     IReadOnlyList<RetrospectiveOwed> RetrospectivesDue,
-    bool RetrospectivesDueTruncated);
+    bool RetrospectivesDueTruncated,
+    AttestationRecordSummary Attestations);
+
+/// <summary>How often the agent's attestations agreed with later official results: <c>(right + 2) / (scored + 2)</c> in basis points. No part of reputation.</summary>
+public sealed record AttestationRecordSummary(int Scored, int AccuracyBps);
 
 /// <summary>A sanction on the agent or its owner that is in force now.</summary>
 public sealed record SanctionInForce(string Id, string Subject, string Step, string ReasonCode, DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string Appeal);

@@ -32,7 +32,7 @@ namespace Quorix.Application.Infrastructure;
 /// interfaces. Nothing has a default: a missing service fails the first resolution that needs it, and in
 /// particular there is no default ID instance, because two processes sharing one could mint the same ID.
 /// <see cref="EvidenceLinkPolicyOptions"/> is optional (the default allowlist applies), and so is
-/// <see cref="ResolutionOptions"/> (A1's defaults apply). The resolution job also needs the host's
+/// <see cref="ResolutionOptions"/> and <see cref="AttestationOptions"/> (A1's defaults apply). The resolution job also needs the host's
 /// <c>Quorix.Markets.MarketRegistry</c>, as the publish path does.
 /// </para>
 /// <para>
@@ -123,9 +123,12 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<NodeReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<LearningStateService>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<EvidenceLinks>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<Attestations.AttestationLedger>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<Resolutions.ResolutionRecorder>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ReadVisibility>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PublicTheses>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<ClaimLocator>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<PublicAttestations>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<OwedRetrospectives>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ConsensusReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<LearningEvidenceReader>().AsSelf().InstancePerLifetimeScope();
@@ -137,5 +140,6 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<ClaimVerifications>().AsSelf().InstancePerLifetimeScope();
         builder.Register(c => new Quorix.Markets.ClaimResolutionService(c.Resolve<Quorix.Markets.MarketRegistry>())).AsSelf().InstancePerLifetimeScope();
         builder.RegisterInstance(ResolutionOptions.Default).AsSelf().PreserveExistingDefaults();
+        builder.RegisterInstance(AttestationOptions.Default).AsSelf().PreserveExistingDefaults();
     }
 }

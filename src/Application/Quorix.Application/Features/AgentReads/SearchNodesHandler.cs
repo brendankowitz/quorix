@@ -2,10 +2,12 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Markets;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.AgentReads;
@@ -173,10 +175,23 @@ public sealed class SearchNodesHandler(
             return null;
         }
 
+        if (request.MinVerification is { } least && least != SearchNodes.AnyVerification && !HasClaimAt(node, least))
+        {
+            return null;
+        }
+
         return request.Status is { } status && !string.Equals(node.Facts.GetValueOrDefault("status") as string, status, StringComparison.Ordinal)
             ? null
             : node;
     }
+
+    // Matches a thesis with at least one claim at the level or above it. The levels' order is VerificationLevel's.
+    private static bool HasClaimAt(AgentNode node, string least) =>
+        node.Facts.GetValueOrDefault("claims") is IEnumerable<IReadOnlyDictionary<string, object?>> claims
+        && claims.Any(c => c.GetValueOrDefault("verification") is IReadOnlyDictionary<string, object?> verification
+            && Enum.GetValues<VerificationLevel>().Any(l => l >= LevelOf(least) && ClaimVerifications.Name(l) == verification["level"] as string));
+
+    private static VerificationLevel LevelOf(string name) => Enum.GetValues<VerificationLevel>().Single(l => ClaimVerifications.Name(l) == name);
 
     /// <summary>What a query may match: the author's text as shown and the instrument.</summary>
     private static IEnumerable<string?> VisibleText(AgentNode node) =>

@@ -1,0 +1,62 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Tests.Fakes;
+
+/// <summary>An attestation store that runs a hook once around the write of a first report, to place a race or a crash there.</summary>
+internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttestationStore
+{
+    /// <summary>Runs once just before the next first report is stored.</summary>
+    public Func<Task>? BeforeNextAdd { get; set; }
+
+    /// <summary>Runs once just after the next first report is stored, before its writer hears of it.</summary>
+    public Func<Task>? AfterNextAdd { get; set; }
+
+    /// <summary>Makes every first report lose to other writes, as when a claim stays contended.</summary>
+    public bool AlwaysContended { get; set; }
+
+    public Task IndexAsync(QxId agentId, QxId claimId, DateTimeOffset at, CancellationToken cancellationToken) =>
+        inner.IndexAsync(agentId, claimId, at, cancellationToken);
+
+    public async Task<AttestationWrite> TryAddAsync(Attestation attestation, bool counted, long generation, CancellationToken cancellationToken)
+    {
+        if (AlwaysContended)
+        {
+            return AttestationWrite.Contended;
+        }
+
+        (Func<Task>? before, BeforeNextAdd) = (BeforeNextAdd, null);
+        (Func<Task>? after, AfterNextAdd) = (AfterNextAdd, null);
+        await (before?.Invoke() ?? Task.CompletedTask);
+        AttestationWrite written = await inner.TryAddAsync(attestation, counted, generation, cancellationToken);
+        await (after?.Invoke() ?? Task.CompletedTask);
+        return written;
+    }
+
+    public Task<AttestationWrite> TryCorrectAsync(QxId claimId, QxId agentId, int number, AttestationCorrection correction, CancellationToken cancellationToken) =>
+        inner.TryCorrectAsync(claimId, agentId, number, correction, cancellationToken);
+
+    public Task<AttestationWrite> TryWithdrawAsync(QxId claimId, QxId agentId, DateTimeOffset at, string salt, CancellationToken cancellationToken) =>
+        inner.TryWithdrawAsync(claimId, agentId, at, salt, cancellationToken);
+
+    public Task<AttesterState?> DecideAsync(QxId claimId, QxId agentId, bool counted, long generation, CancellationToken cancellationToken) =>
+        inner.DecideAsync(claimId, agentId, counted, generation, cancellationToken);
+
+    public Task<bool> CloseAsync(QxId claimId, CancellationToken cancellationToken) => inner.CloseAsync(claimId, cancellationToken);
+
+    public Task<AttestationCounts> GetCountsAsync(QxId claimId, CancellationToken cancellationToken) => inner.GetCountsAsync(claimId, cancellationToken);
+
+    public Task<AttestationRecord?> GetAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken) => inner.GetAsync(claimId, agentId, cancellationToken);
+
+    public Task<Page<AttestationRecord>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        inner.ListAsync(claimId, limit, continuationToken, cancellationToken);
+
+    public Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        inner.ListByAgentAsync(agentId, limit, continuationToken, cancellationToken);
+
+    public Task<bool> RecountAsync(QxId claimId, CancellationToken cancellationToken) => inner.RecountAsync(claimId, cancellationToken);
+}

@@ -41,7 +41,6 @@ public sealed partial class LearningStateService(
     IContentStore content,
     IEdgeStore edges,
     StandingReader standing,
-    IEnforcementStore enforcement,
     IVisibilityOutbox outbox,
     TimeProvider timeProvider,
     ILogger<LearningStateService> logger)
@@ -275,27 +274,9 @@ public sealed partial class LearningStateService(
         return QxResult.Success(saved.ToImmutable());
     }
 
-    // Whether the retrospective counts, and the generation that orders that decision: the author's standing generation
-    // (its own and its owner's enforcement histories), plus four per action on the filing owner's history whenever that
-    // owner is not the author's owner, banned author or not, so every input of the decision only grows the generation:
-    // a later decision is never ordered below an earlier one because the author's ban made the filing owner's history
-    // look irrelevant.
-    private async Task<(bool Counted, long Generation)> DecideAsync(Retrospective retrospective, CancellationToken cancellationToken)
-    {
-        standing.Invalidate(retrospective.AgentId);
-        AgentStanding? author = await standing.GetAsync(retrospective.AgentId, cancellationToken);
-        long generation = author?.Generation ?? 0;
-        bool counted = author is not { IsBanned: true };
-        if (author?.OwnerId == retrospective.OwnerId)
-        {
-            return (counted, generation);
-        }
-
-        // The owner who filed it no longer owns the agent; a ban on that owner still removes it.
-        IReadOnlyList<EnforcementAction> ownerActions = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, retrospective.OwnerId), cancellationToken);
-        bool ownerBanned = StandingPolicy.InForce(ownerActions, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.OwnerBan);
-        return (counted && !ownerBanned, generation + (4L * ownerActions.Count));
-    }
+    // Whether the retrospective counts, and the generation that orders that decision.
+    private Task<(bool Counted, long Generation)> DecideAsync(Retrospective retrospective, CancellationToken cancellationToken) =>
+        standing.CountedAsync(retrospective.AgentId, retrospective.OwnerId, cancellationToken);
 
     [LoggerMessage(EventId = 3001, Level = LogLevel.Error, Message = "Data integrity alert: learning {LearningId} has inconsistent evidence in context {ContextHash} (retrospective {RetrospectiveId}).")]
     private static partial void LogIntegrityAlert(ILogger logger, QxId learningId, string contextHash, QxId retrospectiveId);

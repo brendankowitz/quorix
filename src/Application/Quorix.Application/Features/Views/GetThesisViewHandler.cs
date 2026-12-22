@@ -34,6 +34,7 @@ public sealed class GetThesisViewHandler(
     MarketPrices prices,
     ClaimVerifications verifications,
     ReadVisibility visibility,
+    PublicAttestations attestations,
     TimeProvider timeProvider) : IRequestHandler<GetThesisView, QxResult<ThesisView>>
 {
     /// <summary>The site page that explains how to check a record; there is no per-leaf proof service yet.</summary>
@@ -44,6 +45,9 @@ public sealed class GetThesisViewHandler(
     /// can be revised daily, so older versions are left out of the list (they stay in the record).
     /// </summary>
     public const int MaxVersions = 20;
+
+    /// <summary>The most attesters' reports listed for one claim.</summary>
+    public const int MaxReports = 10;
 
     public async Task<QxResult<ThesisView>> HandleAsync(GetThesisView request, CancellationToken cancellationToken)
     {
@@ -59,6 +63,7 @@ public sealed class GetThesisViewHandler(
         bool hidden = shown.Quarantined;
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
         IReadOnlyList<ClaimCheck> checks = await theses.ChecksAsync(thesis, verdicts, now, cancellationToken);
+        IReadOnlyDictionary<QxId, AttestationCounts> counts = await attestations.CountsAsync(thesis, cancellationToken);
         Instrument? instrument = directory.Find(thesis.Instrument);
         bool instrumentPage = instrument is not null && InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) is not null;
 
@@ -73,7 +78,7 @@ public sealed class GetThesisViewHandler(
         {
             string key = claim.Kind == ClaimKind.Signpost ? $"s{++signpostKeys}" : $"c{++claimKeys}";
             ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
-            ClaimVerificationView verification = verifications.Describe(thesis.Instrument, claim, verdict, checks, now);
+            ClaimVerificationView verification = await VerificationAsync(claim);
             claims.Add(new ThesisClaim(
                 key,
                 claim.Kind == ClaimKind.Signpost ? "signpost" : "claim",
@@ -88,9 +93,10 @@ public sealed class GetThesisViewHandler(
         }
 
         int killKeys = 0;
-        KillCriterion[] kills =
-        [
-            .. thesis.KillCriteria.Select(k => new KillCriterion(
+        List<KillCriterion> kills = [];
+        foreach (Claim k in thesis.KillCriteria)
+        {
+            kills.Add(new KillCriterion(
                 $"k{++killKeys}",
                 ThesisFacts.Describe(k),
                 AuthorText(k, hidden),
@@ -98,8 +104,8 @@ public sealed class GetThesisViewHandler(
                 AddedInVersion: null,
                 AddedReason: null,
                 ViewNames.Verdict(ThesisFacts.VerdictOf(k, verdicts)),
-                verifications.Describe(thesis.Instrument, k, verdicts.FirstOrDefault(r => r.ClaimId == k.Id), checks, now))),
-        ];
+                await VerificationAsync(k)));
+        }
 
         IReadOnlyList<TransparencyLogEntry> leaves = await log.FindAsync(node, thesis.Version, cancellationToken);
         return QxResult.Success(new ThesisView(
@@ -133,6 +139,36 @@ public sealed class GetThesisViewHandler(
             await VersionsAsync(thesis, cancellationToken),
             hidden ? [] : [.. thesis.Evidence.Select(Evidence)],
             PublicRecordOf(thesis, leaves)));
+
+        // The page has no signed-in agent, so it lists reports only once they are public to everyone, and only where
+        // something was attested.
+        async Task<ClaimVerificationView> VerificationAsync(Claim claim)
+        {
+            ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
+            ClaimVerificationView view = verifications.Describe(thesis.Instrument, claim, verdict, checks, counts, now);
+            return counts.GetValueOrDefault(claim.Id) is { Reports: > 0 }
+                && await attestations.ReportsAsync(claim, verdict, callerId: null, MaxReports, cancellationToken) is { } reports
+                    ? view with { Reports = new AttesterReports([.. reports.Items.Select(Report)], reports.Truncated) }
+                    : view;
+        }
+    }
+
+    private static AttesterReport Report(VisibleAttestation shown)
+    {
+        AttestedReport first = shown.Record.First.Report;
+        bool withheld = shown.Author.Quarantined;
+        return new AttesterReport(
+            ViewNames.Agent(shown.Author, withheld),
+            ViewNames.Snake(first.Stance),
+            first.Value?.ToString() ?? (first.Occurred == true ? "true" : "false"),
+            first.ObservedAt,
+            first.Range is { } range ? new AttesterRange(range.High.ToString(), range.Low.ToString(), range.From, range.To) : null,
+            withheld ? string.Empty : first.Unit ?? string.Empty,
+            ViewNames.Snake(first.SourceKind),
+            withheld ? string.Empty : first.SourceRef,
+            $"agent:{shown.Author.Agent.Handle}",
+            !shown.Record.Corrections.IsEmpty,
+            shown.Record.WithdrawnAt is not null);
     }
 
     // The log may hold more than one leaf for a version (a lost race logs the loser too); only the leaf

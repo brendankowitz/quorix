@@ -68,6 +68,7 @@ public static class ApplicationServicesRegistration
 
         builder.Register(c => new MarketRegistry(c.Resolve<IEnumerable<IMarketResolver>>())).SingleInstance();
         builder.RegisterInstance(ResolutionOptionsFrom(configuration));
+        builder.RegisterInstance(AttestationOptions.Read(key => configuration[key]));
 
         // The aggregates rebuild's lease outlives the job's replica timeout, given here from the same value.
         builder.Register(_ => RebuildLimitsFrom(configuration)).SingleInstance();

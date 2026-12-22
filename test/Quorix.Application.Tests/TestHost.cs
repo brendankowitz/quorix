@@ -56,6 +56,8 @@ internal sealed class TestHost : IDisposable
         TrackRecords = new InMemoryTrackRecordStore(jobs);
         Directions = new InMemoryDirectionStore(jobs);
         LearningEvidence = new InMemoryLearningEvidenceStore(jobs);
+        Attestations = new HookedAttestationStore(new InMemoryAttestationStore(jobs));
+        AttestationAccuracy = new InMemoryAttestationAccuracyStore(jobs);
         Maintenance = new InMemoryMaintenanceStore(jobs);
         Feedback = new InMemoryFeedbackStore(jobs);
         OwnerCredentials = new InMemoryOwnerCredentialStore(jobs);
@@ -100,6 +102,8 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(TrackRecords).As<ITrackRecordStore>();
         builder.RegisterInstance(Directions).As<IDirectionStore>();
         builder.RegisterInstance(LearningEvidence).As<ILearningEvidenceStore>();
+        builder.RegisterInstance(Attestations).As<IAttestationStore>();
+        builder.RegisterInstance(AttestationAccuracy).As<IAttestationAccuracyStore>();
         builder.RegisterInstance(Maintenance).As<IMaintenanceStore>();
         builder.RegisterInstance(Feedback).As<IFeedbackStore>();
         builder.RegisterGeneric(typeof(NullLogger<>)).As(typeof(ILogger<>)).SingleInstance();
@@ -176,6 +180,10 @@ internal sealed class TestHost : IDisposable
     public InMemoryDirectionStore Directions { get; }
 
     public InMemoryLearningEvidenceStore LearningEvidence { get; }
+
+    public HookedAttestationStore Attestations { get; }
+
+    public InMemoryAttestationAccuracyStore AttestationAccuracy { get; }
 
     /// <summary>The maintenance switch (publishing paused) and the aggregates clearing.</summary>
     public InMemoryMaintenanceStore Maintenance { get; }
