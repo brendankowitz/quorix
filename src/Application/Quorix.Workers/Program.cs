@@ -25,7 +25,7 @@ AzureStorageOptions azureOptions = StorageRegistration.AzureOptions(builder.Conf
 builder.ConfigureContainer(new AutofacServiceProviderFactory(), container =>
 {
     container
-        .AddApplicationServices(builder.Configuration, leaseInstance: !isJob || WorkerJobs.MintsIds(jobName))
+        .AddApplicationServices(builder.Configuration, leaseInstance: !isJob)
         .AddStorage(azure, azureOptions);
     container.RegisterInstance(QueueWorkerSettings.Default(azure ? azureOptions.MaxDequeueCount : InMemoryWorkQueue<object>.DefaultMaxDequeueCount));
     container.RegisterType<JobRunner>().AsSelf().SingleInstance();

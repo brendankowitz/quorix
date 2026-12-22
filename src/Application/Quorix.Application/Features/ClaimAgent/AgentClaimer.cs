@@ -11,11 +11,10 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.ClaimAgent;
 
 /// <summary>
-/// The claim both paths share (<see cref="ClaimAgentHandler"/> for a signed-in owner with the claim token,
-/// <c>OperatorClaimAgentHandler</c> for the platform operator): refuses a banned or suspended owner, checks the
-/// ticket against the <see cref="ClaimAuthority"/>, redeems it with its audit record, reserves one of the owner's
-/// free agent slots, confirms the handle and records the owner on the agent. The caller has made sure the owner
-/// exists.
+/// The claim of an agent by a signed-in owner with the claim token (<see cref="ClaimAgentHandler"/>): refuses a
+/// banned or suspended owner, checks the token against the ticket, redeems it with its audit record, reserves one
+/// of the owner's free agent slots, confirms the handle and records the owner on the agent. The caller has made
+/// sure the owner exists.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -30,8 +29,7 @@ namespace Quorix.Application.Features.ClaimAgent;
 /// retried, even after the claim URL expired: a redemption by the same owner reads back as
 /// <see cref="ClaimRedemption.AlreadyMine"/> (the first audit record is kept), the slot reservation is keyed by
 /// agent (parallel claims of one agent use one slot, parallel claims of many agents never pass the cap), and
-/// confirming a confirmed handle is a no-op. Only a new redemption is refused once the URL expired. The
-/// operator path follows the same rules: it skips only the token comparison.
+/// confirming a confirmed handle is a no-op. Only a new redemption is refused once the URL expired.
 /// </para>
 /// <para>
 /// Trade-off: an owner at the cap who claims a new agent redeems the ticket before the slot is refused. The
@@ -51,9 +49,9 @@ public sealed class AgentClaimer(
 {
     public const int MaxUpdateAttempts = 5;
 
-    public async Task<QxResult<AgentClaimed>> ClaimAsync(QxId ownerId, QxId agentId, ClaimAuthority authority, CancellationToken cancellationToken)
+    public async Task<QxResult<AgentClaimed>> ClaimAsync(QxId ownerId, QxId agentId, string claimToken, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(authority);
+        ArgumentNullException.ThrowIfNull(claimToken);
         DateTimeOffset now = timeProvider.GetUtcNow();
 
         IReadOnlyList<EnforcementAction> ownerActions = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, ownerId), cancellationToken);
@@ -63,15 +61,15 @@ public sealed class AgentClaimer(
         }
 
         AgentClaimTicket? ticket = await claims.GetAsync(agentId, cancellationToken);
-        if (ticket is null || !Entitles(authority, ticket))
+        if (ticket is null || !ClaimTokens.Matches(ticket.TokenHash, claimToken))
         {
-            return Fail(NoPendingClaim(authority));
+            return Fail(NoPendingClaim);
         }
 
         Versioned<Agent>? agent = await agents.GetAsync(agentId, cancellationToken);
         if (agent is null)
         {
-            return Fail(NoPendingClaim(authority));
+            return Fail(NoPendingClaim);
         }
 
         // Already bound: repeating the claim completes it for its owner (repairing the owner list row), even
@@ -88,7 +86,7 @@ public sealed class AgentClaimer(
             return Fail(QxError.Conflict("This agent has already been claimed."));
         }
 
-        ClaimRedemption redemption = await claims.TryRedeemAsync(agentId, authority.Redemption(ownerId, now), cancellationToken);
+        ClaimRedemption redemption = await claims.TryRedeemAsync(agentId, AgentClaimRedemption.ByOwner(ownerId, now), cancellationToken);
         if (redemption is not (ClaimRedemption.Redeemed or ClaimRedemption.AlreadyMine))
         {
             return Fail(redemption == ClaimRedemption.Expired
@@ -131,17 +129,7 @@ public sealed class AgentClaimer(
             : throw new InvalidOperationException($"Could not record the owner of agent {agentId} after {MaxUpdateAttempts} attempts; the claim ticket is redeemed, so retrying the claim completes it.");
     }
 
-    // The operator path needs no token: the operator job is its gate. Every other rule applies to both.
-    private static bool Entitles(ClaimAuthority authority, AgentClaimTicket ticket) => authority switch
-    {
-        ClaimAuthority.ClaimToken token => ClaimTokens.Matches(ticket.TokenHash, token.Token),
-        ClaimAuthority.PlatformOperator => true,
-        _ => throw new InvalidOperationException($"Unknown claim authority {authority.GetType().Name}."),
-    };
-
-    private static QxError NoPendingClaim(ClaimAuthority authority) => QxError.NotFound(authority is ClaimAuthority.PlatformOperator
-        ? "That agent has no pending claim; check the agent ID, or ask the agent to register again."
-        : "No pending claim matches that agent and token; check the claim URL.");
+    private static QxError NoPendingClaim => QxError.NotFound("No pending claim matches that agent and token; check the claim URL.");
 
     // The agent is already this owner's. The binding update may have stopped after the profile write and
     // before the owner's list row, so an update that changes nothing rewrites that row (the store writes it

@@ -304,27 +304,6 @@ public abstract class OwnerCredentialStoreContract(IStorageFactory factory) : St
     }
 
     [Fact]
-    public async Task GivenAnOwner_WhenAChangeIsMarked_ThenOnlyThatChangeOfThatOwnerReadsItAndALaterMarkReplacesIt()
-    {
-        // Arrange
-        QxId owner = Samples.NewId();
-
-        // Act
-        DateTimeOffset? before = await Store.GetChangeAsync(owner, OwnerChange.Takeover, Ct);
-        await Store.MarkChangeAsync(owner, OwnerChange.Takeover, Now, Ct);
-        await Store.MarkChangeAsync(owner, OwnerChange.Takeover, Now.AddMinutes(3), Ct);
-        await Store.MarkChangeAsync(owner, OwnerChange.OperatorClaim, Now.AddMinutes(1), Ct);
-
-        // Assert
-        before.ShouldBeNull();
-        (await Store.GetChangeAsync(owner, OwnerChange.Takeover, Ct)).ShouldBe(Now.AddMinutes(3));
-        (await Store.GetChangeAsync(owner, OwnerChange.OperatorClaim, Ct)).ShouldBe(Now.AddMinutes(1));
-        (await Store.GetChangeAsync(Samples.NewId(), OwnerChange.Takeover, Ct)).ShouldBeNull();
-        (await Store.CountPasskeysAsync(owner, Ct)).ShouldBe(0, "a mark is not a passkey");
-        (await Store.ListSessionsAsync(owner, Ct)).ShouldBeEmpty();
-    }
-
-    [Fact]
     public async Task GivenAnOwner_WhenItsSessionGenerationIsAdvanced_ThenOnlyThatOwnerReadsTheLatestValue()
     {
         // Arrange

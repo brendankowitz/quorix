@@ -7,7 +7,11 @@ name: Deploy
 # registrationChallengeKey is not passed, so main.bicep generates a new one on every deployment: outstanding
 # search cursors then answer 410 cursor_expired and registration challenges from the last 10 minutes fail.
 # ownerDataKey comes from the production environment's OWNER_DATA_KEY secret and must never change: it seals owner
-# passkey records. Without the secret, owner sign-in stays off and the owner endpoints stay closed.
+# passkey records. Production needs it (owners claim agents only by signing in), so this workflow stops before it
+# builds anything when the secret is missing or too short. main.bicep still accepts an empty key, for deployments
+# elsewhere that run with sign-in off.
+# Before the template is deployed, the workflow retires quorix-claim-agent, the job of the removed operator claim
+# path: Bicep does not delete a resource that left the template, and the old image could still claim without a token.
 # secEdgarUserAgent comes from the SEC_EDGAR_USER_AGENT repository variable (not secret): the operator's name and a
 # contact address that SEC EDGAR's fair-access policy asks for. Without it, EDGAR stays off and fundamentals claims
 # stay unverified.
@@ -18,10 +22,13 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# One deployment at a time, and never cancel one halfway through.
+# One deployment at a time, and never cancel one halfway through. Waiting runs all keep their place (queue: max)
+# instead of the newest replacing the one before it, so a re-run for an old commit, which the job then skips, cannot
+# push the run for the tip of main out of the queue.
 concurrency:
   group: deploy-production
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -45,17 +52,64 @@ jobs:
       name: production
       url: https://quorix.markets
     steps:
+      # Only the tip of main is deployed. Re-running an older CI run, or this job of an older run, starts with that
+      # run's commit; deploying it would put old code and old infrastructure back, including resources a later
+      # commit removed, such as the operator claim job. This is the first step of the job, so every attempt checks
+      # again, and every later step runs only if it passed: a stale run ends green with a notice, having done
+      # nothing. A commit pushed meanwhile is deployed by its own run. To deploy again, run this workflow on main.
+      - name: Check the commit is the tip of main
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if ! [[ "$tip" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not read the tip of main; nothing was deployed."
+            exit 1
+          fi
+          if [ "$COMMIT" = "$tip" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Not deployed: this run is for $COMMIT, and main is now at $tip. Only the tip of main is deployed; run this workflow on main to deploy it."
+          fi
+
+      - name: Check the owner data key is set
+        if: steps.tip.outputs.current == 'true'
+        env:
+          OWNER_DATA_KEY: ${{ secrets.OWNER_DATA_KEY }}
+        run: |
+          set -euo pipefail
+          # Says only whether the key is usable; the key and its length are never printed.
+          if [ -z "$OWNER_DATA_KEY" ]; then
+            echo "::error::The production environment has no OWNER_DATA_KEY secret. Without it owner sign-in is off and nobody can claim an agent. Nothing was deployed. If this deployment has ever had a key, restore that same value: a new key locks every owner out of their passkeys. Only for a first deployment, create one (openssl rand -base64 32), keep a copy somewhere safe, and never change it."
+            exit 1
+          fi
+          # One Base64 value, as Convert.FromBase64String reads it: only space, tab, CR and LF ignored,
+          # a length that is a multiple of 4, and padding only at the end.
+          compact=$(printf '%s' "$OWNER_DATA_KEY" | tr -d ' \t\r\n')
+          if ! [[ "$compact" =~ ^[A-Za-z0-9+/]*={0,2}$ ]] || [ $(( ${#compact} % 4 )) -ne 0 ] \
+            || ! bytes=$(printf '%s' "$compact" | base64 --decode 2>/dev/null | wc -c) || [ "$bytes" -lt 32 ]; then
+            echo "::error::OWNER_DATA_KEY is not base64 of at least 32 bytes, so the API would refuse to start owner sign-in. Nothing was deployed. Do not replace a key that owners have already signed in under: restore the original value instead."
+            exit 1
+          fi
+
       - name: Checkout the commit CI tested
+        if: steps.tip.outputs.current == 'true'
         uses: actions/checkout@v5
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Set up .NET (from global.json)
+        if: steps.tip.outputs.current == 'true'
         uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
 
       - name: Azure login (OIDC)
+        if: steps.tip.outputs.current == 'true'
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -63,9 +117,11 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Registry login
+        if: steps.tip.outputs.current == 'true'
         run: az acr login --name "$REGISTRY_NAME"
 
       - name: Build and push images
+        if: steps.tip.outputs.current == 'true'
         id: images
         env:
           # MSBuild reads environment variables as properties; this avoids quoting the tag list.
@@ -82,7 +138,38 @@ jobs:
           docker push --all-tags "$REGISTRY_SERVER/quorix/web"
           echo "web=$REGISTRY_SERVER/quorix/web:$tag" >> "$GITHUB_OUTPUT"
 
+      - name: Retire the operator claim job
+        if: steps.tip.outputs.current == 'true'
+        # The workflows that started this job are gone from main, so no new execution starts. One that an older
+        # workflow run started may still be going: wait for it (the job's own limit was 5 minutes) rather than cut
+        # a claim off half-way, then delete the job. If it does not drain, stop: deploying the API next to a
+        # running tokenless claim is what this step exists to prevent.
+        env:
+          OLD_JOB: quorix-claim-agent
+        run: |
+          set -euo pipefail
+          present=$(az containerapp job list --resource-group "$RESOURCE_GROUP" --query "length([?name=='$OLD_JOB'])" --output tsv)
+          if [ "$present" = "0" ]; then
+            echo "$OLD_JOB is not there; nothing to retire."
+            exit 0
+          fi
+          for attempt in $(seq 1 48); do
+            # Anything not known to be finished counts as running; Degraded is a running state, not a finished one.
+            running=$(az containerapp job execution list --resource-group "$RESOURCE_GROUP" --name "$OLD_JOB" \
+              --query "length([?!contains(['Succeeded','Failed','Stopped'], properties.status)])" --output tsv)
+            if [ "$running" = "0" ]; then
+              az containerapp job delete --resource-group "$RESOURCE_GROUP" --name "$OLD_JOB" --yes
+              echo "$OLD_JOB had no running execution and was deleted."
+              exit 0
+            fi
+            echo "$OLD_JOB has $running execution(s) not finished (check $attempt of 48); waiting 10s"
+            sleep 10
+          done
+          echo "::error::$OLD_JOB still has executions running after 8 minutes; nothing was deployed. Stop them (az containerapp job stop) or wait, then run this workflow again."
+          exit 1
+
       - name: Deploy infrastructure and apps
+        if: steps.tip.outputs.current == 'true'
         id: deploy
         env:
           # Read from the environment, not written into the command, so the value is never in the script text.
@@ -104,8 +191,9 @@ jobs:
           echo "web=$(echo "$outputs" | sed -n 2p)" >> "$GITHUB_OUTPUT"
 
       - name: Check the worker jobs run the new image
+        if: steps.tip.outputs.current == 'true'
         run: |
-          for job in visibility-outbox resolve-claims unclaimed-agents visibility-rebuild claim-agent moderator aggregates-rebuild; do
+          for job in visibility-outbox resolve-claims unclaimed-agents visibility-rebuild moderator aggregates-rebuild; do
             image=$(az containerapp job show --resource-group "$RESOURCE_GROUP" --name "quorix-$job" \
               --query "properties.template.containers[0].image" --output tsv)
             if [ "$image" != "${{ steps.images.outputs.workers }}" ]; then
@@ -115,6 +203,7 @@ jobs:
           done
 
       - name: Smoke test
+        if: steps.tip.outputs.current == 'true'
         # Every app scales to zero, so the first request may wait for a cold start.
         run: |
           check() {

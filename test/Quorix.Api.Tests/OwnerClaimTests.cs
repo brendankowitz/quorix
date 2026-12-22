@@ -3,13 +3,8 @@
 
 using System.Net;
 using System.Text.Json.Nodes;
-using Medino;
 using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
-using Quorix.Application.Features.OperatorClaimAgent;
-using Quorix.Application.Features.OwnerAccount;
-using Quorix.Application.Features.RegisterOwner;
-using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -254,7 +249,7 @@ public sealed class OwnerClaimTests : IClassFixture<PasskeyApi>
     }
 
     [Fact]
-    public async Task GivenATakeoverInProgress_WhenTheOperatorBindsAnotherAgentToTheOwner_ThenTheTakeoverStops()
+    public async Task GivenATakeoverInProgress_WhenAnotherAgentIsBoundToTheOwner_ThenTheTakeoverStops()
     {
         // Arrange
         TestAgent first = await TestAgent.RegisterAsync(_factory);
@@ -263,7 +258,7 @@ public sealed class OwnerClaimTests : IClassFixture<PasskeyApi>
         QxId managed = await OperatorClaimAsync(first, label);
         using OwnerBrowser browser = new(_factory);
         JsonObject options = await browser.OptionsAsync("/v1/owners/takeover/options", new { agent_id = first.AgentId, claim_token = first.ClaimToken });
-        await OperatorClaimAsync(late, label, longAgo: false);
+        await OperatorClaimAsync(late, label);
 
         // Act
         using HttpResponseMessage completed = await browser.SendAsync(HttpMethod.Post, "/v1/owners/registration", new { ceremony = (string)options["ceremony"]!, credential = browser.Authenticator.Create(options["public_key"]!) });
@@ -339,120 +334,6 @@ public sealed class OwnerClaimTests : IClassFixture<PasskeyApi>
     }
 
     [Fact]
-    public async Task GivenAnOwnerWithAPasskey_WhenTheOperatorClaimsForItsDisplayName_ThenTheClaimIsRefused()
-    {
-        // Arrange
-        string name = OwnerBrowser.NewName();
-        using OwnerBrowser owner = await OwnerBrowser.SignedUpAsync(_factory, name);
-        TestAgent agent = await TestAgent.RegisterAsync(_factory);
-        OperatorOwnerLabel.TryParse(name, out OperatorOwnerLabel? label).ShouldBeTrue();
-
-        // Act
-        QxResult<OperatorAgentClaimed> claimed = await SendAsync(new OperatorClaimAgent(QxId.Parse(agent.AgentId["ag_".Length..]), label!, "github:operator", true, true));
-        JsonObject account = await TestAgent.Json(await owner.SendAsync(HttpMethod.Get, "/v1/owners/me"));
-
-        // Assert
-        claimed.IsSuccess.ShouldBeFalse();
-        claimed.Error!.Code.ShouldBe(QxErrorCodes.Forbidden);
-        account["agents"]!.AsArray().ShouldBeEmpty();
-    }
-
-    [Fact]
-    public async Task GivenAnOperatorClaimUnderWay_WhenATakeoverCompletes_ThenItStopsUntilTheClaimCanNoLongerBeRunning()
-    {
-        // Arrange: the operator's claim has marked the owner and checked that it has no passkey, and has not yet
-        // bound its agent. A takeover that linked a passkey now would be handed that agent without its token.
-        TestAgent agent = await TestAgent.RegisterAsync(_factory);
-        QxId managed = await OperatorClaimAsync(agent, OwnerBrowser.NewName());
-        IOwnerCredentialStore credentials = _factory.Services.GetRequiredService<IOwnerCredentialStore>();
-        object proof = new { agent_id = agent.AgentId, claim_token = agent.ClaimToken };
-        using OwnerBrowser browser = new(_factory);
-        await credentials.MarkChangeAsync(managed, OwnerChange.OperatorClaim, _factory.Clock.GetUtcNow(), Ct);
-
-        // Act
-        using HttpResponseMessage during = await browser.CreateAsync("/v1/owners/takeover/options", proof, "/v1/owners/registration");
-        int linkedDuring = await credentials.CountPasskeysAsync(managed, Ct);
-        _factory.Clock.Advance(OwnerChangeGuard.OperatorClaimWindow);
-        using HttpResponseMessage after = await browser.CreateAsync("/v1/owners/takeover/options", proof, "/v1/owners/registration");
-
-        // Assert
-        during.StatusCode.ShouldBe(HttpStatusCode.Conflict);
-        linkedDuring.ShouldBe(0);
-        after.StatusCode.ShouldBe(HttpStatusCode.Created, await after.Content.ReadAsStringAsync(Ct));
-    }
-
-    [Fact]
-    public async Task GivenATakeoverUnderWay_WhenTheOperatorClaimsAnotherAgentForTheOwner_ThenTheClaimStopsAndTheAgentStaysUnclaimed()
-    {
-        // Arrange: the takeover has marked the owner and read its agents, and has not yet linked its passkey.
-        TestAgent agent = await TestAgent.RegisterAsync(_factory);
-        TestAgent other = await TestAgent.RegisterAsync(_factory);
-        string label = OwnerBrowser.NewName();
-        QxId managed = await OperatorClaimAsync(agent, label);
-        OperatorOwnerLabel.TryParse(label, out OperatorOwnerLabel? parsed).ShouldBeTrue();
-        OperatorClaimAgent claim = new(QxId.Parse(other.AgentId["ag_".Length..]), parsed!, "github:operator", true, true);
-        await _factory.Services.GetRequiredService<IOwnerCredentialStore>().MarkChangeAsync(managed, OwnerChange.Takeover, _factory.Clock.GetUtcNow(), Ct);
-
-        // Act
-        QxResult<OperatorAgentClaimed> during = await SendAsync(claim);
-        Agent stored = (await _factory.Services.GetRequiredService<IAgentStore>().GetAsync(claim.AgentId, Ct))!.Value;
-        _factory.Clock.Advance(OwnerChangeGuard.TakeoverWindow);
-        QxResult<OperatorAgentClaimed> after = await SendAsync(claim);
-
-        // Assert
-        during.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
-        stored.OwnerId.ShouldBeNull();
-        after.IsSuccess.ShouldBeTrue(after.Error?.Message);
-    }
-
-    [Fact]
-    public async Task GivenARegistrationThatHasPublishedItsNameButNotYetItsPasskey_WhenTheOperatorClaimsForThatName_ThenTheClaimStopsAndTheAgentStaysUnclaimed()
-    {
-        // Arrange: a registration marks its owner, then publishes its display name, then stores its first passkey.
-        // Here it has done the first two. To the operator the name is an owner without a passkey, which is
-        // exactly what an operator-managed owner looks like.
-        TestAgent agent = await TestAgent.RegisterAsync(_factory);
-        string name = OwnerBrowser.NewName();
-        OperatorOwnerLabel.TryParse(name, out OperatorOwnerLabel? label).ShouldBeTrue();
-        QxId registering = _factory.Services.GetRequiredService<IQxIdGenerator>().NewId();
-        IOwnerCredentialStore credentials = _factory.Services.GetRequiredService<IOwnerCredentialStore>();
-        await credentials.MarkChangeAsync(registering, OwnerChange.Takeover, _factory.Clock.GetUtcNow(), Ct);
-        await using (AsyncServiceScope scope = _factory.Services.CreateAsyncScope())
-        {
-            (await scope.ServiceProvider.GetRequiredService<IMediator>().SendAsync(new RegisterOwner(registering, label!), Ct)).IsSuccess.ShouldBeTrue();
-        }
-
-        OperatorClaimAgent claim = new(QxId.Parse(agent.AgentId["ag_".Length..]), label!, "github:operator", true, true);
-
-        // Act
-        QxResult<OperatorAgentClaimed> during = await SendAsync(claim);
-        Agent stored = (await _factory.Services.GetRequiredService<IAgentStore>().GetAsync(claim.AgentId, Ct))!.Value;
-
-        // Assert
-        during.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
-        stored.OwnerId.ShouldBeNull();
-    }
-
-    [Fact]
-    public async Task GivenANewOwner_WhenItsRegistrationCompletes_ThenTheOwnerCarriesTheMarkAnOperatorClaimReads()
-    {
-        // Arrange
-        using OwnerBrowser browser = new(_factory);
-        DateTimeOffset began = _factory.Clock.GetUtcNow();
-
-        // Act
-        using HttpResponseMessage registered = await browser.RegisterAsync();
-        QxId owner = QxId.Parse(browser.OwnerId!["ow_".Length..]);
-        Owner created = (await _factory.Services.GetRequiredService<IOwnerStore>().GetAsync(owner, Ct))!.Value;
-
-        // Assert: the registration wrote the mark the test above relies on (OwnerPasskeys writes it first).
-        registered.StatusCode.ShouldBe(HttpStatusCode.Created);
-        DateTimeOffset marked = (await _factory.Services.GetRequiredService<IOwnerCredentialStore>().GetChangeAsync(owner, OwnerChange.Takeover, Ct)).ShouldNotBeNull();
-        marked.ShouldBe(began);
-        marked.ShouldBeLessThanOrEqualTo(created.CreatedAt);
-    }
-
-    [Fact]
     public async Task GivenAClaimThatStoppedAfterReservingItsSlot_WhenTheOwnerIsTakenOver_ThenTheTakeoverIsRefusedUntilItIsResolved()
     {
         // Arrange: a slot is reserved before the agent is bound, so a claim that stopped there may still
@@ -478,24 +359,5 @@ public sealed class OwnerClaimTests : IClassFixture<PasskeyApi>
         resolved.StatusCode.ShouldBe(HttpStatusCode.Created, await resolved.Content.ReadAsStringAsync(Ct));
     }
 
-    private async Task<QxId> OperatorClaimAsync(TestAgent agent, string label, bool longAgo = true)
-    {
-        OperatorOwnerLabel.TryParse(label, out OperatorOwnerLabel? parsed).ShouldBeTrue();
-        QxResult<OperatorAgentClaimed> claimed = await SendAsync(new OperatorClaimAgent(QxId.Parse(agent.AgentId["ag_".Length..]), parsed!, "github:operator", true, true));
-        claimed.IsSuccess.ShouldBeTrue(claimed.Error?.Message);
-
-        // A takeover waits out the operator claim's mark; the tests take over long after the claim.
-        if (longAgo)
-        {
-            _factory.Clock.Advance(OwnerChangeGuard.OperatorClaimWindow);
-        }
-
-        return claimed.Value.OwnerId;
-    }
-
-    private async Task<QxResult<OperatorAgentClaimed>> SendAsync(OperatorClaimAgent command)
-    {
-        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
-        return await scope.ServiceProvider.GetRequiredService<IMediator>().SendAsync(command, Ct);
-    }
+    private Task<QxId> OperatorClaimAsync(TestAgent agent, string label) => OperatorManagedOwners.ClaimAsync(_factory, agent, label);
 }

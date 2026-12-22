@@ -22,7 +22,7 @@ public static class ApplicationServicesRegistration
 {
     /// <param name="builder">The container.</param>
     /// <param name="configuration">The host's configuration.</param>
-    /// <param name="leaseInstance">True for the queue workers (the replay mints IDs) and for a job that mints IDs (<see cref="Jobs.WorkerJobs.MintsIds"/>); false for the other jobs.</param>
+    /// <param name="leaseInstance">True for the queue workers (the replay mints IDs); false for jobs, which mint none.</param>
     public static ContainerBuilder AddApplicationServices(this ContainerBuilder builder, IConfiguration configuration, bool leaseInstance)
     {
         builder.RegisterModule<ApplicationModule>();
@@ -51,13 +51,12 @@ public static class ApplicationServicesRegistration
                 : throw new InvalidOperationException("Rules:CurrentVersion is not configured; the API and the workers must be given the same value."),
         }).SingleInstance();
 
-        // Read when first needed: only the operator's claim job uses it (the free-agent cap). The API is given the
-        // same Onboarding:ClaimPage, and both use the default cap, so the operator path enforces the owner path's limit.
+        // Read when first needed, by application services that name the claim page. The API is given the same value.
         builder.Register(_ => new OnboardingOptions
         {
             ClaimPage = Uri.TryCreate(configuration["Onboarding:ClaimPage"], UriKind.Absolute, out Uri? page)
                 ? page
-                : throw new InvalidOperationException("Onboarding:ClaimPage is not configured; the claim job needs the same value as the API."),
+                : throw new InvalidOperationException("Onboarding:ClaimPage is not configured; the workers need the same value as the API."),
         }).SingleInstance();
 
         // The markets and their free sources (Amendment A1), as the API builds them; only the resolve-claims job calls

@@ -11,7 +11,7 @@ namespace Quorix.Workers.Jobs;
 /// <summary>
 /// The jobs <c>quorix-workers job &lt;name&gt; [arguments]</c> runs, each once per invocation and bounded per run.
 /// The scheduled ones run as Container Apps Jobs on a cron schedule; the others are started by an operator.
-/// <see cref="ClaimAgent"/> and <see cref="Moderator"/> send their own requests (<see cref="ClaimAgentJob"/>, <see cref="ModeratorJob"/>); the rest send one that reports a <see cref="JobRun"/>.
+/// <see cref="Moderator"/> sends its own request (<see cref="ModeratorJob"/>); the rest send one that reports a <see cref="JobRun"/>.
 /// </summary>
 public static class WorkerJobs
 {
@@ -42,22 +42,16 @@ public static class WorkerJobs
     /// </summary>
     public const string AggregatesRebuild = "aggregates-rebuild";
 
-    /// <summary>Claims an agent for an operator-managed owner while owner sign-in is not built (operator; see <see cref="ClaimAgentJob"/>).</summary>
-    public const string ClaimAgent = "claim-agent";
-
     /// <summary>Assigns or revokes the moderator role of an owner account (operator; see <see cref="ModeratorJob"/>).</summary>
     public const string Moderator = "moderator";
 
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, ClaimAgent, Moderator];
-
-    /// <summary>True for a job that mints IDs, so its process must lease an ID-generator instance first.</summary>
-    public static bool MintsIds(string name) => name == ClaimAgent;
+        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, Moderator];
 
     /// <summary>
     /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
-    /// one of these. <see cref="ClaimAgent"/> and <see cref="Moderator"/> are not parsed here.
+    /// one of these. <see cref="Moderator"/> is not parsed here.
     /// </summary>
     public static IRequest<QxResult<JobRun>>? Parse(string name, IReadOnlyList<string> arguments, out string? usage)
     {
@@ -79,7 +73,7 @@ public static class WorkerJobs
         if (request is null)
         {
             usage = $"Usage: quorix-workers job <{string.Join('|', Names)}> [arguments]; {VisibilityRecompute} takes one agent or owner node reference, "
-                + $"{ClaimAgent} takes its flags ({ClaimAgentJob.Usage}), {Moderator} takes its flags ({ModeratorJob.Usage}), and the others take none.";
+                + $"{Moderator} takes its flags ({ModeratorJob.Usage}), and the others take none.";
         }
 
         return request;

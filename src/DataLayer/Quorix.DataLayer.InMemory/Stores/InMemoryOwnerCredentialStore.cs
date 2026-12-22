@@ -218,21 +218,4 @@ public sealed class InMemoryOwnerCredentialStore(InMemoryDatabase database) : IO
             return Task.CompletedTask;
         }
     }
-
-    public Task MarkChangeAsync(QxId ownerId, OwnerChange change, DateTimeOffset at, CancellationToken cancellationToken)
-    {
-        lock (_db.Gate)
-        {
-            _db.OwnerChanges[(ownerId, change)] = at;
-            return Task.CompletedTask;
-        }
-    }
-
-    public Task<DateTimeOffset?> GetChangeAsync(QxId ownerId, OwnerChange change, CancellationToken cancellationToken)
-    {
-        lock (_db.Gate)
-        {
-            return Task.FromResult(_db.OwnerChanges.TryGetValue((ownerId, change), out DateTimeOffset at) ? at : (DateTimeOffset?)null);
-        }
-    }
 }

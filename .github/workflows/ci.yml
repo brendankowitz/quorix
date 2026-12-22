@@ -141,9 +141,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      # The claim issue parser (claim-on-label.yml) decides what a maintainer's approval claims; feedback.jq
-      # (feedback-sync.yml) reads Feedback rows as the Azure CLI prints them and writes the public issue body.
-      - name: Run the claim issue parser and feedback sync tests
+      # feedback.jq (feedback-sync.yml) reads Feedback rows as the Azure CLI prints them and writes the public issue body.
+      - name: Run the feedback sync tests
         run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 
   infra:

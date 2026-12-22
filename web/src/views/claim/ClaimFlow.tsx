@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import card from "@/components/ui/Card.module.css";
 import { claimProofFromPaste, claimTokenFromFragment, createOwnerApi, describeFailure, OwnerApiError, type ClaimPreview, type ClaimProof, type OwnerAccount } from "@/lib/owner/ownerApi";
 import styles from "./ClaimView.module.css";
-import { IssuePath } from "./IssuePath";
+import { NoSignIn } from "./NoSignIn";
 
 type Stage =
   | { readonly kind: "loading" }
@@ -60,8 +60,8 @@ export function ClaimFlow({ agentId, apiOrigin }: { readonly agentId: string; re
       setStage({ kind: "no-token" });
       // Without a token nothing can be previewed, but the preview endpoint still says whether owners can sign in
       // here: it answers `not_configured` before it looks at the token, and refuses an empty one otherwise. (The
-      // account endpoint cannot tell: signed out and switched off are both 401.) Where owners cannot sign in, the
-      // way to claim is the operator's issue form, which needs the agent ID and no token.
+      // account endpoint cannot tell: signed out and switched off are both 401.) Where owners cannot sign in,
+      // opening the whole URL would not help either, so the page says that instead.
       api?.previewClaim(agentId, "").catch((error: unknown) => {
         if (error instanceof OwnerApiError && error.code === "not_configured") {
           setStage({ kind: "unavailable" });
@@ -105,7 +105,7 @@ export function ClaimFlow({ agentId, apiOrigin }: { readonly agentId: string; re
     );
   }
   if (stage.kind === "unavailable") {
-    return <IssuePath agentId={agentId} />;
+    return <NoSignIn sample={false} />;
   }
   if (stage.kind === "failed") {
     return (
