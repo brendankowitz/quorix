@@ -15,9 +15,12 @@ public enum AttestationWrite
     /// <summary>An official result closed the claim before this report; nothing was written.</summary>
     Closed = 3,
 
-    /// <summary>The agent has no report on the claim to withdraw.</summary>
+    /// <summary>What the write follows is not stored: the agent has no report on the claim, or no correction before this one; nothing was written.</summary>
     NotFound = 4,
 
     /// <summary>Other writes to the claim kept winning; nothing was written and the caller may send it again.</summary>
     Contended = 5,
+
+    /// <summary>The agent withdrew its report, which takes no corrections since; nothing was written.</summary>
+    Withdrawn = 6,
 }

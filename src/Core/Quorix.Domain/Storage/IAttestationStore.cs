@@ -27,8 +27,9 @@ public interface IAttestationStore
     Task<AttestationWrite> TryAddAsync(Attestation attestation, bool counted, long generation, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Stores correction <paramref name="number"/> (from 1) of the agent's report, insert-if-absent. The caller has read
-    /// the history and sends the number after its last.
+    /// Stores correction <paramref name="number"/> (from 1) of the agent's report, insert-if-absent, in one step with the
+    /// check that the report and every earlier correction are stored (<see cref="AttestationWrite.NotFound"/>) and that
+    /// it is not withdrawn (<see cref="AttestationWrite.Withdrawn"/>): no correction ever follows a withdrawal.
     /// </summary>
     Task<AttestationWrite> TryCorrectAsync(QxId claimId, QxId agentId, int number, AttestationCorrection correction, CancellationToken cancellationToken);
 

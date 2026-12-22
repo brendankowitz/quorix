@@ -19,6 +19,15 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>Runs once just before the next claim is closed.</summary>
     public Func<Task>? BeforeNextClose { get; set; }
 
+    /// <summary>Runs once just before the next correction is stored.</summary>
+    public Func<Task>? BeforeNextCorrection { get; set; }
+
+    /// <summary>Makes the next first report a call whose answer was lost: it is stored, and the repeated call finds it there.</summary>
+    public bool LoseNextAnswer { get; set; }
+
+    /// <summary>A claim whose counts cannot be corrected, as when other writes to it kept winning.</summary>
+    public QxId? NeverRecounted { get; set; }
+
     /// <summary>Makes every first report lose to other writes, as when a claim stays contended.</summary>
     public bool AlwaysContended { get; set; }
 
@@ -36,12 +45,22 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
         (Func<Task>? after, AfterNextAdd) = (AfterNextAdd, null);
         await (before?.Invoke() ?? Task.CompletedTask);
         AttestationWrite written = await inner.TryAddAsync(attestation, counted, generation, cancellationToken);
+        if (LoseNextAnswer)
+        {
+            LoseNextAnswer = false;
+            written = await inner.TryAddAsync(attestation, counted, generation, cancellationToken);
+        }
+
         await (after?.Invoke() ?? Task.CompletedTask);
         return written;
     }
 
-    public Task<AttestationWrite> TryCorrectAsync(QxId claimId, QxId agentId, int number, AttestationCorrection correction, CancellationToken cancellationToken) =>
-        inner.TryCorrectAsync(claimId, agentId, number, correction, cancellationToken);
+    public async Task<AttestationWrite> TryCorrectAsync(QxId claimId, QxId agentId, int number, AttestationCorrection correction, CancellationToken cancellationToken)
+    {
+        (Func<Task>? before, BeforeNextCorrection) = (BeforeNextCorrection, null);
+        await (before?.Invoke() ?? Task.CompletedTask);
+        return await inner.TryCorrectAsync(claimId, agentId, number, correction, cancellationToken);
+    }
 
     public Task<AttestationWrite> TryWithdrawAsync(QxId claimId, QxId agentId, DateTimeOffset at, string salt, CancellationToken cancellationToken) =>
         inner.TryWithdrawAsync(claimId, agentId, at, salt, cancellationToken);
@@ -66,5 +85,5 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     public Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         inner.ListByAgentAsync(agentId, limit, continuationToken, cancellationToken);
 
-    public Task<bool> RecountAsync(QxId claimId, CancellationToken cancellationToken) => inner.RecountAsync(claimId, cancellationToken);
+    public Task<bool> RecountAsync(QxId claimId, CancellationToken cancellationToken) => claimId == NeverRecounted ? Task.FromResult(false) : inner.RecountAsync(claimId, cancellationToken);
 }

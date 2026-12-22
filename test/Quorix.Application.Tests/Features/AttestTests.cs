@@ -2,11 +2,13 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Autofac;
+using Quorix.Application.Attestations;
 using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.Jobs;
+using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
@@ -106,6 +108,8 @@ public sealed class AttestTests
         (AttestationInput Report, string Path)[] refused =
         [
             (good with { ObservedAt = s.Claim.By.AddMinutes(-1) }, "observed_at"),
+            (good with { ObservedAt = s.Claim.By.AddTicks(1) }, "observed_at"),
+            (good with { ObservedAt = s.Claim.By.AddTicks(-1) }, "observed_at"),
             (good with { ObservedAt = s.Claim.By.AddMinutes(1) }, "observed_at"),
             (good with { ObservedAt = now.AddMinutes(1), RetrievedAt = now.AddMinutes(1) }, "observed_at"),
             (good with { RetrievedAt = now.AddMinutes(1) }, "source.retrieved_at"),
@@ -168,6 +172,10 @@ public sealed class AttestTests
             (Report(AttestationStance.Confirm, "71", "71", "68", published.AddDays(-1), by), "range.from"),
             (Report(AttestationStance.Confirm, "71", "71", "68", published, by.AddMinutes(1)), "range.to"),
             (Report(AttestationStance.Confirm, "71", "71", "68", by, published), "range.from"),
+            (Report(AttestationStance.Confirm, "71", "71", "68", published.AddTicks(-1), by), "range.from"),
+            (Report(AttestationStance.Confirm, "71", "71", "68", published, by.AddTicks(1)), "range.to"),
+            (Report(AttestationStance.Dispute, "69", "69.5", "68", published.AddTicks(1), by), "range"),
+            (Report(AttestationStance.Dispute, "69", "69.5", "68", published, by.AddTicks(-1)), "range"),
             (Report(AttestationStance.Confirm, "72", "71", "68", published, by), "observed_value"),
             (Report(AttestationStance.Confirm, "71", "71", "68", published, by) with { ObservedAt = by.AddMinutes(1) }, "observed_at"),
             (Report(AttestationStance.Confirm, "71", "71", "68", published, by) with { RetrievedAt = by.AddMinutes(-1) }, "source.retrieved_at"),
@@ -182,6 +190,41 @@ public sealed class AttestTests
         await s.AttesterAsync(Report(AttestationStance.Dispute, "69", "70", "68", published, by));
 
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(1, 1, 2, false));
+    }
+
+    [Theory]
+    [InlineData("70", "71", "69", true)]
+    [InlineData("70", "70", "69", true)]
+    [InlineData("70", "71", "70", true)]
+    [InlineData("70.5", "71", "69", false)]
+    [InlineData("69.5", "69.9", "69", false)]
+    public async Task GivenATouchClaimOfAnExactValue_WhenAttesting_ThenOnlyAValueObservedEqualToItReachedIt(string value, string high, string low, bool reached)
+    {
+        TestHost host = new();
+        ClaimInput touch = TestHost.MetricClaim(host.Today.AddDays(10)) with { Test = ClaimTest.Touch, Op = ComparisonOp.Eq };
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: touch);
+        (QxId agent, _) = await host.SeedAgentAsync();
+        AttestationInput report = s.Confirming(value) with { Range = new AttestationRangeInput(high, low, s.Thesis.PublishedAt, s.Claim.By) };
+
+        QxResult<AttestationRecorded> refused = await s.AttestAsync(agent, report with { Stance = reached ? AttestationStance.Dispute : AttestationStance.Confirm });
+        QxResult<AttestationRecorded> stored = await s.AttestAsync(agent, report with { Stance = reached ? AttestationStance.Confirm : AttestationStance.Dispute });
+
+        refused.Error.ShouldNotBeNull().Details.ShouldHaveSingleItem().Path.ShouldBe("stance");
+        stored.IsSuccess.ShouldBeTrue(stored.Error?.ToString());
+        MetricObservation[] observed = [.. new[] { value, high, low }.Select(v => new MetricObservation(s.Claim.By, MetricValue.FromDecimal(decimal.Parse(v, System.Globalization.CultureInfo.InvariantCulture))))];
+        ClaimEvaluator.Evaluate(s.Claim, observed, s.Claim.By).ShouldBe(reached ? Verdict.Supported : Verdict.Rejected, "the evaluator decides the same from these values");
+    }
+
+    [Fact]
+    public async Task GivenAnUnknownAction_WhenSent_ThenItIsRefusedRatherThanReadAsAnAttest()
+    {
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.Host.SeedAgentAsync();
+
+        QxResult<AttestationRecorded> result = await s.SendAsync(agent, (AttestAction)9, s.Confirming());
+
+        result.Error.ShouldNotBeNull().Details.ShouldHaveSingleItem().Path.ShouldBe("action");
+        (await s.CountsAsync()).ShouldBe(AttestationCounts.None);
     }
 
     [Fact]
@@ -365,6 +408,73 @@ public sealed class AttestTests
 
         result.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
         (await s.CountsAsync()).ShouldBe(AttestationCounts.None);
+        await ShouldBeDiscardedUnloggedAsync(s, 0);
+    }
+
+    // The log follows the store: a write that lost or was refused leaves no leaf, now or when its message is replayed.
+
+    [Fact]
+    public async Task GivenAReportCorrectionAndWithdrawal_WhenStored_ThenEachHasOneLeafOfItsStoredHash()
+    {
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        await s.SendAsync(agent, AttestAction.Correct, s.Confirming("71.5"));
+        await s.SendAsync(agent, AttestAction.Correct, s.Confirming("71.5"));
+        await s.SendAsync(agent, AttestAction.Withdraw);
+
+        AttestationRecord stored = (await s.Host.Attestations.GetAsync(s.Claim.Id, agent, Ct))!;
+        Leaves(s).ShouldBe([
+            AttestationEntries.Hash(stored.First),
+            AttestationEntries.Hash(agent, stored.Corrections.ShouldHaveSingleItem()),
+            AttestationEntries.Hash(agent, stored.Withdrawal.ShouldNotBeNull()),
+        ]);
+        s.Host.Log.All.Where(e => e.Node == s.ClaimNode).ShouldAllBe(e => e.Version == null);
+    }
+
+    [Fact]
+    public async Task GivenAWithdrawalDuringACorrection_WhenTheCorrectionArrives_ThenItIsRefusedAndNotLogged()
+    {
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        s.Host.Attestations.BeforeNextCorrection = () => s.SendAsync(agent, AttestAction.Withdraw);
+
+        QxResult<AttestationRecorded> corrected = await s.SendAsync(agent, AttestAction.Correct, s.Confirming("71.5"));
+
+        corrected.Error!.Message.ShouldContain("withdrew");
+        (await s.Host.Attestations.GetAsync(s.Claim.Id, agent, Ct))!.Corrections.ShouldBeEmpty();
+        Leaves(s).Count.ShouldBe(2, "the report and the withdrawal");
+        await ShouldBeDiscardedUnloggedAsync(s, 1);
+    }
+
+    [Theory]
+    [InlineData("71.5", true)]
+    [InlineData("71.6", false)]
+    public async Task GivenTwoCorrectionsAtOnce_WhenTheSecondArrives_ThenOnlyAnEqualOneIsAnsweredAsStoredAndTheLoserIsNotLogged(string first, bool equal)
+    {
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        s.Host.Attestations.BeforeNextCorrection = () => s.SendAsync(agent, AttestAction.Correct, s.Confirming(first));
+
+        QxResult<AttestationRecorded> second = await s.SendAsync(agent, AttestAction.Correct, s.Confirming("71.5"));
+
+        second.IsSuccess.ShouldBe(equal);
+        (second.Error?.Code ?? QxErrorCodes.Conflict).ShouldBe(QxErrorCodes.Conflict);
+        (second.IsSuccess && second.Value.Created).ShouldBeFalse();
+        (await s.Host.Attestations.GetAsync(s.Claim.Id, agent, Ct))!.Corrections.ShouldHaveSingleItem();
+        await ShouldBeDiscardedUnloggedAsync(s, 1);
+    }
+
+    [Fact]
+    public async Task GivenAStoreCallWhoseAnswerWasLost_WhenItsRepeatFindsTheReport_ThenTheReportIsAnsweredAsCreatedAndLogged()
+    {
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.Host.SeedAgentAsync();
+        s.Host.Attestations.LoseNextAnswer = true;
+
+        QxResult<AttestationRecorded> result = await s.AttestAsync(agent);
+
+        result.Value.Created.ShouldBeTrue();
+        Leaves(s).ShouldBe([AttestationEntries.Hash((await s.Host.Attestations.GetAsync(s.Claim.Id, agent, Ct))!.First)]);
     }
 
     [Fact]
@@ -404,6 +514,7 @@ public sealed class AttestTests
 
         result.IsSuccess.ShouldBe(reportFirst);
         AttestationAccuracy accuracy = await s.Host.AttestationAccuracy.GetAsync(agent, Ct);
+        Leaves(s).Count.ShouldBe(reportFirst ? 1 : 0, "a refused report is not logged");
         accuracy.ShouldBe(reportFirst ? new AttestationAccuracy(1, 1) : AttestationAccuracy.None);
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(reportFirst ? 1 : 0, 0, reportFirst ? 1 : 0, true));
     }
@@ -628,6 +739,69 @@ public sealed class AttestTests
         (await host.AttestationAccuracy.GetAsync(right, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
         (await host.AttestationAccuracy.GetAsync(wrong, Ct)).ShouldBe(new AttestationAccuracy(1, 0));
         (await host.AttestationAccuracy.GetAsync(banned, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
+    }
+
+    [Fact]
+    public async Task GivenAClaimWhoseCountsCannotBeCorrected_WhenTheAggregatesAreRebuilt_ThenOnlyThatClaimIsLeftAndTheRunFinishes()
+    {
+        TestHost host = new();
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: [TestHost.MetricClaim(host.Today.AddDays(10)), TestHost.MetricClaim(host.Today.AddDays(10))]);
+        Claim second = s.Thesis.Claims[1];
+        (QxId agent, _) = await s.AttesterAsync();
+        (await host.SendAsync(new Attest(agent, second.Id, AttestAction.Attest, s.Confirming()))).IsSuccess.ShouldBeTrue();
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await host.RecordResolutionAsync(s.Resolution(Verdict.Supported, 71.25m) with { ClaimId = second.Id }, Ct);
+        await s.SweepAsync();
+        ResolutionTally tally = await host.TrackRecords.GetAgentAsync(s.Thesis.AgentId, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        host.Attestations.NeverRecounted = s.Claim.Id;
+
+        QxResult<JobRun> result = await host.SendAsync(new RebuildAggregates());
+
+        result.Value.Finished.ShouldBeTrue();
+        (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(2, 2), "the claim after the contended one was rebuilt");
+        (await host.TrackRecords.GetAgentAsync(s.Thesis.AgentId, Ct)).ShouldBe(tally);
+        (await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct)).Supported.ShouldBe(2, "the thesis's listing was reconciled too");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAnAttesterThatMovedOwner_WhenItsStandingIsRecomputed_ThenTheOwnerItFiledUnderDecidesWhetherItCounts(bool formerOwnerBanned)
+    {
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, QxId former) = await s.AttesterAsync();
+        await s.Host.MoveAgentAsync(agent);
+        if (formerOwnerBanned)
+        {
+            await s.Host.ApplySanctionAsync(Ban(NodeType.Owner, former));
+        }
+
+        await s.Host.SendAsync(new QueueVisibilityRecompute(new NodeRef(NodeType.Agent, agent)));
+        await s.Host.DrainVisibilityAsync();
+
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(formerOwnerBanned ? 0 : 1, 0, 1, false));
+    }
+
+    private static List<ContentHash> Leaves(AttestationScenario s) => [.. s.Host.Log.All.Where(e => e.Node == s.ClaimNode).Select(e => e.Hash)];
+
+    // Every message of the claim replayed once nothing can still land: the given number lost to what is stored, or never
+    // landed, and no replay adds a leaf.
+    private static async Task ShouldBeDiscardedUnloggedAsync(AttestationScenario s, int stored)
+    {
+        List<ContentHash> leaves = Leaves(s);
+        AcceptedWrite[] messages = [.. s.Host.Accepted.Enqueued.Select(e => e.Message).Where(m => m.Node == s.ClaimNode)];
+        s.Host.Time.Advance(ReplayAcceptedWriteHandler.AbandonAfter);
+        List<ReplayOutcome> outcomes = [];
+        foreach (AcceptedWrite message in messages)
+        {
+            outcomes.Add((await s.Host.SendAsync(new ReplayAcceptedWrite(message))).Value);
+        }
+
+        outcomes.Count(o => o == ReplayOutcome.Discarded).ShouldBe(1);
+        outcomes.Count(o => o == ReplayOutcome.Completed).ShouldBe(leaves.Count);
+        leaves.Count.ShouldBeGreaterThanOrEqualTo(stored);
+        Leaves(s).ShouldBe(leaves);
     }
 
     private static SanctionDecision Ban(NodeType type, QxId id) =>

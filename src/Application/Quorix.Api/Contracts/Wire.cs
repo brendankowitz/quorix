@@ -240,6 +240,12 @@ public sealed class Wire
         return new WriteResponse(receipt.Node.ToString(), receipt.Version, receipt.Hash.Value, receipt.AcceptedAt, receipt.Replayed, [.. receipt.Children.Select(c => c.ToString())]);
     }
 
+    public static AttestationResponse Response(AttestationRecorded recorded)
+    {
+        ArgumentNullException.ThrowIfNull(recorded);
+        return new AttestationResponse(recorded.Claim.ToString(), recorded.Action, recorded.Created, recorded.AttestedAt, recorded.Corrections, recorded.WithdrawnAt);
+    }
+
     /// <summary>The report of an attestation; null for a withdrawal, which takes none.</summary>
     public AttestationInput? Attestation(AttestRequest request)
     {

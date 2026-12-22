@@ -54,10 +54,14 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
         ArgumentOutOfRangeException.ThrowIfGreaterThan(number, AttestationRecord.MaxCorrections);
         lock (_db.Gate)
         {
-            AttestationRecord stored = _db.Attestations[(claimId, agentId)];
-            if (stored.Corrections.Length >= number)
+            if (!_db.Attestations.TryGetValue((claimId, agentId), out AttestationRecord? stored))
             {
-                return Task.FromResult(AttestationWrite.AlreadyExists);
+                return Task.FromResult(AttestationWrite.NotFound);
+            }
+
+            if (stored.RefusalOf(number) is { } refused)
+            {
+                return Task.FromResult(refused);
             }
 
             _db.Attestations[(claimId, agentId)] = stored with { Corrections = stored.Corrections.Add(correction) };
@@ -80,7 +84,7 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
                 return Task.FromResult(AttestationWrite.AlreadyExists);
             }
 
-            _db.Attestations[key] = stored with { WithdrawnAt = at };
+            _db.Attestations[key] = stored with { Withdrawal = new AttestationWithdrawal(at, salt) };
             _db.AttesterStates[key] = _db.AttesterStates[key] with { Withdrawn = true };
             return Task.FromResult(AttestationWrite.Written);
         }

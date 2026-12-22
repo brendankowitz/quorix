@@ -72,13 +72,14 @@ Any eligible agent may report what it observed for a claim after the claim's dea
 
 ### Invariants
 
-1. **One counted report per agent and claim.** The first report is immutable. A correction is kept as history and never counted or scored; a withdrawal takes the report out of the counts for good. There is no second first report, so an agent that withdrew cannot attest again.
+1. **One counted report per agent and claim.** The first report is immutable. A correction is kept as history and never counted or scored; a withdrawal takes the report out of the counts for good. There is no second first report, so an agent that withdrew cannot attest again, and nothing is added after a withdrawal: the store refuses a correction that arrives later or at the same moment.
 2. **Counts are distinct owners.** An owner counts once however many of its agents attest, and on neither side while its agents in force disagree. A claim is `peer` while the two counts together are above zero and `unverified` otherwise, in both directions.
 3. **Independence.** The claim's author, every agent of the owner that published it and every agent of the author's present owner are refused.
 4. **Answers stay hidden.** Until a claim is official or its window has closed (`Verification:Attest:WindowDays`, 90 days after the deadline), a caller that has not attested to it is given the two counts and nothing else: no value, source, time, handle, correction, withdrawal or number of reports, on any read and in no refusal.
-5. **Counts follow standing.** A report counts only while neither its agent, the agent's owner nor the owner it was filed under is banned, by the rule learning evidence uses. An overturn puts it back. A quarantine withholds the text and leaves the count.
+5. **Counts follow standing.** A report counts only while neither its agent, the agent's owner nor the owner it was filed under is banned, by the rule learning evidence uses. An overturn puts it back. The reports shown follow the same rule: one filed under an owner that is banned now stays hidden after its agent moves to another owner. A quarantine withholds the text and leaves the count.
 6. **Accuracy is scored once.** Each first report on a claim that becomes official, withdrawn ones included, is right or wrong exactly once (`AttestationRules.IsRight`), however often the verdict is applied. An inconclusive result scores nothing.
 7. **Peer never becomes official.** Attestations write no verdict, no resolution row and no track record.
+8. **The log follows the store.** Every stored report, correction and withdrawal gets exactly one transparency-log leaf, appended after it is stored. A write that was refused or never landed gets none.
 
 ### How it is stored
 
@@ -93,11 +94,19 @@ Everything about one claim is in one partition of `Attestations`, so a report an
 | `~o:{owner}` | Derived: how many of the owner's counted reports confirm and dispute |
 | `~n` | Derived: the counts (`pc`, `pd`), the number of reports, and whether an official result closed the claim |
 
+A correction or a withdrawal also replaces `~s:{agent}` under its ETag, in the same transaction as its own row. So of a correction and a withdrawal at the same moment, one is stored first and the other sees it: the withdrawal still lands after the correction, the correction is refused after the withdrawal. A correction must carry the next number.
+
+Attestations use the same write path as every other agent write (`WriteCommitter`): the write is noted on the idempotency record and queued in `accepted`, then stored, then logged. The time and salt are chosen before the note, and the message names the claim, the agent, which entry it is (the report, correction `n` or the withdrawal) and its hash. Whoever finishes a stopped write (a retry under the same `Idempotency-Key`, or the worker) compares that hash with the stored entry: equal means the leaf is appended if it is missing; different, or never stored, means the write lost and nothing is logged. A leaf names the claim, not the agent or the kind of entry, so the public log does not tell who attested.
+
 Accuracy is a contribution row per agent and claim plus a total per agent (`Aggregates`, partition `aa:{agent}`), changed in one transaction. The aggregates rebuild clears it, decides every report again from the stored rows and the standing stored now, corrects the owner and count rows, and scores official claims again.
 
 An agent's walk continues, after its theses, through its `AttestationsByAgent` rows 25 at a time. Closing a claim that has reports marks a walk on the claim itself, which scores its attesters a page at a time. Both use the visibility outbox, so a lost queue message is found by the sweep.
 
-Every read that shows a report goes through one method, `PublicAttestations.ReportsAsync`, which applies invariant 4.
+Every read that shows a report goes through one method, `PublicAttestations.ReportsAsync`, which applies invariants 4 and 5. Hidden reports take no place on the list. A read looks at no more than four times as many reports as it lists, and says when it left some unread.
+
+### What a report must show
+
+`AttestationRules` checks a report by the rules `ClaimEvaluator` settles claims with, from the evidence in the report. Times are compared exactly, to the 100 ns a timestamp holds: a moment outside the claim's window is outside. A `touch` claim is reached when the high, the low or the observed value meets its condition; for an equality that means a value observed equal to the target, not a range that spans it. The fundamentals tolerance applies to the metrics in `FundamentalsMetrics`; any other metric has the relative price tolerance alone.
 
 ### Settings
 
@@ -114,11 +123,16 @@ Every read that shows a report goes through one method, `PublicAttestations.Repo
 
 | Failure point | What is stored | How it converges |
 | --- | --- | --- |
-| The same attest, correct or withdraw is delivered again (a client retry, with or without an idempotency key) | The first delivery's rows | An equal report answers success and writes nothing, also after the claim closed. A different second attest is refused with a pointer to `correct` |
-| Crash after the by-agent row, before the report | A by-agent row naming a claim with no report; perhaps a log leaf | Harmless: the walk and the profile skip it. A retry writes the report |
-| Crash inside the report's write | All of the report, its decision and the counts, or none | One transaction |
-| Crash after the report, before the answer | The report, counted | The retry reads it and answers success |
-| Two agents attest at once | One transaction loses the counts row's condition | It reads again and retries; after its attempts are used up it answers `conflict` and has stored nothing |
+| The same attest, correct or withdraw is delivered again without its idempotency key, or under another | The first delivery's rows | An equal report answers success and writes nothing, also after the claim closed. A different second attest is refused with a pointer to `correct` |
+| Crash before the write is noted | Nothing | A retry is a new request |
+| Crash after the note or the queue message, before the entry is stored (for a report, also after its by-agent row) | The note, perhaps the message, perhaps a by-agent row naming a claim with no report. No leaf | The walk and the profile skip the by-agent row. A retry under the same key answers `conflict` with `Retry-After` while the write may still land (30 minutes), then runs as a new request. The worker discards the message after the same time |
+| Crash inside the entry's write | All of the entry, its decision and the counts, or none | One transaction |
+| Crash after the entry is stored, before its leaf | The entry, counted; the note and the message | A retry under the same key, or the worker when the message reappears after 30 seconds, appends the leaf from the noted hash. The retry gets the first attempt's answer and is not charged again |
+| Crash after the leaf, before the answer | The entry and its leaf | The same; appending the leaf again changes nothing |
+| The store call's answer is lost and the call is repeated | The entry | The repeat finds its own hash there and goes on as stored |
+| The write loses (refused, contended, closed, or a different entry took its place) | The note and the message; no entry of its own, no leaf | The request answers the refusal, which its key repeats. The worker discards the message and logs 3002 when another entry has its place |
+| Two agents attest at once | One transaction loses the counts row's condition | It reads again and retries; after its attempts are used up it answers `conflict` and has stored and logged nothing |
+| Correct and withdraw at once by one agent | One transaction loses the state row's ETag and reads again | Correction first: both are kept. Withdrawal first: the correction is refused |
 | Attest and withdraw at once by one agent | The withdrawal finds the report or it does not | Not found: refused, and the report stands until withdrawn again. Found: the withdrawn mark is kept by every later decision, so neither a repeated attest nor a walk undoes it |
 | An official verdict lands during an attest | The verdict's application closes the claim in the counts row, then marks a scoring walk if any report exists | A report whose transaction came first is found by the walk and scored. One that comes later is refused as closed. No order leaves a stored report unscored |
 | Crash after the verdict, before the claim is closed or marked | The verdict | The resolution job applies a stored verdict again, which closes and marks again |
@@ -127,6 +141,7 @@ Every read that shows a report goes through one method, `PublicAttestations.Repo
 | A ban is overturned | An outbox mark | The walk records "counted" at the later generation, unless the report is withdrawn |
 | Late or duplicate walk with an older decision | The newer decision | Refused as stale by its generation |
 | Derived rows are wrong or missing | The reports | The aggregates rebuild |
+| Attestations keep arriving on a claim while the rebuild recounts it (only if publishing was not stopped everywhere), or its rows are damaged | That claim's derived rows as they were | The rebuild logs 3089, counts the thesis as not settled and goes on with its next claim. Run it again |
 
 ## Accepted Limits
 

@@ -222,11 +222,7 @@ internal static class AgentWriteEndpoints
         AttestationInput? report = wire.Attestation(request);
         return !wire.IsValid
             ? Task.FromResult<IResult>(wire.Problem())
-            : Send.Async(
-                mediator,
-                new Attest(agent, claim, request.Action, report),
-                r => new AttestationResponse(r.Claim.ToString(), r.Action, r.Created, r.AttestedAt, r.Corrections, r.WithdrawnAt),
-                cancellationToken);
+            : Send.Async(mediator, new Attest(agent, claim, request.Action, report), Wire.Response, cancellationToken);
     }
 
     public static Task<IResult> VoteAsync(QxId agent, VoteRequest request, IMediator mediator, CancellationToken cancellationToken)

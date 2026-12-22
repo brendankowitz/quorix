@@ -104,8 +104,77 @@ public abstract class AttestationStoreContract(IStorageFactory factory) : Storag
         AttestationRecord stored = (await Storage.Attestations.GetAsync(first.ClaimId, first.AgentId, Ct)).ShouldNotBeNull();
         stored.First.ShouldBe(first);
         stored.Corrections.ShouldBe([one, two]);
-        stored.WithdrawnAt.ShouldBe(At.AddHours(3));
+        stored.Withdrawal.ShouldBe(new AttestationWithdrawal(At.AddHours(3), "s3"));
         (await Storage.Attestations.TryWithdrawAsync(first.ClaimId, Samples.NewId(), At, "s", Ct)).ShouldBe(AttestationWrite.NotFound);
+    }
+
+    [Fact]
+    public async Task GivenAWithdrawnReport_WhenACorrectionArrives_ThenItIsRefusedAndNothingIsStored()
+    {
+        // Arrange
+        Attestation first = Report(Samples.NewId(), Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
+        AttestationCorrection one = new(first.Report with { SourceRef = "one" }, At.AddHours(1), "s1");
+        await Storage.Attestations.TryAddAsync(first, true, 1, Ct);
+        await Storage.Attestations.TryCorrectAsync(first.ClaimId, first.AgentId, 1, one, Ct);
+        await Storage.Attestations.TryWithdrawAsync(first.ClaimId, first.AgentId, At.AddHours(2), "s2", Ct);
+
+        // Act
+        AttestationWrite late = await Storage.Attestations.TryCorrectAsync(first.ClaimId, first.AgentId, 2, one with { Salt = "s3" }, Ct);
+        AttestationWrite repeated = await Storage.Attestations.TryCorrectAsync(first.ClaimId, first.AgentId, 1, one, Ct);
+
+        // Assert: a correction stored before the withdrawal still answers as stored.
+        (late, repeated).ShouldBe((AttestationWrite.Withdrawn, AttestationWrite.AlreadyExists));
+        AttestationRecord stored = (await Storage.Attestations.GetAsync(first.ClaimId, first.AgentId, Ct)).ShouldNotBeNull();
+        stored.Corrections.ShouldBe([one]);
+        stored.WithdrawnAt.ShouldBe(At.AddHours(2));
+        (await CountsAsync(first.ClaimId)).ShouldBe(new AttestationCounts(0, 0, 1, false));
+    }
+
+    [Fact]
+    public async Task GivenACorrectionBeyondTheNextOneOrOfNoReport_WhenStored_ThenItIsRefusedAndTheNextOneStillFits()
+    {
+        // Arrange
+        Attestation first = Report(Samples.NewId(), Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
+        AttestationCorrection correction = new(first.Report with { SourceRef = "corrected" }, At.AddHours(1), "s1");
+        AttestationWrite unreported = await Storage.Attestations.TryCorrectAsync(first.ClaimId, first.AgentId, 1, correction, Ct);
+        AttestationRecord? orphan = await Storage.Attestations.GetAsync(first.ClaimId, first.AgentId, Ct);
+        await Storage.Attestations.TryAddAsync(first, true, 1, Ct);
+
+        // Act
+        AttestationWrite second = await Storage.Attestations.TryCorrectAsync(first.ClaimId, first.AgentId, 2, correction, Ct);
+        AttestationWrite third = await Storage.Attestations.TryCorrectAsync(first.ClaimId, first.AgentId, 3, correction, Ct);
+        AttestationRecord unchanged = (await Storage.Attestations.GetAsync(first.ClaimId, first.AgentId, Ct)).ShouldNotBeNull();
+        AttestationWrite next = await Storage.Attestations.TryCorrectAsync(first.ClaimId, first.AgentId, 1, correction, Ct);
+
+        // Assert
+        (unreported, second, third, next).ShouldBe((AttestationWrite.NotFound, AttestationWrite.NotFound, AttestationWrite.NotFound, AttestationWrite.Written));
+        orphan.ShouldBeNull();
+        unchanged.Corrections.ShouldBeEmpty();
+        (await Storage.Attestations.GetAsync(first.ClaimId, first.AgentId, Ct)).ShouldNotBeNull().Corrections.ShouldBe([correction]);
+        (await CountsAsync(first.ClaimId)).ShouldBe(new AttestationCounts(1, 0, 1, false));
+    }
+
+    [Fact]
+    public async Task GivenACorrectionAndAWithdrawalAtTheSameMoment_WhenBothAreDone_ThenTheHistoryHoldsExactlyWhatWasWritten()
+    {
+        for (int i = 0; i < 20; i++)
+        {
+            // Arrange
+            Attestation first = Report(Samples.NewId(), Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
+            await Storage.Attestations.TryAddAsync(first, true, 1, Ct);
+
+            // Act
+            Task<AttestationWrite> correcting = Task.Run(() => Storage.Attestations.TryCorrectAsync(first.ClaimId, first.AgentId, 1, new AttestationCorrection(first.Report, At.AddHours(1), "s1"), Ct), Ct);
+            Task<AttestationWrite> withdrawing = Task.Run(() => Storage.Attestations.TryWithdrawAsync(first.ClaimId, first.AgentId, At.AddHours(1), "s2", Ct), Ct);
+            AttestationWrite corrected = await correcting;
+
+            // Assert
+            (await withdrawing).ShouldBe(AttestationWrite.Written);
+            corrected.ShouldBeOneOf(AttestationWrite.Written, AttestationWrite.Withdrawn);
+            AttestationRecord stored = (await Storage.Attestations.GetAsync(first.ClaimId, first.AgentId, Ct)).ShouldNotBeNull();
+            stored.Corrections.Length.ShouldBe(corrected == AttestationWrite.Written ? 1 : 0);
+            (await CountsAsync(first.ClaimId)).ShouldBe(new AttestationCounts(0, 0, 1, false));
+        }
     }
 
     [Fact]

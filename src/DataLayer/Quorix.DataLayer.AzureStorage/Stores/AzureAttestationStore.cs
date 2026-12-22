@@ -75,9 +75,36 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         ArgumentNullException.ThrowIfNull(correction);
         ArgumentOutOfRangeException.ThrowIfLessThan(number, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(number, AttestationRecord.MaxCorrections);
-        TableEntity row = new(StorageKeys.ObjectPartition(claimId), CorrectionRow(agentId, number)) { ["at"] = Values.Ticks(correction.CorrectedAt), ["sl"] = correction.Salt };
+        string partition = StorageKeys.ObjectPartition(claimId);
+        TableEntity row = new(partition, CorrectionRow(agentId, number)) { ["at"] = Values.Ticks(correction.CorrectedAt), ["sl"] = correction.Salt };
         Write(row, correction.Report);
-        return await Claims.TryAddAsync(row.Pruned(), cancellationToken) is null ? AttestationWrite.AlreadyExists : AttestationWrite.Written;
+        row.Pruned();
+        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            // The state row is read before the history and rewritten unchanged with the correction: a withdrawal replaces
+            // that row, so one stored after the history was read fails this transaction, and the next round finds it.
+            Derived read = await ReadAsync(partition, agentId, cancellationToken);
+            if (await GetAsync(claimId, agentId, cancellationToken) is not { } history)
+            {
+                return AttestationWrite.NotFound;
+            }
+
+            if (history.RefusalOf(number) is { } refusal)
+            {
+                return refusal;
+            }
+
+            // A lost state row comes back undecided, below every generation, so the rebuild's decision replaces it.
+            AttesterState state = read.State ?? new AttesterState(history.First.OwnerId, history.First.Report.Stance, false, -1, false);
+            if (await SubmitAsync(read, state, row, newReport: false, cancellationToken))
+            {
+                return AttestationWrite.Written;
+            }
+
+            await BackOffAsync(attempt, cancellationToken);
+        }
+
+        return AttestationWrite.Contended;
     }
 
     public async Task<AttestationWrite> TryWithdrawAsync(QxId claimId, QxId agentId, DateTimeOffset at, string salt, CancellationToken cancellationToken)
@@ -358,7 +385,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
                 .Select(r => new AttestationCorrection(ToReport(r), Values.Time(r, "at"), Values.String(r, "sl"))),
         ];
         TableEntity? withdrawal = rows.Find(r => r.RowKey == WithdrawalRow(agentId));
-        return new AttestationRecord(report, corrections, withdrawal is null ? null : Values.Time(withdrawal, "at"));
+        return new AttestationRecord(report, corrections, withdrawal is null ? null : new AttestationWithdrawal(Values.Time(withdrawal, "at"), Values.String(withdrawal, "sl")));
     }
 
     private static TableEntity ToRow(string partition, QxId agentId, AttesterState s) => new TableEntity(partition, StatePrefix + agentId)

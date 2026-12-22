@@ -6,10 +6,12 @@ using System.Text.Json;
 using Medino;
 using Quorix.Api.Contracts;
 using Quorix.Api.Errors;
+using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Idempotency;
@@ -99,7 +101,7 @@ internal static class IdempotentRequests
     /// <summary>
     /// Resumes the write an earlier attempt under this key committed to, instead of running the request
     /// again with new IDs: the replay finishes a write whose home row landed (publish, projections, log)
-    /// and the response is its receipt. Null when the earlier write can never land (abandoned or lost a
+    /// and the response is its receipt, or for an attestation the answer its first attempt would have had. Null when the earlier write can never land (abandoned or lost a
     /// version race), and the request should run afresh.
     /// </summary>
     private static async Task<IdempotentOutcome?> ResumeAsync(IServiceProvider services, IdempotencyJournal journal, IdempotentWrite earlier, TimeProvider timeProvider, CancellationToken cancellationToken)
@@ -126,9 +128,7 @@ internal static class IdempotentRequests
         switch (replay.Value)
         {
             case ReplayOutcome.Completed:
-                AcceptedWrite accepted = earlier.Accepted;
-                WriteReceipt receipt = new(accepted.Node, accepted.Version, accepted.Hash, accepted.AcceptedAt, Replayed: true) { Children = earlier.Children };
-                RenderedResponse response = await RenderedResponse.RenderAsync(TypedResults.Json(Wire.Response(receipt), statusCode: StatusCodes.Status201Created), services, CancellationToken.None);
+                RenderedResponse response = await RenderedResponse.RenderAsync(await AnswerAsync(services, earlier, cancellationToken), services, CancellationToken.None);
                 await CompleteAsync(journal, response.ToRecorded(), timeProvider);
                 return new IdempotentOutcome.Executed(response);
 
@@ -147,6 +147,21 @@ internal static class IdempotentRequests
 
                 return null;
         }
+    }
+
+    // What the first attempt would have answered: a receipt, or the attester's own attestation as that write left it.
+    private static async Task<IResult> AnswerAsync(IServiceProvider services, IdempotentWrite earlier, CancellationToken cancellationToken)
+    {
+        AcceptedWrite accepted = earlier.Accepted;
+        if (accepted.Attestation is { } attestation)
+        {
+            AttestationRecord history = await services.GetRequiredService<IAttestationStore>().GetAsync(accepted.Node.Id, attestation.AgentId, cancellationToken)
+                ?? throw new InvalidOperationException($"The replayed attestation to {accepted.Node} is not stored.");
+            return TypedResults.Ok(Wire.Response(AttestationRecorded.Stored(history, attestation.Entry)));
+        }
+
+        WriteReceipt receipt = new(accepted.Node, accepted.Version, accepted.Hash, accepted.AcceptedAt, Replayed: true) { Children = earlier.Children };
+        return TypedResults.Json(Wire.Response(receipt), statusCode: StatusCodes.Status201Created);
     }
 
     /// <summary>

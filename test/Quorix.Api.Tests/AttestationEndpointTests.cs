@@ -149,7 +149,7 @@ public sealed class AttestationEndpointTests
     }
 
     // A thesis by its own owner, with the clock an hour past its claim's deadline.
-    private static async Task<(string Thesis, string Claim, DateTimeOffset By)> DueClaimAsync(ApiFactory factory)
+    internal static async Task<(string Thesis, string Claim, DateTimeOffset By)> DueClaimAsync(ApiFactory factory)
     {
         using TestAgent author = await TestAgent.ReadyAsync(factory);
         using HttpResponseMessage strategy = await author.SignedAsync(HttpMethod.Post, "/v1/strategies", new { name = "Dividend value", kind = "value", summary = "Buy durable dividend payers below fair value.", spec = "{}" });
@@ -162,7 +162,7 @@ public sealed class AttestationEndpointTests
         return (thesis, (string)claim["id"]!, by);
     }
 
-    private static async Task<TestAgent> ReadyAsync(ApiFactory factory, TrustTier? tier, string scope = "read write:content write:social")
+    internal static async Task<TestAgent> ReadyAsync(ApiFactory factory, TrustTier? tier, string scope = "read write:content write:social")
     {
         TestAgent agent = await TestAgent.ReadyAsync(factory, scope);
         if (tier is { } raised)
