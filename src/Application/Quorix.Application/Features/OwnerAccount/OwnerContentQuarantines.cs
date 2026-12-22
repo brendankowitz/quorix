@@ -72,7 +72,21 @@ public sealed class OwnerContentQuarantines(
             shown.Add(listing);
         }
 
-        return (shown, examined);
+        if (shown.Count < PageSize)
+        {
+            return (shown, examined);
+        }
+
+        foreach (AgentScan scan in scans)
+        {
+            await scan.EnsureAsync(quarantines, notBefore, after, cancellationToken);
+            if (scan.Current is not null)
+            {
+                return (shown, examined);
+            }
+        }
+
+        return (shown, null);
     }
 
     private async Task<ContentQuarantineListing?> TryListAsync(Agent agent, ContentQuarantinePointer pointer, DateTimeOffset now, CancellationToken cancellationToken)
@@ -83,9 +97,10 @@ public sealed class OwnerContentQuarantines(
         }
 
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, pointer.Subject, cancellationToken);
-        if (ContentQuarantineLinks.Current(history, pointer.ActionId) is not { } current
+        if (ContentQuarantineLinks.Original(history, pointer.ActionId) is not { } original
+            || ContentQuarantineLinks.Current(history, pointer.ActionId) is not { } current
             || current.Step != SanctionStep.ContentQuarantine
-            || ContentQuarantineLinks.WasWithdrawn(current, now)
+            || ContentQuarantineLinks.WasWithdrawn(original, current)
             || now - current.StartsAt > SanctionPolicy.AppealWindow)
         {
             return null;
@@ -103,8 +118,7 @@ public sealed class OwnerContentQuarantines(
             textVisible);
     }
 
-    private static bool Newer(ContentQuarantinePointer left, ContentQuarantinePointer right) =>
-        left.StartsAt > right.StartsAt || (left.StartsAt == right.StartsAt && left.ActionId > right.ActionId);
+    private static bool Newer(ContentQuarantinePointer left, ContentQuarantinePointer right) => left.ActionId > right.ActionId;
 
     private sealed class AgentScan(Agent agent)
     {

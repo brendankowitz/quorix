@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Autofac;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Appeals;
 using Quorix.Application.Features.Jobs;
@@ -478,6 +479,126 @@ public sealed class ContentQuarantineAppealTests
     }
 
     [Fact]
+    public async Task GivenManyThesisVersions_WhenAModeratorOpensTheQuarantine_ThenTheVersionIsFoundWithoutReadingEveryVersion()
+    {
+        using TestHost host = new();
+        (QxId agentId, _, NodeRef thesis, _) = await PublishQuarantinedAsync(host);
+        VersionRef strategy = (await host.Theses.GetAsync(thesis.Id, 1, TestContext.Current.CancellationToken))!.Strategy;
+        for (int i = 0; i < 15; i++)
+        {
+            host.Time.Advance(TimeSpan.FromDays(1));
+            QxResult<WriteReceipt> revised = await host.SendAsync(new Quorix.Application.Features.UpdateThesis.ReviseThesis(
+                agentId, thesis.Id, TestHost.Ko, host.Thesis(strategy) with { Summary = $"Volume recovery should lift margins over the next quarter, revision {i}." }));
+            revised.IsSuccess.ShouldBeTrue(revised.Error?.ToString());
+        }
+
+        int before = host.Theses.VersionReads;
+        QuarantinedContent content = (await host.SendAsync(new GetQuarantinedContent(thesis, (await host.Enforcement.ListAsync(thesis, 10, null, TestContext.Current.CancellationToken)).Items.Single(a => a.Supersedes is null).Id))).Value;
+
+        content.Version.ShouldBe(1);
+        content.AllVersions.ShouldBeFalse();
+        content.Texts.ShouldContain(text => text.Text.Text == Unsure);
+        (host.Theses.VersionReads - before).ShouldBeLessThan(16);
+    }
+
+    [Fact]
+    public async Task GivenAQuarantineWhoseStartMatchesNoVersion_WhenAModeratorOpensIt_ThenOnlyTheNewestFiveVersionsAreShown()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt published = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = "Version 1 summary." }))).Value;
+        for (int version = 2; version <= 7; version++)
+        {
+            host.Time.Advance(TimeSpan.FromDays(1));
+            QxResult<WriteReceipt> revised = await host.SendAsync(new Quorix.Application.Features.UpdateThesis.ReviseThesis(
+                agentId, published.Node.Id, TestHost.Ko, host.Thesis(strategy) with { Summary = $"Version {version} summary." }));
+            revised.IsSuccess.ShouldBeTrue(revised.Error?.ToString());
+        }
+
+        DateTimeOffset unmatched = host.Time.GetUtcNow().AddTicks(1);
+        EnforcementAction quarantine = new(TestHost.NewId(), published.Node, SanctionStep.ContentQuarantine, "spam", [published.Node], DecisionMaker.Automated, [], unmatched, unmatched.AddDays(7), AppealState.None, null);
+        await host.Enforcement.AppendAsync(quarantine, TestContext.Current.CancellationToken);
+
+        QuarantinedContent content = (await host.SendAsync(new GetQuarantinedContent(published.Node, quarantine.Id))).Value;
+
+        content.AllVersions.ShouldBeTrue();
+        content.Texts.ShouldContain(text => text.Field == "v7.summary" && text.Text.Text == "Version 7 summary.");
+        content.Texts.ShouldContain(text => text.Field == "v3.summary");
+        content.Texts.ShouldNotContain(text => text.Field.StartsWith("v2.", StringComparison.Ordinal) || text.Field.StartsWith("v1.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenAnAppealRequestedBeforeWithdrawal_WhenTheOwnerAndAModeratorAct_ThenTheQuarantineIsHiddenAndTheDecisionConflicts()
+    {
+        using TestHost host = new();
+        (_, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId));
+        await using (ILifetimeScope scope = host.Root.BeginLifetimeScope())
+        {
+            await scope.Resolve<Quorix.Application.Enforcement.EnforcementService>().WithdrawAsync(thesis, actionId, TestContext.Current.CancellationToken);
+        }
+
+        (await host.SendAsync(new GetOwnerAccount(ownerId))).Value.ContentQuarantines.ShouldBeEmpty();
+        (await host.SendAsync(new DecideAppeal(TestHost.NewId(), thesis, actionId, Overturn: false))).Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        (await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId))).Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+    }
+
+    [Fact]
+    public async Task GivenExactlyTwentyQuarantines_WhenTheOwnerReadsTheAccount_ThenNoOlderPageIsOffered()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        for (int i = 0; i < 20; i++)
+        {
+            await QuarantineListedAsync(host, agentId, ownerId);
+        }
+
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+
+        account.ContentQuarantines.Length.ShouldBe(20);
+        account.MoreContentQuarantines.ShouldBeFalse();
+        account.ContentQuarantinesAfter.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenTwoAgentsWhoseStartTimesAndActionIdsDisagree_WhenTheOwnerPagesTheList_ThenTheHigherActionIdIsNotLost()
+    {
+        using TestHost host = new();
+        (QxId firstAgent, QxId ownerId) = await host.SeedAgentAsync();
+        (QxId secondAgent, _) = await host.SeedAgentAsync(ownerId: ownerId);
+        List<QxId> published = [];
+        for (int i = 0; i < 19; i++)
+        {
+            published.Add(await QuarantineListedAsync(host, firstAgent, ownerId));
+        }
+
+        host.Time.Advance(TimeSpan.FromMilliseconds(1));
+        QxId lowerId = await QuarantineListedAsync(host, firstAgent, ownerId, host.Time.GetUtcNow().AddHours(1));
+        host.Time.Advance(TimeSpan.FromMilliseconds(1));
+        QxId higherId = await QuarantineListedAsync(host, secondAgent, ownerId, host.Time.GetUtcNow());
+        published.Add(lowerId);
+        published.Add(higherId);
+        host.Time.Advance(TimeSpan.FromMilliseconds(1));
+        published.Add(await QuarantineListedAsync(host, firstAgent, ownerId));
+
+        List<QxId> seen = [];
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+        seen.AddRange(account.ContentQuarantines.Select(row => row.ActionId));
+        QxId? after = account.ContentQuarantinesAfter;
+        while (after is { } cursor)
+        {
+            OwnerContentQuarantinePage page = (await host.SendAsync(new GetOwnerContentQuarantines(ownerId, cursor))).Value;
+            seen.AddRange(page.Items.Select(row => row.ActionId));
+            after = page.NextAfter;
+        }
+
+        seen.Distinct().Count().ShouldBe(published.Count);
+        seen.ShouldContain(higherId);
+        seen.ShouldContain(lowerId);
+    }
+
+    [Fact]
     public async Task GivenARevisedThesis_WhenTheOwnerAppeals_ThenOnlyTheLatestVersionIsRead()
     {
         using TestHost host = new();
@@ -503,7 +624,10 @@ public sealed class ContentQuarantineAppealTests
         return content.Value;
     }
 
-    private static async Task<QxId> QuarantineListedAsync(TestHost host, QxId agentId, QxId ownerId)
+    private static Task<QxId> QuarantineListedAsync(TestHost host, QxId agentId, QxId ownerId) =>
+        QuarantineListedAsync(host, agentId, ownerId, pointerStartsAt: null);
+
+    private static async Task<QxId> QuarantineListedAsync(TestHost host, QxId agentId, QxId ownerId, DateTimeOffset? pointerStartsAt)
     {
         host.Time.Advance(TimeSpan.FromMilliseconds(1));
         Thesis thesis = new(
@@ -512,7 +636,7 @@ public sealed class ContentQuarantineAppealTests
         await host.Theses.PublishAsync(thesis, ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
         NodeRef subject = new(NodeType.Thesis, thesis.Id);
         EnforcementAction quarantine = await host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
-        await host.ContentQuarantines.TryAddAsync(new ContentQuarantinePointer(agentId, quarantine.Id, subject, quarantine.StartsAt), TestContext.Current.CancellationToken);
+        await host.ContentQuarantines.TryAddAsync(new ContentQuarantinePointer(agentId, quarantine.Id, subject, pointerStartsAt ?? quarantine.StartsAt), TestContext.Current.CancellationToken);
         return quarantine.Id;
     }
 

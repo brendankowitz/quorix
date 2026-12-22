@@ -16,7 +16,7 @@ public sealed record ShownField(string Field, string Text);
 /// <summary>The text of the write that caused a content quarantine.</summary>
 /// <param name="AgentId">The author.</param>
 /// <param name="Version">The version shown, or null when the node has no versions or every version is shown.</param>
-/// <param name="AllVersions">True when the quarantined version could not be identified.</param>
+/// <param name="AllVersions">True when the quarantined version could not be identified and the newest versions are shown.</param>
 /// <param name="Fields">Every free-text field, labelled.</param>
 public sealed record ShownContent(QxId AgentId, int? Version, bool AllVersions, IReadOnlyList<ShownField> Fields);
 
@@ -44,8 +44,9 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
     }
 
     /// <summary>
-    /// The free text of the version whose publish time is <paramref name="startsAt"/>. When that version
-    /// cannot be identified, every version is returned. This is the moderator view; ownership checks use <see cref="ReadAsync"/>.
+    /// The free text of the version whose publish time is <paramref name="startsAt"/>. Publish times rise
+    /// with the version number, so the match is a binary search. When that version cannot be identified,
+    /// the newest five versions are returned. This is the moderator view; ownership checks use <see cref="ReadAsync"/>.
     /// </summary>
     public async Task<ShownContent?> ReadShownAsync(NodeRef node, DateTimeOffset startsAt, CancellationToken cancellationToken)
     {
@@ -75,33 +76,43 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
         CancellationToken cancellationToken)
         where T : class
     {
-        List<T> versions = [];
-        for (int version = 1; version <= latest; version++)
+        int low = 1;
+        int high = latest;
+        while (low <= high)
         {
-            if (await load(version) is { } stored)
+            int mid = low + ((high - low) / 2);
+            if (await load(mid) is not { } stored)
             {
-                versions.Add(stored);
+                break;
+            }
+
+            DateTimeOffset published = PublishedAt(stored);
+            if (published == startsAt)
+            {
+                return new ShownContent(agentId, VersionOf(stored), false, fields(stored, null));
+            }
+
+            if (published < startsAt)
+            {
+                low = mid + 1;
+            }
+            else
+            {
+                high = mid - 1;
             }
         }
 
-        if (versions.Count == 0)
+        List<ShownField> newest = [];
+        int first = Math.Max(1, latest - 4);
+        for (int version = first; version <= latest; version++)
         {
-            return null;
+            if (await load(version) is { } stored)
+            {
+                newest.AddRange(fields(stored, $"v{VersionOf(stored)}."));
+            }
         }
 
-        List<T> matched = [.. versions.Where(version => PublishedAt(version) == startsAt)];
-        if (matched.Count == 1)
-        {
-            return new ShownContent(agentId, VersionOf(matched[0]), false, fields(matched[0], null));
-        }
-
-        List<ShownField> all = [];
-        foreach (T version in versions)
-        {
-            all.AddRange(fields(version, $"v{VersionOf(version)}."));
-        }
-
-        return new ShownContent(agentId, null, true, all);
+        return newest.Count == 0 ? null : new ShownContent(agentId, null, true, newest);
     }
 
     private static int VersionOf<T>(T node) => node switch

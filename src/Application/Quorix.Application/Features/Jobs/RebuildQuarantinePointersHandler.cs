@@ -94,7 +94,7 @@ public sealed partial class RebuildQuarantinePointersHandler(
         }
 
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, action.Subject, cancellationToken);
-        if (ContentQuarantineLinks.Current(history, action.Id) is not { } current || ContentQuarantineLinks.WasWithdrawn(current, now))
+        if (ContentQuarantineLinks.Current(history, action.Id) is not { } current || ContentQuarantineLinks.WasWithdrawn(action, current))
         {
             return false;
         }

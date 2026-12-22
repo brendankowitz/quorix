@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Collections.Immutable;
+using Quorix.Application.Appeals;
 using Quorix.Application.Configuration;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
@@ -259,6 +260,11 @@ public sealed class EnforcementService(
             return QxResult.Failure<EnforcementAction>(QxError.NotFound("No sanction with that ID is recorded against that subject."));
         }
 
+        if (await WithdrawnAsync(subject, actionId, current, cancellationToken))
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.Conflict("This quarantine was withdrawn because its write did not land. It cannot be appealed."));
+        }
+
         DateTimeOffset now = timeProvider.GetUtcNow();
         if (current.Step < SanctionStep.ContentQuarantine)
         {
@@ -306,6 +312,11 @@ public sealed class EnforcementService(
         if (current is null)
         {
             return QxResult.Failure<EnforcementAction>(QxError.NotFound("No sanction with that ID is recorded against that subject."));
+        }
+
+        if (await WithdrawnAsync(subject, actionId, current, cancellationToken))
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.Conflict("This quarantine was withdrawn because its write did not land. It cannot be decided."));
         }
 
         if (current.Appeal is AppealState.Overturned or AppealState.Upheld)
@@ -547,6 +558,17 @@ public sealed class EnforcementService(
             ? QxResult.Failure<EnforcementAction>(QxError.DataIntegrity(
                 $"The successor of enforcement action {current.Id} is reserved as {appended.Winner.Id}, but a different action is stored under that ID; operators must investigate."))
             : QxResult.Success(appended.Winner);
+    }
+
+    private async Task<bool> WithdrawnAsync(NodeRef subject, QxId actionId, EnforcementAction current, CancellationToken cancellationToken)
+    {
+        if (current.Step != SanctionStep.ContentQuarantine)
+        {
+            return false;
+        }
+
+        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
+        return ContentQuarantineLinks.Original(history, actionId) is { } original && ContentQuarantineLinks.WasWithdrawn(original, current);
     }
 
     // Follows the supersedes chain from actionId to its latest link, so appeals act on the current state.

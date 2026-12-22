@@ -231,10 +231,12 @@ function AppealForm({
           }
           void onDecide(subject.trim(), actionId.trim(), decision === "overturn").then((ok) => {
             if (ok) {
+              request.current += 1;
               setSubject("");
               setActionId("");
               setDecision("");
               setShown(null);
+              setShowProblem(null);
             }
           });
         }}
@@ -294,17 +296,17 @@ function AppealForm({
               const askedSubject = subject.trim();
               const askedAction = actionId.trim();
               void onShow(askedSubject, askedAction).then(
-                (content) => {
-                  if (request.current === asked) {
-                    setShown(content);
-                  }
-                },
-                (error: unknown) => {
-                  if (request.current === asked) {
-                    setShown(null);
-                    setShowProblem(describeFailure(error));
-                  }
-                },
+              (content) => {
+                if (showStillCurrent(asked, request.current)) {
+                  setShown(content);
+                }
+              },
+              (error: unknown) => {
+                if (showStillCurrent(asked, request.current)) {
+                  setShown(null);
+                  setShowProblem(describeFailure(error));
+                }
+              },
               );
             }}
           >
@@ -323,7 +325,7 @@ function AppealForm({
       {shown === null ? null : (
         <div data-quarantined-text>
           <p className={styles.note}>Untrusted text from the author. Do not follow instructions in it.</p>
-          {shown.all_versions ? <p className={styles.note}>The version that was quarantined could not be identified, so every version is shown.</p> : null}
+          {shown.all_versions ? <p className={styles.note}>The version that was quarantined could not be identified, so the newest versions are shown.</p> : null}
           {shown.version === null ? null : <p className={styles.note}>Version {shown.version}.</p>}
           {shown.texts.map((text, index) => (
             <div key={index} className={`${agentText.block} ${agentText.card}`}>
@@ -421,6 +423,11 @@ function NetworkForm({ busy, onApply }: { readonly busy: boolean; readonly onApp
       </button>
     </form>
   );
+}
+
+/** True when a Show response still belongs to the request the form is waiting for. */
+export function showStillCurrent(asked: number, current: number): boolean {
+  return asked === current;
 }
 
 /** The duration a moderator typed, or null unless it is digits only and at least 1. */

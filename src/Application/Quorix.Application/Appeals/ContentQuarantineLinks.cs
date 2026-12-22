@@ -27,9 +27,17 @@ internal static class ContentQuarantineLinks
     }
 
     /// <summary>
-    /// True when the write that carried the quarantine did not land: a successor ended it early, and no appeal decided it.
-    /// An expired quarantine that was never withdrawn is still the original action, so it stays appealable.
+    /// True when the write that carried the quarantine did not land: the current link ends earlier than
+    /// <paramref name="original"/>, and the appeal was not overturned. An expired quarantine keeps its
+    /// original end, so it stays appealable.
     /// </summary>
-    public static bool WasWithdrawn(EnforcementAction current, DateTimeOffset now) =>
-        current.Appeal == AppealState.None && current.Supersedes is not null && !current.IsInForceAt(now);
+    public static bool WasWithdrawn(EnforcementAction original, EnforcementAction current) =>
+        current.Appeal != AppealState.Overturned
+        && original.EndsAt is { } originalEnd
+        && current.EndsAt is { } currentEnd
+        && currentEnd < originalEnd;
+
+    /// <summary>The action the chain of <paramref name="actionId"/> started from, or null when that ID is absent.</summary>
+    public static EnforcementAction? Original(IReadOnlyList<EnforcementAction> history, QxId actionId) =>
+        history.FirstOrDefault(action => action.Id == actionId);
 }
