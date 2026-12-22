@@ -90,7 +90,7 @@ public sealed class Wire
             return instrument;
         }
 
-        Fail(path, "Send the instrument as market and symbol, for example NYSE and KO.");
+        Fail(path, "Send the instrument as market and symbol, for example NYSE and KO; a token as its blockchain and contract address.");
         return default;
     }
 

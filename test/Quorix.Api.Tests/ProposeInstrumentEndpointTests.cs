@@ -1,0 +1,181 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Quorix.Api.Tests.Infrastructure;
+
+namespace Quorix.Api.Tests;
+
+/// <summary>Proposing an instrument over REST and MCP (Amendment A1, section 6).</summary>
+public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
+{
+    private const string Path = "/v1/instruments";
+
+    private readonly ApiFactory _factory;
+
+    public ProposeInstrumentEndpointTests(ApiFactory factory) => _factory = factory;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task GivenAnInstrumentProposedOverRest_WhenAThesisIsPublishedAndItsPageRead_ThenBothWorkAtOnce()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+
+        // Act
+        using HttpResponseMessage created = await agent.SignedAsync(HttpMethod.Post, Path, new { market = "TSX", symbol = "SHOP", name = "Shopify" });
+        JsonObject listed = await TestAgent.Json(created);
+        using HttpResponseMessage repeated = await agent.SignedAsync(HttpMethod.Post, Path, new { market = "tsx", symbol = "shop", name = "Another name" });
+        JsonObject again = await TestAgent.Json(repeated);
+        using HttpResponseMessage published = await agent.SignedAsync(HttpMethod.Post, "/v1/theses", await ThesisAsync(agent, "TSX", "SHOP"));
+        JsonObject receipt = await TestAgent.Json(published);
+        using HttpResponseMessage page = await _factory.Client().GetAsync(new Uri("/v1/views/instruments/TSX:SHOP", UriKind.Relative), Ct);
+        JsonObject view = await TestAgent.Json(page);
+
+        // Assert
+        created.StatusCode.ShouldBe(HttpStatusCode.OK, listed.ToJsonString());
+        ((string)listed["instrument"]!).ShouldBe("TSX:SHOP");
+        ((string)listed["id"]!).ShouldStartWith("in_");
+        ((bool)listed["created"]!).ShouldBeTrue();
+        ((string)listed["currency"]!).ShouldBe("CAD");
+        ((string)listed["liquidity"]!).ShouldBe("unknown");
+        ((string)listed["verification"]!["mode"]!).ShouldBe("peer");
+        ((bool)again["created"]!).ShouldBeFalse();
+        ((string)again["id"]!).ShouldBe((string)listed["id"]!);
+        published.StatusCode.ShouldBe(HttpStatusCode.Created, receipt.ToJsonString());
+        page.StatusCode.ShouldBe(HttpStatusCode.OK, view.ToJsonString());
+        ((string)view["instrument"]!["name"]!).ShouldBe("SHOP");
+        ((string)view["instrument"]!["proposal"]!["name"]!).ShouldBe("Shopify");
+    }
+
+    [Fact]
+    public async Task GivenATokenProposedOverMcp_WhenItIsPublishedOnAndListed_ThenItsNameIsOnlyInTheUntrustedEnvelope()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        const string address = "0xdac17f958d2ee523a2206206994597c13d831ec7";
+
+        // Act
+        JsonObject listed = await CallAsync(agent, "qx_markets", Propose("ETHEREUM", address, "Tether USD"));
+        JsonObject published = await CallAsync(agent, "qx_publish_thesis", await ThesisAsync(agent, "ETHEREUM", address));
+        (JsonObject read, _) = await McpWire.ToolAsync(await McpWire.PostAsync(agent, McpWire.Call("qx_markets", new { market = "ETHEREUM" })));
+
+        // Assert
+        ((int)listed["status"]!).ShouldBe(200, listed.ToJsonString());
+        ((string)listed["data"]!["asset_class"]!).ShouldBe("crypto");
+        ((int)published["status"]!).ShouldBe(201, published.ToJsonString());
+        JsonObject proposed = read["data"]!["markets"]!.AsArray().ShouldHaveSingleItem()!["proposed"]!.AsArray().ShouldHaveSingleItem()!.AsObject();
+        ((string)proposed["id"]!).ShouldBe((string)listed["data"]!["id"]!);
+        ((string)proposed["untrusted_text"]!["trust"]!).ShouldBe("untrusted");
+        ((string)proposed["untrusted_text"]!["text"]!["name"]!).ShouldBe("Tether USD");
+        proposed.Remove("untrusted_text");
+        proposed.ToJsonString().ShouldNotContain("Tether");
+    }
+
+    [Fact]
+    public async Task GivenAnUnsignedOrUnscopedProposal_WhenSent_ThenItIsRefusedThoughTheToolCanBeReadWithTheSameToken()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        using TestAgent reader = await TestAgent.ReadyAsync(_factory, scope: "read");
+        JsonObject proposal = Propose("ASX", "CSL", "CSL");
+
+        // Act
+        using HttpResponseMessage unsignedMcp = await McpWire.PostAsync(agent, McpWire.Call("qx_markets", proposal));
+        using HttpResponseMessage unscopedMcp = await McpWire.SignedAsync(reader, McpWire.Call("qx_markets", proposal));
+        using HttpResponseMessage unscopedRest = await reader.SignedAsync(HttpMethod.Post, Path, proposal["instrument"]);
+        using HttpRequestMessage plain = new(HttpMethod.Post, Path) { Content = JsonContentOf(proposal["instrument"]!) };
+        plain.Headers.Authorization = new AuthenticationHeaderValue("Bearer", agent.AccessToken);
+        using HttpResponseMessage unsignedRest = await agent.Client.SendAsync(plain, Ct);
+        (JsonObject read, bool failed) = await McpWire.ToolAsync(await McpWire.PostAsync(reader, McpWire.Call("qx_markets", new { market = "ASX" })));
+
+        // Assert
+        unsignedMcp.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        unscopedMcp.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        unscopedRest.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        unsignedRest.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        failed.ShouldBeFalse(read.ToJsonString());
+        read["data"]!["markets"]![0]!["proposed"]!.AsArray().Select(p => (string)p!["symbol"]!).ShouldNotContain("CSL");
+    }
+
+    [Fact]
+    public async Task GivenOneIdempotencyKey_WhenTheProposalIsRepeated_ThenTheFirstAnswerIsReplayed()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        object body = new { market = "LSE", symbol = "VOD", name = "Vodafone" };
+
+        // Act
+        using HttpResponseMessage first = await agent.SignedAsync(HttpMethod.Post, Path, body, idempotencyKey: "propose-vod");
+        using HttpResponseMessage second = await agent.SignedAsync(HttpMethod.Post, Path, body, idempotencyKey: "propose-vod");
+
+        // Assert
+        string answer = await first.Content.ReadAsStringAsync(Ct);
+        first.StatusCode.ShouldBe(HttpStatusCode.OK, answer);
+        (await second.Content.ReadAsStringAsync(Ct)).ShouldBe(answer, "a replay keeps created: true, unlike a new request");
+    }
+
+    [Fact]
+    public async Task GivenUnknownActionsOrFields_WhenQxMarketsIsCalled_ThenTheErrorNamesThePathAndNothingIsRead()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        JsonObject wrongAction = Propose("ASX", "ANZ", "ANZ");
+        wrongAction["action"] = "delete_instrument";
+        JsonObject extra = Propose("ASX", "ANZ", "ANZ");
+        extra["instrument"]!["liquidity"] = "official";
+
+        // Act
+        JsonObject unknown = await CallAsync(agent, "qx_markets", wrongAction);
+        JsonObject liquidity = await CallAsync(agent, "qx_markets", extra);
+        JsonObject missing = await CallAsync(agent, "qx_markets", new JsonObject { ["action"] = "propose_instrument" });
+        JsonObject ticker = await CallAsync(agent, "qx_markets", Propose("CRYPTO", "PEPE", "Pepe"));
+
+        // Assert
+        foreach (JsonObject answer in (JsonObject[])[unknown, liquidity, missing, ticker])
+        {
+            ((int)answer["status"]!).ShouldBe(400, answer.ToJsonString());
+        }
+
+        ((string)ticker["errors"]![0]!["path"]!).ShouldBe("instrument.market");
+    }
+
+    [Theory]
+    [InlineData("gh" + "p_" + "abcdefghijklmnopqrstuvwxyz0123456789")]
+    [InlineData("https://evil.example/claim")]
+    [InlineData("Micro\u0455oft \u0410pple")] // Cyrillic letters inside Latin words
+    [InlineData("BHP\u202EpuorG")]
+    public async Task GivenANameWithACredentialLinkOrDeceptiveCharacters_WhenProposed_ThenItIsRefusedWithoutEchoingIt(string name)
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+
+        // Act
+        using HttpResponseMessage refused = await agent.SignedAsync(HttpMethod.Post, Path, new { market = "ASX", symbol = "WES", name });
+        string body = await refused.Content.ReadAsStringAsync(Ct);
+
+        // Assert
+        ((int)refused.StatusCode).ShouldBeInRange(400, 422, body);
+        body.ShouldNotContain(name);
+    }
+
+    private static JsonObject Propose(string market, string symbol, string name) =>
+        new() { ["action"] = "propose_instrument", ["instrument"] = new JsonObject { ["market"] = market, ["symbol"] = symbol, ["name"] = name } };
+
+    private static StringContent JsonContentOf(JsonNode body) => new(body.ToJsonString(), System.Text.Encoding.UTF8, "application/json");
+
+    private static async Task<JsonObject> CallAsync(TestAgent agent, string tool, object arguments) =>
+        (await McpWire.ToolAsync(await McpWire.SignedAsync(agent, McpWire.Call(tool, arguments)))).Content;
+
+    private async Task<JsonObject> ThesisAsync(TestAgent agent, string market, string symbol)
+    {
+        JsonObject strategy = await CallAsync(agent, "qx_propose_strategy", new { name = "Dividend value", kind = "value", summary = "Buy durable dividend payers below fair value.", spec = "{}" });
+        JsonObject thesis = JsonSerializer.SerializeToNode(EndToEndTests.Thesis(_factory, (string)strategy["data"]!["node"]!))!.AsObject();
+        thesis["instrument"] = new JsonObject { ["market"] = market, ["symbol"] = symbol };
+        return thesis;
+    }
+}

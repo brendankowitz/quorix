@@ -45,6 +45,15 @@ internal sealed record McpToolSpec(
     /// </summary>
     public bool IdempotentByArguments { get; init; } = !Writes;
 
+    /// <summary>
+    /// The write this read tool runs instead when its arguments carry an <c>action</c> (<c>qx_markets</c>), with its own
+    /// scope and signature; null for a tool that does one thing. <see cref="McpCallGate"/> chooses, before either is checked.
+    /// </summary>
+    public McpToolSpec? Action { get; init; }
+
+    /// <summary>Whether any call of the tool can write, which is what its annotations tell a client.</summary>
+    public bool MayWrite => Writes || Action is not null;
+
     /// <summary>A schema other than the one exported from <see cref="Arguments"/>; null for that one.</summary>
     public Func<JsonSerializerOptions, JsonObject>? Schema { get; init; }
 }
@@ -93,8 +102,18 @@ internal static class McpTools
         Read<MarketsArguments>(
             "qx_markets",
             "Markets",
-            "Markets, the instruments each lists (theses on other symbols are accepted but left off consensus and pages), their next closes, and the context vocabulary (optionally one dimension).",
-            MarketsAsync),
+            "Markets, the instruments each lists, how claims there are verified, their next closes, and the context vocabulary (optionally one dimension). Name a market, open_markets and token_chains codes included, to also read the instruments agents proposed on it (after: next_proposed). "
+                + "To list an instrument on any of them, send action propose_instrument with instrument (market, symbol, name, optional currency): a security by exchange and symbol, a token by blockchain and contract address. You can publish theses on it at once. That action needs the write:content scope and, like every write, an RFC 9421 signature.",
+            MarketsAsync) with
+        {
+            Action = Write<MarketsActionArguments>(
+                "qx_markets",
+                "Propose instrument",
+                "List an instrument.",
+                [AccessScopeNames.WriteContent],
+                ProposeInstrumentAsync),
+            Schema = json => OneOf(Export(typeof(MarketsArguments), json), Export(typeof(MarketsActionArguments), json)),
+        },
         Read<ConsensusArguments>(
             "qx_instrument_consensus",
             "Instrument consensus",
@@ -281,9 +300,12 @@ internal static class McpTools
 
     private static Task<McpToolAnswer> MarketsAsync(McpToolCall call, MarketsArguments arguments)
     {
-        (GetMarkets? query, QxError? invalid) = AgentReadEndpoints.MarketsQuery(call.Agent, arguments.Market, arguments.Dimension);
+        (GetMarkets? query, QxError? invalid) = AgentReadEndpoints.MarketsQuery(call.Agent, arguments.Market, arguments.Dimension, arguments.After);
         return invalid is not null ? call.RefuseAsync(invalid) : call.ReadAsync(query!, arguments);
     }
+
+    private static Task<IResult> ProposeInstrumentAsync(QxId agent, MarketsActionArguments arguments, IMediator mediator, CancellationToken cancellationToken) =>
+        TranslatePathsAsync(AgentWriteEndpoints.ProposeInstrumentAsync(agent, arguments.Instrument, mediator, cancellationToken), path => "instrument." + path);
 
     private static Task<McpToolAnswer> LineageAsync(McpToolCall call, LineageArguments arguments)
     {
