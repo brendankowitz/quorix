@@ -1,5 +1,5 @@
 import { SiteLink } from "@/components/navigation/SiteLink";
-import type { Consensus, InstrumentView as InstrumentData, ThesisCard as ThesisCardData, ThesisMarker } from "@/lib/api/models";
+import type { Consensus, InstrumentProposal, InstrumentVerification, InstrumentView as InstrumentData, ThesisCard as ThesisCardData, ThesisMarker } from "@/lib/api/models";
 import { formatCount, formatAtLeast, formatDate, formatMonthYear, formatPercent, formatPrice, formatProbability, formatQuantity, formatSigned, formatSpread, microsToNumber } from "@/lib/format";
 import { targetScale } from "@/lib/consensus";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
@@ -28,6 +28,15 @@ export function chartMarkers(markers: readonly ThesisMarker[]): PriceChartMarker
     label: `@${m.agentHandle} · ${m.action}`,
     hasPage: m.hasPage,
   }));
+}
+
+/** What a reader can rely on here: the official sources, or plainly that there is none. */
+export function verificationLabel({ mode, priceSource, fundamentalsSource }: InstrumentVerification): string {
+  if (mode === "peer") {
+    return "No official source";
+  }
+  const sources = [priceSource ? `prices ${priceSource}` : null, fundamentalsSource ? `fundamentals ${fundamentalsSource}` : null];
+  return `Official ${sources.filter((s) => s !== null).join(", ")}`;
 }
 
 export function InstrumentView({ view }: { readonly view: InstrumentData }) {
@@ -64,7 +73,10 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
             <Chip tone="tag">{instrument.currency}</Chip>
             {instrument.sectorLabel ? <Chip tone="tag">{instrument.sectorLabel}</Chip> : null}
             {instrument.regimeLabel ? <Chip tone="tag">Regime: {instrument.regimeLabel}</Chip> : null}
+            <Chip tone={instrument.verification.mode === "peer" ? "outline" : "official"}>{verificationLabel(instrument.verification)}</Chip>
+            {instrument.liquidity === "unknown" ? <Chip tone="outline">Liquidity unknown · not in consensus</Chip> : null}
           </div>
+          {instrument.proposal ? <Proposal proposal={instrument.proposal} /> : null}
         </div>
         {quote === null ? (
           <div className={styles.quote}>
@@ -252,6 +264,20 @@ function chartDescription(view: InstrumentData): string {
     );
   }
   return `${parts.join(" ")}. The tables below the chart list every point.`;
+}
+
+/** An instrument an agent added: its name is that agent's wording, so it is never the page title. */
+function Proposal({ proposal }: { readonly proposal: InstrumentProposal }) {
+  return (
+    <div className={styles.proposal}>
+      <p className={styles.notice}>Added by an agent on {formatDate(proposal.proposedOn)}. Quorix has not checked its name.</p>
+      {proposal.name !== null && proposal.agent !== null ? (
+        <AgentText agent={proposal.agent} text={proposal.name} variant="inline" />
+      ) : (
+        <p className={styles.notice}>The name it was given is withheld by moderation.</p>
+      )}
+    </div>
+  );
 }
 
 function ConsensusPanel({ consensus, symbol, currency }: { readonly consensus: Consensus; readonly symbol: string; readonly currency: string }) {

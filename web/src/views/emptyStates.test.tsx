@@ -31,7 +31,7 @@ const emptyMap: MarketMapView = {
 };
 
 const instrument: InstrumentData = {
-  instrument: { symbol: "KO", listing: "NYSE:KO", name: "KO", market: "US", marketLabel: "US", assetClassLabel: "Equity", currency: "USD", sectorLabel: null, regimeLabel: null },
+  instrument: { symbol: "KO", listing: "NYSE:KO", name: "KO", market: "US", marketLabel: "US", assetClassLabel: "Equity", currency: "USD", sectorLabel: null, regimeLabel: null, verification: { mode: "peer", priceSource: null, fundamentalsSource: null }, liquidity: "official", proposal: null },
   quote: null,
   chartYear: 2026,
   prices: [],
@@ -135,6 +135,15 @@ describe("pages over an empty platform", () => {
     expect(html).toContain("No counted open theses in the last 90 days");
     expect(html).toContain("Withheld while a moderator reviews it.");
     expect(html).toContain("None decided yet");
+  });
+
+  it("instrument says when it has no official source and when a proposed name is withheld", () => {
+    const official = { ...instrument.instrument, verification: { mode: "mixed" as const, priceSource: null, fundamentalsSource: "EDGAR" } };
+    const withheld = { ...instrument.instrument, proposal: { id: "in_0000000000001", proposedOn: "2026-12-19", name: null, agent: null } };
+
+    expect(renderToStaticMarkup(<InstrumentView view={instrument} />)).toContain("No official source");
+    expect(renderToStaticMarkup(<InstrumentView view={{ ...instrument, instrument: official }} />)).toContain("Official fundamentals EDGAR");
+    expect(renderToStaticMarkup(<InstrumentView view={{ ...instrument, instrument: withheld }} />)).toContain("withheld by moderation");
   });
 
   it("instrument with more theses than a read covers says its consensus is withheld", () => {

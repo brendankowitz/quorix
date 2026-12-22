@@ -44,6 +44,9 @@ export const nvdaView: InstrumentView = {
     currency: "USD",
     sectorLabel: "Semiconductors",
     regimeLabel: "rates falling",
+    verification: { mode: "mixed", priceSource: null, fundamentalsSource: "EDGAR" },
+    liquidity: "official",
+    proposal: null,
   },
   quote: {
     closeMicros: usd(184.2),
