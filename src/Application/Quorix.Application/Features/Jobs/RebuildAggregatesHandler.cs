@@ -289,7 +289,8 @@ public sealed partial class RebuildAggregatesHandler(
     // page, so claims without attestations cost no more than before and every run finishes at least one page.
     private async Task<Position?> RebuildAttestationsAsync(Run run, Position at, IReadOnlyList<ClaimResolution> verdicts, CancellationToken cancellationToken)
     {
-        if (await theses.GetAsync(QxId.Parse(at.Item!, null), at.Index, cancellationToken) is not { } version)
+        QxId thesisId = QxId.Parse(at.Item!, null);
+        if (await theses.GetAsync(thesisId, at.Index, cancellationToken) is not { } version)
         {
             return at with { InnerSkip = 0, Inner = null };
         }
@@ -309,7 +310,19 @@ public sealed partial class RebuildAggregatesHandler(
                     return null;
                 }
 
-                (int read, token) = await attestations.RebuildAsync(claim, verdict, PageSize, token, cancellationToken);
+                int read;
+                try
+                {
+                    (read, token) = await attestations.RebuildAsync(claim, verdict, PageSize, token, cancellationToken);
+                }
+                catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+                {
+                    // Contained to this claim: the thesis's other claims and versions, and their track records, go on.
+                    LogAttestationsFailed(logger, claim.Id, thesisId, exception);
+                    at = at with { Bad = true };
+                    break;
+                }
+
                 if (read > 0)
                 {
                     charged = true;
@@ -669,6 +682,9 @@ public sealed partial class RebuildAggregatesHandler(
 
     [LoggerMessage(EventId = 3034, Level = LogLevel.Warning, Message = "Aggregates rebuild: the standing of the author of thesis {ThesisId} kept changing while it was reconciled; a walk will settle it.")]
     private static partial void LogReconcileUnsettled(ILogger logger, QxId thesisId);
+
+    [LoggerMessage(EventId = 3089, Level = LogLevel.Error, Message = "Aggregates rebuild: the attestations of claim {ClaimId} of thesis {ThesisId} kept changing or failed on their own data; skipped, the rebuild goes on.")]
+    private static partial void LogAttestationsFailed(ILogger logger, QxId claimId, QxId thesisId, Exception exception);
 
     [LoggerMessage(EventId = 3036, Level = LogLevel.Information, Message = "Aggregates rebuild: cleared {Cleared} aggregate rows; recomputing from the source rows.")]
     private static partial void LogCleared(ILogger logger, int cleared);
