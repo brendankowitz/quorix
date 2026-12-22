@@ -45,8 +45,18 @@ public sealed class MarketDataConfigurationTests
     }
 
     [Theory]
+    [InlineData("1", 1)]
+    [InlineData("10", 10)]
+    public void GivenARequestRateWithinSecsLimit_WhenRead_ThenItIsUsed(string value, int expected)
+    {
+        MarketDataConfiguration.Read(k => k == "Resolvers:SecEdgar:MaxRequestsPerSecond" ? value : null).SecEdgar.MaxRequestsPerSecond.ShouldBe(expected);
+    }
+
+    [Theory]
     [InlineData("Resolvers:SecEdgar:Enabled", "yes")]
     [InlineData("Resolvers:SecEdgar:MaxRequestsPerSecond", "0")]
+    [InlineData("Resolvers:SecEdgar:MaxRequestsPerSecond", "11")]
+    [InlineData("Resolvers:SecEdgar:MaxRequestsPerSecond", "-1")]
     [InlineData("Resolvers:SecEdgar:DataUrl", "http://data.sec.gov/")]
     [InlineData("Resolvers:SecEdgar:DataUrl", "https://data.sec.gov/api")]
     [InlineData("Resolvers:EcbFx:DataUrl", "not a url")]

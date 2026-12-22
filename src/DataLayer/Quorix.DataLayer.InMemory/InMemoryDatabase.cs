@@ -89,6 +89,8 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<VersionRef, PriceObservation> Entries { get; } = [];
 
+    internal Dictionary<VersionRef, string> Issuers { get; } = [];
+
     internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> Resolutions { get; } = [];
 
     internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimCheck> ClaimChecks { get; } = [];

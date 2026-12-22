@@ -18,11 +18,20 @@ public interface IFundamentalsSource
     bool Supports(string metric);
 
     /// <summary>
-    /// The metric for the latest fiscal year ending on or before <paramref name="deadline"/> (see
-    /// <see cref="FundamentalsRule.LatestFiscalYearEndingBy"/>), with the time through which every fiscal year ending by
-    /// then has been reported. Allow for the reporting lag: a source that has not yet seen a year-end's filing must not
-    /// report a watermark at or after that year-end. Null when the source does not cover the instrument at all (an
-    /// unknown company, or one that does not report in the source's taxonomy or currency).
+    /// The issuer the source knows <paramref name="instrument"/> as now, an opaque id of the source's (an EDGAR CIK),
+    /// or null when it knows none or more than one. The resolution job binds it to a thesis version near acceptance, so
+    /// a ticker reassigned later never moves the version's claims to another company.
     /// </summary>
-    Task<FundamentalsReading?> ReadAsync(InstrumentRef instrument, string metric, DateOnly deadline, CancellationToken cancellationToken);
+    Task<string?> IdentifyAsync(InstrumentRef instrument, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The metric for the latest fiscal year ending on or before <paramref name="deadline"/> (see
+    /// <see cref="FundamentalsRule.LatestFiscalYearEndingBy"/>) of the issuer <see cref="IdentifyAsync"/> named, with
+    /// the time through which every fiscal year ending by then has been reported, and when the year's result was first
+    /// public. Allow for the reporting lag: a source that has not yet seen a year-end's filing must not report a
+    /// watermark at or after that year-end, and a year missing between two reported ones holds the watermark before it.
+    /// Null when the source does not cover the issuer at all (unknown, or not reporting in the source's taxonomy or
+    /// currency).
+    /// </summary>
+    Task<FundamentalsReading?> ReadAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken);
 }

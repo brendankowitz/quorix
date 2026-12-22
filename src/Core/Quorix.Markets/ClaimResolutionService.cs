@@ -100,7 +100,7 @@ public sealed class ClaimResolutionService(MarketRegistry registry)
             series[instrument] = new PriceSeries(closes, watermark);
         }
 
-        Dictionary<(InstrumentRef, string, DateOnly), FundamentalsReading?> readings = [];
+        Dictionary<(string, string, DateOnly), FundamentalsReading?> readings = [];
         List<ClaimOutcome> outcomes = [];
         foreach (ClaimToResolve item in items)
         {
@@ -114,11 +114,18 @@ public sealed class ClaimResolutionService(MarketRegistry registry)
             FundamentalsReading? fundamentals = null;
             if (needs.HasFlag(ResolutionNeeds.Fundamentals))
             {
+                if (item.Issuer is not { } issuer)
+                {
+                    // Bound near acceptance or never: today's ticker map may name another company.
+                    outcomes.Add(ClaimOutcome.Unavailable(item.Claim.Id, item.Thesis, $"No issuer of {item.Instrument} was established when the thesis was accepted."));
+                    continue;
+                }
+
                 DateOnly deadline = resolver.Calendar.LocalDate(resolver.DeadlineOf(item.Claim));
-                (InstrumentRef, string, DateOnly) key = (item.Instrument, item.Claim.Metric, deadline);
+                (string, string, DateOnly) key = (issuer, item.Claim.Metric, deadline);
                 if (!readings.TryGetValue(key, out fundamentals))
                 {
-                    fundamentals = readings[key] = await resolver.Fundamentals!.ReadAsync(item.Instrument, item.Claim.Metric, deadline, cancellationToken);
+                    fundamentals = readings[key] = await resolver.Fundamentals!.ReadAsync(issuer, item.Claim.Metric, deadline, cancellationToken);
                 }
 
                 if (fundamentals is null)

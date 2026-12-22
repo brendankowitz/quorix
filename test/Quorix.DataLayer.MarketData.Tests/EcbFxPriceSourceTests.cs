@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Net;
+using Microsoft.Extensions.Time.Testing;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Units;
@@ -81,6 +82,8 @@ public sealed class EcbFxPriceSourceTests
     [InlineData("TIME_PERIOD,OBS_VALUE\n2026-01-02,NaN\n")]
     [InlineData("TIME_PERIOD,OBS_VALUE\n2026-01-02,-1\n")]
     [InlineData("TIME_PERIOD,OBS_VALUE\n2026-01-02\n")]
+    [InlineData("")]
+    [InlineData("\n  \n")]
     public async Task GivenAResponseThatDoesNotParse_WhenRead_ThenAMarketDataExceptionIsThrown(string csv)
     {
         FakeHttp http = new FakeHttp().Serve(UsdPath, csv);
@@ -101,6 +104,45 @@ public sealed class EcbFxPriceSourceTests
         // Assert
         none.ShouldBeEmpty();
         await Should.ThrowAsync<HttpRequestException>(() => Source(failing).GetClosesAsync(EurUsd, Utc(2026, 1, 1), Utc(2026, 1, 7), Ct));
+    }
+
+    [Fact]
+    public async Task GivenTheSameQueryTwiceWithinARun_WhenRead_ThenTheEcbIsAskedOnceUntilTheAnswerExpires()
+    {
+        // Arrange
+        FakeHttp http = new FakeHttp().Serve(UsdPath, "TIME_PERIOD,OBS_VALUE\n2026-12-21,1.0707\n");
+        FakeTimeProvider time = new(new DateTimeOffset(2026, 12, 22, 9, 0, 0, TimeSpan.Zero));
+        EcbFxPriceSource source = new(http.Client(), new EcbFxOptions(), EcbFxCalendar.Create(), time);
+
+        // Act
+        await source.GetDataCompleteThroughAsync(EurUsd, Ct);
+        await source.GetDataCompleteThroughAsync(EurUsd, Ct);
+        int withinRun = http.Requests.Count;
+        time.Advance(EcbFxPriceSource.CacheLifetime);
+        await source.GetDataCompleteThroughAsync(EurUsd, Ct);
+
+        // Assert
+        withinRun.ShouldBe(1);
+        http.Requests.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task GivenAFailedAnswer_WhenTheSameQueryIsAskedAgain_ThenTheEcbIsAskedAgain()
+    {
+        // Arrange
+        int calls = 0;
+        FakeHttp http = new FakeHttp().Serve(UsdPath, () => ++calls == 1
+            ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("TIME_PERIOD,OBS_VALUE\n2026-12-21,1.0707\n") });
+        EcbFxPriceSource source = Source(http);
+
+        // Act
+        await Should.ThrowAsync<HttpRequestException>(() => source.GetDataCompleteThroughAsync(EurUsd, Ct));
+        DateTimeOffset watermark = await source.GetDataCompleteThroughAsync(EurUsd, Ct);
+
+        // Assert
+        watermark.ShouldBe(new DateTimeOffset(2026, 12, 21, 13, 10, 0, TimeSpan.Zero));
+        calls.ShouldBe(2);
     }
 
     private static DateTimeOffset Utc(int year, int month, int day) => new(year, month, day, 23, 0, 0, TimeSpan.Zero);

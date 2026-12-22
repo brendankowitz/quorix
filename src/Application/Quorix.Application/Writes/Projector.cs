@@ -5,6 +5,7 @@ using Quorix.Application.Visibility;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
+using Quorix.Markets;
 
 namespace Quorix.Application.Writes;
 
@@ -20,6 +21,7 @@ public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingRecon
         ArgumentNullException.ThrowIfNull(thesis);
         NodeRef node = new(NodeType.Thesis, thesis.Id);
         await edges.AddAsync(new Edge(EdgeType.Applies, node, new NodeRef(NodeType.Strategy, thesis.Strategy.Id), thesis.PublishedAt, null), cancellationToken);
+        bool bindRequested = false;
         foreach (Claim claim in thesis.Claims)
         {
             await edges.AddAsync(new Edge(EdgeType.Asserts, node, new NodeRef(NodeType.Claim, claim.Id), thesis.PublishedAt, null), cancellationToken);
@@ -28,7 +30,17 @@ public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingRecon
             // market deadline instant stored on the claim.
             if (!claim.IsText)
             {
-                await due.AddAsync(new DueClaim(thesis.Instrument.Market, DateOnly.FromDateTime(claim.By.UtcDateTime), claim.Id, thesis.Ref, claim.By), cancellationToken);
+                DateOnly dueOn = DateOnly.FromDateTime(claim.By.UtcDateTime);
+                await due.AddAsync(new DueClaim(thesis.Instrument.Market, dueOn, claim.Id, thesis.Ref, claim.By), cancellationToken);
+
+                // A fundamentals claim is read for the issuer bound near acceptance, so one row per version asks the
+                // resolution job to bind it now (a claim due the same day binds when it settles; the rows share a key).
+                DateOnly acceptedOn = DateOnly.FromDateTime(thesis.PublishedAt.UtcDateTime);
+                if (!bindRequested && FundamentalsMetrics.All.Contains(claim.Metric) && dueOn != acceptedOn)
+                {
+                    await due.AddAsync(new DueClaim(thesis.Instrument.Market, acceptedOn, claim.Id, thesis.Ref, thesis.PublishedAt, BindsIssuer: true), cancellationToken);
+                    bindRequested = true;
+                }
             }
         }
 

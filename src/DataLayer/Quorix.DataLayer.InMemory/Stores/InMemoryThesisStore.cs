@@ -222,6 +222,23 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
+    public Task<bool> TryBindIssuerAsync(VersionRef thesis, string issuer, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.Issuers.TryAdd(thesis, issuer));
+        }
+    }
+
+    public Task<string?> GetIssuerAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.Issuers.GetValueOrDefault(thesis));
+        }
+    }
+
     public Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(resolution);

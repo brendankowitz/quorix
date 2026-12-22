@@ -22,6 +22,7 @@ using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
 
 namespace Quorix.Application.Tests.Features;
 
@@ -285,6 +286,37 @@ public sealed class AggregateTests
         // Assert
         cleared.ShouldNotBe(incremental, "the test must drop something for the rebuild to restore");
         rebuilt.ShouldBe(incremental);
+    }
+
+    [Theory]
+    [InlineData(9_500, ClaimContribution.FullWeight)]
+    [InlineData(9_501, ClaimContribution.FullWeight / 10)]
+    [InlineData(500, ClaimContribution.FullWeight)]
+    [InlineData(499, ClaimContribution.FullWeight / 10)]
+    public async Task GivenAClaimStatedAtABoundaryProbability_WhenItsVerdictIsRecordedAndTheTalliesRebuilt_ThenBothCountItAtItsScoringWeight(int basisPoints, int weight)
+    {
+        // Arrange: one claim at the stated probability; above 95% or below 5% is trivial and counts a tenth (INV-7).
+        using TestHost host = CatalogHost();
+        DateOnly by = host.Today.AddDays(10);
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        Thesis thesis = await PublishByAsync(host, agentId, ThesisAction.Buy, TestHost.MetricClaim(by) with { Probability = new Probability(basisPoints) });
+
+        // Act
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
+        ResolutionTally incremental = await host.TrackRecords.GetAgentAsync(agentId, Ct);
+        ResolutionTally instrument = await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct);
+        for (string? token = null; (token = (await host.Maintenance.ClearAggregatesAsync(100, token, Ct)).ContinuationToken) is not null;)
+        {
+        }
+
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        await RunUntilFinishedAsync(host, new RebuildAggregates());
+
+        // Assert: the resolver's path and the rebuild agree on the weight.
+        incremental.SupportedWeight.ShouldBe(weight);
+        instrument.SupportedWeight.ShouldBe(weight);
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(incremental);
+        (await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct)).ShouldBe(instrument);
     }
 
     [Fact]

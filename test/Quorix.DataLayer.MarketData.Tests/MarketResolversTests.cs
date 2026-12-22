@@ -25,6 +25,7 @@ public sealed class MarketResolversTests
         FakeHttp http = new FakeHttp()
             .ServeFixture("/files/company_tickers_exchange.json", "company_tickers_exchange.json")
             .ServeFixture("/api/xbrl/companyfacts/CIK0000021344.json", "companyfacts-CIK0000021344.json")
+            .ServeFixture("/submissions/CIK0000021344.json", "submissions-CIK0000021344.json")
             .ServeFixture("/service/data/EXR/D.USD.EUR.SP00.A", "ecb-exr-usd.csv");
         MarketRegistry registry = new(MarketResolvers.Create(Options(), TimeProvider.System, http.Client()));
         ClaimResolutionService service = new(registry);
@@ -33,13 +34,24 @@ public sealed class MarketResolversTests
         InstrumentRef ko = InstrumentRef.Create("NYSE", "KO");
         InstrumentRef eurUsd = InstrumentRef.Create("ECB", "EUR-USD");
         Claim revenue = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31)));
+        Claim known = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31)));
+        Claim unbound = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31)));
+        string issuer = (await nyse.Fundamentals!.IdentifyAsync(ko, Ct)).ShouldNotBeNull();
         Claim rate = Claim(ClaimMetrics.Price, ComparisonOp.Ge, 1.17m, ClaimTest.At, ecb.DeadlineFor(new DateOnly(2026, 1, 6)));
         Claim usPrice = Claim(ClaimMetrics.Price, ComparisonOp.Gt, 50m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 13)));
         PriceObservation rateEntry = new(new DateTimeOffset(2026, 1, 2, 13, 10, 0, TimeSpan.Zero), Price.FromDecimal(1.1721m));
 
         // Act
         ResolutionBatch batch = await service.ResolveAsync(
-            [new ClaimToResolve(revenue, Thesis(), ko, null), new ClaimToResolve(rate, Thesis(), eurUsd, rateEntry), new ClaimToResolve(usPrice, Thesis(), ko, null)],
+            [
+                // Accepted in January 2026: FY2025 ended, but its results were announced only on 10 February.
+                new ClaimToResolve(revenue, Thesis(), ko, null, issuer, new DateTimeOffset(2026, 1, 20, 15, 0, 0, TimeSpan.Zero)),
+                // Accepted after the announcement: the result was public, so it is not scored.
+                new ClaimToResolve(known, Thesis(), ko, null, issuer, new DateTimeOffset(2026, 2, 10, 12, 0, 0, TimeSpan.Zero)),
+                new ClaimToResolve(unbound, Thesis(), ko, null, null, new DateTimeOffset(2026, 1, 20, 15, 0, 0, TimeSpan.Zero)),
+                new ClaimToResolve(rate, Thesis(), eurUsd, rateEntry),
+                new ClaimToResolve(usPrice, Thesis(), ko, null),
+            ],
             AsOf,
             Ct);
 
@@ -48,6 +60,11 @@ public sealed class MarketResolversTests
         ClaimResolution byEdgar = batch.Outcomes.Single(o => o.ClaimId == revenue.Id).Resolution.ShouldNotBeNull();
         byEdgar.Verdict.ShouldBe(Verdict.Supported);
         byEdgar.Verification.ShouldBe(ClaimVerification.ByResolver("sec-edgar", "EDGAR 0001628280-26-010047 us-gaap:Revenues 10-K fiscal year ended 2025-12-31", new DateTimeOffset(2025, 12, 31, 0, 0, 0, TimeSpan.Zero)));
+        ClaimResolution notScored = batch.Outcomes.Single(o => o.ClaimId == known.Id).Resolution.ShouldNotBeNull();
+        notScored.Verdict.ShouldBe(Verdict.Inconclusive);
+        notScored.Verification.Level.ShouldBe(VerificationLevel.Official);
+        notScored.Verification.SourceRef.ShouldBe("EDGAR 0001628280-26-010047 us-gaap:Revenues 10-K fiscal year ended 2025-12-31: public 2026-02-10 11:59 UTC, before the thesis was accepted");
+        batch.Outcomes.Single(o => o.ClaimId == unbound.Id).Outcome.ShouldBe(ResolutionOutcome.Unavailable);
         ClaimResolution byEcb = batch.Outcomes.Single(o => o.ClaimId == rate.Id).Resolution.ShouldNotBeNull();
         byEcb.Verdict.ShouldBe(Verdict.Supported, "the 6 January fixing was 1.1707");
         byEcb.Verification.Attribution.ShouldBe("ecb-fx");

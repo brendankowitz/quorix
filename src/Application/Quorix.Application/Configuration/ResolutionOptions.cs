@@ -27,6 +27,12 @@ public sealed record ResolutionOptions
     public int WindowDays { get; init => field = Positive(value); } = 90;
 
     /// <summary>
+    /// How long after a thesis's acceptance the issuer its fundamentals claims are read for may still be bound. Later,
+    /// the ticker could name another company than at acceptance, so the claims stay unverified instead.
+    /// </summary>
+    public int IssuerBindDays { get; init => field = Positive(value); } = 7;
+
+    /// <summary>
     /// The longest one execution of the resolution job may run before the platform stops it: the job's replica timeout
     /// (<c>Verification:Resolution:TimeoutSeconds</c>, set from the same value in infra/main.bicep).
     /// </summary>

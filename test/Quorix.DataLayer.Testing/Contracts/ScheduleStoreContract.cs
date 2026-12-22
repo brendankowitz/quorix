@@ -16,7 +16,7 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
         // Arrange
         string market = Samples.NewMarket();
         DateOnly day = new(2026, 9, 18);
-        List<DueClaim> due = [.. Enumerable.Range(0, 4).Select(i => new DueClaim(market, day, Samples.NewId(), new VersionRef(Samples.NewId(), 1), i % 2 == 0 ? Samples.Now.AddTicks(i) : null))];
+        List<DueClaim> due = [.. Enumerable.Range(0, 4).Select(i => new DueClaim(market, day, Samples.NewId(), new VersionRef(Samples.NewId(), 1), i % 2 == 0 ? Samples.Now.AddTicks(i) : null, BindsIssuer: i == 2))];
         foreach (DueClaim claim in due)
         {
             await Storage.Due.AddAsync(claim, Ct);

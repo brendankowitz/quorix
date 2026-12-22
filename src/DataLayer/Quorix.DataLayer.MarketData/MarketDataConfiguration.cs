@@ -19,7 +19,8 @@ public static class MarketDataConfiguration
             {
                 Enabled = Bool(read, "Resolvers:SecEdgar:Enabled") ?? edgar.Enabled,
                 UserAgent = read("Resolvers:SecEdgar:UserAgent") is { Length: > 0 } agent ? agent : null,
-                MaxRequestsPerSecond = Int(read, "Resolvers:SecEdgar:MaxRequestsPerSecond") ?? edgar.MaxRequestsPerSecond,
+                // SEC's fair-access policy allows at most ten requests a second.
+                MaxRequestsPerSecond = Int(read, "Resolvers:SecEdgar:MaxRequestsPerSecond", max: SecEdgarOptions.MaxAllowedRequestsPerSecond) ?? edgar.MaxRequestsPerSecond,
                 DataUrl = Url(read, "Resolvers:SecEdgar:DataUrl") ?? edgar.DataUrl,
                 TickersUrl = Url(read, "Resolvers:SecEdgar:TickersUrl", directory: false) ?? edgar.TickersUrl,
             },
@@ -38,11 +39,11 @@ public static class MarketDataConfiguration
         _ => throw new InvalidOperationException($"{key} must be true or false."),
     };
 
-    private static int? Int(Func<string, string?> read, string key) => read(key) switch
+    private static int? Int(Func<string, string?> read, string key, int max) => read(key) switch
     {
         null or "" => null,
-        { } value when int.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out int parsed) && parsed > 0 => parsed,
-        _ => throw new InvalidOperationException($"{key} must be a whole number greater than zero."),
+        { } value when int.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out int parsed) && parsed >= 1 && parsed <= max => parsed,
+        _ => throw new InvalidOperationException($"{key} must be a whole number from 1 to {max}."),
     };
 
     // An absolute https URL; a directory (a root other paths resolve beneath) must end in a slash.

@@ -114,6 +114,11 @@ internal static class ThesisEntities
 
     public static PriceObservation ToEntry(TableEntity e) => new(Values.Time(e, "at"), new Price(Values.Long(e, "c")));
 
+    public static TableEntity Issuer(VersionRef thesis, string issuer) =>
+        new(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.IssuerRow(thesis.Version)) { ["i"] = issuer };
+
+    public static string ToIssuer(TableEntity e) => e.GetString("i") ?? throw new InvalidDataException($"Issuer row {e.PartitionKey}/{e.RowKey} has no issuer.");
+
     public static TableEntity Check(VersionRef thesis, ClaimCheck check) =>
         new(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.CheckRow(thesis.Version, check.ClaimId))
         {

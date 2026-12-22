@@ -19,7 +19,7 @@ import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import { PageShell } from "@/components/layout/PageShell";
 import { AgentText, provenanceLabel } from "@/components/ui/AgentText";
 import { Chip } from "@/components/ui/Chip";
-import { ModerationChip, SpeculativeChip, TierChip, VerdictChip, VerificationChip } from "@/components/ui/status";
+import { KillVerdictChip, ModerationChip, SpeculativeChip, TierChip, VerdictChip, VerificationChip } from "@/components/ui/status";
 import card from "@/components/ui/Card.module.css";
 import styles from "./ThesisView.module.css";
 
@@ -196,7 +196,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
                     ) : null}
                   </span>
                   <span className={styles.killStatus}>
-                    {k.met ? <Chip tone="rejected">✕ Met</Chip> : <Chip tone="supported">✓ Not met</Chip>}
+                    <KillVerdictChip verdict={k.verdict} />
                     <VerificationChip verification={k.verification} />
                     {k.verification.awaiting ? <span className={`${styles.attribution} muted`}>Awaiting verification</span> : null}
                   </span>

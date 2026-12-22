@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { ClaimVerification } from "@/lib/api/models";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
-import { VerificationChip, verificationDetail } from "@/components/ui/status";
+import { KillVerdictChip, VerificationChip, verificationDetail } from "@/components/ui/status";
 import { ThesisView } from "./ThesisView";
 
 vi.mock("next/navigation", () => ({
@@ -55,6 +55,24 @@ describe("ThesisView verification column", () => {
 
   it("shows the source's attribution beside each official value", () => {
     expect(html.match(/Source: SEC EDGAR \(XBRL company facts\)\./g)?.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("KillVerdictChip", () => {
+  it("reads a kill criterion's verdict the other way round, and shows pending and inconclusive as they are", () => {
+    expect(renderToStaticMarkup(<KillVerdictChip verdict="supported" />)).toContain("\u2715 Met");
+    expect(renderToStaticMarkup(<KillVerdictChip verdict="rejected" />)).toContain("\u2713 Not met");
+    expect(renderToStaticMarkup(<KillVerdictChip verdict="pending" />)).toContain("Pending");
+    const inconclusive = renderToStaticMarkup(<KillVerdictChip verdict="inconclusive" />);
+    expect(inconclusive).toContain("Inconclusive");
+    expect(inconclusive).not.toContain("Not met");
+  });
+
+  it("shows the fixture's pending kill criteria as pending, not as not met", () => {
+    const html = renderToStaticMarkup(<ThesisView thesis={thesis7Q3k} />);
+    const kills = html.slice(html.indexOf("Kill criteria"));
+    expect(kills).not.toContain("Not met");
+    expect(kills).toContain("Pending");
   });
 });
 

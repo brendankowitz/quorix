@@ -50,10 +50,13 @@ public sealed class ClaimVerifications(MarketRegistry markets)
         ClaimVerification verification = resolution?.Verification ?? ClaimVerification.Unverified;
         DataSource? source = DataSource.Find(verification.Attribution);
         bool official = verification.Level == VerificationLevel.Official;
+
+        // An official result is the most a claim can reach, whatever an older check or today's sources say.
+        VerificationLevel expected = official ? VerificationLevel.Official : Expected(instrument, claim, checks.FirstOrDefault(c => c.ClaimId == claim.Id));
         return new ClaimVerificationView(
             Name(verification.Level),
             Name(verification.Method),
-            Name(Expected(instrument, claim, checks.FirstOrDefault(c => c.ClaimId == claim.Id))),
+            Name(expected),
             Label(verification, source),
             Awaiting: !official && now >= claim.By,
             official ? resolution!.Observed?.ToString() : null,

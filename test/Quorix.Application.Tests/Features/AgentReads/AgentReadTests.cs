@@ -20,6 +20,7 @@ using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 using Quorix.Domain.Units;
+using Quorix.Markets;
 using Quorix.Scoring.Learnings;
 
 namespace Quorix.Application.Tests.Features.AgentReads;
@@ -965,6 +966,53 @@ public sealed class AgentReadTests
         nyse.NextCloses.ShouldBeInOrder();
         nyse.NextCloses[0].ShouldBeGreaterThan(TestHost.Start);
         unknown.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+    }
+
+    [Fact]
+    public async Task GivenMarketsResolvedByFundamentalsOrByRatesInSeveralCurrencies_WhenMarketsAreRead_ThenEachSaysWhichMetricsAreScoredAndInWhatCurrencyEachInstrumentIsQuoted()
+    {
+        // Arrange: NYSE has EDGAR-like fundamentals but no price source; the ECB rates are priced; crypto has no source.
+        MarketRegistry registry = new(
+        [
+            new UsEquityResolver(UsEquityResolver.Nyse, null, new RevenueOnlyFundamentals()),
+            new EcbFxResolver(new InMemoryPriceSource("ecb-test", new PriceLicence(Display: false, Derived: true))),
+            new CryptoSpotResolver(null),
+        ]);
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(DefaultMarketCatalog.Create());
+            b.RegisterInstance(registry);
+        });
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        IReadOnlyList<MarketInfo> markets = (await host.SendAsync(new GetMarkets(reader, null, null))).Value.Markets;
+
+        // Assert
+        MarketInfo nyse = markets.Single(m => m.Code == "NYSE");
+        nyse.Scored.ShouldBeTrue("EDGAR's verdicts count although no price source is licensed");
+        nyse.ScoredMetrics.ShouldBe(["revenue"]);
+        nyse.Currency.ShouldBe("USD");
+        MarketInfo ecb = markets.Single(m => m.Code == "ECB");
+        ecb.ScoredMetrics.ShouldBe([ClaimMetrics.Price, ClaimMetrics.Return]);
+        ecb.Currency.ShouldBeNull("EUR-USD is quoted in dollars, EUR-JPY in yen");
+        ecb.Listed.Single(i => i.Symbol == "EUR-JPY").Currency.ShouldBe("JPY");
+        ecb.Listed.Single(i => i.Symbol == "EUR-USD").Currency.ShouldBe("USD");
+        MarketInfo crypto = markets.Single(m => m.Code == "CRYPTO");
+        (crypto.Scored, crypto.ScoredMetrics.Count).ShouldBe((false, 0));
+    }
+
+    private sealed class RevenueOnlyFundamentals : IFundamentalsSource
+    {
+        public DataSource Source { get; } = new("revenue-only", "Revenue only", "Source: revenue only.");
+
+        public bool Enabled => true;
+
+        public bool Supports(string metric) => metric == FundamentalsMetrics.Revenue;
+
+        public Task<string?> IdentifyAsync(InstrumentRef instrument, CancellationToken cancellationToken) => throw new InvalidOperationException("Listing markets never asks a source.");
+
+        public Task<FundamentalsReading?> ReadAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken) => throw new InvalidOperationException("Listing markets never asks a source.");
     }
 
     [Fact]

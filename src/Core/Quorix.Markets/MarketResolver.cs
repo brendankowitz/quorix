@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Numerics;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Units;
@@ -203,7 +204,7 @@ public class MarketResolver : IMarketResolver
         ArgumentNullException.ThrowIfNull(item);
         ArgumentNullException.ThrowIfNull(data);
         Claim claim = item.Claim with { By = DeadlineOf(item.Claim) };
-        Judgement judged = Judge(claim, item.Instrument, item.Entry, data);
+        Judgement judged = Judge(claim, item.Instrument, item.Entry, item.AcceptedAt, data);
         ClaimVerification verification = judged.Verdict == Verdict.Pending || judged.Source is null
             ? ClaimVerification.Unverified
             : ClaimVerification.ByResolver(judged.Source.Id, judged.Reference, judged.Observed?.At);
@@ -217,7 +218,7 @@ public class MarketResolver : IMarketResolver
         public static Judgement Pending { get; } = new(Verdict.Pending, null, null, string.Empty);
     }
 
-    private Judgement Judge(Claim claim, InstrumentRef instrument, PriceObservation? entry, ResolutionData data)
+    private Judgement Judge(Claim claim, InstrumentRef instrument, PriceObservation? entry, DateTimeOffset? acceptedAt, ResolutionData data)
     {
         if (claim.IsText || OfficialSourceFor(instrument, claim.Metric) is not { } source)
         {
@@ -227,33 +228,44 @@ public class MarketResolver : IMarketResolver
         switch (claim.Metric)
         {
             case ClaimMetrics.Price or ClaimMetrics.Return:
-                if (data.Prices is null || entry is not { } stamped)
+                if (data.Prices is null || entry is not { } stamped || ClaimCondition.Of(claim) is not { } condition)
                 {
                     return Judgement.Pending;
                 }
 
                 PriceObservation[] closes = [.. data.Prices.Closes.Where(c => c.At >= stamped.At)];
-                Verdict byCloses = ClaimEvaluator.Evaluate(claim, stamped.Close, closes, CompleteWithoutGaps(data.Prices, stamped.At, claim.By));
-                MetricObservation[] series = [.. closes.Select(c => new MetricObservation(c.At, claim.Metric == ClaimMetrics.Price ? c.Close.AsMetric() : new MetricValue(ReturnMicros(stamped.Close, c.Close))))];
-                MetricObservation? observed = Observed(claim, byCloses, series);
-                return new Judgement(byCloses, observed, source, PriceReference(instrument, null, stamped, observed));
+                DateTimeOffset complete = CompleteWithoutGaps(data.Prices, stamped.At, claim.By);
+                bool isReturn = claim.Metric == ClaimMetrics.Return;
+                if (isReturn && stamped.Close.Micros <= 0)
+                {
+                    // No return from a non-positive entry: nothing can decide the claim.
+                    return new Judgement(complete < claim.By ? Verdict.Pending : Verdict.Inconclusive, null, source, PriceReference(instrument, null, stamped, null));
+                }
+
+                // Each close is judged exactly; the value shown is the close, or the return truncated to micro-units.
+                Point[] points =
+                [
+                    .. closes.Select(c => new Point(
+                        new MetricObservation(c.At, isReturn ? new MetricValue(ReturnMicros(stamped.Close, c.Close)) : c.Close.AsMetric()),
+                        isReturn ? ClaimEvaluator.ReturnMeets(condition, stamped.Close, c.Close) : condition.IsMetBy(c.Close.AsMetric()))),
+                ];
+                return Decide(condition, points, complete, source, observed => PriceReference(instrument, null, stamped, observed));
 
             case ClaimMetrics.ExcessReturn:
-                if (data.Prices is null || data.Benchmark is null || entry is not { } start || Benchmark.BenchmarkFor(instrument) is not { } benchmark)
+                if (data.Prices is null || data.Benchmark is null || entry is not { } start || Benchmark.BenchmarkFor(instrument) is not { } benchmark
+                    || ClaimCondition.Of(claim) is not { } excessCondition)
                 {
                     return Judgement.Pending;
                 }
 
-                MetricObservation[] excess = ExcessSeries(start, data.Prices, data.Benchmark);
+                Point[] excess = ExcessPoints(excessCondition, start, data.Prices, data.Benchmark);
                 DateTimeOffset pricesComplete = CompleteWithoutGaps(data.Prices, start.At, claim.By);
                 DateTimeOffset benchmarkComplete = CompleteWithoutGaps(data.Benchmark, start.At, claim.By);
                 DateTimeOffset watermark = pricesComplete < benchmarkComplete ? pricesComplete : benchmarkComplete;
-                Verdict byExcess = ClaimEvaluator.Evaluate(claim, excess, watermark);
-                MetricObservation? beat = Observed(claim, byExcess, excess);
-                return new Judgement(byExcess, beat, source, PriceReference(instrument, benchmark, start, beat));
+                return Decide(excessCondition, excess, watermark, source, observed => PriceReference(instrument, benchmark, start, observed));
 
             default:
-                return JudgeFundamentals(claim, instrument, data.Fundamentals, source);
+                return JudgeFundamentals(claim, instrument, acceptedAt, data.Fundamentals, source);
         }
     }
 
@@ -265,11 +277,19 @@ public class MarketResolver : IMarketResolver
         return $"{instrument}{against} close {Calendar.LocalDate(entry.At):yyyy-MM-dd}{to}";
     }
 
-    private static Judgement JudgeFundamentals(Claim claim, InstrumentRef instrument, FundamentalsReading? reading, DataSource source)
+    private static Judgement JudgeFundamentals(Claim claim, InstrumentRef instrument, DateTimeOffset? acceptedAt, FundamentalsReading? reading, DataSource source)
     {
-        if (reading is null)
+        if (reading is null || acceptedAt is not { } accepted)
         {
             return Judgement.Pending;
+        }
+
+        // A result already public when the thesis was accepted is no prediction: once the data is complete, the claim
+        // is decided as inconclusive, which is final and never scored, whatever the value.
+        if (reading.Point is { } known && known.PublicFrom <= accepted && reading.CompleteThrough >= claim.By)
+        {
+            string filed = known.Reference ?? $"{instrument} {claim.Metric} fiscal year ended {known.FiscalYearEnd:yyyy-MM-dd}";
+            return new Judgement(Verdict.Inconclusive, null, source, $"{filed}: public {known.PublicFrom:yyyy-MM-dd HH:mm} UTC, before the thesis was accepted");
         }
 
         MetricObservation[] series = reading.Point is { } point
@@ -277,12 +297,27 @@ public class MarketResolver : IMarketResolver
             : [];
         // A fiscal year is only the latest once the data is complete through the deadline, so a touch claim
         // gets no early verdict from an earlier year: judge by the at rule whatever the claim's test.
-        Claim atClaim = claim with { Test = ClaimTest.At };
-        Verdict verdict = ClaimEvaluator.Evaluate(atClaim, series, reading.CompleteThrough);
+        if (ClaimCondition.Of(claim with { Test = ClaimTest.At }) is not { } condition)
+        {
+            return Judgement.Pending;
+        }
+
         string reference = reading.Point is { } read
             ? read.Reference ?? $"{instrument} {claim.Metric} fiscal year ended {read.FiscalYearEnd:yyyy-MM-dd}"
             : $"{instrument} {claim.Metric}: no fiscal year reported by the deadline";
-        return new Judgement(verdict, Observed(atClaim, verdict, series), source, reference);
+        return Decide(condition, [.. series.Select(o => new Point(o, condition.IsMetBy(o.Value)))], reading.CompleteThrough, source, _ => reference);
+    }
+
+    // An observation as shown (its value rounded to micro-units where it is a ratio) and whether it meets the
+    // condition, decided exactly.
+    private readonly record struct Point(MetricObservation Shown, bool Meets);
+
+    // The verdict and the observation that decided it, chosen by the same exact test.
+    private static Judgement Decide(ClaimCondition condition, Point[] points, DateTimeOffset complete, DataSource source, Func<MetricObservation?, string> reference)
+    {
+        Verdict verdict = ClaimEvaluator.Evaluate(condition, points, p => p.Shown.At, p => p.Meets, complete, out int deciding);
+        MetricObservation? observed = deciding < 0 ? null : points[deciding].Shown;
+        return new Judgement(verdict, observed, source, reference(observed));
     }
 
     // How far the series can be trusted to be complete for a claim: its watermark, or just before the first session
@@ -318,8 +353,10 @@ public class MarketResolver : IMarketResolver
         return series.CompleteThrough;
     }
 
-    // The instrument's return minus the benchmark's, on closes both have, from the entry onward.
-    private static MetricObservation[] ExcessSeries(PriceObservation entry, PriceSeries prices, PriceSeries benchmark)
+    // The instrument's return minus the benchmark's, on closes both have, from the entry onward. Each is judged
+    // exactly: (c - e) / e - (bc - be) / be OP t  <=>  ((c - e) * be - (bc - be) * e) * 1e6 OP t * e * be, both entries
+    // positive. None without positive entries for both, as a return needs one.
+    private static Point[] ExcessPoints(ClaimCondition condition, PriceObservation entry, PriceSeries prices, PriceSeries benchmark)
     {
         Dictionary<DateTimeOffset, Price> benchmarkCloses = [];
         foreach (PriceObservation close in benchmark.Closes)
@@ -327,17 +364,22 @@ public class MarketResolver : IMarketResolver
             benchmarkCloses[close.At] = close.Close;
         }
 
-        if (!benchmarkCloses.TryGetValue(entry.At, out Price benchmarkEntry))
+        if (!benchmarkCloses.TryGetValue(entry.At, out Price benchmarkEntry) || entry.Close.Micros <= 0 || benchmarkEntry.Micros <= 0)
         {
             return [];
         }
 
-        List<MetricObservation> excess = [];
+        BigInteger e = entry.Close.Micros;
+        BigInteger be = benchmarkEntry.Micros;
+        BigInteger target = condition.Target.Micros * e * be;
+        List<Point> excess = [];
         foreach (PriceObservation close in prices.Closes.Where(c => c.At >= entry.At))
         {
             if (benchmarkCloses.TryGetValue(close.At, out Price benchmarkClose))
             {
-                excess.Add(new MetricObservation(close.At, new MetricValue(Clamp(WideReturnMicros(entry.Close, close.Close) - WideReturnMicros(benchmarkEntry, benchmarkClose)))));
+                BigInteger observed = (((close.Close.Micros - e) * be) - ((benchmarkClose.Micros - be) * e)) * PerUnit;
+                MetricValue shown = new(Clamp(WideReturnMicros(entry.Close, close.Close) - WideReturnMicros(benchmarkEntry, benchmarkClose)));
+                excess.Add(new Point(new MetricObservation(close.At, shown), condition.Op.Holds(observed.CompareTo(target))));
             }
         }
 
@@ -354,33 +396,4 @@ public class MarketResolver : IMarketResolver
 
     private static long Clamp(Int128 value) =>
         value > long.MaxValue ? long.MaxValue : value < long.MinValue ? long.MinValue : (long)value;
-
-    // The observation that decided the claim: for a supported touch the first that met it, otherwise the last one by the deadline.
-    private static MetricObservation? Observed(Claim claim, Verdict verdict, IReadOnlyList<MetricObservation> series)
-    {
-        if (verdict is Verdict.Pending or Verdict.Inconclusive)
-        {
-            return null;
-        }
-
-        ClaimCondition condition = ClaimCondition.Of(claim)!;
-        List<MetricObservation> byDeadline = [.. series.Where(o => o.At <= condition.Deadline).OrderBy(o => o.At)];
-        if (byDeadline.Count == 0)
-        {
-            return null;
-        }
-
-        if (verdict == Verdict.Supported && condition.Test == ClaimTest.Touch)
-        {
-            foreach (MetricObservation o in byDeadline)
-            {
-                if (condition.IsMetBy(o.Value))
-                {
-                    return o;
-                }
-            }
-        }
-
-        return byDeadline[^1];
-    }
 }

@@ -88,6 +88,9 @@ public static class StorageKeys
     /// <summary><c>Theses</c>: the server-stamped entry reference of a version.</summary>
     public static string EntryRow(int version) => $"{VersionRow(version)}:entry";
 
+    /// <summary>The issuer bound to a thesis version (insert-only).</summary>
+    public static string IssuerRow(int version) => $"{VersionRow(version)}:issuer";
+
     /// <summary><c>Theses</c>: marks a version whose retrospective is published (immutable; insert-if-absent).</summary>
     public static string ReviewedRow(int version) => $"{VersionRow(version)}:reviewed";
 

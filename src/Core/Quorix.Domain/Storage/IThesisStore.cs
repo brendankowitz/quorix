@@ -128,6 +128,16 @@ public interface IThesisStore
     Task<PriceObservation?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Records the issuer a fundamentals source identified for a thesis version's instrument near its acceptance (an
+    /// opaque id of the source's, such as an EDGAR CIK), so a ticker reassigned later never moves its claims to another
+    /// company. Insert-if-absent: returns true when bound now, false when an issuer was already bound (it is kept).
+    /// </summary>
+    Task<bool> TryBindIssuerAsync(VersionRef thesis, string issuer, CancellationToken cancellationToken);
+
+    /// <summary>The issuer bound to a thesis version, or null when none was established.</summary>
+    Task<string?> GetIssuerAsync(VersionRef thesis, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Records a final verdict for a claim. Insert-if-absent: returns true when recorded now, false
     /// when the claim already has a verdict (which is kept). Pending verdicts are not recorded.
     /// </summary>

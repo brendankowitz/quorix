@@ -39,7 +39,7 @@ public static class MarketResolvers
             new UsEquityResolver(UsEquityResolver.Nyse, priceSource: null, edgar),
             new UsEquityResolver(UsEquityResolver.Nasdaq, priceSource: null, edgar),
             new CryptoSpotResolver(priceSource: null),
-            new EcbFxResolver(new EcbFxPriceSource(http, options.EcbFx, EcbFxCalendar.Create())),
+            new EcbFxResolver(new EcbFxPriceSource(http, options.EcbFx, EcbFxCalendar.Create(), timeProvider)),
         ];
     }
 }

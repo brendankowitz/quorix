@@ -32,6 +32,9 @@ public sealed record SecEdgarOptions
     /// <summary>Requests a second, below SEC's limit of 10 for all of a client's traffic.</summary>
     public int MaxRequestsPerSecond { get; init; } = 8;
 
+    /// <summary>The most requests a second SEC's fair-access policy allows; configuration above it is refused.</summary>
+    public const int MaxAllowedRequestsPerSecond = 10;
+
     /// <summary>The XBRL API host.</summary>
     public Uri DataUrl { get; init; } = new("https://data.sec.gov/");
 

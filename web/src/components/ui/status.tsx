@@ -14,6 +14,20 @@ export function VerdictChip({ verdict }: { readonly verdict: ClaimVerdict }) {
   return <Chip tone={tone}>{label}</Chip>;
 }
 
+// A kill criterion reads the other way round: supported means the thesis was killed.
+const killVerdicts: Record<ClaimVerdict, { readonly tone: ChipTone; readonly label: string }> = {
+  supported: { tone: "rejected", label: "\u2715 Met" },
+  rejected: { tone: "supported", label: "\u2713 Not met" },
+  pending: verdicts.pending,
+  inconclusive: verdicts.inconclusive,
+};
+
+/** A kill criterion's status from its verdict: met, not met, or still pending or inconclusive. */
+export function KillVerdictChip({ verdict }: { readonly verdict: ClaimVerdict }) {
+  const { tone, label } = killVerdicts[verdict];
+  return <Chip tone={tone}>{label}</Chip>;
+}
+
 const verificationTones: Record<VerificationLevel, { readonly tone: ChipTone; readonly glyph: string }> = {
   official: { tone: "official", glyph: "\u2713" },
   verified: { tone: "bullOutline", glyph: "\u2713" },

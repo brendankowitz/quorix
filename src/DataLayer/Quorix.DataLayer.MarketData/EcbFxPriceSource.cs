@@ -24,8 +24,14 @@ namespace Quorix.DataLayer.MarketData;
 /// </para>
 /// <para>
 /// A rate dated a day the calendar has no fixing for means the calendar is wrong, and is a
-/// <see cref="MarketDataException"/> rather than a value placed on another day. So is a response that does not parse.
-/// No data for a range (the API answers 404) is an empty list.
+/// <see cref="MarketDataException"/> rather than a value placed on another day. So is a response that does not parse,
+/// an empty body included. No data for a range (the API answers 404) is an empty list.
+/// </para>
+/// <para>
+/// Each successful answer is kept for <see cref="CacheLifetime"/>, by currency and query, so the claims of one run that
+/// share an instrument and window (and every claim's watermark read) ask the ECB once; a failure is not kept. A stale
+/// answer only ever holds a claim back: the resolver reads the watermark first and treats a fixing the closes lack
+/// as missing.
 /// </para>
 /// </remarks>
 public sealed class EcbFxPriceSource : IPriceSource
@@ -37,11 +43,15 @@ public sealed class EcbFxPriceSource : IPriceSource
         "CAD", "CNY", "HKD", "IDR", "ILS", "INR", "KRW", "MXN", "MYR", "NZD", "PHP", "SGD", "THB", "ZAR",
     };
 
+    /// <summary>How long a successful answer is reused: about one run of the resolution job.</summary>
+    public static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(10);
+
     private readonly HttpClient _http;
     private readonly EcbFxOptions _options;
     private readonly IMarketCalendar _calendar;
+    private readonly TimedCache<(string Currency, string Query), IReadOnlyList<PriceObservation>> _answers;
 
-    public EcbFxPriceSource(HttpClient http, EcbFxOptions options, IMarketCalendar calendar)
+    public EcbFxPriceSource(HttpClient http, EcbFxOptions options, IMarketCalendar calendar, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(http);
         ArgumentNullException.ThrowIfNull(options);
@@ -49,6 +59,7 @@ public sealed class EcbFxPriceSource : IPriceSource
         _http = http;
         _options = options;
         _calendar = calendar;
+        _answers = new(CacheLifetime, timeProvider ?? TimeProvider.System);
     }
 
     public DataSource Source => DataSource.EcbFx;
@@ -91,7 +102,10 @@ public sealed class EcbFxPriceSource : IPriceSource
             ? symbol[4..]
             : null;
 
-    private async Task<IReadOnlyList<PriceObservation>> ReadAsync(string currency, string query, CancellationToken cancellationToken)
+    private Task<IReadOnlyList<PriceObservation>> ReadAsync(string currency, string query, CancellationToken cancellationToken) =>
+        _answers.GetAsync((currency, query), () => FetchAsync(currency, query, cancellationToken));
+
+    private async Task<IReadOnlyList<PriceObservation>> FetchAsync(string currency, string query, CancellationToken cancellationToken)
     {
         Uri uri = new(_options.DataUrl, $"data/EXR/D.{currency}.EUR.SP00.A?{query}&format=csvdata&detail=dataonly");
         using HttpRequestMessage request = new(HttpMethod.Get, uri);
@@ -113,7 +127,8 @@ public sealed class EcbFxPriceSource : IPriceSource
         string[] lines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (lines.Length == 0)
         {
-            return [];
+            // No data is a 404; a successful answer without even the header row was cut short or is not the API's.
+            throw new MarketDataException("The ECB answered with an empty body.");
         }
 
         string[] header = lines[0].Split(',');

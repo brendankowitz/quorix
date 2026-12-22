@@ -397,6 +397,24 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    private readonly Dictionary<VersionRef, string> _issuers = [];
+
+    public Task<bool> TryBindIssuerAsync(VersionRef thesis, string issuer, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_issuers.TryAdd(thesis, issuer));
+        }
+    }
+
+    public Task<string?> GetIssuerAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_issuers.GetValueOrDefault(thesis));
+        }
+    }
+
     /// <summary>When set and true for a verdict, recording it fails as malformed stored data would.</summary>
     public Func<ClaimResolution, bool>? FailRecording { get; set; }
 
@@ -410,9 +428,25 @@ internal sealed class FakeThesisStore : IThesisStore
         lock (_gate)
         {
             _resolutionListedAt.TryAdd(resolution.ClaimId, Clock.GetUtcNow());
-            return Task.FromResult(_resolutions.TryAdd(resolution.ClaimId, resolution));
+            bool recorded = _resolutions.TryAdd(resolution.ClaimId, resolution);
+            ClaimResolution kept = _resolutions[resolution.ClaimId];
+
+            // As the real stores, repeated on a replay so a crash before the projection is healed.
+            if (ProjectKills
+                && kept.Verdict == Verdict.Supported
+                && _versions.TryGetValue(kept.Thesis, out (Thesis Thesis, ContentHash Hash) version)
+                && version.Thesis.KillCriteria.Any(k => k.Id == kept.ClaimId)
+                && !Triggers.Any(t => t.Thesis == kept.Thesis && t.Trigger == RetroTrigger.KillCriterionMet))
+            {
+                Triggers.Add(new RetrospectiveTrigger(kept.Thesis, RetroTrigger.KillCriterionMet, kept.ResolvedAt, Clock.GetUtcNow()));
+            }
+
+            return Task.FromResult(recorded);
         }
     }
+
+    /// <summary>When true, a supported kill criterion's verdict projects its trigger into <see cref="Triggers"/> as the real stores do.</summary>
+    public bool ProjectKills { get; set; }
 
     /// <summary>How many verdict reads (by version or by range) have been made.</summary>
     public int ResolutionReads => Volatile.Read(ref _resolutionReads);

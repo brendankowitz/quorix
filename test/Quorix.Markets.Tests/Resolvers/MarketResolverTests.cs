@@ -251,6 +251,46 @@ public sealed class MarketResolverTests
     }
 
     [Fact]
+    public void GivenAReturnMetOnlyExactly_WhenATouchIsJudged_ThenTheCloseThatMetItIsTheObservedValueNotTheLastClose()
+    {
+        // Arrange: entry 3, closes 4 then 3. (4 - 3) / 3 = 0.3333333... exceeds 0.333333, though its value truncated
+        // to micro-units does not, and the final close's return is 0.
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
+        PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(3));
+        DateTimeOffset deadline = Fixtures.Utc(2026, 3, 11, 20);
+        PriceSeries prices = new([entry, new PriceObservation(Fixtures.Utc(2026, 3, 10, 20), Fixtures.P(4)), new PriceObservation(deadline, Fixtures.P(3))], deadline);
+        Claim claim = Fixtures.MakeClaim(ClaimMetrics.Return, ComparisonOp.Gt, 0.333333m, ClaimTest.Touch, deadline);
+
+        // Act
+        ClaimResolution resolution = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(prices, null, null), AsOf);
+
+        // Assert
+        resolution.Verdict.ShouldBe(Verdict.Supported);
+        resolution.Observed.ShouldBe(MetricValue.FromDecimal(0.333333m));
+        resolution.Verification.ObservedAt.ShouldBe(Fixtures.Utc(2026, 3, 10, 20));
+    }
+
+    [Fact]
+    public void GivenAnExcessReturnThatMeetsTheTargetOnlyExactly_WhenItIsJudged_ThenItIsSupportedAsAPlainReturnWouldBe()
+    {
+        // Arrange: KO 3 to 4 (+0.3333333...), SPY flat: the excess exceeds 0.333333 exactly, not once truncated.
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
+        DateTimeOffset entryAt = Fixtures.Utc(2026, 3, 9, 20);
+        DateTimeOffset deadline = Fixtures.Utc(2026, 3, 10, 20);
+        PriceObservation entry = new(entryAt, Fixtures.P(3));
+        PriceSeries ko = new([entry, new PriceObservation(deadline, Fixtures.P(4))], deadline);
+        PriceSeries spy = new([new PriceObservation(entryAt, Fixtures.P(500)), new PriceObservation(deadline, Fixtures.P(500))], deadline);
+        Claim claim = Fixtures.MakeClaim(ClaimMetrics.ExcessReturn, ComparisonOp.Gt, 0.333333m, ClaimTest.At, deadline);
+
+        // Act
+        ClaimResolution resolution = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(ko, spy, null), AsOf);
+
+        // Assert
+        resolution.Verdict.ShouldBe(Verdict.Supported);
+        resolution.Observed.ShouldBe(MetricValue.FromDecimal(0.333333m));
+    }
+
+    [Fact]
     public void GivenClosesBeforeTheEntry_WhenAPriceTouchIsJudged_ThenOnlyClosesFromTheEntryCount()
     {
         // Arrange: a pre-acceptance close of 200 must not satisfy "price > 150".

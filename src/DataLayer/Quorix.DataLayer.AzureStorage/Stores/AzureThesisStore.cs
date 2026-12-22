@@ -179,6 +179,17 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
     public async Task<bool> TryStampEntryAsync(VersionRef thesis, PriceObservation entry, CancellationToken cancellationToken) =>
         await _tables.Theses.TryAddAsync(ThesisEntities.Entry(thesis, entry), cancellationToken) is not null;
 
+    public async Task<bool> TryBindIssuerAsync(VersionRef thesis, string issuer, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        return await _tables.Theses.TryAddAsync(ThesisEntities.Issuer(thesis, issuer), cancellationToken) is not null;
+    }
+
+    public async Task<string?> GetIssuerAsync(VersionRef thesis, CancellationToken cancellationToken) =>
+        await _tables.Theses.GetAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.IssuerRow(thesis.Version), cancellationToken) is { } row
+            ? ThesisEntities.ToIssuer(row)
+            : null;
+
     public async Task<PriceObservation?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken) =>
         await _tables.Theses.GetAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.EntryRow(thesis.Version), cancellationToken) is { } row
             ? ThesisEntities.ToEntry(row)

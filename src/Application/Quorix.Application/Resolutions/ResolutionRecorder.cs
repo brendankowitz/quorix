@@ -7,6 +7,8 @@ using Quorix.Application.Visibility;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
+using Quorix.Scoring.Claims;
 
 namespace Quorix.Application.Resolutions;
 
@@ -71,9 +73,10 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
             ?? throw new ArgumentException($"Thesis version {kept.Thesis} is not stored.", nameof(kept));
         Claim claim = version.Claims.FirstOrDefault(c => c.Id == kept.ClaimId)
             ?? throw new ArgumentException($"Claim {kept.ClaimId} is not part of {kept.Thesis}.", nameof(kept));
-        // An official verdict is a whole claim; a later verification level that overrides it with another verdict or
-        // weight (a verified result at reduced weight) is applied the same way, and the store replaces the old contribution exactly.
-        ClaimContribution contribution = ClaimContribution.Full(kept.Verdict, claim.Probability);
+        // A claim counts at its scoring weight: a tenth for a trivial claim (stated above 95% or below 5%), so near
+        // certainties cannot farm a record (INV-7). This is the only place contributions are built, so the resolver and
+        // the rebuild job agree; a later verdict that changes the contribution replaces the stored one exactly.
+        ClaimContribution contribution = ContributionOf(kept.Verdict, claim.Probability);
         await trackRecords.ApplyToAgentAsync(version.AgentId, kept.Thesis, kept.ClaimId, contribution, cancellationToken);
 
         // The verdict lands in the instrument's tally under the author's visibility decision as read now; the store keeps
@@ -84,4 +87,8 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
         await trackRecords.ApplyToInstrumentAsync(
             version.Instrument, version.AgentId, kept.Thesis, kept.ClaimId, contribution, ReadVisibility.IsHiddenAuthor(author), author?.Generation ?? 0, cancellationToken);
     }
+
+    /// <summary>What a final verdict on a claim stated at <paramref name="probability"/> adds to a tally: <see cref="ClaimScores.Weight"/> in thousandths.</summary>
+    public static ClaimContribution ContributionOf(Verdict verdict, Probability probability) =>
+        new(verdict, probability, (int)Math.Round(ClaimScores.Weight(probability) * ClaimContribution.FullWeight, MidpointRounding.AwayFromZero));
 }

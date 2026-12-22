@@ -149,12 +149,6 @@ public sealed partial class ResolveDueClaimsHandler(
                 }
 
                 run.Processed++;
-                if (run.SourceFailed.Contains(market))
-                {
-                    await DeferAsync(run, row, cancellationToken);
-                    continue;
-                }
-
                 try
                 {
                     if (await PrepareAsync(run, row, cancellationToken) is { } item)
@@ -183,14 +177,22 @@ public sealed partial class ResolveDueClaimsHandler(
     }
 
     // The claim with its thesis version and entry, stamping the entry first when the claim needs one. Null when the
-    // claim needs no source: a verdict stored for it was applied again and it left the schedule, or it is not due yet
-    // (a row without its deadline, which is written back with it so later runs pass it over unread).
+    // claim is not asked about this run: a verdict stored for it was replayed and it left the schedule, it is not due
+    // yet (a row without its deadline, which is written back with it so later runs pass it over unread), or its
+    // market's source failed earlier this run and it moved to tomorrow. A stored verdict is replayed first, whatever
+    // the source's state: it needs no source, and the replay repairs every projection a crash part way left behind.
     private async Task<ClaimToResolve?> PrepareAsync(Run run, DueClaim row, CancellationToken cancellationToken)
     {
         Thesis thesis = await theses.GetAsync(row.Thesis.Id, row.Thesis.Version, cancellationToken)
             ?? throw new InvalidOperationException($"The due claim's thesis version {row.Thesis} is not stored.");
         Claim claim = thesis.Claims.FirstOrDefault(c => c.Id == row.ClaimId)
             ?? throw new InvalidOperationException($"Claim {row.ClaimId} is not part of {row.Thesis}.");
+        if (row.BindsIssuer)
+        {
+            await BindIssuerAsync(run, row, thesis, cancellationToken);
+            return null;
+        }
+
         if (row.By is null)
         {
             await due.AddAsync(row with { By = claim.By }, cancellationToken);
@@ -203,9 +205,17 @@ public sealed partial class ResolveDueClaimsHandler(
 
         if ((await theses.GetResolutionsAsync(thesis.Ref, cancellationToken)).FirstOrDefault(r => r.ClaimId == claim.Id) is { } stored)
         {
-            await recorder.ApplyAsync(stored, cancellationToken);
+            // The whole record path, not only the counts: it repeats the kill-criterion projection too, and every
+            // step is idempotent, so a verdict stored by a run that failed part way is finished here.
+            await recorder.RecordAsync(stored, cancellationToken);
             await due.RemoveAsync(row.Market, row.Date, row.ClaimId, cancellationToken);
             LogReplayed(logger, row.ClaimId, stored.Verdict);
+            return null;
+        }
+
+        if (run.SourceFailed.Contains(row.Market))
+        {
+            await DeferAsync(run, row with { By = claim.By }, cancellationToken);
             return null;
         }
 
@@ -221,7 +231,48 @@ public sealed partial class ResolveDueClaimsHandler(
             entry = await theses.GetEntryAsync(thesis.Ref, cancellationToken);
         }
 
-        return new ClaimToResolve(claim, thesis.Ref, thesis.Instrument, entry);
+        string? issuer = markets.TryGet(thesis.Instrument.Market, out IMarketResolver? market) && market.NeedsOf(claim).HasFlag(ResolutionNeeds.Fundamentals)
+            ? await IssuerAsync(run, thesis, market, cancellationToken)
+            : null;
+        return new ClaimToResolve(claim, thesis.Ref, thesis.Instrument, entry, issuer, thesis.PublishedAt);
+    }
+
+    // A row asking for the version's issuer near acceptance: bound now (or found bound) and taken off the schedule. A
+    // failing source moves it to tomorrow while the bind window is open.
+    private async Task BindIssuerAsync(Run run, DueClaim row, Thesis thesis, CancellationToken cancellationToken)
+    {
+        if (run.SourceFailed.Contains(row.Market))
+        {
+            await DeferAsync(run, row, cancellationToken);
+            return;
+        }
+
+        string? issuer = markets.TryGet(thesis.Instrument.Market, out IMarketResolver? market)
+            ? await IssuerAsync(run, thesis, market, cancellationToken)
+            : null;
+        await due.RemoveAsync(row.Market, row.Date, row.ClaimId, cancellationToken);
+        LogIssuer(logger, thesis.Ref, issuer ?? "none");
+    }
+
+    // The issuer bound to the version, binding it first while the bind window from acceptance is open. Null when none
+    // is bound and none can be now: the market has no enabled fundamentals source, the source knows no single issuer
+    // for the instrument, or the window has closed. Insert-if-absent, so of two runs binding at once the first wins.
+    private async Task<string?> IssuerAsync(Run run, Thesis thesis, IMarketResolver market, CancellationToken cancellationToken)
+    {
+        if (await theses.GetIssuerAsync(thesis.Ref, cancellationToken) is { } bound)
+        {
+            return bound;
+        }
+
+        if (run.Now >= thesis.PublishedAt.AddDays(options.IssuerBindDays)
+            || market.Fundamentals is not { Enabled: true } source
+            || await source.IdentifyAsync(thesis.Instrument, cancellationToken) is not { } identified)
+        {
+            return null;
+        }
+
+        await theses.TryBindIssuerAsync(thesis.Ref, identified, cancellationToken);
+        return await theses.GetIssuerAsync(thesis.Ref, cancellationToken);
     }
 
     // Asks the sources about a batch, then acts on each claim's outcome on its own: one whose recording fails on its
@@ -298,9 +349,10 @@ public sealed partial class ResolveDueClaimsHandler(
         }
     }
 
-    // A claim that could not be decided this run: checked again tomorrow, through its longest window.
+    // A claim that could not be decided this run: checked again tomorrow, through its longest window. A request to
+    // bind an issuer is retried only through the bind window, as binding later could name another company.
     private Task DeferAsync(Run run, DueClaim row, CancellationToken cancellationToken) =>
-        KeepOrDropAsync(run, row, row.Deadline.AddDays(options.LateCheckDays), cancellationToken);
+        KeepOrDropAsync(run, row, row.Deadline.AddDays(row.BindsIssuer ? options.IssuerBindDays : options.LateCheckDays), cancellationToken);
 
     // Moves the claim to tomorrow, keeping its deadline, while its window is open; otherwise takes it off the schedule.
     private async Task KeepOrDropAsync(Run run, DueClaim row, DateTimeOffset windowEnds, CancellationToken cancellationToken)
@@ -351,6 +403,9 @@ public sealed partial class ResolveDueClaimsHandler(
 
     [LoggerMessage(EventId = 3066, Level = LogLevel.Information, Message = "Resolution: publishing is paused; this run does nothing.")]
     private static partial void LogPaused(ILogger logger);
+
+    [LoggerMessage(EventId = 3068, Level = LogLevel.Information, Message = "Thesis {Thesis}: the issuer its fundamentals claims are read for is {Issuer}.")]
+    private static partial void LogIssuer(ILogger logger, VersionRef thesis, string issuer);
 
     [LoggerMessage(EventId = 3067, Level = LogLevel.Information, Message = "Claim {ClaimId}: its stored verdict {Verdict} was applied again and it left the schedule.")]
     private static partial void LogReplayed(ILogger logger, QxId claimId, Verdict verdict);

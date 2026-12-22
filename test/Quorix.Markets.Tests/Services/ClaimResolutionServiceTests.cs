@@ -108,6 +108,76 @@ public sealed class ClaimResolutionServiceTests
     }
 
     [Fact]
+    public async Task GivenAFundamentalsClaimWithoutABoundIssuer_WhenResolved_ThenItIsUnavailableAndTheSourceIsNotAsked()
+    {
+        // Arrange: no issuer was established near acceptance; today's ticker map may name another company.
+        FakeFundamentals fundamentals = new();
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 12, 31)));
+
+        // Act
+        ResolutionBatch batch = await Service(resolver).ResolveAsync([Fixtures.Item(claim, Fixtures.Ko, null) with { Issuer = null }], AsOf, CancellationToken.None);
+
+        // Assert
+        batch.Outcomes.ShouldHaveSingleItem().Outcome.ShouldBe(ResolutionOutcome.Unavailable);
+        fundamentals.Calls.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(-1, Verdict.Supported)]
+    [InlineData(0, Verdict.Inconclusive)]
+    [InlineData(1, Verdict.Inconclusive)]
+    public async Task GivenAResultPublicBeforeOrAfterAcceptance_WhenResolved_ThenOnlyAResultStillUnknownAtAcceptanceIsScored(int acceptedTicksAfterPublic, Verdict expected)
+    {
+        // Arrange: FY2026's result was announced on 10 February 2027.
+        DateTimeOffset announced = Fixtures.Utc(2027, 2, 10, 12);
+        FakeFundamentals fundamentals = new() { PublicAt = announced };
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2027, 3, 31)));
+        ClaimToResolve item = Fixtures.Item(claim, Fixtures.Ko, null) with { AcceptedAt = announced.AddTicks(acceptedTicksAfterPublic) };
+
+        // Act
+        ResolutionBatch batch = await Service(resolver).ResolveAsync([item], AsOf, CancellationToken.None);
+
+        // Assert: a known result is decided as inconclusive, which is final and official but never scored.
+        ClaimResolution resolution = batch.Outcomes.ShouldHaveSingleItem().Resolution.ShouldNotBeNull();
+        resolution.Verdict.ShouldBe(expected);
+        resolution.Verification.Level.ShouldBe(VerificationLevel.Official);
+    }
+
+    [Fact]
+    public async Task GivenAResultWhosePublicDateIsUnknown_WhenTheThesisWasAcceptedAfterTheYearEnded_ThenItIsNotScored()
+    {
+        // Arrange: the source cannot say when FY2026's result was public, so it counts as public from 31 December 2026.
+        FakeFundamentals fundamentals = new();
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2027, 3, 31)));
+        ClaimToResolve before = Fixtures.Item(claim, Fixtures.Ko, null) with { AcceptedAt = Fixtures.Utc(2026, 12, 30, 23) };
+        ClaimToResolve after = Fixtures.Item(claim, Fixtures.Ko, null) with { AcceptedAt = Fixtures.Utc(2027, 1, 15) };
+
+        // Act
+        ResolutionBatch batch = await Service(resolver).ResolveAsync([before, after], AsOf, CancellationToken.None);
+
+        // Assert
+        batch.Outcomes.Select(o => o.Resolution!.Verdict).ShouldBe([Verdict.Supported, Verdict.Inconclusive]);
+    }
+
+    [Fact]
+    public async Task GivenAFundamentalsClaimWithoutItsAcceptanceTime_WhenResolved_ThenItStaysPending()
+    {
+        // Arrange
+        FakeFundamentals fundamentals = new();
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, priceSource: null, fundamentals);
+        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, resolver.DeadlineFor(new DateOnly(2026, 12, 31)));
+
+        // Act
+        ResolutionBatch batch = await Service(resolver).ResolveAsync([Fixtures.Item(claim, Fixtures.Ko, null) with { AcceptedAt = null }], AsOf, CancellationToken.None);
+
+        // Assert
+        batch.Outcomes.ShouldHaveSingleItem().Outcome.ShouldBe(ResolutionOutcome.NotYetAvailable);
+    }
+
+    [Fact]
     public async Task GivenAFundamentalsSourceThatDoesNotCoverTheCompany_WhenResolved_ThenTheClaimIsUnavailable()
     {
         // Arrange
@@ -281,16 +351,21 @@ public sealed class ClaimResolutionServiceTests
 
         public DateTimeOffset CompleteThrough { get; init; } = Fixtures.Utc(2027, 6, 1);
 
+        public DateTimeOffset? PublicAt { get; init; }
+
         public DataSource Source { get; } = new("fake-fundamentals", "Fake", "Source: fake.");
 
         public bool Enabled { get; init; } = true;
 
         public bool Supports(string metric) => metric == "revenue";
 
-        public Task<FundamentalsReading?> ReadAsync(InstrumentRef instrument, string metric, DateOnly deadline, CancellationToken cancellationToken)
+        public Task<string?> IdentifyAsync(InstrumentRef instrument, CancellationToken cancellationToken) => Task.FromResult<string?>(Fixtures.Issuer);
+
+        public Task<FundamentalsReading?> ReadAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken)
         {
+            issuer.ShouldBe(Fixtures.Issuer);
             Calls++;
-            FundamentalsPoint point = new(new DateOnly(2026, 12, 31), MetricValue.FromDecimal(1200), "filing 0001 FY2026");
+            FundamentalsPoint point = new(new DateOnly(2026, 12, 31), MetricValue.FromDecimal(1200), "filing 0001 FY2026", PublicAt);
             return Task.FromResult(Covered ? new FundamentalsReading(point, CompleteThrough) : null);
         }
     }

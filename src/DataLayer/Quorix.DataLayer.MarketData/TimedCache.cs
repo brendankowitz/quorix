@@ -7,7 +7,8 @@ namespace Quorix.DataLayer.MarketData;
 
 /// <summary>
 /// Caches one load per key for a fixed time, sharing a load in flight between callers. A load that fails is not kept,
-/// so the next caller tries again.
+/// so the next caller tries again. Expired entries are dropped whenever a new load starts, so the cache holds only
+/// what was loaded within one lifetime.
 /// </summary>
 internal sealed class TimedCache<TKey, TValue>(TimeSpan lifetime, TimeProvider timeProvider)
     where TKey : notnull
@@ -17,6 +18,14 @@ internal sealed class TimedCache<TKey, TValue>(TimeSpan lifetime, TimeProvider t
     public async Task<TValue> GetAsync(TKey key, Func<Task<TValue>> load)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
+        if (!_entries.TryGetValue(key, out (DateTimeOffset Expires, Task<TValue> Load) cached) || cached.Expires <= now)
+        {
+            foreach (KeyValuePair<TKey, (DateTimeOffset Expires, Task<TValue> Load)> expired in _entries.Where(e => e.Value.Expires <= now))
+            {
+                _entries.TryRemove(expired);
+            }
+        }
+
         (DateTimeOffset Expires, Task<TValue> Load) entry = _entries.AddOrUpdate(
             key,
             _ => (now + lifetime, load()),

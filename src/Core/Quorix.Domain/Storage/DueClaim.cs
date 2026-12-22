@@ -16,7 +16,11 @@ namespace Quorix.Domain.Storage;
 /// from it, and so a claim not due yet is passed over without reading its thesis. Null on rows scheduled before the
 /// deadline was stored with them.
 /// </param>
-public sealed record DueClaim(string Market, DateOnly Date, QxId ClaimId, VersionRef Thesis, DateTimeOffset? By = null)
+/// <param name="BindsIssuer">
+/// True for a row that asks the job, near the thesis's acceptance, to bind the issuer its fundamentals claims are read
+/// for; <see cref="By"/> is then the acceptance time, and the claim's own row settles it later.
+/// </param>
+public sealed record DueClaim(string Market, DateOnly Date, QxId ClaimId, VersionRef Thesis, DateTimeOffset? By = null, bool BindsIssuer = false)
 {
     /// <summary>
     /// The deadline the retry windows are measured from: <see cref="By"/>, or the start of <see cref="Date"/> (UTC) on a

@@ -216,6 +216,25 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenAnIssuerBound_WhenBoundAgain_ThenTheFirstIssuerIsKeptForThatVersionOnly()
+    {
+        // Arrange
+        VersionRef thesis = new(Samples.NewId(), 1);
+
+        // Act
+        string? before = await Store.GetIssuerAsync(thesis, Ct);
+        bool bound = await Store.TryBindIssuerAsync(thesis, "CIK0000021344", Ct);
+        bool rebound = await Store.TryBindIssuerAsync(thesis, "CIK0000320193", Ct);
+
+        // Assert
+        before.ShouldBeNull();
+        bound.ShouldBeTrue();
+        rebound.ShouldBeFalse();
+        (await Store.GetIssuerAsync(thesis, Ct)).ShouldBe("CIK0000021344");
+        (await Store.GetIssuerAsync(thesis with { Version = 2 }, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
     public async Task GivenVerdictRecorded_WhenRecordedAgain_ThenTheFirstVerdictIsKept()
     {
         // Arrange
