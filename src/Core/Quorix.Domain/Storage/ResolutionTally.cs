@@ -113,9 +113,6 @@ public sealed record ResolutionTally
     /// <summary>Claims supported or rejected (the scored ones), counted once each: the trust tier's count of decided claims.</summary>
     public int Decided => Count(SupportedClaims + RejectedClaims);
 
-    /// <summary>The scored claims' supported share, by weight and unrounded; null when nothing is scored.</summary>
-    public double? HitRate => DecidedWeight == 0 ? null : SupportedWeight / (double)DecidedWeight;
-
     /// <summary>The bin a stated probability falls in.</summary>
     public static int BinOf(Probability probability) => Math.Min(probability.BasisPoints * BinCount / Probability.MaxBasisPoints, BinCount - 1);
 
