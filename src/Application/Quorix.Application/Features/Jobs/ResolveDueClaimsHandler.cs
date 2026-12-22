@@ -62,13 +62,13 @@ namespace Quorix.Application.Features.Jobs;
 /// stops keeps all it did and the next goes on.
 /// </para>
 /// <para>
-/// <b>Sharing the run between markets.</b> One market's backlog cannot take every run: a first pass gives each market
-/// up to an equal share of <see cref="MaxPerRun"/>, and a second pass gives what is left to markets with rows still
-/// due. Both passes start from a different market each hour, so when the work time, not the bound, ends runs, each market
-/// still comes first in turn. Each market so gets at least its share of every run, oldest day first; only a total load
-/// above the job's capacity (<see cref="MaxPerRun"/> a run) makes claims wait longer, and then in every market alike.
-/// Watch rows add one look a day per open touch kill criterion. They are listed apart and read only once every market's
-/// due rows are done, so they use what is left of a run and can never crowd out a due claim: under a load above
+/// <b>Sharing the run between markets.</b> One market's backlog or slow source cannot take a run: the markets take
+/// turns, one row from each in rotation, starting from a different market each hour, until the run's bound
+/// (<see cref="MaxPerRun"/>), its work time or the rows run out, and a market with nothing left drops out. So the rows
+/// and the time are shared alike without separate budgets, each market's oldest day first; only a total load above the
+/// job's capacity makes claims wait longer, and then in every market alike. Publishing paused during a run stops it
+/// before its next claim. Watch rows add one look a day per open touch kill criterion. They are listed apart and read
+/// only once every market's due rows are done, so they use what is left of a run and can never crowd out a due claim: under a load above
 /// capacity it is the looks that wait (a criterion met meanwhile is still seen by a later look or decided at its
 /// deadline), never a settlement.
 /// </para>
@@ -83,7 +83,9 @@ namespace Quorix.Application.Features.Jobs;
 /// on the day before its acceptance, already over, keyed apart from the claim's settlement row: the next run binds the
 /// issuer the source names for the instrument then. While none is bound (the source disabled, failing, or not knowing
 /// the ticker) the row is looked at again once a day, moving a day at a time like every other row, for
-/// <see cref="ResolutionOptions.IssuerBindDays"/> whole UTC days after the acceptance day, then dropped. The window is
+/// <see cref="ResolutionOptions.IssuerBindDays"/> whole UTC days after the acceptance day, then dropped (a look that
+/// fails on the final day ends it; the window guards only against a reassigned ticker, so it is not counted from the
+/// acceptance time and not retried hourly). The window is
 /// checked against the clock just before and just after the source names the issuer, so nothing is bound once it has
 /// closed, whenever the run started. It never touches the settlement row.
 /// </para>
@@ -173,42 +175,11 @@ public sealed partial class ResolveDueClaimsHandler(
             return new JobRun(0, Finished: true);
         }
 
-        // First pass: each market up to its share, so a market with more due rows than the bound cannot take the run.
-        int share = Math.Max(1, MaxPerRun / order.Length);
-        List<Listing> left = [];
-        foreach (string market in order)
-        {
-            Listing listing = new(market, watches: false);
-            switch (await ResolveMarketAsync(run, listing, run.Processed + share, cancellationToken))
-            {
-                case Stop.RunOver:
-                    return new JobRun(run.Processed, Finished: false);
-                case Stop.ShareUsed:
-                    left.Add(listing);
-                    break;
-            }
-        }
-
-        // Second pass: what is left of the bound, to the markets that still had rows due, in the same order, each
-        // continuing its listing where the first pass stopped.
-        foreach (Listing listing in left)
-        {
-            if (await ResolveMarketAsync(run, listing, MaxPerRun, cancellationToken) != Stop.Drained)
-            {
-                return new JobRun(run.Processed, Finished: false);
-            }
-        }
-
-        // Last, once every due row is done: the daily looks at touch kill criteria before their deadlines.
-        foreach (string market in order)
-        {
-            if (await ResolveMarketAsync(run, new Listing(market, watches: true), MaxPerRun, cancellationToken) != Stop.Drained)
-            {
-                return new JobRun(run.Processed, Finished: false);
-            }
-        }
-
-        return new JobRun(run.Processed, Finished: true);
+        // Due rows first, by turns between markets; then, once every due row is done, the daily looks at touch kill
+        // criteria before their deadlines, by turns too.
+        bool finished = await TakeTurnsAsync(run, [.. order.Select(m => new Listing(m, watches: false))], cancellationToken)
+            && await TakeTurnsAsync(run, [.. order.Select(m => new Listing(m, watches: true))], cancellationToken);
+        return new JobRun(run.Processed, finished);
     }
 
     // The markets in code order, rotated by the hour of the run, so each comes first in turn on the hourly schedule.
@@ -224,57 +195,73 @@ public sealed partial class ResolveDueClaimsHandler(
         return [.. sorted[start..], .. sorted[..start]];
     }
 
-    // Why a market's pass ended: no due rows left, its share of this pass used, or the run's bound or time reached.
-    private enum Stop
+    // The markets take turns: one row from each in rotation, until the run's bound, its work time or a publishing pause
+    // stops it, or every listing runs out (a market with nothing left drops out). So rows and time are shared alike,
+    // whatever one market's source costs. True when every listing ran out.
+    private async Task<bool> TakeTurnsAsync(Run run, List<Listing> listings, CancellationToken cancellationToken)
     {
-        Drained,
-        ShareUsed,
-        RunOver,
+        while (listings.Count > 0)
+        {
+            for (int i = 0; i < listings.Count;)
+            {
+                if (run.Processed == MaxPerRun)
+                {
+                    return false;
+                }
+
+                if (await NextRowAsync(run, listings[i], cancellationToken) is not { } row)
+                {
+                    if (WorkTimeUsed(run))
+                    {
+                        return false;
+                    }
+
+                    listings.RemoveAt(i);
+                    continue;
+                }
+
+                // Read afresh before every claim: a pause set during the run stops it before the next verdict.
+                if (await maintenance.IsPublishingPausedAsync(cancellationToken))
+                {
+                    LogPaused(logger);
+                    return false;
+                }
+
+                run.Processed++;
+                await ProcessAsync(run, row, cancellationToken);
+                i++;
+            }
+        }
+
+        return true;
     }
 
-    // One market's rows on days that are over, oldest day first, in one ordered listing however far back they go, until
-    // none is left or the run has looked at limit rows in all. Every such row is due: it is filed on the day its deadline
-    // ends (DueClaim.DayEnding). Each row's outcome is stored before the next row is read, so a run stopped by the
-    // platform keeps everything it did; a row moved goes to today or later, outside the listing. A listing stopped at its
-    // share keeps its page and position, so a later pass goes on from the next row rather than from the start.
-    private async Task<Stop> ResolveMarketAsync(Run run, Listing listing, int limit, CancellationToken cancellationToken)
+    // A market's next row on a day that is over, oldest day first, in one ordered listing however far back it goes;
+    // null when none is left or the work time is used. Every such row is due: it is filed on the day its deadline ends
+    // (DueClaim.DayEnding). Each row's outcome is stored before the next is read, so a run stopped by the platform keeps
+    // everything it did; a row moved goes to today or later, outside the listing.
+    private async Task<DueClaim?> NextRowAsync(Run run, Listing listing, CancellationToken cancellationToken)
     {
-        do
+        if (WorkTimeUsed(run))
+        {
+            return null;
+        }
+
+        while (listing.Rows.Count == 0 && !listing.Done)
         {
             // Before every request too: a store can answer with empty pages that still carry a continuation.
             if (WorkTimeUsed(run))
             {
-                return Stop.RunOver;
+                return null;
             }
 
-            if (listing.Rows.Count == 0)
-            {
-                await HoldLeaseAsync(run, cancellationToken);
-                Page<DueClaim> page = listing.Watches
-                    ? await due.ListWatchesAsync(listing.Market, run.Today, PageSize, listing.Token, cancellationToken)
-                    : await due.ListAsync(listing.Market, run.Today, PageSize, listing.Token, cancellationToken);
-                listing.Next(page);
-            }
-
-            while (listing.Rows.Count > 0)
-            {
-                if (run.Processed == MaxPerRun || WorkTimeUsed(run))
-                {
-                    return Stop.RunOver;
-                }
-
-                if (run.Processed >= limit)
-                {
-                    return Stop.ShareUsed;
-                }
-
-                run.Processed++;
-                await ProcessAsync(run, listing.Rows.Dequeue(), cancellationToken);
-            }
+            await HoldLeaseAsync(run, cancellationToken);
+            listing.Next(listing.Watches
+                ? await due.ListWatchesAsync(listing.Market, run.Today, PageSize, listing.Token, cancellationToken)
+                : await due.ListAsync(listing.Market, run.Today, PageSize, listing.Token, cancellationToken));
         }
-        while (!listing.Done);
 
-        return Stop.Drained;
+        return listing.Rows.TryDequeue(out DueClaim? row) ? row : null;
     }
 
     private bool WorkTimeUsed(Run run) => timeProvider.GetUtcNow() - run.Now >= options.WorkTime;
@@ -669,7 +656,7 @@ public sealed partial class ResolveDueClaimsHandler(
     }
 
     // One market's listing of due or watch rows: the rows of the page read and not yet looked at, and the continuation
-    // to the next page, so a pass stopped at its share can be continued.
+    // to the next page.
     private sealed class Listing(string market, bool watches)
     {
         private bool _read;
@@ -682,8 +669,8 @@ public sealed partial class ResolveDueClaimsHandler(
 
         public string? Token { get; private set; }
 
-        // True once the last page was read and every row of it looked at.
-        public bool Done => _read && Token is null && Rows.Count == 0;
+        // True once the last page was read.
+        public bool Done => _read && Token is null;
 
         public void Next(Page<DueClaim> page)
         {

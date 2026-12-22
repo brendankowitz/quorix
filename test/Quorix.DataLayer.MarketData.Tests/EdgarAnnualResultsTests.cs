@@ -295,7 +295,7 @@ public sealed class EdgarAnnualResultsTests
             "2027-09-30",
             Pending),
 
-        ["a transition report after later contiguous years bounds only what follows it"] = new(
+        ["a transition report after later consecutive years bounds only what follows it"] = new(
             [
                 Fy("Top", "2025-01-01", "2025-12-31", 90, "a25"),
                 Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
@@ -364,15 +364,95 @@ public sealed class EdgarAnnualResultsTests
             "2025-03-31",
             Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-31")),
 
-        // Changed: pending before. The original 10-K reports a full year ending on its period of report.
-        ["the deciding year overlaps an earlier one"] = new(
+        // A transition period presented as a 12-month year on Form 10-K: it starts before the last period of report.
+        ["the deciding year overlaps an earlier period of report"] = new(
             [
                 Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
                 Fy("Top", "2024-07-01", "2025-06-30", 200, "a25"),
             ],
             [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-06-30", "2025-08-20")],
             "2025-09-30",
-            Decides("2025-06-30", 200, "a25", knownBefore: "2026-06-15")),
+            Pending),
+
+        ["the deciding year overlaps a comparative year in its own filing, the earlier filing older than the list"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a25"),
+                Fy("Top", "2024-07-01", "2025-06-30", 200, "a25"),
+            ],
+            [K("a25", "10-K", "2025-06-30", "2025-08-20")],
+            "2025-09-30",
+            Pending,
+            Earliest: "2025-03-01"),
+
+        ["the deciding year starts on the last day of the period of report before it"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2024-12-31", "2025-12-30", 200, "a25"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20"), K("a25", "10-K", "2025-12-30", "2026-02-20")],
+            "2026-03-31",
+            Pending),
+
+        ["a 10-K with its comparative years decides"] = new(
+            [
+                Fy("Top", "2023-01-01", "2023-12-31", 80, "a25"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a25"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25"),
+            ],
+            [K("a25", "10-K", "2025-12-31", "2026-02-20")],
+            "2026-03-31",
+            Decides("2025-12-31", 200, "a25", knownBefore: "2026-12-16"),
+            Earliest: "2025-03-01"),
+
+        ["one filing whose facts agree on the value but not the year's start"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
+                Fy("Top", "2024-01-02", "2024-12-31", 100, "a24"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Pending),
+
+        // A December year end moving to June: a 10-KT for January to June that also reports the quarter to March.
+        ["a 10-KT reporting periods ending March and June: an April claim is decided by the year before"] = new(
+            [
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2027-01-01", "2027-03-31", 20, "t27"),
+                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27"),
+            ],
+            [K("a26", "10-K", "2026-12-31", "2027-02-20"), K("t27", "10-KT", "2027-06-30", "2027-08-20")],
+            "2027-04-15",
+            Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
+
+        ["a 10-KT reporting periods ending March and June: a July claim falls in the transition period and is not settled"] = new(
+            [
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2027-01-01", "2027-03-31", 20, "t27"),
+                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27"),
+            ],
+            [K("a26", "10-K", "2026-12-31", "2027-02-20"), K("t27", "10-KT", "2027-06-30", "2027-08-20")],
+            "2027-07-15",
+            Pending),
+
+        ["a 10-KT for a transition period ending in March: an April claim falls in it and is not settled"] = new(
+            [
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2027-01-01", "2027-03-31", 20, "t27"),
+            ],
+            [K("a26", "10-K", "2026-12-31", "2027-02-20"), K("t27", "10-KT", "2027-03-31", "2027-05-20")],
+            "2027-04-15",
+            Pending),
+
+        ["the first full year after a transition period decides once it ends"] = new(
+            [
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26"),
+                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27"),
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a28"),
+                Fy("Top", "2027-07-01", "2028-06-30", 120, "a28"),
+            ],
+            [K("a26", "10-K", "2026-12-31", "2027-02-20"), K("t27", "10-KT", "2027-06-30", "2027-08-20"), K("a28", "10-K", "2028-06-30", "2028-08-20")],
+            "2028-07-15",
+            Decides("2028-06-30", 120, "a28", knownBefore: "2029-06-15")),
 
         // Changed: pending before. No period of report ends between the two.
         ["the deciding year overlaps a later one"] = new(

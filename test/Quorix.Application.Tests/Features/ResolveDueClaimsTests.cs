@@ -347,7 +347,7 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
-    public async Task GivenAMarketThatUsesItsShareInTheFirstPass_WhenTheSecondPassGivesItTheRest_ThenItContinuesItsListingInsteadOfReadingItAgain()
+    public async Task GivenAMarketWithMoreDueRowsThanARunTakes_WhenTheMarketsTakeTurns_ThenItsListingIsReadOnce()
     {
         // Arrange: CRYPTO has twice the run's bound due; NYSE has one row due the same day.
         using TestHost host = new();
@@ -367,7 +367,72 @@ public sealed class ResolveDueClaimsTests
 
         // Assert
         run.ShouldBe(new JobRun(ResolveDueClaimsHandler.MaxPerRun, Finished: false));
-        listed.Count(m => m == "CRYPTO").ShouldBe(1, "the second pass goes on from where the first stopped");
+        listed.Count(m => m == "CRYPTO").ShouldBe(1, "each turn takes the next row of the same listing");
+    }
+
+    [Fact]
+    public async Task GivenASlowSourceInEveryMarket_WhenTheWorkTimeEndsTheRun_ThenTheMarketsTookTurnsAndEachGotItsRows()
+    {
+        // Arrange: 24 fundamentals claims due on each US exchange, and a source that takes 59 seconds a read, so the work
+        // time (1,350 seconds) ends the run after 23 reads, long before the row bound.
+        ListedFundamentals fundamentals = new();
+        fundamentals.Tickers["KO"] = "CIK-A";
+        fundamentals.Tickers["AAPL"] = "CIK-B";
+        fundamentals.Revenue["CIK-A"] = 1_200m;
+        fundamentals.Revenue["CIK-B"] = 1_200m;
+        using TestHost host = FundamentalsHost(fundamentals);
+        ClaimInput[] claims = [.. Enumerable.Range(2, 8).Select(day => Revenue(new DateOnly(2026, 3, day)))];
+        for (int i = 0; i < 3; i++)
+        {
+            await PublishAsync(host, TestHost.Ko, claims);
+            await PublishAsync(host, InstrumentRef.Create(UsEquityResolver.Nasdaq, "AAPL"), claims);
+        }
+
+        host.Time.Advance(TimeSpan.FromHours(1));
+        await RunAsync(host);
+        fundamentals.OnRead = () => host.Time.Advance(TimeSpan.FromSeconds(59));
+        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 20, 6, 0, 0, TimeSpan.Zero));
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert: alternating, not one market's 23 rows.
+        run.Finished.ShouldBeFalse();
+        fundamentals.ReadFor.Count.ShouldBe(23);
+        fundamentals.ReadFor.Count(i => i == "CIK-A").ShouldBeInRange(11, 12);
+        fundamentals.ReadFor.Zip(fundamentals.ReadFor.Skip(1)).ShouldAllBe(pair => pair.First != pair.Second);
+    }
+
+    [Fact]
+    public async Task GivenPublishingPausedDuringARun_WhenTheNextClaimIsReached_ThenTheRunStopsAndRecordsNothingMore()
+    {
+        // Arrange: two price claims due; the first one's source read pauses publishing, as an operator would mid-run.
+        using TestHost host = new();
+        Thesis first = await PublishAsync(host);
+        Thesis second = await PublishAsync(host);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+        bool paused = false;
+        host.Theses.RecordingFault = _ =>
+        {
+            if (!paused)
+            {
+                host.Maintenance.SetPublishingPausedAsync(true, Ct).GetAwaiter().GetResult();
+                paused = true;
+            }
+
+            return null;
+        };
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert
+        paused.ShouldBeTrue();
+        run.ShouldBe(new JobRun(1, Finished: false));
+        int recorded = (await host.Theses.GetResolutionsAsync(first.Ref, Ct)).Count + (await host.Theses.GetResolutionsAsync(second.Ref, Ct)).Count;
+        recorded.ShouldBe(1, "the claim after the pause was not started");
+        host.DueClaims.All.ShouldHaveSingleItem().Date.ShouldBe(new DateOnly(2026, 3, 12), "left where it was for the next run");
     }
 
     [Fact]
@@ -1586,9 +1651,13 @@ public sealed class ResolveDueClaimsTests
             return Down ? throw new HttpRequestException("The source is down.") : Task.FromResult(Tickers.GetValueOrDefault(instrument.Symbol));
         }
 
+        // Runs inside each read, as a slow answer would.
+        public Action? OnRead { get; set; }
+
         public Task<FundamentalsReading?> ReadAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _reads);
+            OnRead?.Invoke();
             ReadFor.Add(issuer);
             Deadlines.Add(deadline);
             if (Down)
@@ -1626,9 +1695,13 @@ public sealed class ResolveDueClaimsTests
             return Task.FromResult<string?>(null);
         }
 
+        // Runs inside each read, as a slow answer would.
+        public Action? OnRead { get; set; }
+
         public Task<FundamentalsReading?> ReadAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _reads);
+            OnRead?.Invoke();
             return Task.FromResult<FundamentalsReading?>(null);
         }
     }

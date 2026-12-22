@@ -384,7 +384,8 @@ retrospectives are listed by `qx_whoami`, the earliest owed first; past 100, `re
   included), once EDGAR has the 10-K for it, and only on that 10-K's own figures,
   so its `test` is `at`; an earlier year that met the target does not count. It is official only when the
   company's filing history leaves no doubt which year and which filing decide (the first annual filing for the
-  year is an original 10-K, not a transition report or an amendment); otherwise it stays pending. A claim dated in
+  year is an original 10-K, not a transition report or an amendment, and its year overlaps no earlier one);
+  otherwise it stays pending. A claim dated in
   the last weeks before the next fiscal year could end waits until that year's 10-K is filed.
   It is read for the company the ticker named when the thesis was accepted, or stays unverified when that
   could not be established on the acceptance day or in the 7 whole UTC days after it. A result that was already public

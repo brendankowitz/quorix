@@ -22,9 +22,12 @@ namespace Quorix.DataLayer.MarketData;
 /// leaves the claim pending.</item>
 /// <item><b>The value</b> comes only from that filing's facts (its accession) for a period ending on the period of
 /// report and lasting <see cref="MinYearDays"/> to <see cref="MaxYearDays"/> days, at the metric's highest-priority
-/// concept that filing reports; its facts there must agree. A fallback concept counts only when the filing reports none
-/// of the metric's blockers (<see cref="Metric.Blockers"/>). Nothing else is ever used: no other filing, no older
-/// year.</item>
+/// concept that filing reports; its facts there must agree on both start and value. The year must start after every
+/// earlier period it could overlap: the latest earlier period of report listed, and every year of that length the same
+/// filing reports for the concept ending before it (its comparatives). A 12-month period that overlaps one of them is a
+/// transition period presented as a year (filed on Form 10-K with the transition box ticked, or recast), so the claim
+/// stays pending. A fallback concept counts only when the filing reports none of the metric's blockers
+/// (<see cref="Metric.Blockers"/>). Nothing else is ever used: no other filing, no older year.</item>
 /// <item><b>Completeness.</b> The claim's date must come before the earliest day a next fiscal year could end (the
 /// period of report + 1 + <see cref="MinYearDays"/>). Once the next period of report is listed: before it, when it is no
 /// more than a year's length (<see cref="MaxYearDays"/>) later, as no period ends in between; when it is further on, a
@@ -62,7 +65,8 @@ internal static class EdgarAnnualResults
         }
 
         DateOnly limit = Limit(period, filings.Annual.Where(f => f.ReportDate > period).Select(f => f.ReportDate).Min());
-        if (deadline >= limit || Choose(facts, metric, first.Accession, period) is not { } chosen)
+        DateOnly? previous = filings.Annual.Where(f => f.ReportDate < period).Select(f => f.ReportDate).Max();
+        if (deadline >= limit || Choose(facts, metric, first.Accession, period, previous) is not { } chosen)
         {
             return Pending;
         }
@@ -88,30 +92,39 @@ internal static class EdgarAnnualResults
 
     private static DateOnly Min(DateOnly a, DateOnly b) => a < b ? a : b;
 
-    // The deciding filing's value for the year ending on its period of report, or null when it has none or its facts
-    // at the concept it reports disagree. A value the metric cannot hold is malformed data, not a missing year.
-    private static Chosen? Choose(CompanyFacts facts, Metric metric, string accession, DateOnly period)
+    // The deciding filing's value for the year ending on its period of report, or null when it has none, its facts at
+    // the concept it reports disagree on start or value, or the year overlaps an earlier period (the latest earlier
+    // period of report listed, or a year the filing reports for the concept ending before it). A value the metric
+    // cannot hold is malformed data, not a missing year.
+    private static Chosen? Choose(CompanyFacts facts, Metric metric, string accession, DateOnly period, DateOnly? previous)
     {
-        decimal[] Reported(string concept) => facts.Concepts.TryGetValue((concept, metric.Unit), out IReadOnlyList<Fact>? reported)
-            ? [.. reported.Where(f => f.Accession == accession && f.End == period && f.Start is { } start
-                && period.DayNumber - start.DayNumber is >= MinYearDays and <= MaxYearDays).Select(f => f.Value)]
+        // The filing's years of the concept: every fact of a year's length, by its end.
+        Fact[] Years(string concept) => facts.Concepts.TryGetValue((concept, metric.Unit), out IReadOnlyList<Fact>? reported)
+            ? [.. reported.Where(f => f.Accession == accession && f.Start is { } start && f.End <= period
+                && f.End.DayNumber - start.DayNumber is >= MinYearDays and <= MaxYearDays)]
             : [];
+
+        Fact[] Reported(string concept) => [.. Years(concept).Where(f => f.End == period)];
 
         for (int priority = 0; priority < metric.Concepts.Length; priority++)
         {
             string concept = metric.Concepts[priority];
-            decimal[] values = Reported(concept);
-            if (values.Length == 0)
+            Fact[] reported = Reported(concept);
+            if (reported.Length == 0)
             {
                 continue;
             }
 
-            if (values.Distinct().Count() != 1 || (priority > 0 && metric.Blockers.Any(b => Reported(b).Length > 0)))
+            DateOnly start = reported[0].Start!.Value;
+            DateOnly? before = Years(concept).Where(f => f.End < period).Select(f => (DateOnly?)f.End).Append(previous).Max();
+            if (reported.Select(f => (f.Start, f.Value)).Distinct().Count() != 1
+                || start <= before
+                || (priority > 0 && metric.Blockers.Any(b => Reported(b).Length > 0)))
             {
                 return null;
             }
 
-            return MetricValue.TryFromDecimal(values[0], out MetricValue value)
+            return MetricValue.TryFromDecimal(reported[0].Value, out MetricValue value)
                 ? new Chosen(concept, value)
                 : throw new MarketDataException($"EDGAR's us-gaap:{concept} for the fiscal year ended {period:yyyy-MM-dd} ({accession}) is outside the range a metric holds.");
         }

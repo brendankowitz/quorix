@@ -21,7 +21,8 @@ public sealed record ResolutionOptions
     /// <summary>
     /// How many whole UTC days after a thesis's acceptance day the issuer its fundamentals claims are read for may still
     /// be bound (one look a day). Later, the ticker could name another company than at acceptance, so the claims stay
-    /// unverified instead
+    /// unverified instead. The window guards only against a reassigned ticker, so it is counted in whole days, not from
+    /// the acceptance time: accepted at noon, it closes at midnight UTC, not at noon
     /// (<c>Verification:Resolution:IssuerBindDays</c>).
     /// </summary>
     public int IssuerBindDays { get; init => field = Positive(value); } = 7;
