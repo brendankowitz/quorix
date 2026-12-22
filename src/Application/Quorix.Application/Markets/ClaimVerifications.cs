@@ -40,14 +40,18 @@ public sealed class ClaimVerifications(MarketRegistry markets)
     }
 
     // Whether the value that decided the claim may be shown, the one rule behind every observed value a read shows
-    // (through Describe). A price, return or excess-return value comes from the market's prices, so its licence must
-    // allow it (PriceLicence.ShowsObservation); a fundamentals value is a company's public filing. Where it may not be
-    // shown, the verdict, source reference and attribution still are.
-    private bool MayShowObserved(InstrumentRef instrument, Claim claim) => claim.Metric switch
+    // (through Describe). A price, return or excess-return value comes from the market's prices, so the licence of the
+    // source that supplied it must allow it (PriceLicence.ShowsObservation): the market's current price source counts
+    // only when it is the one the verdict recorded (by its stored source id, ClaimVerification.Attribution), so a
+    // source replaced by one with wider rights never exposes the old source's values. A fundamentals value is a
+    // company's public filing. Where it may not be shown, the verdict, source reference and attribution still are.
+    private bool MayShowObserved(InstrumentRef instrument, Claim claim, ClaimVerification verification) => claim.Metric switch
     {
         ClaimMetrics.Text => false,
         ClaimMetrics.Price or ClaimMetrics.Return or ClaimMetrics.ExcessReturn =>
-            markets.TryGet(instrument.Market, out IMarketResolver? resolver) && resolver.PriceSource is { Licence.ShowsObservation: true },
+            markets.TryGet(instrument.Market, out IMarketResolver? resolver)
+            && resolver.PriceSource is { Licence.ShowsObservation: true } current
+            && current.Source.Id == verification.Attribution,
         _ => true,
     };
 
@@ -71,7 +75,7 @@ public sealed class ClaimVerifications(MarketRegistry markets)
             Name(expected),
             Label(verification, source),
             Awaiting: !official && now >= claim.By,
-            official && MayShowObserved(instrument, claim) ? resolution!.Observed?.ToString() : null,
+            official && MayShowObserved(instrument, claim, verification) ? resolution!.Observed?.ToString() : null,
             official && verification.ObservedAt is { } observedAt ? ThesisFacts.Date(observedAt) : null,
             official ? verification.SourceRef : null,
             official ? source?.Attribution ?? verification.Attribution : null);

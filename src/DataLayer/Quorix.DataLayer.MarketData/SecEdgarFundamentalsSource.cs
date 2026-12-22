@@ -300,7 +300,9 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
                 // EDGAR writes the acceptance time in UTC ("2025-02-11T11:59:06.000Z").
                 DateTimeOffset at = DateTimeOffset.Parse(accepted[i].GetString() ?? throw new FormatException("A filing has no acceptance time."), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
                 string accession = accessions[i].GetString() ?? throw new FormatException("A filing has no accession number.");
-                string form = forms[i].GetString() ?? string.Empty;
+                // A filing whose form is not named could be an annual report the selection would miss, letting an
+                // older year decide, so the list is malformed rather than read without it.
+                string form = forms[i].GetString() is { Length: > 0 } named ? named : throw new FormatException("A filing has no form.");
                 // Read only for the filings used, so another form's report date cannot fail the list.
                 DateOnly? ReportDate() => reported[i].GetString() is { Length: > 0 } text ? DateOnly.ParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
                 if (form.StartsWith("10-K", StringComparison.Ordinal))

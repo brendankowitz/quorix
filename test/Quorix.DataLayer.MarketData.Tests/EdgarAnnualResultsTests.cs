@@ -145,14 +145,51 @@ public sealed class EdgarAnnualResultsTests
             "2025-03-31",
             Decides("2024-12-31", 90, "a24", knownBefore: "2025-12-16")),
 
-        ["a fallback concept beside a blocker straddling the year's start decides"] = new(
+        ["a blocker's year straddling the deciding year's start overlaps it: not settled"] = new(
             [
-                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24"),
                 Fy("Block", "2023-07-01", "2024-06-30", 5, "a24"),
             ],
             [K("a24", "10-K", "2024-12-31", "2025-02-20")],
             "2025-03-31",
+            Pending),
+
+        ["a fallback concept beside a blocker for a quarter before the year decides"] = new(
+            [
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Block", "2023-10-01", "2023-12-31", 2, "a24"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
             Decides("2024-12-31", 90, "a24", knownBefore: "2025-12-16")),
+
+        ["a fallback concept beside the top concept for one quarter inside the year: not settled"] = new(
+            [
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+                Fy("Top", "2024-10-01", "2024-12-31", 30, "a24"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Pending),
+
+        ["a fallback concept beside the top concept only for a comparative year decides"] = new(
+            [
+                Fy("Top", "2023-01-01", "2023-12-31", 85, "a24"),
+                Fy("Low", "2024-01-01", "2024-12-31", 90, "a24"),
+            ],
+            [K("a24", "10-K", "2024-12-31", "2025-02-20")],
+            "2025-03-31",
+            Decides("2024-12-31", 90, "a24", knownBefore: "2025-12-16")),
+
+        ["the deciding year overlaps a comparative year under another concept of the metric"] = new(
+            [
+                Fy("Low", "2024-01-01", "2024-12-31", 80, "a25"),
+                Fy("Top", "2024-07-01", "2025-06-30", 200, "a25"),
+            ],
+            [K("a25", "10-K", "2025-06-30", "2025-08-20")],
+            "2025-09-30",
+            Pending,
+            Earliest: "2025-03-01"),
 
         ["the top concept beside a blocker decides"] = new(
             [

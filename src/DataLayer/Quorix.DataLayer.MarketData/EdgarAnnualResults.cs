@@ -24,10 +24,11 @@ namespace Quorix.DataLayer.MarketData;
 /// report and lasting <see cref="MinYearDays"/> to <see cref="MaxYearDays"/> days, at the metric's highest-priority
 /// concept that filing reports; its facts there must agree on both start and value. The year must start after every
 /// earlier period it could overlap: the latest earlier period of report listed, and every year of that length the same
-/// filing reports for the concept ending before it (its comparatives). A 12-month period that overlaps one of them is a
-/// transition period presented as a year (filed on Form 10-K with the transition box ticked, or recast), so the claim
-/// stays pending. A fallback concept counts only when the filing reports none of the metric's blockers
-/// (<see cref="Metric.Blockers"/>) for any period inside the deciding year, whatever its length. Nothing else is ever used: no other filing, no older year.</item>
+/// filing reports ending before it under any of the metric's concepts or blockers (its comparatives). A 12-month period
+/// that overlaps one of them is a transition period presented as a year (filed on Form 10-K with the transition box
+/// ticked, or recast), so the claim stays pending. A fallback concept counts only when the filing reports none of the
+/// concepts before it and none of the metric's blockers (<see cref="Metric.Blockers"/>) for any period inside the
+/// deciding year, whatever its length. Nothing else is ever used: no other filing, no older year.</item>
 /// <item><b>Completeness.</b> The claim's date must come before the earliest day a next fiscal year could end (the
 /// period of report + 1 + <see cref="MinYearDays"/>). Once the next period of report is listed: before it, when it is no
 /// more than a year's length (<see cref="MaxYearDays"/>) later, as no period ends in between; when it is further on, a
@@ -93,9 +94,9 @@ internal static class EdgarAnnualResults
     private static DateOnly Min(DateOnly a, DateOnly b) => a < b ? a : b;
 
     // The deciding filing's value for the year ending on its period of report, or null when it has none, its facts at
-    // the concept it reports disagree on start or value, or the year overlaps an earlier period (the latest earlier
-    // period of report listed, or a year the filing reports for the concept ending before it). A value the metric
-    // cannot hold is malformed data, not a missing year.
+    // the concept it reports disagree on start or value, a fallback is stopped, or the year overlaps an earlier period
+    // (the latest earlier period of report listed, or a year the filing reports under any of the metric's concepts or
+    // blockers ending before it). A value the metric cannot hold is malformed data, not a missing year.
     private static Chosen? Choose(CompanyFacts facts, Metric metric, string accession, DateOnly period, DateOnly? previous)
     {
         // The filing's years of the concept: every fact of a year's length, by its end.
@@ -121,11 +122,16 @@ internal static class EdgarAnnualResults
                 continue;
             }
 
+            // A fallback counts only when the filing reports, for any part of the deciding year, neither a concept
+            // before it (a total reported only for quarters is still a total the fallback may not stand for) nor a
+            // blocker. The year must start after every comparative year the filing reports under any of the metric's
+            // concepts or blockers.
             DateOnly start = reported[0].Start!.Value;
-            DateOnly? before = Years(concept).Where(f => f.End < period).Select(f => (DateOnly?)f.End).Append(previous).Max();
+            DateOnly? before = metric.Concepts.Concat(metric.Blockers)
+                .SelectMany(c => Years(c)).Where(f => f.End < period).Select(f => (DateOnly?)f.End).Append(previous).Max();
             if (reported.Select(f => (f.Start, f.Value)).Distinct().Count() != 1
                 || start <= before
-                || (priority > 0 && metric.Blockers.Any(b => Within(b, start))))
+                || metric.Concepts.Take(priority).Concat(priority > 0 ? metric.Blockers : []).Any(c => Within(c, start)))
             {
                 return null;
             }

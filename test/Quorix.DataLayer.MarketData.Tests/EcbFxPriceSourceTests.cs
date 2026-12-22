@@ -88,6 +88,8 @@ public sealed class EcbFxPriceSourceTests
     [InlineData("KEY,TIME_PERIOD,OBS_VALUE\nEXR.D.GBP.EUR.SP00.A,2026-01-02,0.87\n")]
     [InlineData("KEY,TIME_PERIOD,OBS_VALUE\n,2026-01-02,1.17\n")]
     [InlineData("KEY,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,2026-01-02,1.17\nEXR.D.JPY.EUR.SP00.A,2026-01-02,184.1\n")]
+    [InlineData("KEY,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,2026-01-02,1.17\nEXR.D.USD.EUR.SP00.A,2026-01-02,1.18\n")]
+    [InlineData("KEY,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,2026-01-02,1.17\nEXR.D.USD.EUR.SP00.A,2026-01-02,1.17\n")]
     [InlineData("")]
     [InlineData("\n  \n")]
     public async Task GivenAResponseThatDoesNotParse_WhenRead_ThenAMarketDataExceptionIsThrown(string csv)

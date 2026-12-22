@@ -1459,6 +1459,35 @@ public sealed class ResolveDueClaimsTests
         agentView["source_ref"].ShouldNotBeNull();
     }
 
+    [Theory]
+    [InlineData("old", true)]
+    [InlineData("new", false)]
+    public async Task GivenAPriceVerdictFromARestrictedSource_WhenTheMarketsSourceChangesToALicensedOne_ThenTheValueIsShownOnlyIfItIsTheSameSource(string laterId, bool shown)
+    {
+        // Arrange: settled on "old", which may not show values; the market then reads from a source that may, which is
+        // "old" relicensed or another source, "new".
+        SwitchableSource source = new(new InMemoryPriceSource("old", new PriceLicence(Display: false, Derived: true)));
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(source)])).SingleInstance());
+        Thesis thesis = await PublishAsync(host);
+        source.Inner.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+        await RunAsync(host);
+        source.Inner = new InMemoryPriceSource(laterId, new PriceLicence(Display: true, Derived: true, Observation: true));
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        ThesisClaim page = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value.Claims.ShouldHaveSingleItem();
+        AgentNode node = (await host.SendAsync(new GetNodes(reader, [new NodeRef(NodeType.Thesis, thesis.Id).ToString()]))).Value.Nodes.ShouldHaveSingleItem();
+        Dictionary<string, object?> agentView = (Dictionary<string, object?>)((IEnumerable<Dictionary<string, object?>>)node.Facts["claims"]!).Single()["verification"]!;
+
+        // Assert: the verdict and its recorded source always; the value only under the recording source's own rights.
+        page.Verdict.ShouldBe("supported");
+        page.Verification.Attribution.ShouldBe("old");
+        page.Verification.ObservedValue.ShouldBe(shown ? "80" : null);
+        agentView["observed_value"].ShouldBe(shown ? "80" : null);
+        agentView["attribution"].ShouldBe("old");
+    }
+
     [Fact]
     public async Task GivenAClaimSettledDaysAfterItsDeadline_WhenTheThesisPageIsRead_ThenItsEvidenceIsDatedByTheObservationNotTheSettlement()
     {
@@ -1778,7 +1807,7 @@ public sealed class ResolveDueClaimsTests
 
     private sealed class SwitchableSource(InMemoryPriceSource inner) : IPriceSource
     {
-        public InMemoryPriceSource Inner { get; } = inner;
+        public InMemoryPriceSource Inner { get; set; } = inner;
 
         public bool Down { get; set; }
 

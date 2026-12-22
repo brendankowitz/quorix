@@ -650,6 +650,27 @@ public sealed class SecEdgarFundamentalsSourceTests
         failure.Subject.ShouldBe("CIK0000021344", "one company's data: only its claims wait");
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("null")]
+    public async Task GivenASubmissionsListWithAFilingWhoseFormIsNotNamed_WhenRead_ThenOnlyThatIssuerFails(string form)
+    {
+        // Arrange: FY2024's 10-K is listed, and a later filing for a period ending in June 2025 has no form; it could be
+        // a 10-KT for a transition period, which would leave a claim dated in August 2025 pending.
+        string submissions = Listed(("fy24", "10-K", "2024-12-31", "2025-02-20T14:00:00Z"), ("t25", "FORM", "2025-06-30", "2025-08-20T14:00:00Z"))
+            .Replace("\"FORM\"", form == "null" ? "null" : "\"\"", StringComparison.Ordinal);
+        FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
+            {"cik": 21344, "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+              {"start": "2024-01-01", "end": "2024-12-31", "val": 1000, "accn": "fy24", "fp": "FY", "form": "10-K", "filed": "2025-02-20"}]}}}}}
+            """).Serve(KoSubmissionsPath, submissions);
+
+        // Act
+        MarketDataException failure = await Should.ThrowAsync<MarketDataException>(() => ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2025, 8, 31), Ct));
+
+        // Assert: never settled on FY2024.
+        failure.Subject.ShouldBe("CIK0000021344");
+    }
+
     // A submissions list naming the given annual filings, reaching back to 2018 with an older 8-K.
     private static string Listed(params (string Accession, string Form, string ReportDate, string Accepted)[] filings)
     {

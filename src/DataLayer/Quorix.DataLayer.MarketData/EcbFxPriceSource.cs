@@ -133,7 +133,7 @@ public sealed class EcbFxPriceSource : IPriceSource
     /// The rates in an <c>EXR</c> CSV response for the series <paramref name="key"/>, oldest first, each at its day's
     /// fixing.
     /// </summary>
-    /// <exception cref="MarketDataException">The CSV lacks its columns, a row names another series or does not parse, or a date has no fixing in the calendar.</exception>
+    /// <exception cref="MarketDataException">The CSV lacks its columns, a row names another series or does not parse, a date has no fixing in the calendar, or a day has more than one rate.</exception>
     internal static IReadOnlyList<PriceObservation> Parse(string csv, IMarketCalendar calendar, string key)
     {
         string[] lines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -186,6 +186,12 @@ public sealed class EcbFxPriceSource : IPriceSource
             }
 
             rates.Add(new PriceObservation(at, rate));
+        }
+
+        // One fixing a day: a day answered twice, even with the same rate, is not the series asked for.
+        if (rates.GroupBy(r => r.At).FirstOrDefault(g => g.Count() > 1) is { } repeated)
+        {
+            throw new MarketDataException($"The ECB answered {key} with more than one rate for the fixing at {repeated.Key:O}.");
         }
 
         return [.. rates.OrderBy(r => r.At)];
