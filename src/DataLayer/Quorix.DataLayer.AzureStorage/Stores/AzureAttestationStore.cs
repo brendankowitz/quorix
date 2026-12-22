@@ -15,9 +15,11 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
 /// <see cref="IAttestationStore"/> over <c>Attestations</c>, one partition per claim, and <c>AttestationsByAgent</c>.
-/// History rows are insert-only and sort by agent (<c>{agent}</c>, <c>{agent}:c:{n}</c>, <c>{agent}:w</c>); derived rows
-/// start with <c>~</c>, after every ID: an attester's state <c>~s:{agent}</c>, an owner's tally <c>~o:{owner}</c> and the
-/// counts <c>~n</c>. A change to what counts is one transaction conditional on the state, tally and counts rows it read.
+/// History rows are insert-only and sort by agent (<c>{agent}</c>, <c>{agent}:c:{n}</c>, <c>{agent}:w</c>). <c>closed</c>,
+/// after every ID, is insert-only too: it stands for an official result, and its presence closes the claim. Derived rows
+/// start with <c>~</c>: an attester's state <c>~s:{agent}</c>, an owner's tally <c>~o:{owner}</c> and the counts <c>~n</c>,
+/// with a copy of the closure. A change to what counts, or the closure, is one transaction conditional on the state,
+/// tally and counts rows it read; a lost or wrong derived row is computed again from the others (<see cref="RecountAsync"/>).
 /// </summary>
 public sealed class AzureAttestationStore(StorageTables tables) : IAttestationStore
 {
@@ -25,8 +27,12 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     private const string CountsRow = "~n";
     private const string StatePrefix = "~s:";
     private const string OwnerPrefix = "~o:";
-    private const string DerivedPrefix = "~";
+    private const string ClosedRow = "closed";
+    private const string FirstAgent = "0";
+    private const string WithdrawalSuffix = ":w";
     private const int RowsPerRecord = 2 + AttestationRecord.MaxCorrections;
+
+    private static readonly AttesterState Undecided = new(null, null, false, -1, false);
 
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
 
@@ -95,7 +101,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             }
 
             // A lost state row comes back undecided, below every generation, so the rebuild's decision replaces it.
-            AttesterState state = read.State ?? new AttesterState(history.First.OwnerId, history.First.Report.Stance, false, -1, false);
+            AttesterState state = read.State ?? Undecided with { OwnerId = history.First.OwnerId, Stance = history.First.Report.Stance };
             if (await SubmitAsync(read, state, row, newReport: false, cancellationToken))
             {
                 return AttestationWrite.Written;
@@ -177,9 +183,16 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         {
             TableEntity? row = await Claims.GetAsync(partition, CountsRow, cancellationToken);
             AttestationCounts counts = ToCounts(row);
-            if (counts.Closed || await Claims.TrySubmitAsync([Save(ToRow(partition, counts with { Closed = true }), row)], cancellationToken))
+            List<TableTransactionAction> actions = counts.Closed ? [] : [Save(ToRow(partition, counts with { Closed = true }), row)];
+            if (await Claims.GetAsync(partition, ClosedRow, cancellationToken) is null)
             {
-                return counts.Reports > 0;
+                actions.Add(new TableTransactionAction(TableTransactionActionType.Add, new TableEntity(partition, ClosedRow)));
+            }
+
+            if (actions.Count == 0 || await Claims.TrySubmitAsync(actions, cancellationToken))
+            {
+                // Without the counts row, or with one made again since it was lost, the reports themselves tell.
+                return counts.Reports > 0 || (await Claims.TakeRangeAsync(partition, FirstAgent, ClosedRow, 1, cancellationToken)).Count > 0;
             }
 
             await BackOffAsync(attempt, cancellationToken);
@@ -203,11 +216,13 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
 
         // Enough rows for limit whole histories and the start of the next, however many corrections each has.
-        string from = continuationToken is null ? "0" : $"{QxId.Parse(continuationToken, CultureInfo.InvariantCulture)}:~";
-        List<TableEntity> rows = await Claims.TakeRangeAsync(StorageKeys.ObjectPartition(claimId), from, DerivedPrefix, (limit * RowsPerRecord) + 1, cancellationToken);
+        string partition = StorageKeys.ObjectPartition(claimId);
+        string scope = $"{partition}\nhistories";
+        string from = continuationToken is null ? FirstAgent : $"{Claims.ReadToken(scope, continuationToken)}:~";
+        List<TableEntity> rows = await Claims.TakeRangeAsync(partition, from, ClosedRow, (limit * RowsPerRecord) + 1, cancellationToken);
         List<List<TableEntity>> histories = [.. rows.GroupBy(r => r.RowKey[..QxId.EncodedLength], StringComparer.Ordinal).Select(g => g.ToList())];
         List<AttestationRecord> page = [.. histories.Take(limit).Select(ToRecord)];
-        return new Page<AttestationRecord>(page, histories.Count > limit ? page[^1].First.AgentId.ToString() : null);
+        return new Page<AttestationRecord>(page, histories.Count > limit ? Claims.WriteToken(scope, page[^1].First.AgentId.ToString()) : null);
     }
 
     public async Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken)
@@ -223,10 +238,16 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         while (lost < MaxAttempts)
         {
             // Every change to what counts replaces the counts row, so a transaction conditional on the one read first
-            // proves the rows read after it still stand.
+            // proves the rows read after it still stand. The states come before the histories: a withdrawal stored
+            // between the two shows as a state to correct, and correcting it fails, as the state row was replaced.
             TableEntity? countsRow = await Claims.GetAsync(partition, CountsRow, cancellationToken);
             AttestationCounts stored = ToCounts(countsRow);
-            List<AttesterState> states = [.. (await Claims.QueryPrefixAsync(partition, StatePrefix, cancellationToken)).Select(ToState)];
+            bool closed = await Claims.GetAsync(partition, ClosedRow, cancellationToken) is not null;
+            Dictionary<string, TableEntity> stateRows = (await Claims.QueryPrefixAsync(partition, StatePrefix, cancellationToken)).ToDictionary(r => r.RowKey, StringComparer.Ordinal);
+            Dictionary<string, Reported> reports = await ReportedAsync(partition, cancellationToken);
+            Dictionary<string, AttesterState> correctStates = stateRows.Keys.Union(reports.Keys, StringComparer.Ordinal)
+                .ToDictionary(key => key, key => Correct(stateRows.GetValueOrDefault(key), reports.GetValueOrDefault(key)), StringComparer.Ordinal);
+            List<AttesterState> states = [.. correctStates.Values];
             Dictionary<string, TableEntity> ownerRows = (await Claims.QueryPrefixAsync(partition, OwnerPrefix, cancellationToken)).ToDictionary(r => r.RowKey, StringComparer.Ordinal);
             Dictionary<string, OwnerTally> expected = states
                 .Where(s => s.Side is not null)
@@ -236,10 +257,13 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             {
                 Confirm = expected.Values.Count(o => o.Side == AttestationStance.Confirm),
                 Dispute = expected.Values.Count(o => o.Side == AttestationStance.Dispute),
-                Reports = states.Count(s => s.Stance is not null),
+                Reports = reports.Count,
+                Closed = closed,
             };
             List<TableTransactionAction> fixes =
             [
+                .. correctStates.Where(s => !stateRows.TryGetValue(s.Key, out TableEntity? row) || ToState(row) != s.Value)
+                    .Select(s => Save(ToRow(partition, s.Key, s.Value), stateRows.GetValueOrDefault(s.Key))),
                 .. expected.Where(o => !ownerRows.TryGetValue(o.Key, out TableEntity? row) || OwnerTally.Of(row) != o.Value)
                     .Select(o => Save(o.Value.ToRow(partition, o.Key), ownerRows.GetValueOrDefault(o.Key))),
                 .. ownerRows.Values.Where(r => !expected.ContainsKey(r.RowKey)).Select(r => new TableTransactionAction(TableTransactionActionType.Delete, r, r.ETag)),
@@ -252,7 +276,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             // More fixes than one transaction holds go in parts; the counts row is replaced by each and right after the last.
             const int MaxFixes = TableBatch.MaxEntities - 1;
             bool last = fixes.Count <= MaxFixes;
-            List<TableTransactionAction> part = [.. fixes.Take(MaxFixes), Save(ToRow(partition, last ? correct : stored), countsRow)];
+            List<TableTransactionAction> part = [.. fixes.Take(MaxFixes), Save(ToRow(partition, last ? correct : stored with { Closed = closed }), countsRow)];
             if (!await Claims.TrySubmitAsync(part, cancellationToken))
             {
                 await BackOffAsync(++lost, cancellationToken);
@@ -262,18 +286,50 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         return false;
     }
 
-    // The derived rows a change reads. The counts come first: a later read that raced a change fails the transaction.
+    // What the histories say of each attester's state, by the state's row key. Only the columns that needs are read.
+    private async Task<Dictionary<string, Reported>> ReportedAsync(string partition, CancellationToken cancellationToken)
+    {
+        Dictionary<string, Reported> reports = new(StringComparer.Ordinal);
+        string filter = TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey ge {FirstAgent} and RowKey lt {ClosedRow}");
+        await foreach (TableEntity row in Claims.QueryAsync<TableEntity>(filter, select: ["RowKey", "ow", "st"], cancellationToken: cancellationToken))
+        {
+            string state = StatePrefix + row.RowKey[..QxId.EncodedLength];
+            if (row.RowKey.Length == QxId.EncodedLength)
+            {
+                reports[state] = new Reported(Values.Id(row, "ow"), Values.Enum<AttestationStance>(row, "st"), false);
+            }
+            else if (row.RowKey.EndsWith(WithdrawalSuffix, StringComparison.Ordinal))
+            {
+                reports[state] = reports[state] with { Withdrawn = true };
+            }
+        }
+
+        return reports;
+    }
+
+    // The decision is the state's own; the rest repeats the history. A lost state comes back undecided, below every
+    // generation, so the rebuild's decision replaces it.
+    private static AttesterState Correct(TableEntity? state, Reported? report) => (state is null ? Undecided : ToState(state)) with
+    {
+        OwnerId = report?.OwnerId,
+        Stance = report?.Stance,
+        Withdrawn = report?.Withdrawn ?? false,
+    };
+
+    // The derived rows a change reads, and whether the claim is closed by its own row: the counts row, with its copy, can
+    // be lost or made again. The counts come first: a later read that raced a change, a closure included, fails the transaction.
     private async Task<Derived> ReadAsync(string partition, QxId agentId, CancellationToken cancellationToken)
     {
         TableEntity? counts = await Claims.GetAsync(partition, CountsRow, cancellationToken);
+        bool closed = await Claims.GetAsync(partition, ClosedRow, cancellationToken) is not null;
         TableEntity? state = await Claims.GetAsync(partition, StatePrefix + agentId, cancellationToken);
-        return new Derived(partition, agentId, counts, ToCounts(counts), state, state is null ? null : ToState(state));
+        return new Derived(partition, agentId, counts, ToCounts(counts) with { Closed = closed }, state, state is null ? null : ToState(state));
     }
 
     // Writes the state with the history row, and moves the owner's tally and the counts by what the change of side does.
     private async Task<bool> SubmitAsync(Derived read, AttesterState after, TableEntity? history, bool newReport, CancellationToken cancellationToken)
     {
-        List<TableTransactionAction> actions = [Save(ToRow(read.Partition, read.AgentId, after), read.StateRow)];
+        List<TableTransactionAction> actions = [Save(ToRow(read.Partition, StatePrefix + read.AgentId, after), read.StateRow)];
         if (history is not null)
         {
             actions.Add(new TableTransactionAction(TableTransactionActionType.Add, history));
@@ -295,7 +351,8 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             actions.Add(Save(moved.ToRow(read.Partition, ownerRow), row));
         }
 
-        if (newReport || from != after.Side)
+        // Also when a lost state gets its report back, counted or not: a recount that read the states without it must fail.
+        if (newReport || from != after.Side || (read.State?.Stance is null) != (after.Stance is null))
         {
             actions.Add(Save(ToRow(read.Partition, counts), read.CountsRow));
         }
@@ -316,7 +373,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
     private static string CorrectionRow(QxId agentId, int number) => string.Create(CultureInfo.InvariantCulture, $"{agentId}:c:{number}");
 
-    private static string WithdrawalRow(QxId agentId) => $"{agentId}:w";
+    private static string WithdrawalRow(QxId agentId) => agentId + WithdrawalSuffix;
 
     private static string OwnerRow(QxId ownerId) => OwnerPrefix + ownerId;
 
@@ -388,7 +445,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         return new AttestationRecord(report, corrections, withdrawal is null ? null : new AttestationWithdrawal(Values.Time(withdrawal, "at"), Values.String(withdrawal, "sl")));
     }
 
-    private static TableEntity ToRow(string partition, QxId agentId, AttesterState s) => new TableEntity(partition, StatePrefix + agentId)
+    private static TableEntity ToRow(string partition, string rowKey, AttesterState s) => new TableEntity(partition, rowKey)
     {
         ["ow"] = s.OwnerId?.ToString(),
         ["st"] = s.Stance is { } stance ? (int)stance : null,
@@ -414,6 +471,9 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
     private static AttestationCounts ToCounts(TableEntity? row) =>
         row is null ? AttestationCounts.None : new AttestationCounts(Values.Int(row, "pc"), Values.Int(row, "pd"), Values.Int(row, "n"), Values.Bool(row, "x"));
+
+    /// <summary>What an attester's history fixes of its state.</summary>
+    private sealed record Reported(QxId OwnerId, AttestationStance Stance, bool Withdrawn);
 
     private sealed record Derived(string Partition, QxId AgentId, TableEntity? CountsRow, AttestationCounts Counts, TableEntity? StateRow, AttesterState? State);
 

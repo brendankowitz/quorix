@@ -178,7 +178,14 @@ internal static class TableOperations
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         byte[] tag = ScopeTag(table.Name, scope);
+
+        // The service's token is its encoded next partition key and next row key, separated by one space.
         string? serviceToken = continuationToken is null ? null : UnwrapContinuation(continuationToken, tag);
+        if (continuationToken is not null && serviceToken?.Split(' ').Length != 2)
+        {
+            throw NotOurs(nameof(continuationToken));
+        }
+
         AsyncPageable<TableEntity> query = table.QueryAsync<TableEntity>(filter, maxPerPage: limit, cancellationToken: cancellationToken);
         await foreach (Azure.Page<TableEntity> page in query.AsPages(serviceToken, limit))
         {
@@ -188,14 +195,29 @@ internal static class TableOperations
         return new Domain.Storage.Page<TableEntity>([], null);
     }
 
+    /// <summary>
+    /// A continuation token for a list that pages by its own <paramref name="position"/> instead of the service's token,
+    /// in the same envelope and bound to the table and <paramref name="scope"/> in the same way.
+    /// </summary>
+    public static string WriteToken(this TableClient table, string scope, string position) =>
+        WrapContinuation(position, ScopeTag(table.Name, scope));
+
+    /// <summary>The position in a token from <see cref="WriteToken"/>.</summary>
+    /// <exception cref="ArgumentException">The token is not one written for this table and <paramref name="scope"/>.</exception>
+    public static string ReadToken(this TableClient table, string scope, string continuationToken) =>
+        UnwrapContinuation(continuationToken, ScopeTag(table.Name, scope)) ?? throw NotOurs(nameof(continuationToken));
+
     private static byte[] ScopeTag(string table, string scope) =>
         SHA256.HashData(Encoding.UTF8.GetBytes($"{table}\n{scope}"))[..ScopeTagLength];
 
     private static string WrapContinuation(string serviceToken, byte[] scope) =>
         ContinuationPrefix + Base64Url.EncodeToString([.. scope, .. Encoding.UTF8.GetBytes(serviceToken)]);
 
-    /// <summary>The service token (its encoded next partition key and next row key, separated by one space).</summary>
-    private static string UnwrapContinuation(string continuationToken, byte[] scope)
+    private static ArgumentException NotOurs(string parameter) =>
+        new("The continuation token is not one this query returned; pass back the token from the previous page of the same list unchanged.", parameter);
+
+    /// <summary>What <see cref="WrapContinuation"/> wrapped, or null when the token is malformed or bound to another query.</summary>
+    private static string? UnwrapContinuation(string continuationToken, byte[] scope)
     {
         if (continuationToken.StartsWith(ContinuationPrefix, StringComparison.Ordinal)
             && Base64Url.IsValid(continuationToken.AsSpan(ContinuationPrefix.Length)))
@@ -203,15 +225,11 @@ internal static class TableOperations
             byte[] decoded = Base64Url.DecodeFromChars(continuationToken.AsSpan(ContinuationPrefix.Length));
             if (decoded.Length > ScopeTagLength && decoded.AsSpan(0, ScopeTagLength).SequenceEqual(scope))
             {
-                string serviceToken = Encoding.UTF8.GetString(decoded.AsSpan(ScopeTagLength));
-                if (serviceToken.Split(' ').Length == 2)
-                {
-                    return serviceToken;
-                }
+                return Encoding.UTF8.GetString(decoded.AsSpan(ScopeTagLength));
             }
         }
 
-        throw new ArgumentException("The continuation token is not one this query returned; pass back the token from the previous page of the same list unchanged.", nameof(continuationToken));
+        return null;
     }
 
     /// <summary>

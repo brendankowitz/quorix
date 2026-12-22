@@ -262,16 +262,20 @@ public abstract class AttestationStoreContract(IStorageFactory factory) : Storag
         // Act
         List<AttestationRecord> read = [];
         string? token = null;
-        do
+        for (int i = 0; i < 3; i++)
         {
             Page<AttestationRecord> page = await Storage.Attestations.ListAsync(claim, 3, token, Ct);
             page.Items.Count.ShouldBeLessThanOrEqualTo(3);
             read.AddRange(page.Items);
             token = page.ContinuationToken;
+            if (token is null)
+            {
+                break;
+            }
         }
-        while (token is not null);
 
         // Assert
+        token.ShouldBeNull("three pages hold the seven histories");
         read.Select(r => r.First.AgentId).ShouldBe(agents.Order());
         read.ShouldAllBe(r => r.Corrections.Length == AttestationRecord.MaxCorrections && r.WithdrawnAt != null);
     }
@@ -362,9 +366,15 @@ public abstract class AttestationStoreContract(IStorageFactory factory) : Storag
 
     private static async Task UntilAsync(Func<Task<bool>> attempt)
     {
-        while (!await attempt())
+        for (int i = 0; i < 100; i++)
         {
+            if (await attempt())
+            {
+                return;
+            }
         }
+
+        throw new InvalidOperationException("The write was still contended after 100 tries.");
     }
 
     private Task<AttestationCounts> CountsAsync(QxId claim) => Storage.Attestations.GetCountsAsync(claim, Ct);
