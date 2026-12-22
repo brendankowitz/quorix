@@ -59,7 +59,7 @@ The projector inserts the row on publish, and the accepted-write replay inserts 
 
 ### Paging
 
-Default and maximum page size 20. A read takes at most 4 listing pages of 25 rows, returns up to 20 items, and returns a sealed cursor that resumes after the last row examined. The cursor carries the status filter and is rejected when the filter does not match. A page may be short or empty and still have more results.
+Default and maximum page size 20. A read takes at most 4 listing pages of 25 rows, returns up to 20 items, and returns a sealed cursor that resumes after the last learning ID examined. The list is newest first, so the next read skips every row whose ID is at or above that ID. Learnings published after the previous page therefore do not repeat rows the reader has already passed. The cursor carries the status filter and is rejected when the filter does not match. A page may be short or empty and still have more results.
 
 Each examined row is checked in order: the author first, then the status, then quarantine only if the row will be shown. Those reads run one at a time, because `ReadVisibility` is not thread-safe.
 

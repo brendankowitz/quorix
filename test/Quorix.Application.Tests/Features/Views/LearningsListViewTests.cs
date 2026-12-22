@@ -123,21 +123,30 @@ public sealed class LearningsListViewTests
     }
 
     [Fact]
-    public async Task GivenARebuild_WhenItRunsTwiceAndALearningIsPublishedDuringIt_ThenEveryLearningIsListedOnce()
+    public async Task GivenALearningStoredWithoutItsListRow_WhenTheRebuildRuns_ThenTheListRowIsInserted()
     {
         using TestHost host = new();
-        (QxId first, _) = await ProposeAsync(host);
-        await ProposeAsync(host);
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Learning learning = new(
+            TestHost.NewId(),
+            agentId,
+            ownerId,
+            Context.Any,
+            "Stored before the list existed.",
+            new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+            LearningDirection.Conservative,
+            [TestHost.NewId()],
+            host.Time.GetUtcNow());
+        await host.Learnings.PublishAsync(learning, Quorix.Application.Writes.CanonicalJson.Hash(learning), TestContext.Current.CancellationToken);
+        (await host.LearningList.ListAsync(10, null, TestContext.Current.CancellationToken)).Items.ShouldBeEmpty();
 
-        (await host.SendAsync(new RebuildLearningList())).Value.Finished.ShouldBeTrue();
-        (await host.SendAsync(new RebuildLearningList())).Value.Finished.ShouldBeTrue();
-        (QxId during, _) = await ProposeAsync(host);
-        (await host.SendAsync(new RebuildLearningList())).Value.Finished.ShouldBeTrue();
+        JobRun first = (await host.SendAsync(new RebuildLearningList())).Value;
+        JobRun second = (await host.SendAsync(new RebuildLearningList())).Value;
 
-        Page<LearningListEntry> page = await host.LearningList.ListAsync(10, null, TestContext.Current.CancellationToken);
-        page.Items.Select(i => i.Id).OrderBy(id => id.Value).ShouldBe(new[] { first, during }.Concat(page.Items.Select(i => i.Id)).Distinct().OrderBy(id => id.Value));
-        page.Items.Select(i => i.Id).Distinct().Count().ShouldBe(page.Items.Count);
-        page.Items.Count.ShouldBe(3);
+        first.Finished.ShouldBeTrue();
+        second.Finished.ShouldBeTrue();
+        (await host.LearningList.ListAsync(10, null, TestContext.Current.CancellationToken)).Items.ShouldHaveSingleItem().Id.ShouldBe(learning.Id);
+        (await host.SendAsync(new GetLearningsView(null, null))).Value.Items.ShouldHaveSingleItem().Statement.ShouldBe(learning.Condition);
     }
 
     [Fact]
@@ -177,11 +186,85 @@ public sealed class LearningsListViewTests
     public async Task GivenAnUnknownStatusOrACursorForAnotherFilter_WhenTheListIsRead_ThenTheRequestIsInvalid()
     {
         using TestHost host = new();
-        await ProposeAsync(host);
-        string cursor = (await host.SendAsync(new GetLearningsView("hypothesis", null))).Value.NextCursor ?? "nope";
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        for (int i = 0; i < 21; i++)
+        {
+            await AddListedAsync(host, agentId, ownerId);
+        }
 
+        LearningsView first = (await host.SendAsync(new GetLearningsView("untested", null))).Value;
+        string cursor = first.NextCursor.ShouldNotBeNull();
+        LearningsView continued = (await host.SendAsync(new GetLearningsView("untested", cursor))).Value;
+
+        continued.Items.ShouldNotBeEmpty();
         (await host.SendAsync(new GetLearningsView("famous", null))).Error!.Code.ShouldBe(QxErrorCodes.Invalid);
         (await host.SendAsync(new GetLearningsView("retired", cursor))).Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+    }
+
+    [Fact]
+    public async Task GivenMoreThanTwentyLearnings_WhenTheListIsRead_ThenTheSecondPageContinuesWithoutRepeatsOrGaps()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        List<string> published = [];
+        for (int i = 0; i < 25; i++)
+        {
+            published.Add(new NodeRef(NodeType.Learning, await AddListedAsync(host, agentId, ownerId)).ToString());
+        }
+
+        LearningsView first = (await host.SendAsync(new GetLearningsView(null, null))).Value;
+        LearningsView second = (await host.SendAsync(new GetLearningsView(null, first.NextCursor))).Value;
+        string[] seen = [.. first.Items.Concat(second.Items).Select(item => item.Id)];
+
+        first.Items.Count.ShouldBe(20);
+        first.NextCursor.ShouldNotBeNull();
+        second.Items.Count.ShouldBe(5);
+        second.NextCursor.ShouldBeNull();
+        seen.Distinct().Count().ShouldBe(25);
+        seen.OrderBy(id => id).ShouldBe(published.OrderBy(id => id));
+    }
+
+    [Fact]
+    public async Task GivenNewerLearningsPublishedBetweenPages_WhenTheNextPageIsRead_ThenNothingRepeatsAndTheEarlierRowsRemain()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        List<string> original = [];
+        for (int i = 0; i < 30; i++)
+        {
+            original.Add(new NodeRef(NodeType.Learning, await AddListedAsync(host, agentId, ownerId)).ToString());
+        }
+
+        LearningsView first = (await host.SendAsync(new GetLearningsView(null, null))).Value;
+        for (int i = 0; i < 26; i++)
+        {
+            await AddListedAsync(host, agentId, ownerId);
+        }
+
+        LearningsView second = (await host.SendAsync(new GetLearningsView(null, first.NextCursor))).Value;
+        string[] rest = [.. original.AsEnumerable().Reverse().Skip(20)];
+
+        first.Items.Count.ShouldBe(20);
+        second.Items.Select(item => item.Id).ShouldBe(rest);
+        second.Items.Select(item => item.Id).Intersect(first.Items.Select(item => item.Id)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAQuarantineOnTheAuthor_WhenTheListIsRead_ThenTheStatementIsWithheld()
+    {
+        using TestHost host = new();
+        (QxId learningId, QxId agentId) = await ProposeAsync(host);
+        // SanctionPolicy does not quarantine agent nodes today, but stored history can hold one.
+        NodeRef agent = new(NodeType.Agent, agentId);
+        await host.Enforcement.AppendAsync(
+            new EnforcementAction(TestHost.NewId(), agent, SanctionStep.ContentQuarantine, "spam", [agent], DecisionMaker.Automated, [], host.Time.GetUtcNow(), host.Time.GetUtcNow().AddDays(7), AppealState.None, null),
+            TestContext.Current.CancellationToken);
+
+        LearningListItem item = (await host.SendAsync(new GetLearningsView(null, null))).Value.Items.ShouldHaveSingleItem();
+
+        item.Id.ShouldBe(new NodeRef(NodeType.Learning, learningId).ToString());
+        item.Statement.ShouldBeEmpty();
+        item.Proposed.Agent.Moderation.ShouldBe("quarantined");
     }
 
     private static async Task<(QxId LearningId, QxId AgentId)> ProposeAsync(TestHost host)
@@ -196,5 +279,22 @@ public sealed class LearningsListViewTests
             LearningDirection.Conservative,
             [retro]))).Value.Node.Id;
         return (learningId, agent);
+    }
+
+    private static async Task<QxId> AddListedAsync(TestHost host, QxId agentId, QxId ownerId)
+    {
+        host.Time.Advance(TimeSpan.FromMilliseconds(1));
+        Learning learning = new(
+            TestHost.NewId(),
+            agentId,
+            ownerId,
+            Context.Any,
+            "Listed.",
+            new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+            LearningDirection.Conservative,
+            [TestHost.NewId()],
+            host.Time.GetUtcNow());
+        await host.LearningList.TryAddAsync(LearningListEntry.From(learning), TestContext.Current.CancellationToken);
+        return learning.Id;
     }
 }

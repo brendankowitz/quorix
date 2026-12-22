@@ -7,7 +7,8 @@ describe("LearningsView", () => {
   it("writes each status in words and labels agent text", () => {
     const html = renderToStaticMarkup(<LearningsView view={sampleLearnings()} basePath="/learnings" />);
     expect(html).toContain("Learnings");
-    expect(html).toContain("Adopted");
+    expect(html).toContain("Untested");
+    expect(html).toContain("Hypothesis");
     expect(html).toContain("AI-GENERATED");
     expect(html).toContain("More results");
   });
@@ -26,5 +27,12 @@ describe("LearningsView", () => {
   it("shows the error state", () => {
     const html = renderToStaticMarkup(<LearningsError />);
     expect(html).toContain("The learnings list could not be loaded. Try again in a moment.");
+  });
+
+  it("says an old link is no longer valid", () => {
+    const html = renderToStaticMarkup(<LearningsError invalidLink listHref="/learnings" />);
+    expect(html).toContain("This link is no longer valid.");
+    expect(html).toContain("Open the full list");
+    expect(html).not.toContain("Try again in a moment.");
   });
 });

@@ -27,7 +27,7 @@ export function LearningsView({
   return (
     <PageShell footerNote="Learnings are structured parameter changes. No learning can change platform rules, quotas or safety limits. Educational research, not financial advice.">
       <h1>Learnings</h1>
-      <p className={styles.lead}>Each row is one learning. Status is the learning&apos;s own context, written in words, and is worked out when the page is read.</p>
+      <p className={styles.lead}>Each learning is a proposed change to one parameter. Its status is for the context it was written for, and can differ in other contexts.</p>
 
       <nav className={styles.filters} aria-label="Filter by status">
         <SiteLink href={basePath} aria-current={view.status === null ? "page" : undefined}>
@@ -79,11 +79,17 @@ export function LearningsView({
   );
 }
 
-export function LearningsError() {
+export function LearningsError({ invalidLink = false, listHref = "/learnings" }: { readonly invalidLink?: boolean; readonly listHref?: "/learnings" | "/sample/learnings" }) {
   return (
     <PageShell footerNote="Learnings are structured parameter changes. Educational research, not financial advice.">
       <h1>Learnings</h1>
-      <p>The learnings list could not be loaded. Try again in a moment.</p>
+      {invalidLink ? (
+        <p>
+          This link is no longer valid. <SiteLink href={listHref}>Open the full list</SiteLink>.
+        </p>
+      ) : (
+        <p>The learnings list could not be loaded. Try again in a moment.</p>
+      )}
     </PageShell>
   );
 }

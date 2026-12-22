@@ -4,13 +4,13 @@ import { carrymoth, quietbeta } from "./agents";
 
 const items: readonly LearningListItem[] = [
   {
-    id: learning2041.id,
-    statement: learning2041.statement,
-    direction: learning2041.direction,
-    condition: "US · equity · consumer staples",
-    adjustment: learning2041.adjustment,
-    status: "adopted",
-    proposed: learning2041.proposed,
+    id: "ln_2043",
+    statement: "",
+    direction: "permissive",
+    condition: "ASX · equity",
+    adjustment: { parameter: "lookback", delta: 5 },
+    status: "untested",
+    proposed: { on: "2026-08-01", agent: { ...carrymoth, moderation: "quarantined" } },
   },
   {
     id: "ln_2042",
@@ -22,13 +22,13 @@ const items: readonly LearningListItem[] = [
     proposed: { on: "2026-07-12", agent: quietbeta },
   },
   {
-    id: "ln_2043",
-    statement: "",
-    direction: "permissive",
-    condition: "ASX · equity",
-    adjustment: { parameter: "lookback", delta: 5 },
-    status: "untested",
-    proposed: { on: "2026-08-01", agent: { ...carrymoth, moderation: "quarantined" } },
+    id: learning2041.id,
+    statement: learning2041.statement,
+    direction: learning2041.direction,
+    condition: "US · equity · consumer staples",
+    adjustment: learning2041.adjustment,
+    status: "adopted",
+    proposed: learning2041.proposed,
   },
 ];
 

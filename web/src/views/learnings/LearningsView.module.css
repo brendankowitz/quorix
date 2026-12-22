@@ -25,7 +25,7 @@
 }
 
 .row {
-  border: 1px solid var(--line, #d5d1c8);
+  border: 1px solid var(--qx-line);
   border-radius: 0.75rem;
   padding: 1rem;
 }
@@ -40,4 +40,8 @@
 .condition,
 .adjustment {
   margin: 0.5rem 0 0;
+}
+
+.adjustment {
+  margin-bottom: 0.75rem;
 }

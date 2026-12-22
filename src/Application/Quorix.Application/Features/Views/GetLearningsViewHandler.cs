@@ -66,6 +66,17 @@ public sealed class GetLearningsViewHandler(
 
         string? token = cursor?.PageToken;
         string? last = cursor?.LastExamined;
+        QxId? resumeAfter = null;
+        if (last is not null)
+        {
+            if (!QxId.TryParse(last, out QxId parsed))
+            {
+                return QxResult.Failure<LearningsView>(QxError.Invalid("cursor", "Start the list again; this cursor does not match the current filter."));
+            }
+
+            resumeAfter = parsed;
+        }
+
         List<LearningListItem> items = [];
         int scanned = 0;
         for (int pages = 0; ; pages++)
@@ -85,16 +96,22 @@ public sealed class GetLearningsViewHandler(
                 return QxResult.Failure<LearningsView>(QxError.Invalid("cursor", "Start the list again; this cursor does not match the current filter."));
             }
 
-            int start = last is null ? 0 : IndexAfter(page.Items, last);
-            last = null;
-            for (int i = start; i < page.Items.Count; i++)
+            // Newest first. Rows at or above the last examined ID were already passed, or were published
+            // after that page. Skipping them keeps a later page from repeating the newest rows when the
+            // earlier ID has moved out of the page the cursor names.
+            foreach (LearningListEntry entry in page.Items)
             {
+                if (resumeAfter is { } after && entry.Id >= after)
+                {
+                    continue;
+                }
+
+                resumeAfter = null;
                 if (items.Count == PageLimit || scanned == MaxScanned)
                 {
                     return Done(items, request.Status, filter, token, last);
                 }
 
-                LearningListEntry entry = page.Items[i];
                 scanned++;
                 last = entry.Id.ToString();
                 if (await MatchAsync(entry, request.Status, cancellationToken) is { } item)
@@ -126,19 +143,6 @@ public sealed class GetLearningsViewHandler(
             ValidatorForm = new LearningsView(items, status, position.Validator(cursors, filter)),
         };
         return QxResult.Success(view);
-    }
-
-    private static int IndexAfter(IReadOnlyList<LearningListEntry> entries, string id)
-    {
-        for (int i = 0; i < entries.Count; i++)
-        {
-            if (string.Equals(entries[i].Id.ToString(), id, StringComparison.Ordinal))
-            {
-                return i + 1;
-            }
-        }
-
-        return 0;
     }
 
     private async Task<LearningListItem?> MatchAsync(LearningListEntry entry, string? status, CancellationToken cancellationToken)
