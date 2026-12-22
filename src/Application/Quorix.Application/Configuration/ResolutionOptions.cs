@@ -13,10 +13,10 @@ public sealed record ResolutionOptions
     public static ResolutionOptions Default { get; } = new();
 
     /// <summary>
-    /// How many days before today the job reads the schedule. A claim the job could not decide moves to tomorrow, so
-    /// only claims a stopped job left behind sit in earlier days; a job down for longer than this strands them until an
-    /// operator runs it with a longer look-back (<c>Verification:Resolution:LookbackDays</c>). Each day is one
-    /// partition read per market, so a month costs little on an hourly schedule.
+    /// How many days before today the job reads the schedule. Every claim a run looks at and does not settle moves to
+    /// tomorrow, so only claims no run has looked at since their day sit in earlier days; a job down for longer than this
+    /// strands them until an operator runs it with a longer look-back (<c>Verification:Resolution:LookbackDays</c>). Each
+    /// day is one partition read per market, so a month costs little on an hourly schedule.
     /// </summary>
     public int LookbackDays { get; init => field = Positive(value); } = 31;
 
@@ -25,6 +25,22 @@ public sealed record ResolutionOptions
 
     /// <summary>How long after its deadline a claim no source covers stays open for other verification (A1: 90).</summary>
     public int WindowDays { get; init => field = Positive(value); } = 90;
+
+    /// <summary>
+    /// The longest one execution of the resolution job may run before the platform stops it: the job's replica timeout
+    /// (<c>Verification:Resolution:TimeoutSeconds</c>, set from the same value in infra/main.bicep).
+    /// </summary>
+    public TimeSpan JobTimeout
+    {
+        get;
+        init => field = value > TimeSpan.Zero ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "The job's timeout is greater than zero.");
+    } = TimeSpan.FromSeconds(1800);
+
+    /// <summary>
+    /// How long the maintenance lease a run holds lasts unless renewed: longer than <see cref="JobTimeout"/>, so neither
+    /// another run nor the aggregates rebuild takes it over while this run can still write.
+    /// </summary>
+    public TimeSpan LeaseDuration => JobTimeout + Features.Jobs.RebuildLimits.LeaseMargin;
 
     private static int Positive(int value) =>
         value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "Resolution windows are whole days greater than zero.");

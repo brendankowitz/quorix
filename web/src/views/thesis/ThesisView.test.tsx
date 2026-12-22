@@ -44,8 +44,13 @@ describe("ThesisView verification column", () => {
 
   it("adds a Verification column with a chip per claim", () => {
     expect(html).toContain(">Verification</th>");
-    expect(html.match(/Official \u00B7 EDGAR/g)).toHaveLength(2);
-    expect(html.match(/>Unverified</g)).toHaveLength(3);
+    expect(html.match(/aria-label="Official \u00B7 EDGAR: show verification details"/g)).toHaveLength(2);
+    expect(html.match(/>Unverified</g)).toHaveLength(5);
+  });
+
+  it("gives each kill criterion its verification too", () => {
+    const kills = html.slice(html.indexOf("Kill criteria"));
+    expect(kills.match(/>Unverified</g)).toHaveLength(2);
   });
 
   it("shows the source's attribution beside each official value", () => {
@@ -54,17 +59,24 @@ describe("ThesisView verification column", () => {
 });
 
 describe("VerificationChip", () => {
-  it("draws an official result with a tick and the value, reference and attribution in its popover", () => {
+  it("draws an official result with a tick, and its value, date, reference and attribution as visible detail text", () => {
     const html = renderToStaticMarkup(<VerificationChip verification={official} />);
     expect(html).toContain("\u2713 Official \u00B7 EDGAR");
-    expect(html).toContain("0001628280-26-010047");
-    expect(html).toContain("Observed 47941000000");
+    expect(html).not.toContain("title=");
+    const detail = html.slice(html.indexOf("</summary>"));
+    expect(detail).toContain("Observed 47941000000 \u00B7 on 2025-12-31");
+    expect(detail).toContain("0001628280-26-010047");
+  });
+
+  it("opens its detail with a native disclosure, reachable by keyboard and touch", () => {
+    const html = renderToStaticMarkup(<VerificationChip verification={official} />);
+    expect(html).toMatch(/^<details[^>]*><summary[^>]*aria-label="Official \u00B7 EDGAR: show verification details"/);
   });
 
   it("explains an unverified claim, and says when it is awaiting verification", () => {
-    expect(verificationDetail(unverified)).toBe("No official source and no counted attestations.");
+    expect(verificationDetail(unverified)).toBe("No official source covers this claim, and no attestations are counted.");
     expect(verificationDetail({ ...unverified, expected: "official", awaiting: true })).toBe(
-      "An official source covers this claim; no result is recorded yet. Awaiting verification.",
+      "An official source is expected to settle this claim; no result is recorded yet. Awaiting verification.",
     );
     expect(renderToStaticMarkup(<VerificationChip verification={unverified} />)).not.toContain("\u2713");
   });

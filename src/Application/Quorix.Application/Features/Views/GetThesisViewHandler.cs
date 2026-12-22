@@ -58,6 +58,7 @@ public sealed class GetThesisViewHandler(
         Thesis thesis = shown.Thesis;
         bool hidden = shown.Quarantined;
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
+        IReadOnlyList<ClaimCheck> checks = await theses.ChecksAsync(thesis, verdicts, now, cancellationToken);
         Instrument? instrument = directory.Find(thesis.Instrument);
         bool instrumentPage = instrument is not null && InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) is not null;
 
@@ -82,7 +83,7 @@ public sealed class GetThesisViewHandler(
                 claim.Probability.BasisPoints,
                 ViewNames.Verdict(verdict?.Verdict ?? Verdict.Pending),
                 Observation(claim, verdict, prices.CanDisplay(thesis.Instrument.Market)),
-                verifications.Describe(thesis.Instrument, claim, verdict, now)));
+                verifications.Describe(thesis.Instrument, claim, verdict, checks, now)));
         }
 
         int killKeys = 0;
@@ -94,7 +95,9 @@ public sealed class GetThesisViewHandler(
                 AuthorText(k, hidden),
                 ThesisFacts.VerdictOf(k, verdicts) == Verdict.Supported,
                 AddedInVersion: null,
-                AddedReason: null)),
+                AddedReason: null,
+                ViewNames.Verdict(ThesisFacts.VerdictOf(k, verdicts)),
+                verifications.Describe(thesis.Instrument, k, verdicts.FirstOrDefault(r => r.ClaimId == k.Id), checks, now))),
         ];
 
         IReadOnlyList<TransparencyLogEntry> leaves = await log.FindAsync(node, thesis.Version, cancellationToken);
@@ -159,7 +162,8 @@ public sealed class GetThesisViewHandler(
             return null;
         }
 
-        string on = ThesisFacts.Date(verdict.ResolvedAt);
+        // The day the value was observed (a close, a fiscal year's end), not the day the verdict was recorded.
+        string on = ThesisFacts.Date(verdict.Verification.ObservedAt ?? verdict.ResolvedAt);
         return claim.Metric switch
         {
             ClaimMetrics.Return or ClaimMetrics.ExcessReturn when canDisplay => $"{(observed.ToDecimal() * 100).ToString("0.##", CultureInfo.InvariantCulture)}% as of {on}",

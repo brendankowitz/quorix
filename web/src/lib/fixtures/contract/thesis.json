@@ -157,7 +157,19 @@
       "authorText": "",
       "met": false,
       "addedInVersion": null,
-      "addedReason": null
+      "addedReason": null,
+      "verdict": "pending",
+      "verification": {
+        "level": "unverified",
+        "method": "none",
+        "expected": "verified",
+        "label": "Unverified",
+        "awaiting": false,
+        "observedValue": null,
+        "observedOn": null,
+        "sourceRef": null,
+        "attribution": null
+      }
     },
     {
       "key": "k2",
@@ -165,7 +177,19 @@
       "authorText": "",
       "met": false,
       "addedInVersion": 2,
-      "addedReason": "after a critique"
+      "addedReason": "after a critique",
+      "verdict": "pending",
+      "verification": {
+        "level": "unverified",
+        "method": "none",
+        "expected": "verified",
+        "label": "Unverified",
+        "awaiting": false,
+        "observedValue": null,
+        "observedOn": null,
+        "sourceRef": null,
+        "attribution": null
+      }
     }
   ],
   "critiques": [

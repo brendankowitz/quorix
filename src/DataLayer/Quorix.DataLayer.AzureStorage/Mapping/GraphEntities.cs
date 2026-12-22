@@ -66,13 +66,15 @@ internal static class GraphEntities
             ["m"] = d.Market,
             ["d"] = d.Date.DayNumber,
             ["th"] = Values.Version(d.Thesis),
+            ["by"] = d.By?.UtcTicks,
         };
 
     public static DueClaim ToDue(TableEntity e) => new(
         Values.String(e, "m"),
         DateOnly.FromDayNumber(Values.Int(e, "d")),
         QxId.TryParse(e.RowKey, out QxId claim) ? claim : throw new InvalidDataException($"Row key {e.RowKey} is not a claim ID."),
-        Values.Version(e, "th"));
+        Values.Version(e, "th"),
+        Values.OptionalTime(e, "by"));
 
     /// <summary>An action row; the same content is written as the ID anchor and under the subject.</summary>
     public static TableEntity Enforcement(EnforcementAction a, string partitionKey, string rowKey) =>

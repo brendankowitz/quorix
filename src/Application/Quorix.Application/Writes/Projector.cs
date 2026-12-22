@@ -28,7 +28,7 @@ public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingRecon
             // market deadline instant stored on the claim.
             if (!claim.IsText)
             {
-                await due.AddAsync(new DueClaim(thesis.Instrument.Market, DateOnly.FromDateTime(claim.By.UtcDateTime), claim.Id, thesis.Ref), cancellationToken);
+                await due.AddAsync(new DueClaim(thesis.Instrument.Market, DateOnly.FromDateTime(claim.By.UtcDateTime), claim.Id, thesis.Ref, claim.By), cancellationToken);
             }
         }
 

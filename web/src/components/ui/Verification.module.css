@@ -1,0 +1,26 @@
+.details {
+  display: inline-block;
+}
+
+.summary {
+  cursor: pointer;
+  list-style: none;
+  border-radius: 999px;
+}
+
+.summary::-webkit-details-marker {
+  display: none;
+}
+
+.summary:focus-visible {
+  outline: 2px solid var(--qx-accent);
+  outline-offset: 2px;
+}
+
+.detail {
+  margin: 6px 0 0;
+  max-width: 28ch;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}

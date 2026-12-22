@@ -3,9 +3,11 @@
 
 using Autofac;
 using Quorix.Application.Configuration;
+using Quorix.Application.Content;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
+using Quorix.Application.Markets;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
 using Quorix.Application.Writes;
@@ -136,7 +138,7 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
-    public async Task GivenAFailingSource_WhenTheJobRuns_ThenTheRunFinishesAndTheClaimWaitsWhereItIs()
+    public async Task GivenAFailingSource_WhenTheJobRuns_ThenTheRunFinishesAndTheClaimMovesToTomorrowKeepingItsDeadline()
     {
         // Arrange
         using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(new FailingSource())])).SingleInstance());
@@ -149,12 +151,68 @@ public sealed class ResolveDueClaimsTests
 
         // Assert
         run.IsSuccess.ShouldBeTrue();
-        host.DueClaims.All.ShouldHaveSingleItem().ShouldBe(row);
+        host.DueClaims.All.ShouldHaveSingleItem().ShouldBe(row with { Date = new DateOnly(2026, 3, 14), By = Deadline });
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task GivenARowNamingAThesisThatIsNotStored_WhenTheJobRuns_ThenItIsLeftAndOtherClaimsStillSettle()
+    public async Task GivenASourceDownLongerThanTheLookBack_WhenItRecovers_ThenTheClaimIsStillScheduledAndSettles()
+    {
+        // Arrange: a two-day look-back and a source down for five days.
+        SwitchableSource source = new(new InMemoryPriceSource("test", PriceLicence.Full)) { Down = true };
+        source.Inner.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        using TestHost host = new(b =>
+        {
+            b.Register(_ => new MarketRegistry([new CryptoSpotResolver(source)])).SingleInstance();
+            b.RegisterInstance(new ResolutionOptions { LookbackDays = 2 });
+        });
+        Thesis thesis = await PublishAsync(host);
+
+        // Act
+        for (int day = 0; day < 5; day++)
+        {
+            host.Time.SetUtcNow(Deadline.AddDays(day).AddHours(1));
+            await RunAsync(host);
+        }
+
+        DueClaim waiting = host.DueClaims.All.ShouldHaveSingleItem();
+        source.Down = false;
+        host.Time.SetUtcNow(Deadline.AddDays(5).AddHours(1));
+        await RunAsync(host);
+
+        // Assert
+        waiting.Date.ShouldBe(new DateOnly(2026, 3, 18));
+        waiting.By.ShouldBe(Deadline, "the deadline moves with the claim, so its window does not");
+        host.DueClaims.All.ShouldBeEmpty();
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+    }
+
+    [Fact]
+    public async Task GivenASourceThatStaysDown_WhenTheLateCheckWindowFromTheDeadlineCloses_ThenTheClaimLeavesTheSchedule()
+    {
+        // Arrange
+        using TestHost host = new(b =>
+        {
+            b.Register(_ => new MarketRegistry([new CryptoSpotResolver(new FailingSource())])).SingleInstance();
+            b.RegisterInstance(new ResolutionOptions { LateCheckDays = 3 });
+        });
+        await PublishAsync(host);
+
+        // Act / Assert: moved daily, measured from the deadline, not from the day it was last moved to.
+        for (int day = 0; day < 3; day++)
+        {
+            host.Time.SetUtcNow(Deadline.AddDays(day).AddHours(1));
+            await RunAsync(host);
+            host.DueClaims.All.ShouldHaveSingleItem().Date.ShouldBe(new DateOnly(2026, 3, 14 + day));
+        }
+
+        host.Time.SetUtcNow(Deadline.AddDays(3).AddHours(1));
+        await RunAsync(host);
+        host.DueClaims.All.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenARowNamingAThesisThatIsNotStored_WhenTheJobRuns_ThenItMovesToTomorrowAndOtherClaimsStillSettle()
     {
         // Arrange
         using TestHost host = new();
@@ -168,8 +226,171 @@ public sealed class ResolveDueClaimsTests
         await RunAsync(host);
 
         // Assert
-        host.DueClaims.All.ShouldHaveSingleItem().ShouldBe(orphan);
+        host.DueClaims.All.ShouldHaveSingleItem().ShouldBe(orphan.MovedTo(new DateOnly(2026, 3, 14)));
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem();
+    }
+
+    [Fact]
+    public async Task GivenMoreFailingRowsThanOneRunLooksAt_WhenTheJobRunsAgain_ThenTheClaimsAfterThemSettleInsteadOfStarving()
+    {
+        // Arrange: a full run's worth of orphan rows on an earlier day, read before the real claim.
+        using TestHost host = new();
+        Thesis thesis = await PublishAsync(host);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        for (int i = 0; i < ResolveDueClaimsHandler.MaxPerRun; i++)
+        {
+            await host.DueClaims.AddAsync(new DueClaim("CRYPTO", new DateOnly(2026, 3, 12), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1)), Ct);
+        }
+
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+
+        // Act
+        JobRun first = await RunAsync(host);
+        JobRun second = await RunAsync(host);
+
+        // Assert
+        first.ShouldBe(new JobRun(ResolveDueClaimsHandler.MaxPerRun, Finished: false));
+        second.ShouldBe(new JobRun(1, Finished: true));
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem();
+        host.DueClaims.All.Count.ShouldBe(ResolveDueClaimsHandler.MaxPerRun);
+        host.DueClaims.All.ShouldAllBe(r => r.Date == new DateOnly(2026, 3, 14));
+    }
+
+    [Fact]
+    public async Task GivenAStoredVerdictWhoseCountsWereNotApplied_WhenTheJobRuns_ThenItIsReplayedWithoutAskingTheSource()
+    {
+        // Arrange: a run stored the verdict and stopped before counting it; the source has since been turned off.
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(new FailingSource())])).SingleInstance());
+        Thesis thesis = await PublishAsync(host);
+        ClaimResolution stored = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Deadline, null, MetricValue.FromDecimal(80m),
+            ClaimVerification.ByResolver("test", "CRYPTO:BTC-USD close 2026-03-03 to 2026-03-13", Deadline));
+        (await host.Theses.TryRecordResolutionAsync(stored, Ct)).ShouldBeTrue();
+        (await host.TrackRecords.GetAgentAsync(thesis.AgentId, Ct)).Supported.ShouldBe(0);
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+
+        // Act
+        await RunAsync(host);
+
+        // Assert: the failing source would have moved the claim instead.
+        (await host.TrackRecords.GetAgentAsync(thesis.AgentId, Ct)).Supported.ShouldBe(1);
+        host.DueClaims.All.ShouldBeEmpty();
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().ShouldBe(stored);
+    }
+
+    [Fact]
+    public async Task GivenOneVerdictThatFailsToRecordOnItsOwnData_WhenTheJobRuns_ThenTheOtherClaimsStillSettleAndItMoves()
+    {
+        // Arrange
+        using TestHost host = new();
+        Thesis bad = await PublishAsync(host);
+        Thesis good = await PublishAsync(host);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Theses.FailRecording = r => r.Thesis == bad.Ref;
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert
+        run.Finished.ShouldBeTrue();
+        (await host.Theses.GetResolutionsAsync(good.Ref, Ct)).ShouldHaveSingleItem();
+        DueClaim moved = host.DueClaims.All.ShouldHaveSingleItem();
+        moved.Thesis.ShouldBe(bad.Ref);
+        moved.Date.ShouldBe(new DateOnly(2026, 3, 14));
+    }
+
+    [Fact]
+    public async Task GivenTheBoundEndsMidPageAndTheSourceThenFails_WhenTheJobRuns_ThenTheRunEndsBoundedAndTheBatchMoves()
+    {
+        // Arrange: entries already stamped, so the source is first asked when the batch is settled at the bound.
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(new FailingSource())])).SingleInstance());
+        Thesis first = await PublishAsync(host);
+        Thesis second = await PublishAsync(host);
+        foreach (Thesis thesis in new[] { first, second })
+        {
+            await host.Theses.TryStampEntryAsync(thesis.Ref, new PriceObservation(new DateTimeOffset(2026, 3, 3, 0, 0, 0, TimeSpan.Zero), Price.FromDecimal(60m)), Ct);
+        }
+
+        for (int i = 0; i < ResolveDueClaimsHandler.MaxPerRun - 1; i++)
+        {
+            await host.DueClaims.AddAsync(new DueClaim("CRYPTO", new DateOnly(2026, 3, 12), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1)), Ct);
+        }
+
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert
+        run.ShouldBe(new JobRun(ResolveDueClaimsHandler.MaxPerRun, Finished: false));
+        host.DueClaims.All.Count(r => r.Date == new DateOnly(2026, 3, 13)).ShouldBe(1, "the claim past the bound waits where it is for the next run");
+        host.DueClaims.All.Count(r => r.Date == new DateOnly(2026, 3, 14)).ShouldBe(ResolveDueClaimsHandler.MaxPerRun);
+    }
+
+    [Fact]
+    public async Task GivenAnotherExecutionHoldsTheMaintenanceLease_WhenTheJobRuns_ThenItDoesNothing()
+    {
+        // Arrange
+        using TestHost host = new();
+        Thesis thesis = await PublishAsync(host);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+        (await host.Maintenance.TryHoldRebuildLeaseAsync("rebuild", host.Time.GetUtcNow(), TimeSpan.FromMinutes(35), Ct)).ShouldBeTrue();
+
+        // Act
+        JobRun held = await RunAsync(host);
+        await host.Maintenance.ReleaseRebuildLeaseAsync("rebuild", Ct);
+        JobRun released = await RunAsync(host);
+
+        // Assert
+        held.ShouldBe(new JobRun(0, Finished: false));
+        released.ShouldBe(new JobRun(1, Finished: true));
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem();
+    }
+
+    [Fact]
+    public async Task GivenPublishingIsPaused_WhenTheJobRuns_ThenNothingIsReadOrCounted()
+    {
+        // Arrange
+        using TestHost host = new();
+        Thesis thesis = await PublishAsync(host);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert
+        run.ShouldBe(new JobRun(0, Finished: false));
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
+        host.DueClaims.All.ShouldHaveSingleItem().Date.ShouldBe(new DateOnly(2026, 3, 13));
+        (await host.Maintenance.TryHoldRebuildLeaseAsync("rebuild", host.Time.GetUtcNow(), TimeSpan.FromMinutes(35), Ct)).ShouldBeTrue("the run released the lease");
+    }
+
+    [Fact]
+    public async Task GivenARunInFlight_WhenTheAggregatesRebuildTriesToStart_ThenItIsRefusedUntilTheRunEnds()
+    {
+        // Arrange: the source checks, while the run asks it, whether a rebuild could take the lease.
+        InMemoryPriceSource prices = new("test", PriceLicence.Full);
+        prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        List<bool> rebuildGotLease = [];
+        TestHost? hostRef = null;
+        ProbeSource probe = new(prices, async () =>
+            rebuildGotLease.Add(await hostRef!.Maintenance.TryHoldRebuildLeaseAsync("rebuild", hostRef.Time.GetUtcNow(), TimeSpan.FromMinutes(35), Ct)));
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(probe)])).SingleInstance());
+        hostRef = host;
+        await PublishAsync(host);
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+
+        // Act
+        await RunAsync(host);
+        QxResult<JobRun> rebuild = await host.SendAsync(new RebuildAggregates());
+
+        // Assert
+        rebuildGotLease.ShouldNotBeEmpty();
+        rebuildGotLease.ShouldAllBe(got => !got);
+        rebuild.Error.ShouldBe(RebuildAggregatesHandler.NotPaused, "after the run the rebuild gets past the lease to its own pause check");
     }
 
     [Fact]
@@ -193,6 +414,77 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
+    public async Task GivenASourceThatDoesNotKnowTheInstrument_WhenTheJobHasCheckedTheClaim_ThenReadsExpectVerifiedWithoutAskingTheSource()
+    {
+        // Arrange: EDGAR covers the market and the metric, but not this ticker.
+        UnknownCompanyFundamentals fundamentals = new();
+        MarketRegistry registry = new([new UsEquityResolver(UsEquityResolver.Nyse, null, fundamentals), new CryptoSpotResolver(new FailingSource())]);
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(registry);
+            b.RegisterInstance(new MarketClaimDeadlines(registry)).As<IClaimDeadlines>();
+        });
+        Thesis thesis = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 12)));
+        string id = new NodeRef(NodeType.Thesis, thesis.Id).ToString();
+
+        // Act
+        ThesisClaim before = (await host.SendAsync(new GetThesisView(id))).Value.Claims.ShouldHaveSingleItem();
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+        await RunAsync(host);
+        int asked = fundamentals.Reads;
+        ThesisClaim after = (await host.SendAsync(new GetThesisView(id))).Value.Claims.ShouldHaveSingleItem();
+
+        // Assert
+        before.Verification.Expected.ShouldBe("official", "until the job has checked it, the market's and metric's source is taken to cover it");
+        asked.ShouldBe(1);
+        after.Verification.Expected.ShouldBe("verified");
+        after.Verification.Awaiting.ShouldBeTrue();
+        fundamentals.Reads.ShouldBe(asked, "a read never asks a data source");
+        (await host.Theses.GetClaimChecksAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Result.ShouldBe(ClaimCheckResult.NotCovered);
+    }
+
+    [Fact]
+    public async Task GivenAKillCriterionSettledOfficially_WhenTheThesisPageIsRead_ThenItShowsItsVerdictAndVerification()
+    {
+        // Arrange: kill if the price is below 50 at 12 March; it closed at 80.
+        using TestHost host = new();
+        ClaimInput kill = new(ClaimKind.Kill, ClaimMetrics.Price, ComparisonOp.Lt, MetricValue.FromDecimal(50m), ClaimTest.At, new DateOnly(2026, 3, 12), new Probability(2_000), null);
+        Thesis thesis = await PublishAsync(host, Btc, TestHost.MetricClaim(new DateOnly(2026, 3, 12)), kill);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+
+        // Act
+        await RunAsync(host);
+        KillCriterion shown = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value.KillCriteria.ShouldHaveSingleItem();
+
+        // Assert
+        shown.Met.ShouldBeFalse();
+        shown.Verdict.ShouldBe("rejected");
+        shown.Verification.Level.ShouldBe("official");
+        shown.Verification.Label.ShouldBe("Official · test");
+        shown.Verification.ObservedValue.ShouldBe("80");
+    }
+
+    [Fact]
+    public async Task GivenAClaimSettledDaysAfterItsDeadline_WhenTheThesisPageIsRead_ThenItsEvidenceIsDatedByTheObservationNotTheSettlement()
+    {
+        // Arrange
+        using TestHost host = new();
+        Thesis thesis = await PublishAsync(host);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddDays(3).AddHours(1));
+
+        // Act
+        await RunAsync(host);
+        ThesisClaim shown = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value.Claims.ShouldHaveSingleItem();
+
+        // Assert: the 13 March close decided it; the verdict was recorded on 16 March.
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().ResolvedAt.ShouldBe(Deadline.AddDays(3).AddHours(1));
+        shown.Evidence.ShouldBe("80 as of 2026-03-13");
+        shown.Verification.ObservedOn.ShouldBe("2026-03-13");
+    }
+
+    [Fact]
     public async Task GivenAVerdictThatIsNotOfficial_WhenItIsRecorded_ThenItIsNotCounted()
     {
         // Arrange
@@ -209,14 +501,22 @@ public sealed class ResolveDueClaimsTests
 
     private static async Task<Thesis> PublishAsync(TestHost host)
     {
-        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
-        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
-        QxResult<WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, Btc, host.Thesis(strategy, TestHost.MetricClaim(new DateOnly(2026, 3, 12)))));
-        receipt.IsSuccess.ShouldBeTrue(receipt.Error?.ToString());
-        Thesis thesis = (await host.Theses.GetAsync(receipt.Value.Node.Id, 1, Ct))!;
+        Thesis thesis = await PublishAsync(host, Btc, TestHost.MetricClaim(new DateOnly(2026, 3, 12)));
         thesis.Claims.ShouldHaveSingleItem().By.ShouldBe(Deadline);
         return thesis;
     }
+
+    private static async Task<Thesis> PublishAsync(TestHost host, InstrumentRef instrument, params ClaimInput[] claims)
+    {
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        QxResult<WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, instrument, host.Thesis(strategy, claims)));
+        receipt.IsSuccess.ShouldBeTrue(receipt.Error?.ToString());
+        return (await host.Theses.GetAsync(receipt.Value.Node.Id, 1, Ct))!;
+    }
+
+    private static ClaimInput Revenue(DateOnly by) =>
+        new(ClaimKind.Claim, "revenue", ComparisonOp.Gt, MetricValue.FromDecimal(1_000m), ClaimTest.At, by, new Probability(6_000), null);
 
     private static async Task<JobRun> RunAsync(TestHost host)
     {
@@ -231,6 +531,69 @@ public sealed class ResolveDueClaimsTests
         {
             yield return new PriceObservation(day, Price.FromDecimal(close));
         }
+    }
+
+    // A fundamentals source that supports revenue but knows no company, counting the reads it is asked for.
+    private sealed class UnknownCompanyFundamentals : IFundamentalsSource
+    {
+        private int _reads;
+
+        public int Reads => Volatile.Read(ref _reads);
+
+        public DataSource Source { get; } = new("unknown-co", "Unknown", "Source: unknown.");
+
+        public bool Enabled => true;
+
+        public bool Supports(string metric) => metric == "revenue";
+
+        public Task<FundamentalsReading?> ReadAsync(InstrumentRef instrument, string metric, DateOnly deadline, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _reads);
+            return Task.FromResult<FundamentalsReading?>(null);
+        }
+    }
+
+    // A source that can be taken down and brought back.
+    private sealed class SwitchableSource(InMemoryPriceSource inner) : IPriceSource
+    {
+        public InMemoryPriceSource Inner { get; } = inner;
+
+        public bool Down { get; set; }
+
+        public DataSource Source => Inner.Source;
+
+        public PriceLicence Licence => Inner.Licence;
+
+        public bool Enabled => true;
+
+        public bool Covers(InstrumentRef instrument) => Inner.Covers(instrument);
+
+        public Task<IReadOnlyList<PriceObservation>> GetClosesAsync(InstrumentRef instrument, DateTimeOffset first, DateTimeOffset last, CancellationToken cancellationToken) =>
+            Down ? throw new HttpRequestException("The source is down.") : Inner.GetClosesAsync(instrument, first, last, cancellationToken);
+
+        public Task<DateTimeOffset> GetDataCompleteThroughAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
+            Down ? throw new HttpRequestException("The source is down.") : Inner.GetDataCompleteThroughAsync(instrument, cancellationToken);
+    }
+
+    // A source that runs a probe each time it is asked for closes.
+    private sealed class ProbeSource(InMemoryPriceSource inner, Func<Task> probe) : IPriceSource
+    {
+        public DataSource Source => inner.Source;
+
+        public PriceLicence Licence => inner.Licence;
+
+        public bool Enabled => true;
+
+        public bool Covers(InstrumentRef instrument) => inner.Covers(instrument);
+
+        public async Task<IReadOnlyList<PriceObservation>> GetClosesAsync(InstrumentRef instrument, DateTimeOffset first, DateTimeOffset last, CancellationToken cancellationToken)
+        {
+            await probe();
+            return await inner.GetClosesAsync(instrument, first, last, cancellationToken);
+        }
+
+        public Task<DateTimeOffset> GetDataCompleteThroughAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
+            inner.GetDataCompleteThroughAsync(instrument, cancellationToken);
     }
 
     private sealed class FailingSource : IPriceSource

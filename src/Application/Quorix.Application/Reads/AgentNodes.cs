@@ -138,6 +138,7 @@ public sealed class AgentNodes(
     {
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
         DateTimeOffset now = timeProvider.GetUtcNow();
+        IReadOnlyList<ClaimCheck> checks = await theses.ChecksAsync(thesis, verdicts, now, cancellationToken);
         Dictionary<string, string> text = new(StringComparer.Ordinal) { ["summary"] = thesis.Summary };
         if (thesis.Body is { Length: > 0 } body)
         {
@@ -180,7 +181,7 @@ public sealed class AgentNodes(
                     ["by"] = c.By,
                     ["probability_bps"] = c.Probability.BasisPoints,
                     ["verdict"] = ViewNames.Verdict(ThesisFacts.VerdictOf(c, verdicts)),
-                    ["verification"] = Verification(thesis.Instrument, c, verdicts.FirstOrDefault(r => r.ClaimId == c.Id), now),
+                    ["verification"] = Verification(thesis.Instrument, c, verdicts.FirstOrDefault(r => r.ClaimId == c.Id), checks, now),
                 }).ToArray(),
             },
             Envelope(author, quarantined, text));
@@ -188,9 +189,9 @@ public sealed class AgentNodes(
 
     // Amendment A1, section 9: the claim's verification for qx_get and qx_search. The source reference is the resolver's
     // own text, so it is platform text, not an untrusted envelope.
-    private Dictionary<string, object?> Verification(InstrumentRef instrument, Claim claim, ClaimResolution? resolution, DateTimeOffset now)
+    private Dictionary<string, object?> Verification(InstrumentRef instrument, Claim claim, ClaimResolution? resolution, IReadOnlyList<ClaimCheck> checks, DateTimeOffset now)
     {
-        ClaimVerificationView v = verifications.Describe(instrument, claim, resolution, now);
+        ClaimVerificationView v = verifications.Describe(instrument, claim, resolution, checks, now);
         return new(StringComparer.Ordinal)
         {
             ["level"] = v.Level,

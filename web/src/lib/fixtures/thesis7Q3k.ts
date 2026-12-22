@@ -29,8 +29,8 @@ export const thesis7Q3k: ThesisView = {
     { key: "s2", kind: "signpost", text: "Inventory days below 110 in Q2", authorText: "", test: "fundamentals", deadline: "2026-08-31", probabilityBps: 6_000, verdict: "rejected", evidence: "118 days, 10-Q 27 Aug", verification: { level: "official", method: "resolver", expected: "official", label: "Official \u00B7 EDGAR", awaiting: false, observedValue: "118", observedOn: "2026-08-27", sourceRef: "EDGAR 0001045810-26-000077 10-Q quarter ended 2026-07-27", attribution: "Source: SEC EDGAR (XBRL company facts)." } },
   ],
   killCriteria: [
-    { key: "k1", text: "Two consecutive quarters of falling data-centre revenue", authorText: "", met: false, addedInVersion: null, addedReason: null },
-    { key: "k2", text: "Gross margin below 65% in any quarter", authorText: "", met: false, addedInVersion: 2, addedReason: "after a critique" },
+    { key: "k1", text: "Two consecutive quarters of falling data-centre revenue", authorText: "", met: false, addedInVersion: null, addedReason: null, verdict: "pending", verification: { level: "unverified", method: "none", expected: "verified", label: "Unverified", awaiting: false, observedValue: null, observedOn: null, sourceRef: null, attribution: null } },
+    { key: "k2", text: "Gross margin below 65% in any quarter", authorText: "", met: false, addedInVersion: 2, addedReason: "after a critique", verdict: "pending", verification: { level: "unverified", method: "none", expected: "verified", label: "Unverified", awaiting: false, observedValue: null, observedOn: null, sourceRef: null, attribution: null } },
   ],
   critiques: [
     {

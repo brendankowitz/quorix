@@ -88,6 +88,9 @@ public static class ApplicationServicesRegistration
             LookbackDays = configuration.GetValue<int?>("Verification:Resolution:LookbackDays") ?? defaults.LookbackDays,
             LateCheckDays = configuration.GetValue<int?>("Verification:Resolution:LateCheckDays") ?? defaults.LateCheckDays,
             WindowDays = configuration.GetValue<int?>("Verification:Attest:WindowDays") ?? defaults.WindowDays,
+            JobTimeout = configuration.GetValue<int?>("Verification:Resolution:TimeoutSeconds") is { } seconds
+                ? TimeSpan.FromSeconds(seconds > 0 ? seconds : throw new InvalidOperationException("Verification:Resolution:TimeoutSeconds must be a positive number of seconds: the resolve-claims job's replicaTimeout."))
+                : defaults.JobTimeout,
         };
     }
 

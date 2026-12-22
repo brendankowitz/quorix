@@ -61,7 +61,7 @@ public sealed partial class RebuildAggregatesHandler(
 
     /// <summary>The refusal while another execution holds the rebuild lease.</summary>
     public static QxError Running { get; } = QxError.Conflict(
-        "Another aggregates rebuild is running, or one stopped within the last 35 minutes: run one at a time. A lease left by an execution that stopped expires 5 minutes after the job's timeout.");
+        "Another aggregates rebuild or a resolve-claims run holds the maintenance lease, or one stopped within the last 35 minutes: run one at a time. A lease left by an execution that stopped expires 5 minutes after its job's timeout.");
 
     private const int PageSize = 50;
     private const int LinkPageSize = 100;

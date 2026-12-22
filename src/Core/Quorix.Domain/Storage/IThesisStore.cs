@@ -146,6 +146,15 @@ public interface IThesisStore
     Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Records the resolution job's latest check of a claim that has no verdict yet, replacing the previous one. Not
+    /// part of the record: a check only tells readers what the claim is waiting for.
+    /// </summary>
+    Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken);
+
+    /// <summary>The latest check of each of a thesis version's claims that has one (at most eight, so not paged).</summary>
+    Task<IReadOnlyList<ClaimCheck>> GetClaimChecksAsync(VersionRef thesis, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Verdicts recorded for the versions of a thesis from <paramref name="fromVersion"/> on, in version
     /// order (claims in no set order within a version); empty for an unknown thesis. A revised thesis keeps
     /// its earlier versions' verdicts (INV-6), so track records read this rather than the latest version's.

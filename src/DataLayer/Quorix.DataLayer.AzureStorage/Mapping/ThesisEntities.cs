@@ -114,6 +114,17 @@ internal static class ThesisEntities
 
     public static PriceObservation ToEntry(TableEntity e) => new(Values.Time(e, "at"), new Price(Values.Long(e, "c")));
 
+    public static TableEntity Check(VersionRef thesis, ClaimCheck check) =>
+        new(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.CheckRow(thesis.Version, check.ClaimId))
+        {
+            ["c"] = check.ClaimId.ToString(),
+            ["r"] = (int)check.Result,
+            ["t"] = Values.Ticks(check.CheckedAt),
+        };
+
+    public static ClaimCheck ToCheck(TableEntity e) =>
+        new(Values.Id(e, "c"), Values.Enum<ClaimCheckResult>(e, "r"), Values.Time(e, "t"));
+
     public static TableEntity Verdict(ClaimResolution r) =>
         new TableEntity(StorageKeys.ObjectPartition(r.Thesis.Id), StorageKeys.VerdictRow(r.Thesis.Version, r.ClaimId))
         {

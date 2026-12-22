@@ -16,6 +16,7 @@ internal sealed class FakeThesisStore : IThesisStore
     private readonly Dictionary<VersionRef, (Thesis Thesis, ContentHash Hash)> _versions = [];
     private readonly Dictionary<VersionRef, PriceObservation> _entries = [];
     private readonly Dictionary<QxId, ClaimResolution> _resolutions = [];
+    private readonly Dictionary<(VersionRef Thesis, QxId Claim), ClaimCheck> _checks = [];
     private readonly Dictionary<VersionRef, DateTimeOffset> _exits = [];
 
     /// <summary>
@@ -396,8 +397,16 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    /// <summary>When set and true for a verdict, recording it fails as malformed stored data would.</summary>
+    public Func<ClaimResolution, bool>? FailRecording { get; set; }
+
     public Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
     {
+        if (FailRecording?.Invoke(resolution) == true)
+        {
+            throw new InvalidDataException($"The verdict row for claim {resolution.ClaimId} does not read.");
+        }
+
         lock (_gate)
         {
             _resolutionListedAt.TryAdd(resolution.ClaimId, Clock.GetUtcNow());
@@ -412,6 +421,23 @@ internal sealed class FakeThesisStore : IThesisStore
 
     // When each verdict was first recorded, by Clock; a replay never moves it.
     private readonly Dictionary<QxId, DateTimeOffset> _resolutionListedAt = [];
+
+    public Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _checks[(thesis, check.ClaimId)] = check;
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<IReadOnlyList<ClaimCheck>> GetClaimChecksAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<ClaimCheck>>([.. _checks.Where(c => c.Key.Thesis == thesis).Select(c => c.Value)]);
+        }
+    }
 
     public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken)
     {

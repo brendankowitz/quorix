@@ -195,7 +195,11 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
                       </span>
                     ) : null}
                   </span>
-                  {k.met ? <Chip tone="rejected">✕ Met</Chip> : <Chip tone="supported">✓ Not met</Chip>}
+                  <span className={styles.killStatus}>
+                    {k.met ? <Chip tone="rejected">✕ Met</Chip> : <Chip tone="supported">✓ Not met</Chip>}
+                    <VerificationChip verification={k.verification} />
+                    {k.verification.awaiting ? <span className={`${styles.attribution} muted`}>Awaiting verification</span> : null}
+                  </span>
                 </li>
               ))}
             </ul>

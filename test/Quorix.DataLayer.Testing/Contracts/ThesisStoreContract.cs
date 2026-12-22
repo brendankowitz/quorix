@@ -238,6 +238,28 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenClaimChecks_WhenRecordedAgain_ThenTheLatestOfEachClaimIsReadAndOtherRowsAreUnaffected()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        ClaimCheck first = new(thesis.Claims[0].Id, ClaimCheckResult.AwaitingData, Samples.Now);
+        ClaimCheck latest = new(thesis.Claims[0].Id, ClaimCheckResult.NotCovered, Samples.Now.AddDays(1));
+        ClaimCheck other = new(thesis.Claims[1].Id, ClaimCheckResult.AwaitingData, Samples.Now.AddDays(1));
+
+        // Act
+        await Store.RecordClaimCheckAsync(thesis.Ref, first, Ct);
+        await Store.RecordClaimCheckAsync(thesis.Ref, latest, Ct);
+        await Store.RecordClaimCheckAsync(thesis.Ref, other, Ct);
+
+        // Assert
+        (await Store.GetClaimChecksAsync(thesis.Ref, Ct)).OrderBy(c => c.ClaimId).ShouldBe(new[] { latest, other }.OrderBy(c => c.ClaimId));
+        (await Store.GetClaimChecksAsync(new VersionRef(thesis.Id, 2), Ct)).ShouldBeEmpty();
+        (await Store.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
+        (await Store.GetAsync(thesis.Id, 1, Ct)).ShouldBeEquivalentJson<Thesis?>(thesis);
+    }
+
+    [Fact]
     public async Task GivenVerdictsOnSeveralVersions_WhenReadFromAVersion_ThenThoseVersionsVerdictsComeBackInVersionOrderAndNoOtherThesis()
     {
         // Arrange

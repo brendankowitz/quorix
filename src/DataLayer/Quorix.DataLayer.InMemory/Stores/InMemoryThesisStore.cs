@@ -246,6 +246,24 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
+    public Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(check);
+        lock (_db.Gate)
+        {
+            _db.ClaimChecks[(thesis, check.ClaimId)] = check;
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<IReadOnlyList<ClaimCheck>> GetClaimChecksAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult<IReadOnlyList<ClaimCheck>>([.. _db.ClaimChecks.Where(c => c.Key.Thesis == thesis).Select(c => c.Value).OrderBy(c => c.ClaimId)]);
+        }
+    }
+
     public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

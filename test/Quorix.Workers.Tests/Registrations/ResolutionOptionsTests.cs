@@ -28,6 +28,7 @@ public sealed class ResolutionOptionsTests
                 ["Verification:Resolution:LookbackDays"] = "60",
                 ["Verification:Resolution:LateCheckDays"] = "30",
                 ["Verification:Attest:WindowDays"] = "14",
+                ["Verification:Resolution:TimeoutSeconds"] = "600",
             })
             .Build();
 
@@ -36,6 +37,27 @@ public sealed class ResolutionOptionsTests
 
         // Assert
         (options.LookbackDays, options.LateCheckDays, options.WindowDays).ShouldBe((60, 30, 14));
+        options.LeaseDuration.ShouldBe(TimeSpan.FromMinutes(15), "the job's timeout and the rebuild lease's margin");
+    }
+
+    [Fact]
+    public void GivenNoTimeout_WhenRead_ThenTheLeaseOutlastsTheDeployedJobTimeout()
+    {
+        ResolutionOptions options = ApplicationServicesRegistration.ResolutionOptionsFrom(new ConfigurationBuilder().Build());
+
+        options.LeaseDuration.ShouldBe(TimeSpan.FromSeconds(1800) + TimeSpan.FromMinutes(5));
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-5")]
+    public void GivenANonPositiveTimeout_WhenRead_ThenTheHostRefusesIt(string seconds)
+    {
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Verification:Resolution:TimeoutSeconds"] = seconds })
+            .Build();
+
+        Should.Throw<InvalidOperationException>(() => ApplicationServicesRegistration.ResolutionOptionsFrom(configuration));
     }
 
     [Fact]

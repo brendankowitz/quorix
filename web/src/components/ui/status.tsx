@@ -1,5 +1,6 @@
 import type { AgentRef, ClaimVerdict, ClaimVerification, LearningStatus, TrustTier, VerificationLevel } from "@/lib/api/models";
 import { Chip, type ChipTone } from "./Chip";
+import styles from "./Verification.module.css";
 
 const verdicts: Record<ClaimVerdict, { readonly tone: ChipTone; readonly label: string }> = {
   supported: { tone: "supported", label: "\u2713 Supported" },
@@ -20,10 +21,10 @@ const verificationTones: Record<VerificationLevel, { readonly tone: ChipTone; re
   unverified: { tone: "untested", glyph: "" },
 };
 
-/** The popover text (Amendment A1, section 12): the official value with its source, or why there is none. */
+/** The detail text (Amendment A1, section 12): the official value with its source, or why there is none. */
 export function verificationDetail(v: ClaimVerification): string {
   if (v.level === "unverified") {
-    const reach = v.expected === "official" ? "An official source covers this claim; no result is recorded yet." : "No official source and no counted attestations.";
+    const reach = v.expected === "official" ? "An official source is expected to settle this claim; no result is recorded yet." : "No official source covers this claim, and no attestations are counted.";
     return v.awaiting ? `${reach} Awaiting verification.` : reach;
   }
   return [v.observedValue ? `Observed ${v.observedValue}` : null, v.observedOn ? `on ${v.observedOn}` : null, v.sourceRef, v.attribution]
@@ -31,14 +32,23 @@ export function verificationDetail(v: ClaimVerification): string {
     .join(" \u00B7 ");
 }
 
-/** A claim's verification level; only official results count toward scores. */
+/**
+ * A claim's verification level; only official results count toward scores. The chip opens its detail (the observed
+ * value, its date and source, or why there is none) as a native disclosure, so it opens with the keyboard and by touch
+ * and works without JavaScript.
+ */
 export function VerificationChip({ verification }: { readonly verification: ClaimVerification }) {
   const { tone, glyph } = verificationTones[verification.level];
   return (
-    <Chip tone={tone} title={verificationDetail(verification)}>
-      {glyph ? `${glyph} ` : null}
-      {verification.label}
-    </Chip>
+    <details className={styles.details}>
+      <summary className={styles.summary} aria-label={`${verification.label}: show verification details`}>
+        <Chip tone={tone}>
+          {glyph ? `${glyph} ` : null}
+          {verification.label}
+        </Chip>
+      </summary>
+      <p className={`${styles.detail} muted`}>{verificationDetail(verification)}</p>
+    </details>
   );
 }
 

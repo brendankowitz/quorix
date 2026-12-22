@@ -53,6 +53,19 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
     /// <summary>True when <see cref="CritiquesAsync"/> for the target stopped at <see cref="MaxCritiques"/> with more stored.</summary>
     public bool IsCut(NodeRef target) => _cut.Contains(target);
 
+    /// <summary>
+    /// The resolution job's latest check of each claim of the version that has no verdict and whose deadline has passed
+    /// (no other claim can have one); one storage read, and none when no claim qualifies. Never asks a data source.
+    /// </summary>
+    public async Task<IReadOnlyList<ClaimCheck>> ChecksAsync(Thesis thesis, IReadOnlyList<ClaimResolution> verdicts, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        ArgumentNullException.ThrowIfNull(verdicts);
+        return thesis.Claims.Any(c => c.By <= now && !verdicts.Any(v => v.ClaimId == c.Id))
+            ? await theses.GetClaimChecksAsync(thesis.Ref, cancellationToken)
+            : [];
+    }
+
     /// <summary>The verdicts recorded for a version's claims.</summary>
     public Task<IReadOnlyList<ClaimResolution>> ResolutionsAsync(Thesis thesis, CancellationToken cancellationToken)
     {

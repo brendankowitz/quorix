@@ -94,6 +94,12 @@ public static class StorageKeys
     /// <summary><c>Theses</c>: the verdict of one claim of a version.</summary>
     public static string VerdictRow(int version, QxId claimId) => $"{VersionRow(version)}:verdict:{claimId}";
 
+    /// <summary>The resolution job's latest check of a claim with no verdict yet (replaced on each check).</summary>
+    public static string CheckRow(int version, QxId claimId) => $"{CheckRowPrefix(version)}{claimId}";
+
+    /// <summary>Prefix of a version's <see cref="CheckRow"/> rows.</summary>
+    public static string CheckRowPrefix(int version) => $"{VersionRow(version)}:check:";
+
     /// <summary>The prefix every <see cref="VersionRow"/> and the rows under it share.</summary>
     public const string VersionRowPrefix = "v:";
 

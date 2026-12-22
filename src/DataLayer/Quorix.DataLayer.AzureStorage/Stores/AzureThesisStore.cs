@@ -219,6 +219,18 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         return [.. rows.Select(r => ThesisEntities.ToResolution(r, thesis))];
     }
 
+    public async Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(check);
+        await _tables.Theses.UpsertEntityAsync(ThesisEntities.Check(thesis, check), TableUpdateMode.Replace, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<ClaimCheck>> GetClaimChecksAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        List<TableEntity> rows = await _tables.Theses.QueryPrefixAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.CheckRowPrefix(thesis.Version), cancellationToken);
+        return [.. rows.Select(ThesisEntities.ToCheck)];
+    }
+
     public async Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
         // Every version's rows share the thesis partition and sort by zero-padded version, so one range query

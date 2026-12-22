@@ -119,7 +119,7 @@ var scheduledJobs = [
     // data-api.ecb.europa.eu over HTTPS.
     name: 'resolve-claims'
     cron: '7 * * * *'
-    timeoutSeconds: 1800
+    timeoutSeconds: resolveClaimsTimeoutSeconds
   }
   {
     // Releases expired handle reservations of agents never claimed; daily is enough, as registration takes over
@@ -129,6 +129,11 @@ var scheduledJobs = [
     timeoutSeconds: 1800
   }
 ]
+
+// The resolve-claims job's replica timeout. The workers are given the same value
+// (Verification__Resolution__TimeoutSeconds): a run holds the maintenance lease the aggregates rebuild also takes, for 5
+// minutes longer than this, so neither starts while the other can still write.
+var resolveClaimsTimeoutSeconds = 1800
 
 // The aggregates rebuild job's replica timeout. The job is given the same value (AggregatesRebuild__TimeoutSeconds), and
 // its rebuild lease lasts 5 minutes longer, so a second execution can take the lease over only once the platform has
@@ -357,6 +362,10 @@ var workersEnv = concat(sharedEnv, [
   {
     name: 'Rules__CurrentVersion'
     value: rulesVersion
+  }
+  {
+    name: 'Verification__Resolution__TimeoutSeconds'
+    value: string(resolveClaimsTimeoutSeconds)
   }
   {
     name: 'Onboarding__ClaimPage'

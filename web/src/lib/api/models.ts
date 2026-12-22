@@ -354,6 +354,10 @@ export interface KillCriterion {
   /** Version that added the criterion, when not the first. */
   readonly addedInVersion: number | null;
   readonly addedReason: string | null;
+  /** The criterion's verdict: `supported` means it was met. */
+  readonly verdict: ClaimVerdict;
+  /** The criterion's verification, as a claim's (Amendment A1: every claim shows its verification). */
+  readonly verification: ClaimVerification;
 }
 
 export interface CritiqueReply {
