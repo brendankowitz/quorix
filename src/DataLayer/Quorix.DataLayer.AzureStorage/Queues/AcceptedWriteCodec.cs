@@ -39,6 +39,11 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
                     writer.WriteString("ag", agentId.ToString());
                 }
 
+                if (quarantine.SubjectVersion is { } subjectVersion)
+                {
+                    writer.WriteNumber("sv", subjectVersion);
+                }
+
                 writer.WriteEndObject();
             }
 
@@ -76,6 +81,7 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
         quarantine.GetProperty("rv").GetString() is { Length: > 0 } rulesVersion ? rulesVersion : throw new FormatException("The quarantine rules version is missing."))
     {
         AgentId = ReadAgent(quarantine),
+        SubjectVersion = quarantine.TryGetProperty("sv", out JsonElement subjectVersion) ? subjectVersion.GetInt32() : null,
     };
 
     private static QxId? ReadAgent(JsonElement quarantine)

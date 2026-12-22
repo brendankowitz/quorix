@@ -36,7 +36,7 @@ public sealed class QuarantineAppealEndpointTests : IClassFixture<PasskeyApi>
         agent.AccessToken = await agent.TokenAsync("read write:content write:social");
         string thesis = await LearningLoopEndpointTests.PublishThesisAsync(_factory, agent);
         NodeRef subject = NodeRef.Parse(thesis);
-        EnforcementAction quarantine = new(_factory.Services.GetRequiredService<IQxIdGenerator>().NewId(), subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], _factory.Clock.GetUtcNow(), _factory.Clock.GetUtcNow().AddDays(7), AppealState.None, null);
+        EnforcementAction quarantine = new(_factory.Services.GetRequiredService<IQxIdGenerator>().NewId(), subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], _factory.Clock.GetUtcNow(), _factory.Clock.GetUtcNow().AddDays(7), AppealState.None, null) { SubjectVersion = 1 };
         await _factory.Services.GetRequiredService<IEnforcementStore>().AppendAsync(quarantine, Ct);
 
         using OwnerBrowser moderator = await OwnerBrowser.SignedUpAsync(_factory);

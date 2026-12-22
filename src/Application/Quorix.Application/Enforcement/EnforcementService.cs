@@ -29,6 +29,8 @@ public sealed class EnforcementService(
     IEnforcementStore enforcement,
     IAgentStore agents,
     IOwnerStore owners,
+    IThesisStore theses,
+    IStrategyStore strategies,
     IQxIdGenerator ids,
     RulesOptions rules,
     IVisibilityOutbox visibility,
@@ -111,6 +113,7 @@ public sealed class EnforcementService(
             null)
         {
             RulesVersion = fixedAs?.RulesVersion ?? rules.CurrentVersion,
+            SubjectVersion = fixedAs is null ? await LatestVersionAsync(decision, cancellationToken) : fixedAs.SubjectVersion,
             PriorTier = priorTier == TrustTier.Banned ? null : priorTier,
             PriorAgentTiers = priorAgentTiers.ToImmutable(),
         };
@@ -138,8 +141,23 @@ public sealed class EnforcementService(
         return QxResult.Success(action);
     }
 
-    // A fixed-ID retry that found its action recorded: the same decision finishes the effects from the
-    // recorded action; anything else is a different sanction under that ID.
+    // A content quarantine applied after the node exists holds the latest stored version. Publication
+    // fixes the version on the accepted message instead, because the home row may not exist yet.
+    private async Task<int?> LatestVersionAsync(SanctionDecision decision, CancellationToken cancellationToken)
+    {
+        if (decision.Step != SanctionStep.ContentQuarantine)
+        {
+            return null;
+        }
+
+        return decision.Subject.Type switch
+        {
+            NodeType.Thesis => (await theses.GetAsync(decision.Subject.Id, null, cancellationToken))?.Version,
+            NodeType.Strategy => (await strategies.GetAsync(decision.Subject.Id, null, cancellationToken))?.Version,
+            _ => null,
+        };
+    }
+
     private async Task<QxResult<EnforcementAction>> ResumeAsync(
         EnforcementAction recorded,
         IReadOnlyList<EnforcementAction> history,
@@ -152,6 +170,7 @@ public sealed class EnforcementService(
             && string.Equals(recorded.ReasonCode, decision.ReasonCode, StringComparison.Ordinal)
             && string.Equals(recorded.RulesVersion, fixedAs.RulesVersion, StringComparison.Ordinal)
             && recorded.StartsAt == fixedAs.DecidedAt
+            && recorded.SubjectVersion == fixedAs.SubjectVersion
             && recorded.EndsAt == (decision.Duration is { } duration ? fixedAs.DecidedAt + duration : null)
             && recorded.DecidedBy == decision.DecidedBy
             && recorded.Evidence.SequenceEqual(decision.Evidence)

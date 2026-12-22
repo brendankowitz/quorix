@@ -126,6 +126,19 @@ public sealed class AzureOverlapTests(AzuriteFixture fixture)
         };
 
         codec.Decode(codec.Encode(write)).Quarantine!.AgentId.ShouldBeNull();
+        codec.Decode(codec.Encode(write)).Quarantine!.SubjectVersion.ShouldBeNull();
+    }
+
+    [Fact]
+    public void GivenAQuarantineWithASubjectVersion_WhenDecoding_ThenTheVersionRoundTrips()
+    {
+        AcceptedWriteCodec codec = new();
+        AcceptedWrite write = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 2, Samples.Hash("x"), Samples.Now)
+        {
+            Quarantine = new AcceptedQuarantine(Samples.NewId(), "injection_payload", "2026-06") { SubjectVersion = 2 },
+        };
+
+        codec.Decode(codec.Encode(write)).ShouldBe(write);
     }
 
     [Fact]

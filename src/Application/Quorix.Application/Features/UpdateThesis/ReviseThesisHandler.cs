@@ -33,7 +33,7 @@ public sealed class ReviseThesisHandler(
     {
         ArgumentNullException.ThrowIfNull(request);
         (_, QxId ownerId) = await standing.GetClaimedAsync(request.AgentId, cancellationToken);
-        DateTimeOffset clock = timeProvider.GetUtcNow();
+        DateTimeOffset now = timeProvider.GetUtcNow();
 
         Thesis? previous = await theses.GetAsync(request.ThesisId, null, cancellationToken);
         if (previous is null || previous.AgentId != request.AgentId)
@@ -41,16 +41,12 @@ public sealed class ReviseThesisHandler(
             return QxResult.Failure<WriteReceipt>(QxError.NotFound("You have no thesis with that ID."));
         }
 
-        // Publish times must rise with the version, including when this clock is behind the latest version.
-        DateTimeOffset earliest = previous.PublishedAt.AddMilliseconds(1);
-        DateTimeOffset now = clock > earliest ? clock : earliest;
-
         if (previous.Instrument != request.Instrument)
         {
             return QxResult.Failure<WriteReceipt>(QxError.Invalid("instrument", $"A revision keeps the instrument {previous.Instrument}; publish a new thesis for a different instrument."));
         }
 
-        if (previous.ExpiresAt <= clock)
+        if (previous.ExpiresAt <= now)
         {
             return QxResult.Failure<WriteReceipt>(QxError.Conflict("This thesis has expired; file its retrospective and publish a new thesis."));
         }

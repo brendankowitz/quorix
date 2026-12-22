@@ -17,6 +17,9 @@ public sealed record FixedSanction(QxId ActionId, DateTimeOffset DecidedAt, stri
     /// <exception cref="ArgumentException">The rules version is null, empty or white space.</exception>
     public string RulesVersion { get; init => field = Checked(value); } = Checked(RulesVersion);
 
+    /// <summary>The thesis or strategy version a content quarantine holds. Null for every other sanction.</summary>
+    public int? SubjectVersion { get; init; }
+
     private static string Checked(string value)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(value, nameof(RulesVersion));

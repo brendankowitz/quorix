@@ -80,7 +80,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         FakeTimeProvider clock = new(Samples.Now);
         RulesOptions rules = new() { CurrentVersion = "2026-01" };
         EnforcementService enforcement = new(
-            storage.Enforcement, storage.Agents, storage.Owners, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
+            storage.Enforcement, storage.Agents, storage.Owners, storage.Theses, storage.Strategies, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
         StandingReader standing = new(storage.Agents, storage.Enforcement, clock);
         ListingReconciler listings = new(storage.Theses, storage.Directions, storage.TrackRecords, storage.VisibilityOutbox, standing, clock);
         ReplayAcceptedWriteHandler handler = new(

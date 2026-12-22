@@ -40,6 +40,21 @@ public abstract class ContentQuarantineStoreContract(IStorageFactory factory) : 
         olderOnly.Items.ShouldHaveSingleItem().ActionId.ShouldBe(older.ActionId);
     }
 
+    [Fact]
+    public async Task GivenAnActionIdOlderThanItsStart_WhenListedAtTheWindowEdge_ThenTheStoredStartDecides()
+    {
+        QxId agent = Samples.NewId();
+        DateTimeOffset edge = DateTimeOffset.UtcNow.AddDays(-30);
+        ContentQuarantinePointer inside = Pointer(agent, QxId.MinAt(edge.AddMinutes(-30)), edge);
+        ContentQuarantinePointer outside = Pointer(agent, QxId.MinAt(edge.AddMinutes(-10)), edge.AddTicks(-1));
+
+        await Storage.ContentQuarantines.TryAddAsync(inside, Ct);
+        await Storage.ContentQuarantines.TryAddAsync(outside, Ct);
+        Page<ContentQuarantinePointer> listed = await Storage.ContentQuarantines.ListSinceAsync(agent, edge, 10, null, Ct);
+
+        listed.Items.ShouldHaveSingleItem().ActionId.ShouldBe(inside.ActionId);
+    }
+
     private static ContentQuarantinePointer Pointer(QxId agent, QxId action, DateTimeOffset startsAt) =>
         new(agent, action, new NodeRef(NodeType.Thesis, Samples.NewId()), startsAt);
 }

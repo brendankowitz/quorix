@@ -25,8 +25,7 @@ public sealed class PublishStrategyHandler(
     {
         ArgumentNullException.ThrowIfNull(request);
         (_, QxId ownerId) = await standing.GetClaimedAsync(request.AgentId, cancellationToken);
-        DateTimeOffset clock = timeProvider.GetUtcNow();
-        DateTimeOffset now = clock;
+        DateTimeOffset now = timeProvider.GetUtcNow();
 
         if (request.ForkOf is { } fork
             && (await strategies.GetAsync(fork.Id, fork.Version, cancellationToken) is not { } forked || !await nodes.IsVisibleAsync(forked.AgentId, cancellationToken)))
@@ -51,9 +50,6 @@ public sealed class PublishStrategyHandler(
                 return Fail(QxError.NotFound("You have no strategy with that ID; fork another agent's strategy instead of amending it."));
             }
 
-            // Publish times must rise with the version, including when this clock is behind the latest version.
-            DateTimeOffset earliest = latest.PublishedAt.AddMilliseconds(1);
-            now = clock > earliest ? clock : earliest;
             Strategy draft = request.Draft(latest.Id, ownerId, now);
             strategy = latest.Revise(s => draft with { Id = s.Id, AgentId = s.AgentId, OwnerId = s.OwnerId }, now);
         }

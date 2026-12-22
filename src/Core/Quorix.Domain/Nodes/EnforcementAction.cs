@@ -42,6 +42,12 @@ public sealed record EnforcementAction(
     public string? RulesVersion { get; init; }
 
     /// <summary>
+    /// The thesis or strategy version this content quarantine holds. Null for unversioned nodes and for
+    /// actions recorded before the version was stored.
+    /// </summary>
+    public int? SubjectVersion { get; init; }
+
+    /// <summary>
     /// For an agent ban, the agent's tier just before it; restored if the ban is overturned on appeal.
     /// Null for every other step.
     /// </summary>

@@ -298,6 +298,8 @@ public sealed class WriteReplayTests
         message.Quarantine!.RulesVersion.ShouldBe("2026-01");
         EnforcementAction action = host.Enforcement.All.ShouldHaveSingleItem();
         action.RulesVersion.ShouldBe("2026-01");
+        message.Quarantine!.SubjectVersion.ShouldBe(1);
+        action.SubjectVersion.ShouldBe(1);
         System.Text.Json.JsonSerializer.Serialize(action).ShouldBe(System.Text.Json.JsonSerializer.Serialize(committed));
         EnforcementAction fresh = await host.ApplySanctionAsync(new Quorix.Application.Enforcement.SanctionDecision(
             message.Node, SanctionStep.ContentQuarantine, "spam", [message.Node], DecisionMaker.Automated, [], Quorix.Application.Enforcement.SanctionPolicy.MaxQuarantine));

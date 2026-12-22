@@ -30,10 +30,10 @@ public sealed class AzureContentQuarantineStore(StorageTables tables) : IContent
     {
         string partition = StorageKeys.ObjectPartition(agentId);
 
-        // Reverse-time keys sort newest first. The oldest ID still in range is the smallest ID at notBefore,
-        // and its row key is the last key the range includes. A cursor names the last action already shown,
-        // and older rows sort after that row key.
-        string last = StorageKeys.ContentQuarantineRow(QxId.MinAt(notBefore));
+        // Reverse-time keys sort newest first. The action ID and the start time are read at two moments,
+        // so the key range starts an hour before notBefore and the stored start time decides the window.
+        // A cursor names the last action already shown, and older rows sort after that row key.
+        string last = StorageKeys.ContentQuarantineRow(QxId.MinAt(notBefore.AddHours(-1)));
         string filter = before is { } cursor
             ? TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey gt {StorageKeys.ContentQuarantineRow(cursor)} and RowKey le {last}")
             : TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey ge {StorageKeys.ContentQuarantinePrefix} and RowKey le {last}");

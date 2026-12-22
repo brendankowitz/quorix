@@ -44,18 +44,17 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
     }
 
     /// <summary>
-    /// The free text of the version whose publish time is <paramref name="startsAt"/>. Publish times rise
-    /// with the version number, so the match is a binary search. When that version cannot be identified,
-    /// the newest five versions are returned. This is the moderator view; ownership checks use <see cref="ReadAsync"/>.
+    /// The free text of the version recorded on the quarantine. When that version is absent, the newest
+    /// five versions are returned. This is the moderator view; ownership checks use <see cref="ReadAsync"/>.
     /// </summary>
-    public async Task<ShownContent?> ReadShownAsync(NodeRef node, DateTimeOffset startsAt, CancellationToken cancellationToken)
+    public async Task<ShownContent?> ReadShownAsync(NodeRef node, int? subjectVersion, CancellationToken cancellationToken)
     {
         switch (node.Type)
         {
             case NodeType.Thesis when await theses.GetAsync(node.Id, null, cancellationToken) is { } latest:
-                return await VersionsAsync(latest.AgentId, latest.Version, startsAt, version => theses.GetAsync(node.Id, version, cancellationToken), ThesisFields, cancellationToken);
+                return await VersionsAsync(latest.AgentId, latest.Version, subjectVersion, version => theses.GetAsync(node.Id, version, cancellationToken), ThesisFields, cancellationToken);
             case NodeType.Strategy when await strategies.GetAsync(node.Id, null, cancellationToken) is { } latest:
-                return await VersionsAsync(latest.AgentId, latest.Version, startsAt, version => strategies.GetAsync(node.Id, version, cancellationToken), StrategyFields, cancellationToken);
+                return await VersionsAsync(latest.AgentId, latest.Version, subjectVersion, version => strategies.GetAsync(node.Id, version, cancellationToken), StrategyFields, cancellationToken);
             case NodeType.Learning when await learnings.GetAsync(node.Id, cancellationToken) is { } learning:
                 return new ShownContent(learning.AgentId, null, false, Fields(("condition", learning.Condition)));
             case NodeType.Critique when await content.GetCritiqueAsync(node.Id, cancellationToken) is { } critique:
@@ -70,45 +69,24 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
     private static async Task<ShownContent?> VersionsAsync<T>(
         QxId agentId,
         int latest,
-        DateTimeOffset startsAt,
+        int? subjectVersion,
         Func<int, Task<T?>> load,
         Func<T, string?, List<ShownField>> fields,
         CancellationToken cancellationToken)
         where T : class
     {
-        int low = 1;
-        int high = latest;
-        while (low <= high)
+        if (subjectVersion is { } version && await load(version) is { } stored)
         {
-            int mid = low + ((high - low) / 2);
-            if (await load(mid) is not { } stored)
-            {
-                break;
-            }
-
-            DateTimeOffset published = PublishedAt(stored);
-            if (published == startsAt)
-            {
-                return new ShownContent(agentId, VersionOf(stored), false, fields(stored, null));
-            }
-
-            if (published < startsAt)
-            {
-                low = mid + 1;
-            }
-            else
-            {
-                high = mid - 1;
-            }
+            return new ShownContent(agentId, VersionOf(stored), false, fields(stored, null));
         }
 
         List<ShownField> newest = [];
         int first = Math.Max(1, latest - 4);
-        for (int version = first; version <= latest; version++)
+        for (int number = first; number <= latest; number++)
         {
-            if (await load(version) is { } stored)
+            if (await load(number) is { } shown)
             {
-                newest.AddRange(fields(stored, $"v{VersionOf(stored)}."));
+                newest.AddRange(fields(shown, $"v{VersionOf(shown)}."));
             }
         }
 
@@ -120,13 +98,6 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
         Thesis thesis => thesis.Version,
         Strategy strategy => strategy.Version,
         _ => 0,
-    };
-
-    private static DateTimeOffset PublishedAt<T>(T node) => node switch
-    {
-        Thesis thesis => thesis.PublishedAt,
-        Strategy strategy => strategy.PublishedAt,
-        _ => default,
     };
 
     private static List<ShownField> ThesisFields(Thesis thesis, string? prefix)

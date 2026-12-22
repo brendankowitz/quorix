@@ -4,6 +4,8 @@
 using Autofac;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Appeals;
+using Quorix.Application.Features.Views;
+using Quorix.Application.Views;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.OwnerAccount;
 using Quorix.Application.Features.PublishThesis;
@@ -183,6 +185,7 @@ public sealed class ContentQuarantineAppealTests
         // Assert: the pointer may stay, and the account page does not list a quarantine whose node is missing.
         pointers.Items.ShouldHaveSingleItem().Subject.ShouldBe(message.Node);
         account.ContentQuarantines.ShouldBeEmpty();
+        CurrentQuarantine(host, message.Node).IsInForceAt(host.Time.GetUtcNow()).ShouldBeFalse();
     }
 
     [Fact]
@@ -328,7 +331,9 @@ public sealed class ContentQuarantineAppealTests
         (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
         VersionRef strategyRef = await host.SeedStrategyAsync(agentId, ownerId);
         NodeRef subject = new(NodeType.Strategy, strategyRef.Id);
-        EnforcementAction quarantine = await host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        DateTimeOffset quarantinedAt = host.Time.GetUtcNow();
+        EnforcementAction quarantine = new(TestHost.NewId(), subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], quarantinedAt, quarantinedAt.AddDays(7), AppealState.None, null) { SubjectVersion = 1 };
+        await host.Enforcement.AppendAsync(quarantine, TestContext.Current.CancellationToken);
         Strategy strategy = (await host.Strategies.GetAsync(strategyRef.Id, 1, TestContext.Current.CancellationToken))!;
         host.Time.Advance(TimeSpan.FromMinutes(1));
         Strategy revised = strategy.Revise(current => current with { Summary = "A later clean summary." }, host.Time.GetUtcNow());
@@ -479,7 +484,7 @@ public sealed class ContentQuarantineAppealTests
     }
 
     [Fact]
-    public async Task GivenManyThesisVersions_WhenAModeratorOpensTheQuarantine_ThenTheVersionIsFoundWithoutReadingEveryVersion()
+    public async Task GivenManyThesisVersions_WhenAModeratorOpensTheQuarantine_ThenTheRecordedVersionIsReadDirectly()
     {
         using TestHost host = new();
         (QxId agentId, _, NodeRef thesis, _) = await PublishQuarantinedAsync(host);
@@ -498,11 +503,11 @@ public sealed class ContentQuarantineAppealTests
         content.Version.ShouldBe(1);
         content.AllVersions.ShouldBeFalse();
         content.Texts.ShouldContain(text => text.Text.Text == Unsure);
-        (host.Theses.VersionReads - before).ShouldBeLessThan(16);
+        (host.Theses.VersionReads - before).ShouldBe(1);
     }
 
     [Fact]
-    public async Task GivenAQuarantineWhoseStartMatchesNoVersion_WhenAModeratorOpensIt_ThenOnlyTheNewestFiveVersionsAreShown()
+    public async Task GivenAQuarantineWithNoStoredVersion_WhenAModeratorOpensIt_ThenOnlyTheNewestFiveVersionsAreShown()
     {
         using TestHost host = new();
         (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
@@ -516,8 +521,8 @@ public sealed class ContentQuarantineAppealTests
             revised.IsSuccess.ShouldBeTrue(revised.Error?.ToString());
         }
 
-        DateTimeOffset unmatched = host.Time.GetUtcNow().AddTicks(1);
-        EnforcementAction quarantine = new(TestHost.NewId(), published.Node, SanctionStep.ContentQuarantine, "spam", [published.Node], DecisionMaker.Automated, [], unmatched, unmatched.AddDays(7), AppealState.None, null);
+        DateTimeOffset started = host.Time.GetUtcNow();
+        EnforcementAction quarantine = new(TestHost.NewId(), published.Node, SanctionStep.ContentQuarantine, "spam", [published.Node], DecisionMaker.Automated, [], started, started.AddDays(7), AppealState.None, null);
         await host.Enforcement.AppendAsync(quarantine, TestContext.Current.CancellationToken);
 
         QuarantinedContent content = (await host.SendAsync(new GetQuarantinedContent(published.Node, quarantine.Id))).Value;
@@ -562,7 +567,7 @@ public sealed class ContentQuarantineAppealTests
     }
 
     [Fact]
-    public async Task GivenAClockBehindTheLatestThesis_WhenTheThesisIsRevised_ThenTheNewVersionAndItsQuarantineUseTheLaterTime()
+    public async Task GivenAClockBehindTheLatestThesis_WhenTheRevisionIsQuarantined_ThenTheHeldTextIsWithheldAndTheModeratorSeesThatVersion()
     {
         AdjustableClock clock = new() { UtcNow = TestHost.Start };
         using TestHost host = new(builder => builder.RegisterInstance(clock).As<TimeProvider>());
@@ -577,16 +582,51 @@ public sealed class ContentQuarantineAppealTests
         revised.IsSuccess.ShouldBeTrue(revised.Error?.ToString());
 
         Thesis second = (await host.Theses.GetAsync(published.Node.Id, 2, TestContext.Current.CancellationToken))!;
-        second.PublishedAt.ShouldBe(first.PublishedAt.AddMilliseconds(1));
+        second.PublishedAt.ShouldBe(clock.UtcNow);
         EnforcementAction quarantine = host.Enforcement.All.Single(action => action.Subject == published.Node);
-        quarantine.StartsAt.ShouldBe(second.PublishedAt);
+        quarantine.StartsAt.ShouldBe(clock.UtcNow);
+        quarantine.SubjectVersion.ShouldBe(2);
+        quarantine.IsInForceAt(clock.UtcNow).ShouldBeTrue();
+        ThesisView page = (await host.SendAsync(new GetThesisView(published.Node.ToString()))).Value;
+        page.Body.ShouldBeEmpty();
+        page.Agent.Moderation.ShouldBe("quarantined");
         QuarantinedContent content = (await host.SendAsync(new GetQuarantinedContent(published.Node, quarantine.Id))).Value;
         content.Version.ShouldBe(2);
         content.AllVersions.ShouldBeFalse();
+        content.Texts.ShouldContain(text => text.Text.Text == Unsure);
+        content.Texts.ShouldNotContain(text => text.Text.Text.Contains("margins", StringComparison.Ordinal));
+
+        QxResult<EnforcementAction> appeal = await host.SendAsync(new RequestAppeal(ownerId, published.Node, quarantine.Id));
+        appeal.IsSuccess.ShouldBeTrue(appeal.Error?.ToString());
+        appeal.Value.SubjectVersion.ShouldBe(2);
     }
 
     [Fact]
-    public async Task GivenAClockBehindTheLatestStrategy_WhenTheStrategyIsAmended_ThenTheNewVersionPublishesAfterTheLatest()
+    public async Task GivenAClockBehindTheLatestThesis_WhenTheQuarantinedRevisionLosesItsHomeWrite_ThenNoQuarantineStaysInForce()
+    {
+        AdjustableClock clock = new() { UtcNow = TestHost.Start };
+        using TestHost host = new(builder => builder.RegisterInstance(clock).As<TimeProvider>());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt published = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)))).Value;
+        Thesis first = (await host.Theses.GetAsync(published.Node.Id, 1, TestContext.Current.CancellationToken))!;
+        clock.UtcNow = first.PublishedAt.AddMinutes(-5);
+        host.Theses.ConflictNextPublish = true;
+
+        QxResult<WriteReceipt> lost = await host.SendAsync(new Quorix.Application.Features.UpdateThesis.ReviseThesis(
+            agentId, published.Node.Id, TestHost.Ko, host.Thesis(strategy) with { Summary = Unsure }));
+        lost.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+
+        (await host.Theses.GetAsync(published.Node.Id, 2, TestContext.Current.CancellationToken)).ShouldBeNull();
+        CurrentQuarantine(host, published.Node).IsInForceAt(clock.UtcNow).ShouldBeFalse();
+        ThesisView page = (await host.SendAsync(new GetThesisView(published.Node.ToString()))).Value;
+        page.Body.ShouldNotBeEmpty();
+        page.Agent.Moderation.ShouldBe("visible");
+        (await host.SendAsync(new GetOwnerAccount(ownerId))).Value.ContentQuarantines.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAClockBehindTheLatestStrategy_WhenTheStrategyIsAmended_ThenTheNewVersionPublishesAtTheServerClock()
     {
         AdjustableClock clock = new() { UtcNow = TestHost.Start };
         using TestHost host = new(builder => builder.RegisterInstance(clock).As<TimeProvider>());
@@ -601,7 +641,7 @@ public sealed class ContentQuarantineAppealTests
         amended.IsSuccess.ShouldBeTrue(amended.Error?.ToString());
 
         Strategy second = (await host.Strategies.GetAsync(first.Node.Id, 2, TestContext.Current.CancellationToken))!;
-        second.PublishedAt.ShouldBe(latest.PublishedAt.AddMilliseconds(1));
+        second.PublishedAt.ShouldBe(clock.UtcNow);
     }
 
     [Fact]
@@ -687,6 +727,13 @@ public sealed class ContentQuarantineAppealTests
 
         appeal.IsSuccess.ShouldBeTrue(appeal.Error?.ToString());
         (host.Theses.VersionReads - before).ShouldBe(0);
+    }
+
+    private static EnforcementAction CurrentQuarantine(TestHost host, NodeRef subject)
+    {
+        List<EnforcementAction> history = [.. host.Enforcement.All.Where(action => action.Subject == subject)];
+        HashSet<QxId> superseded = [.. history.Where(action => action.Supersedes is { } earlier).Select(action => action.Supersedes!.Value)];
+        return history.Single(action => !superseded.Contains(action.Id));
     }
 
     private static async Task<QuarantinedContent> ShownAsync(TestHost host, NodeRef subject)

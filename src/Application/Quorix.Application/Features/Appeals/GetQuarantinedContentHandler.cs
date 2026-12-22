@@ -28,7 +28,7 @@ public sealed class GetQuarantinedContentHandler(IEnforcementStore enforcement, 
         EnforcementAction? started = history.FirstOrDefault(action => action.Id == request.ActionId);
         if (started is null
             || ContentQuarantineLinks.Current(history, request.ActionId) is not { Step: SanctionStep.ContentQuarantine } current
-            || await authors.ReadShownAsync(request.Subject, started.StartsAt, cancellationToken) is not { } written
+            || await authors.ReadShownAsync(request.Subject, current.SubjectVersion ?? started.SubjectVersion, cancellationToken) is not { } written
             || await agents.GetAsync(written.AgentId, cancellationToken) is not { Value: { } agent })
         {
             return Missing();
