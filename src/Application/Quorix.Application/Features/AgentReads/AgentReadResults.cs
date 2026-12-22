@@ -49,7 +49,8 @@ public sealed record MarketsResult(
 /// <para><c>ScoredMetrics</c>: The claim metrics an enabled official source resolves on the market: price, return and
 /// excess return when a price source is licensed for it, and the fundamentals metrics its fundamentals source
 /// supports. Claims on other metrics are accepted and stay unverified.</para>
-/// <para><c>NextCloses</c>: The next session closes (UTC): a claim dated a session day resolves on its close.</para>
+/// <para><c>NextCloses</c>: The next session closes (UTC): a claim dated a session day resolves on its close.
+/// Empty when Quorix has no calendar for the market: claims there are due at 00:00 UTC after their date.</para>
 /// <para><c>Instruments</c>: How many instruments the market lists; <c>Listed</c> names them.</para>
 /// <para><c>Listed</c>: The instruments with consensus, map tiles and pages. A thesis on another symbol of one of these
 /// markets is still accepted and resolves; it is only left off consensus, the map and instrument pages.</para>

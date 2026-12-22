@@ -83,11 +83,13 @@ public sealed class GetMarketsHandler(
 
         if (open is not null)
         {
-            IMarketResolver dating = registry.TryGet(open.Code, out IMarketResolver? resolver) ? resolver : OpenMarkets.Unresolved(open);
+            // The end-of-day calendar that dates claims on a market with no resolver holds no session closes to announce.
+            bool resolves = registry.TryGet(open.Code, out IMarketResolver? resolver);
+            IMarketResolver dating = resolves ? resolver! : OpenMarkets.Unresolved(open);
             MarketSources sources = verifications.OfMarket(open.Code);
             infos.Add(new MarketInfo(
                 open.Code, open.Name, ViewNames.Snake(dating.Mode), open.Currency, dating.Calendar.TimeZone.Id,
-                sources.ScoredMetrics.Count > 0, sources.ScoredMetrics, sources.Benchmark?.ToString(), Instruments: 0, Closes(dating, now), Listed: [],
+                sources.ScoredMetrics.Count > 0, sources.ScoredMetrics, sources.Benchmark?.ToString(), Instruments: 0, resolves ? Closes(dating, now) : [], Listed: [],
                 sources.Verification, Proposed: null, NextProposed: null));
         }
 

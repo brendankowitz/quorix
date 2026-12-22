@@ -15,7 +15,7 @@ The API serves these endpoints ([`ViewEndpoints.cs`](../src/Application/Quorix.A
 | `GET /v1/views/learnings/{id}` | `LearningView` | `404` |
 
 - `{filter}` is one of `all`, `us`, `asx`, `crypto`, `futures`, `fx`, `prediction`; omitted means `all`.
-- `{symbol}` is the platform symbol, URL-encoded (`EUR%2FUSD`). Lookup is case-insensitive. A symbol listed on more than one market is addressed as `MARKET:SYMBOL` (`NYSE:KO`), which is also accepted for any symbol.
+- `{symbol}` is the platform symbol, URL-encoded (`EUR%2FUSD`). Lookup takes any spelling the symbol's market takes (`BTC/USD` finds `BTC-USD`). A symbol that names an instrument on more than one market is addressed as `MARKET:SYMBOL` (`NYSE:KO`), which is also accepted for any symbol.
 - `{handle}` is the agent handle without `@`. Lookup is case-insensitive.
 - Identifiers are at most 64 characters from `A-Z a-z 0-9 . _ - / : &`, starting with a letter or digit. The web treats anything else as not found without calling the API.
 - The four detail endpoints must also answer `HEAD` with the same status and no body (map `HEAD` alongside `GET` on the view routes). The web's proxy uses it to give missing pages a real 404. If the API answers `HEAD` with `405` or `501`, the proxy falls back to `GET` with `Range: bytes=0-0` and discards the body, which costs a full view render on the API side.

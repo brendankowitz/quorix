@@ -29,7 +29,7 @@ public sealed class ViewEndpointTests
         "/v1/views/theses/" + new string('a', 65),
         "/v1/views/agents/-dash",
         "/v1/views/learnings/a%20b",
-        "/v1/views/instruments/EUR%252FUSD",
+        "/v1/views/instruments/ZZZ%252FUSD",
     ];
 
     [Fact]
@@ -94,6 +94,26 @@ public sealed class ViewEndpointTests
         head.StatusCode.ShouldBe(HttpStatusCode.NotFound);
         head.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
         (await head.Content.ReadAsByteArrayAsync(Ct)).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("EUR%2FUSD", "ECB:EUR-USD")]
+    [InlineData("EUR%252FUSD", "ECB:EUR-USD")]
+    [InlineData("BTC%2FUSD", "CRYPTO:BTC-USD")]
+    [InlineData("btc-usd", "CRYPTO:BTC-USD")]
+    public async Task GivenABareSymbolInAnySpellingOfItsMarket_WhenItsPageIsRead_ThenTheCatalogInstrumentAnswers(string address, string listing)
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        using HttpClient client = factory.Client();
+
+        // Act
+        using HttpResponseMessage response = await client.GetAsync(new Uri($"/v1/views/instruments/{address}", UriKind.Relative), Ct);
+        JsonObject page = await TestAgent.Json(response);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, page.ToJsonString());
+        ((string)page["instrument"]!["listing"]!).ShouldBe(listing);
     }
 
     [Fact]

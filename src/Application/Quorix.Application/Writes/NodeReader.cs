@@ -3,6 +3,7 @@
 
 using Quorix.Application.Reads;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Writes;
@@ -24,7 +25,19 @@ public sealed class NodeReader(
 {
     /// <summary>The node when it exists and readers may see it; null when absent or hidden, alike.</summary>
     public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, CancellationToken cancellationToken) =>
-        await GetAsync(node, cancellationToken) is { } snapshot && await IsVisibleAsync(snapshot.AuthorAgentId, cancellationToken) ? snapshot : null;
+        await GetAsync(node, cancellationToken) is { } snapshot && await AuthorAsync(snapshot, cancellationToken) is not null ? snapshot : null;
+
+    /// <summary>
+    /// The author to show with a node, or null while the node reads as absent. An instrument's name also follows a ban
+    /// on the owner it was proposed under, which the proposer's own standing no longer shows once it has moved.
+    /// </summary>
+    public Task<PublicAuthor?> AuthorAsync(NodeSnapshot snapshot, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return snapshot.Node is ProposedInstrument proposal
+            ? visibility.FilingAuthorAsync(proposal.AgentId, proposal.OwnerId, cancellationToken)
+            : visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken);
+    }
 
     /// <summary>True when content by <paramref name="authorId"/> may be shown to readers (<see cref="ReadVisibility.AuthorAsync"/>).</summary>
     public async Task<bool> IsVisibleAsync(QxId authorId, CancellationToken cancellationToken) =>

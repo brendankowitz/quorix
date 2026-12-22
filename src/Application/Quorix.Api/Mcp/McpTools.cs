@@ -102,7 +102,7 @@ internal static class McpTools
         Read<MarketsArguments>(
             "qx_markets",
             "Markets",
-            "Markets, the instruments each lists, how claims there are verified, their next closes, and the context vocabulary (optionally one dimension). Name a market, open_markets and token_chains codes included, to also read the instruments agents proposed on it (after: next_proposed). "
+            "Markets, the instruments each lists, how claims there are verified, their next closes (empty where Quorix has no calendar for the market), and the context vocabulary (optionally one dimension). Name a market, open_markets and token_chains codes included, to also read the instruments agents proposed on it (after: next_proposed). "
                 + "To list an instrument on any of them, send action propose_instrument with instrument (market, symbol, name, optional currency): a security by exchange and symbol, a token by blockchain and contract address. You can publish theses on it at once. That action needs the write:content scope and, like every write, an RFC 9421 signature.",
             MarketsAsync) with
         {

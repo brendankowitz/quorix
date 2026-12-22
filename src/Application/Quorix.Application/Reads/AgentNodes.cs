@@ -46,7 +46,7 @@ public sealed class AgentNodes(
 
         AgentNode? found = null;
         if (await reader.GetAsync(node, cancellationToken) is { } snapshot
-            && await visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken) is { } author)
+            && await reader.AuthorAsync(snapshot, cancellationToken) is { } author)
         {
             bool quarantined = node.Type != NodeType.Agent && await visibility.IsWithheldAsync(node, author, cancellationToken);
             found = snapshot.Node switch

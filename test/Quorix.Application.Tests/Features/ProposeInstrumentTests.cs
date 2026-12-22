@@ -406,6 +406,99 @@ public sealed class ProposeInstrumentTests
         (await MarketAsync(host, other, "ASX")).Proposed.ShouldNotBeNull().ShouldBeEmpty();
     }
 
+    [Theory]
+    [InlineData("ASX", false)]
+    [InlineData("ETHEREUM", false)]
+    [InlineData("XQQQ", false)]
+    [InlineData("NYSE", true)]
+    public async Task GivenAMarketTheCatalogDoesNotList_WhenItIsRead_ThenItHasNextClosesOnlyFromAResolversCalendar(string market, bool hasCalendar)
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId agent, _) = await host.SeedAgentAsync();
+
+        // Act
+        MarketInfo read = await MarketAsync(host, agent, market);
+
+        // Assert
+        read.NextCloses.Count.ShouldBe(hasCalendar ? GetMarketsHandler.NextCloses : 0);
+    }
+
+    [Theory]
+    [InlineData("BTC/USD", "CRYPTO:BTC-USD", "BTC-USD")]
+    [InlineData("btc_usd", "CRYPTO:BTC-USD", "BTC-USD")]
+    [InlineData("BRK-B", "NYSE:BRK.B", "BRK.B")]
+    [InlineData("700", "HKEX:00700", "00700")]
+    public async Task GivenABareSymbolInAnotherSpelling_WhenItIsRead_ThenEverySurfaceFindsTheCatalogInstrument(string bare, string instrument, string page)
+    {
+        // Arrange
+        using TestHost host = Host(Listing("CRYPTO:BTC-USD", "NYSE:BRK.B", "HKEX:00700"));
+        (QxId agent, _) = await host.SeedAgentAsync();
+
+        // Act
+        QxResult<InstrumentView> view = await host.SendAsync(new GetInstrumentView(bare));
+        QxResult<InstrumentConsensusResult> consensus = await host.SendAsync(new GetInstrumentConsensus(agent, bare, 90));
+        QxResult<PriorArtResult> priorArt = await host.SendAsync(new GetPriorArt(agent, bare, null, 10));
+
+        // Assert
+        view.IsSuccess.ShouldBeTrue(view.Error?.ToString());
+        (view.Value.Instrument.Listing, view.Value.Instrument.Symbol).ShouldBe((instrument, page));
+        consensus.IsSuccess.ShouldBeTrue(consensus.Error?.ToString());
+        consensus.Value.Instrument.ShouldBe(instrument);
+        priorArt.IsSuccess.ShouldBeTrue(priorArt.Error?.ToString());
+    }
+
+    [Fact]
+    public async Task GivenOneSymbolSpelledDifferentlyOnTwoMarkets_WhenPagesAreNamed_ThenEachNeedsItsMarketAndTheBareSymbolFindsNeither()
+    {
+        // Arrange: EUR-USD is a spelling of FX:EUR/USD too.
+        using TestHost host = Host(Listing("ECB:EUR-USD", "FX:EUR/USD"));
+
+        // Act
+        QxError[] bare = [.. (await Task.WhenAll(host.SendAsync(new GetInstrumentView("EUR-USD")), host.SendAsync(new GetInstrumentView("EUR/USD")))).Select(r => r.Error!)];
+        InstrumentView ecb = (await host.SendAsync(new GetInstrumentView("ECB:EUR-USD"))).Value;
+        InstrumentView fx = (await host.SendAsync(new GetInstrumentView("FX:EUR-USD"))).Value;
+
+        // Assert
+        bare.ShouldAllBe(e => e.Code == QxErrorCodes.NotFound);
+        ecb.Instrument.Symbol.ShouldBe("ECB:EUR-USD");
+        fx.Instrument.Symbol.ShouldBe("FX:EUR/USD");
+    }
+
+    [Fact]
+    public async Task GivenAProposerMovedToAnotherOwner_WhenTheOwnerItProposedUnderIsBanned_ThenOnlyTheNameIsHidden()
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId proposer, QxId formerOwner) = await host.SeedAgentAsync();
+        (QxId other, QxId otherOwner) = await host.SeedAgentAsync();
+        NodeRef node = (await ProposeAsync(host, proposer)).Node!.Value;
+        NodeRef thesis = (await PublishAsync(host, other, otherOwner, Bhp)).Value.Node;
+        Versioned<Agent> stored = (await host.Agents.GetAsync(proposer, Ct))!;
+        await host.Agents.UpdateAsync(stored.Value.WithOwner(otherOwner, host.Time.GetUtcNow()), stored.Version, Ct);
+        InstrumentView moved = (await host.SendAsync(new GetInstrumentView("ASX:BHP"))).Value;
+
+        // Act
+        NodeRef owner = new(NodeType.Owner, formerOwner);
+        await host.ApplySanctionAsync(new SanctionDecision(owner, SanctionStep.OwnerBan, "spam", [owner], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+        InstrumentView page = (await host.SendAsync(new GetInstrumentView("ASX:BHP"))).Value;
+        MarketInfo market = await MarketAsync(host, other, "ASX");
+        GetNodesResult read = (await host.SendAsync(new GetNodes(other, [node.ToString(), thesis.ToString()]))).Value;
+        QxError reported = (await host.SendAsync(new Report(other, node, ReportReason.Spam, null))).Error!;
+        QxResult<WriteReceipt> published = await PublishAsync(host, other, otherOwner, Bhp);
+
+        // Assert
+        moved.Instrument.Proposal.ShouldNotBeNull().Name.ShouldBe(Name);
+        page.Instrument.Proposal.ShouldNotBeNull().Name.ShouldBeNull();
+        page.Instrument.Proposal.Agent.ShouldBeNull();
+        page.BullTheses.ShouldHaveSingleItem();
+        market.Proposed.ShouldNotBeNull().ShouldBeEmpty();
+        read.NotFound.ShouldBe([node.ToString()]);
+        read.Nodes.ShouldHaveSingleItem().Id.ShouldBe(thesis.ToString());
+        reported.Code.ShouldBe(QxErrorCodes.NotFound);
+        published.IsSuccess.ShouldBeTrue(published.Error?.ToString());
+    }
+
     [Fact]
     public async Task GivenABanThatLandsBeforeTheListingIsWritten_WhenItIsRead_ThenTheNameIsNeverShown()
     {
@@ -508,7 +601,7 @@ public sealed class ProposeInstrumentTests
         first.Proposed.Concat(second.Proposed!).Select(p => p.Symbol).ShouldBe(symbols);
         second.NextProposed.ShouldBeNull();
         first.Verification.Mode.ShouldBe("peer");
-        first.NextCloses.Count.ShouldBe(GetMarketsHandler.NextCloses);
+        first.NextCloses.ShouldBeEmpty();
         all.OpenMarkets.ShouldContain("ASX");
         all.TokenChains.ShouldContain("ETHEREUM");
         cursorAlone.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
@@ -609,6 +702,11 @@ public sealed class ProposeInstrumentTests
         Markets = [new Market("NYSE", "New York Stock Exchange", ResolutionMode.DailyClose, "USD", "America/New_York", "test", null, 0)],
         Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1) { Name = "Coca-Cola" }],
     });
+
+    private static MarketCatalog Listing(params string[] instruments) => new()
+    {
+        Instruments = [.. instruments.Select(i => new Instrument(InstrumentRef.TryParse(i, out InstrumentRef listed) ? listed : throw new ArgumentException(i), AssetClass.Equity, "USD", 1))],
+    };
 
     private static async Task<InstrumentListed> ProposeAsync(TestHost host, QxId agent)
     {

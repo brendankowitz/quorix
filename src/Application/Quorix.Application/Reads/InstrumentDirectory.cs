@@ -49,13 +49,13 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, IInstrumentStore 
     }
 
     /// <summary>
-    /// The proposer, when the name it gave the instrument may be shown: null while it is banned, or it or the
-    /// instrument is quarantined. Only the name is hidden; the instrument itself keeps working.
+    /// The proposer, when the name it gave the instrument may be shown: null while it, its owner or the owner it
+    /// proposed under is banned, or it or the instrument is quarantined. Only the name is hidden; the instrument itself keeps working.
     /// </summary>
     public async Task<PublicAuthor?> NamedByAsync(ProposedInstrument proposal, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(proposal);
-        return await visibility.AuthorAsync(proposal.AgentId, cancellationToken) is { } author
+        return await visibility.FilingAuthorAsync(proposal.AgentId, proposal.OwnerId, cancellationToken) is { } author
             && !await visibility.IsWithheldAsync(proposal.Node, author, cancellationToken)
                 ? author
                 : null;
@@ -78,7 +78,8 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, IInstrumentStore 
     /// <summary>
     /// Resolves a page identifier: <c>MARKET:SYMBOL</c>, or a bare symbol that exactly one catalog
     /// instrument has (a proposed instrument is reached only by <c>MARKET:SYMBOL</c>, so it cannot take a symbol over).
-    /// Case-insensitive, a Solana address aside. Null when nothing, or more than one instrument, matches.
+    /// Either takes any spelling the instrument's market takes (<c>BTC/USD</c> is <c>CRYPTO:BTC-USD</c>). Null when nothing,
+    /// or more than one instrument, matches.
     /// </summary>
     public async Task<Instrument?> ResolveAsync(string identifier, CancellationToken cancellationToken)
     {
@@ -88,13 +89,19 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, IInstrumentStore 
             return InstrumentRef.TryParse(identifier, out InstrumentRef parsed) ? await FindAsync(parsed, cancellationToken) : null;
         }
 
-        Instrument[] matches = [.. catalog.Instruments.Where(i => string.Equals(i.Ref.Symbol, identifier, StringComparison.OrdinalIgnoreCase))];
-        return matches.Length == 1 ? matches[0] : null;
+        return BySymbol(identifier);
     }
 
-    /// <summary>The identifier a page is reached by: the bare symbol of a catalog instrument when it is unique there, else <c>MARKET:SYMBOL</c>.</summary>
+    /// <summary>The identifier a page is reached by: the bare symbol of a catalog instrument when it finds that instrument, else <c>MARKET:SYMBOL</c>.</summary>
     public string PageSymbol(InstrumentRef instrument) =>
-        catalog.FindInstrument(instrument) is not null && catalog.Instruments.Count(i => i.Ref.Symbol == instrument.Symbol) <= 1 ? instrument.Symbol : instrument.ToString();
+        BySymbol(instrument.Symbol)?.Ref == instrument ? instrument.Symbol : instrument.ToString();
+
+    // The one catalog instrument a bare symbol names under that instrument's own market rules, or null when none or several do.
+    private Instrument? BySymbol(string symbol)
+    {
+        Instrument[] matches = [.. catalog.Instruments.Where(i => InstrumentRef.TryParse($"{i.Ref.Market}:{symbol}", out InstrumentRef named) && named == i.Ref)];
+        return matches.Length == 1 ? matches[0] : null;
+    }
 
     /// <summary>
     /// The web's market group and short label, or null for an equity venue it has no group for (such an

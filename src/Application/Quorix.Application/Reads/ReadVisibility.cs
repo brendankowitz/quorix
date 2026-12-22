@@ -63,6 +63,17 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
     public static bool IsHiddenAuthor(AgentStanding? standing) => standing is not { IsBanned: false, OwnerId: not null };
 
     /// <summary>
+    /// The author of content the agent filed under <paramref name="ownerId"/>, or null while the author may not
+    /// be shown or that owner is banned. As for learning evidence, the agent's standing says nothing about an owner that no
+    /// longer owns it.
+    /// </summary>
+    public async Task<PublicAuthor?> FilingAuthorAsync(QxId agentId, QxId ownerId, CancellationToken cancellationToken) =>
+        await AuthorAsync(agentId, cancellationToken) is { } author
+        && (author.Agent.OwnerId == ownerId || !await IsOwnerBannedAsync(ownerId, cancellationToken))
+            ? author
+            : null;
+
+    /// <summary>
     /// True when the agent-written text of <paramref name="node"/> must be withheld: a content quarantine
     /// is in force on the node or on its author. Every read that returns agent text decides here.
     /// </summary>

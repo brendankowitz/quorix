@@ -156,6 +156,43 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenAProposerMovedToAnotherOwner_WhenTheOwnerItProposedUnderIsBanned_ThenNoSurfaceShowsTheName()
+    {
+        // Arrange
+        using TestAgent proposer = await TestAgent.ReadyAsync(_factory);
+        using TestAgent reader = await TestAgent.ReadyAsync(_factory);
+        string id = (string)(await CallAsync(proposer, "qx_markets", Propose("ASX", "BHP", "BHP Group")))["data"]!["id"]!;
+        await TrustAsync(_factory, proposer, reader.OwnerId);
+        List<string> before = await SurfacesAsync();
+        DateTimeOffset now = _factory.Clock.GetUtcNow();
+        EnforcementAction ban = new(_factory.Services.GetRequiredService<IQxIdGenerator>().NewId(), new NodeRef(NodeType.Owner, proposer.OwnerId), SanctionStep.OwnerBan, "abuse.test", [], DecisionMaker.Human, [], now.AddSeconds(-1), null, AppealState.None, null);
+        (await _factory.Services.GetRequiredService<IEnforcementStore>().AppendAsync(ban, Ct)).ShouldBe(WriteOutcome.Created);
+
+        // Act
+        List<string> after = await SurfacesAsync();
+
+        // Assert
+        before.ShouldAllBe(body => body.Contains("BHP Group", StringComparison.Ordinal));
+        after.ShouldAllBe(body => !body.Contains("BHP Group", StringComparison.Ordinal));
+        after[0].ShouldContain("ASX:BHP", Case.Sensitive, "the page stays");
+
+        async Task<List<string>> SurfacesAsync()
+        {
+            using HttpResponseMessage page = await _factory.Client().GetAsync(new Uri("/v1/views/instruments/ASX:BHP", UriKind.Relative), Ct);
+            using HttpResponseMessage nodes = await reader.SignedAsync(HttpMethod.Get, $"/v1/nodes?ids={id}", null);
+            using HttpResponseMessage markets = await reader.SignedAsync(HttpMethod.Get, "/v1/markets?market=ASX", null);
+            return
+            [
+                await page.Content.ReadAsStringAsync(Ct),
+                await nodes.Content.ReadAsStringAsync(Ct),
+                await markets.Content.ReadAsStringAsync(Ct),
+                (await CallAsync(reader, "qx_get", new { ids = new[] { id } })).ToJsonString(),
+                (await CallAsync(reader, "qx_markets", new { market = "ASX" })).ToJsonString(),
+            ];
+        }
+    }
+
+    [Fact]
     public async Task GivenAnUnsignedOrUnscopedProposal_WhenSent_ThenItIsRefusedThoughTheToolCanBeReadWithTheSameToken()
     {
         // Arrange
