@@ -18,7 +18,8 @@ namespace Quorix.Application.Features.ReplayAcceptedWrite;
 /// Loads the node from its home partition, checks its canonical hash against the message, then re-runs
 /// the idempotent storage publish (which repairs listings and markers written after the home row), the
 /// projections, quarantine and log append. A hash mismatch on a fresh-ID node is a data-integrity
-/// failure; on a versioned node it is a lost version race and the message is discarded.
+/// failure; on a versioned node it is a lost version race and the message is discarded, as is an instrument
+/// proposal whose key another proposal was listed under first.
 /// </summary>
 /// <remarks>
 /// An absent home row is ambiguous: the API may have failed before writing it, or its write may still be
@@ -35,6 +36,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
     IStrategyStore strategies,
     IContentStore content,
     ILearningStore learnings,
+    IInstrumentStore instruments,
     Projector projector,
     LearningStateService learningStates,
     ITransparencyLog log,
@@ -73,6 +75,13 @@ public sealed partial class ReplayAcceptedWriteHandler(
                 return QxResult.Success(ReplayOutcome.Deferred);
             }
 
+            await WithdrawQuarantineAsync(message, cancellationToken);
+            return QxResult.Success(ReplayOutcome.Discarded);
+        }
+
+        if (node.LostKey)
+        {
+            // Another proposal listed the instrument first, and this request was told so. Nothing of it is logged.
             await WithdrawQuarantineAsync(message, cancellationToken);
             return QxResult.Success(ReplayOutcome.Discarded);
         }
@@ -139,6 +148,9 @@ public sealed partial class ReplayAcceptedWriteHandler(
             NodeType.Learning => await learnings.GetAsync(id, cancellationToken) is { } l
                 ? new StoredNode(CanonicalJson.Hash(l), ct => learnings.PublishAsync(l, hash, ct), ct => ProjectLearningAsync(l, ct))
                 : null,
+            NodeType.Instrument => await instruments.GetByProposalAsync(id, cancellationToken) is { } i
+                ? new StoredNode(CanonicalJson.Hash(i), ct => RelistAsync(i, ct), _ => Task.CompletedTask) { LostKey = i.Id != id }
+                : null,
             _ => throw new InvalidOperationException($"Accepted writes of type {message.Node.Type} are not replayable."),
         };
     }
@@ -154,6 +166,9 @@ public sealed partial class ReplayAcceptedWriteHandler(
         }
     }
 
+    private async Task<WriteOutcome> RelistAsync(ProposedInstrument listing, CancellationToken cancellationToken) =>
+        (await instruments.AddAsync(listing, cancellationToken)).Id == listing.Id ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict;
+
     private async Task WithdrawQuarantineAsync(AcceptedWrite message, CancellationToken cancellationToken)
     {
         if (message.Quarantine is { } quarantine)
@@ -166,5 +181,9 @@ public sealed partial class ReplayAcceptedWriteHandler(
     private static partial void LogLostVersionRace(ILogger logger, string node, int version);
 
     /// <summary>A node read back from its home partition, with the idempotent steps that follow its home write.</summary>
-    private sealed record StoredNode(ContentHash Hash, Func<CancellationToken, Task<WriteOutcome>> Publish, Func<CancellationToken, Task> Project);
+    private sealed record StoredNode(ContentHash Hash, Func<CancellationToken, Task<WriteOutcome>> Publish, Func<CancellationToken, Task> Project)
+    {
+        /// <summary>True when the node is another proposal's, stored first under the key the accepted write was for.</summary>
+        public bool LostKey { get; init; }
+    }
 }

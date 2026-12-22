@@ -21,6 +21,13 @@ public interface IInstrumentStore
     /// <summary>The listing with the node ID, or null (also for an ID whose <see cref="AddAsync"/> never completed or lost to another).</summary>
     Task<ProposedInstrument?> GetByIdAsync(QxId id, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// The listing under the key that the proposal with this node ID was for, whichever proposal it came from; null when
+    /// nothing is listed there or no <see cref="AddAsync"/> with this ID got as far as the store. A listing with another
+    /// ID means the proposal lost: listings never change, so it will never be added.
+    /// </summary>
+    Task<ProposedInstrument?> GetByProposalAsync(QxId id, CancellationToken cancellationToken);
+
     /// <summary>Up to <paramref name="limit"/> listings on a market in ordinal symbol order, starting after <paramref name="afterSymbol"/> when given.</summary>
     Task<IReadOnlyList<ProposedInstrument>> ListAsync(string market, string? afterSymbol, int limit, CancellationToken cancellationToken);
 }

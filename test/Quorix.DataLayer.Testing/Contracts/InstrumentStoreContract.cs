@@ -41,6 +41,8 @@ public abstract class InstrumentStoreContract(IStorageFactory factory) : Storage
         stored.ShouldBe(first);
         (await Storage.Instruments.GetAsync(first.Ref, Ct)).ShouldBe(first);
         (await Storage.Instruments.GetByIdAsync(second.Id, Ct)).ShouldBeNull();
+        (await Storage.Instruments.GetByProposalAsync(second.Id, Ct)).ShouldBe(first, "the lost proposal still leads to the listing that won");
+        (await Storage.Instruments.GetByProposalAsync(first.Id, Ct)).ShouldBe(first);
     }
 
     [Fact]
@@ -112,6 +114,7 @@ public abstract class InstrumentStoreContract(IStorageFactory factory) : Storage
     {
         (await Storage.Instruments.GetAsync(InstrumentRef.Create(NewMarket(), "A/B"), Ct)).ShouldBeNull();
         (await Storage.Instruments.GetByIdAsync(Samples.NewId(), Ct)).ShouldBeNull();
+        (await Storage.Instruments.GetByProposalAsync(Samples.NewId(), Ct)).ShouldBeNull();
         (await Storage.Instruments.ListAsync(NewMarket(), null, 10, Ct)).ShouldBeEmpty();
         await Should.ThrowAsync<ArgumentException>(() => Storage.Instruments.ListAsync("nyse", null, 10, Ct));
     }

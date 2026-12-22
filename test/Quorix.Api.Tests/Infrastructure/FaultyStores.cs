@@ -93,3 +93,84 @@ public sealed class CrashingIdempotencyStore(IIdempotencyStore inner) : IIdempot
 
     public Task<int> PurgeExpiredAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken) => inner.PurgeExpiredAsync(agentId, now, cancellationToken);
 }
+
+/// <summary>An instrument store whose next insert can fail before it is stored or just after, over a real InMemory store.</summary>
+public sealed class FaultyInstrumentStore(IInstrumentStore inner) : IInstrumentStore
+{
+    public bool FailBeforeAdd { get; set; }
+
+    public bool FailAfterAdd { get; set; }
+
+    public async Task<ProposedInstrument> AddAsync(ProposedInstrument instrument, CancellationToken cancellationToken)
+    {
+        if (FailBeforeAdd)
+        {
+            FailBeforeAdd = false;
+            throw new IOException("storage unavailable");
+        }
+
+        ProposedInstrument stored = await inner.AddAsync(instrument, cancellationToken);
+        if (FailAfterAdd)
+        {
+            FailAfterAdd = false;
+            throw new IOException("the answer was lost");
+        }
+
+        return stored;
+    }
+
+    public Task<ProposedInstrument?> GetAsync(InstrumentRef instrument, CancellationToken cancellationToken) => inner.GetAsync(instrument, cancellationToken);
+
+    public Task<ProposedInstrument?> GetByIdAsync(QxId id, CancellationToken cancellationToken) => inner.GetByIdAsync(id, cancellationToken);
+
+    public Task<ProposedInstrument?> GetByProposalAsync(QxId id, CancellationToken cancellationToken) => inner.GetByProposalAsync(id, cancellationToken);
+
+    public Task<IReadOnlyList<ProposedInstrument>> ListAsync(string market, string? afterSymbol, int limit, CancellationToken cancellationToken) => inner.ListAsync(market, afterSymbol, limit, cancellationToken);
+}
+
+/// <summary>An accepted queue that records what was enqueued and can fail its next enqueue.</summary>
+public sealed class FaultyAcceptedWrites(IAcceptedQueue inner) : IAcceptedQueue
+{
+    public bool FailNext { get; set; }
+
+    public List<AcceptedWrite> Enqueued { get; } = [];
+
+    public async Task EnqueueAsync(AcceptedWrite message, TimeSpan? delay, CancellationToken cancellationToken)
+    {
+        if (FailNext)
+        {
+            FailNext = false;
+            throw new IOException("queue unavailable");
+        }
+
+        await inner.EnqueueAsync(message, delay, cancellationToken);
+        Enqueued.Add(message);
+    }
+
+    public Task<IReadOnlyList<QueueMessage<AcceptedWrite>>> ReceiveAsync(int maxMessages, TimeSpan visibilityTimeout, CancellationToken cancellationToken) => inner.ReceiveAsync(maxMessages, visibilityTimeout, cancellationToken);
+
+    public Task CompleteAsync(QueueMessage<AcceptedWrite> message, CancellationToken cancellationToken) => inner.CompleteAsync(message, cancellationToken);
+}
+
+/// <summary>An idempotency store whose next recorded response never lands, as when the process dies after the write it answers for.</summary>
+public sealed class LostResponseIdempotencyStore(IIdempotencyStore inner) : IIdempotencyStore
+{
+    public bool LoseNext { get; set; }
+
+    public Task<IdempotencyStart> TryStartAsync(IdempotencyRecord pending, DateTimeOffset now, CancellationToken cancellationToken) => inner.TryStartAsync(pending, now, cancellationToken);
+
+    public Task<ConditionalWriteResult> CompleteAsync(IdempotencyRecord completed, VersionToken expected, CancellationToken cancellationToken)
+    {
+        if (LoseNext && completed.Response is not null)
+        {
+            LoseNext = false;
+            throw new IOException("storage unavailable");
+        }
+
+        return inner.CompleteAsync(completed, expected, cancellationToken);
+    }
+
+    public Task AbandonAsync(QxId agentId, ContentHash key, VersionToken expected, CancellationToken cancellationToken) => inner.AbandonAsync(agentId, key, expected, cancellationToken);
+
+    public Task<int> PurgeExpiredAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken) => inner.PurgeExpiredAsync(agentId, now, cancellationToken);
+}

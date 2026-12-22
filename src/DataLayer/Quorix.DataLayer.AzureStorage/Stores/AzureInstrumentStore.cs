@@ -36,10 +36,11 @@ public sealed class AzureInstrumentStore(StorageTables tables) : IInstrumentStor
             : null;
 
     public async Task<ProposedInstrument?> GetByIdAsync(QxId id, CancellationToken cancellationToken) =>
+        await GetByProposalAsync(id, cancellationToken) is { } listing && listing.Id == id ? listing : null;
+
+    public async Task<ProposedInstrument?> GetByProposalAsync(QxId id, CancellationToken cancellationToken) =>
         await _tables.Instruments.GetAsync(StorageKeys.NodePartition(new NodeRef(NodeType.Instrument, id)), StorageKeys.Head, cancellationToken) is { } pointer
-        && await GetAsync(Values.Instrument(pointer, "in"), cancellationToken) is { } listing
-        && listing.Id == id
-            ? listing
+            ? await GetAsync(Values.Instrument(pointer, "in"), cancellationToken)
             : null;
 
     public async Task<IReadOnlyList<ProposedInstrument>> ListAsync(string market, string? afterSymbol, int limit, CancellationToken cancellationToken)

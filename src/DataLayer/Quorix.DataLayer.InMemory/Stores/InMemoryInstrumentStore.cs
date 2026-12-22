@@ -16,6 +16,7 @@ public sealed class InMemoryInstrumentStore(InMemoryDatabase database) : IInstru
         ArgumentNullException.ThrowIfNull(instrument);
         lock (_db.Gate)
         {
+            _db.InstrumentProposals[instrument.Id] = instrument.Ref;
             _db.Instruments.TryAdd(instrument.Ref, instrument);
             return Task.FromResult(_db.Instruments[instrument.Ref]);
         }
@@ -29,11 +30,14 @@ public sealed class InMemoryInstrumentStore(InMemoryDatabase database) : IInstru
         }
     }
 
-    public Task<ProposedInstrument?> GetByIdAsync(QxId id, CancellationToken cancellationToken)
+    public async Task<ProposedInstrument?> GetByIdAsync(QxId id, CancellationToken cancellationToken) =>
+        await GetByProposalAsync(id, cancellationToken) is { } listing && listing.Id == id ? listing : null;
+
+    public Task<ProposedInstrument?> GetByProposalAsync(QxId id, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
-            return Task.FromResult(_db.Instruments.Values.FirstOrDefault(i => i.Id == id));
+            return Task.FromResult(_db.InstrumentProposals.TryGetValue(id, out InstrumentRef key) ? _db.Instruments.GetValueOrDefault(key) : null);
         }
     }
 

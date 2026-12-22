@@ -8,6 +8,7 @@ using Quorix.Application.Enforcement;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.ProposeInstrument;
 using Quorix.Application.Features.PublishThesis;
+using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Features.Report;
 using Quorix.Application.Features.UpdateThesis;
 using Quorix.Application.Features.Views;
@@ -16,6 +17,8 @@ using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Application.Writes;
+using Quorix.DataLayer.InMemory;
+using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -112,6 +115,8 @@ public sealed class ProposeInstrumentTests
         again.Value.Created.ShouldBeFalse();
         again.Value.Node.ShouldBe(original.Node);
         again.Value.Instrument.Currency.ShouldBe("AUD");
+        host.Accepted.Enqueued.ShouldHaveSingleItem("a repeat writes nothing");
+        host.Log.All.ShouldHaveSingleItem();
         (await host.Instruments.GetAsync(Bhp, Ct)).ShouldNotBeNull().ProposedName.ShouldBe(Name);
         host.Quotas.AgentUsed(second, QuotaKind.Instruments, QuotaWindow(host)).ShouldBe(1);
     }
@@ -136,7 +141,35 @@ public sealed class ProposeInstrumentTests
         answers.Count(a => a.Value.Created).ShouldBe(1);
         answers.Select(a => a.Value.Node).Distinct().ShouldHaveSingleItem();
         answers[0].Value.Instrument.AssetClass.ShouldBe(AssetClass.Crypto);
-        (await host.Instruments.ListAsync("ETHEREUM", null, 10, Ct)).ShouldHaveSingleItem();
+        ProposedInstrument listed = (await host.Instruments.ListAsync("ETHEREUM", null, 10, Ct)).ShouldHaveSingleItem();
+        TransparencyLogEntry logged = host.Log.All.ShouldHaveSingleItem("only the listing that won is logged");
+        (logged.Node, logged.Hash).ShouldBe((listed.Node, CanonicalJson.Hash(listed)));
+    }
+
+    [Fact]
+    public async Task GivenAProposalThatLosesTheInsert_WhenItIsAnsweredAndItsMessageReplayed_ThenTheWinnerIsNamedAndTheLoserIsNeverLogged()
+    {
+        // Arrange: the second proposal reads before the first is listed, so only the insert tells it that it lost.
+        RacingInstrumentStore store = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterType<MarketClaimDeadlines>().As<IClaimDeadlines>();
+            b.RegisterInstance(store).As<IInstrumentStore>();
+        });
+        (QxId first, _) = await host.SeedAgentAsync();
+        (QxId second, _) = await host.SeedAgentAsync();
+        InstrumentListed winner = await ProposeAsync(host, first);
+        store.HideNextRead = true;
+
+        // Act
+        InstrumentListed loser = await ProposeAsync(host, second);
+        ReplayOutcome[] replayed = [.. await Task.WhenAll(host.Accepted.Enqueued.ToArray().Select(async e => (await host.SendAsync(new ReplayAcceptedWrite(e.Message))).Value))];
+
+        // Assert
+        (winner.Created, loser.Created).ShouldBe((true, false));
+        loser.Node.ShouldBe(winner.Node);
+        replayed.ShouldBe([ReplayOutcome.Completed, ReplayOutcome.Discarded]);
+        host.Log.All.ShouldHaveSingleItem().Node.ShouldBe(winner.Node!.Value);
     }
 
     [Fact]
@@ -155,6 +188,8 @@ public sealed class ProposeInstrumentTests
         listed.Node.ShouldBeNull();
         listed.Instrument.LiquidityTier.ShouldBe(1);
         (await host.Instruments.GetAsync(TestHost.Ko, Ct)).ShouldBeNull();
+        host.Accepted.Enqueued.ShouldBeEmpty();
+        host.Log.All.ShouldBeEmpty();
         page.Instrument.Name.ShouldBe("Coca-Cola");
         page.Instrument.Liquidity.ShouldBe("official");
         page.Instrument.Proposal.ShouldBeNull();
@@ -484,6 +519,29 @@ public sealed class ProposeInstrumentTests
         }
 
         return addresses;
+    }
+
+    /// <summary>An instrument store that can miss a listing once, as a read just before a rival's insert does.</summary>
+    private sealed class RacingInstrumentStore : IInstrumentStore
+    {
+        private readonly InMemoryInstrumentStore _inner = new(new InMemoryDatabase());
+
+        public bool HideNextRead { get; set; }
+
+        public Task<ProposedInstrument?> GetAsync(InstrumentRef instrument, CancellationToken cancellationToken)
+        {
+            bool hide = HideNextRead;
+            HideNextRead = false;
+            return hide ? Task.FromResult<ProposedInstrument?>(null) : _inner.GetAsync(instrument, cancellationToken);
+        }
+
+        public Task<ProposedInstrument> AddAsync(ProposedInstrument instrument, CancellationToken cancellationToken) => _inner.AddAsync(instrument, cancellationToken);
+
+        public Task<ProposedInstrument?> GetByIdAsync(QxId id, CancellationToken cancellationToken) => _inner.GetByIdAsync(id, cancellationToken);
+
+        public Task<ProposedInstrument?> GetByProposalAsync(QxId id, CancellationToken cancellationToken) => _inner.GetByProposalAsync(id, cancellationToken);
+
+        public Task<IReadOnlyList<ProposedInstrument>> ListAsync(string market, string? afterSymbol, int limit, CancellationToken cancellationToken) => _inner.ListAsync(market, afterSymbol, limit, cancellationToken);
     }
 
     private static TestHost Host(MarketCatalog? catalog = null) => new(b =>

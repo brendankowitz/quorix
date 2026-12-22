@@ -76,6 +76,56 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         (await storage.Theses.AllAwaitingAsync(thesis.AgentId, afterExpiry, Ct)).ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task GivenAProposalStoppedAtEachRow_WhenItsMessageIsReplayed_ThenItIsFinishedOnlyOnceListedAndOnlyTheListingIsLogged()
+    {
+        // Arrange: the store writes the pointer row, then the listing; sub-millisecond ticks must survive storage.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        InstrumentRef key = InstrumentRef.Create("M" + Samples.NewId(), "BHP");
+        ProposedInstrument lost = Proposal(key);
+        ProposedInstrument winner = Proposal(key);
+        AcceptedWrite message = Accepted(lost);
+
+        // Act
+        QxResult<ReplayOutcome> nothingWritten = await ReplayAsync(storage, message);
+        await Should.ThrowAsync<RequestFailedException>(() => StoppingAt(request: 2).AddAsync(lost, Ct));
+        QxResult<ReplayOutcome> pointerOnly = await ReplayAsync(storage, message);
+        ProposedInstrument stored = await storage.Instruments.AddAsync(winner, Ct);
+        QxResult<ReplayOutcome> listed = await ReplayAsync(storage, Accepted(winner));
+        QxResult<ReplayOutcome> again = await ReplayAsync(storage, Accepted(winner));
+        QxResult<ReplayOutcome> overtaken = await ReplayAsync(storage, message);
+
+        // Assert
+        nothingWritten.Value.ShouldBe(ReplayOutcome.Deferred);
+        pointerOnly.Value.ShouldBe(ReplayOutcome.Deferred);
+        stored.ShouldBe(winner);
+        listed.Error.ShouldBeNull();
+        listed.Value.ShouldBe(ReplayOutcome.Completed);
+        again.Value.ShouldBe(ReplayOutcome.Completed);
+        overtaken.Value.ShouldBe(ReplayOutcome.Discarded, "listings never change, so the lost proposal is settled at once");
+        (await storage.Log.FindAsync(winner.Node, null, Ct)).ShouldHaveSingleItem().Hash.ShouldBe(CanonicalJson.Hash(winner));
+        (await storage.Log.FindAsync(lost.Node, null, Ct)).ShouldBeEmpty();
+        (await storage.Instruments.GetAsync(key, Ct)).ShouldBe(winner);
+    }
+
+    private static AcceptedWrite Accepted(ProposedInstrument proposal) => new(proposal.Node, null, CanonicalJson.Hash(proposal), Samples.Now);
+
+    private static ProposedInstrument Proposal(InstrumentRef key) =>
+        new(Samples.NewId(), key, AssetClass.Equity, "AUD", "BHP Group", Samples.NewId(), Samples.NewId(), Samples.Now.AddTicks(1234567));
+
+    private AzureInstrumentStore StoppingAt(int request)
+    {
+        int requests = 0;
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Instruments, () =>
+        {
+            if (++requests == request)
+            {
+                throw new RequestFailedException(503, "Injected fault.");
+            }
+        });
+        return new AzureInstrumentStore(new StorageTables(faulty, fixture.Prefix));
+    }
+
     private static Task<QxResult<ReplayOutcome>> ReplayAsync(StorageHarness storage, AcceptedWrite message)
     {
         FakeTimeProvider clock = new(Samples.Now);
@@ -89,6 +139,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Strategies,
             storage.Content,
             storage.Learnings,
+            storage.Instruments,
             new Projector(storage.Edges, storage.Due, listings, new MarketRegistry([])),
             new LearningStateService(storage.Learnings, storage.LearningEvidence, storage.Content, storage.Edges, standing, storage.Enforcement, storage.VisibilityOutbox, clock, NullLogger<LearningStateService>.Instance),
             storage.Log,

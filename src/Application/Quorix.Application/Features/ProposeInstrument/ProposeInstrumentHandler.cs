@@ -6,6 +6,7 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Markets;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
+using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -14,13 +15,16 @@ namespace Quorix.Application.Features.ProposeInstrument;
 
 /// <summary>
 /// Lists the instrument unless the catalog or an earlier proposal has it: insert-if-absent under the canonical key, so
-/// a repeated or simultaneous proposal is answered with the one listing. The catalog's own data is never touched.
+/// a repeated or simultaneous proposal is answered with the one listing. The catalog's own data is never touched. A new
+/// listing goes through the write path every node does (<see cref="WriteCommitter"/>), so it is finished after a crash
+/// and its hash is logged; a proposal that lists nothing is neither.
 /// </summary>
 public sealed class ProposeInstrumentHandler(
     StandingReader standing,
     MarketCatalog catalog,
     IInstrumentStore instruments,
     MarketVerifications verifications,
+    WriteCommitter committer,
     IQxIdGenerator ids,
     TimeProvider timeProvider) : IRequestHandler<ProposeInstrument, QxResult<InstrumentListed>>
 {
@@ -35,8 +39,36 @@ public sealed class ProposeInstrumentHandler(
             return QxResult.Success(new InstrumentListed(known, Node: null, Created: false, verification));
         }
 
-        // Read first, so a repeat leaves no pointer row behind; the insert decides when two arrive at once.
-        ProposedInstrument stored = await instruments.GetAsync(proposed.Ref, cancellationToken) ?? await instruments.AddAsync(proposed, cancellationToken);
-        return QxResult.Success(new InstrumentListed(stored.Instrument, stored.Node, stored.Id == proposed.Id, verification));
+        // Read first, so a repeat leaves no trace; the insert decides when two arrive at once.
+        ProposedInstrument? winner = await instruments.GetAsync(proposed.Ref, cancellationToken);
+        if (winner is null)
+        {
+            QxResult<WriteReceipt> written = await committer.CommitAsync(
+                new PendingWrite(proposed.Node, null, CanonicalJson.Hash(proposed), proposed.ProposedAt, AddAsync, _ => Task.CompletedTask),
+                cancellationToken);
+            if (written.IsSuccess)
+            {
+                return QxResult.Success(new InstrumentListed(proposed.Instrument, proposed.Node, Created: true, verification));
+            }
+
+            if (winner is null)
+            {
+                return QxResult.Failure<InstrumentListed>(written.Error!);
+            }
+        }
+
+        return QxResult.Success(new InstrumentListed(winner.Instrument, winner.Node, Created: false, verification));
+
+        async Task<WriteOutcome> AddAsync(CancellationToken ct)
+        {
+            ProposedInstrument stored = await instruments.AddAsync(proposed, ct);
+            if (stored.Id == proposed.Id)
+            {
+                return WriteOutcome.Created;
+            }
+
+            winner = stored;
+            return WriteOutcome.Conflict;
+        }
     }
 }

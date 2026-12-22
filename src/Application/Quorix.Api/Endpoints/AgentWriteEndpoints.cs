@@ -130,15 +130,21 @@ internal static class AgentWriteEndpoints
         Send.Async(
             mediator,
             new ProposeInstrument(agent, request.Market, request.Symbol, request.Name, request.Currency),
-            r => new InstrumentListedResponse(
-                r.Instrument.Ref.ToString(),
-                r.Node?.ToString(),
-                r.Created,
-                Application.Views.ViewNames.Snake(r.Instrument.AssetClass),
-                r.Instrument.Currency,
-                InstrumentDirectory.Liquidity(r.Instrument),
-                r.Verification),
+            Listed,
             cancellationToken);
+
+    /// <summary>The answer of a proposal whose first attempt listed the instrument with this node ID and stopped before answering.</summary>
+    internal static Task<IResult> NewListingAsync(QxId listing, IMediator mediator, CancellationToken cancellationToken) =>
+        Send.Async(mediator, new GetNewListing(listing), Listed, cancellationToken);
+
+    private static InstrumentListedResponse Listed(InstrumentListed listed) => new(
+        listed.Instrument.Ref.ToString(),
+        listed.Node?.ToString(),
+        listed.Created,
+        Application.Views.ViewNames.Snake(listed.Instrument.AssetClass),
+        listed.Instrument.Currency,
+        InstrumentDirectory.Liquidity(listed.Instrument),
+        listed.Verification);
 
     public static Task<IResult> PublishStrategyAsync(QxId agent, StrategyRequest request, IMediator mediator, CancellationToken cancellationToken)
     {

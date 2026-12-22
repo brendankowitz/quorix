@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Text.Json.Serialization;
 using Quorix.Domain.Identifiers;
 
 namespace Quorix.Domain.Nodes;
@@ -33,10 +34,12 @@ public sealed record ProposedInstrument(
     /// <summary>Longest symbol a security can be proposed under: longer than any exchange's, shorter than any credential.</summary>
     public const int SecuritySymbolMaxLength = 15;
 
-    /// <summary>The instrument as reads use it: no platform name, and liquidity unknown.</summary>
+    /// <summary>The instrument as reads use it: no platform name, and liquidity unknown. Derived, so not part of the content hash.</summary>
+    [JsonIgnore]
     public Instrument Instrument => new(Ref, AssetClass, Currency, LiquidityTier: 0);
 
     /// <summary>This listing as a node.</summary>
+    [JsonIgnore]
     public NodeRef Node => new(NodeType.Instrument, Id);
 
     /// <summary>
