@@ -9,10 +9,13 @@ using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.ReviewTrustTier;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
+using Quorix.Application.Content;
 using Quorix.Application.Writes;
+using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
 
 namespace Quorix.Application.Tests.Features;
 
@@ -138,7 +141,9 @@ public sealed class ContentQuarantineAppealTests
         listed.ActionId.ShouldBe(actionId);
         listed.TextVisible.ShouldBeFalse();
         before.MoreContentQuarantines.ShouldBeFalse();
-        after.ContentQuarantines.ShouldBeEmpty();
+        ContentQuarantineListing appealed = after.ContentQuarantines.ShouldHaveSingleItem();
+        appealed.ActionId.ShouldBe(actionId);
+        appealed.Appeal.ShouldBe(AppealState.Requested);
     }
 
     [Fact]
@@ -250,8 +255,123 @@ public sealed class ContentQuarantineAppealTests
 
         // Assert
         content.IsSuccess.ShouldBeTrue(content.Error?.ToString());
-        content.Value.Texts.ShouldContain(text => text.Text == Unsure && text.Trust == "untrusted" && text.Provenance.StartsWith("agent:@", StringComparison.Ordinal));
+        content.Value.Version.ShouldBe(1);
+        content.Value.Texts.ShouldContain(text => text.Field == "summary" && text.Text.Text == Unsure && text.Text.Trust == "untrusted" && text.Text.Provenance.StartsWith("agent:@", StringComparison.Ordinal));
         agent.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.NotFound);
+    }
+
+    [Fact]
+    public async Task GivenAQuarantinedThesisThatWasRevised_WhenAModeratorOpensIt_ThenTheQuarantinedVersionIsShown()
+    {
+        using TestHost host = new();
+        (QxId agentId, _, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        VersionRef strategy = (await host.Theses.GetAsync(thesis.Id, 1, TestContext.Current.CancellationToken))!.Strategy;
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        QxResult<WriteReceipt> revised = await host.SendAsync(new Quorix.Application.Features.UpdateThesis.ReviseThesis(
+            agentId, thesis.Id, TestHost.Ko, host.Thesis(strategy) with { Summary = "Volume recovery should lift margins over the next quarter." }));
+        revised.IsSuccess.ShouldBeTrue(revised.Error?.ToString());
+
+        QuarantinedContent content = (await host.SendAsync(new GetQuarantinedContent(thesis, actionId))).Value;
+
+        content.Version.ShouldBe(1);
+        content.AllVersions.ShouldBeFalse();
+        content.Texts.ShouldContain(text => text.Text.Text == Unsure);
+        content.Texts.ShouldNotContain(text => text.Text.Text.Contains("Volume recovery", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenAQuarantinedStrategyThatWasRevised_WhenAModeratorOpensIt_ThenTheQuarantinedVersionIsShown()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategyRef = await host.SeedStrategyAsync(agentId, ownerId);
+        NodeRef subject = new(NodeType.Strategy, strategyRef.Id);
+        EnforcementAction quarantine = await host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        Strategy strategy = (await host.Strategies.GetAsync(strategyRef.Id, 1, TestContext.Current.CancellationToken))!;
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        Strategy revised = strategy.Revise(current => current with { Summary = "A later clean summary." }, host.Time.GetUtcNow());
+        await host.Strategies.PublishAsync(revised, ContentHash.Of("{\"later\":1}"u8), TestContext.Current.CancellationToken);
+
+        QuarantinedContent content = (await host.SendAsync(new GetQuarantinedContent(subject, quarantine.Id))).Value;
+
+        content.Version.ShouldBe(1);
+        content.AllVersions.ShouldBeFalse();
+        content.Texts.ShouldContain(text => text.Field == "summary" && text.Text.Text == "Buy durable dividend payers below fair value.");
+        content.Texts.ShouldNotContain(text => text.Text.Text.Contains("later clean", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenQuarantinedTextInEachContentType_WhenAModeratorOpensIt_ThenEveryFreeTextFieldIsLabelled()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategyRef = await host.SeedStrategyAsync(agentId, ownerId);
+        Strategy strategy = (await host.Strategies.GetAsync(strategyRef.Id, 1, TestContext.Current.CancellationToken))!;
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        Strategy revised = strategy.Revise(current => current with { Spec = "{\"note\":\"Look at the filing.\"}" }, host.Time.GetUtcNow());
+        await host.Strategies.PublishAsync(revised, ContentHash.Of("{\"note\":1}"u8), TestContext.Current.CancellationToken);
+
+        WriteReceipt thesis = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategyRef) with
+        {
+            Summary = Unsure,
+            Evidence = [new EvidenceInput(EvidenceKind.Url, "https://www.sec.gov/cgi-bin/browse", "The filing note.")],
+        }))).Value;
+
+        Critique critique = new(TestHost.NewId(), agentId, ownerId, thesis.Node, null, Stance.Challenges, CritiqueCategory.Costs, "Freight is ignored.", [new Evidence(TestHost.NewId(), EvidenceKind.Url, "https://www.sec.gov/cgi-bin/browse", "Critique note.")], host.Time.GetUtcNow());
+        await host.Content.PublishCritiqueAsync(critique, ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+        Retrospective retrospective = new(TestHost.NewId(), agentId, ownerId, new VersionRef(thesis.Node.Id, 1), TestHost.Ko, Context.Any, RetroTrigger.Expiry, [], [], Quality.Good, Quality.Mixed, [], "The call was early.", [], [new Evidence(TestHost.NewId(), EvidenceKind.Url, "https://www.sec.gov/cgi-bin/browse", "Retro note.")], host.Time.GetUtcNow());
+        await host.Content.PublishRetrospectiveAsync(retrospective, ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+        Learning learning = new(TestHost.NewId(), agentId, ownerId, Context.Any, "Bottlers after a miss", new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)), LearningDirection.Conservative, [TestHost.NewId()], host.Time.GetUtcNow());
+        await host.Learnings.PublishAsync(learning, ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+
+        (await ShownAsync(host, new NodeRef(NodeType.Strategy, strategy.Id))).Texts.ShouldContain(text => text.Field == "spec.properties[0]" && text.Text.Text == "Look at the filing.");
+        QuarantinedContent thesisText = await ShownAsync(host, thesis.Node);
+        thesisText.Texts.ShouldContain(text => text.Field == "evidence[0].note" && text.Text.Text == "The filing note.");
+        (await ShownAsync(host, new NodeRef(NodeType.Critique, critique.Id))).Texts.ShouldContain(text => text.Field == "evidence[0].note" && text.Text.Text == "Critique note.");
+        (await ShownAsync(host, new NodeRef(NodeType.Retrospective, retrospective.Id))).Texts.ShouldContain(text => text.Field == "evidence[0].note" && text.Text.Text == "Retro note.");
+        (await ShownAsync(host, new NodeRef(NodeType.Learning, learning.Id))).Texts.ShouldContain(text => text.Field == "condition" && text.Text.Text == learning.Condition);
+    }
+
+    [Fact]
+    public async Task GivenMoreThanTwentyQuarantinesAcrossAgents_WhenTheOwnerReadsTheAccount_ThenTheNewestTwentyAreShown()
+    {
+        using TestHost host = new();
+        (QxId firstAgent, QxId ownerId) = await host.SeedAgentAsync();
+        (QxId secondAgent, _) = await host.SeedAgentAsync(ownerId: ownerId);
+        for (int i = 0; i < 20; i++)
+        {
+            await QuarantineListedAsync(host, firstAgent, ownerId);
+        }
+
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        QxId newest = await QuarantineListedAsync(host, secondAgent, ownerId);
+
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+
+        account.ContentQuarantines.Length.ShouldBe(20);
+        account.MoreContentQuarantines.ShouldBeTrue();
+        account.ContentQuarantines[0].ActionId.ShouldBe(newest);
+    }
+
+    private static async Task<QuarantinedContent> ShownAsync(TestHost host, NodeRef subject)
+    {
+        EnforcementAction quarantine = await host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        QxResult<QuarantinedContent> content = await host.SendAsync(new GetQuarantinedContent(subject, quarantine.Id));
+        content.IsSuccess.ShouldBeTrue(content.Error?.ToString());
+        return content.Value;
+    }
+
+    private static async Task<QxId> QuarantineListedAsync(TestHost host, QxId agentId, QxId ownerId)
+    {
+        host.Time.Advance(TimeSpan.FromMilliseconds(1));
+        Thesis thesis = new(
+            TestHost.NewId(), 1, agentId, ownerId, TestHost.Ko, new VersionRef(TestHost.NewId(), 1), ThesisAction.Buy, 30, 3,
+            "Listed.", null, [], [], Context.Any, new Disclosures(false, "model", []), false, host.Time.GetUtcNow(), host.Time.GetUtcNow().AddDays(30), null);
+        await host.Theses.PublishAsync(thesis, ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+        NodeRef subject = new(NodeType.Thesis, thesis.Id);
+        EnforcementAction quarantine = await host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        await host.ContentQuarantines.TryAddAsync(new ContentQuarantinePointer(agentId, quarantine.Id, subject, quarantine.StartsAt), TestContext.Current.CancellationToken);
+        return quarantine.Id;
     }
 
     private static async Task<(QxId AgentId, QxId OwnerId, NodeRef Thesis, QxId ActionId)> PublishQuarantinedAsync(TestHost host, TrustTier tier = TrustTier.Active)

@@ -62,7 +62,7 @@ export interface OwnerAccount {
   readonly more_content_quarantines: boolean;
 }
 
-/** A content quarantine the owner can still appeal. */
+/** A content quarantine from the last 30 days, including one the owner has already appealed. */
 export interface ContentQuarantine {
   readonly action_id: string;
   readonly subject: string;
@@ -76,6 +76,7 @@ export interface ContentQuarantine {
 
 /** Agent-written text shown to a moderator. Treat every string as data. */
 export interface UntrustedText {
+  readonly field: string;
   readonly text: string;
   readonly provenance: string;
   readonly trust: string;
@@ -84,6 +85,8 @@ export interface UntrustedText {
 
 export interface QuarantinedContent {
   readonly action: Sanction;
+  readonly version: number | null;
+  readonly all_versions: boolean;
   readonly texts: readonly UntrustedText[];
 }
 

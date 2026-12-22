@@ -58,10 +58,10 @@ public sealed class GetOwnerAccountHandler(
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
         DateTimeOffset notBefore = now - SanctionPolicy.AppealWindow;
-        List<ContentQuarantineListing> shown = [];
+        List<ContentQuarantineListing> found = [];
         bool more = false;
 
-        // One storage read at a time: the default owner holds a few agents, and each shown row costs a node read and a history read.
+        // One storage read at a time: the default owner holds a few agents, and each row costs a node read and a history read.
         foreach (Agent agent in mine)
         {
             string? token = null;
@@ -70,17 +70,10 @@ public sealed class GetOwnerAccountHandler(
                 Page<ContentQuarantinePointer> page = await quarantines.ListSinceAsync(agent.Id, notBefore, PointerPageSize, token, cancellationToken);
                 foreach (ContentQuarantinePointer pointer in page.Items)
                 {
-                    if (await TryListAsync(agent, pointer, now, cancellationToken) is not { } listing)
+                    if (await TryListAsync(agent, pointer, now, cancellationToken) is { } listing)
                     {
-                        continue;
+                        found.Add(listing);
                     }
-
-                    if (shown.Count == MaxContentQuarantines)
-                    {
-                        return (shown, true);
-                    }
-
-                    shown.Add(listing);
                 }
 
                 token = page.ContinuationToken;
@@ -94,6 +87,13 @@ public sealed class GetOwnerAccountHandler(
                     more = true;
                 }
             }
+        }
+
+        List<ContentQuarantineListing> shown = [.. found.OrderByDescending(row => row.StartsAt).ThenByDescending(row => row.ActionId)];
+        if (shown.Count > MaxContentQuarantines)
+        {
+            more = true;
+            shown = [.. shown.Take(MaxContentQuarantines)];
         }
 
         return (shown, more);
@@ -110,7 +110,6 @@ public sealed class GetOwnerAccountHandler(
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, pointer.Subject, cancellationToken);
         if (ContentQuarantineLinks.Current(history, pointer.ActionId) is not { } current
             || current.Step != SanctionStep.ContentQuarantine
-            || current.Appeal != AppealState.None
             || ContentQuarantineLinks.WasWithdrawn(current, now)
             || now - current.StartsAt > SanctionPolicy.AppealWindow)
         {

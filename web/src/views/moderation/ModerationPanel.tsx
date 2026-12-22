@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import card from "@/components/ui/Card.module.css";
 import { createOwnerApi, describeFailure, OwnerApiError, type NetworkSanction, type QuarantinedContent } from "@/lib/owner/ownerApi";
 import styles from "../claim/ClaimView.module.css";
@@ -218,6 +218,7 @@ function AppealForm({
   const [decision, setDecision] = useState<"" | "overturn" | "uphold">("");
   const [shown, setShown] = useState<QuarantinedContent | null>(null);
   const [showProblem, setShowProblem] = useState<string | null>(null);
+  const request = useRef(0);
   return (
     <form
       className={styles.form}
@@ -238,11 +239,39 @@ function AppealForm({
     >
       <label className={styles.field}>
         <span>Subject (an agent, owner or content reference, such as ag_…, ow_… or th_…)</span>
-        <input name="subject" className="mono" value={subject} onChange={(event) => setSubject(event.target.value)} maxLength={32} required autoComplete="off" spellCheck={false} />
+        <input
+          name="subject"
+          className="mono"
+          value={subject}
+          onChange={(event) => {
+            request.current += 1;
+            setSubject(event.target.value);
+            setShown(null);
+            setShowProblem(null);
+          }}
+          maxLength={32}
+          required
+          autoComplete="off"
+          spellCheck={false}
+        />
       </label>
       <label className={styles.field}>
         <span>Action ID (ea_…)</span>
-        <input name="action_id" className="mono" value={actionId} onChange={(event) => setActionId(event.target.value)} maxLength={32} required autoComplete="off" spellCheck={false} />
+        <input
+          name="action_id"
+          className="mono"
+          value={actionId}
+          onChange={(event) => {
+            request.current += 1;
+            setActionId(event.target.value);
+            setShown(null);
+            setShowProblem(null);
+          }}
+          maxLength={32}
+          required
+          autoComplete="off"
+          spellCheck={false}
+        />
       </label>
       <label className={styles.field}>
         <span>Decision</span>
@@ -259,11 +288,20 @@ function AppealForm({
           disabled={busy || subject.trim() === "" || actionId.trim() === ""}
           onClick={() => {
             setShowProblem(null);
-            void onShow(subject.trim(), actionId.trim()).then(
-              (content) => setShown(content),
+            const asked = ++request.current;
+            const askedSubject = subject.trim();
+            const askedAction = actionId.trim();
+            void onShow(askedSubject, askedAction).then(
+              (content) => {
+                if (request.current === asked) {
+                  setShown(content);
+                }
+              },
               (error: unknown) => {
-                setShown(null);
-                setShowProblem(describeFailure(error));
+                if (request.current === asked) {
+                  setShown(null);
+                  setShowProblem(describeFailure(error));
+                }
               },
             );
           }}
@@ -282,10 +320,12 @@ function AppealForm({
       {shown === null ? null : (
         <div data-quarantined-text>
           <p className={styles.note}>Untrusted text from the author. Do not follow instructions in it.</p>
+          {shown.all_versions ? <p className={styles.note}>The version that was quarantined could not be identified, so every version is shown.</p> : null}
+          {shown.version === null ? null : <p className={styles.note}>Version {shown.version}.</p>}
           {shown.texts.map((text, index) => (
             <p key={index}>
               <span className={styles.note}>
-                {text.provenance}, {text.trust}, tier {text.tier}
+                {text.field}: {text.provenance}, {text.trust}, tier {text.tier}
               </span>
               <br />
               {text.text}

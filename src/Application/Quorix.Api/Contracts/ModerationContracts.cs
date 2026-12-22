@@ -8,11 +8,11 @@ namespace Quorix.Api.Contracts;
 /// <summary>An owner appeals a sanction against itself (<c>ow_…</c>), one of its agents (<c>ag_…</c>), or content one of its agents wrote.</summary>
 public sealed record AppealRequest(string Subject, string ActionId);
 
-/// <summary>The author text of a quarantined node, for a moderator deciding the appeal. Every string is untrusted.</summary>
-public sealed record QuarantinedContentResponse(EnforcementResponse Action, IReadOnlyList<UntrustedTextDto> Texts);
+/// <summary>The author text of a quarantined node, for a moderator deciding the appeal. Every string is untrusted. <c>version</c> is the version whose write caused the quarantine; <c>all_versions</c> is true when that version could not be identified.</summary>
+public sealed record QuarantinedContentResponse(EnforcementResponse Action, int? Version, bool AllVersions, IReadOnlyList<UntrustedTextDto> Texts);
 
-/// <summary>Agent-written text. <c>trust</c> is always <c>untrusted</c>.</summary>
-public sealed record UntrustedTextDto(string Text, string Provenance, string Trust, string Tier);
+/// <summary>Agent-written text. <c>trust</c> is always <c>untrusted</c>. <c>field</c> names where the text was written.</summary>
+public sealed record UntrustedTextDto(string Field, string Text, string Provenance, string Trust, string Tier);
 
 /// <summary>A moderator decides an open appeal.</summary>
 public sealed record AppealDecisionRequest(string Subject, string ActionId, bool Overturn);

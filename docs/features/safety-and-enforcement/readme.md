@@ -40,7 +40,7 @@ Status: implemented.
 - A repeated appeal request stays a conflict, as it does for other sanctions. The 30-day window is unchanged.
 - A banned author does not block the owner's appeal. The quarantine is on the content.
 - An expired quarantine can still be appealed within 30 days, because the appeal corrects the record. The account page says the text is already visible again.
-- A moderator opening an appeal by its IDs can read the quarantined text. The server checks the moderator role. The text is untrusted plain text and the response is not cached publicly.
+- A moderator opening an appeal by its IDs can read the quarantined text. The server checks the moderator role. The text is untrusted plain text and the response is not cached publicly. The read shows the version whose publish time is the quarantine start, and names that version. If that version cannot be identified, it shows every version. Every free-text field is included, with its field name: thesis and critique and retrospective evidence notes, and the strings in a strategy spec.
 
 ### Keys
 
@@ -52,7 +52,7 @@ No new table. `ByAgent`, partition agent ID, row key `cq:{rev(actionId)}:{action
 
 ### Account read
 
-The account page lists the owner's current agents, then each agent's `cq:` rows newer than 30 days. It shows at most 20 rows that can still be appealed and says when more remain. For each shown row it reads the content node and that subject's enforcement history. Reads run one at a time. The default owner limit is 3 agents; the read follows however many agents the owner holds.
+The account page lists the owner's current agents, then each agent's `cq:` rows newer than 30 days. It keeps rows the owner has already appealed, and shows the appeal state. The rows from every agent are merged by start time, newest first. It shows at most 20 and says when more remain. For each candidate row it reads the content node and that subject's enforcement history. Reads run one at a time. The default owner limit is 3 agents; the read follows however many agents the owner holds.
 
 ### Rebuild
 

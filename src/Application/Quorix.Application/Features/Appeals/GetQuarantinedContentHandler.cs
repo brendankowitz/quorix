@@ -25,15 +25,17 @@ public sealed class GetQuarantinedContentHandler(IEnforcementStore enforcement, 
         }
 
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, request.Subject, cancellationToken);
-        if (ContentQuarantineLinks.Current(history, request.ActionId) is not { Step: SanctionStep.ContentQuarantine } current
-            || await authors.ReadAsync(request.Subject, cancellationToken) is not { } written
+        EnforcementAction? started = history.FirstOrDefault(action => action.Id == request.ActionId);
+        if (started is null
+            || ContentQuarantineLinks.Current(history, request.ActionId) is not { Step: SanctionStep.ContentQuarantine } current
+            || await authors.ReadShownAsync(request.Subject, started.StartsAt, cancellationToken) is not { } written
             || await agents.GetAsync(written.AgentId, cancellationToken) is not { Value: { } agent })
         {
             return Missing();
         }
 
-        List<UntrustedText> texts = [.. written.Text.Where(text => text.Length > 0).Select(text => UntrustedText.FromAgent(agent.Handle, agent.Tier, text))];
-        return QxResult.Success(new QuarantinedContent(current, texts));
+        List<QuarantinedField> texts = [.. written.Fields.Select(field => new QuarantinedField(field.Field, UntrustedText.FromAgent(agent.Handle, agent.Tier, field.Text)))];
+        return QxResult.Success(new QuarantinedContent(current, written.Version, written.AllVersions, texts));
     }
 
     private static QxResult<QuarantinedContent> Missing() =>

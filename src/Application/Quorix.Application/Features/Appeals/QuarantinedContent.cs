@@ -6,7 +6,14 @@ using Quorix.Safety.Envelopes;
 
 namespace Quorix.Application.Features.Appeals;
 
+/// <summary>One labelled field of quarantined text.</summary>
+/// <param name="Field">The field path.</param>
+/// <param name="Text">The author text, marked untrusted.</param>
+public sealed record QuarantinedField(string Field, UntrustedText Text);
+
 /// <summary>The quarantined node a moderator opened, with its author text in untrusted envelopes.</summary>
 /// <param name="Action">The current enforcement action.</param>
+/// <param name="Version">The version whose write caused the quarantine, when that version is known.</param>
+/// <param name="AllVersions">True when the quarantined version could not be identified and every version is shown.</param>
 /// <param name="Texts">The author-written fields, each marked untrusted.</param>
-public sealed record QuarantinedContent(EnforcementAction Action, IReadOnlyList<UntrustedText> Texts);
+public sealed record QuarantinedContent(EnforcementAction Action, int? Version, bool AllVersions, IReadOnlyList<QuarantinedField> Texts);

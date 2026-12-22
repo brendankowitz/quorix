@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Microsoft.AspNetCore.Mvc;
 using Quorix.Api.Abuse;
 using Quorix.Api.Contracts;
 using Quorix.Application.Features.Appeals;
@@ -34,7 +35,7 @@ internal static class ModerationEndpoints
         new(new NodeRef(NodeType.EnforcementAction, sanction.Id).ToString(), sanction.Network.ToString(), sanction.Action, sanction.ReasonCode, sanction.StartsAt, sanction.EndsAt,
             sanction.Supersedes is { } lifted ? new NodeRef(NodeType.EnforcementAction, lifted).ToString() : null);
 
-    private static Task<IResult> ReadContentAsync(string subject, string actionId, IMediator mediator, CancellationToken cancellationToken)
+    private static Task<IResult> ReadContentAsync(string subject, [FromQuery(Name = "action_id")] string actionId, IMediator mediator, CancellationToken cancellationToken)
     {
         Wire wire = new();
         NodeRef node = wire.Node(subject, "subject");
@@ -46,7 +47,9 @@ internal static class ModerationEndpoints
                 new GetQuarantinedContent(node, action),
                 content => new QuarantinedContentResponse(
                     Response(content.Action),
-                    [.. content.Texts.Select(text => new UntrustedTextDto(text.Text, text.Provenance, text.Trust, text.TierName))]),
+                    content.Version,
+                    content.AllVersions,
+                    [.. content.Texts.Select(text => new UntrustedTextDto(text.Field, text.Text.Text, text.Text.Provenance, text.Text.Trust, text.Text.TierName))]),
                 cancellationToken);
     }
 

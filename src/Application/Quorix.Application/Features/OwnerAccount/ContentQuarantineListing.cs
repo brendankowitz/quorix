@@ -6,7 +6,7 @@ using Quorix.Domain.Nodes;
 
 namespace Quorix.Application.Features.OwnerAccount;
 
-/// <summary>One content quarantine the owner can still appeal.</summary>
+/// <summary>One content quarantine from the last 30 days, including one the owner has already appealed.</summary>
 /// <param name="ActionId">The quarantine's original action ID. An appeal names this ID.</param>
 /// <param name="Subject">The quarantined strategy, thesis, critique, retrospective or learning.</param>
 /// <param name="ReasonCode">The machine reason recorded with the quarantine.</param>
