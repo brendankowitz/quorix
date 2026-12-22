@@ -118,10 +118,10 @@ var scheduledJobs = [
     timeoutSeconds: 600
   }
   {
-    // Settles due claims from the free data sources (SEC EDGAR, ECB reference rates) and moves the rest forward a day
-    // (Amendment A1, section 7). Hourly, at minute 7: the ECB publishes around 16:00 CET and EDGAR updates through
-    // the day, so a claim settles within an hour of its data arriving. Outbound: data.sec.gov, www.sec.gov and
-    // data-api.ecb.europa.eu over HTTPS.
+    // Settles due claims from the free data sources (SEC EDGAR, ECB reference rates) and files the rest for a later
+    // look (Amendment A1, section 7). A claim is read once the UTC day it is filed on is over, so a day's rows are read
+    // from the first run after midnight UTC; the hourly runs (minute 7) take turns through whatever one run could not
+    // finish. Outbound: data.sec.gov, www.sec.gov and data-api.ecb.europa.eu over HTTPS.
     name: 'resolve-claims'
     cron: '7 * * * *'
     timeoutSeconds: resolveClaimsTimeoutSeconds

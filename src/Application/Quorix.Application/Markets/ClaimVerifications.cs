@@ -13,8 +13,8 @@ namespace Quorix.Application.Markets;
 /// Works out a claim's verification for readers (Amendment A1, sections 3 and 12): its current level from the recorded
 /// resolution, and the level it can reach from the registered sources. The expected level is computed from the sources
 /// as they are configured now, so turning a source's flag off shows at once on every claim it covered, and from the
-/// resolution job's latest check of the claim, so an instrument the source turned out not to know (an unknown ticker, a
-/// company without the metric) is not shown as covered. Reads never ask a data source themselves: until the job has
+/// resolution job's latest check of the claim, so a claim the source turned out not to cover (an unknown ticker, a return
+/// whose entry another source stamped) is not shown as covered; a company that has not reported the metric yet still is. Reads never ask a data source themselves: until the job has
 /// checked a claim (after its deadline), a source that covers the claim's market and metric is taken to cover it.
 /// </summary>
 public sealed class ClaimVerifications(MarketRegistry markets)

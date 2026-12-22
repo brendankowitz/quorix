@@ -42,18 +42,31 @@ internal sealed class FakeDueClaimStore : IDueClaimStore
     public HashSet<string> EmptyPagesIn { get; } = [];
 
     public Task<Page<DueClaim>> ListAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        List(market, before, watches: false);
+        List(market, before, watches: false, limit, continuationToken);
 
     public Task<Page<DueClaim>> ListWatchesAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        List(market, before, watches: true);
+        List(market, before, watches: true, limit, continuationToken);
 
-    private Task<Page<DueClaim>> List(string market, DateOnly before, bool watches)
+    // Pages of at most limit rows, as the real stores give: the continuation is the last row's position (day, then
+    // key), so a row removed or added behind it never shifts the next page.
+    private Task<Page<DueClaim>> List(string market, DateOnly before, bool watches, int limit, string? continuationToken)
     {
         OnList?.Invoke(market, before);
-        return Task.FromResult(EmptyPages || EmptyPagesIn.Contains(market)
-            ? new Page<DueClaim>([], "more")
-            : new Page<DueClaim>([.. All.Where(d => d.Market == market && d.Date < before && d.Watches == watches).OrderBy(d => d.Date).ThenBy(d => d.Key, StringComparer.Ordinal)], null));
+        if (EmptyPages || EmptyPagesIn.Contains(market))
+        {
+            return Task.FromResult(new Page<DueClaim>([], "more"));
+        }
+
+        DueClaim[] rows = [.. All.Where(d => d.Market == market && d.Date < before && d.Watches == watches)
+            .Select(d => (Position: Position(d), Row: d))
+            .Where(d => continuationToken is null || string.CompareOrdinal(d.Position, continuationToken) > 0)
+            .OrderBy(d => d.Position, StringComparer.Ordinal)
+            .Select(d => d.Row)];
+        DueClaim[] page = rows[..Math.Min(limit, rows.Length)];
+        return Task.FromResult(new Page<DueClaim>(page, rows.Length > limit ? Position(page[^1]) : null));
     }
+
+    private static string Position(DueClaim row) => row.Date.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) + "\n" + row.Key;
 
     public Task RemoveAsync(DueClaim due, CancellationToken cancellationToken)
     {

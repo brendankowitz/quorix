@@ -195,11 +195,11 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
                       </span>
                     ) : null}
                   </span>
-                  <span className={styles.killStatus}>
+                  <div className={styles.killStatus}>
                     <KillVerdictChip verdict={k.verdict} />
                     <VerificationChip verification={k.verification} />
                     {k.verification.awaiting ? <span className={`${styles.attribution} muted`}>Awaiting verification</span> : null}
-                  </span>
+                  </div>
                 </li>
               ))}
             </ul>

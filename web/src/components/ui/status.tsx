@@ -28,11 +28,12 @@ export function KillVerdictChip({ verdict }: { readonly verdict: ClaimVerdict })
   return <Chip tone={tone}>{label}</Chip>;
 }
 
+// Each level carries a glyph as well as its tone, as every status chip does (Chip).
 const verificationTones: Record<VerificationLevel, { readonly tone: ChipTone; readonly glyph: string }> = {
   official: { tone: "official", glyph: "\u2713" },
   verified: { tone: "bullOutline", glyph: "\u2713" },
-  peer: { tone: "outline", glyph: "" },
-  unverified: { tone: "untested", glyph: "" },
+  peer: { tone: "outline", glyph: "\u25D0" },
+  unverified: { tone: "untested", glyph: "\u25CC" },
 };
 
 /** The detail text (Amendment A1, section 12): the official value with its source, or why there is none. */
@@ -57,8 +58,7 @@ export function VerificationChip({ verification }: { readonly verification: Clai
     <details className={styles.details}>
       <summary className={styles.summary} aria-label={`${verification.label}: show verification details`}>
         <Chip tone={tone}>
-          {glyph ? `${glyph} ` : null}
-          {verification.label}
+          {glyph} {verification.label}
         </Chip>
       </summary>
       <p className={`${styles.detail} muted`}>{verificationDetail(verification)}</p>

@@ -39,6 +39,23 @@ const official: ClaimVerification = {
   attribution: "Source: SEC EDGAR (XBRL company facts).",
 };
 
+// How many <details> elements open inside a <span> or <p>, which allow only phrasing content.
+function disclosuresInPhrasing(markup: string): number {
+  const open: string[] = [];
+  let found = 0;
+  for (const match of markup.matchAll(/<(\/?)([a-z][a-z0-9]*)[^>]*?(\/?)>/g)) {
+    const [, closing, tag = "", selfClosing] = match;
+    if (selfClosing || ["br", "hr", "img", "input", "meta", "link", "col", "wbr"].includes(tag)) continue;
+    if (closing) {
+      open.splice(open.lastIndexOf(tag));
+    } else {
+      if (tag === "details" && open.some((t) => t === "span" || t === "p")) found++;
+      open.push(tag);
+    }
+  }
+  return found;
+}
+
 describe("ThesisView verification column", () => {
   // The fixture's annual claims are not decided yet; two of them settled officially here.
   const settled = {
@@ -50,19 +67,23 @@ describe("ThesisView verification column", () => {
   it("adds a Verification column with a chip per claim", () => {
     expect(html).toContain(">Verification</th>");
     expect(html.match(/aria-label="Official \u00B7 EDGAR: show verification details"/g)).toHaveLength(2);
-    expect(html.match(/>Unverified</g)).toHaveLength(5);
+    expect(html.match(/>\u25CC Unverified</g)).toHaveLength(5);
   });
 
   it("shows the fixture's annual claims as expected from an official source, not yet settled", () => {
     const sample = renderToStaticMarkup(<ThesisView thesis={thesis7Q3k} />);
     expect(sample).not.toContain("Official \u00B7 EDGAR");
-    expect(sample.match(/>Unverified</g)).toHaveLength(7);
+    expect(sample.match(/>\u25CC Unverified</g)).toHaveLength(7);
     expect(thesis7Q3k.claims.filter((c) => c.test === "fundamentals").map((c) => c.verification.expected)).toEqual(["official", "official", "official"]);
   });
 
   it("gives each kill criterion its verification too", () => {
     const kills = html.slice(html.indexOf("Kill criteria"));
-    expect(kills.match(/>Unverified</g)).toHaveLength(2);
+    expect(kills.match(/>\u25CC Unverified</g)).toHaveLength(2);
+  });
+
+  it("never puts a verification disclosure inside phrasing content, where a block is not allowed", () => {
+    expect(disclosuresInPhrasing(html)).toBe(0);
   });
 
   it("shows the source's attribution beside each official value", () => {
@@ -109,5 +130,13 @@ describe("VerificationChip", () => {
       "An official source is expected to settle this claim; no result is recorded yet. Awaiting verification.",
     );
     expect(renderToStaticMarkup(<VerificationChip verification={unverified} />)).not.toContain("\u2713");
+  });
+
+  it("draws every level with a glyph as well as its tone, so the level never depends on colour alone", () => {
+    const glyphs = (["official", "verified", "peer", "unverified"] as const).map((level) => {
+      const html = renderToStaticMarkup(<VerificationChip verification={{ ...unverified, level, label: "L" }} />);
+      return /<span[^>]*>(\S+) L<\/span>/.exec(html)?.[1];
+    });
+    expect(glyphs).toEqual(["\u2713", "\u2713", "\u25D0", "\u25CC"]);
   });
 });

@@ -20,9 +20,12 @@ namespace Quorix.Application.Markets;
 /// (<see cref="ArgumentException"/>, <see cref="InvalidOperationException"/>) into a refusal sentence.
 /// Every claim's date is mapped, text claims included.
 /// <para>
-/// Due-claim index: the write path files each metric claim under the UTC calendar date of its deadline
-/// instant (<c>DueClaim.Date</c>), so a New York close of 16:00 on D files under D, and a 24/7 market's
-/// "by D" or a fundamentals claim's (00:00 UTC of D+1) files under D+1. The resolution worker scans by that UTC date.
+/// Due-claim index: the write path files each metric claim's settlement row under the UTC day its deadline instant
+/// ends (<c>DueClaim.DayEnding</c>, a deadline at 00:00 UTC counting as the end of the day before), so a New York
+/// close on D, a 24/7 market's "by D" and a fundamentals claim's (00:00 UTC of D+1) all file under D. The resolution
+/// job reads only days that are over. A touch kill criterion an enabled price source covers also gets a watch row and
+/// a version with fundamentals claims a binding row (<c>DueClaim.Watches</c>, <c>DueClaim.BindsIssuer</c>), each filed
+/// as <c>Projector</c> describes.
 /// </para>
 /// </remarks>
 public interface IClaimDeadlines

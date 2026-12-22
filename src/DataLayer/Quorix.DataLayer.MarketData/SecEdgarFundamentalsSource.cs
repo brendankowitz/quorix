@@ -43,8 +43,9 @@ namespace Quorix.DataLayer.MarketData;
 /// <para>
 /// <b>Fair access.</b> Every request carries the configured <c>User-Agent</c>, requests are spaced to
 /// <see cref="SecEdgarOptions.MaxRequestsPerSecond"/>, and the ticker map and each company's facts are cached for an
-/// hour, as is each company's submissions list. A company EDGAR does not know, one with no facts, or one that reports
-/// none of the metric's concepts in its unit is not covered (<see cref="ReadAsync"/> returns null). A response that does not parse is a
+/// hour, as is each company's submissions list. An instrument the ticker map does not name is not covered
+/// (<see cref="IdentifyAsync"/> returns null); a company it names with no facts yet, no US-GAAP facts, or none of the
+/// metric's concepts in its unit has not reported the metric, so its claims wait (a reading with no point). A response that does not parse is a
 /// <see cref="MarketDataException"/>, naming the issuer as its <see cref="MarketDataException.Subject"/> when it is one
 /// company's facts or filings; a failed request is an <see cref="HttpRequestException"/>.
 /// </para>
@@ -361,7 +362,8 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
             JsonElement all = document.RootElement.GetProperty("facts");
             if (!all.TryGetProperty("us-gaap", out JsonElement gaap))
             {
-                // A filer that reports no US-GAAP facts (a fund, a foreign filer) is a company the source does not cover.
+                // A filer that reports no US-GAAP facts (a fund, a foreign filer) has none of the metrics' concepts, so its
+                // claims wait as for a company that has not reported the metric (ReadAsync), within the late-check window.
                 return new CompanyFacts(concepts);
             }
 

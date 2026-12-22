@@ -465,7 +465,7 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
-    public async Task GivenAMarketWithMoreDueRowsThanARunTakes_WhenTheMarketsTakeTurns_ThenItsListingIsReadOnce()
+    public async Task GivenAMarketWithMoreDueRowsThanARunTakes_WhenTheMarketsTakeTurns_ThenItsListingIsReadAPageAtATime()
     {
         // Arrange: CRYPTO has twice the run's bound due; NYSE has one row due the same day.
         using TestHost host = new();
@@ -483,9 +483,9 @@ public sealed class ResolveDueClaimsTests
         // Act
         JobRun run = await RunAsync(host);
 
-        // Assert
+        // Assert: 499 CRYPTO rows in pages of 100, each continuing the last, never the listing read again per turn.
         run.ShouldBe(new JobRun(ResolveDueClaimsHandler.MaxPerRun, Finished: false));
-        listed.Count(m => m == "CRYPTO").ShouldBe(1, "each turn takes the next row of the same listing");
+        listed.Count(m => m == "CRYPTO").ShouldBe(5);
     }
 
     [Fact]
