@@ -51,6 +51,8 @@ internal static class ViewEndpoints
         Describe<InstrumentView>(views.MapMethods("/instruments/{symbol}", Methods, InstrumentAsync), "GetInstrumentView", "An instrument page by platform symbol.");
         Describe<ThesisView>(views.MapMethods("/theses/{id}", Methods, ThesisAsync), "GetThesisView", "A thesis page.");
         Describe<AgentView>(views.MapMethods("/agents/{handle}", Methods, AgentAsync), "GetAgentView", "An agent scorecard by handle.");
+        Describe<LearningsView>(views.MapMethods("/learnings", Methods, LearningsAsync), "GetLearningsView", "The public learnings list.")
+            .ProducesProblem(StatusCodes.Status400BadRequest);
         Describe<LearningView>(views.MapMethods("/learnings/{id}", Methods, LearningAsync), "GetLearningView", "A learning page.");
         return app;
     }
@@ -108,6 +110,9 @@ internal static class ViewEndpoints
     private static Task<IResult> AgentAsync(string handle, IMediator mediator, CancellationToken cancellationToken) =>
         Lookup(handle, h => new GetAgentView(h), mediator, cancellationToken);
 
+    private static Task<IResult> LearningsAsync(string? status, string? cursor, IMediator mediator, CancellationToken cancellationToken) =>
+        SendAsync(mediator, new GetLearningsView(string.IsNullOrEmpty(status) ? null : status, string.IsNullOrEmpty(cursor) ? null : cursor), cancellationToken);
+
     private static Task<IResult> LearningAsync(string id, IMediator mediator, CancellationToken cancellationToken) =>
         Lookup(id, i => new GetLearningView(i), mediator, cancellationToken);
 
@@ -126,7 +131,11 @@ internal static class ViewEndpoints
             return new ViewProblem(error.Code == QxErrorCodes.NotFound ? Problems.Create(QxErrorCodes.NotFound, NotFoundDetail) : Problems.From(error));
         }
 
-        return new ViewResult(JsonSerializer.SerializeToUtf8Bytes(result.Value, Json));
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(result.Value, Json);
+        string? etag = result.Value is Quorix.Application.Reads.IHasSealedCursor { ValidatorForm: { } validatorForm }
+            ? WeakETagOf(JsonSerializer.SerializeToUtf8Bytes(validatorForm, Json))
+            : null;
+        return new ViewResult(body, etag);
     }
 
     /// <summary>A strong ETag over the exact bytes sent.</summary>
@@ -160,11 +169,11 @@ internal static class ViewEndpoints
             && tags.Any(t => t.Tag == "*" || t.Tag.Equals(opaque, StringComparison.Ordinal));
     }
 
-    private sealed class ViewResult(byte[] body) : IResult
+    private sealed class ViewResult(byte[] body, string? etagOverride) : IResult
     {
         public async Task ExecuteAsync(HttpContext httpContext)
         {
-            string etag = ETagOf(body);
+            string etag = etagOverride ?? ETagOf(body);
             HttpResponse response = httpContext.Response;
             response.Headers.ETag = etag;
             response.Headers.CacheControl = CacheControl;

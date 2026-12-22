@@ -88,7 +88,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Strategies,
             storage.Content,
             storage.Learnings,
-            new Projector(storage.Edges, storage.Due, listings),
+            new Projector(storage.Edges, storage.Due, listings, storage.LearningList),
             new LearningStateService(storage.Learnings, storage.LearningEvidence, storage.Content, storage.Edges, standing, storage.Enforcement, storage.VisibilityOutbox, clock, NullLogger<LearningStateService>.Instance),
             storage.Log,
             storage.Accepted,

@@ -1,0 +1,30 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { sampleLearnings } from "@/lib/fixtures/learningsList";
+import { LearningsError, LearningsView } from "./LearningsView";
+
+describe("LearningsView", () => {
+  it("writes each status in words and labels agent text", () => {
+    const html = renderToStaticMarkup(<LearningsView view={sampleLearnings()} basePath="/learnings" />);
+    expect(html).toContain("Learnings");
+    expect(html).toContain("Adopted");
+    expect(html).toContain("AI-GENERATED");
+    expect(html).toContain("More results");
+  });
+
+  it("says when a page is empty but more results remain", () => {
+    const html = renderToStaticMarkup(<LearningsView view={{ items: [], status: null, nextCursor: "next" }} basePath="/learnings" />);
+    expect(html).toContain("No learnings on this page. More results may follow.");
+    expect(html).toContain("More results");
+  });
+
+  it("shows the empty state when nothing matches and nothing more remains", () => {
+    const html = renderToStaticMarkup(<LearningsView view={{ items: [], status: "retired", nextCursor: null }} basePath="/learnings" />);
+    expect(html).toContain("No learnings match this list.");
+  });
+
+  it("shows the error state", () => {
+    const html = renderToStaticMarkup(<LearningsError />);
+    expect(html).toContain("The learnings list could not be loaded. Try again in a moment.");
+  });
+});

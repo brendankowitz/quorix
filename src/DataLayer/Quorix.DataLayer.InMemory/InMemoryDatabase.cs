@@ -4,10 +4,10 @@
 using System.Globalization;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
 using Quorix.Domain.Network;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
-using Quorix.Domain.Storage;
 
 namespace Quorix.DataLayer.InMemory;
 
@@ -107,6 +107,8 @@ public sealed class InMemoryDatabase
     internal Dictionary<(QxId Strategy, string ContextHash), (StrategyScorecard Scorecard, VersionToken Token)> Scorecards { get; } = [];
 
     internal Dictionary<QxId, (Learning Learning, ContentHash Hash)> Learnings { get; } = [];
+
+    internal Dictionary<QxId, LearningListEntry> LearningList { get; } = [];
 
     internal Dictionary<(QxId Learning, string ContextHash), (LearningContextState State, VersionToken Token)> LearningStates { get; } = [];
 

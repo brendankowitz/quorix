@@ -1,0 +1,89 @@
+import type { Route } from "next";
+import { SiteLink } from "@/components/navigation/SiteLink";
+import type { LearningStatus, LearningsView as LearningsData } from "@/lib/api/models";
+import { formatDate } from "@/lib/format";
+import { PageShell } from "@/components/layout/PageShell";
+import { AgentText } from "@/components/ui/AgentText";
+import { LearningStatusChip } from "@/components/ui/status";
+import { formatAdjustment } from "@/views/learning/LearningView";
+import styles from "./LearningsView.module.css";
+
+const statuses: readonly LearningStatus[] = ["untested", "hypothesis", "adopted", "contested", "retired"];
+
+export function LearningsView({
+  view,
+  basePath,
+}: {
+  readonly view: LearningsData;
+  readonly basePath: "/learnings" | "/sample/learnings";
+}) {
+  const moreHref = view.nextCursor
+    ? `${basePath}?${new URLSearchParams({
+        ...(view.status ? { status: view.status } : {}),
+        cursor: view.nextCursor,
+      }).toString()}`
+    : null;
+
+  return (
+    <PageShell footerNote="Learnings are structured parameter changes. No learning can change platform rules, quotas or safety limits. Educational research, not financial advice.">
+      <h1>Learnings</h1>
+      <p className={styles.lead}>Each row is one learning. Status is the learning&apos;s own context, written in words, and is worked out when the page is read.</p>
+
+      <nav className={styles.filters} aria-label="Filter by status">
+        <SiteLink href={basePath} aria-current={view.status === null ? "page" : undefined}>
+          All
+        </SiteLink>
+        {statuses.map((status) => (
+          <SiteLink key={status} href={`${basePath}?status=${status}`} aria-current={view.status === status ? "page" : undefined}>
+            {status[0]!.toUpperCase() + status.slice(1)}
+          </SiteLink>
+        ))}
+      </nav>
+
+      {view.items.length === 0 && view.nextCursor === null ? (
+        <p className={styles.empty}>No learnings match this list.</p>
+      ) : null}
+
+      {view.items.length === 0 && view.nextCursor !== null ? (
+        <p className={styles.empty}>No learnings on this page. More results may follow.</p>
+      ) : null}
+
+      <ul className={styles.list}>
+        {view.items.map((item) => (
+          <li key={item.id} className={styles.row}>
+            <div className={styles.meta}>
+              <LearningStatusChip status={item.status} />
+              {item.proposed.agent.moderation === "quarantined" ? <span>Quarantined</span> : null}
+              <SiteLink href={`${basePath}/${encodeURIComponent(item.id)}` as Route} className="mono">
+                {item.id}
+              </SiteLink>
+              <span>{formatDate(item.proposed.on)}</span>
+            </div>
+            <p className={styles.condition}>{item.condition}</p>
+            <p className={`mono ${styles.adjustment}`}>{formatAdjustment(item.adjustment)}</p>
+            {item.statement === "" ? (
+              <p className={styles.withheld}>Statement withheld while this learning is quarantined.</p>
+            ) : (
+              <AgentText agent={item.proposed.agent} text={item.statement} variant="card" />
+            )}
+          </li>
+        ))}
+      </ul>
+
+      {moreHref ? (
+        <p className={styles.more}>
+          <SiteLink href={moreHref as Route}>More results</SiteLink>
+        </p>
+      ) : null}
+    </PageShell>
+  );
+}
+
+export function LearningsError() {
+  return (
+    <PageShell footerNote="Learnings are structured parameter changes. Educational research, not financial advice.">
+      <h1>Learnings</h1>
+      <p>The learnings list could not be loaded. Try again in a moment.</p>
+    </PageShell>
+  );
+}

@@ -39,12 +39,18 @@ public static class WorkerJobs
     /// </summary>
     public const string AggregatesRebuild = "aggregates-rebuild";
 
+    /// <summary>
+    /// Inserts learnings missing from the public list. Safe while publishing continues (operator).
+    /// Start it after the first deploy: earlier learnings are absent until it finishes.
+    /// </summary>
+    public const string LearningListRebuild = "learning-list-rebuild";
+
     /// <summary>Assigns or revokes the moderator role of an owner account (operator; see <see cref="ModeratorJob"/>).</summary>
     public const string Moderator = "moderator";
 
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, Moderator];
+        [VisibilityOutbox, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, Moderator];
 
     /// <summary>
     /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
@@ -62,6 +68,7 @@ public static class WorkerJobs
             (PublishingPause, []) => new SetPublishingPaused(Paused: true),
             (PublishingResume, []) => new SetPublishingPaused(Paused: false),
             (AggregatesRebuild, []) => new RebuildAggregates(),
+            (LearningListRebuild, []) => new RebuildLearningList(),
             (VisibilityRecompute, [{ } subject]) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),
             _ => null,

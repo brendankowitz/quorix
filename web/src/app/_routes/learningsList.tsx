@@ -1,0 +1,19 @@
+import { getQuorixApi, type DataSource } from "@/lib/api";
+import type { LearningStatus } from "@/lib/api/models";
+import { LearningsError, LearningsView } from "@/views/learnings/LearningsView";
+
+const statuses = new Set<LearningStatus>(["untested", "hypothesis", "adopted", "contested", "retired"]);
+
+export async function renderLearningsList(source: DataSource, basePath: "/learnings" | "/sample/learnings", search: { status?: string; cursor?: string }) {
+  const status = search.status && statuses.has(search.status as LearningStatus) ? (search.status as LearningStatus) : undefined;
+  if (search.status && status === undefined) {
+    return <LearningsError />;
+  }
+
+  try {
+    const view = await getQuorixApi(source).getLearnings(status, search.cursor);
+    return <LearningsView view={view} basePath={basePath} />;
+  } catch {
+    return <LearningsError />;
+  }
+}

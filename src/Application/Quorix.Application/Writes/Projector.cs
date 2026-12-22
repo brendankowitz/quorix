@@ -13,7 +13,7 @@ namespace Quorix.Application.Writes;
 /// Everything here is derived from the stored node alone and is idempotent, so the API and a replaying
 /// worker can both run it. Edge times are the node's acceptance time, so replays write identical edges.
 /// </summary>
-public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingReconciler listings)
+public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingReconciler listings, ILearningListStore learningList)
 {
     public async Task ProjectThesisAsync(Thesis thesis, CancellationToken cancellationToken)
     {
@@ -91,6 +91,12 @@ public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingRecon
         foreach (QxId retrospective in learning.DerivedFrom)
         {
             await edges.AddAsync(new Edge(EdgeType.DerivedFrom, node, new NodeRef(NodeType.Retrospective, retrospective), learning.PublishedAt, null), cancellationToken);
+        }
+
+        WriteOutcome listed = await learningList.TryAddAsync(LearningListEntry.From(learning), cancellationToken);
+        if (listed == WriteOutcome.Conflict)
+        {
+            throw new InvalidOperationException($"The learnings list already holds a different row for {learning.Id}.");
         }
     }
 }
