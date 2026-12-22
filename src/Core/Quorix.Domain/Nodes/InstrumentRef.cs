@@ -7,14 +7,15 @@ namespace Quorix.Domain.Nodes;
 
 /// <summary>
 /// An instrument key, <c>market:symbol</c>, for example <c>NYSE:KO</c> or <c>CRYPTO:BTC-USD</c>.
-/// Both parts are upper case; parsing upper-cases its input.
+/// Both parts are upper case; parsing upper-cases its input. Under a blockchain's code (<see cref="TokenChains"/>) the
+/// symbol is a contract address in that chain's canonical spelling, for example <c>SOLANA:So11...112</c>.
 /// </summary>
 public readonly record struct InstrumentRef
 {
     /// <summary>Longest market code.</summary>
     public const int MaxMarketLength = 16;
 
-    /// <summary>Longest symbol.</summary>
+    /// <summary>Longest symbol, contract addresses aside.</summary>
     public const int MaxSymbolLength = 32;
 
     private InstrumentRef(string market, string symbol)
@@ -26,7 +27,7 @@ public readonly record struct InstrumentRef
     /// <summary>The market code: upper-case letters, digits and underscores.</summary>
     public string Market { get; }
 
-    /// <summary>The symbol: upper-case letters, digits and <c>. - _ /</c>.</summary>
+    /// <summary>The symbol: upper-case letters, digits and <c>. - _ /</c>; or a token's canonical contract address.</summary>
     public string Symbol { get; }
 
     /// <summary>Builds a reference from its parts.</summary>
@@ -46,11 +47,27 @@ public readonly record struct InstrumentRef
             return false;
         }
 
+        // Upper-casing maps a few other letters into ASCII, which would let two spellings name one instrument.
+        if (!System.Text.Ascii.IsValid(s))
+        {
+            return false;
+        }
+
         string market = s[..colon].ToUpperInvariant();
+        if (TokenChains.IsChain(market))
+        {
+            if (!TokenChains.TryCanonicalAddress(market, s[(colon + 1)..], out string? address))
+            {
+                return false;
+            }
+
+            result = new InstrumentRef(market, address);
+            return true;
+        }
+
         string symbol = s[(colon + 1)..].ToUpperInvariant();
-        if (market.Length > MaxMarketLength
+        if (!IsMarketCode(market)
             || symbol.Length > MaxSymbolLength
-            || !market.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c) || c == '_')
             || !symbol.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c) || c is '.' or '-' or '_' or '/'))
         {
             return false;
@@ -59,6 +76,11 @@ public readonly record struct InstrumentRef
         result = new InstrumentRef(market, symbol);
         return true;
     }
+
+    /// <summary>True for a market code as references store it: up to <see cref="MaxMarketLength"/> upper-case letters, digits and underscores.</summary>
+    public static bool IsMarketCode(string? market) =>
+        market is { Length: > 0 and <= MaxMarketLength }
+        && market.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c) || c == '_');
 
     public override string ToString() => $"{Market}:{Symbol}";
 }
