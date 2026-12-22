@@ -184,7 +184,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     public async Task GivenThesesOnAnInstrumentWithASeparatorInItsSymbol_WhenListedByInstrument_ThenOnlyThoseComeBackNewestFirst(string market, string ending)
     {
         // Arrange
-        InstrumentRef instrument = InstrumentRef.Create(market, "Q" + Samples.Unique(8) + ending);
+        InstrumentRef instrument = InstrumentRef.Create(market, "Q" + Samples.Unique(8).ToUpperInvariant() + ending);
         instrument.Symbol.ShouldEndWith(ending);
         Thesis older = Samples.Thesis(instrument: instrument);
         Thesis newer = Samples.Thesis(instrument: instrument);

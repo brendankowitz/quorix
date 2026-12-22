@@ -49,16 +49,30 @@ public static class VenueSymbols
     // Markets that fill a short symbol up with a dot at the end: RR. and RR are both Rolls-Royce.
     private static readonly FrozenSet<string> DotPadded = FrozenSet.ToFrozenSet(["LSE"], StringComparer.Ordinal);
 
+    // Markets that write a space between a share's name and its series. Elsewhere a space is refused.
+    private static readonly FrozenSet<string> Spaced = FrozenSet.ToFrozenSet(["BCS", "BMV", "CPH", "HEL", "STO"], StringComparer.Ordinal);
+
+    // The US tape writes preferreds, rights and warrants with a small letter: TpC is an AT&T preferred share, while TPC is
+    // another company. Upper-casing such a symbol would name the wrong security, so mixed case is refused.
+    private static readonly FrozenSet<string> CaseMatters = FrozenSet.ToFrozenSet(["AMEX", "ARCA", "BATS", "NASDAQ", "NYSE", "OTC"], StringComparer.Ordinal);
+
     /// <summary>What a market's symbols look like, for a refusal.</summary>
     public static string Help(string market) => CodeLengths.TryGetValue(market, out int length)
         ? $"the exchange's own {length}-character code, which starts with a digit, not the company's short name"
-        : "the exchange's symbol: letters, digits and &, with one separator (. - _ or /) between its parts, such as a share class";
+        : "the exchange's symbol: letters, digits and &, with one separator (. - _ or /) between its parts, such as a share class"
+            + (CaseMatters.Contains(market) ? ", all in capitals (BAC.PRL for a preferred share, .WS for warrants, .U for units)" : string.Empty);
 
-    /// <summary>The canonical spelling of an upper-case symbol on <paramref name="market"/>, or false when it is no symbol there.</summary>
+    /// <summary>The canonical spelling of a symbol, in either case, on <paramref name="market"/>, or false when it is no symbol there.</summary>
     public static bool TryCanonical(string market, string symbol, [NotNullWhen(true)] out string? canonical)
     {
         ArgumentNullException.ThrowIfNull(symbol);
         canonical = null;
+        if (CaseMatters.Contains(market) && symbol.Any(char.IsAsciiLetterUpper) && symbol.Any(char.IsAsciiLetterLower))
+        {
+            return false;
+        }
+
+        symbol = symbol.ToUpperInvariant();
         if (CodeLengths.TryGetValue(market, out int length))
         {
             if (symbol.Length is 0 || symbol.Length > length || !symbol.All(char.IsAsciiLetterOrDigit))
@@ -76,8 +90,21 @@ public static class VenueSymbols
             symbol = symbol[..^1];
         }
 
+        // Mexico marks a company's only series with a star: WALMEX * is WALMEX.
+        if (market == "BMV" && symbol.EndsWith('*'))
+        {
+            symbol = symbol[..^1];
+            symbol = symbol.EndsWith(' ') ? symbol[..^1] : symbol;
+        }
+
+        // Istanbul's trading system adds .E to the shares of its equity market: EREGL.E is EREGL.
+        if (market == "BIST" && symbol.EndsWith(".E", StringComparison.Ordinal))
+        {
+            symbol = symbol[..^2];
+        }
+
         char separator = Separators.GetValueOrDefault(market, DefaultSeparator);
-        string[] parts = symbol.Split('.', '-', '_', '/');
+        string[] parts = (Spaced.Contains(market) ? symbol.Replace(' ', separator) : symbol).Split('.', '-', '_', '/');
         if (parts.Any(p => p.Length == 0 || !p.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c) || c == '&')) || !char.IsAsciiLetterOrDigit(symbol[0]))
         {
             return false;

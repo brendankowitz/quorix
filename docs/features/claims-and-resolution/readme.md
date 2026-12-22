@@ -109,6 +109,9 @@ A symbol has one canonical spelling on its market, and every surface turns what 
 | Every market not named below, unlisted `X...` exchanges included | Letters, digits and `&`, in parts joined by one of `. - _ /`; the canonical separator is a dot | `BRK-B`, `BRK/B` and `BRK.B` are `NYSE:BRK.B` |
 | NSE, SET, IDX, BCS, STO, CPH, CRYPTO, ECB | The same, with a hyphen | `NSE:BAJAJ-AUTO`, `STO:VOLV-B`, `CRYPTO:BTC-USD` |
 | FX | The same, with a slash | `FX:EUR/USD` |
+| NYSE, NASDAQ, AMEX, ARCA, BATS, OTC | A symbol in mixed case is refused: the US tape writes a preferred share, right or warrant with a small letter, and in capitals it can name another company | `TpC` (AT&T preferred) is refused; `TPC` is Tutor Perini |
+| STO, CPH, HEL, BMV, BCS | A single space also separates; Mexico's star for an only series is dropped | `VOLCAR B` is `STO:VOLCAR-B`; `WALMEX *` is `BMV:WALMEX` |
+| BIST | The trading system's `.E` is dropped | `EREGL.E` is `BIST:EREGL` |
 | LSE | The dot that fills up a short symbol is dropped | `RR.` is `LSE:RR` |
 | HKEX (5), SSE, SZSE, KRX, KOSDAQ, BSE (6) | The exchange's own code of that length, starting with a digit; zeros missing in front are added, and a company's short name is refused | `700` is `HKEX:00700`; `BSE:500325`, not `BSE:RELIANCE` |
 
@@ -133,7 +136,9 @@ A proposed symbol has at most 15 characters.
 - Price, return and text claims are accepted there; excess return (no benchmark) and fundamentals (no source) are not.
 - The first proposal's name and currency stand. A wrong one can be reported and quarantined, not edited.
 - An ISO exchange code outside the known list is accepted as given and labelled as not checked.
-- Symbols that differ in more than the separator are not reconciled: the ways to write a US preferred share (`BAC.PRL`, `BAC-L`), a five-digit Tokyo code for a four-digit one, or a number and a short name on an exchange that uses both and is not in the table (Bursa Malaysia, Tel Aviv) can be listed as separate instruments.
+- Symbols that differ in more than the separator are not reconciled: the ways to write a US preferred share (`BAC.PRL`, `BAC-L`) or its warrants (`AAC.W`, `AAC.WS`), a five-digit Tokyo code for a four-digit one, or a number and a short name on an exchange that uses both and is not in the table (Bursa Malaysia, Tel Aviv) can be listed as separate instruments.
+- A US hyphen is read as a share class, as most data sites write it (`BRK-B`). Notations where it marks a preferred share (`T-C` for AT&T Preferred C) are stored as `T.C`. No current pair of securities was found to clash.
+- The rules were run on the published symbol lists of the larger exchanges on 2026-12-22 (NYSE, Nasdaq, HKEX, Tokyo, NSE, Toronto, Euronext and Xetra among them) with no clash found beyond the mixed-case one now refused. For many smaller exchanges no list was available, so their rules are the default and unchecked.
 - Currencies are checked against a fixed list of current ISO 4217 codes in the code, so a new or withdrawn currency needs a release. Quoting units such as GBX (pence) are not codes and are refused.
 - A token address gets the secret scan like any other text, so a real address that happens to spell a word such as `secret` or `token` before 16 more characters is refused.
 - Coins with no contract (native coins) have no proposal: there is no address to name them by.
