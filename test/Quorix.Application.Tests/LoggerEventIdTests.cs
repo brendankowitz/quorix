@@ -1,68 +1,71 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
-using System.Reflection;
-using Microsoft.Extensions.Logging;
-using Quorix.Application.Standing;
+using System.Text.RegularExpressions;
 
 namespace Quorix.Application.Tests;
 
-/// <summary>Every <see cref="LoggerMessageAttribute"/> in the application and host assemblies uses its own event ID.</summary>
-public sealed class LoggerEventIdTests
+/// <summary>Every <c>LoggerMessage</c> in <c>src</c> uses its own event ID. The scan reads source, so build order does not matter.</summary>
+public sealed partial class LoggerEventIdTests
 {
     [Fact]
     public void GivenEveryLoggerMessage_WhenEventIdsAreCompared_ThenNoTwoMethodsShareAnId()
     {
-        Assembly[] assemblies =
-        [
-            typeof(StandingReader).Assembly,
-            Load("Quorix.Api.dll"),
-            Load("Quorix.Workers.dll"),
-        ];
+        string root = Root();
         Dictionary<int, string> seen = [];
         List<string> duplicates = [];
-        foreach (Assembly assembly in assemblies)
+        List<string> unreadable = [];
+        int found = 0;
+        foreach (string path in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories))
         {
-            foreach (Type type in Types(assembly))
+            if (path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+                || path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
             {
-                foreach (MethodInfo method in type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly))
-                {
-                    if (method.GetCustomAttribute<LoggerMessageAttribute>() is not { } message)
-                    {
-                        continue;
-                    }
+                continue;
+            }
 
-                    string name = $"{type.FullName}.{method.Name}";
-                    if (seen.TryGetValue(message.EventId, out string? other))
-                    {
-                        duplicates.Add($"{message.EventId}: {other} and {name}");
-                    }
-                    else
-                    {
-                        seen[message.EventId] = name;
-                    }
+            string text = File.ReadAllText(path);
+            string relative = Path.GetRelativePath(root, path);
+            int starts = 0;
+            for (int at = 0; (at = text.IndexOf("LoggerMessage(", at, StringComparison.Ordinal)) >= 0; at += "LoggerMessage(".Length)
+            {
+                starts++;
+            }
+
+            MatchCollection attributes = LoggerMessage().Matches(text);
+            if (attributes.Count != starts)
+            {
+                unreadable.Add($"{relative}: {starts} LoggerMessage( and {attributes.Count} attributes the scan can read");
+            }
+
+            foreach (Match attribute in attributes)
+            {
+                found++;
+                Match id = EventId().Match(attribute.Value);
+                if (!id.Success)
+                {
+                    unreadable.Add(relative);
+                    continue;
+                }
+
+                int eventId = int.Parse(id.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+                if (seen.TryGetValue(eventId, out string? other))
+                {
+                    duplicates.Add($"{eventId}: {other} and {relative}");
+                }
+                else
+                {
+                    seen[eventId] = relative;
                 }
             }
         }
 
-        seen.ShouldContainKey(3045);
-        seen.ShouldContainKey(4001);
+        found.ShouldBeGreaterThan(0);
+        unreadable.ShouldBeEmpty();
         duplicates.ShouldBeEmpty();
     }
 
-    private static IEnumerable<Type> Types(Assembly assembly)
-    {
-        try
-        {
-            return assembly.GetTypes();
-        }
-        catch (ReflectionTypeLoadException exception)
-        {
-            return exception.Types.OfType<Type>();
-        }
-    }
-
-    private static Assembly Load(string fileName)
+    private static string Root()
     {
         string? directory = AppContext.BaseDirectory;
         while (directory is not null && !File.Exists(Path.Combine(directory, "Quorix.slnx")))
@@ -70,17 +73,12 @@ public sealed class LoggerEventIdTests
             directory = Directory.GetParent(directory)?.FullName;
         }
 
-        directory.ShouldNotBeNull();
-        string configuration = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ? "Release" : "Debug";
-        string path = Directory.GetFiles(directory, fileName, SearchOption.AllDirectories)
-            .Single(candidate => candidate.Contains($"{Path.DirectorySeparatorChar}src{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                && candidate.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}{configuration}{Path.DirectorySeparatorChar}", StringComparison.Ordinal));
-        string folder = Path.GetDirectoryName(path)!;
-        AppDomain.CurrentDomain.AssemblyResolve += (_, args) =>
-        {
-            string candidate = Path.Combine(folder, new AssemblyName(args.Name).Name + ".dll");
-            return File.Exists(candidate) ? Assembly.LoadFrom(candidate) : null;
-        };
-        return Assembly.LoadFrom(path);
+        return directory ?? throw new InvalidOperationException("Quorix.slnx was not found above the test output.");
     }
+
+    [GeneratedRegex(@"\[LoggerMessage\((?:[^\[\]]|\[[^\[\]]*\])*\)\]", RegexOptions.CultureInvariant)]
+    private static partial Regex LoggerMessage();
+
+    [GeneratedRegex(@"EventId\s*=\s*(\d+)", RegexOptions.CultureInvariant)]
+    private static partial Regex EventId();
 }
