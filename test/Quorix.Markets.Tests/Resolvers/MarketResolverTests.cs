@@ -122,22 +122,26 @@ public sealed class MarketResolverTests
     }
 
     [Fact]
-    public void GivenATouchFundamentalsClaimMetByAnEarlyYear_WhenTheWatermarkIsBeforeTheDeadline_ThenItStaysPending()
+    public void GivenAStoredTouchFundamentalsClaim_WhenItIsResolved_ThenItIsLeftUnverifiedWhileTheAtClaimIsJudged()
     {
-        // Arrange: FY2025 revenue already meets "> 1000", but FY2026 has not been reported yet.
+        // Arrange: a fundamentals claim stored with test touch (refused at publish now); the same claim with test at.
         UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source(), new Fixtures.StubFundamentals());
         PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
         DateTimeOffset deadline = resolver.DeadlineFor(new DateOnly(2026, 12, 31));
-        Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.Touch, deadline);
-        FundamentalsReading early = new(new FundamentalsPoint(new DateOnly(2025, 12, 31), MetricValue.FromDecimal(1200)), deadline.AddDays(-100));
+        Claim touch = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.Touch, deadline);
+        Claim at = touch with { Test = ClaimTest.At };
+        FundamentalsReading complete = new(new FundamentalsPoint(new DateOnly(2026, 12, 31), MetricValue.FromDecimal(1200)), deadline);
 
         // Act
-        ClaimResolution before = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(null, null, early), AsOf);
-        ClaimResolution after = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(null, null, early with { CompleteThrough = deadline }), AsOf);
+        ClaimResolution touched = resolver.Resolve(Fixtures.Item(touch, Fixtures.Ko, entry), new ResolutionData(null, null, complete), AsOf);
+        ClaimResolution judged = resolver.Resolve(Fixtures.Item(at, Fixtures.Ko, entry), new ResolutionData(null, null, complete), AsOf);
 
-        // Assert
-        before.Verdict.ShouldBe(Verdict.Pending);
-        after.Verdict.ShouldBe(Verdict.Supported);
+        // Assert: no source would judge it by another test, and no data is fetched for it.
+        resolver.OfficialSourceFor(Fixtures.Ko, touch).ShouldBeNull();
+        resolver.NeedsOf(touch).ShouldBe(ResolutionNeeds.None);
+        touched.Verdict.ShouldBe(Verdict.Pending);
+        touched.Verification.ShouldBe(ClaimVerification.Unverified);
+        judged.Verdict.ShouldBe(Verdict.Supported);
     }
 
     [Fact]
@@ -288,6 +292,27 @@ public sealed class MarketResolverTests
         // Assert
         resolution.Verdict.ShouldBe(Verdict.Supported);
         resolution.Observed.ShouldBe(MetricValue.FromDecimal(0.333333m));
+    }
+
+    [Fact]
+    public void GivenTwoRepeatingReturns_WhenAnExcessReturnIsShown_ThenTheExactDifferenceIsTruncatedOnce()
+    {
+        // Arrange: KO 3 to 4 (+0.3333333...), SPY 6 to 7 (+0.1666666...): the excess is 0.1666666..., shown as 0.166666;
+        // truncating each return first would show 0.333333 - 0.166666 = 0.166667.
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
+        DateTimeOffset entryAt = Fixtures.Utc(2026, 3, 9, 20);
+        DateTimeOffset deadline = Fixtures.Utc(2026, 3, 10, 20);
+        PriceObservation entry = new(entryAt, Fixtures.P(3));
+        PriceSeries ko = new([entry, new PriceObservation(deadline, Fixtures.P(4))], deadline);
+        PriceSeries spy = new([new PriceObservation(entryAt, Fixtures.P(6)), new PriceObservation(deadline, Fixtures.P(7))], deadline);
+        Claim claim = Fixtures.MakeClaim(ClaimMetrics.ExcessReturn, ComparisonOp.Gt, 0.166666m, ClaimTest.At, deadline);
+
+        // Act
+        ClaimResolution resolution = resolver.Resolve(Fixtures.Item(claim, Fixtures.Ko, entry), new ResolutionData(ko, spy, null), AsOf);
+
+        // Assert
+        resolution.Verdict.ShouldBe(Verdict.Supported);
+        resolution.Observed.ShouldBe(MetricValue.FromDecimal(0.166666m));
     }
 
     [Fact]

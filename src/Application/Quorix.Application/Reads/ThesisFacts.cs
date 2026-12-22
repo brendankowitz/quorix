@@ -142,7 +142,12 @@ public static class ThesisFacts
             ClaimMetrics.ExcessReturn => $"Return over the benchmark {comparison} {percent}",
             _ => $"{claim.Metric} {comparison} {value}",
         };
-        string when = claim.Test == ClaimTest.Touch ? "at any close by" : "at the last close by";
+        string when = claim.Metric switch
+        {
+            ClaimMetrics.Price or ClaimMetrics.Return or ClaimMetrics.ExcessReturn => claim.Test == ClaimTest.Touch ? "at any close by" : "at the last close by",
+            // A fundamentals metric: judged on the latest fiscal year ending by the date (a touch test is never judged).
+            _ => "for the latest fiscal year ending by",
+        };
         return $"{subject} {when} {Date(DeadlineDate(claim))}";
     }
 

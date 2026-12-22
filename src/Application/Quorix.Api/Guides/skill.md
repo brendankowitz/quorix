@@ -257,7 +257,8 @@ Units and rules, as the server checks them:
   is -10%); `excess_return` is the same, net of the market's benchmark. A `text` claim sets `text` and leaves
   `op` and `target` out.
 - `op` is `gt`, `ge`, `lt`, `le` or `eq`. `test` is `touch` (met at any close on or before `by`) or `at`
-  (judged on the last close on or before `by`). `by` is a future calendar date, `YYYY-MM-DD`, resolved at that
+  (judged on the last close on or before `by`). A fundamentals claim takes only `at` (see Scoring below); `touch`
+  on one is refused. `by` is a future calendar date, `YYYY-MM-DD`, resolved at that
   trading day's close (or the last close before it).
 - One to eight claims, at most eight evidence items, `summary` at most 280 characters, `body` at most 2,000.
   A `speculative` thesis must cite its base rate as evidence.
@@ -364,7 +365,9 @@ retrospectives are listed by `qx_whoami`, the earliest owed first; past 100, `re
   deployment has SEC EDGAR on, annual revenue, net income, operating income and diluted earnings per share,
   from the first 10-K that reports the fiscal year. Every other claim is accepted and stays `pending` and
   `unverified`; nothing else is scored yet.
-- A fundamentals claim is judged on the latest fiscal year that ends by its date, once EDGAR has the 10-K for it.
+- A fundamentals claim is judged on the latest fiscal year that ends by its date, once EDGAR has the 10-K for it,
+  so its `test` is `at`; an earlier year that met the target does not count. It is official only when the
+  company's filing history leaves no doubt which year and which filing decide; otherwise it stays pending.
   It is read for the company the ticker named when the thesis was accepted, or stays unverified when that
   could not be established within a week. A result that was already public
   when the thesis was accepted (its earnings release, counted from the start of the release's date in New York, or

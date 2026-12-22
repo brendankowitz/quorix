@@ -42,6 +42,12 @@ public interface IMarketResolver
     /// </summary>
     DataSource? OfficialSourceFor(InstrumentRef instrument, string metric);
 
+    /// <summary>
+    /// As <see cref="OfficialSourceFor(InstrumentRef, string)"/> for the claim's metric, and null too when the claim
+    /// states a test its metric cannot be judged by (<see cref="FundamentalsMetrics.HasJudgeableTest"/>).
+    /// </summary>
+    DataSource? OfficialSourceFor(InstrumentRef instrument, Claim claim);
+
     /// <summary>True when the market can judge a claim on the metric (price, return, text, excess return with a benchmark, or a fundamentals metric the source supplies).</summary>
     bool SupportsMetric(InstrumentRef instrument, string metric);
 

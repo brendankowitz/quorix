@@ -33,7 +33,7 @@ public sealed class ClaimVerifications(MarketRegistry markets)
         }
 
         return markets.TryGet(instrument.Market, out IMarketResolver? resolver)
-            && resolver.OfficialSourceFor(instrument, claim.Metric) is not null
+            && resolver.OfficialSourceFor(instrument, claim) is not null
             && check?.Result != ClaimCheckResult.NotCovered
                 ? VerificationLevel.Official
                 : VerificationLevel.Verified;

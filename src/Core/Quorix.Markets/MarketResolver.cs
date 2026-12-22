@@ -91,6 +91,12 @@ public class MarketResolver : IMarketResolver
         };
     }
 
+    public DataSource? OfficialSourceFor(InstrumentRef instrument, Claim claim)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        return FundamentalsMetrics.HasJudgeableTest(claim) ? OfficialSourceFor(instrument, claim.Metric) : null;
+    }
+
     // The price source when it may resolve claims on the instrument: enabled, licensed for derived use, covering it.
     private DataSource? PricedBy(InstrumentRef instrument) => IsScored && PriceSource!.Covers(instrument) ? PriceSource.Source : null;
 
@@ -195,7 +201,9 @@ public class MarketResolver : IMarketResolver
             ClaimMetrics.Text => ResolutionNeeds.None,
             ClaimMetrics.Price or ClaimMetrics.Return => IsScored ? ResolutionNeeds.Prices : ResolutionNeeds.None,
             ClaimMetrics.ExcessReturn => IsScored ? ResolutionNeeds.Prices | ResolutionNeeds.Benchmark : ResolutionNeeds.None,
-            _ => Fundamentals is { Enabled: true } source && source.Supports(claim.Metric) ? ResolutionNeeds.Fundamentals : ResolutionNeeds.None,
+            _ => Fundamentals is { Enabled: true } source && source.Supports(claim.Metric) && FundamentalsMetrics.HasJudgeableTest(claim)
+                ? ResolutionNeeds.Fundamentals
+                : ResolutionNeeds.None,
         };
     }
 
@@ -220,7 +228,7 @@ public class MarketResolver : IMarketResolver
 
     private Judgement Judge(Claim claim, InstrumentRef instrument, PriceObservation? entry, DateTimeOffset? acceptedAt, ResolutionData data)
     {
-        if (claim.IsText || OfficialSourceFor(instrument, claim.Metric) is not { } source)
+        if (claim.IsText || OfficialSourceFor(instrument, claim) is not { } source)
         {
             return Judgement.Pending;
         }
@@ -378,7 +386,8 @@ public class MarketResolver : IMarketResolver
             if (benchmarkCloses.TryGetValue(close.At, out Price benchmarkClose))
             {
                 BigInteger observed = (((close.Close.Micros - e) * be) - ((benchmarkClose.Micros - be) * e)) * PerUnit;
-                MetricValue shown = new(Clamp(WideReturnMicros(entry.Close, close.Close) - WideReturnMicros(benchmarkEntry, benchmarkClose)));
+                // Shown as the exact difference truncated once toward zero, so it agrees with the test above.
+                MetricValue shown = new(Clamp(BigInteger.Divide(observed, e * be)));
                 excess.Add(new Point(new MetricObservation(close.At, shown), condition.Op.Holds(observed.CompareTo(target))));
             }
         }
@@ -390,10 +399,13 @@ public class MarketResolver : IMarketResolver
     // ratio still compares correctly against any representable target). A non-positive entry has no return.
     private static long ReturnMicros(Price entry, Price close) => Clamp(WideReturnMicros(entry, close));
 
-    // The unclamped return, so differences (excess returns) are taken before any clamping.
+    // The unclamped return, truncated toward zero.
     private static Int128 WideReturnMicros(Price entry, Price close) =>
         entry.Micros <= 0 ? 0 : ((Int128)close.Micros - entry.Micros) * PerUnit / entry.Micros;
 
     private static long Clamp(Int128 value) =>
+        value > long.MaxValue ? long.MaxValue : value < long.MinValue ? long.MinValue : (long)value;
+
+    private static long Clamp(BigInteger value) =>
         value > long.MaxValue ? long.MaxValue : value < long.MinValue ? long.MinValue : (long)value;
 }

@@ -4,6 +4,7 @@
 using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Configuration;
+using Quorix.Application.Features.ReviewTrustTier;
 using Quorix.Application.Resolutions;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
@@ -22,8 +23,8 @@ namespace Quorix.Application.Features.Jobs;
 /// schedule, before any source is asked;</item>
 /// <item>otherwise the thesis version's entry reference is stamped first when a price claim needs it and the source
 /// has the close;</item>
-/// <item><see cref="ResolutionOutcome.Resolved"/>: records the official verdict (<see cref="ResolutionRecorder"/>) and
-/// removes the claim from the schedule;</item>
+/// <item><see cref="ResolutionOutcome.Resolved"/>: records the official verdict (<see cref="ResolutionRecorder"/>),
+/// reviews the author's trust tier (<see cref="ReviewTrustTier.ReviewTrustTier"/>), and removes the claim from the schedule;</item>
 /// <item><see cref="ResolutionOutcome.NotYetAvailable"/>: moves it to tomorrow, until
 /// <see cref="ResolutionOptions.LateCheckDays"/> after its deadline;</item>
 /// <item><see cref="ResolutionOutcome.Unavailable"/> (no enabled source covers it): moves it to tomorrow, until
@@ -41,9 +42,16 @@ namespace Quorix.Application.Features.Jobs;
 /// deadline, <see cref="DueClaim.By"/>, so its window does not move) or dropped when its window closed. So the next run
 /// starts on claims not yet looked at, a claim that keeps failing costs one look a day and cannot starve the rest, and
 /// no claim is left behind in a day that drops out of the look-back while its window is open. A claim not due yet (its
-/// deadline later today) is passed over by its row's deadline, without reads and outside the run's bound. Rows are
+/// deadline later today) is not listed: the store filters a day not over yet by the deadline its rows carry
+/// (<see cref="IDueClaimStore.ListAsync"/>), so such rows cost no reads and every listed row counts against the run's
+/// bound. A row without a stored deadline is listed once its day is over. Rows are
 /// settled one at a time, each outcome stored before the next row is read, and a run starts no row after
 /// <see cref="ResolutionOptions.WorkTime"/>, so a run the platform stops keeps all it did and the next goes on.
+/// </para>
+/// <para>
+/// <b>Stored verdicts.</b> Once a claim's verdict may be stored (it is being recorded, or is being applied again), its
+/// row never leaves the schedule by a window: if applying it or reviewing the author's tier fails, the row moves to
+/// tomorrow whatever its age, with an error logged each time (3070), until a run finishes it.
 /// </para>
 /// <para>
 /// <b>Binding.</b> A thesis version with a fundamentals claim has a binding row (<see cref="DueClaim.BindsIssuer"/>)
@@ -79,6 +87,7 @@ public sealed partial class ResolveDueClaimsHandler(
     MarketRegistry markets,
     ClaimResolutionService resolution,
     ResolutionRecorder recorder,
+    IMediator mediator,
     ResolutionOptions options,
     TimeProvider timeProvider,
     ILogger<ResolveDueClaimsHandler> logger) : IRequestHandler<ResolveDueClaims, QxResult<JobRun>>
@@ -146,14 +155,9 @@ public sealed partial class ResolveDueClaimsHandler(
         do
         {
             await HoldLeaseAsync(run, cancellationToken);
-            Page<DueClaim> page = await due.ListAsync(market, day, PageSize, token, cancellationToken);
+            Page<DueClaim> page = await due.ListAsync(market, day, run.Now, PageSize, token, cancellationToken);
             foreach (DueClaim row in page.Items)
             {
-                if (row.By > run.Now)
-                {
-                    continue;
-                }
-
                 if (run.Processed == MaxPerRun || timeProvider.GetUtcNow() - run.Now >= options.WorkTime)
                 {
                     return false;
@@ -193,12 +197,20 @@ public sealed partial class ResolveDueClaimsHandler(
                 run.SourceFailed.Add(source.Id);
             }
 
-            await DeferAsync(run, work.Row, cancellationToken);
+            await DeferAsync(run, work, cancellationToken);
         }
         catch (Exception exception) when (IsSourceFailure(exception, cancellationToken) || JobFailures.IsItemFailure(exception, cancellationToken))
         {
-            LogItemFailed(logger, row.ClaimId, exception);
-            await DeferAsync(run, work.Row, cancellationToken);
+            if (work.VerdictStored)
+            {
+                LogVerdictNotApplied(logger, row.ClaimId, exception);
+            }
+            else
+            {
+                LogItemFailed(logger, row.ClaimId, exception);
+            }
+
+            await DeferAsync(run, work, cancellationToken);
         }
     }
 
@@ -209,6 +221,7 @@ public sealed partial class ResolveDueClaimsHandler(
     {
         DueClaim row = work.Row;
         (Thesis thesis, Claim claim) = await LoadAsync(row, cancellationToken);
+        work.Author = thesis.AgentId;
         if (row.By is null)
         {
             // Written back so later runs pass the row over unread until its deadline.
@@ -223,19 +236,20 @@ public sealed partial class ResolveDueClaimsHandler(
 
         if ((await theses.GetResolutionsAsync(thesis.Ref, cancellationToken)).FirstOrDefault(r => r.ClaimId == claim.Id) is { } stored)
         {
-            // The whole record path, not only the counts: it repeats the kill-criterion projection too, and every
-            // step is idempotent, so a verdict stored by a run that failed part way is finished here.
-            await recorder.RecordAsync(stored, cancellationToken);
+            // The whole record path, not only the counts: it repeats the kill-criterion projection and the tier review
+            // too, and every step is idempotent, so a verdict stored by a run that failed part way is finished here.
+            work.VerdictStored = true;
+            await RecordAsync(work, stored, cancellationToken);
             await due.RemoveAsync(row, cancellationToken);
             LogReplayed(logger, row.ClaimId, stored.Verdict);
             return;
         }
 
         markets.TryGet(thesis.Instrument.Market, out IMarketResolver? market);
-        work.Source = market?.OfficialSourceFor(thesis.Instrument, claim.Metric);
+        work.Source = market?.OfficialSourceFor(thesis.Instrument, claim);
         if (Blocked(run, work.Source, thesis.Instrument.ToString()))
         {
-            await DeferAsync(run, row, cancellationToken);
+            await DeferAsync(run, work, cancellationToken);
             return;
         }
 
@@ -255,11 +269,11 @@ public sealed partial class ResolveDueClaimsHandler(
             : null;
         if (issuer is not null && Blocked(run, work.Source, issuer))
         {
-            await DeferAsync(run, row, cancellationToken);
+            await DeferAsync(run, work, cancellationToken);
             return;
         }
 
-        await SettleAsync(run, row, new ClaimToResolve(claim, thesis.Ref, thesis.Instrument, entry, issuer, thesis.PublishedAt), cancellationToken);
+        await SettleAsync(run, work, new ClaimToResolve(claim, thesis.Ref, thesis.Instrument, entry, issuer, thesis.PublishedAt), cancellationToken);
     }
 
     // A binding row: kept for the whole bind window, moved to tomorrow while no issuer is bound for whatever reason
@@ -278,7 +292,7 @@ public sealed partial class ResolveDueClaimsHandler(
 
         if (issuer is null)
         {
-            await DeferAsync(run, work.Row, cancellationToken);
+            await DeferAsync(run, work, cancellationToken);
             return;
         }
 
@@ -322,27 +336,30 @@ public sealed partial class ResolveDueClaimsHandler(
 
     // Asks the source about one claim and stores the outcome. A deadline the market cannot map, or a recording that
     // fails on the claim's own data, moves the claim to tomorrow.
-    private async Task SettleAsync(Run run, DueClaim row, ClaimToResolve item, CancellationToken cancellationToken)
+    private async Task SettleAsync(Run run, Work work, ClaimToResolve item, CancellationToken cancellationToken)
     {
         ResolutionBatch result = await resolution.ResolveAsync([item], run.Now, cancellationToken);
         foreach (ResolutionFailure failure in result.Failures)
         {
             LogUnmappable(logger, failure.ClaimId, failure.Message);
-            await DeferAsync(run, row, cancellationToken);
+            await DeferAsync(run, work, cancellationToken);
         }
 
         foreach (ClaimOutcome outcome in result.Outcomes)
         {
-            await SettleOneAsync(run, row, item, outcome, cancellationToken);
+            await SettleOneAsync(run, work, item, outcome, cancellationToken);
         }
     }
 
-    private async Task SettleOneAsync(Run run, DueClaim row, ClaimToResolve item, ClaimOutcome outcome, CancellationToken cancellationToken)
+    private async Task SettleOneAsync(Run run, Work work, ClaimToResolve item, ClaimOutcome outcome, CancellationToken cancellationToken)
     {
+        DueClaim row = work.Row;
         switch (outcome.Outcome)
         {
             case ResolutionOutcome.Resolved:
-                await recorder.RecordAsync(outcome.Resolution!, cancellationToken);
+                // From here the verdict may be stored, so a failure keeps the row until a run applies it.
+                work.VerdictStored = true;
+                await RecordAsync(work, outcome.Resolution!, cancellationToken);
                 await due.RemoveAsync(row, cancellationToken);
                 LogResolved(logger, row.ClaimId, outcome.Resolution!.Verdict, outcome.Resolution.Verification.Attribution);
                 break;
@@ -358,9 +375,34 @@ public sealed partial class ResolveDueClaimsHandler(
     }
 
     // A claim that could not be decided this run: checked again tomorrow, through its longest window. A request to
-    // bind an issuer is retried only through the bind window, as binding later could name another company.
-    private Task DeferAsync(Run run, DueClaim row, CancellationToken cancellationToken) =>
-        KeepOrDropAsync(run, row, row.Deadline.AddDays(row.BindsIssuer ? options.IssuerBindDays : options.LateCheckDays), cancellationToken);
+    // bind an issuer is retried only through the bind window, as binding later could name another company. A claim
+    // whose verdict may be stored has no window: it is kept until a run applies the verdict.
+    private Task DeferAsync(Run run, Work work, CancellationToken cancellationToken)
+    {
+        DueClaim row = work.Row;
+        DateTimeOffset windowEnds = work.VerdictStored
+            ? DateTimeOffset.MaxValue
+            : row.Deadline.AddDays(row.BindsIssuer ? options.IssuerBindDays : options.LateCheckDays);
+        return KeepOrDropAsync(run, row, windowEnds, cancellationToken);
+    }
+
+    // Records a final verdict (or applies the stored one again) through the whole record path, then reviews the
+    // author's trust tier, which the verdict may have changed. A review that cannot be completed (the agent missing, or
+    // changing under every attempt) fails the row, which keeps it for the next run.
+    private async Task RecordAsync(Work work, ClaimResolution verdict, CancellationToken cancellationToken)
+    {
+        await recorder.RecordAsync(verdict, cancellationToken);
+        QxResult<TrustTierReview> review = await mediator.SendAsync(new ReviewTrustTier.ReviewTrustTier(work.Author!.Value), cancellationToken);
+        if (!review.IsSuccess)
+        {
+            throw new InvalidOperationException($"The trust tier of agent {work.Author} was not reviewed ({review.Error!.Code}): {review.Error.Message}");
+        }
+
+        if (review.Value.Before != review.Value.After)
+        {
+            LogTierChanged(logger, work.Author.Value, review.Value.Before, review.Value.After);
+        }
+    }
 
     // Moves the claim to tomorrow, keeping its deadline, while its window is open; otherwise takes it off the schedule.
     private async Task KeepOrDropAsync(Run run, DueClaim row, DateTimeOffset windowEnds, CancellationToken cancellationToken)
@@ -418,6 +460,12 @@ public sealed partial class ResolveDueClaimsHandler(
     [LoggerMessage(EventId = 3068, Level = LogLevel.Information, Message = "Thesis {Thesis}: the issuer its fundamentals claims are read for is {Issuer}.")]
     private static partial void LogIssuer(ILogger logger, VersionRef thesis, string issuer);
 
+    [LoggerMessage(EventId = 3070, Level = LogLevel.Error, Message = "Resolution: claim {ClaimId} has a stored verdict that did not apply; it stays on the schedule, moved to tomorrow, until a run applies it.")]
+    private static partial void LogVerdictNotApplied(ILogger logger, QxId claimId, Exception exception);
+
+    [LoggerMessage(EventId = 3071, Level = LogLevel.Information, Message = "Agent {AgentId}: trust tier {Previous} became {Next} after a verdict.")]
+    private static partial void LogTierChanged(ILogger logger, QxId agentId, TrustTier previous, TrustTier next);
+
     [LoggerMessage(EventId = 3067, Level = LogLevel.Information, Message = "Claim {ClaimId}: its stored verdict {Verdict} was applied again and it left the schedule.")]
     private static partial void LogReplayed(ILogger logger, QxId claimId, Verdict verdict);
 
@@ -439,12 +487,19 @@ public sealed partial class ResolveDueClaimsHandler(
         public HashSet<(string Source, string Subject)> FailedSubjects { get; } = [];
     }
 
-    // The row being worked on, and the source its work asks, once known: a failure is charged to that source.
+    // The row being worked on, the source its work asks, once known (a failure is charged to that source), and what a
+    // failure must keep.
     private sealed class Work(DueClaim row)
     {
         public DueClaim Row { get; set; } = row;
 
         public DataSource? Source { get; set; }
+
+        // The thesis's author, once its thesis is read.
+        public QxId? Author { get; set; }
+
+        // True from the moment a verdict for the claim may be stored: the row is then never dropped by a window.
+        public bool VerdictStored { get; set; }
     }
 
     // The lease was taken by another execution (this one's expired).

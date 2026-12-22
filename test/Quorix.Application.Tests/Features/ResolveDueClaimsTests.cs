@@ -74,7 +74,7 @@ public sealed class ResolveDueClaimsTests
         host.DueClaims.All.ShouldBeEmpty();
 
         // Act: a duplicate row, as left by a run that stopped between adding and removing.
-        await host.DueClaims.AddAsync(new DueClaim("CRYPTO", new DateOnly(2026, 3, 13), thesis.Claims[0].Id, thesis.Ref), Ct);
+        await host.DueClaims.AddAsync(new DueClaim("CRYPTO", new DateOnly(2026, 3, 13), thesis.Claims[0].Id, thesis.Ref, Deadline), Ct);
         await RunAsync(host);
 
         // Assert
@@ -218,7 +218,7 @@ public sealed class ResolveDueClaimsTests
         using TestHost host = new();
         Thesis thesis = await PublishAsync(host);
         host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
-        DueClaim orphan = new("CRYPTO", new DateOnly(2026, 3, 13), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1));
+        DueClaim orphan = new("CRYPTO", new DateOnly(2026, 3, 13), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1), Deadline);
         await host.DueClaims.AddAsync(orphan, Ct);
         host.Time.SetUtcNow(Deadline.AddHours(1));
 
@@ -459,6 +459,136 @@ public sealed class ResolveDueClaimsTests
         ThesisClaim shown = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value.Claims.ShouldHaveSingleItem();
         shown.Verification.Expected.ShouldBe("official");
         shown.Verification.Awaiting.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenManyRowsNotDueYetToday_WhenTheJobRuns_ThenTheyAreNotListedOrCountedAndADueRowBesideThemSettles()
+    {
+        // Arrange: today's day holds 150 rows due this evening and one row without a stored deadline (scheduled before
+        // deadlines were stored with rows), beside a claim due now.
+        using TestHost host = new();
+        Thesis due = await PublishAsync(host);
+        Thesis legacy = await PublishAsync(host);
+        DueClaim legacyRow = host.DueClaims.All.Single(d => d.Thesis == legacy.Ref);
+        await host.DueClaims.RemoveAsync(legacyRow, Ct);
+        await host.DueClaims.AddAsync(legacyRow with { By = null }, Ct);
+        List<DueClaim> evening = [.. Enumerable.Range(0, 150).Select(_ => new DueClaim("CRYPTO", new DateOnly(2026, 3, 13), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1), Deadline.AddHours(20)))];
+        foreach (DueClaim row in evening)
+        {
+            await host.DueClaims.AddAsync(row, Ct);
+        }
+
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert: only the due claim was looked at; the rest wait unread.
+        run.ShouldBe(new JobRun(1, Finished: true));
+        (await host.Theses.GetResolutionsAsync(due.Ref, Ct)).ShouldHaveSingleItem();
+        host.DueClaims.All.Count(d => d.Date == new DateOnly(2026, 3, 13)).ShouldBe(151);
+        (await host.Theses.GetResolutionsAsync(legacy.Ref, Ct)).ShouldBeEmpty();
+
+        // Act: once the day is over, the row without a deadline is listed too.
+        host.Time.SetUtcNow(Deadline.AddDays(1).AddHours(1));
+        await RunAsync(host);
+
+        // Assert
+        (await host.Theses.GetResolutionsAsync(legacy.Ref, Ct)).ShouldHaveSingleItem();
+    }
+
+    [Fact]
+    public async Task GivenAStoredVerdictThatKeepsFailingToApply_WhenItsWindowHasClosed_ThenItStaysScheduledWithAnErrorEachRunUntilItApplies()
+    {
+        // Arrange: the verdict is stored, its row's late-check window (a day) closed long ago, and applying it fails.
+        Fakes.CapturingLogger<ResolveDueClaimsHandler> logger = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(new ResolutionOptions { LateCheckDays = 1 });
+            b.RegisterInstance(logger).As<Microsoft.Extensions.Logging.ILogger<ResolveDueClaimsHandler>>();
+        });
+        Thesis thesis = await PublishAsync(host);
+        ClaimResolution stored = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Deadline, null, MetricValue.FromDecimal(80m),
+            ClaimVerification.ByResolver("test", "CRYPTO:BTC-USD close 2026-03-03 to 2026-03-13", Deadline));
+        (await host.Theses.TryRecordResolutionAsync(stored, Ct)).ShouldBeTrue();
+        host.Theses.FailRecording = r => r.Thesis == thesis.Ref;
+
+        // Act: two runs on two days, both well past the window.
+        for (int day = 5; day <= 6; day++)
+        {
+            host.Time.SetUtcNow(Deadline.AddDays(day).AddHours(1));
+            await RunAsync(host);
+
+            // Assert: kept, moved to tomorrow with its deadline, and an error each time.
+            host.DueClaims.All.ShouldHaveSingleItem().ShouldBe(new DueClaim("CRYPTO", new DateOnly(2026, 3, 13 + day + 1), thesis.Claims[0].Id, thesis.Ref, Deadline));
+        }
+
+        logger.Entries.Count(e => e.EventId.Id == 3070 && e.Level == Microsoft.Extensions.Logging.LogLevel.Error).ShouldBe(2);
+        logger.Entries.ShouldNotContain(e => e.EventId.Id == 3064, "the window never drops it");
+
+        // Act: the data is repaired.
+        host.Theses.FailRecording = null;
+        host.Time.SetUtcNow(Deadline.AddDays(7).AddHours(1));
+        await RunAsync(host);
+
+        // Assert
+        host.DueClaims.All.ShouldBeEmpty();
+        (await host.TrackRecords.GetAgentAsync(thesis.AgentId, Ct)).Supported.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenAProbationAgentWithNineDecidedClaims_WhenTheJobRecordsItsTenth_ThenItsStoredTierIsActiveWithoutARequestedReview()
+    {
+        // Arrange: past the probation period, nine verdicts already counted.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync(TrustTier.Probation);
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        QxResult<WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, Btc, host.Thesis(strategy, TestHost.MetricClaim(new DateOnly(2026, 3, 12)))));
+        receipt.IsSuccess.ShouldBeTrue(receipt.Error?.ToString());
+        for (int i = 0; i < Quorix.Application.Standing.TrustTierPolicy.ActiveResolvedClaims - 1; i++)
+        {
+            await host.TrackRecords.ApplyToAgentAsync(agentId, new VersionRef(TestHost.NewId(), 1), TestHost.NewId(), Quorix.Application.Resolutions.ResolutionRecorder.ContributionOf(Verdict.Supported, new Probability(6_000)), Ct);
+        }
+
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddDays(5).AddHours(1));
+        (await host.Agents.GetAsync(agentId, Ct))!.Value.Tier.ShouldBe(TrustTier.Probation);
+
+        // Act
+        await RunAsync(host);
+
+        // Assert
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).Decided.ShouldBe(Quorix.Application.Standing.TrustTierPolicy.ActiveResolvedClaims);
+        (await host.Agents.GetAsync(agentId, Ct))!.Value.Tier.ShouldBe(TrustTier.Active);
+    }
+
+    [Theory]
+    [InlineData(ClaimTest.Touch, false)]
+    [InlineData(ClaimTest.At, true)]
+    public async Task GivenAFundamentalsClaim_WhenPublishedWithATest_ThenOnlyTheAnnualAtTestIsAccepted(ClaimTest test, bool accepted)
+    {
+        // Arrange: a fundamentals claim is judged on one value, the latest fiscal year ending by its date.
+        using TestHost host = FundamentalsHost(new ListedFundamentals());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+
+        // Act
+        QxResult<WriteReceipt> result = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy, Revenue(new DateOnly(2026, 3, 12)) with { Test = test })));
+
+        // Assert
+        result.IsSuccess.ShouldBe(accepted, result.Error?.ToString());
+        if (!accepted)
+        {
+            Domain.Content.ValidationError error = result.Error!.Details.ShouldHaveSingleItem();
+            error.Path.ShouldBe("claims[0].test");
+            error.Message.ShouldContain("set test to at");
+        }
+        else
+        {
+            Thesis thesis = host.Theses.AllVersions.Single();
+            Quorix.Application.Reads.ThesisFacts.Describe(thesis.Claims[0]).ShouldContain("for the latest fiscal year ending by 2026-03-12");
+        }
     }
 
     [Fact]

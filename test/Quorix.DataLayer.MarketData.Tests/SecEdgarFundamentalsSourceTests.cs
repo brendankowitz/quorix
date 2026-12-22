@@ -175,7 +175,7 @@ public sealed class SecEdgarFundamentalsSourceTests
     public void GivenAShort52WeekYearAfterTheLatestTenK_WhenTheWatermarkIsSet_ThenItStopsBeforeTheShortestYearCouldEnd()
     {
         // Arrange: the latest year ends 2025-12-31; a following 350-day year (accepted as a year) ends 2026-12-16.
-        DateTimeOffset completeThrough = SecEdgarFundamentalsSource.CompleteThrough(new DateOnly(2025, 12, 31));
+        DateTimeOffset completeThrough = EdgarAnnualResults.CompleteThrough(new DateOnly(2025, 12, 31));
         DateOnly start = new(2026, 1, 1);
         DateOnly shortestEnd = start.AddDays(SecEdgarFundamentalsSource.MinYearDays);
 
@@ -371,7 +371,7 @@ public sealed class SecEdgarFundamentalsSourceTests
         FundamentalsReading reading = (await ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, deadline, Ct)).ShouldNotBeNull();
 
         // Assert: pending (the watermark is before the deadline), never FY2024's value.
-        reading.CompleteThrough.ShouldBe(SecEdgarFundamentalsSource.CompleteThrough(new DateOnly(2024, 12, 31)));
+        reading.CompleteThrough.ShouldBe(EdgarAnnualResults.CompleteThrough(new DateOnly(2024, 12, 31)));
         reading.CompleteThrough.ShouldBeLessThan(new DateTimeOffset(deadline.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero));
     }
 
@@ -391,7 +391,7 @@ public sealed class SecEdgarFundamentalsSourceTests
 
         // Assert
         reading.Point.ShouldNotBeNull().FiscalYearEnd.ShouldBe(new DateOnly(2024, 12, 31));
-        reading.CompleteThrough.ShouldBe(SecEdgarFundamentalsSource.CompleteThrough(new DateOnly(2025, 12, 31)));
+        reading.CompleteThrough.ShouldBe(EdgarAnnualResults.CompleteThrough(new DateOnly(2025, 12, 31)));
     }
 
     [Fact]
@@ -430,19 +430,19 @@ public sealed class SecEdgarFundamentalsSourceTests
 
         // Assert: otherwise FY2025 is missing, so the claim waits rather than settle on FY2024.
         reading.Point.ShouldNotBeNull().FiscalYearEnd.ShouldBe(decides ? new DateOnly(2025, 12, 31) : new DateOnly(2024, 12, 31));
-        reading.CompleteThrough.ShouldBe(SecEdgarFundamentalsSource.CompleteThrough(decides ? new DateOnly(2025, 12, 31) : new DateOnly(2024, 12, 31)));
+        reading.CompleteThrough.ShouldBe(EdgarAnnualResults.CompleteThrough(decides ? new DateOnly(2025, 12, 31) : new DateOnly(2024, 12, 31)));
     }
 
     [Theory]
     [InlineData("2026-02-05", "2026-02-05T05:00:00Z")]
     [InlineData("2026-02-09", "2026-02-09T05:00:00Z")]
-    [InlineData("", "2026-02-09T05:00:00Z")]
+    [InlineData("", null)]
     [InlineData("2025-11-30", "2025-12-31T00:00:00Z")]
-    public async Task GivenAResultsReleaseFiledAfterTheDayItWasMade_WhenRead_ThenTheResultIsPublicFromTheStartOfItsReportDate(string reportDate, string publicAt)
+    public async Task GivenAResultsReleaseFiledAfterTheDayItWasMade_WhenRead_ThenTheResultIsPublicFromTheStartOfItsReportDate(string reportDate, string? publicAt)
     {
         // Arrange: FY2025's release was furnished on an 8-K filed and accepted on 9 February 2026, after the market
-        // closed; its report date (the earliest event) is the day of the release. Without one, the filing date stands
-        // in; one before the year ended counts from the year's end.
+        // closed; its report date (the earliest event) is the day of the release. Without one, the day is unknown and the
+        // result is taken as public from the year's end; one before the year ended counts from the year's end.
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
             {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [
               {"start": "2025-01-01", "end": "2025-12-31", "val": 200, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}}}}}
@@ -460,7 +460,56 @@ public sealed class SecEdgarFundamentalsSourceTests
         FundamentalsReading reading = (await ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 3, 31), Ct)).ShouldNotBeNull();
 
         // Assert
-        reading.Point.ShouldNotBeNull().PublicAt.ShouldBe(DateTimeOffset.Parse(publicAt, System.Globalization.CultureInfo.InvariantCulture));
+        reading.Point.ShouldNotBeNull().PublicAt.ShouldBe(publicAt is null ? null : DateTimeOffset.Parse(publicAt, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Theory]
+    [InlineData("2026-02-20T14:46:32.000Z", "2026-02-20T18:02:11.000Z", "fy25", 200)]
+    [InlineData("2026-02-20T18:02:11.000Z", "2026-02-20T14:46:32.000Z", "fy25a", 210)]
+    public async Task GivenAnAmendmentFiledTheSameDay_WhenRead_ThenTheFilingAcceptedFirstDecidesWhateverItsConcept(string original, string amendment, string accession, int value)
+    {
+        // Arrange: the amendment uses the higher-priority revenue concept; only EDGAR's acceptance times order the two.
+        FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
+            {"facts": {"us-gaap": {
+              "Revenues": {"units": {"USD": [
+                {"start": "2025-01-01", "end": "2025-12-31", "val": 200, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}},
+              "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [
+                {"start": "2025-01-01", "end": "2025-12-31", "val": 210, "accn": "fy25a", "fp": "FY", "form": "10-K/A", "filed": "2026-02-20"}]}}}}}
+            """).Serve(KoSubmissionsPath, $$$$"""
+            {"filings": {"recent": {
+              "accessionNumber": ["fy25a", "fy25"],
+              "filingDate": ["2026-02-20", "2026-02-20"],
+              "reportDate": ["2025-12-31", "2025-12-31"],
+              "acceptanceDateTime": ["{{{{amendment}}}}", "{{{{original}}}}"],
+              "form": ["10-K/A", "10-K"],
+              "items": ["", ""]}}}
+            """);
+
+        // Act
+        FundamentalsReading reading = (await ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 3, 31), Ct)).ShouldNotBeNull();
+
+        // Assert
+        FundamentalsPoint point = reading.Point.ShouldNotBeNull();
+        point.Value.ShouldBe(MetricValue.FromDecimal(value));
+        point.Reference!.ShouldStartWith($"EDGAR {accession} ");
+    }
+
+    [Fact]
+    public async Task GivenAnAmendmentFiledTheSameDayAndNoSubmissionsList_WhenRead_ThenTheClaimWaits()
+    {
+        // Arrange: without acceptance times the order of the two filings is unknown.
+        FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
+            {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+              {"start": "2025-01-01", "end": "2025-12-31", "val": 200, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"},
+              {"start": "2025-01-01", "end": "2025-12-31", "val": 210, "accn": "fy25a", "fp": "FY", "form": "10-K/A", "filed": "2026-02-20"}]}}}}}
+            """);
+
+        // Act
+        FundamentalsReading reading = (await ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 3, 31), Ct)).ShouldNotBeNull();
+
+        // Assert
+        reading.Point.ShouldBeNull();
+        reading.CompleteThrough.ShouldBe(DateTimeOffset.MinValue);
     }
 
     [Fact]

@@ -65,7 +65,7 @@ public sealed class InMemoryStorageModuleTests
         Stores.InMemoryDueClaimStore store = new(new InMemoryDatabase());
 
         // Act
-        Func<Task> read = () => store.ListAsync("NYSE", new DateOnly(2026, 1, 2), 10, "%%not-a-token%%", TestContext.Current.CancellationToken);
+        Func<Task> read = () => store.ListAsync("NYSE", new DateOnly(2026, 1, 2), DateTimeOffset.MaxValue, 10, "%%not-a-token%%", TestContext.Current.CancellationToken);
 
         // Assert
         (await read.ShouldThrowAsync<ArgumentException>()).Message.ShouldContain("continuation token");

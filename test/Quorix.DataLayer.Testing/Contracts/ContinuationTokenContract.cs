@@ -90,8 +90,8 @@ public abstract class ContinuationTokenContract(IStorageFactory factory) : Stora
         }
 
         await AssertBoundAsync(
-            t => Storage.Due.ListAsync(market, day, 1, t, Ct),
-            t => Storage.Due.ListAsync(market, day.AddDays(1), 1, t, Ct));
+            t => Storage.Due.ListAsync(market, day, DateTimeOffset.MaxValue, 1, t, Ct),
+            t => Storage.Due.ListAsync(market, day.AddDays(1), DateTimeOffset.MaxValue, 1, t, Ct));
     }
 
     [Fact]

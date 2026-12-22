@@ -48,7 +48,7 @@ public sealed class ClaimResolutionService(MarketRegistry registry)
                     continue;
                 }
 
-                if (resolver.OfficialSourceFor(item.Instrument, item.Claim.Metric) is null)
+                if (resolver.OfficialSourceFor(item.Instrument, item.Claim) is null)
                 {
                     outcomes.Add(ClaimOutcome.Unavailable(item.Claim.Id, item.Thesis, item.Claim.IsText
                         ? "A text claim is decided by a jury, not a resolver."

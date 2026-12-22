@@ -38,6 +38,16 @@ public sealed record DueClaim(string Market, DateOnly Date, QxId ClaimId, Versio
     /// </summary>
     public string Key => BindsIssuer ? ClaimId + BindSuffix : ClaimId.ToString();
 
+    /// <summary>
+    /// Whether the row is due by <paramref name="at"/>, as <see cref="IDueClaimStore.ListAsync"/> lists it: every row of a
+    /// day that has ended, and on a later day a row whose <see cref="By"/> has passed.
+    /// </summary>
+    public bool IsDueBy(DateTimeOffset at) => DayEnded(Date, at) || By <= at;
+
+    /// <summary>Whether <paramref name="day"/> (UTC) ended at or before <paramref name="at"/>.</summary>
+    public static bool DayEnded(DateOnly day, DateTimeOffset at) =>
+        new DateTimeOffset(day.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero) <= at;
+
     /// <summary>The same claim scheduled on <paramref name="day"/> instead, keeping its deadline.</summary>
     public DueClaim MovedTo(DateOnly day) => this with { Date = day, By = Deadline };
 }

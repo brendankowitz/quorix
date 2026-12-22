@@ -6,6 +6,7 @@ using Quorix.Application.Markets;
 using Quorix.Domain.Content;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Markets;
 
 namespace Quorix.Application.Content;
 
@@ -68,6 +69,12 @@ public static class ThesisBuilder
             if (!string.IsNullOrEmpty(metric) && !deadlines.TryCheckMetric(instrument, metric, out string? metricRefusal))
             {
                 errors.Add(new ValidationError($"claims[{i}].metric", metricRefusal));
+            }
+            else if (input.Test == ClaimTest.Touch && FundamentalsMetrics.All.Contains(metric, StringComparer.Ordinal))
+            {
+                errors.Add(new ValidationError(
+                    $"claims[{i}].test",
+                    "A fundamentals claim is judged on one value, the latest fiscal year ending by its date, so it has no touch test; set test to at."));
             }
 
             if (!deadlines.TryGetDeadline(instrument, input.By, out DateTimeOffset deadline, out string? refusal))

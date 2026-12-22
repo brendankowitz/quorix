@@ -32,8 +32,8 @@ internal sealed class FakeDueClaimStore : IDueClaimStore
         }
     }
 
-    public Task<Page<DueClaim>> ListAsync(string market, DateOnly day, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<DueClaim>([.. All.Where(d => d.Market == market && d.Date == day)], null));
+    public Task<Page<DueClaim>> ListAsync(string market, DateOnly day, DateTimeOffset dueBy, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        Task.FromResult(new Page<DueClaim>([.. All.Where(d => d.Market == market && d.Date == day && d.IsDueBy(dueBy))], null));
 
     public Task RemoveAsync(DueClaim due, CancellationToken cancellationToken)
     {

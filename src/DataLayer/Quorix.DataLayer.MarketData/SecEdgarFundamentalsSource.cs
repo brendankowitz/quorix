@@ -5,7 +5,6 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using Quorix.Domain.Nodes;
-using Quorix.Domain.Units;
 using Quorix.Markets;
 
 namespace Quorix.DataLayer.MarketData;
@@ -17,35 +16,20 @@ namespace Quorix.DataLayer.MarketData;
 /// <remarks>
 /// <para>
 /// <b>Which value.</b> For each metric the source reads the us-gaap concepts below, in priority order, in the metric's
-/// unit (USD; USD per share for earnings per share). A fiscal year is an annual (<c>fp</c> FY) fact from a 10-K or 10-K/A
-/// (never a 10-KT transition report) whose
-/// period runs <see cref="MinYearDays"/> to <see cref="MaxYearDays"/> days from its start to its end; each 10-K also
-/// repeats earlier years, so for each period end the fact from the earliest filing is the one used, whichever concept
-/// it was reported under. Concept priority only breaks a tie between facts of the same filing (a company that moved
-/// revenue to the ASC 606 concept in 2018 keeps its earlier years' first-reported values).
+/// unit (USD; USD per share for earnings per share). A claim's value is its fiscal year's as first reported in a 10-K
+/// (or 10-K/A), so a later restatement never changes a verdict. The year, the filing that decides it and how far the
+/// years are known follow one rule: a result is official only when the filing history is unambiguous, and otherwise
+/// the claim stays pending (<see cref="EdgarAnnualResults"/>). A value outside the range a metric can hold is a
+/// <see cref="MarketDataException"/>, not a missing year.
 /// </para>
 /// <para>
-/// <b>Watermark.</b> Once a 10-K reports the fiscal year ending E, the next fiscal year read as one starts on E + 1 and
-/// ends at least <see cref="MinYearDays"/> days after its start, so no unreported year can end before
-/// E + 1 + <see cref="MinYearDays"/>. Every fiscal year ending before that day is reported, and the watermark is the
-/// end of the day before it (UTC). Years must follow one another: two reported years more than
-/// <see cref="MaxYearDays"/> days apart have an unreported year between them, so the watermark stops at the earlier
-/// one and a claim whose deadline falls after it waits rather than settle on an older year. A company with a known
-/// metric but no 10-K year by the deadline yet has a reading with no point and no watermark, so its claims wait. A
-/// company that shortens its fiscal year (a transition period) files a period shorter than <see cref="MinYearDays"/>,
-/// which is never read as a fiscal year, so its claims across the change wait too. A value outside the range a metric
-/// can hold is a <see cref="MarketDataException"/>, not a missing year.
-/// </para>
-/// <para>
-/// <b>When a result was public.</b> A year's result is public from the earliest of its 10-K's acceptance and the
-/// first results announcement (an 8-K with item 2.02) accepted after the year ended, taken at its acceptance or from
-/// the start (US Eastern) of its report date, whichever is earlier, all from the company's submissions list. Press
+/// <b>When a result was public.</b> From the company's submissions list: the earliest of its 10-K's acceptance and
+/// every results announcement (an 8-K with item 2.02) accepted after the year ended, each taken at its acceptance or
+/// from the start (US Eastern) of its report date, whichever is earlier (<see cref="Submissions.PublicAt"/>). Press
 /// releases precede the 10-K by weeks and companies furnish them under item 2.02; an 8-K's report date is the date of
-/// the earliest event it reports, so a release filed days late still counts from the day it was made, and a date
-/// earlier than the release only makes the result public sooner, never later. A release never furnished to the SEC is
-/// not seen. When the list does not reach
-/// back to the year's end, or does not name the 10-K, the date is unknown and the result is taken as public from the
-/// year's end (<see cref="FundamentalsPoint.PublicFrom"/>), so it is never scored on a thesis accepted after it.
+/// the earliest event it reports, so a release filed days late still counts from the day it was made. A release never
+/// furnished to the SEC is not seen. Where the date cannot be known, the result is taken as public from the year's end
+/// (<see cref="FundamentalsPoint.PublicFrom"/>), so it is never scored on a thesis accepted after it.
 /// </para>
 /// <para>
 /// <b>Identity.</b> The ticker map names each company's exchange (<c>company_tickers_exchange.json</c>); an instrument
@@ -64,7 +48,7 @@ namespace Quorix.DataLayer.MarketData;
 /// </remarks>
 public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
 {
-    /// <summary>The fewest days from a fiscal year's start to its end for it to be read as a year.</summary>
+    /// <summary>The fewest days from a fiscal year's start to its end for it to be read as a year (52/53-week years are 363 or 370).</summary>
     public const int MinYearDays = 349;
 
     /// <summary>The most days from a fiscal year's start to its end for it to be read as a year.</summary>
@@ -156,26 +140,8 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
             return null;
         }
 
-        List<AnnualPoint> years = AnnualPoints(facts, wanted.Unit, wanted.Concepts);
-        int decidingAt = years.FindLastIndex(y => y.Point.FiscalYearEnd <= deadline);
-        if (decidingAt < 0)
-        {
-            // No year by the deadline reported yet (or only years after it, with an unknown gap before them).
-            return new FundamentalsReading(null, DateTimeOffset.MinValue);
-        }
-
-        // The watermark runs only as far as the years follow one another from the deciding year.
-        int runEnd = decidingAt;
-        while (runEnd + 1 < years.Count && years[runEnd + 1].Point.FiscalYearEnd.DayNumber - years[runEnd].Point.FiscalYearEnd.DayNumber <= MaxYearDays)
-        {
-            runEnd++;
-        }
-
-        AnnualPoint deciding = years[decidingAt];
         Submissions filings = await _submissions.GetAsync(cik, () => LoadSubmissionsAsync(cik, cancellationToken));
-        return new FundamentalsReading(
-            deciding.Point with { PublicAt = filings.PublicAt(deciding.Point.FiscalYearEnd, deciding.Accession) },
-            CompleteThrough(years[runEnd].Point.FiscalYearEnd));
+        return EdgarAnnualResults.Read(facts, wanted.Unit, wanted.Concepts, filings, deadline);
     }
 
     /// <summary>The issuer id of a CIK: <c>CIK</c> and ten digits.</summary>
@@ -190,57 +156,8 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
             && cik > 0;
     }
 
-    /// <summary>The end of the last day on which no fiscal year after the one ending <paramref name="latest"/> can end.</summary>
-    internal static DateTimeOffset CompleteThrough(DateOnly latest) =>
-        new DateTimeOffset(latest.AddDays(1 + MinYearDays).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddTicks(-1);
-
     // EDGAR writes share classes with a hyphen (BRK-B); exchanges often use a dot.
     internal static string EdgarTicker(string symbol) => symbol.Replace('.', '-').ToUpperInvariant();
-
-    // One point per fiscal year end: the fact from the earliest 10-K that reported it, under any of the metric's
-    // concepts; the concepts' priority order breaks a tie within one filing. A value the metric cannot hold is malformed
-    // data, not a missing year: it fails the read rather than let an earlier year decide.
-    internal static List<AnnualPoint> AnnualPoints(CompanyFacts facts, string unit, string[] concepts)
-    {
-        Dictionary<DateOnly, (Fact Fact, int Priority, string Concept)> first = [];
-        for (int priority = 0; priority < concepts.Length; priority++)
-        {
-            if (!facts.Concepts.TryGetValue((concepts[priority], unit), out IReadOnlyList<Fact>? reported))
-            {
-                continue;
-            }
-
-            foreach (Fact fact in reported.Where(IsAnnual))
-            {
-                if (!first.TryGetValue(fact.End, out (Fact Fact, int Priority, string Concept) earlier)
-                    || fact.Filed < earlier.Fact.Filed
-                    || (fact.Filed == earlier.Fact.Filed && priority < earlier.Priority))
-                {
-                    first[fact.End] = (fact, priority, concepts[priority]);
-                }
-            }
-        }
-
-        List<AnnualPoint> points = [];
-        foreach ((DateOnly end, (Fact fact, _, string concept)) in first)
-        {
-            if (!MetricValue.TryFromDecimal(fact.Value, out MetricValue value))
-            {
-                throw new MarketDataException($"EDGAR's us-gaap:{concept} for the fiscal year ended {end:yyyy-MM-dd} ({fact.Accession}) is outside the range a metric holds.");
-            }
-
-            points.Add(new AnnualPoint(new FundamentalsPoint(end, value, $"EDGAR {fact.Accession} us-gaap:{concept} {fact.Form} fiscal year ended {end:yyyy-MM-dd}"), fact.Accession));
-        }
-
-        return [.. points.OrderBy(p => p.Point.FiscalYearEnd)];
-    }
-
-    private static bool IsAnnual(Fact fact) =>
-        // An annual report or its amendment; a transition report (10-KT, 10-KT/A) covers a period that is not a fiscal year.
-        fact.Form is "10-K" or "10-K/A"
-        && fact.FiscalPeriod == "FY"
-        && fact.Start is { } start
-        && fact.End.DayNumber - start.DayNumber is >= MinYearDays and <= MaxYearDays;
 
     private async Task<IReadOnlyDictionary<(string Exchange, string Ticker), int>> LoadTickersAsync(CancellationToken cancellationToken)
     {
@@ -364,13 +281,15 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
                 if (forms[i].GetString() is "8-K" or "8-K/A" && (items[i].GetString() ?? string.Empty).Split(',').Contains("2.02"))
                 {
                     // An 8-K's report date is its cover's "date of earliest event reported": for item 2.02 the day the
-                    // results were released, which can be days before the filing. Absent, the filing date stands in.
-                    DateOnly eventDay = reported[i].GetString() is { Length: > 0 } text ? DateOnly.ParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture) : day;
-                    announcements.Add(new Announcement(at, StartOfEasternDay(eventDay)));
+                    // results were released, which can be days before the filing. Absent, the day is unknown.
+                    DateTimeOffset? eventDay = reported[i].GetString() is { Length: > 0 } text
+                        ? StartOfEasternDay(DateOnly.ParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture))
+                        : null;
+                    announcements.Add(new Announcement(at, eventDay));
                 }
             }
 
-            return new Submissions(earliest, byAccession, [.. announcements.OrderBy(a => a.Accepted)]);
+            return new Submissions(earliest, byAccession, announcements);
         }
     }
 
@@ -429,26 +348,26 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
     /// <summary>A company's facts for the concepts the metrics read, keyed by concept and unit.</summary>
     internal sealed record CompanyFacts(IReadOnlyDictionary<(string Concept, string Unit), IReadOnlyList<Fact>> Concepts);
 
-    /// <summary>A fiscal year's value with the accession of the 10-K that first reported it.</summary>
-    internal sealed record AnnualPoint(FundamentalsPoint Point, string Accession);
-
-    /// <summary>A results announcement (8-K item 2.02): when it was accepted, and the start of its event day (US Eastern).</summary>
-    internal sealed record Announcement(DateTimeOffset Accepted, DateTimeOffset EventDay);
+    /// <summary>A results announcement (8-K item 2.02): when it was accepted, and the start of its event day (US Eastern), or null when it has no report date.</summary>
+    internal sealed record Announcement(DateTimeOffset Accepted, DateTimeOffset? EventDay);
 
     /// <summary>A company's recent filings: when each was accepted, and when each results announcement was.</summary>
     /// <param name="Earliest">The filing date of the oldest filing listed, or null when none is.</param>
     /// <param name="Accepted">Each listed filing's acceptance time, by accession number.</param>
-    /// <param name="Announcements">The results announcements (8-K item 2.02), earliest accepted first.</param>
+    /// <param name="Announcements">The results announcements (8-K item 2.02), in any order.</param>
     internal sealed record Submissions(DateOnly? Earliest, IReadOnlyDictionary<string, DateTimeOffset> Accepted, IReadOnlyList<Announcement> Announcements)
     {
         public static Submissions None { get; } = new(null, new Dictionary<string, DateTimeOffset>(), []);
 
         /// <summary>
         /// When the result of the year ending <paramref name="yearEnd"/>, first reported in the 10-K
-        /// <paramref name="accession"/>, became public: the earliest of that 10-K's acceptance, and the first results
-        /// announcement accepted after the year ended, at its acceptance or from the start of its event day (US
-        /// Eastern), whichever came first, but never before the year's end. Null when the list does not reach back
-        /// past the year's end or does not name the 10-K: an announcement may be missing from it.
+        /// <paramref name="accession"/>, became public: the earliest of that 10-K's acceptance and every results
+        /// announcement accepted after the year ended, each at its acceptance or from the start of its event day (US
+        /// Eastern), whichever came first, but never before the year's end. Null (public from the year's end) when the
+        /// list does not reach back past the year's end or does not name the 10-K, as an announcement may be missing
+        /// from it, and when an announcement accepted after the year ended and no later than the 10-K has no report
+        /// date, as it may have been made any day before it was filed. An announcement first filed after the 10-K
+        /// without a report date is not counted: that is an accepted limit.
         /// </summary>
         public DateTimeOffset? PublicAt(DateOnly yearEnd, string accession)
         {
@@ -459,10 +378,20 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
 
             DateTimeOffset yearEnded = new(yearEnd.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
             DateTimeOffset afterYearEnd = yearEnded.AddDays(1);
-            DateTimeOffset announced = Announcements.FirstOrDefault(a => a.Accepted >= afterYearEnd) is { } first
-                ? Max(Min(first.Accepted, first.EventDay), yearEnded)
-                : DateTimeOffset.MaxValue;
-            return Min(announced, tenK);
+            DateTimeOffset publicAt = tenK;
+            foreach (Announcement announcement in Announcements.Where(a => a.Accepted >= afterYearEnd))
+            {
+                if (announcement.EventDay is { } eventDay)
+                {
+                    publicAt = Min(publicAt, Max(Min(announcement.Accepted, eventDay), yearEnded));
+                }
+                else if (announcement.Accepted <= tenK)
+                {
+                    return null;
+                }
+            }
+
+            return publicAt;
         }
     }
 
