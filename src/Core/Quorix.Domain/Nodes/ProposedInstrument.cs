@@ -41,12 +41,4 @@ public sealed record ProposedInstrument(
     /// <summary>This listing as a node.</summary>
     [JsonIgnore]
     public NodeRef Node => new(NodeType.Instrument, Id);
-
-    /// <summary>
-    /// True for a security symbol a proposal may use: letters and digits with single dots between them. One separator
-    /// only, so <c>BRK.B</c>, <c>BRK-B</c> and <c>BRK/B</c> cannot be listed as three instruments.
-    /// </summary>
-    public static bool IsSecuritySymbol(string? symbol) =>
-        symbol is { Length: > 0 and <= SecuritySymbolMaxLength }
-        && symbol.Split('.').All(part => part.Length > 0 && part.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c)));
 }

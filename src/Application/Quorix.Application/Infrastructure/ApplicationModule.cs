@@ -45,7 +45,8 @@ namespace Quorix.Application.Infrastructure;
 /// <item><see cref="RetrospectiveGateBehavior{TRequest,TResponse}"/>: overdue retrospectives block theses.</item>
 /// <item><see cref="QuotaBehavior{TRequest,TResponse}"/>: last, so requests refused by an earlier behavior
 /// cost nothing. A request the handler itself then refuses (unknown target, version conflict) has already
-/// used its unit: the quota store cannot give one back, and charging also limits probing.</item>
+/// used its unit: the quota store cannot give one back, and charging also limits probing. Proposing an instrument charges
+/// in its handler instead (<see cref="QuotaCharger"/>), so a proposal that lists nothing costs nothing.</item>
 /// </list>
 /// Each behavior is constrained to <c>IRequest&lt;TResponse&gt;</c> plus its marker interface, so it
 /// applies only to the requests that opt in and runs once per request.
@@ -114,6 +115,7 @@ public sealed class ApplicationModule : Module
             .SingleInstance();
 
         builder.RegisterType<StandingReader>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<QuotaCharger>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<EnforcementService>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<WriteSafetyContext>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<WriteCommitter>().AsSelf().InstancePerLifetimeScope();

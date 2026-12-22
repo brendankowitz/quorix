@@ -56,13 +56,13 @@ internal static class ViewEndpoints
     }
 
     /// <summary>
-    /// True for an identifier the contract allows: 1-64 characters from <c>A-Z a-z 0-9 . _ - / :</c>,
+    /// True for an identifier the contract allows: 1-64 characters from <c>A-Z a-z 0-9 . _ - / : &amp;</c>,
     /// starting with a letter or digit. Anything else is answered 404 without a lookup.
     /// </summary>
     public static bool IsIdentifier(string? value) =>
         value is { Length: > 0 and <= MaxIdentifierLength }
         && char.IsAsciiLetterOrDigit(value[0])
-        && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '/' or ':');
+        && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '/' or ':' or '&');
 
     private static RouteHandlerBuilder Describe<TView>(RouteHandlerBuilder route, string name, string summary) =>
         route.WithName(name)

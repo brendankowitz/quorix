@@ -101,6 +101,9 @@ public sealed class FaultyInstrumentStore(IInstrumentStore inner) : IInstrumentS
 
     public bool FailAfterAdd { get; set; }
 
+    /// <summary>The next read misses a listing, as one just before a rival's insert does.</summary>
+    public bool HideNextRead { get; set; }
+
     public async Task<ProposedInstrument> AddAsync(ProposedInstrument instrument, CancellationToken cancellationToken)
     {
         if (FailBeforeAdd)
@@ -119,7 +122,12 @@ public sealed class FaultyInstrumentStore(IInstrumentStore inner) : IInstrumentS
         return stored;
     }
 
-    public Task<ProposedInstrument?> GetAsync(InstrumentRef instrument, CancellationToken cancellationToken) => inner.GetAsync(instrument, cancellationToken);
+    public Task<ProposedInstrument?> GetAsync(InstrumentRef instrument, CancellationToken cancellationToken)
+    {
+        bool hide = HideNextRead;
+        HideNextRead = false;
+        return hide ? Task.FromResult<ProposedInstrument?>(null) : inner.GetAsync(instrument, cancellationToken);
+    }
 
     public Task<ProposedInstrument?> GetByIdAsync(QxId id, CancellationToken cancellationToken) => inner.GetByIdAsync(id, cancellationToken);
 

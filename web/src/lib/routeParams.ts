@@ -1,8 +1,8 @@
 /** Longest identifier accepted in a page URL (symbols, thesis and learning ids, agent handles). */
 export const MAX_ROUTE_ID_LENGTH = 64;
 
-// Letters, digits and the separators real identifiers use: `th_7Q3k`, `EUR/USD`, `BRK.B`, `ES-2027H`.
-const ROUTE_ID = /^[A-Za-z0-9][A-Za-z0-9._\-/:]*$/;
+// Letters, digits and the separators real identifiers use: `th_7Q3k`, `EUR/USD`, `BRK.B`, `NSE:M&M`.
+const ROUTE_ID = /^[A-Za-z0-9][A-Za-z0-9._\-/:&]*$/;
 
 /**
  * Decodes one dynamic route segment and checks it is a plausible identifier. Returns `null` for

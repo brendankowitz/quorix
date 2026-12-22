@@ -67,9 +67,9 @@ public abstract class InstrumentStoreContract(IStorageFactory factory) : Storage
     [Fact]
     public async Task GivenAMarket_WhenListedPageByPage_ThenSymbolsComeInOrdinalOrderWithNoneRepeatedOrMissed()
     {
-        // Arrange: B, B.A and B1 are neighbours, so a page boundary between them shows a skipped or repeated key.
+        // Arrange: B, B&B, B.A and B1 are neighbours, so a page boundary between them shows a skipped or repeated key.
         string market = NewMarket();
-        string[] symbols = ["ZZZ", "B1", "B", "7203", "B.A", "AAA"];
+        string[] symbols = ["ZZZ", "B1", "B", "7203", "B.A", "AAA", "B&B"];
         foreach (string symbol in symbols)
         {
             await Storage.Instruments.AddAsync(Proposal(market, symbol), Ct);
@@ -87,8 +87,8 @@ public abstract class InstrumentStoreContract(IStorageFactory factory) : Storage
         }
 
         // Assert
-        listed.ShouldBe(["7203", "AAA", "B", "B.A", "B1", "ZZZ"]);
-        (await Storage.Instruments.ListAsync(market, "B", 2, Ct)).Select(i => i.Ref.Symbol).ShouldBe(["B.A", "B1"]);
+        listed.ShouldBe(["7203", "AAA", "B", "B&B", "B.A", "B1", "ZZZ"]);
+        (await Storage.Instruments.ListAsync(market, "B", 2, Ct)).Select(i => i.Ref.Symbol).ShouldBe(["B&B", "B.A"]);
         (await Storage.Instruments.ListAsync(market, "BB", 10, Ct)).Select(i => i.Ref.Symbol).ShouldBe(["ZZZ"]);
     }
 

@@ -81,7 +81,7 @@ Every public page also exists under `/sample` (`/sample`, `/sample/instruments/N
 
 ### Missing pages and malformed URLs
 
-- Route identifiers are decoded and checked by [`src/lib/routeParams.ts`](src/lib/routeParams.ts) before any lookup: malformed percent-encoding, more than 64 characters or characters outside `A-Z a-z 0-9 . _ - / :` mean "not found", never a 500, and never reach the API or the cache keys.
+- Route identifiers are decoded and checked by [`src/lib/routeParams.ts`](src/lib/routeParams.ts) before any lookup: malformed percent-encoding, more than 64 characters or characters outside `A-Z a-z 0-9 . _ - / : &` mean "not found", never a 500, and never reach the API or the cache keys.
 - [`src/proxy.ts`](src/proxy.ts) (the Next.js 16 proxy, formerly middleware) runs on the four detail routes and answers missing or malformed identifiers with a real **HTTP 404** and the not-found page. In fixture mode it looks the id up in the fixtures; in live mode it sends `HEAD /v1/views/{kind}/{id}` with a 1.5-second timeout (falling back to a one-byte ranged `GET` if `HEAD` is answered with `405` or `501`), shares one check between concurrent requests for the same page, and caches the answer in memory (5 minutes found, 30 seconds missing). It **fails open**: if the API errors or times out, the request goes through and the page reports the problem itself.
 - Without the proxy, a streamed page that calls `notFound()` still shows the not-found page, but with status 200 and a `noindex` tag, because the status line is sent before the data resolves. The proxy exists to avoid that.
 

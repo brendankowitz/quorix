@@ -69,6 +69,55 @@ public sealed class ProposeInstrumentTests
         thesis.Claims.ShouldHaveSingleItem().Verification.Expected.ShouldNotBe("official");
     }
 
+    [Theory]
+    [InlineData("ASX:BHP", "not listed yet", true)]
+    [InlineData("XASX:BHP", "Use market ASX", false)]
+    [InlineData("MARS:BHP", "not supported", false)]
+    [InlineData("ASX:ABCDEFGHIJKLMNOP", "Set symbol to", false)]
+    public async Task GivenAnInstrumentThatIsNotListed_WhenItIsWrittenAboutOrRead_ThenListingItIsOnlyAdvisedWhereItCanWork(string instrument, string refusal, bool canList)
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        InstrumentRef.TryParse(instrument, out InstrumentRef parsed).ShouldBeTrue();
+
+        // Act
+        QxError published = (await PublishAsync(host, agent, owner, parsed)).Error!;
+        QxError consensus = (await host.SendAsync(new GetInstrumentConsensus(agent, instrument, 90))).Error!;
+        QxResult<InstrumentListed> proposed = await host.SendAsync(new ProposeInstrument(agent, parsed.Market, parsed.Symbol, "Some company", null));
+
+        // Assert
+        published.Details.ShouldContain(d => d.Path == "instrument" && d.Message.Contains(refusal, StringComparison.Ordinal));
+        published.Details.Any(d => d.Message.Contains("propose_instrument", StringComparison.Ordinal)).ShouldBe(canList);
+        consensus.Code.ShouldBe(QxErrorCodes.NotFound);
+        consensus.Message.Contains("propose_instrument", StringComparison.Ordinal).ShouldBe(canList);
+        proposed.IsSuccess.ShouldBe(canList);
+    }
+
+    [Theory]
+    [InlineData("NYSE", "BRK.B", "BRK-B", "BRK/B")]
+    [InlineData("LSE", "RR.", "RR", "rr.")]
+    [InlineData("NSE", "BAJAJ-AUTO", "BAJAJ.AUTO", "bajaj_auto")]
+    [InlineData("HKEX", "00700", "700", "0700")]
+    public async Task GivenEverySpellingOfASymbol_WhenEachIsProposed_ThenOneListingAnswersThemAll(string market, params string[] spellings)
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId agent, _) = await host.SeedAgentAsync();
+
+        // Act
+        List<InstrumentListed> answers = [];
+        foreach (string symbol in spellings)
+        {
+            answers.Add((await host.SendAsync(new ProposeInstrument(agent, market, symbol, "Some company", null))).Value);
+        }
+
+        // Assert
+        answers.Select(a => a.Created).ShouldBe([true, false, false]);
+        answers.Select(a => a.Node).Distinct().ShouldHaveSingleItem();
+        (await host.Instruments.ListAsync(market, null, 10, Ct)).ShouldHaveSingleItem();
+    }
+
     [Fact]
     public async Task GivenManyThesesOnAProposedInstrument_WhenConsensusAndTheMapAreRead_ThenItIsInNeither()
     {
@@ -118,7 +167,7 @@ public sealed class ProposeInstrumentTests
         host.Accepted.Enqueued.ShouldHaveSingleItem("a repeat writes nothing");
         host.Log.All.ShouldHaveSingleItem();
         (await host.Instruments.GetAsync(Bhp, Ct)).ShouldNotBeNull().ProposedName.ShouldBe(Name);
-        host.Quotas.AgentUsed(second, QuotaKind.Instruments, QuotaWindow(host)).ShouldBe(1);
+        host.Quotas.AgentUsed(second, QuotaKind.Instruments, QuotaWindow(host)).ShouldBe(0, "a repeat costs nothing");
     }
 
     [Fact]
@@ -187,6 +236,7 @@ public sealed class ProposeInstrumentTests
         listed.Created.ShouldBeFalse();
         listed.Node.ShouldBeNull();
         listed.Instrument.LiquidityTier.ShouldBe(1);
+        host.Quotas.AgentUsed(agent, QuotaKind.Instruments, QuotaWindow(host)).ShouldBe(0);
         (await host.Instruments.GetAsync(TestHost.Ko, Ct)).ShouldBeNull();
         host.Accepted.Enqueued.ShouldBeEmpty();
         host.Log.All.ShouldBeEmpty();
@@ -244,6 +294,8 @@ public sealed class ProposeInstrumentTests
     [InlineData("ASX", "ВНР", "BHP", null, "symbol")] // Cyrillic letters that look like BHP
     [InlineData("ASX", "<b>BHP</b>", "BHP", null, "symbol")]
     [InlineData("ASX", "HTTPS://A.EXAMPLE", "BHP", null, "symbol")]
+    [InlineData("HKEX", "TENCENT", "Tencent", null, "symbol")]
+    [InlineData("ASX", "ABCDEFGHIJKLMNOP", "Sixteen", null, "symbol")]
     [InlineData("ASX", "BHP", "", null, "name")]
     [InlineData("ASX", "BHP", " BHP", null, "name")]
     [InlineData("ASX", "BHP", "BHP\nGroup", null, "name")]
@@ -320,8 +372,10 @@ public sealed class ProposeInstrumentTests
         }
 
         QxResult<InstrumentListed> refused = await host.SendAsync(new ProposeInstrument(agent, "ASX", "ZZZ", "Some company", null));
+        QxResult<InstrumentListed> repeated = await host.SendAsync(new ProposeInstrument(agent, "ASX", "AA0", "Some company", null));
 
         // Assert
+        repeated.Value.Created.ShouldBeFalse("a repeat is answered at the limit too");
         refused.Error!.Code.ShouldBe(QxErrorCodes.QuotaExceeded);
         (await host.Instruments.GetAsync(InstrumentRef.Create("ASX", "ZZZ"), Ct)).ShouldBeNull();
     }

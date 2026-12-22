@@ -7,7 +7,8 @@ namespace Quorix.Domain.Nodes;
 
 /// <summary>
 /// An instrument key, <c>market:symbol</c>, for example <c>NYSE:KO</c> or <c>CRYPTO:BTC-USD</c>.
-/// Both parts are upper case; parsing upper-cases its input. Under a blockchain's code (<see cref="TokenChains"/>) the
+/// Both parts are upper case; parsing upper-cases its input and puts the symbol in its market's one spelling
+/// (<see cref="VenueSymbols"/>), so two spellings of one symbol are one key. Under a blockchain's code (<see cref="TokenChains"/>) the
 /// symbol is a contract address in that chain's canonical spelling, for example <c>SOLANA:So11...112</c>.
 /// </summary>
 public readonly record struct InstrumentRef
@@ -27,7 +28,7 @@ public readonly record struct InstrumentRef
     /// <summary>The market code: upper-case letters, digits and underscores.</summary>
     public string Market { get; }
 
-    /// <summary>The symbol: upper-case letters, digits and <c>. - _ /</c>; or a token's canonical contract address.</summary>
+    /// <summary>The symbol in its market's canonical spelling, or a token's canonical contract address.</summary>
     public string Symbol { get; }
 
     /// <summary>Builds a reference from its parts.</summary>
@@ -68,12 +69,12 @@ public readonly record struct InstrumentRef
         string symbol = s[(colon + 1)..].ToUpperInvariant();
         if (!IsMarketCode(market)
             || symbol.Length > MaxSymbolLength
-            || !symbol.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c) || c is '.' or '-' or '_' or '/'))
+            || !VenueSymbols.TryCanonical(market, symbol, out string? canonical))
         {
             return false;
         }
 
-        result = new InstrumentRef(market, symbol);
+        result = new InstrumentRef(market, canonical);
         return true;
     }
 

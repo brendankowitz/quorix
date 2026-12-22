@@ -53,20 +53,4 @@ public sealed class TokenInstrumentRefTests
     [InlineData("NYSE:K\u200BO")]
     public void GivenALetterThatOnlyLooksOrUpperCasesLikeAscii_WhenParsed_ThenItIsRefused(string text) =>
         InstrumentRef.TryParse(text, out _).ShouldBeFalse();
-
-    [Theory]
-    [InlineData("BHP", true)]
-    [InlineData("BRK.B", true)]
-    [InlineData("7203", true)]
-    [InlineData("BRK-B", false)]
-    [InlineData("BRK/B", false)]
-    [InlineData("BRK_B", false)]
-    [InlineData("BRK..B", false)]
-    [InlineData(".B", false)]
-    [InlineData("B.", false)]
-    [InlineData("bhp", false)]
-    [InlineData("", false)]
-    [InlineData("ABCDEFGHIJKLMNOP", false)]
-    public void GivenASymbol_WhenCheckedForAProposal_ThenOnlyOneSpellingPasses(string symbol, bool accepted) =>
-        ProposedInstrument.IsSecuritySymbol(symbol).ShouldBe(accepted);
 }

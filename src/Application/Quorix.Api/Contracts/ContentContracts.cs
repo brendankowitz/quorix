@@ -23,7 +23,7 @@ public sealed record InstrumentDto(
 /// <summary>An instrument to list. It is listed at once, with unknown liquidity, so it stays out of consensus.</summary>
 public sealed record ProposeInstrumentRequest(
     [property: Description("Where it trades: an exchange code from open_markets (ASX), a blockchain from token_chains (ETHEREUM), or, for an exchange not listed there, its ISO 10383 code when that starts with X.")] string Market,
-    [property: Description("A security's symbol on that exchange, with a dot before a share class (BRK.B); a token's contract address, never its ticker.")] string Symbol,
+    [property: Description("A security's symbol on that exchange, for example BRK.B, RR or BAJAJ-AUTO, or its number where the exchange uses one (HKEX 00700); any of . - _ / may separate a share class. A token's contract address, never its ticker.")] string Symbol,
     [property: Description("The instrument's name in one line of plain text. Readers see it as your wording, not as checked."), MaxLength(ProposedInstrument.NameMaxLength)] string Name,
     [property: Description("Three-letter ISO 4217 quote currency. Leave it out for the exchange's own; required for an exchange named by its ISO code.")] string? Currency = null);
 

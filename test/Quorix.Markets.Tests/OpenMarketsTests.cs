@@ -53,6 +53,21 @@ public sealed class OpenMarketsTests
         markets.ShouldAllBe(m => CurrencyCodes.IsCurrent(m.Currency));
     }
 
+    [Fact]
+    public void GivenEveryListedExchange_WhenASymbolIsSpelledWithEachSeparator_ThenTheSpellingsMeetInOneKeyOrAreAllRefused()
+    {
+        foreach (string code in OpenMarkets.ExchangeCodes)
+        {
+            InstrumentRef?[] keys = [.. ".-_/".Select(separator => InstrumentRef.TryParse($"{code}:AB{separator}C", out InstrumentRef key) ? key : (InstrumentRef?)null)];
+
+            InstrumentRef? only = keys.Distinct().ShouldHaveSingleItem(code);
+            if (only is { } canonical)
+            {
+                InstrumentRef.Create(code, canonical.Symbol).ShouldBe(canonical);
+            }
+        }
+    }
+
     [Theory]
     [InlineData("CRYPTO")]
     [InlineData("ECB")]

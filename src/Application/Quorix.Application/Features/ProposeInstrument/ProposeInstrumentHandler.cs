@@ -17,13 +17,16 @@ namespace Quorix.Application.Features.ProposeInstrument;
 /// Lists the instrument unless the catalog or an earlier proposal has it: insert-if-absent under the canonical key, so
 /// a repeated or simultaneous proposal is answered with the one listing. The catalog's own data is never touched. A new
 /// listing goes through the write path every node does (<see cref="WriteCommitter"/>), so it is finished after a crash
-/// and its hash is logged; a proposal that lists nothing is neither.
+/// and its hash is logged; a proposal that lists nothing is neither, and costs no quota, so a retry of one simply runs
+/// again. The one exception is a proposal that loses to another sent at the same time: it was charged before the insert
+/// decided, so the caps hold however many arrive at once.
 /// </summary>
 public sealed class ProposeInstrumentHandler(
     StandingReader standing,
     MarketCatalog catalog,
     IInstrumentStore instruments,
     MarketVerifications verifications,
+    QuotaCharger quota,
     WriteCommitter committer,
     IQxIdGenerator ids,
     TimeProvider timeProvider) : IRequestHandler<ProposeInstrument, QxResult<InstrumentListed>>
@@ -43,6 +46,11 @@ public sealed class ProposeInstrumentHandler(
         ProposedInstrument? winner = await instruments.GetAsync(proposed.Ref, cancellationToken);
         if (winner is null)
         {
+            if (await quota.ChargeAsync(request.AgentId, QuotaKind.Instruments, cancellationToken) is { } refusal)
+            {
+                return QxResult.Failure<InstrumentListed>(refusal);
+            }
+
             QxResult<WriteReceipt> written = await committer.CommitAsync(
                 new PendingWrite(proposed.Node, null, CanonicalJson.Hash(proposed), proposed.ProposedAt, AddAsync, _ => Task.CompletedTask),
                 cancellationToken);

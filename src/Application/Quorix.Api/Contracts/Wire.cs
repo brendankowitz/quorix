@@ -6,11 +6,13 @@ using System.Collections.Immutable;
 using System.Globalization;
 using Quorix.Api.Errors;
 using Quorix.Application.Content;
+using Quorix.Application.Features.ProposeInstrument;
 using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Units;
+using Quorix.Markets;
 
 namespace Quorix.Api.Contracts;
 
@@ -90,7 +92,10 @@ public sealed class Wire
             return instrument;
         }
 
-        Fail(path, "Send the instrument as market and symbol, for example NYSE and KO; a token as its blockchain and contract address.");
+        // On a market that is known, only the symbol can be wrong.
+        Fail(path, OpenMarkets.Find(value?.Market?.ToUpperInvariant()) is { } known
+            ? ProposeInstrument.SymbolHelp(known)
+            : "Send the instrument as market and symbol, for example NYSE and KO; a token as its blockchain and contract address.");
         return default;
     }
 

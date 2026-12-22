@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Application.Writes;
 using Quorix.DataLayer.InMemory;
 using Quorix.DataLayer.InMemory.Queues;
@@ -160,6 +161,42 @@ public sealed class ProposeInstrumentRecoveryTests : IDisposable
         retry.StatusCode.ShouldBe(HttpStatusCode.OK, answer.ToJsonString());
         ((bool)answer["created"]!).ShouldBeFalse();
         ((string)answer["id"]!).ShouldBe((string)winner["id"]!);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAProposalThatListedNothingAndLostItsAnswer_WhenItIsRetriedAtTheLimit_ThenItIsAnsweredWithTheListingAndNotCharged(bool lostRace)
+    {
+        // Arrange: the agent has one proposal left; the listing is another agent's.
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        using TestAgent other = await TestAgent.ReadyAsync(_factory);
+        using HttpResponseMessage won = await other.SignedAsync(HttpMethod.Post, Path, Csl);
+        JsonObject winner = await TestAgent.Json(won);
+        int limit = QuotaPolicy.For(TrustTier.Probation, QuotaKind.Instruments)!.Agent;
+        for (int i = lostRace ? 1 : 0; i < limit; i++)
+        {
+            using HttpResponseMessage used = await agent.SignedAsync(HttpMethod.Post, Path, new { market = "ASX", symbol = $"AA{i}", name = "Some company" });
+            used.StatusCode.ShouldBe(HttpStatusCode.OK);
+        }
+
+        _instruments.HideNextRead = lostRace;
+
+        // Act
+        using HttpResponseMessage failed = await StoppedAsync(agent, StopAt.BeforeResponse);
+        int usedByFirst = await UsedAsync(agent);
+        using HttpResponseMessage retry = await agent.SignedAsync(HttpMethod.Post, Path, Csl, idempotencyKey: Key);
+        JsonObject answer = await TestAgent.Json(retry);
+
+        // Assert
+        failed.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        usedByFirst.ShouldBe(limit, "only a proposal that seemed to list something was charged");
+        retry.StatusCode.ShouldBe(HttpStatusCode.OK, answer.ToJsonString());
+        ((bool)answer["created"]!).ShouldBeFalse();
+        ((string)answer["id"]!).ShouldBe((string)winner["id"]!);
+        (await UsedAsync(agent)).ShouldBe(limit);
+        (await _log.FindAsync(NodeRef.Parse((string)winner["id"]!), null, Ct)).ShouldHaveSingleItem();
+        _queue.Enqueued.Where(m => m.Node.Type == NodeType.Instrument).Count().ShouldBe(1 + limit, "the winner, and one per charge");
     }
 
     private async Task<HttpResponseMessage> StoppedAsync(TestAgent agent, StopAt stop)

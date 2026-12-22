@@ -7,6 +7,7 @@ describe("safeDecode", () => {
     ["th_7Q3k", "th_7Q3k"],
     ["EUR%2FUSD", "EUR/USD"],
     ["BRK.B", "BRK.B"],
+    ["NSE%3AM%26M", "NSE:M&M"],
   ])("accepts %s", (raw, expected) => {
     expect(safeDecode(raw)).toBe(expected);
   });

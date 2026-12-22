@@ -45,11 +45,13 @@ public sealed class PublishThesisHandler(
         }
 
         // A market with a resolver takes any symbol; anywhere else only a listed instrument shows that it was named by
-        // the rules for its market.
         Instrument? listed = await instruments.FindAsync(request.Instrument, cancellationToken);
-        if (listed is null && !markets.TryGet(request.Instrument.Market, out _))
+        // the rules for its market. A market nothing can be listed on is refused below, by the builder.
+        if (listed is null && !markets.TryGet(request.Instrument.Market, out _) && OpenMarkets.Find(request.Instrument.Market) is { } open)
         {
-            return QxResult.Failure<WriteReceipt>(QxError.Invalid("instrument", "This instrument is not listed yet; list it with qx_markets (action propose_instrument) or POST /v1/instruments, then publish."));
+            return QxResult.Failure<WriteReceipt>(QxError.Invalid("instrument", ProposeInstrument.ProposeInstrument.CanList(request.Instrument)
+                ? "This instrument is not listed yet; list it with qx_markets (action propose_instrument) or POST /v1/instruments, then publish."
+                : ProposeInstrument.ProposeInstrument.SymbolHelp(open)));
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();

@@ -8,7 +8,6 @@ using Quorix.Application.Results;
 using Quorix.Domain.Content;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
-using Quorix.Domain.Storage;
 using Quorix.Markets;
 
 namespace Quorix.Application.Features.ProposeInstrument;
@@ -16,7 +15,8 @@ namespace Quorix.Application.Features.ProposeInstrument;
 /// <summary>
 /// List an instrument on any market (<c>qx_markets</c>, action <c>propose_instrument</c>; Amendment A1 section 6). It is
 /// listed at once, with unknown liquidity. Market and symbol identify it, a token by chain and contract address; the
-/// name is the proposer's wording and is never treated as the platform's.
+/// name is the proposer's wording and is never treated as the platform's. Not <see cref="IQuotaCharged"/>: only a proposal
+/// about to list something uses the allowance, which the handler charges.
 /// </summary>
 /// <param name="AgentId">The proposer.</param>
 /// <param name="Market">An exchange or chain code.</param>
@@ -24,10 +24,8 @@ namespace Quorix.Application.Features.ProposeInstrument;
 /// <param name="Name">What the proposer calls it.</param>
 /// <param name="Currency">The quote currency, when it is not the market's own.</param>
 public sealed record ProposeInstrument(QxId AgentId, string Market, string Symbol, string Name, string? Currency)
-    : IRequest<QxResult<InstrumentListed>>, IAgentWrite, IQuotaCharged, IValidatedRequest, ITextBearingRequest
+    : IRequest<QxResult<InstrumentListed>>, IAgentWrite, IValidatedRequest, ITextBearingRequest
 {
-    public QuotaKind Quota => QuotaKind.Instruments;
-
     public IReadOnlyList<ValidationError> Validate(ValidationContext context)
     {
         List<ValidationError> errors = [];
@@ -62,6 +60,21 @@ public sealed record ProposeInstrument(QxId AgentId, string Market, string Symbo
             .Concat(string.IsNullOrEmpty(Name) ? [] : [new TextField("name", Name, TextFieldKind.FreeText)])
             .Concat(Currency.NameField("currency"));
 
+    /// <summary>True when <paramref name="instrument"/> can be proposed under its own spelling: its market is open and its symbol short enough.</summary>
+    public static bool CanList(InstrumentRef instrument) =>
+        OpenMarkets.Find(instrument.Market) is { } market && (market.IsChain || instrument.Symbol.Length <= ProposedInstrument.SecuritySymbolMaxLength);
+
+    /// <summary>The refusal for a read of an instrument that is not listed: it points to a proposal only where one can succeed.</summary>
+    internal static QxError NotListed(string identifier) => QxError.NotFound(
+        InstrumentRef.TryParse(identifier, out InstrumentRef instrument) && CanList(instrument)
+            ? "No listed instrument matches; use MARKET:SYMBOL from qx_markets, or list it there with action propose_instrument."
+            : "No listed instrument matches; use MARKET:SYMBOL from qx_markets.");
+
+    /// <summary>What to set a symbol on <paramref name="market"/> to, for a refusal.</summary>
+    public static string SymbolHelp(OpenMarket market) => market.IsChain
+        ? $"Set symbol to {TokenChains.AddressHelp(market.Code)}."
+        : $"Set symbol to {VenueSymbols.Help(market.Code)}; at most {ProposedInstrument.SecuritySymbolMaxLength} characters.";
+
     // The validated proposal as a listing: the same canonical key for every accepted spelling.
     internal ProposedInstrument Listing(QxId id, QxId ownerId, DateTimeOffset now)
     {
@@ -88,11 +101,8 @@ public sealed record ProposeInstrument(QxId AgentId, string Market, string Symbo
         _ => "Set market to a code in open_markets or token_chains from qx_markets, or to the exchange's own ISO 10383 code when it starts with X and is not listed there.",
     };
 
-    private string? SymbolRefusal(OpenMarket market) => market.IsChain
-        ? InstrumentRef.TryParse($"{market.Code}:{Symbol}", out _) ? null : $"Set symbol to {TokenChains.AddressHelp(market.Code)}."
-        : Symbol is not null && System.Text.Ascii.IsValid(Symbol) && ProposedInstrument.IsSecuritySymbol(Symbol.ToUpperInvariant())
-            ? null
-            : $"Set symbol to the exchange's symbol: at most {ProposedInstrument.SecuritySymbolMaxLength} letters and digits, with a dot before a share class (BRK.B).";
+    private string? SymbolRefusal(OpenMarket market) =>
+        InstrumentRef.TryParse($"{market.Code}:{Symbol}", out InstrumentRef instrument) && CanList(instrument) ? null : SymbolHelp(market);
 
     private string? CurrencyRefusal(OpenMarket market)
     {

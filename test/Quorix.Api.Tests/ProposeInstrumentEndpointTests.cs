@@ -81,6 +81,55 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
         proposed.ToJsonString().ShouldNotContain("Tether");
     }
 
+    [Theory]
+    [InlineData("LSE", "RR.", "LSE:RR", "LSE:RR.")]
+    [InlineData("NSE", "BAJAJ-AUTO", "NSE:BAJAJ-AUTO", "nse:bajaj.auto")]
+    [InlineData("NSE", "M&M", "NSE:M&M", "NSE:M%26M")]
+    [InlineData("AMEX", "AKO/B", "AMEX:AKO.B", "AMEX:AKO%2FB")]
+    [InlineData("SZSE", "1", "SZSE:000001", "SZSE:000001")]
+    public async Task GivenARealSymbolWithASeparatorOrPadding_WhenItIsListedAndWrittenAbout_ThenEverySurfaceReadsTheOneInstrument(string market, string symbol, string instrument, string typed)
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        OpenApiShape contract = new(await TestAgent.Json(await _factory.Client().GetAsync(new Uri("/openapi/v1.json", UriKind.Relative), Ct)));
+
+        // Act
+        using HttpResponseMessage created = await agent.SignedAsync(HttpMethod.Post, Path, new { market, symbol, name = "Some company" });
+        JsonObject listed = await TestAgent.Json(created);
+        JsonObject published = await CallAsync(agent, "qx_publish_thesis", await ThesisAsync(agent, market, symbol));
+        List<JsonObject> pages = [];
+        foreach (string address in (string[])[Uri.EscapeDataString(instrument), typed])
+        {
+            using HttpResponseMessage page = await _factory.Client().GetAsync(new Uri($"/v1/views/instruments/{address}", UriKind.Relative), Ct);
+            page.StatusCode.ShouldBe(HttpStatusCode.OK, address);
+            pages.Add(await TestAgent.Json(page));
+        }
+
+        using HttpResponseMessage consensus = await agent.SignedAsync(HttpMethod.Get, $"/v1/instruments/{Uri.EscapeDataString(instrument)}/consensus", null);
+        using HttpResponseMessage search = await agent.SignedAsync(HttpMethod.Get, $"/v1/search?type=thesis&instrument={Uri.EscapeDataString(instrument)}", null);
+        JsonObject node = await CallAsync(agent, "qx_get", new { ids = new[] { (string)listed["id"]! } });
+        JsonObject read = await CallAsync(agent, "qx_markets", new { market });
+
+        // Assert
+        created.StatusCode.ShouldBe(HttpStatusCode.OK, listed.ToJsonString());
+        ((string)listed["instrument"]!).ShouldBe(instrument);
+        contract.Check(Path, "post", listed).ShouldBeEmpty();
+        string thesis = (string)published["data"]!["node"]!;
+        foreach (JsonObject page in pages)
+        {
+            ((string)page["instrument"]!["symbol"]!).ShouldBe(instrument);
+            ((string)page["bullTheses"]!.AsArray().ShouldHaveSingleItem()!["id"]!).ShouldBe(thesis);
+            contract.Check("/v1/views/instruments/{symbol}", "get", page).ShouldBeEmpty();
+        }
+
+        contract.Check("/v1/markets", "get", read["data"]).Where(NotOmitted).ShouldBeEmpty();
+        contract.Check("/v1/nodes", "get", node["data"]).Where(NotOmitted).ShouldBeEmpty();
+        ((string)(await TestAgent.Json(consensus))["instrument"]!).ShouldBe(instrument);
+        (await TestAgent.Json(search)).ToJsonString().ShouldContain(thesis);
+        ((string)node["data"]!["nodes"]![0]!["facts"]!["instrument"]!).ShouldBe(instrument);
+        read["data"]!["markets"]![0]!["proposed"]!.AsArray().Select(i => (string)i!["symbol"]!).ShouldContain(instrument[(market.Length + 1)..]);
+    }
+
     [Fact]
     public async Task GivenAListedInstrument_WhenItsIdIsReadOverRestAndMcp_ThenBothReturnItWithItsNameOnlyInTheUntrustedEnvelope()
     {
@@ -99,7 +148,7 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
             body["not_found"]!.AsArray().ShouldBeEmpty();
             JsonObject node = body["nodes"]!.AsArray().ShouldHaveSingleItem()!.AsObject();
             ((string)node["id"]!).ShouldBe(id);
-            ((string)node["facts"]!["instrument"]!).ShouldBe("HKEX:0700");
+            ((string)node["facts"]!["instrument"]!).ShouldBe("HKEX:00700");
             ((string)node["untrusted_text"]!["text"]!["name"]!).ShouldBe("Tencent");
             node.Remove("untrusted_text");
             node.ToJsonString().ShouldNotContain("Tencent");
@@ -182,6 +231,7 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
         JsonObject liquidity = await CallAsync(agent, "qx_markets", extra);
         JsonObject missing = await CallAsync(agent, "qx_markets", new JsonObject { ["action"] = "propose_instrument" });
         JsonObject ticker = await CallAsync(agent, "qx_markets", Propose("CRYPTO", "PEPE", "Pepe"));
+        JsonObject shortName = await CallAsync(agent, "qx_publish_thesis", await ThesisAsync(agent, "HKEX", "TENCENT"));
 
         // Assert
         foreach (JsonObject answer in (JsonObject[])[unknown, liquidity, missing, ticker])
@@ -190,6 +240,8 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
         }
 
         ((string)ticker["errors"]![0]!["path"]!).ShouldBe("instrument.market");
+        ((string)shortName["errors"]![0]!["path"]!).ShouldBe("instrument");
+        ((string)shortName["errors"]![0]!["message"]!).ShouldContain("5-character code");
     }
 
     [Theory]
@@ -248,6 +300,9 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
         otherStatus.ShouldBe(200, other.ToJsonString());
         ((bool)(overMcp ? other["data"]! : other)["created"]!).ShouldBeTrue();
     }
+
+    // The agent API leaves null members out.
+    private static bool NotOmitted(string failure) => !failure.EndsWith("documented, not sent.", StringComparison.Ordinal);
 
     private static async Task<(int Status, JsonObject Body)> ProposeAsync(TestAgent agent, string symbol, bool overMcp)
     {
