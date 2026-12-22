@@ -16,8 +16,8 @@ using Quorix.Markets;
 namespace Quorix.Application.Features.Jobs;
 
 /// <summary>
-/// Reads each market's <c>Due</c> schedule from <see cref="ResolutionOptions.LookbackDays"/> days ago through today,
-/// and for every claim whose deadline has passed:
+/// Reads each market's <c>Due</c> schedule from <see cref="ResolutionOptions.LookbackDays"/> days ago through
+/// yesterday, the days that are over (UTC), and so every claim whose deadline has passed:
 /// <list type="bullet">
 /// <item>a verdict already stored for it (a run that stopped after storing it) is applied again and the claim leaves the
 /// schedule, before any source is asked;</item>
@@ -25,28 +25,32 @@ namespace Quorix.Application.Features.Jobs;
 /// has the close;</item>
 /// <item><see cref="ResolutionOutcome.Resolved"/>: records the official verdict (<see cref="ResolutionRecorder"/>),
 /// reviews the author's trust tier (<see cref="ReviewTrustTier.ReviewTrustTier"/>), and removes the claim from the schedule;</item>
-/// <item><see cref="ResolutionOutcome.NotYetAvailable"/>: moves it to tomorrow, until
-/// <see cref="ResolutionOptions.LateCheckDays"/> after its deadline;</item>
-/// <item><see cref="ResolutionOutcome.Unavailable"/> (no enabled source covers it): moves it to tomorrow, until
-/// <see cref="ResolutionOptions.WindowDays"/> after its deadline, so it stays visible to the verification that will
-/// handle it and is picked up if a source covering it is turned on. Past the window it leaves the schedule and stays
-/// unverified, which reads show;</item>
+/// <item><see cref="ResolutionOutcome.NotYetAvailable"/>: looked at again daily (filed on today, so the first run after
+/// today ends reads it) while a look can fall inside <see cref="ResolutionOptions.LateCheckDays"/> after its deadline;</item>
+/// <item><see cref="ResolutionOutcome.Unavailable"/> (no enabled source covers it): looked at again every
+/// <see cref="UncoveredRecheckDays"/> days, the last look inside <see cref="ResolutionOptions.WindowDays"/> after its
+/// deadline, so it stays visible to the verification that will handle it and is picked up if a source covering it is
+/// turned on. Past the window it leaves the schedule and stays unverified, which reads show;</item>
 /// <item>anything that stops a claim from being decided this run (its source or its subject's data failed, its row names
-/// data that does not read, its deadline cannot be mapped) also moves it to tomorrow, until <see cref="ResolutionOptions.LateCheckDays"/>
-/// after its deadline.</item>
+/// data that does not read, its deadline cannot be mapped) also has it looked at again daily, through
+/// <see cref="ResolutionOptions.LateCheckDays"/> after its deadline.</item>
 /// </list>
+/// A claim is filed again only on a day a run can read inside its window: a row filed on day D is read from D's end, so
+/// the last look always falls before the window closes, and a claim no run could read inside it leaves the schedule.
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Progress.</b> Every due claim a run looks at leaves the days the job reads: settled, moved to tomorrow (keeping its
-/// deadline, <see cref="DueClaim.By"/>, so its window does not move) or dropped when its window closed. So the next run
-/// starts on claims not yet looked at, a claim that keeps failing costs one look a day and cannot starve the rest, and
-/// no claim is left behind in a day that drops out of the look-back while its window is open. A claim not due yet (its
-/// deadline later today) is not listed: the store filters a day not over yet by the deadline its rows carry
-/// (<see cref="IDueClaimStore.ListAsync"/>), so such rows cost no reads and every listed row counts against the run's
-/// bound. A row without a stored deadline is listed once its day is over. Rows are
-/// settled one at a time, each outcome stored before the next row is read, and a run starts no row after
-/// <see cref="ResolutionOptions.WorkTime"/>, so a run the platform stops keeps all it did and the next goes on.
+/// <b>Progress.</b> A claim is filed on the day whose end is the first at or after its deadline
+/// (<see cref="DueClaim.DayEnding"/>), and the job reads only days that are over, so every row it lists is due and
+/// counts against the run's bound; no row is listed before it is due, and none is read twice in one run. Every claim a
+/// run looks at leaves the days the job reads: settled, filed again on today or later (keeping its deadline,
+/// <see cref="DueClaim.By"/>, so its window does not move) or dropped when its window closed. So the next run starts on
+/// claims not yet looked at, a claim that keeps failing costs one look a day and cannot starve the rest, and no claim is
+/// left behind in a day that drops out of the look-back while its window is open. A claim is settled at most a day after
+/// its deadline (A1: official within 24 hours of the source publishing), the price of reading whole days; no current
+/// source needs same-day settlement. Rows are settled one at a time, each outcome stored before the next row is read,
+/// and a run asks for no page and starts no row after <see cref="ResolutionOptions.WorkTime"/>, so a run the platform
+/// stops keeps all it did and the next goes on.
 /// </para>
 /// <para>
 /// <b>Sharing the run between markets.</b> One market's backlog cannot take every run: a first pass gives each market
@@ -57,14 +61,16 @@ namespace Quorix.Application.Features.Jobs;
 /// </para>
 /// <para>
 /// <b>Stored verdicts.</b> Once a claim's verdict may be stored (it is being recorded, or is being applied again), its
-/// row never leaves the schedule by a window: if applying it or reviewing the author's tier fails, the row moves to
-/// tomorrow whatever its age, with an error logged each time (3070), until a run finishes it.
+/// row never leaves the schedule by a window: if reading it back, applying it or reviewing the author's tier fails, the
+/// row is looked at again daily whatever its age, with an error logged each time (3070), until a run finishes it. A
+/// verdict counts as possibly stored from before the run reads the claim's verdicts until that read shows none.
 /// </para>
 /// <para>
 /// <b>Binding.</b> A thesis version with a fundamentals claim has a binding row (<see cref="DueClaim.BindsIssuer"/>)
-/// on its acceptance day, keyed apart from the claim's settlement row: the run binds the issuer the source names for
-/// the instrument then. While none is bound (the source disabled, failing, or not knowing the ticker) the row moves to
-/// tomorrow, through <see cref="ResolutionOptions.IssuerBindDays"/> from acceptance; it never touches the settlement row.
+/// on the day before its acceptance, already over, keyed apart from the claim's settlement row: the next run binds the
+/// issuer the source names for the instrument then. While none is bound (the source disabled, failing, or not knowing
+/// the ticker) the row is looked at again daily, through <see cref="ResolutionOptions.IssuerBindDays"/> from
+/// acceptance; it never touches the settlement row.
 /// </para>
 /// <para>
 /// <b>Exclusion.</b> A run holds the maintenance lease the aggregates rebuild takes
@@ -75,13 +81,14 @@ namespace Quorix.Application.Features.Jobs;
 /// </para>
 /// <para>
 /// Every step is idempotent: a verdict is insert-if-absent (the first one stored wins and is the one applied), an entry
-/// is insert-if-absent, and a move adds tomorrow's row before removing today's, so a run that stops between the two
+/// is insert-if-absent, and a move adds the new row (on today or later) before removing the read one (on a day that is
+/// over, so never the same row), so a run that stops between the two
 /// leaves a duplicate the next run removes, never a lost claim.
 /// </para>
 /// <para>
 /// Sources are independent services, known by their id, and one can serve several markets (EDGAR: NYSE and Nasdaq).
 /// One that fails (network, time-out, a payload that is not one subject's) is not asked again this run, in any market,
-/// and the claims it would settle move to tomorrow. A payload that fails for one subject
+/// and the claims it would settle are looked at again the next day. A payload that fails for one subject
 /// (<see cref="MarketDataException.Subject"/>: one company, one series) holds back only that subject's claims this run.
 /// A claim whose own data fails (<see cref="JobFailures.IsItemFailure"/>) is logged and moved, and the run goes on. A
 /// storage fault stops the run.
@@ -103,6 +110,12 @@ public sealed partial class ResolveDueClaimsHandler(
     public const int MaxPerRun = 500;
 
     private const int PageSize = 100;
+
+    /// <summary>
+    /// How many days apart a claim no enabled source covers is looked at again, through its verification window: often
+    /// enough that a source turned on settles it within two weeks, rarely enough that such claims take little of a run.
+    /// </summary>
+    public const int UncoveredRecheckDays = 14;
 
     public async Task<QxResult<JobRun>> HandleAsync(ResolveDueClaims request, CancellationToken cancellationToken)
     {
@@ -192,11 +205,12 @@ public sealed partial class ResolveDueClaimsHandler(
         RunOver,
     }
 
-    // One market's days, oldest first, until it has no due rows left or the run has looked at limit rows in all.
+    // One market's days that are over, oldest first, until it has no rows left in them or the run has looked at limit
+    // rows in all. Every row of a day that is over is due: it is filed on the day its deadline ends (DueClaim.DayEnding).
     private async Task<Stop> ResolveMarketAsync(Run run, string market, int limit, CancellationToken cancellationToken)
     {
         DateOnly today = run.Today;
-        for (DateOnly day = today.AddDays(-options.LookbackDays); day <= today; day = day.AddDays(1))
+        for (DateOnly day = today.AddDays(-options.LookbackDays); day < today; day = day.AddDays(1))
         {
             Stop stop = await ResolveDayAsync(run, market, day, limit, cancellationToken);
             if (stop != Stop.Drained)
@@ -215,11 +229,17 @@ public sealed partial class ResolveDueClaimsHandler(
         string? token = null;
         do
         {
+            // Before every request too: a store can answer with empty pages that still carry a continuation.
+            if (WorkTimeUsed(run))
+            {
+                return Stop.RunOver;
+            }
+
             await HoldLeaseAsync(run, cancellationToken);
-            Page<DueClaim> page = await due.ListAsync(market, day, run.Now, PageSize, token, cancellationToken);
+            Page<DueClaim> page = await due.ListAsync(market, day, PageSize, token, cancellationToken);
             foreach (DueClaim row in page.Items)
             {
-                if (run.Processed == MaxPerRun || timeProvider.GetUtcNow() - run.Now >= options.WorkTime)
+                if (run.Processed == MaxPerRun || WorkTimeUsed(run))
                 {
                     return Stop.RunOver;
                 }
@@ -239,6 +259,8 @@ public sealed partial class ResolveDueClaimsHandler(
 
         return Stop.Drained;
     }
+
+    private bool WorkTimeUsed(Run run) => timeProvider.GetUtcNow() - run.Now >= options.WorkTime;
 
     // One row, settled, moved or dropped. A failure is charged to what failed: the source as a whole (not asked again
     // this run, in any market), one subject's data at that source (that issuer's or series' rows move to tomorrow, the
@@ -288,28 +310,25 @@ public sealed partial class ResolveDueClaimsHandler(
         DueClaim row = work.Row;
         (Thesis thesis, Claim claim) = await LoadAsync(row, cancellationToken);
         work.Author = thesis.AgentId;
-        if (row.By is null)
-        {
-            // Written back so later runs pass the row over unread until its deadline.
-            work.Row = row = row with { By = claim.By };
-            await due.AddAsync(row, cancellationToken);
-        }
 
-        if (claim.By > run.Now)
-        {
-            return;
-        }
+        // A row scheduled before rows carried the deadline takes the claim's, so a move keeps it and every window is
+        // measured from it.
+        work.Row = row = row with { By = claim.By };
 
+        // A verdict may be stored until a read shows it is not: a read that fails (a malformed verdict row) keeps the row
+        // whatever its age, so a verdict inserted but not yet counted is applied once its data is fixed.
+        work.VerdictStored = true;
         if ((await theses.GetResolutionsAsync(thesis.Ref, cancellationToken)).FirstOrDefault(r => r.ClaimId == claim.Id) is { } stored)
         {
             // The whole record path, not only the counts: it repeats the kill-criterion projection and the tier review
             // too, and every step is idempotent, so a verdict stored by a run that failed part way is finished here.
-            work.VerdictStored = true;
             await RecordAsync(work, stored, cancellationToken);
             await due.RemoveAsync(row, cancellationToken);
             LogReplayed(logger, row.ClaimId, stored.Verdict);
             return;
         }
+
+        work.VerdictStored = false;
 
         markets.TryGet(thesis.Instrument.Market, out IMarketResolver? market);
         work.Source = market?.OfficialSourceFor(thesis.Instrument, claim);
@@ -434,8 +453,17 @@ public sealed partial class ResolveDueClaimsHandler(
                 await KeepOrDropAsync(run, row, row.Deadline.AddDays(options.LateCheckDays), cancellationToken);
                 break;
             default:
-                await theses.RecordClaimCheckAsync(item.Thesis, new ClaimCheck(row.ClaimId, ClaimCheckResult.NotCovered, run.Now), cancellationToken);
-                await KeepOrDropAsync(run, row, row.Deadline.AddDays(options.WindowDays), cancellationToken);
+                // No enabled source covers it: nothing a daily look can change soon, so it is looked at again every
+                // UncoveredRecheckDays (a source turned on later still settles it), the last look inside its window.
+                // The check is recorded only when a source was asked and does not know the instrument: with no source
+                // enabled, reads already show the claim uncovered from the configuration, and one turned on shows at
+                // once instead of after the next look.
+                if (work.Source is not null)
+                {
+                    await theses.RecordClaimCheckAsync(item.Thesis, new ClaimCheck(row.ClaimId, ClaimCheckResult.NotCovered, run.Now), cancellationToken);
+                }
+
+                await KeepOrDropAsync(run, row, row.Deadline.AddDays(options.WindowDays), cancellationToken, UncoveredRecheckDays);
                 break;
         }
     }
@@ -470,12 +498,16 @@ public sealed partial class ResolveDueClaimsHandler(
         }
     }
 
-    // Moves the claim to tomorrow, keeping its deadline, while its window is open; otherwise takes it off the schedule.
-    private async Task KeepOrDropAsync(Run run, DueClaim row, DateTimeOffset windowEnds, CancellationToken cancellationToken)
+    // Files the claim to be looked at again, keeping its deadline: on today by default, so the first run after today
+    // ends reads it, or intervalDays on, but never on a day that ends at or after its window's end, as no run could read
+    // it inside the window then. A claim no run can read inside its window leaves the schedule.
+    private async Task KeepOrDropAsync(Run run, DueClaim row, DateTimeOffset windowEnds, CancellationToken cancellationToken, int intervalDays = 1)
     {
-        if (run.Now < windowEnds)
+        DateOnly next = run.Today.AddDays(intervalDays - 1);
+        DateOnly lastInside = windowEnds == DateTimeOffset.MaxValue ? DateOnly.MaxValue : DueClaim.DayEnding(windowEnds).AddDays(-1);
+        if (lastInside >= run.Today)
         {
-            await due.AddAsync(row.MovedTo(run.Today.AddDays(1)), cancellationToken);
+            await due.AddAsync(row.MovedTo(next < lastInside ? next : lastInside), cancellationToken);
         }
         else
         {

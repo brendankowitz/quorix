@@ -8,9 +8,9 @@ using Quorix.Markets;
 namespace Quorix.Application.Reads;
 
 /// <summary>
-/// Prices readers may see. A market's closes, entry references and observed values are returned only
-/// when its price source's licence allows display (<see cref="PriceLicence.Display"/>); otherwise reads
-/// leave them out, as if the market had no prices. Closes come only from inside the source's watermark.
+/// Prices readers may see. A market's closes and entry references are returned only when its price source's licence
+/// allows display (<see cref="PriceLicence.Display"/>); otherwise reads leave them out, as if the market had no prices.
+/// A claim's deciding value follows its own rule (<c>ClaimVerifications.Describe</c>: <see cref="PriceLicence.ShowsObservation"/>). Closes come only from inside the source's watermark.
 /// </summary>
 public sealed class MarketPrices(MarketRegistry markets)
 {

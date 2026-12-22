@@ -18,7 +18,9 @@ namespace Quorix.DataLayer.MarketData;
 /// <item><b>Annual periods.</b> A fact is an annual period when it comes from a 10-K or 10-K/A, has <c>fp</c> FY and
 /// runs <see cref="MinYearDays"/> to <see cref="MaxYearDays"/> days from its start to its end. That length limit is
 /// applied here once and nowhere else. 52/53-week years (363 or 370 days) fall inside it, and no other tolerance is
-/// used: such years still start the day after the last one ended.</item>
+/// used: such years still start the day after the last one ended. A period first reported on a transition report
+/// (10-KT, 10-KT/A; on the earliest filing date of that period, any such report) stays a transition period, though a
+/// later 10-K repeats it as a fiscal year; a fiscal year a later transition report repeats stays a year.</item>
 /// <item><b>Which filing decides.</b> For each period end, the facts of the filing reported first decide, whichever
 /// concept they use. Filings are ordered by filing date; filings that share the earliest date are ordered by EDGAR's
 /// acceptance time, from the submissions list. If any of them is not on the list, or two were accepted at the same
@@ -82,12 +84,23 @@ internal static class EdgarAnnualResults
             {
                 candidates.AddRange(reported
                     .Where(f => f.Start is not null && f.Form is "10-K" or "10-K/A" or "10-KT" or "10-KT/A")
-                    .Select(f => new Candidate(f, priority, concepts[priority], IsAnnual(f))));
+                    .Select(f => new Candidate(f, priority, concepts[priority], IsAnnual(f), IsTransitionReport(f))));
             }
         }
 
-        return candidates;
+        // A period is what its first report made it: one first reported as a transition is no fiscal year when a later
+        // 10-K repeats it as one.
+        HashSet<(DateOnly, DateOnly)> transitions =
+        [
+            .. candidates
+                .GroupBy(c => (c.Fact.Start!.Value, c.Fact.End))
+                .Where(period => period.Where(c => c.Fact.Filed == period.Min(f => f.Fact.Filed)).Any(c => c.Transition))
+                .Select(period => period.Key),
+        ];
+        return [.. candidates.Select(c => transitions.Contains((c.Fact.Start!.Value, c.Fact.End)) ? c with { Annual = false, Transition = true } : c)];
     }
+
+    private static bool IsTransitionReport(Fact fact) => fact.Form.StartsWith("10-KT", StringComparison.Ordinal);
 
     private static bool IsAnnual(Fact fact) =>
         // A transition report (10-KT, 10-KT/A) covers a period that is not a fiscal year, whatever its length.
@@ -163,7 +176,7 @@ internal static class EdgarAnnualResults
         HashSet<(DateOnly, DateOnly)> annual = [.. years.Select(y => (y.Start, y.End))];
         return [.. candidates
             .Where(c => !c.Annual && !annual.Contains((c.Fact.Start!.Value, c.Fact.End)))
-            .Select(c => new Stretch(c.Fact.Start!.Value, c.Fact.End, c.Fact.Form.StartsWith("10-KT", StringComparison.Ordinal)))];
+            .Select(c => new Stretch(c.Fact.Start!.Value, c.Fact.End, c.Transition))];
     }
 
     // Walks the chain from the deciding year; see the class remarks.
@@ -205,8 +218,9 @@ internal static class EdgarAnnualResults
     private static DateTimeOffset EndOfDayBefore(DateOnly day) =>
         new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddTicks(-1);
 
-    // A reported fact, the priority of its concept (0 first) and whether it is an annual period.
-    private sealed record Candidate(Fact Fact, int Priority, string Concept, bool Annual);
+    // A reported fact, the priority of its concept (0 first), whether it is an annual period, and whether its period is
+    // a transition period (from a transition report, or first reported on one).
+    private sealed record Candidate(Fact Fact, int Priority, string Concept, bool Annual, bool Transition);
 
     // The facts that decide a year.
     private sealed record Chosen(Fact Fact, string Concept, MetricValue Value);

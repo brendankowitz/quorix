@@ -23,19 +23,9 @@ public sealed class AzureDueClaimStore(StorageTables tables) : IDueClaimStore
         await _tables.Due.UpsertEntityAsync(GraphEntities.Due(due), TableUpdateMode.Replace, cancellationToken);
     }
 
-    public async Task<Page<DueClaim>> ListAsync(string market, DateOnly day, DateTimeOffset dueBy, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<Page<DueClaim>> ListAsync(string market, DateOnly day, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
-        string partition = StorageKeys.DuePartition(market, day);
-        Page<TableEntity> page = DueClaim.DayEnded(day, dueBy)
-            ? await _tables.Due.QueryPageAsync(partition, null, limit, continuationToken, cancellationToken)
-            // A day not over yet: only rows whose deadline has passed, filtered by the service. A row without one
-            // has no "by" property and is not matched; it is listed once its day has ended.
-            : await _tables.Due.QueryFilteredPageAsync(
-                TableClient.CreateQueryFilter($"PartitionKey eq {partition} and by le {dueBy.UtcTicks}"),
-                $"{partition}\nby<={dueBy.UtcTicks}",
-                limit,
-                continuationToken,
-                cancellationToken);
+        Page<TableEntity> page = await _tables.Due.QueryPageAsync(StorageKeys.DuePartition(market, day), null, limit, continuationToken, cancellationToken);
         return new Page<DueClaim>([.. page.Items.Select(GraphEntities.ToDue)], page.ContinuationToken);
     }
 

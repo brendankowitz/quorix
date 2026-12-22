@@ -19,7 +19,7 @@ The per-market resolver interface and the launch resolvers: one end-of-day equit
 | `CryptoSpotResolver` | Crypto spot: fixed 00:00 UTC mark per date, benchmark `CRYPTO:BTC-USD`. |
 | `IMarketCalendar`, `SessionCalendar`, `UsEquityCalendar` | Session days, closes in UTC, next and previous close, holidays and early closes. |
 | `EcbFxResolver`, `EcbFxCalendar` | The ECB market: `ECB:EUR-XXX`, one session per TARGET day at the 14:10 Frankfurt fixing, no benchmark. |
-| `IPriceSource`, `PriceLicence` | Delayed closes plus a data-complete-through watermark, display and derived-use rights, an on/off flag and the instruments it covers. |
+| `IPriceSource`, `PriceLicence` | Delayed closes plus a data-complete-through watermark, display, derived-use and claim-observation rights, an on/off flag and the instruments it covers. |
 | `DataSource` | A registered source's attribution id, short label ("EDGAR") and attribution text (A1 section 2). |
 | `IBenchmarkProvider`, `FixedBenchmark` | The benchmark for excess-return claims. |
 | `IFundamentalsSource`, `FundamentalsRule`, `FundamentalsMetrics` | Annual fundamentals (`revenue`, `net_income`, `operating_income`, `eps_diluted`) of an issuer bound near acceptance; the claim uses the latest fiscal year ending by the deadline, unless its result was already public at acceptance. |
@@ -44,7 +44,7 @@ The per-market resolver interface and the launch resolvers: one end-of-day equit
 - **Known results.** A fundamentals claim decided by a result already public when the thesis was accepted (`FundamentalsPoint.PublicFrom`: its results release, from the start of the release's report date, or its annual filing, whichever was first; the year's end when the source cannot say) is `Inconclusive`, official and never scored. `ClaimToResolve.AcceptedAt` carries the acceptance time; without it the claim stays pending.
 - **Observed values.** The observation that decided a claim is chosen by the same exact test as the verdict: for a supported touch the first close that met it, otherwise the last one by the deadline. `Observed` on a return or excess-return claim is that value truncated to a millionth for display. Return ratios are clamped to the `long` range for display, so extreme prices cannot overflow.
 - **Entry liveness.** The entry is the close at the calendar's first session after acceptance (the mark; a weekend or holiday such as a TARGET closing day is skipped by the calendar). If the source has no close at the mark, the entry moves to a later close only when the source confirms halts (`IPriceSource.ConfirmsHalts`): then it is the first close after acceptance, looking through the whole of the data up to the watermark for a long halt. A source that cannot tell a halt from a missing close (every source so far, the ECB included) stamps nothing until the mark's close appears, so the claim stays pending rather than being measured from the wrong day.
-- **Display rights.** The API must check `PriceSource.Licence.Display` before showing entry or observed prices.
+- **Display rights.** Reads check `PriceSource.Licence.Display` before showing closes or entry prices (`MarketPrices`), and `PriceLicence.ShowsObservation` (display, or the observation right alone, off by default and on for the ECB as A1 permits) before showing the value that decided a claim, always with the source's attribution (`ClaimVerifications.Describe`, which the thesis page, `qx_get` and `qx_search` all use). Where it may not be shown, the verdict, source reference and attribution still are.
 
 ## Calendar data
 

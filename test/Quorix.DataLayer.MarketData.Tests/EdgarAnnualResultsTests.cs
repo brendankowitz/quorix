@@ -193,6 +193,26 @@ public sealed class EdgarAnnualResultsTests
             "2027-09-30",
             Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
 
+        ["a transition period repeated as a fiscal year in a later 10-K stays a transition"] = new(
+            [
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
+                Fy("Top", "2027-01-01", "2027-12-25", 150, "t27", "10-KT", "2028-02-20"),
+                Fy("Top", "2027-01-01", "2027-12-25", 150, "a28", "10-K", "2029-02-20"),
+            ],
+            [],
+            "2028-03-31",
+            Decides("2026-12-31", 100, "a26", knownBefore: "2027-12-16")),
+
+        ["a fiscal year repeated in a later transition report stays a year"] = new(
+            [
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),
+                Fy("Top", "2026-01-01", "2026-12-31", 100, "t27", "10-KT", "2027-08-20"),
+                Fy("Top", "2027-01-01", "2027-06-30", 50, "t27", "10-KT", "2027-08-20"),
+            ],
+            [],
+            "2027-03-31",
+            Decides("2026-12-31", 100, "a26", knownBefore: "2027-06-30")),
+
         ["two periods after the deciding year from the same start: known only to before the earlier ends"] = new(
             [
                 Fy("Top", "2026-01-01", "2026-12-31", 100, "a26", "10-K", "2027-02-20"),

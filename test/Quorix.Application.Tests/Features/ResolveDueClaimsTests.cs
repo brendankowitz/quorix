@@ -4,6 +4,7 @@
 using Autofac;
 using Quorix.Application.Configuration;
 using Quorix.Application.Content;
+using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
@@ -75,7 +76,7 @@ public sealed class ResolveDueClaimsTests
         host.DueClaims.All.ShouldBeEmpty();
 
         // Act: a duplicate row, as left by a run that stopped between adding and removing.
-        await host.DueClaims.AddAsync(new DueClaim("CRYPTO", new DateOnly(2026, 3, 13), thesis.Claims[0].Id, thesis.Ref, Deadline), Ct);
+        await host.DueClaims.AddAsync(new DueClaim("CRYPTO", new DateOnly(2026, 3, 12), thesis.Claims[0].Id, thesis.Ref, Deadline), Ct);
         await RunAsync(host);
 
         // Assert
@@ -85,10 +86,10 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
-    public async Task GivenDataNotYetInForTheDeadline_WhenTheJobRuns_ThenTheClaimMovesToTomorrowUntilTheLateCheckWindowCloses()
+    public async Task GivenDataNotYetInForTheDeadline_WhenTheJobRuns_ThenTheClaimIsLookedAtDailyWhileTheLateCheckWindowIsOpen()
     {
-        // Arrange
-        using TestHost host = new(b => b.RegisterInstance(new ResolutionOptions { LateCheckDays = 2 }));
+        // Arrange: the window closes at 15 March 00:00, two days after the deadline.
+        using TestHost host = new(b => b.RegisterInstance(new ResolutionOptions { LateCheckDays = 3 }));
         Thesis thesis = await PublishAsync(host);
         host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(-3));
         host.Time.SetUtcNow(Deadline.AddHours(1));
@@ -102,40 +103,82 @@ public sealed class ResolveDueClaimsTests
         host.Time.SetUtcNow(Deadline.AddDays(2).AddHours(1));
         await RunAsync(host);
 
-        // Assert
-        moved.Date.ShouldBe(new DateOnly(2026, 3, 14));
-        movedAgain.Date.ShouldBe(new DateOnly(2026, 3, 15));
-        host.DueClaims.All.ShouldBeEmpty("two days after the deadline the late-check window has closed");
+        // Assert: filed on the day of each look, so the first run after that day ends reads it; the look on 15 March is
+        // the last, as a row filed then could only be read on 16 March, once the window has closed.
+        moved.Date.ShouldBe(new DateOnly(2026, 3, 13));
+        movedAgain.Date.ShouldBe(new DateOnly(2026, 3, 14));
+        host.DueClaims.All.ShouldBeEmpty("no run could read the claim again inside the late-check window");
+        (await host.Theses.GetClaimChecksAsync(thesis.Ref, Ct)).ShouldAllBe(c => c.Result == ClaimCheckResult.AwaitingData);
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task GivenNoEnabledSourceCoversTheClaim_WhenTheJobRuns_ThenItStaysUnverifiedAwaitingVerificationUntilTheWindowCloses()
+    public async Task GivenNoEnabledSourceCoversTheClaim_WhenTheJobRunsDaily_ThenItIsLookedAtEveryTwoWeeksAwaitingVerificationAndLastInsideItsWindow()
     {
-        // Arrange
+        // Arrange: the default 90-day window, which closes at 11 June 00:00.
         InMemoryPriceSource disabled = new("test", PriceLicence.Full, enabled: false);
         disabled.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
-        using TestHost host = new(b =>
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(disabled)])).SingleInstance());
+        Thesis thesis = await PublishAsync(host);
+        DateTimeOffset windowEnds = Deadline.AddDays(ResolutionOptions.Default.WindowDays);
+        List<DateOnly> filed = [];
+        ThesisClaim? shown = null;
+
+        // Act: a run every day at 01:00 until the claim leaves the schedule, noting each day it is filed on.
+        for (int day = 0; day < 100 && (day == 0 || host.DueClaims.All.Count > 0); day++)
         {
-            b.Register(_ => new MarketRegistry([new CryptoSpotResolver(disabled)])).SingleInstance();
-            b.RegisterInstance(new ResolutionOptions { WindowDays = 1 });
-        });
+            host.Time.SetUtcNow(Deadline.AddDays(day).AddHours(1));
+            await RunAsync(host);
+            if (host.DueClaims.All.FirstOrDefault() is { } row && (filed.Count == 0 || filed[^1] != row.Date))
+            {
+                filed.Add(row.Date);
+            }
+
+            shown ??= (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value.Claims.ShouldHaveSingleItem();
+        }
+
+        DateTimeOffset left = host.Time.GetUtcNow();
+
+        // Assert: every 14 days, the last filing capped to 9 June, the last day that ends with the window open; that
+        // look, on 10 June, takes it off, as no run could read it again before the window closes.
+        filed.ShouldBe([
+            new DateOnly(2026, 3, 26), new DateOnly(2026, 4, 9), new DateOnly(2026, 4, 23), new DateOnly(2026, 5, 7),
+            new DateOnly(2026, 5, 21), new DateOnly(2026, 6, 4), new DateOnly(2026, 6, 9)]);
+        left.ShouldBe(new DateTimeOffset(2026, 6, 10, 1, 0, 0, TimeSpan.Zero));
+        left.ShouldBeLessThan(windowEnds);
+        host.DueClaims.All.ShouldBeEmpty("the verification window has closed");
+        shown!.Verification.ShouldBe(new ClaimVerificationView("unverified", "none", "verified", "Unverified", Awaiting: true, null, null, null, null));
+        (await host.Theses.GetClaimChecksAsync(thesis.Ref, Ct)).ShouldBeEmpty("with no source enabled, reads tell from the configuration");
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty("nothing is faked when no source covers the claim");
+        (await host.Theses.GetEntryAsync(thesis.Ref, Ct)).ShouldBeNull("no entry is stamped from a disabled source");
+    }
+
+    [Fact]
+    public async Task GivenAnUncoveredClaimFiledTwoWeeksAhead_WhenItsSourceIsTurnedOnMeanwhile_ThenTheLookOnItsDaySettlesIt()
+    {
+        // Arrange
+        SwitchableSource source = new(new InMemoryPriceSource("test", PriceLicence.Full)) { Enabled = false };
+        source.Inner.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(source)])).SingleInstance());
         Thesis thesis = await PublishAsync(host);
         host.Time.SetUtcNow(Deadline.AddHours(1));
-
-        // Act
         await RunAsync(host);
-        DueClaim kept = host.DueClaims.All.ShouldHaveSingleItem();
-        ThesisClaim shown = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value.Claims.ShouldHaveSingleItem();
-        host.Time.SetUtcNow(Deadline.AddDays(1).AddHours(1));
+        DueClaim ahead = host.DueClaims.All.ShouldHaveSingleItem();
+        source.Enabled = true;
+        ClaimVerificationView meanwhile = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value.Claims.ShouldHaveSingleItem().Verification;
+
+        // Act: runs on the days before the filed day ends find nothing; the first after it settles the claim.
+        host.Time.SetUtcNow(new DateTimeOffset(ahead.Date.ToDateTime(new TimeOnly(23, 0)), TimeSpan.Zero));
+        JobRun before = await RunAsync(host);
+        host.Time.SetUtcNow(new DateTimeOffset(ahead.Date.AddDays(1).ToDateTime(new TimeOnly(0, 30)), TimeSpan.Zero));
         await RunAsync(host);
 
         // Assert
-        kept.Date.ShouldBe(new DateOnly(2026, 3, 14));
-        shown.Verification.ShouldBe(new ClaimVerificationView("unverified", "none", "verified", "Unverified", Awaiting: true, null, null, null, null));
-        host.DueClaims.All.ShouldBeEmpty("the verification window has closed");
-        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty("nothing is faked when no source covers the claim");
-        (await host.Theses.GetEntryAsync(thesis.Ref, Ct)).ShouldBeNull("no entry is stamped from a disabled source");
+        ahead.Date.ShouldBe(new DateOnly(2026, 3, 13).AddDays(ResolveDueClaimsHandler.UncoveredRecheckDays - 1));
+        meanwhile.Expected.ShouldBe("official", "a source turned on shows at once, not after the next look");
+        before.ShouldBe(new JobRun(0, Finished: true));
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+        host.DueClaims.All.ShouldBeEmpty();
     }
 
     [Fact]
@@ -152,7 +195,7 @@ public sealed class ResolveDueClaimsTests
 
         // Assert
         run.IsSuccess.ShouldBeTrue();
-        host.DueClaims.All.ShouldHaveSingleItem().ShouldBe(row with { Date = new DateOnly(2026, 3, 14), By = Deadline });
+        host.DueClaims.All.ShouldHaveSingleItem().ShouldBe(row with { Date = new DateOnly(2026, 3, 13), By = Deadline });
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
     }
 
@@ -182,7 +225,7 @@ public sealed class ResolveDueClaimsTests
         await RunAsync(host);
 
         // Assert
-        waiting.Date.ShouldBe(new DateOnly(2026, 3, 18));
+        waiting.Date.ShouldBe(new DateOnly(2026, 3, 17));
         waiting.By.ShouldBe(Deadline, "the deadline moves with the claim, so its window does not");
         host.DueClaims.All.ShouldBeEmpty();
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
@@ -199,15 +242,16 @@ public sealed class ResolveDueClaimsTests
         });
         await PublishAsync(host);
 
-        // Act / Assert: moved daily, measured from the deadline, not from the day it was last moved to.
-        for (int day = 0; day < 3; day++)
+        // Act / Assert: looked at daily, the window measured from the deadline, not from the day it was last moved to;
+        // the look on 15 March is the last that falls before the window closes at 16 March 00:00.
+        for (int day = 0; day < 2; day++)
         {
             host.Time.SetUtcNow(Deadline.AddDays(day).AddHours(1));
             await RunAsync(host);
-            host.DueClaims.All.ShouldHaveSingleItem().Date.ShouldBe(new DateOnly(2026, 3, 14 + day));
+            host.DueClaims.All.ShouldHaveSingleItem().Date.ShouldBe(new DateOnly(2026, 3, 13 + day));
         }
 
-        host.Time.SetUtcNow(Deadline.AddDays(3).AddHours(1));
+        host.Time.SetUtcNow(Deadline.AddDays(2).AddHours(1));
         await RunAsync(host);
         host.DueClaims.All.ShouldBeEmpty();
     }
@@ -219,7 +263,7 @@ public sealed class ResolveDueClaimsTests
         using TestHost host = new();
         Thesis thesis = await PublishAsync(host);
         host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
-        DueClaim orphan = new("CRYPTO", new DateOnly(2026, 3, 13), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1), Deadline);
+        DueClaim orphan = new("CRYPTO", new DateOnly(2026, 3, 12), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1), Deadline);
         await host.DueClaims.AddAsync(orphan, Ct);
         host.Time.SetUtcNow(Deadline.AddHours(1));
 
@@ -227,7 +271,7 @@ public sealed class ResolveDueClaimsTests
         await RunAsync(host);
 
         // Assert
-        host.DueClaims.All.ShouldHaveSingleItem().ShouldBe(orphan.MovedTo(new DateOnly(2026, 3, 14)));
+        host.DueClaims.All.ShouldHaveSingleItem().ShouldBe(orphan.MovedTo(new DateOnly(2026, 3, 13)));
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem();
     }
 
@@ -240,7 +284,7 @@ public sealed class ResolveDueClaimsTests
         host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
         for (int i = 0; i < ResolveDueClaimsHandler.MaxPerRun; i++)
         {
-            await host.DueClaims.AddAsync(new DueClaim("CRYPTO", new DateOnly(2026, 3, 12), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1)), Ct);
+            await host.DueClaims.AddAsync(new DueClaim("CRYPTO", new DateOnly(2026, 3, 11), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1)), Ct);
         }
 
         host.Time.SetUtcNow(Deadline.AddHours(1));
@@ -254,7 +298,7 @@ public sealed class ResolveDueClaimsTests
         second.ShouldBe(new JobRun(1, Finished: true));
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem();
         host.DueClaims.All.Count.ShouldBe(ResolveDueClaimsHandler.MaxPerRun);
-        host.DueClaims.All.ShouldAllBe(r => r.Date == new DateOnly(2026, 3, 14));
+        host.DueClaims.All.ShouldAllBe(r => r.Date == new DateOnly(2026, 3, 13));
     }
 
     [Theory]
@@ -278,7 +322,7 @@ public sealed class ResolveDueClaimsTests
 
         // Assert: every row looked at moves to tomorrow (its thesis is missing); NYSE's was looked at, CRYPTO had the rest.
         run.ShouldBe(new JobRun(ResolveDueClaimsHandler.MaxPerRun, Finished: false));
-        host.DueClaims.All.Single(r => r.Market == UsEquityResolver.Nyse).Date.ShouldBe(new DateOnly(2026, 3, 14));
+        host.DueClaims.All.Single(r => r.Market == UsEquityResolver.Nyse).Date.ShouldBe(new DateOnly(2026, 3, 13));
         host.DueClaims.All.Count(r => r.Market == "CRYPTO" && r.Date == day).ShouldBe(ResolveDueClaimsHandler.MaxPerRun + 1);
     }
 
@@ -323,7 +367,7 @@ public sealed class ResolveDueClaimsTests
         (await host.TrackRecords.GetAgentAsync(settled.AgentId, Ct)).Supported.ShouldBe(1);
         DueClaim moved = host.DueClaims.All.ShouldHaveSingleItem();
         moved.Thesis.ShouldBe(unsettled.Ref);
-        moved.Date.ShouldBe(new DateOnly(2026, 3, 14));
+        moved.Date.ShouldBe(new DateOnly(2026, 3, 13));
     }
 
     [Fact]
@@ -370,7 +414,7 @@ public sealed class ResolveDueClaimsTests
         (await host.Theses.GetResolutionsAsync(good.Ref, Ct)).ShouldHaveSingleItem();
         DueClaim moved = host.DueClaims.All.ShouldHaveSingleItem();
         moved.Thesis.ShouldBe(bad.Ref);
-        moved.Date.ShouldBe(new DateOnly(2026, 3, 14));
+        moved.Date.ShouldBe(new DateOnly(2026, 3, 13));
     }
 
     [Fact]
@@ -387,7 +431,7 @@ public sealed class ResolveDueClaimsTests
 
         for (int i = 0; i < ResolveDueClaimsHandler.MaxPerRun - 1; i++)
         {
-            await host.DueClaims.AddAsync(new DueClaim("CRYPTO", new DateOnly(2026, 3, 12), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1)), Ct);
+            await host.DueClaims.AddAsync(new DueClaim("CRYPTO", new DateOnly(2026, 3, 11), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1)), Ct);
         }
 
         host.Time.SetUtcNow(Deadline.AddHours(1));
@@ -397,8 +441,8 @@ public sealed class ResolveDueClaimsTests
 
         // Assert
         run.ShouldBe(new JobRun(ResolveDueClaimsHandler.MaxPerRun, Finished: false));
-        host.DueClaims.All.Count(r => r.Date == new DateOnly(2026, 3, 13)).ShouldBe(1, "the claim past the bound waits where it is for the next run");
-        host.DueClaims.All.Count(r => r.Date == new DateOnly(2026, 3, 14)).ShouldBe(ResolveDueClaimsHandler.MaxPerRun);
+        host.DueClaims.All.Count(r => r.Date == new DateOnly(2026, 3, 12)).ShouldBe(1, "the claim past the bound waits where it is for the next run");
+        host.DueClaims.All.Count(r => r.Date == new DateOnly(2026, 3, 13)).ShouldBe(ResolveDueClaimsHandler.MaxPerRun);
     }
 
     [Fact]
@@ -438,7 +482,7 @@ public sealed class ResolveDueClaimsTests
         // Assert
         run.ShouldBe(new JobRun(0, Finished: false));
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
-        host.DueClaims.All.ShouldHaveSingleItem().Date.ShouldBe(new DateOnly(2026, 3, 13));
+        host.DueClaims.All.ShouldHaveSingleItem().Date.ShouldBe(new DateOnly(2026, 3, 12));
         (await host.Maintenance.TryHoldRebuildLeaseAsync("rebuild", host.Time.GetUtcNow(), TimeSpan.FromMinutes(35), Ct)).ShouldBeTrue("the run released the lease");
     }
 
@@ -480,7 +524,7 @@ public sealed class ResolveDueClaimsTests
         await RunAsync(host);
 
         // Assert
-        host.DueClaims.All.ShouldHaveSingleItem().Date.ShouldBe(new DateOnly(2026, 3, 13));
+        host.DueClaims.All.ShouldHaveSingleItem().Date.ShouldBe(new DateOnly(2026, 3, 12));
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
         ThesisClaim shown = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value.Claims.ShouldHaveSingleItem();
         shown.Verification.Expected.ShouldBe("official");
@@ -488,46 +532,60 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
-    public async Task GivenManyRowsNotDueYetToday_WhenTheJobRuns_ThenTheyAreNotListedOrCountedAndADueRowBesideThemSettles()
+    public async Task GivenARowScheduledBeforeRowsCarriedTheDeadline_WhenItsDayIsOver_ThenItSettlesAndAMoveKeepsTheClaimsDeadline()
     {
-        // Arrange: today's day holds 150 rows due this evening and one row without a stored deadline (scheduled before
-        // deadlines were stored with rows), beside a claim due now.
-        using TestHost host = new();
-        Thesis due = await PublishAsync(host);
-        Thesis legacy = await PublishAsync(host);
-        DueClaim legacyRow = host.DueClaims.All.Single(d => d.Thesis == legacy.Ref);
-        await host.DueClaims.RemoveAsync(legacyRow, Ct);
-        await host.DueClaims.AddAsync(legacyRow with { By = null }, Ct);
-        List<DueClaim> evening = [.. Enumerable.Range(0, 150).Select(_ => new DueClaim("CRYPTO", new DateOnly(2026, 3, 13), TestHost.NewId(), new VersionRef(TestHost.NewId(), 1), Deadline.AddHours(20)))];
-        foreach (DueClaim row in evening)
-        {
-            await host.DueClaims.AddAsync(row, Ct);
-        }
+        // Arrange: such rows were filed on the UTC date of the deadline (13 March for 13 March 00:00), without it.
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(new FailingSource())])).SingleInstance());
+        Thesis thesis = await PublishAsync(host);
+        DueClaim row = host.DueClaims.All.ShouldHaveSingleItem();
+        await host.DueClaims.RemoveAsync(row, Ct);
+        await host.DueClaims.AddAsync(row with { Date = new DateOnly(2026, 3, 13), By = null }, Ct);
 
-        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        // Act
         host.Time.SetUtcNow(Deadline.AddHours(1));
+        JobRun dayNotOver = await RunAsync(host);
+        host.Time.SetUtcNow(Deadline.AddDays(1).AddHours(1));
+        await RunAsync(host);
+
+        // Assert: read once its day was over, and moved with the claim's own deadline.
+        dayNotOver.ShouldBe(new JobRun(0, Finished: true));
+        host.DueClaims.All.ShouldHaveSingleItem().ShouldBe(row with { Date = new DateOnly(2026, 3, 14), By = Deadline });
+    }
+
+    [Fact]
+    public async Task GivenAStoreThatAnswersEmptyPagesWithAContinuation_WhenTheJobRuns_ThenItStopsAtItsWorkTime()
+    {
+        // Arrange: every page is empty but says there is more, and each request takes a minute.
+        using TestHost host = new();
+        await PublishAsync(host);
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+        int requests = 0;
+        host.DueClaims.EmptyPages = true;
+        host.DueClaims.OnList = (_, _) =>
+        {
+            if (++requests > 100)
+            {
+                throw new InvalidOperationException("The run kept asking for pages past its work time.");
+            }
+
+            host.Time.Advance(TimeSpan.FromMinutes(1));
+        };
 
         // Act
         JobRun run = await RunAsync(host);
 
-        // Assert: only the due claim was looked at; the rest wait unread.
-        run.ShouldBe(new JobRun(1, Finished: true));
-        (await host.Theses.GetResolutionsAsync(due.Ref, Ct)).ShouldHaveSingleItem();
-        host.DueClaims.All.Count(d => d.Date == new DateOnly(2026, 3, 13)).ShouldBe(151);
-        (await host.Theses.GetResolutionsAsync(legacy.Ref, Ct)).ShouldBeEmpty();
-
-        // Act: once the day is over, the row without a deadline is listed too.
-        host.Time.SetUtcNow(Deadline.AddDays(1).AddHours(1));
-        await RunAsync(host);
-
-        // Assert
-        (await host.Theses.GetResolutionsAsync(legacy.Ref, Ct)).ShouldHaveSingleItem();
+        // Assert: one request a minute until three quarters of the 30-minute time-out, then none.
+        run.ShouldBe(new JobRun(0, Finished: false));
+        requests.ShouldBe((int)Math.Ceiling(ResolutionOptions.Default.WorkTime.TotalMinutes));
     }
 
-    [Fact]
-    public async Task GivenAStoredVerdictThatKeepsFailingToApply_WhenItsWindowHasClosed_ThenItStaysScheduledWithAnErrorEachRunUntilItApplies()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAStoredVerdictThatKeepsFailingToApply_WhenItsWindowHasClosed_ThenItStaysScheduledWithAnErrorEachRunUntilItApplies(bool readFails)
     {
-        // Arrange: the verdict is stored, its row's late-check window (a day) closed long ago, and applying it fails.
+        // Arrange: the verdict is stored, its row's late-check window (a day) closed long ago, and applying it fails:
+        // either recording it again, or reading it back (a malformed verdict row) before the run knows it is there.
         Fakes.CapturingLogger<ResolveDueClaimsHandler> logger = new();
         using TestHost host = new(b =>
         {
@@ -538,7 +596,14 @@ public sealed class ResolveDueClaimsTests
         ClaimResolution stored = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Deadline, null, MetricValue.FromDecimal(80m),
             ClaimVerification.ByResolver("test", "CRYPTO:BTC-USD close 2026-03-03 to 2026-03-13", Deadline));
         (await host.Theses.TryRecordResolutionAsync(stored, Ct)).ShouldBeTrue();
-        host.Theses.FailRecording = r => r.Thesis == thesis.Ref;
+        if (readFails)
+        {
+            host.Theses.FailReadingResolutions = v => v == thesis.Ref;
+        }
+        else
+        {
+            host.Theses.FailRecording = r => r.Thesis == thesis.Ref;
+        }
 
         // Act: two runs on two days, both well past the window.
         for (int day = 5; day <= 6; day++)
@@ -547,7 +612,7 @@ public sealed class ResolveDueClaimsTests
             await RunAsync(host);
 
             // Assert: kept, moved to tomorrow with its deadline, and an error each time.
-            host.DueClaims.All.ShouldHaveSingleItem().ShouldBe(new DueClaim("CRYPTO", new DateOnly(2026, 3, 13 + day + 1), thesis.Claims[0].Id, thesis.Ref, Deadline));
+            host.DueClaims.All.ShouldHaveSingleItem().ShouldBe(new DueClaim("CRYPTO", new DateOnly(2026, 3, 13 + day), thesis.Claims[0].Id, thesis.Ref, Deadline));
         }
 
         logger.Entries.Count(e => e.EventId.Id == 3070 && e.Level == Microsoft.Extensions.Logging.LogLevel.Error).ShouldBe(2);
@@ -555,6 +620,7 @@ public sealed class ResolveDueClaimsTests
 
         // Act: the data is repaired.
         host.Theses.FailRecording = null;
+        host.Theses.FailReadingResolutions = null;
         host.Time.SetUtcNow(Deadline.AddDays(7).AddHours(1));
         await RunAsync(host);
 
@@ -716,7 +782,7 @@ public sealed class ResolveDueClaimsTests
         await RunAsync(host);
 
         // Assert
-        moved.Date.ShouldBe(new DateOnly(2026, 3, 3));
+        moved.Date.ShouldBe(new DateOnly(2026, 3, 2), "filed on the day the run failed, so the first run after it ends reads it");
         moved.By.ShouldBe(thesis.PublishedAt, "the window is measured from acceptance");
         (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe("CIK-A");
         host.DueClaims.All.ShouldNotContain(d => d.BindsIssuer);
@@ -725,8 +791,8 @@ public sealed class ResolveDueClaimsTests
     [Fact]
     public async Task GivenBindingFailsAtAcceptanceForAClaimDueTheNextDay_WhenBothRowsMeetOnTheDeadlineDay_ThenTheClaimSettlesAndNeitherRowIsLost()
     {
-        // Arrange: the claim is dated 2 March, so it is due once that day is over, at 00:00 UTC on 3 March; the source
-        // is down for the bind on 2 March, so the binding row moves to 3 March, the settlement row's day.
+        // Arrange: the claim is dated 2 March, so it is due once that day is over, at 00:00 UTC on 3 March, and is filed
+        // on 2 March; the source is down for the bind on 2 March, so the binding row moves to 2 March too.
         ListedFundamentals fundamentals = new() { Down = true, FiscalYearEnd = new DateOnly(2026, 2, 27), PublicAt = new DateTimeOffset(2026, 3, 10, 12, 0, 0, TimeSpan.Zero) };
         fundamentals.Tickers["KO"] = "CIK-A";
         fundamentals.Revenue["CIK-A"] = 1_200m;
@@ -742,7 +808,7 @@ public sealed class ResolveDueClaimsTests
         await RunAsync(host);
 
         // Assert
-        overlapping.Select(d => (d.Date, d.BindsIssuer)).Order().ShouldBe([(new DateOnly(2026, 3, 3), false), (new DateOnly(2026, 3, 3), true)]);
+        overlapping.Select(d => (d.Date, d.BindsIssuer)).Order().ShouldBe([(new DateOnly(2026, 3, 2), false), (new DateOnly(2026, 3, 2), true)]);
         (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe("CIK-A");
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
         host.DueClaims.All.ShouldBeEmpty();
@@ -769,7 +835,7 @@ public sealed class ResolveDueClaimsTests
         await RunAsync(host);
 
         // Assert
-        kept.Date.ShouldBe(new DateOnly(2026, 3, 3), "a disabled source keeps the binding row for the window");
+        kept.Date.ShouldBe(new DateOnly(2026, 3, 2), "a disabled source keeps the binding row for the window");
         fundamentals.Identified.ShouldBe(1);
         (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe("CIK-A");
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
@@ -867,7 +933,7 @@ public sealed class ResolveDueClaimsTests
 
         // Assert
         fundamentals.Reads.ShouldBe(1, "a failed source is not asked again this run, on either exchange");
-        host.DueClaims.All.Select(d => (d.Market, d.Date)).Order().ShouldBe([(UsEquityResolver.Nasdaq, new DateOnly(2026, 3, 14)), (UsEquityResolver.Nyse, new DateOnly(2026, 3, 14))]);
+        host.DueClaims.All.Select(d => (d.Market, d.Date)).Order().ShouldBe([(UsEquityResolver.Nasdaq, new DateOnly(2026, 3, 13)), (UsEquityResolver.Nyse, new DateOnly(2026, 3, 13))]);
         (await host.Theses.GetResolutionsAsync(nasdaq.Ref, Ct)).ShouldBeEmpty();
     }
 
@@ -898,7 +964,7 @@ public sealed class ResolveDueClaimsTests
         firstRun.ShouldBe(1);
         fundamentals.ReadFor.Count(i => i == "CIK-A").ShouldBe(2);
         host.DueClaims.All.Select(d => d.Thesis.ToString()).Order().ShouldBe(ko.Select(t => t.Ref.ToString()).Order());
-        host.DueClaims.All.ShouldAllBe(d => d.Date == new DateOnly(2026, 3, 15));
+        host.DueClaims.All.ShouldAllBe(d => d.Date == new DateOnly(2026, 3, 14));
     }
 
     [Fact]
@@ -965,6 +1031,38 @@ public sealed class ResolveDueClaimsTests
         shown.Verification.Level.ShouldBe("official");
         shown.Verification.Label.ShouldBe("Official · test");
         shown.Verification.ObservedValue.ShouldBe("80");
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task GivenAPriceClaimSettledOnALicensedSource_WhenItIsRead_ThenItsValueIsShownOnlyWhereTheLicenceAllowsAndAlwaysWithItsAttribution(bool display, bool observation)
+    {
+        // Arrange: a source whose prices feed verdicts; displaying them, or only a claim's deciding value, is licensed or not.
+        InMemoryPriceSource source = new("test", new PriceLicence(display, Derived: true, observation));
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(source)])).SingleInstance());
+        Thesis thesis = await PublishAsync(host);
+        source.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+        await RunAsync(host);
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        ThesisClaim page = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value.Claims.ShouldHaveSingleItem();
+        AgentNode node = (await host.SendAsync(new GetNodes(reader, [new NodeRef(NodeType.Thesis, thesis.Id).ToString()]))).Value.Nodes.ShouldHaveSingleItem();
+        Dictionary<string, object?> agentView = (Dictionary<string, object?>)((IEnumerable<Dictionary<string, object?>>)node.Facts["claims"]!).Single()["verification"]!;
+
+        // Assert: the verdict and its source are shown either way; the value only where licensed, and never without attribution.
+        bool shown = display || observation;
+        page.Verdict.ShouldBe("supported");
+        (page.Verification.Level, page.Verification.SourceRef, page.Verification.Attribution).ShouldBe(("official", "CRYPTO:BTC-USD close 2026-03-03 to 2026-03-13", "test"));
+        page.Verification.ObservedValue.ShouldBe(shown ? "80" : null);
+        page.Evidence.ShouldBe(shown ? "80 as of 2026-03-13" : null);
+        agentView["observed_value"].ShouldBe(shown ? "80" : null);
+        agentView["observed_at"].ShouldBe(shown ? Deadline : null);
+        agentView["attribution"].ShouldBe("test");
+        agentView["source_ref"].ShouldNotBeNull();
     }
 
     [Fact]
@@ -1081,7 +1179,7 @@ public sealed class ResolveDueClaimsTests
         // Assert
         first.ShouldBe(new JobRun(1, Finished: false));
         settledFirst.ShouldBe(1);
-        waiting.Date.ShouldBe(DateOnly.FromDateTime(Deadline.UtcDateTime), "a claim the run did not reach stays where it was");
+        waiting.Date.ShouldBe(DueClaim.DayEnding(Deadline), "a claim the run did not reach stays where it was");
         second.Finished.ShouldBeTrue();
         host.DueClaims.All.ShouldBeEmpty();
     }
@@ -1232,7 +1330,7 @@ public sealed class ResolveDueClaimsTests
 
         public PriceLicence Licence => Inner.Licence;
 
-        public bool Enabled => true;
+        public bool Enabled { get; set; } = true;
 
         public bool Covers(InstrumentRef instrument) => Inner.Covers(instrument);
 

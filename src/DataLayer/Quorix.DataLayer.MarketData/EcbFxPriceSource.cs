@@ -65,7 +65,8 @@ public sealed class EcbFxPriceSource : IPriceSource
 
     public DataSource Source => DataSource.EcbFx;
 
-    public PriceLicence Licence { get; } = new(Display: false, Derived: true);
+    // A1: the rates are not republished as a series, but a claim's observed rate is shown, unmodified and attributed.
+    public PriceLicence Licence { get; } = new(Display: false, Derived: true, Observation: true);
 
     public bool Enabled => _options.Enabled;
 

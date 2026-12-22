@@ -22,14 +22,14 @@ public sealed class InMemoryDueClaimStore(InMemoryDatabase database) : IDueClaim
         return Task.CompletedTask;
     }
 
-    public Task<Page<DueClaim>> ListAsync(string market, DateOnly day, DateTimeOffset dueBy, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<DueClaim>> ListAsync(string market, DateOnly day, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         OrderKeys.Market(market);
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
-                $"due:{market}:{day.DayNumber}:{dueBy.UtcTicks}",
-                _db.Due.Where(d => d.Key.Market == market && d.Key.Day == day && d.Value.IsDueBy(dueBy)).Select(d => (d.Key.Key, d.Value)),
+                $"due:{market}:{day.DayNumber}",
+                _db.Due.Where(d => d.Key.Market == market && d.Key.Day == day).Select(d => (d.Key.Key, d.Value)),
                 limit,
                 continuationToken));
         }

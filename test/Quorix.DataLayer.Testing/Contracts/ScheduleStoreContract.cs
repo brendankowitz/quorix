@@ -27,46 +27,15 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
         await Storage.Due.AddAsync(new DueClaim(Samples.NewMarket(), day, Samples.NewId(), new VersionRef(Samples.NewId(), 1)), Ct);
 
         // Act
-        List<DueClaim> listed = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day, DateTimeOffset.MaxValue, 3, t, Ct));
+        List<DueClaim> listed = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day , 3, t, Ct));
         await Storage.Due.RemoveAsync(due[1], Ct);
         await Storage.Due.RemoveAsync(due[1], Ct);
         await Storage.Due.RemoveAsync(new DueClaim(market, day, Samples.NewId(), new VersionRef(Samples.NewId(), 1)), Ct);
-        List<DueClaim> remaining = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day, DateTimeOffset.MaxValue, 10, t, Ct));
+        List<DueClaim> remaining = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day , 10, t, Ct));
 
         // Assert
         listed.ShouldBe(due.OrderBy(d => d.Key, StringComparer.Ordinal));
         remaining.ShouldBe(due.Where(d => d != due[1]).OrderBy(d => d.Key, StringComparer.Ordinal));
-    }
-
-    [Fact]
-    public async Task GivenADayNotOverYet_WhenListedByATime_ThenOnlyRowsWhoseDeadlinePassedAreListedAcrossPages()
-    {
-        // Arrange: on 18 September at 15:00, rows due at 10:00, 15:00 and 21:00, and one with no deadline stored; the
-        // day before is over, so all its rows are listed, a deadline or not.
-        string market = Samples.NewMarket();
-        DateOnly day = new(2026, 9, 18);
-        DateTimeOffset now = new(2026, 9, 18, 15, 0, 0, TimeSpan.Zero);
-        DueClaim Row(DateOnly on, DateTimeOffset? by) => new(market, on, Samples.NewId(), new VersionRef(Samples.NewId(), 1), by);
-        DueClaim morning = Row(day, now.AddHours(-5));
-        DueClaim exactly = Row(day, now);
-        DueClaim evening = Row(day, now.AddHours(6));
-        DueClaim unknown = Row(day, null);
-        DueClaim yesterday = Row(day.AddDays(-1), null);
-        DueClaim moved = Row(day.AddDays(-1), now.AddDays(-3));
-        foreach (DueClaim row in new[] { morning, exactly, evening, unknown, yesterday, moved })
-        {
-            await Storage.Due.AddAsync(row, Ct);
-        }
-
-        // Act
-        List<DueClaim> today = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day, now, 1, t, Ct));
-        List<DueClaim> before = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day.AddDays(-1), now, 1, t, Ct));
-        List<DueClaim> atMidnight = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day, new DateTimeOffset(2026, 9, 19, 0, 0, 0, TimeSpan.Zero), 10, t, Ct));
-
-        // Assert
-        today.ShouldBe(new[] { morning, exactly }.OrderBy(d => d.Key, StringComparer.Ordinal));
-        before.ShouldBe(new[] { yesterday, moved }.OrderBy(d => d.Key, StringComparer.Ordinal));
-        atMidnight.ShouldBe(new[] { morning, exactly, evening, unknown }.OrderBy(d => d.Key, StringComparer.Ordinal));
     }
 
     [Fact]
@@ -81,12 +50,12 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
 
         // Act
         await Storage.Due.AddAsync(binds, Ct);
-        List<DueClaim> both = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day, DateTimeOffset.MaxValue, 10, t, Ct));
+        List<DueClaim> both = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day , 10, t, Ct));
         await Storage.Due.RemoveAsync(binds, Ct);
-        List<DueClaim> afterBinding = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day, DateTimeOffset.MaxValue, 10, t, Ct));
+        List<DueClaim> afterBinding = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day , 10, t, Ct));
         await Storage.Due.AddAsync(binds, Ct);
         await Storage.Due.RemoveAsync(settles, Ct);
-        List<DueClaim> afterSettling = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day, DateTimeOffset.MaxValue, 10, t, Ct));
+        List<DueClaim> afterSettling = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day , 10, t, Ct));
 
         // Assert
         both.ShouldBe([settles, binds]);
@@ -196,7 +165,7 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
     {
         DateOnly day = new(2026, 9, 18);
         await Should.ThrowAsync<ArgumentException>(() => Storage.Due.AddAsync(new DueClaim(market, day, Samples.NewId(), new VersionRef(Samples.NewId(), 1)), Ct));
-        await Should.ThrowAsync<ArgumentException>(() => Storage.Due.ListAsync(market, day, DateTimeOffset.MaxValue, 10, null, Ct));
+        await Should.ThrowAsync<ArgumentException>(() => Storage.Due.ListAsync(market, day , 10, null, Ct));
     }
 
     [Fact]

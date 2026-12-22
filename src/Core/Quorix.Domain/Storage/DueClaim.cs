@@ -8,13 +8,16 @@ namespace Quorix.Domain.Storage;
 
 /// <summary>A claim to resolve on a market date (partitioned by market and date).</summary>
 /// <param name="Market">The claim's market.</param>
-/// <param name="Date">The day the claim is next looked at: the UTC date of its deadline, or a later day it was moved to.</param>
+/// <param name="Date">
+/// The UTC day after whose end the claim is next looked at: the day its deadline falls in, a deadline at 00:00 UTC
+/// counting as the end of the day before (<see cref="DayEnding"/>), or a later day it was moved to. The job reads only
+/// days that are over, so every row it lists is due.
+/// </param>
 /// <param name="ClaimId">The claim.</param>
 /// <param name="Thesis">The thesis version the claim belongs to.</param>
 /// <param name="By">
 /// The claim's deadline, kept when the resolution job moves the claim to a later day so every retry window is measured
-/// from it, and so a claim not due yet is passed over without reading its thesis. Null on rows scheduled before the
-/// deadline was stored with them.
+/// from it. Null on rows scheduled before the deadline was stored with them.
 /// </param>
 /// <param name="BindsIssuer">
 /// True for a row that asks the job, near the thesis's acceptance, to bind the issuer its fundamentals claims are read
@@ -39,14 +42,10 @@ public sealed record DueClaim(string Market, DateOnly Date, QxId ClaimId, Versio
     public string Key => BindsIssuer ? ClaimId + BindSuffix : ClaimId.ToString();
 
     /// <summary>
-    /// Whether the row is due by <paramref name="at"/>, as <see cref="IDueClaimStore.ListAsync"/> lists it: every row of a
-    /// day that has ended, and on a later day a row whose <see cref="By"/> has passed.
+    /// The UTC day whose end is the first at or after <paramref name="at"/>: a claim due then is filed on it, so it is
+    /// read once that day is over and never before it is due. A deadline at 00:00 UTC is the end of the day before.
     /// </summary>
-    public bool IsDueBy(DateTimeOffset at) => DayEnded(Date, at) || By <= at;
-
-    /// <summary>Whether <paramref name="day"/> (UTC) ended at or before <paramref name="at"/>.</summary>
-    public static bool DayEnded(DateOnly day, DateTimeOffset at) =>
-        new DateTimeOffset(day.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero) <= at;
+    public static DateOnly DayEnding(DateTimeOffset at) => DateOnly.FromDateTime(at.UtcDateTime.AddTicks(-1));
 
     /// <summary>The same claim scheduled on <paramref name="day"/> instead, keeping its deadline.</summary>
     public DueClaim MovedTo(DateOnly day) => this with { Date = day, By = Deadline };

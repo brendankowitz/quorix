@@ -32,8 +32,19 @@ internal sealed class FakeDueClaimStore : IDueClaimStore
         }
     }
 
-    public Task<Page<DueClaim>> ListAsync(string market, DateOnly day, DateTimeOffset dueBy, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<DueClaim>([.. All.Where(d => d.Market == market && d.Date == day && d.IsDueBy(dueBy))], null));
+    /// <summary>Called before each list request, with the market and day asked for; a test can move the clock here.</summary>
+    public Action<string, DateOnly>? OnList { get; set; }
+
+    /// <summary>When true, every list request answers with an empty page that still carries a continuation, as Azure may.</summary>
+    public bool EmptyPages { get; set; }
+
+    public Task<Page<DueClaim>> ListAsync(string market, DateOnly day, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        OnList?.Invoke(market, day);
+        return Task.FromResult(EmptyPages
+            ? new Page<DueClaim>([], "more")
+            : new Page<DueClaim>([.. All.Where(d => d.Market == market && d.Date == day)], null));
+    }
 
     public Task RemoveAsync(DueClaim due, CancellationToken cancellationToken)
     {

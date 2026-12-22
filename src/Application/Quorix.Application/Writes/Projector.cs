@@ -26,18 +26,19 @@ public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingRecon
         {
             await edges.AddAsync(new Edge(EdgeType.Asserts, node, new NodeRef(NodeType.Claim, claim.Id), thesis.PublishedAt, null), cancellationToken);
 
-            // Text claims go to a jury, not the resolver. The Due partition date is the UTC date of the
-            // market deadline instant stored on the claim.
+            // Text claims go to a jury, not the resolver. The Due day is the one whose end is the first at or after the
+            // claim's deadline, so the job, which reads only days that are over, reads it once it is due.
             if (!claim.IsText)
             {
-                DateOnly dueOn = DateOnly.FromDateTime(claim.By.UtcDateTime);
-                await due.AddAsync(new DueClaim(thesis.Instrument.Market, dueOn, claim.Id, thesis.Ref, claim.By), cancellationToken);
+                await due.AddAsync(new DueClaim(thesis.Instrument.Market, DueClaim.DayEnding(claim.By), claim.Id, thesis.Ref, claim.By), cancellationToken);
 
                 // A fundamentals claim is read for the issuer bound near acceptance, so one row per version asks the
-                // resolution job to bind it now. It is a row of its own (DueClaim.Key), never the claim's settlement row.
+                // resolution job to bind it now: it is filed on the day before acceptance, already over, so the next
+                // run reads it. It is a row of its own (DueClaim.Key), never the claim's settlement row.
                 if (!bindRequested && FundamentalsMetrics.All.Contains(claim.Metric))
                 {
-                    await due.AddAsync(new DueClaim(thesis.Instrument.Market, DateOnly.FromDateTime(thesis.PublishedAt.UtcDateTime), claim.Id, thesis.Ref, thesis.PublishedAt, BindsIssuer: true), cancellationToken);
+                    DateOnly over = DateOnly.FromDateTime(thesis.PublishedAt.UtcDateTime).AddDays(-1);
+                    await due.AddAsync(new DueClaim(thesis.Instrument.Market, over, claim.Id, thesis.Ref, thesis.PublishedAt, BindsIssuer: true), cancellationToken);
                     bindRequested = true;
                 }
             }

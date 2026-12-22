@@ -473,8 +473,16 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    /// <summary>When set and true for a thesis version, reading its verdicts fails as a malformed stored verdict would.</summary>
+    public Func<VersionRef, bool>? FailReadingResolutions { get; set; }
+
     public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
+        if (FailReadingResolutions?.Invoke(thesis) == true)
+        {
+            throw new InvalidDataException($"A verdict row of {thesis} does not read.");
+        }
+
         Interlocked.Increment(ref _resolutionReads);
         lock (_gate)
         {

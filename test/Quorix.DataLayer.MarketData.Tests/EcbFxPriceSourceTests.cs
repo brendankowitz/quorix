@@ -146,6 +146,21 @@ public sealed class EcbFxPriceSourceTests
         calls.ShouldBe(2);
     }
 
+    [Fact]
+    public void GivenTheEcbsTerms_WhenItsLicenceIsRead_ThenRatesFeedVerdictsAndTheDecidingValueMayBeShownWithItsAttributionButNotTheSeries()
+    {
+        // Arrange
+        EcbFxPriceSource source = Source(new FakeHttp());
+
+        // Act
+        PriceLicence licence = source.Licence;
+
+        // Assert: Amendment A1 permits showing a claim's observed rate, attributed, not republishing the series.
+        licence.ShouldBe(new PriceLicence(Display: false, Derived: true, Observation: true));
+        licence.ShowsObservation.ShouldBeTrue();
+        source.Source.Attribution.ShouldBe("Source: ECB statistics.");
+    }
+
     private static DateTimeOffset Utc(int year, int month, int day) => new(year, month, day, 23, 0, 0, TimeSpan.Zero);
 
     private static EcbFxPriceSource Source(FakeHttp http) => new(http.Client(), new EcbFxOptions(), EcbFxCalendar.Create());

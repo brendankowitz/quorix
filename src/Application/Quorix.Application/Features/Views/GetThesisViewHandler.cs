@@ -73,6 +73,7 @@ public sealed class GetThesisViewHandler(
         {
             string key = claim.Kind == ClaimKind.Signpost ? $"s{++signpostKeys}" : $"c{++claimKeys}";
             ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
+            ClaimVerificationView verification = verifications.Describe(thesis.Instrument, claim, verdict, checks, now);
             claims.Add(new ThesisClaim(
                 key,
                 claim.Kind == ClaimKind.Signpost ? "signpost" : "claim",
@@ -82,8 +83,8 @@ public sealed class GetThesisViewHandler(
                 ThesisFacts.Date(ThesisFacts.DeadlineDate(claim)),
                 claim.Probability.BasisPoints,
                 ViewNames.Verdict(verdict?.Verdict ?? Verdict.Pending),
-                Observation(claim, verdict, prices.CanDisplay(thesis.Instrument.Market)),
-                verifications.Describe(thesis.Instrument, claim, verdict, checks, now)));
+                Observation(claim, verdict, verification),
+                verification));
         }
 
         int killKeys = 0;
@@ -155,9 +156,11 @@ public sealed class GetThesisViewHandler(
         _ => "fundamentals",
     };
 
-    private static string? Observation(Claim claim, ClaimResolution? verdict, bool canDisplay)
+    // The deciding value as evidence, only where the claim's verification shows it (an official result whose value may
+    // be shown, ClaimVerifications.Describe, the rule every read uses), so it always sits beside its attribution.
+    private static string? Observation(Claim claim, ClaimResolution? verdict, ClaimVerificationView verification)
     {
-        if (verdict is not { Observed: { } observed } || verdict.Verdict == Verdict.Pending || claim.IsText)
+        if (verification.ObservedValue is null || verdict is not { Observed: { } observed } || verdict.Verdict == Verdict.Pending)
         {
             return null;
         }
@@ -166,9 +169,7 @@ public sealed class GetThesisViewHandler(
         string on = ThesisFacts.Date(verdict.Verification.ObservedAt ?? verdict.ResolvedAt);
         return claim.Metric switch
         {
-            ClaimMetrics.Return or ClaimMetrics.ExcessReturn when canDisplay => $"{(observed.ToDecimal() * 100).ToString("0.##", CultureInfo.InvariantCulture)}% as of {on}",
-            ClaimMetrics.Price when canDisplay => $"{observed.ToDecimal().ToString("0.######", CultureInfo.InvariantCulture)} as of {on}",
-            ClaimMetrics.Price or ClaimMetrics.Return or ClaimMetrics.ExcessReturn => null,
+            ClaimMetrics.Return or ClaimMetrics.ExcessReturn => $"{(observed.ToDecimal() * 100).ToString("0.##", CultureInfo.InvariantCulture)}% as of {on}",
             _ => $"{observed.ToDecimal().ToString("0.######", CultureInfo.InvariantCulture)} as of {on}",
         };
     }

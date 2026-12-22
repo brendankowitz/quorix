@@ -13,8 +13,9 @@ public sealed record ResolutionOptions
     public static ResolutionOptions Default { get; } = new();
 
     /// <summary>
-    /// How many days before today the job reads the schedule. Every claim a run looks at and does not settle moves to
-    /// tomorrow, so only claims no run has looked at since their day sit in earlier days; a job down for longer than this
+    /// How many days before today the job reads the schedule (days that are over only). Every claim a run looks at and
+    /// does not settle is filed again on today or a later day, so only claims no run has looked at since their day sit
+    /// in earlier days; a job down for longer than this
     /// strands them until an operator runs it with a longer look-back (<c>Verification:Resolution:LookbackDays</c>). Each
     /// day is one partition read per market, so a month costs little on an hourly schedule.
     /// </summary>
