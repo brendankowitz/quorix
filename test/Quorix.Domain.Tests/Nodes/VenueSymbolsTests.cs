@@ -21,7 +21,7 @@ public sealed class VenueSymbolsTests
     [InlineData("BMV:WALMEX", "BMV:WALMEX *", "BMV:WALMEX*")]
     [InlineData("BCS:COLO-COLO", "BCS:COLO COLO")]
     [InlineData("BCS:SM-CHILE-B", "BCS:SM-CHILE B")]
-    [InlineData("BIST:EREGL", "BIST:EREGL.E", "bist:eregl.e")]
+    [InlineData("BIST:EREGL", "BIST:EREGL.E", "BIST:EREGL-E", "BIST:EREGL_E", "BIST:EREGL/E", "bist:eregl.e")]
     [InlineData("NYSE:TPC", "NYSE:TPC", "nyse:tpc")]
     [InlineData("CPH:NOVO-B", "CPH:NOVO-B", "CPH:NOVO_B")]
     [InlineData("SET:PTT-R", "SET:PTT-R", "SET:PTT.R")]
@@ -48,6 +48,29 @@ public sealed class VenueSymbolsTests
         }
     }
 
+    [Fact]
+    public void GivenAnySpellingAMarketTakes_WhenItsKeyIsParsedAgain_ThenItIsTheSameKey()
+    {
+        string[] markets = ["NYSE", "LSE", "BIST", "BMV", "BCS", "STO", "CPH", "HEL", "NSE", "SET", "IDX", "FX", "CRYPTO", "ECB", "HKEX", "KRX", "TSE", "ASX", "XBUL"];
+        string[] parts = ["A", "E", "1", "A.E", "E.E", "A E", "A-", "A.", "A*", "A *", "A.E.", "A.E *", "A-E-E", "700", "0126Z0"];
+        string[] joints = ["", ".", "-", "_", "/", " "];
+        int accepted = 0;
+        foreach (string market in markets)
+        {
+            foreach (string text in parts.SelectMany(left => joints.SelectMany(joint => parts.Select(right => $"{market}:{left}{joint}{right}"))))
+            {
+                if (InstrumentRef.TryParse(text, out InstrumentRef first))
+                {
+                    accepted++;
+                    InstrumentRef.TryParse(first.ToString(), out InstrumentRef again).ShouldBeTrue(text);
+                    again.ShouldBe(first, text);
+                }
+            }
+        }
+
+        accepted.ShouldBeGreaterThan(1000);
+    }
+
     [Theory]
     [InlineData("NYSE:BRK..B")]
     [InlineData("NYSE:BRK.-B")]
@@ -71,6 +94,7 @@ public sealed class VenueSymbolsTests
     [InlineData("BMV:WALMEX  *")]
     [InlineData("NYSE:WALMEX*")]
     [InlineData("BIST:.E")]
+    [InlineData("BIST:EREGL.E.E")]
     [InlineData("LSE:RR..")]
     [InlineData("LSE:RR-")]
     [InlineData("HKEX:TENCENT")]

@@ -97,17 +97,22 @@ public static class VenueSymbols
             symbol = symbol.EndsWith(' ') ? symbol[..^1] : symbol;
         }
 
-        // Istanbul's trading system adds .E to the shares of its equity market: EREGL.E is EREGL.
-        if (market == "BIST" && symbol.EndsWith(".E", StringComparison.Ordinal))
-        {
-            symbol = symbol[..^2];
-        }
-
         char separator = Separators.GetValueOrDefault(market, DefaultSeparator);
         string[] parts = (Spaced.Contains(market) ? symbol.Replace(' ', separator) : symbol).Split('.', '-', '_', '/');
         if (parts.Any(p => p.Length == 0 || !p.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c) || c == '&')) || !char.IsAsciiLetterOrDigit(symbol[0]))
         {
             return false;
+        }
+
+        // Istanbul's trading system adds .E to the shares of its equity market: EREGL.E is EREGL. Once only: a canonical
+        // symbol must read back as itself, or a listing could not be found by its own key.
+        if (market == "BIST" && parts is [.., _, "E"])
+        {
+            parts = parts[..^1];
+            if (parts is [.., _, "E"])
+            {
+                return false;
+            }
         }
 
         canonical = string.Join(separator, parts);

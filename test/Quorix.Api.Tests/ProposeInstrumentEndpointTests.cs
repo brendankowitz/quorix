@@ -87,6 +87,9 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
     [InlineData("NSE", "M&M", "NSE:M&M", "NSE:M%26M")]
     [InlineData("AMEX", "AKO/B", "AMEX:AKO.B", "AMEX:AKO%2FB")]
     [InlineData("SZSE", "1", "SZSE:000001", "SZSE:000001")]
+    [InlineData("STO", "VOLV B", "STO:VOLV-B", "STO:VOLV%20B")]
+    [InlineData("BMV", "WALMEX *", "BMV:WALMEX", "BMV:WALMEX%20*")]
+    [InlineData("BIST", "EREGL-E", "BIST:EREGL", "BIST:EREGL.E")]
     public async Task GivenARealSymbolWithASeparatorOrPadding_WhenItIsListedAndWrittenAbout_ThenEverySurfaceReadsTheOneInstrument(string market, string symbol, string instrument, string typed)
     {
         // Arrange
@@ -102,6 +105,9 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
         {
             using HttpResponseMessage page = await _factory.Client().GetAsync(new Uri($"/v1/views/instruments/{address}", UriKind.Relative), Ct);
             page.StatusCode.ShouldBe(HttpStatusCode.OK, address);
+            using HttpRequestMessage head = new(HttpMethod.Head, new Uri($"/v1/views/instruments/{address}", UriKind.Relative));
+            using HttpResponseMessage exists = await _factory.Client().SendAsync(head, Ct);
+            exists.StatusCode.ShouldBe(HttpStatusCode.OK, address);
             pages.Add(await TestAgent.Json(page));
         }
 

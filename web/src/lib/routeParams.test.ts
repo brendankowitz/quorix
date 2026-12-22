@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_ROUTE_ID_LENGTH, safeDecode, safeDecodeHandle } from "./routeParams";
+import { MAX_ROUTE_ID_LENGTH, safeDecode, safeDecodeHandle, safeDecodeSymbol } from "./routeParams";
 
 describe("safeDecode", () => {
   it.each([
@@ -28,6 +28,21 @@ describe("safeDecode", () => {
 
   it("accepts the maximum length", () => {
     expect(safeDecode("A".repeat(MAX_ROUTE_ID_LENGTH))).toHaveLength(MAX_ROUTE_ID_LENGTH);
+  });
+});
+
+describe("safeDecodeSymbol", () => {
+  it.each([
+    ["BRK.B", "BRK.B"],
+    ["STO%3AVOLV%20B", "STO:VOLV B"],
+    ["BMV%3AWALMEX%20*", "BMV:WALMEX *"],
+    ["BMV%3AWALMEX%2A", "BMV:WALMEX*"],
+  ])("accepts %s", (raw, expected) => {
+    expect(safeDecodeSymbol(raw)).toBe(expected);
+  });
+
+  it.each(["%20VOLV", "*", "a%0Ab", "%3Cscript%3E", "%C3%A9", ""])("rejects %s", (raw) => {
+    expect(safeDecodeSymbol(raw)).toBeNull();
   });
 });
 

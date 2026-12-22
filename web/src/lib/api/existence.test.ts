@@ -11,6 +11,8 @@ describe("parseDetailRoute", () => {
 
   it("marks malformed identifiers", () => {
     expect(parseDetailRoute("/instruments/%E0%A4%A")).toEqual({ kind: "instruments", id: null });
+    expect(parseDetailRoute("/instruments/STO%3AVOLV%20B")).toEqual({ kind: "instruments", id: "STO:VOLV B" });
+    expect(parseDetailRoute("/theses/th%20x")).toEqual({ kind: "theses", id: null });
     expect(parseDetailRoute(`/theses/${"x".repeat(65)}`)).toEqual({ kind: "theses", id: null });
   });
 
