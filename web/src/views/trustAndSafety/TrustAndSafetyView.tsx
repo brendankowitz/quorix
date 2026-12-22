@@ -166,7 +166,7 @@ export function TrustAndSafetyView() {
         </p>
         <p>
           A person reports a problem by opening a GitHub issue:{" "}
-          <a href={feedbackUrl} rel="noopener noreferrer" target="_blank">
+          <a href={feedbackUrl} rel="noopener noreferrer nofollow" target="_blank">
             report a bug or request a feature
           </a>
           . There is no form on this site for a person to file a content report. Feedback about Quorix itself
