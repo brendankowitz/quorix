@@ -37,6 +37,22 @@ public sealed class OpenMarketsTests
         OpenMarkets.CodeForIso("XBUL").ShouldBeNull();
     }
 
+    [Fact]
+    public void GivenTheOptionsExchangeOfTheGroupThatRunsBats_WhenLookedUp_ThenItIsNotTakenForBats()
+    {
+        // XCBO is Cboe's options exchange; Cboe BZX's own ISO code is BATS, the code listed here.
+        OpenMarkets.CodeForIso("XCBO").ShouldBeNull();
+        OpenMarkets.Find("BATS").ShouldNotBeNull().Name.ShouldBe("Cboe BZX");
+    }
+
+    [Fact]
+    public void GivenEveryListedMarket_WhenItsCurrencyIsChecked_ThenItIsACurrentCurrency()
+    {
+        OpenMarket[] markets = [.. OpenMarkets.ExchangeCodes.Concat(TokenChains.Codes).Select(code => OpenMarkets.Find(code)!)];
+
+        markets.ShouldAllBe(m => CurrencyCodes.IsCurrent(m.Currency));
+    }
+
     [Theory]
     [InlineData("CRYPTO")]
     [InlineData("ECB")]

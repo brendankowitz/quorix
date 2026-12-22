@@ -25,7 +25,7 @@ public static class OpenMarkets
         ("NASDAQ", "Nasdaq", "USD", ["XNAS", "XNGS", "XNMS", "XNCM"]),
         ("AMEX", "NYSE American", "USD", ["XASE"]),
         ("ARCA", "NYSE Arca", "USD", ["ARCX"]),
-        ("BATS", "Cboe BZX", "USD", ["XCBO"]),
+        ("BATS", "Cboe BZX", "USD", []),
         ("OTC", "OTC Markets (US)", "USD", ["OTCM"]),
         ("ASX", "Australian Securities Exchange", "AUD", ["XASX"]),
         ("NZX", "New Zealand Exchange", "NZD", ["XNZE"]),

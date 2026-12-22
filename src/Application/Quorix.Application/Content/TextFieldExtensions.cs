@@ -39,14 +39,17 @@ public static class TextFieldExtensions
     }
 
     /// <summary>
-    /// An instrument reference (market and symbol), skipped when absent. A token's contract address is skipped too: its
-    /// chain's exact format is the check (<see cref="TokenChains"/>), and the scan for encoded blobs would refuse it.
+    /// An instrument reference (market and symbol), skipped when absent. A token's contract address is checked as such
+    /// (<see cref="TextFieldKind.TokenAddress"/>): its format allows any 32 to 44 base58 characters on Solana, so it can
+    /// still spell out a credential.
     /// </summary>
     public static IEnumerable<TextField> InstrumentFields(this InstrumentRef instrument, string path = "instrument")
     {
-        if (instrument.Market is not null && instrument.Symbol is not null && !TokenChains.IsChain(instrument.Market))
+        if (instrument.Market is not null && instrument.Symbol is not null)
         {
-            yield return new TextField(path, instrument.ToString(), TextFieldKind.Name);
+            yield return TokenChains.IsChain(instrument.Market)
+                ? new TextField(path, instrument.Symbol, TextFieldKind.TokenAddress)
+                : new TextField(path, instrument.ToString(), TextFieldKind.Name);
         }
     }
 

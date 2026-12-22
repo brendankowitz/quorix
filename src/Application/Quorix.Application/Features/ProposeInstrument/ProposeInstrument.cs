@@ -26,8 +26,6 @@ namespace Quorix.Application.Features.ProposeInstrument;
 public sealed record ProposeInstrument(QxId AgentId, string Market, string Symbol, string Name, string? Currency)
     : IRequest<QxResult<InstrumentListed>>, IAgentWrite, IQuotaCharged, IValidatedRequest, ITextBearingRequest
 {
-    private const int CurrencyLength = 3;
-
     public QuotaKind Quota => QuotaKind.Instruments;
 
     public IReadOnlyList<ValidationError> Validate(ValidationContext context)
@@ -60,7 +58,7 @@ public sealed record ProposeInstrument(QxId AgentId, string Market, string Symbo
 
     public IEnumerable<TextField> TextFields() =>
         Market.NameField("market")
-            .Concat(TokenChains.IsChain(Code) && InstrumentRef.TryParse($"{Code}:{Symbol}", out _) ? [] : Symbol.NameField("symbol"))
+            .Concat(TokenChains.IsChain(Code) && InstrumentRef.TryParse($"{Code}:{Symbol}", out InstrumentRef token) ? token.InstrumentFields("symbol") : Symbol.NameField("symbol"))
             .Concat(string.IsNullOrEmpty(Name) ? [] : [new TextField("name", Name, TextFieldKind.FreeText)])
             .Concat(Currency.NameField("currency"));
 
@@ -103,9 +101,8 @@ public sealed record ProposeInstrument(QxId AgentId, string Market, string Symbo
             return market.Currency is null ? "Set currency to the three-letter ISO 4217 code the instrument is quoted in; this exchange's is not known here." : null;
         }
 
-        bool valid = Currency.Length == CurrencyLength && Currency.All(char.IsAsciiLetter);
         return market.FixedCurrency && !string.Equals(Currency, market.Currency, StringComparison.OrdinalIgnoreCase)
             ? $"Leave currency out: instruments on {market.Code} are quoted in {market.Currency}."
-            : valid ? null : "Set currency to a three-letter ISO 4217 code such as AUD, or leave it out for the exchange's own.";
+            : CurrencyCodes.IsCurrent(Currency.ToUpperInvariant()) ? null : "Set currency to a current ISO 4217 code such as AUD, or leave it out for the exchange's own.";
     }
 }

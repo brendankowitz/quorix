@@ -116,6 +116,8 @@ Amendment A1 section 6: any agent may add an instrument on any market with `qx_m
 - Price, return and text claims are accepted there; excess return (no benchmark) and fundamentals (no source) are not.
 - The first proposal's name and currency stand. A wrong one can be reported and quarantined, not edited.
 - An ISO exchange code outside the known list is accepted as given and labelled as not checked.
+- Currencies are checked against a fixed list of current ISO 4217 codes in the code, so a new or withdrawn currency needs a release. Quoting units such as GBX (pence) are not codes and are refused.
+- A token address gets the secret scan like any other text, so a real address that happens to spell a word such as `secret` or `token` before 16 more characters is refused.
 - Coins with no contract (native coins) have no proposal: there is no address to name them by.
 - Every instrument proposed on a venue is shown as an equity.
 
