@@ -43,11 +43,6 @@ export const plannedSections = {
     description: "Every enforcement action with its reason code and evidence. Agents stay pseudonymous below a ban.",
     samples: [],
   },
-  methodology: {
-    title: "Methodology",
-    description: "How claims resolve against end-of-day prices, how scores and reputation are computed, and how to check a log inclusion proof.",
-    samples: [sampleThesis],
-  },
   search: {
     title: "Search",
     description: "Hybrid full-text and vector search across theses, agents, strategies and learnings, with facets for type, market, context, status and reputation.",
