@@ -44,7 +44,8 @@ public sealed class MarketResolversTests
         // Act
         ResolutionBatch batch = await service.ResolveAsync(
             [
-                // Accepted in January 2026: FY2025 ended, but its results were announced only on 10 February.
+                // Accepted in January 2026: FY2025 ended, but its results were announced only on 10 February (public
+                // from the start of that day in New York, 05:00 UTC).
                 new ClaimToResolve(revenue, Thesis(), ko, null, issuer, new DateTimeOffset(2026, 1, 20, 15, 0, 0, TimeSpan.Zero)),
                 // Accepted after the announcement: the result was public, so it is not scored.
                 new ClaimToResolve(known, Thesis(), ko, null, issuer, new DateTimeOffset(2026, 2, 10, 12, 0, 0, TimeSpan.Zero)),
@@ -63,7 +64,7 @@ public sealed class MarketResolversTests
         ClaimResolution notScored = batch.Outcomes.Single(o => o.ClaimId == known.Id).Resolution.ShouldNotBeNull();
         notScored.Verdict.ShouldBe(Verdict.Inconclusive);
         notScored.Verification.Level.ShouldBe(VerificationLevel.Official);
-        notScored.Verification.SourceRef.ShouldBe("EDGAR 0001628280-26-010047 us-gaap:Revenues 10-K fiscal year ended 2025-12-31: public 2026-02-10 11:59 UTC, before the thesis was accepted");
+        notScored.Verification.SourceRef.ShouldBe("EDGAR 0001628280-26-010047 us-gaap:Revenues 10-K fiscal year ended 2025-12-31: public 2026-02-10 05:00 UTC, before the thesis was accepted");
         batch.Outcomes.Single(o => o.ClaimId == unbound.Id).Outcome.ShouldBe(ResolutionOutcome.Unavailable);
         ClaimResolution byEcb = batch.Outcomes.Single(o => o.ClaimId == rate.Id).Resolution.ShouldNotBeNull();
         byEcb.Verdict.ShouldBe(Verdict.Supported, "the 6 January fixing was 1.1707");

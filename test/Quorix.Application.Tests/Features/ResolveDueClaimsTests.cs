@@ -567,6 +567,136 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
+    public async Task GivenBindingFailsAtAcceptanceForAClaimDueTheNextDay_WhenBothRowsMeetOnTheDeadlineDay_ThenTheClaimSettlesAndNeitherRowIsLost()
+    {
+        // Arrange: the claim is due at the close on 3 March; the source is down for the bind on 2 March, so the
+        // binding row moves to 3 March, the settlement row's day.
+        ListedFundamentals fundamentals = new() { Down = true, FiscalYearEnd = new DateOnly(2026, 2, 27), PublicAt = new DateTimeOffset(2026, 3, 10, 12, 0, 0, TimeSpan.Zero) };
+        fundamentals.Tickers["KO"] = "CIK-A";
+        fundamentals.Revenue["CIK-A"] = 1_200m;
+        using TestHost host = FundamentalsHost(fundamentals);
+        Thesis thesis = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 3)));
+        host.Time.Advance(TimeSpan.FromHours(1));
+        await RunAsync(host);
+        DueClaim[] overlapping = [.. host.DueClaims.All];
+        fundamentals.Down = false;
+        host.Time.SetUtcNow(thesis.Claims[0].By.AddHours(1));
+
+        // Act
+        await RunAsync(host);
+
+        // Assert
+        overlapping.Select(d => (d.Date, d.BindsIssuer)).Order().ShouldBe([(new DateOnly(2026, 3, 3), false), (new DateOnly(2026, 3, 3), true)]);
+        (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe("CIK-A");
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+        host.DueClaims.All.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenTheSourceDisabledAtAcceptance_WhenItIsEnabledWithinTheBindWindow_ThenTheIssuerIsBoundAndTheClaimSettles()
+    {
+        // Arrange
+        ListedFundamentals fundamentals = new() { Enabled = false };
+        fundamentals.Tickers["KO"] = "CIK-A";
+        fundamentals.Revenue["CIK-A"] = 1_200m;
+        using TestHost host = FundamentalsHost(fundamentals);
+        Thesis thesis = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 12)));
+        host.Time.Advance(TimeSpan.FromHours(1));
+
+        // Act
+        await RunAsync(host);
+        DueClaim kept = host.DueClaims.All.Single(d => d.BindsIssuer);
+        fundamentals.Enabled = true;
+        host.Time.Advance(TimeSpan.FromDays(3));
+        await RunAsync(host);
+        host.Time.SetUtcNow(thesis.Claims[0].By.AddHours(1));
+        await RunAsync(host);
+
+        // Assert
+        kept.Date.ShouldBe(new DateOnly(2026, 3, 3), "a disabled source keeps the binding row for the window");
+        fundamentals.Identified.ShouldBe(1);
+        (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe("CIK-A");
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+        host.DueClaims.All.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenTheSourceStaysDisabled_WhenTheBindWindowCloses_ThenTheBindingRowLeavesAndTheSettlementRowStays()
+    {
+        // Arrange
+        ListedFundamentals fundamentals = new() { Enabled = false };
+        fundamentals.Tickers["KO"] = "CIK-A";
+        using TestHost host = FundamentalsHost(fundamentals);
+        Thesis thesis = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 12)));
+
+        // Act: one run a day for longer than the window.
+        for (int day = 0; day <= ResolutionOptions.Default.IssuerBindDays; day++)
+        {
+            host.Time.Advance(TimeSpan.FromDays(1));
+            await RunAsync(host);
+        }
+
+        // Assert
+        (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBeNull();
+        host.DueClaims.All.ShouldHaveSingleItem().BindsIssuer.ShouldBeFalse();
+        fundamentals.Identified.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task GivenOneSourceBehindTwoExchangesThatFails_WhenClaimsOnBothAreDue_ThenItIsAskedOnceAndBothMove()
+    {
+        // Arrange: issuers bound at acceptance, then the source goes down.
+        ListedFundamentals fundamentals = new();
+        fundamentals.Tickers["KO"] = "CIK-A";
+        fundamentals.Tickers["AAPL"] = "CIK-B";
+        using TestHost host = FundamentalsHost(fundamentals);
+        Thesis nyse = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 12)));
+        Thesis nasdaq = await PublishAsync(host, InstrumentRef.Create(UsEquityResolver.Nasdaq, "AAPL"), Revenue(new DateOnly(2026, 3, 12)));
+        host.Time.Advance(TimeSpan.FromHours(1));
+        await RunAsync(host);
+        fundamentals.Down = true;
+        host.Time.SetUtcNow(nyse.Claims[0].By.AddHours(1));
+
+        // Act
+        await RunAsync(host);
+
+        // Assert
+        fundamentals.Reads.ShouldBe(1, "a failed source is not asked again this run, on either exchange");
+        host.DueClaims.All.Select(d => (d.Market, d.Date)).Order().ShouldBe([(UsEquityResolver.Nasdaq, new DateOnly(2026, 3, 13)), (UsEquityResolver.Nyse, new DateOnly(2026, 3, 13))]);
+        (await host.Theses.GetResolutionsAsync(nasdaq.Ref, Ct)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenOneIssuersMalformedFacts_WhenTheJobRunsDayAfterDay_ThenOnlyItsClaimsWaitAndItIsAskedOnceARun()
+    {
+        // Arrange: two claims on KO (whose facts do not parse) and one on XOM, all due the same day.
+        ListedFundamentals fundamentals = new();
+        fundamentals.Tickers["KO"] = "CIK-A";
+        fundamentals.Tickers["XOM"] = "CIK-C";
+        fundamentals.Revenue["CIK-C"] = 1_200m;
+        fundamentals.Malformed.Add("CIK-A");
+        using TestHost host = FundamentalsHost(fundamentals);
+        Thesis[] ko = [await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 12))), await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 12)))];
+        Thesis xom = await PublishAsync(host, InstrumentRef.Create(UsEquityResolver.Nyse, "XOM"), Revenue(new DateOnly(2026, 3, 12)));
+        host.Time.Advance(TimeSpan.FromHours(1));
+        await RunAsync(host);
+        host.Time.SetUtcNow(xom.Claims[0].By.AddHours(1));
+
+        // Act
+        await RunAsync(host);
+        int firstRun = fundamentals.ReadFor.Count(i => i == "CIK-A");
+        host.Time.Advance(TimeSpan.FromDays(1));
+        await RunAsync(host);
+
+        // Assert
+        (await host.Theses.GetResolutionsAsync(xom.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+        firstRun.ShouldBe(1);
+        fundamentals.ReadFor.Count(i => i == "CIK-A").ShouldBe(2);
+        host.DueClaims.All.Select(d => d.Thesis.ToString()).Order().ShouldBe(ko.Select(t => t.Ref.ToString()).Order());
+        host.DueClaims.All.ShouldAllBe(d => d.Date == new DateOnly(2026, 3, 14));
+    }
+
+    [Fact]
     public async Task GivenTheDecidingResultWasPublicBeforeAcceptance_WhenTheClaimSettles_ThenItIsInconclusiveAndNotScored()
     {
         // Arrange: the fiscal year that decides the claim was announced on 1 March, the day before acceptance.
@@ -705,6 +835,52 @@ public sealed class ResolveDueClaimsTests
         (await host.TrackRecords.GetAgentAsync(thesis.AgentId, Ct)).Supported.ShouldBe(0);
     }
 
+    [Fact]
+    public async Task GivenARunThatReachesItsWorkTime_WhenItStops_ThenEachClaimItSettledIsStoredAndTheNextRunGoesOn()
+    {
+        // Arrange: the first claim's read takes the run past its work time.
+        TestHost? running = null;
+        int asked = 0;
+        InMemoryPriceSource prices = new("test", new PriceLicence(Display: true, Derived: true));
+        ProbeSource slow = new(prices, () =>
+        {
+            if (Interlocked.Increment(ref asked) == 1)
+            {
+                running!.Time.Advance(ResolutionOptions.Default.WorkTime);
+            }
+
+            return Task.CompletedTask;
+        });
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(slow)])).SingleInstance());
+        running = host;
+        Thesis[] theses = [await PublishAsync(host), await PublishAsync(host)];
+        foreach (Thesis thesis in theses)
+        {
+            await host.Theses.TryStampEntryAsync(thesis.Ref, new PriceObservation(new DateTimeOffset(2026, 3, 3, 0, 0, 0, TimeSpan.Zero), Price.FromDecimal(60m)), Ct);
+        }
+
+        prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+
+        // Act
+        JobRun first = await RunAsync(host);
+        int settledFirst = 0;
+        foreach (Thesis thesis in theses)
+        {
+            settledFirst += (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).Count;
+        }
+
+        DueClaim waiting = host.DueClaims.All.ShouldHaveSingleItem();
+        JobRun second = await RunAsync(host);
+
+        // Assert
+        first.ShouldBe(new JobRun(1, Finished: false));
+        settledFirst.ShouldBe(1);
+        waiting.Date.ShouldBe(DateOnly.FromDateTime(Deadline.UtcDateTime), "a claim the run did not reach stays where it was");
+        second.Finished.ShouldBeTrue();
+        host.DueClaims.All.ShouldBeEmpty();
+    }
+
     private static async Task<Thesis> PublishAsync(TestHost host)
     {
         Thesis thesis = await PublishAsync(host, Btc, TestHost.MetricClaim(new DateOnly(2026, 3, 12)));
@@ -717,7 +893,7 @@ public sealed class ResolveDueClaimsTests
         (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
         VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
         QxResult<WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, instrument, host.Thesis(strategy, claims)));
-        receipt.IsSuccess.ShouldBeTrue(receipt.Error?.ToString());
+        receipt.IsSuccess.ShouldBeTrue(receipt.Error is { } error ? string.Join("; ", error.Details.Select(d => $"{d.Path}: {d.Message}")) : null);
         return (await host.Theses.GetAsync(receipt.Value.Node.Id, 1, Ct))!;
     }
 
@@ -741,7 +917,11 @@ public sealed class ResolveDueClaimsTests
 
     private static TestHost FundamentalsHost(ListedFundamentals fundamentals)
     {
-        MarketRegistry registry = new([new UsEquityResolver(UsEquityResolver.Nyse, null, fundamentals), new CryptoSpotResolver(new FailingSource())]);
+        // One source behind both US exchanges, as EDGAR is.
+        MarketRegistry registry = new([
+            new UsEquityResolver(UsEquityResolver.Nyse, null, fundamentals),
+            new UsEquityResolver(UsEquityResolver.Nasdaq, null, fundamentals),
+            new CryptoSpotResolver(new FailingSource())]);
         return new TestHost(b =>
         {
             b.RegisterInstance(registry);
@@ -750,10 +930,12 @@ public sealed class ResolveDueClaimsTests
     }
 
     // A fundamentals source with a ticker map and one revenue figure per issuer, for the fiscal year ended 6 March
-    // 2026 (made public on 11 March unless set otherwise), complete through the end of 2026.
+    // 2026 (made public on 11 March unless set otherwise), complete through the end of 2026. It can be down (every
+    // request fails), disabled, or hold malformed data for some issuers.
     private sealed class ListedFundamentals : IFundamentalsSource
     {
         private int _identified;
+        private int _reads;
 
         public Dictionary<string, string> Tickers { get; } = [];
 
@@ -763,13 +945,19 @@ public sealed class ResolveDueClaimsTests
 
         public int Identified => Volatile.Read(ref _identified);
 
+        public int Reads => Volatile.Read(ref _reads);
+
+        public HashSet<string> Malformed { get; } = [];
+
         public bool Down { get; set; }
 
         public DateTimeOffset PublicAt { get; init; } = new(2026, 3, 11, 12, 0, 0, TimeSpan.Zero);
 
+        public DateOnly FiscalYearEnd { get; init; } = new(2026, 3, 6);
+
         public DataSource Source { get; } = new("listed", "Listed", "Source: listed.");
 
-        public bool Enabled => true;
+        public bool Enabled { get; set; } = true;
 
         public bool Supports(string metric) => metric == "revenue";
 
@@ -781,9 +969,20 @@ public sealed class ResolveDueClaimsTests
 
         public Task<FundamentalsReading?> ReadAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref _reads);
             ReadFor.Add(issuer);
+            if (Down)
+            {
+                throw new HttpRequestException("The source is down.");
+            }
+
+            if (Malformed.Contains(issuer))
+            {
+                throw new MarketDataException("This company's facts do not parse.") { Subject = issuer };
+            }
+
             return Task.FromResult<FundamentalsReading?>(Revenue.TryGetValue(issuer, out decimal revenue)
-                ? new FundamentalsReading(new FundamentalsPoint(new DateOnly(2026, 3, 6), MetricValue.FromDecimal(revenue), $"{issuer} FY2026", PublicAt), new DateTimeOffset(2026, 12, 31, 0, 0, 0, TimeSpan.Zero))
+                ? new FundamentalsReading(new FundamentalsPoint(FiscalYearEnd, MetricValue.FromDecimal(revenue), $"{issuer} FY2026", PublicAt), new DateTimeOffset(2026, 12, 31, 0, 0, 0, TimeSpan.Zero))
                 : null);
         }
     }

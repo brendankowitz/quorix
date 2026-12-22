@@ -1,7 +1,6 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
-using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 
 namespace Quorix.DataLayer.InMemory.Stores;
@@ -17,7 +16,7 @@ public sealed class InMemoryDueClaimStore(InMemoryDatabase database) : IDueClaim
         OrderKeys.Market(due.Market);
         lock (_db.Gate)
         {
-            _db.Due[(due.Market, due.Date, due.ClaimId)] = due;
+            _db.Due[(due.Market, due.Date, due.Key)] = due;
         }
 
         return Task.CompletedTask;
@@ -30,18 +29,19 @@ public sealed class InMemoryDueClaimStore(InMemoryDatabase database) : IDueClaim
         {
             return Task.FromResult(Paging.Read(
                 $"due:{market}:{day.DayNumber}",
-                _db.Due.Where(d => d.Key.Market == market && d.Key.Day == day).Select(d => (d.Key.Claim.ToString(), d.Value)),
+                _db.Due.Where(d => d.Key.Market == market && d.Key.Day == day).Select(d => (d.Key.Key, d.Value)),
                 limit,
                 continuationToken));
         }
     }
 
-    public Task RemoveAsync(string market, DateOnly day, QxId claimId, CancellationToken cancellationToken)
+    public Task RemoveAsync(DueClaim due, CancellationToken cancellationToken)
     {
-        OrderKeys.Market(market);
+        ArgumentNullException.ThrowIfNull(due);
+        OrderKeys.Market(due.Market);
         lock (_db.Gate)
         {
-            _db.Due.Remove((market, day, claimId));
+            _db.Due.Remove((due.Market, due.Date, due.Key));
         }
 
         return Task.CompletedTask;

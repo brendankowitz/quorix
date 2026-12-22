@@ -315,6 +315,7 @@ public sealed class AggregateTests
         // Assert: the resolver's path and the rebuild agree on the weight.
         incremental.SupportedWeight.ShouldBe(weight);
         instrument.SupportedWeight.ShouldBe(weight);
+        (incremental.Decided, instrument.Decided).ShouldBe((1, 1), "the claim counts once whatever its weight");
         (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(incremental);
         (await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct)).ShouldBe(instrument);
     }

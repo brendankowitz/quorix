@@ -34,11 +34,10 @@ public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingRecon
                 await due.AddAsync(new DueClaim(thesis.Instrument.Market, dueOn, claim.Id, thesis.Ref, claim.By), cancellationToken);
 
                 // A fundamentals claim is read for the issuer bound near acceptance, so one row per version asks the
-                // resolution job to bind it now (a claim due the same day binds when it settles; the rows share a key).
-                DateOnly acceptedOn = DateOnly.FromDateTime(thesis.PublishedAt.UtcDateTime);
-                if (!bindRequested && FundamentalsMetrics.All.Contains(claim.Metric) && dueOn != acceptedOn)
+                // resolution job to bind it now. It is a row of its own (DueClaim.Key), never the claim's settlement row.
+                if (!bindRequested && FundamentalsMetrics.All.Contains(claim.Metric))
                 {
-                    await due.AddAsync(new DueClaim(thesis.Instrument.Market, acceptedOn, claim.Id, thesis.Ref, thesis.PublishedAt, BindsIssuer: true), cancellationToken);
+                    await due.AddAsync(new DueClaim(thesis.Instrument.Market, DateOnly.FromDateTime(thesis.PublishedAt.UtcDateTime), claim.Id, thesis.Ref, thesis.PublishedAt, BindsIssuer: true), cancellationToken);
                     bindRequested = true;
                 }
             }

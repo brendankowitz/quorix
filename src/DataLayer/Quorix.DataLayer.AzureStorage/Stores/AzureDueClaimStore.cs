@@ -4,14 +4,14 @@
 using Azure.Data.Tables;
 using Quorix.DataLayer.AzureStorage.Mapping;
 using Quorix.DataLayer.AzureStorage.Tables;
-using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 
 namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
 /// <see cref="IDueClaimStore"/> over the <c>Due</c> table: partition = market code and date
-/// (<c>NYSE:20260320</c>), row = claim ID, so the resolver reads one market's day as one partition.
+/// (<c>NYSE:20260320</c>), row = <see cref="DueClaim.Key"/> (the claim ID, with a suffix on a binding row), so the
+/// resolver reads one market's day as one partition.
 /// </summary>
 public sealed class AzureDueClaimStore(StorageTables tables) : IDueClaimStore
 {
@@ -29,6 +29,9 @@ public sealed class AzureDueClaimStore(StorageTables tables) : IDueClaimStore
         return new Page<DueClaim>([.. page.Items.Select(GraphEntities.ToDue)], page.ContinuationToken);
     }
 
-    public Task RemoveAsync(string market, DateOnly day, QxId claimId, CancellationToken cancellationToken) =>
-        _tables.Due.DeleteIfExistsAsync(StorageKeys.DuePartition(market, day), claimId.ToString(), cancellationToken);
+    public Task RemoveAsync(DueClaim due, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(due);
+        return _tables.Due.DeleteIfExistsAsync(StorageKeys.DuePartition(due.Market, due.Date), due.Key, cancellationToken);
+    }
 }

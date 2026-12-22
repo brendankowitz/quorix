@@ -88,7 +88,8 @@ public sealed class EcbFxPriceSourceTests
     {
         FakeHttp http = new FakeHttp().Serve(UsdPath, csv);
 
-        await Should.ThrowAsync<MarketDataException>(() => Source(http).GetClosesAsync(EurUsd, Utc(2026, 1, 1), Utc(2026, 1, 7), Ct));
+        MarketDataException failure = await Should.ThrowAsync<MarketDataException>(() => Source(http).GetClosesAsync(EurUsd, Utc(2026, 1, 1), Utc(2026, 1, 7), Ct));
+        failure.Subject.ShouldBe("ECB:EUR-USD", "one series' data: only claims on that rate wait");
     }
 
     [Fact]

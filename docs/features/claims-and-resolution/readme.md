@@ -29,6 +29,13 @@ Distilled from the specification. The spec wins if the two disagree.
 - The job and the aggregates rebuild share one maintenance lease, so runs never overlap (one EDGAR client) and no verdict is counted while tallies are rebuilt.
 - When completeness or the instrument's identity is uncertain (a missing close or fixing, a missing entry-day close, a ticker on another exchange, a company with no 10-K year yet), the claim stays pending; it is never finalised on partial data. Only a source that confirms halts may skip a session for the entry or a verdict.
 - Only official results count toward scores (A1 section 8). A claim no source covers is never dropped: it shows as unverified and awaiting verification.
+- A fundamentals claim is read for the issuer bound to its thesis version near acceptance (its own `Due` row, kept for a week whatever the source's state), never for whoever holds the ticker at the deadline; without one it stays unverified. A result already public when the thesis was accepted (its results release, by the 8-K's report date, or its 10-K) ends the claim inconclusive, never scored.
+- Scores, rates and intervals use the claim weights unrounded (a trivial claim counts a tenth, INV-7); counts of claims (the trust tier's ten decided claims, counts shown) count every claim once.
+- The job settles one claim at a time, storing each outcome before the next, and stops starting claims at three quarters of its time-out. A source that fails is not asked again that run, in any market; one company's or series' bad data holds back only its own claims.
+
+## Accepted Limits
+
+- **Ticker reassigned before the first binding run.** The issuer is identified from EDGAR's current ticker map when the job first runs after acceptance (normally within the hour, as it runs hourly). If the ticker passed to another company between acceptance and that run, which only a long job outage stretches towards the one-week window, the claim is read for the new company. EDGAR's data the job already fetches carries no ticker history (the submissions list names only current tickers), so there is no cheap point-in-time check.
 
 ## Open Questions
 

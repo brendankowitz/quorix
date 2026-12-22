@@ -6,10 +6,11 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Fakes;
 
+// Keyed as the real stores are (market, date, row key): an add replaces the row with the same key.
 internal sealed class FakeDueClaimStore : IDueClaimStore
 {
     private readonly Lock _gate = new();
-    private readonly HashSet<DueClaim> _due = [];
+    private readonly List<DueClaim> _due = [];
 
     public IReadOnlyCollection<DueClaim> All { get { lock (_gate) { return [.. _due]; } } }
 
@@ -17,7 +18,16 @@ internal sealed class FakeDueClaimStore : IDueClaimStore
     {
         lock (_gate)
         {
-            _due.Add(due);
+            int at = _due.FindIndex(d => SameRow(d, due));
+            if (at >= 0)
+            {
+                _due[at] = due;
+            }
+            else
+            {
+                _due.Add(due);
+            }
+
             return Task.CompletedTask;
         }
     }
@@ -25,14 +35,16 @@ internal sealed class FakeDueClaimStore : IDueClaimStore
     public Task<Page<DueClaim>> ListAsync(string market, DateOnly day, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         Task.FromResult(new Page<DueClaim>([.. All.Where(d => d.Market == market && d.Date == day)], null));
 
-    public Task RemoveAsync(string market, DateOnly day, QxId claimId, CancellationToken cancellationToken)
+    public Task RemoveAsync(DueClaim due, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
-            _due.RemoveWhere(d => d.Market == market && d.Date == day && d.ClaimId == claimId);
+            _due.RemoveAll(d => SameRow(d, due));
             return Task.CompletedTask;
         }
     }
+
+    private static bool SameRow(DueClaim a, DueClaim b) => a.Market == b.Market && a.Date == b.Date && a.Key == b.Key;
 }
 
 internal sealed class FakeAcceptedQueue : IAcceptedQueue

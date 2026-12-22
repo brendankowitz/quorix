@@ -126,7 +126,7 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<(NodeRef Target, QxId Agent), (Endorsement Endorsement, VersionToken Token)> Endorsements { get; } = [];
 
-    internal Dictionary<(string Market, DateOnly Day, QxId Claim), DueClaim> Due { get; } = [];
+    internal Dictionary<(string Market, DateOnly Day, string Key), DueClaim> Due { get; } = [];
 
     internal Dictionary<QxId, EnforcementAction> Enforcement { get; } = [];
 

@@ -18,7 +18,8 @@ namespace Quorix.Domain.Storage;
 /// </param>
 /// <param name="BindsIssuer">
 /// True for a row that asks the job, near the thesis's acceptance, to bind the issuer its fundamentals claims are read
-/// for; <see cref="By"/> is then the acceptance time, and the claim's own row settles it later.
+/// for; <see cref="By"/> is then the acceptance time. It is a separate row (<see cref="Key"/>) with its own lifecycle:
+/// the claim's own row settles the claim, and finishing the binding never touches it.
 /// </param>
 public sealed record DueClaim(string Market, DateOnly Date, QxId ClaimId, VersionRef Thesis, DateTimeOffset? By = null, bool BindsIssuer = false)
 {
@@ -27,6 +28,15 @@ public sealed record DueClaim(string Market, DateOnly Date, QxId ClaimId, Versio
     /// row that does not carry it, which is never later than the deadline of a row not yet moved.
     /// </summary>
     public DateTimeOffset Deadline => By ?? new DateTimeOffset(Date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+
+    /// <summary>The suffix that sets a binding row's key apart from its claim's settlement row.</summary>
+    public const string BindSuffix = ":bind";
+
+    /// <summary>
+    /// The row's key within its market and day: the claim ID for the settlement row, and the claim ID with
+    /// <see cref="BindSuffix"/> for a binding row, so the two never replace or remove each other.
+    /// </summary>
+    public string Key => BindsIssuer ? ClaimId + BindSuffix : ClaimId.ToString();
 
     /// <summary>The same claim scheduled on <paramref name="day"/> instead, keeping its deadline.</summary>
     public DueClaim MovedTo(DateOnly day) => this with { Date = day, By = Deadline };

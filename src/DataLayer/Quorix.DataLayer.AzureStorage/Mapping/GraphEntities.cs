@@ -61,22 +61,26 @@ internal static class GraphEntities
         Values.Time(e, "c"));
 
     public static TableEntity Due(DueClaim d) =>
-        new(StorageKeys.DuePartition(d.Market, d.Date), d.ClaimId.ToString())
+        new(StorageKeys.DuePartition(d.Market, d.Date), d.Key)
         {
             ["m"] = d.Market,
             ["d"] = d.Date.DayNumber,
             ["th"] = Values.Version(d.Thesis),
             ["by"] = d.By?.UtcTicks,
-            ["bi"] = d.BindsIssuer ? true : null,
         };
 
-    public static DueClaim ToDue(TableEntity e) => new(
-        Values.String(e, "m"),
-        DateOnly.FromDayNumber(Values.Int(e, "d")),
-        QxId.TryParse(e.RowKey, out QxId claim) ? claim : throw new InvalidDataException($"Row key {e.RowKey} is not a claim ID."),
-        Values.Version(e, "th"),
-        Values.OptionalTime(e, "by"),
-        e.GetBoolean("bi") ?? false);
+    public static DueClaim ToDue(TableEntity e)
+    {
+        // The row key alone says which row it is: the claim ID, with a suffix on a binding row.
+        bool binds = e.RowKey.EndsWith(DueClaim.BindSuffix, StringComparison.Ordinal);
+        string id = binds ? e.RowKey[..^DueClaim.BindSuffix.Length] : e.RowKey;
+        if (!QxId.TryParse(id, out QxId claim))
+        {
+            throw new InvalidDataException($"Row key {e.RowKey} is not a due claim's key.");
+        }
+
+        return new(Values.String(e, "m"), DateOnly.FromDayNumber(Values.Int(e, "d")), claim, Values.Version(e, "th"), Values.OptionalTime(e, "by"), binds);
+    }
 
     /// <summary>An action row; the same content is written as the ID anchor and under the subject.</summary>
     public static TableEntity Enforcement(EnforcementAction a, string partitionKey, string rowKey) =>

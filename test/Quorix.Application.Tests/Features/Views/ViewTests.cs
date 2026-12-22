@@ -1328,6 +1328,52 @@ public sealed class ViewTests
         Quorix.Application.Standing.TrustTierPolicy.Earned(review.Record, host.Time.GetUtcNow()).ShouldBe(TrustTier.Active);
     }
 
+    [Fact]
+    public async Task GivenOneFullWeightSupportAndNineTrivialRejections_WhenRecordsAreRead_ThenRatesUseTheWeightsUnroundedAndCountsCountEveryClaim()
+    {
+        // Arrange: one claim at 60% supported, nine stated at 96% (trivial, a tenth of normal weight each) rejected.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId agentId, NodeRef node) = await PublishAsync(host);
+        Thesis template = (await host.Theses.GetAsync(node.Id, 1, ct))!;
+        Claim claim = template.Claims.Single();
+        Thesis thesis = template with
+        {
+            Id = TestHost.NewId(),
+            Claims = [claim with { Id = TestHost.NewId() }, .. Enumerable.Range(0, 9).Select(_ => claim with { Id = TestHost.NewId(), Probability = new Probability(9_600) })],
+        };
+        await host.Theses.PublishAsync(thesis, ContentHash.Of("{}"u8), ct);
+        foreach (Claim decided in thesis.Claims)
+        {
+            Verdict verdict = decided.Probability.BasisPoints == 9_600 ? Verdict.Rejected : Verdict.Supported;
+            await host.RecordResolutionAsync(new ClaimResolution(decided.Id, thesis.Ref, verdict, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
+        }
+
+        host.Time.Advance(Quorix.Application.Standing.TrustTierPolicy.ProbationPeriod + TimeSpan.FromDays(1));
+        Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        AgentView scorecard = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
+        InstrumentView instrument = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+        Quorix.Application.Features.AgentReads.PriorArtResult prior = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetPriorArt(reader, "KO", null, 10))).Value;
+        Quorix.Application.Features.ReviewTrustTier.TrustTierReview review = (await host.SendAsync(new Quorix.Application.Features.ReviewTrustTier.ReviewTrustTier(agentId))).Value;
+
+        // Assert: by weight 1.0 of 1.9 claims supported (52.6%), not 1 of 1 after rounding the trivial ones away.
+        scorecard.Figures.SupportedBps.ShouldBe(5_263);
+        instrument.Record.HitRate.ShouldNotBeNull().Value.ShouldBe(5_263);
+        prior.BaseRate.ShouldNotBeNull().SupportedBps.ShouldBe(5_263);
+
+        // Every claim counts once toward the tier and in the counts shown.
+        review.Record.ResolvedClaims.ShouldBe(Quorix.Application.Standing.TrustTierPolicy.ActiveResolvedClaims);
+        Quorix.Application.Standing.TrustTierPolicy.Earned(review.Record, host.Time.GetUtcNow()).ShouldBe(TrustTier.Active);
+        prior.BaseRate.Decided.ShouldBe(10);
+        scorecard.Figures.ResolvedClaims.ShouldBe(10);
+        instrument.Record.ResolvedClaims.ShouldBe(10);
+        scorecard.Calibration.Sum(b => b.N).ShouldBe(10);
+        scorecard.Calibration.Single(b => b.StatedBps == 9_500).N.ShouldBe(9);
+    }
+
     [Theory]
     [InlineData(PublicTheses.MaxListed - 2)]
     [InlineData(PublicTheses.MaxListed - 1)]

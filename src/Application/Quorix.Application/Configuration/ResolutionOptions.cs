@@ -43,6 +43,13 @@ public sealed record ResolutionOptions
     } = TimeSpan.FromSeconds(1800);
 
     /// <summary>
+    /// How long a run starts work on new claims: three quarters of <see cref="JobTimeout"/>. A claim's work is a few
+    /// source requests under a 60-second client time-out each and a few writes, so the quarter left lets the last claim
+    /// finish and be stored before the platform stops the execution; the next run goes on from there.
+    /// </summary>
+    public TimeSpan WorkTime => JobTimeout * 0.75;
+
+    /// <summary>
     /// How long the maintenance lease a run holds lasts unless renewed: longer than <see cref="JobTimeout"/>, so neither
     /// another run nor the aggregates rebuild takes it over while this run can still write.
     /// </summary>

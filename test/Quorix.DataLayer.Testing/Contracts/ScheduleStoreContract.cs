@@ -28,14 +28,39 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
 
         // Act
         List<DueClaim> listed = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day, 3, t, Ct));
-        await Storage.Due.RemoveAsync(market, day, due[1].ClaimId, Ct);
-        await Storage.Due.RemoveAsync(market, day, due[1].ClaimId, Ct);
-        await Storage.Due.RemoveAsync(market, day, Samples.NewId(), Ct);
+        await Storage.Due.RemoveAsync(due[1], Ct);
+        await Storage.Due.RemoveAsync(due[1], Ct);
+        await Storage.Due.RemoveAsync(new DueClaim(market, day, Samples.NewId(), new VersionRef(Samples.NewId(), 1)), Ct);
         List<DueClaim> remaining = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day, 10, t, Ct));
 
         // Assert
-        listed.ShouldBe(due.OrderBy(d => d.ClaimId));
-        remaining.ShouldBe(due.Where(d => d != due[1]).OrderBy(d => d.ClaimId));
+        listed.ShouldBe(due.OrderBy(d => d.Key, StringComparer.Ordinal));
+        remaining.ShouldBe(due.Where(d => d != due[1]).OrderBy(d => d.Key, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenAClaimsSettlementAndBindingRowsOnOneDay_WhenEitherIsReplacedOrRemoved_ThenTheOtherStays()
+    {
+        // Arrange
+        string market = Samples.NewMarket();
+        DateOnly day = new(2026, 9, 18);
+        DueClaim settles = new(market, day, Samples.NewId(), new VersionRef(Samples.NewId(), 1), Samples.Now.AddDays(1));
+        DueClaim binds = settles with { By = Samples.Now, BindsIssuer = true };
+        await Storage.Due.AddAsync(settles, Ct);
+
+        // Act
+        await Storage.Due.AddAsync(binds, Ct);
+        List<DueClaim> both = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day, 10, t, Ct));
+        await Storage.Due.RemoveAsync(binds, Ct);
+        List<DueClaim> afterBinding = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day, 10, t, Ct));
+        await Storage.Due.AddAsync(binds, Ct);
+        await Storage.Due.RemoveAsync(settles, Ct);
+        List<DueClaim> afterSettling = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, day, 10, t, Ct));
+
+        // Assert
+        both.ShouldBe([settles, binds]);
+        afterBinding.ShouldBe([settles]);
+        afterSettling.ShouldBe([binds]);
     }
 
     [Fact]

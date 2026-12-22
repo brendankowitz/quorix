@@ -30,8 +30,8 @@ namespace Quorix.Application.Features.Jobs;
 /// <see cref="ResolutionOptions.WindowDays"/> after its deadline, so it stays visible to the verification that will
 /// handle it and is picked up if a source covering it is turned on. Past the window it leaves the schedule and stays
 /// unverified, which reads show;</item>
-/// <item>anything that stops a claim from being decided this run (its source failed, its row names data that does not
-/// read, its deadline cannot be mapped) also moves it to tomorrow, until <see cref="ResolutionOptions.LateCheckDays"/>
+/// <item>anything that stops a claim from being decided this run (its source or its subject's data failed, its row names
+/// data that does not read, its deadline cannot be mapped) also moves it to tomorrow, until <see cref="ResolutionOptions.LateCheckDays"/>
 /// after its deadline.</item>
 /// </list>
 /// </summary>
@@ -41,7 +41,15 @@ namespace Quorix.Application.Features.Jobs;
 /// deadline, <see cref="DueClaim.By"/>, so its window does not move) or dropped when its window closed. So the next run
 /// starts on claims not yet looked at, a claim that keeps failing costs one look a day and cannot starve the rest, and
 /// no claim is left behind in a day that drops out of the look-back while its window is open. A claim not due yet (its
-/// deadline later today) is passed over by its row's deadline, without reads and outside the run's bound.
+/// deadline later today) is passed over by its row's deadline, without reads and outside the run's bound. Rows are
+/// settled one at a time, each outcome stored before the next row is read, and a run starts no row after
+/// <see cref="ResolutionOptions.WorkTime"/>, so a run the platform stops keeps all it did and the next goes on.
+/// </para>
+/// <para>
+/// <b>Binding.</b> A thesis version with a fundamentals claim has a binding row (<see cref="DueClaim.BindsIssuer"/>)
+/// on its acceptance day, keyed apart from the claim's settlement row: the run binds the issuer the source names for
+/// the instrument then. While none is bound (the source disabled, failing, or not knowing the ticker) the row moves to
+/// tomorrow, through <see cref="ResolutionOptions.IssuerBindDays"/> from acceptance; it never touches the settlement row.
 /// </para>
 /// <para>
 /// <b>Exclusion.</b> A run holds the maintenance lease the aggregates rebuild takes
@@ -56,9 +64,12 @@ namespace Quorix.Application.Features.Jobs;
 /// leaves a duplicate the next run removes, never a lost claim.
 /// </para>
 /// <para>
-/// Sources are independent services: one that fails (network, time-out, a malformed payload) is not asked again this
-/// run, and its market's claims move to tomorrow; the other markets go on. A claim whose own data fails
-/// (<see cref="JobFailures.IsItemFailure"/>) is logged and moved, and the run goes on. A storage fault stops the run.
+/// Sources are independent services, known by their id, and one can serve several markets (EDGAR: NYSE and Nasdaq).
+/// One that fails (network, time-out, a payload that is not one subject's) is not asked again this run, in any market,
+/// and the claims it would settle move to tomorrow. A payload that fails for one subject
+/// (<see cref="MarketDataException.Subject"/>: one company, one series) holds back only that subject's claims this run.
+/// A claim whose own data fails (<see cref="JobFailures.IsItemFailure"/>) is logged and moved, and the run goes on. A
+/// storage fault stops the run.
 /// </para>
 /// </remarks>
 public sealed partial class ResolveDueClaimsHandler(
@@ -126,7 +137,9 @@ public sealed partial class ResolveDueClaimsHandler(
         return new JobRun(run.Processed, Finished: true);
     }
 
-    // One market's day, page by page. False when the run reached its bound with due claims left.
+    // One market's day, page by page, one row at a time: each row's outcome is stored before the next row is read, so
+    // a run stopped by the platform keeps everything it did. False when the run reached its bound or its time with due
+    // rows left.
     private async Task<bool> ResolveDayAsync(Run run, string market, DateOnly day, CancellationToken cancellationToken)
     {
         string? token = null;
@@ -134,7 +147,6 @@ public sealed partial class ResolveDueClaimsHandler(
         {
             await HoldLeaseAsync(run, cancellationToken);
             Page<DueClaim> page = await due.ListAsync(market, day, PageSize, token, cancellationToken);
-            List<(DueClaim Row, ClaimToResolve Item)> batch = [];
             foreach (DueClaim row in page.Items)
             {
                 if (row.By > run.Now)
@@ -142,33 +154,15 @@ public sealed partial class ResolveDueClaimsHandler(
                     continue;
                 }
 
-                if (run.Processed == MaxPerRun)
+                if (run.Processed == MaxPerRun || timeProvider.GetUtcNow() - run.Now >= options.WorkTime)
                 {
-                    await SettleAsync(run, market, batch, cancellationToken);
                     return false;
                 }
 
                 run.Processed++;
-                try
-                {
-                    if (await PrepareAsync(run, row, cancellationToken) is { } item)
-                    {
-                        batch.Add((row, item));
-                    }
-                }
-                catch (Exception exception) when (IsSourceFailure(exception, cancellationToken))
-                {
-                    await SourceFailedAsync(run, market, [.. batch.Select(b => b.Row), row], exception, cancellationToken);
-                    batch.Clear();
-                }
-                catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
-                {
-                    LogItemFailed(logger, row.ClaimId, exception);
-                    await DeferAsync(run, row, cancellationToken);
-                }
+                await ProcessAsync(run, row, cancellationToken);
             }
 
-            await SettleAsync(run, market, batch, cancellationToken);
             token = page.ContinuationToken;
         }
         while (token is not null);
@@ -176,31 +170,55 @@ public sealed partial class ResolveDueClaimsHandler(
         return true;
     }
 
-    // The claim with its thesis version and entry, stamping the entry first when the claim needs one. Null when the
-    // claim is not asked about this run: a verdict stored for it was replayed and it left the schedule, it is not due
-    // yet (a row without its deadline, which is written back with it so later runs pass it over unread), or its
-    // market's source failed earlier this run and it moved to tomorrow. A stored verdict is replayed first, whatever
-    // the source's state: it needs no source, and the replay repairs every projection a crash part way left behind.
-    private async Task<ClaimToResolve?> PrepareAsync(Run run, DueClaim row, CancellationToken cancellationToken)
+    // One row, settled, moved or dropped. A failure is charged to what failed: the source as a whole (not asked again
+    // this run, in any market), one subject's data at that source (that issuer's or series' rows move to tomorrow, the
+    // rest go on), or the row's own data (only it moves).
+    private async Task ProcessAsync(Run run, DueClaim row, CancellationToken cancellationToken)
     {
-        Thesis thesis = await theses.GetAsync(row.Thesis.Id, row.Thesis.Version, cancellationToken)
-            ?? throw new InvalidOperationException($"The due claim's thesis version {row.Thesis} is not stored.");
-        Claim claim = thesis.Claims.FirstOrDefault(c => c.Id == row.ClaimId)
-            ?? throw new InvalidOperationException($"Claim {row.ClaimId} is not part of {row.Thesis}.");
-        if (row.BindsIssuer)
+        Work work = new(row);
+        try
         {
-            await BindIssuerAsync(run, row, thesis, cancellationToken);
-            return null;
+            await (row.BindsIssuer ? BindIssuerAsync(run, work, cancellationToken) : ResolveAsync(run, work, cancellationToken));
         }
+        catch (Exception exception) when (IsSourceFailure(exception, cancellationToken) && work.Source is { } source)
+        {
+            if (exception is MarketDataException { Subject: { } subject })
+            {
+                LogSubjectFailed(logger, source.Id, subject, exception);
+                run.FailedSubjects.Add((source.Id, subject));
+            }
+            else
+            {
+                LogSourceFailed(logger, source.Id, exception);
+                run.SourceFailed.Add(source.Id);
+            }
 
+            await DeferAsync(run, work.Row, cancellationToken);
+        }
+        catch (Exception exception) when (IsSourceFailure(exception, cancellationToken) || JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            LogItemFailed(logger, row.ClaimId, exception);
+            await DeferAsync(run, work.Row, cancellationToken);
+        }
+    }
+
+    // A claim's settlement row: a stored verdict is replayed first, whatever the source's state (it needs no source,
+    // and the replay repairs every projection a crash part way left behind); otherwise the entry is stamped when the
+    // claim needs one, the issuer is taken (bound near acceptance), and the claim is asked about and its outcome stored.
+    private async Task ResolveAsync(Run run, Work work, CancellationToken cancellationToken)
+    {
+        DueClaim row = work.Row;
+        (Thesis thesis, Claim claim) = await LoadAsync(row, cancellationToken);
         if (row.By is null)
         {
-            await due.AddAsync(row with { By = claim.By }, cancellationToken);
+            // Written back so later runs pass the row over unread until its deadline.
+            work.Row = row = row with { By = claim.By };
+            await due.AddAsync(row, cancellationToken);
         }
 
         if (claim.By > run.Now)
         {
-            return null;
+            return;
         }
 
         if ((await theses.GetResolutionsAsync(thesis.Ref, cancellationToken)).FirstOrDefault(r => r.ClaimId == claim.Id) is { } stored)
@@ -208,50 +226,73 @@ public sealed partial class ResolveDueClaimsHandler(
             // The whole record path, not only the counts: it repeats the kill-criterion projection too, and every
             // step is idempotent, so a verdict stored by a run that failed part way is finished here.
             await recorder.RecordAsync(stored, cancellationToken);
-            await due.RemoveAsync(row.Market, row.Date, row.ClaimId, cancellationToken);
+            await due.RemoveAsync(row, cancellationToken);
             LogReplayed(logger, row.ClaimId, stored.Verdict);
-            return null;
+            return;
         }
 
-        if (run.SourceFailed.Contains(row.Market))
+        markets.TryGet(thesis.Instrument.Market, out IMarketResolver? market);
+        work.Source = market?.OfficialSourceFor(thesis.Instrument, claim.Metric);
+        if (Blocked(run, work.Source, thesis.Instrument.ToString()))
         {
-            await DeferAsync(run, row with { By = claim.By }, cancellationToken);
-            return null;
+            await DeferAsync(run, row, cancellationToken);
+            return;
         }
 
         PriceObservation? entry = await theses.GetEntryAsync(thesis.Ref, cancellationToken);
         if (entry is null
-            && markets.TryGet(thesis.Instrument.Market, out IMarketResolver? resolver)
-            && resolver.OfficialSourceFor(thesis.Instrument, claim.Metric) is not null
-            && resolver.NeedsOf(claim).HasFlag(ResolutionNeeds.Prices)
-            && await resolver.StampEntryAsync(thesis.Instrument, thesis.PublishedAt, cancellationToken) is { } stamped)
+            && work.Source is not null
+            && market!.NeedsOf(claim).HasFlag(ResolutionNeeds.Prices)
+            && await market.StampEntryAsync(thesis.Instrument, thesis.PublishedAt, cancellationToken) is { } stamped)
         {
             // Insert-if-absent: of two runs stamping at once, the entry stored first is the one every claim uses.
             await theses.TryStampEntryAsync(thesis.Ref, stamped, cancellationToken);
             entry = await theses.GetEntryAsync(thesis.Ref, cancellationToken);
         }
 
-        string? issuer = markets.TryGet(thesis.Instrument.Market, out IMarketResolver? market) && market.NeedsOf(claim).HasFlag(ResolutionNeeds.Fundamentals)
+        string? issuer = market is not null && market.NeedsOf(claim).HasFlag(ResolutionNeeds.Fundamentals)
             ? await IssuerAsync(run, thesis, market, cancellationToken)
             : null;
-        return new ClaimToResolve(claim, thesis.Ref, thesis.Instrument, entry, issuer, thesis.PublishedAt);
-    }
-
-    // A row asking for the version's issuer near acceptance: bound now (or found bound) and taken off the schedule. A
-    // failing source moves it to tomorrow while the bind window is open.
-    private async Task BindIssuerAsync(Run run, DueClaim row, Thesis thesis, CancellationToken cancellationToken)
-    {
-        if (run.SourceFailed.Contains(row.Market))
+        if (issuer is not null && Blocked(run, work.Source, issuer))
         {
             await DeferAsync(run, row, cancellationToken);
             return;
         }
 
-        string? issuer = markets.TryGet(thesis.Instrument.Market, out IMarketResolver? market)
-            ? await IssuerAsync(run, thesis, market, cancellationToken)
-            : null;
-        await due.RemoveAsync(row.Market, row.Date, row.ClaimId, cancellationToken);
-        LogIssuer(logger, thesis.Ref, issuer ?? "none");
+        await SettleAsync(run, row, new ClaimToResolve(claim, thesis.Ref, thesis.Instrument, entry, issuer, thesis.PublishedAt), cancellationToken);
+    }
+
+    // A binding row: kept for the whole bind window, moved to tomorrow while no issuer is bound for whatever reason
+    // (the source disabled, failing or not yet knowing the instrument), and taken off once one is bound or the window
+    // has closed. It is a row of its own: finishing it never touches the claim's settlement row.
+    private async Task BindIssuerAsync(Run run, Work work, CancellationToken cancellationToken)
+    {
+        (Thesis thesis, _) = await LoadAsync(work.Row, cancellationToken);
+        markets.TryGet(thesis.Instrument.Market, out IMarketResolver? market);
+        work.Source = market?.Fundamentals is { Enabled: true } source ? source.Source : null;
+        string? issuer = await theses.GetIssuerAsync(thesis.Ref, cancellationToken);
+        if (issuer is null && work.Source is not null && !Blocked(run, work.Source, subject: null))
+        {
+            issuer = await IssuerAsync(run, thesis, market!, cancellationToken);
+        }
+
+        if (issuer is null)
+        {
+            await DeferAsync(run, work.Row, cancellationToken);
+            return;
+        }
+
+        await due.RemoveAsync(work.Row, cancellationToken);
+        LogIssuer(logger, thesis.Ref, issuer);
+    }
+
+    private async Task<(Thesis Thesis, Claim Claim)> LoadAsync(DueClaim row, CancellationToken cancellationToken)
+    {
+        Thesis thesis = await theses.GetAsync(row.Thesis.Id, row.Thesis.Version, cancellationToken)
+            ?? throw new InvalidOperationException($"The due claim's thesis version {row.Thesis} is not stored.");
+        Claim claim = thesis.Claims.FirstOrDefault(c => c.Id == row.ClaimId)
+            ?? throw new InvalidOperationException($"Claim {row.ClaimId} is not part of {row.Thesis}.");
+        return (thesis, claim);
     }
 
     // The issuer bound to the version, binding it first while the bind window from acceptance is open. Null when none
@@ -275,45 +316,24 @@ public sealed partial class ResolveDueClaimsHandler(
         return await theses.GetIssuerAsync(thesis.Ref, cancellationToken);
     }
 
-    // Asks the sources about a batch, then acts on each claim's outcome on its own: one whose recording fails on its
-    // own data is logged and moved, and the rest go on.
-    private async Task SettleAsync(Run run, string market, List<(DueClaim Row, ClaimToResolve Item)> batch, CancellationToken cancellationToken)
+    // Whether this run already found the claim's source, or its subject at that source, failing.
+    private static bool Blocked(Run run, DataSource? source, string? subject) =>
+        source is not null && (run.SourceFailed.Contains(source.Id) || (subject is not null && run.FailedSubjects.Contains((source.Id, subject))));
+
+    // Asks the source about one claim and stores the outcome. A deadline the market cannot map, or a recording that
+    // fails on the claim's own data, moves the claim to tomorrow.
+    private async Task SettleAsync(Run run, DueClaim row, ClaimToResolve item, CancellationToken cancellationToken)
     {
-        if (batch.Count == 0)
-        {
-            return;
-        }
-
-        await HoldLeaseAsync(run, cancellationToken);
-        ResolutionBatch result;
-        try
-        {
-            result = await resolution.ResolveAsync([.. batch.Select(b => b.Item)], run.Now, cancellationToken);
-        }
-        catch (Exception exception) when (IsSourceFailure(exception, cancellationToken))
-        {
-            await SourceFailedAsync(run, market, [.. batch.Select(b => b.Row)], exception, cancellationToken);
-            return;
-        }
-
+        ResolutionBatch result = await resolution.ResolveAsync([item], run.Now, cancellationToken);
         foreach (ResolutionFailure failure in result.Failures)
         {
             LogUnmappable(logger, failure.ClaimId, failure.Message);
-            await DeferAsync(run, batch.First(b => b.Row.ClaimId == failure.ClaimId).Row, cancellationToken);
+            await DeferAsync(run, row, cancellationToken);
         }
 
         foreach (ClaimOutcome outcome in result.Outcomes)
         {
-            (DueClaim row, ClaimToResolve item) = batch.First(b => b.Row.ClaimId == outcome.ClaimId && b.Row.Thesis == outcome.Thesis);
-            try
-            {
-                await SettleOneAsync(run, row with { By = item.Claim.By }, item, outcome, cancellationToken);
-            }
-            catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
-            {
-                LogItemFailed(logger, row.ClaimId, exception);
-                await DeferAsync(run, row with { By = item.Claim.By }, cancellationToken);
-            }
+            await SettleOneAsync(run, row, item, outcome, cancellationToken);
         }
     }
 
@@ -323,7 +343,7 @@ public sealed partial class ResolveDueClaimsHandler(
         {
             case ResolutionOutcome.Resolved:
                 await recorder.RecordAsync(outcome.Resolution!, cancellationToken);
-                await due.RemoveAsync(row.Market, row.Date, row.ClaimId, cancellationToken);
+                await due.RemoveAsync(row, cancellationToken);
                 LogResolved(logger, row.ClaimId, outcome.Resolution!.Verdict, outcome.Resolution.Verification.Attribution);
                 break;
             case ResolutionOutcome.NotYetAvailable:
@@ -334,18 +354,6 @@ public sealed partial class ResolveDueClaimsHandler(
                 await theses.RecordClaimCheckAsync(item.Thesis, new ClaimCheck(row.ClaimId, ClaimCheckResult.NotCovered, run.Now), cancellationToken);
                 await KeepOrDropAsync(run, row, row.Deadline.AddDays(options.WindowDays), cancellationToken);
                 break;
-        }
-    }
-
-    // A source failed: it is not asked again this run, and the claims it was asked about, and the rest of its market's
-    // due claims this run reaches, move to tomorrow.
-    private async Task SourceFailedAsync(Run run, string market, IReadOnlyList<DueClaim> rows, Exception exception, CancellationToken cancellationToken)
-    {
-        LogSourceFailed(logger, market, exception);
-        run.SourceFailed.Add(market);
-        foreach (DueClaim row in rows)
-        {
-            await DeferAsync(run, row, cancellationToken);
         }
     }
 
@@ -366,7 +374,7 @@ public sealed partial class ResolveDueClaimsHandler(
             LogWindowClosed(logger, row.ClaimId);
         }
 
-        await due.RemoveAsync(row.Market, row.Date, row.ClaimId, cancellationToken);
+        await due.RemoveAsync(row, cancellationToken);
     }
 
     // Renews the lease; a run that lost it stops before its next read or write.
@@ -386,8 +394,11 @@ public sealed partial class ResolveDueClaimsHandler(
     [LoggerMessage(EventId = 3060, Level = LogLevel.Information, Message = "Claim {ClaimId} resolved {Verdict}, official from {Source}.")]
     private static partial void LogResolved(ILogger logger, QxId claimId, Verdict verdict, string? source);
 
-    [LoggerMessage(EventId = 3061, Level = LogLevel.Warning, Message = "Resolution: a source for market {Market} failed; its claims move to tomorrow.")]
-    private static partial void LogSourceFailed(ILogger logger, string market, Exception exception);
+    [LoggerMessage(EventId = 3061, Level = LogLevel.Warning, Message = "Resolution: source {Source} failed; it is not asked again this run and its claims move to tomorrow.")]
+    private static partial void LogSourceFailed(ILogger logger, string source, Exception exception);
+
+    [LoggerMessage(EventId = 3069, Level = LogLevel.Warning, Message = "Resolution: source {Source} returned data for {Subject} that does not read; that subject's claims move to tomorrow, the rest go on.")]
+    private static partial void LogSubjectFailed(ILogger logger, string source, string subject, Exception exception);
 
     [LoggerMessage(EventId = 3062, Level = LogLevel.Error, Message = "Resolution: claim {ClaimId} failed on its own data; moved to tomorrow, the run goes on.")]
     private static partial void LogItemFailed(ILogger logger, QxId claimId, Exception exception);
@@ -421,7 +432,19 @@ public sealed partial class ResolveDueClaimsHandler(
 
         public int Processed { get; set; }
 
+        // Sources that failed this run, by id: one source can serve several markets (EDGAR: NYSE and Nasdaq).
         public HashSet<string> SourceFailed { get; } = new(StringComparer.Ordinal);
+
+        // One subject (an issuer, a series) whose data at a source did not read this run.
+        public HashSet<(string Source, string Subject)> FailedSubjects { get; } = [];
+    }
+
+    // The row being worked on, and the source its work asks, once known: a failure is charged to that source.
+    private sealed class Work(DueClaim row)
+    {
+        public DueClaim Row { get; set; } = row;
+
+        public DataSource? Source { get; set; }
     }
 
     // The lease was taken by another execution (this one's expired).

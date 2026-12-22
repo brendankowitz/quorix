@@ -333,13 +333,14 @@ public sealed class SecEdgarFundamentalsSourceTests
     [Fact]
     public async Task GivenAResultsAnnouncementBeforeTheTenK_WhenRead_ThenTheResultIsPublicFromTheAnnouncement()
     {
-        // Act: FY2024's results were announced on 11 February 2025 (8-K item 2.02); the 10-K followed on 20 February.
+        // Act: FY2024's results were announced on 11 February 2025 (8-K item 2.02, report date that day, accepted 11:59
+        // UTC); the 10-K followed on 20 February. Public from the start of the report date in New York.
         FundamentalsReading? reading = await ReadAsync(Source(Recorded()), Ko, FundamentalsMetrics.Revenue, new DateOnly(2025, 6, 30), Ct);
 
         // Assert
         FundamentalsPoint point = reading.ShouldNotBeNull().Point.ShouldNotBeNull();
         point.FiscalYearEnd.ShouldBe(new DateOnly(2024, 12, 31));
-        point.PublicAt.ShouldBe(new DateTimeOffset(2025, 2, 11, 11, 59, 6, TimeSpan.Zero));
+        point.PublicAt.ShouldBe(new DateTimeOffset(2025, 2, 11, 0, 0, 0, TimeSpan.FromHours(-5)));
     }
 
     [Fact]
@@ -403,8 +404,76 @@ public sealed class SecEdgarFundamentalsSourceTests
               {"start": "2025-01-01", "end": "2025-12-31", "val": 99999999999999999999999, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}}}}}
             """);
 
-        // Act / Assert
-        await Should.ThrowAsync<MarketDataException>(() => ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 3, 31), Ct));
+        // Act
+        MarketDataException failure = await Should.ThrowAsync<MarketDataException>(() => ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 3, 31), Ct));
+
+        // Assert: one company's data, so only its claims wait.
+        failure.Subject.ShouldBe("CIK0000021344");
+    }
+
+    [Theory]
+    [InlineData("10-KT", false)]
+    [InlineData("10-KT/A", false)]
+    [InlineData("10-K/A", true)]
+    [InlineData("10-K405", false)]
+    public async Task GivenAYearReportedOnlyOnAnotherForm_WhenRead_ThenOnlyAnAnnualReportOrItsAmendmentDecides(string form, bool decides)
+    {
+        // Arrange: FY2025 lasts a full year but is filed only on the given form.
+        FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, $$$$$$"""
+            {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+              {"start": "2024-01-01", "end": "2024-12-31", "val": 100, "accn": "fy24", "fp": "FY", "form": "10-K", "filed": "2025-02-20"},
+              {"start": "2025-01-01", "end": "2025-12-31", "val": 200, "accn": "fy25", "fp": "FY", "form": "{{{{{{form}}}}}}", "filed": "2026-02-20"}]}}}}}
+            """);
+
+        // Act
+        FundamentalsReading reading = (await ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 3, 31), Ct)).ShouldNotBeNull();
+
+        // Assert: otherwise FY2025 is missing, so the claim waits rather than settle on FY2024.
+        reading.Point.ShouldNotBeNull().FiscalYearEnd.ShouldBe(decides ? new DateOnly(2025, 12, 31) : new DateOnly(2024, 12, 31));
+        reading.CompleteThrough.ShouldBe(SecEdgarFundamentalsSource.CompleteThrough(decides ? new DateOnly(2025, 12, 31) : new DateOnly(2024, 12, 31)));
+    }
+
+    [Theory]
+    [InlineData("2026-02-05", "2026-02-05T05:00:00Z")]
+    [InlineData("2026-02-09", "2026-02-09T05:00:00Z")]
+    [InlineData("", "2026-02-09T05:00:00Z")]
+    [InlineData("2025-11-30", "2025-12-31T00:00:00Z")]
+    public async Task GivenAResultsReleaseFiledAfterTheDayItWasMade_WhenRead_ThenTheResultIsPublicFromTheStartOfItsReportDate(string reportDate, string publicAt)
+    {
+        // Arrange: FY2025's release was furnished on an 8-K filed and accepted on 9 February 2026, after the market
+        // closed; its report date (the earliest event) is the day of the release. Without one, the filing date stands
+        // in; one before the year ended counts from the year's end.
+        FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
+            {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+              {"start": "2025-01-01", "end": "2025-12-31", "val": 200, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}}}}}
+            """).Serve(KoSubmissionsPath, $$$$"""
+            {"filings": {"recent": {
+              "accessionNumber": ["fy25", "release", "q3"],
+              "filingDate": ["2026-02-20", "2026-02-09", "2025-10-21"],
+              "reportDate": ["2025-12-31", "{{{{reportDate}}}}", "2025-10-21"],
+              "acceptanceDateTime": ["2026-02-20T14:46:32.000Z", "2026-02-09T21:30:00.000Z", "2025-10-21T10:59:07.000Z"],
+              "form": ["10-K", "8-K", "8-K"],
+              "items": ["", "2.02,9.01", "2.02,9.01"]}}}
+            """);
+
+        // Act
+        FundamentalsReading reading = (await ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 3, 31), Ct)).ShouldNotBeNull();
+
+        // Assert
+        reading.Point.ShouldNotBeNull().PublicAt.ShouldBe(DateTimeOffset.Parse(publicAt, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task GivenOneCompanysSubmissionsThatDoNotParse_WhenRead_ThenTheFailureNamesThatIssuer()
+    {
+        // Arrange
+        FakeHttp http = Recorded().Serve(KoSubmissionsPath, """{"filings": {"recent": {"accessionNumber": ["a"]}}}""");
+
+        // Act
+        MarketDataException failure = await Should.ThrowAsync<MarketDataException>(() => ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2025, 6, 30), Ct));
+
+        // Assert
+        failure.Subject.ShouldBe("CIK0000021344");
     }
 
     private static FakeHttp Recorded() =>

@@ -25,7 +25,8 @@ namespace Quorix.DataLayer.MarketData;
 /// <para>
 /// A rate dated a day the calendar has no fixing for means the calendar is wrong, and is a
 /// <see cref="MarketDataException"/> rather than a value placed on another day. So is a response that does not parse,
-/// an empty body included. No data for a range (the API answers 404) is an empty list.
+/// an empty body included; its <see cref="MarketDataException.Subject"/> is the instrument, so only claims on that rate
+/// wait. No data for a range (the API answers 404) is an empty list.
 /// </para>
 /// <para>
 /// Each successful answer is kept for <see cref="CacheLifetime"/>, by currency and query, so the claims of one run that
@@ -117,7 +118,16 @@ public sealed class EcbFxPriceSource : IPriceSource
         }
 
         response.EnsureSuccessStatusCode();
-        return Parse(await response.Content.ReadAsStringAsync(cancellationToken), _calendar);
+        string csv = await response.Content.ReadAsStringAsync(cancellationToken);
+        try
+        {
+            return Parse(csv, _calendar);
+        }
+        catch (MarketDataException exception)
+        {
+            // One currency's series failed to read: only claims on that rate wait.
+            throw new MarketDataException(exception.Message, exception) { Subject = InstrumentRef.Create(EcbFxResolver.MarketCode, "EUR-" + currency).ToString() };
+        }
     }
 
     /// <summary>The rates in an <c>EXR</c> CSV response, oldest first, each at its day's fixing.</summary>
