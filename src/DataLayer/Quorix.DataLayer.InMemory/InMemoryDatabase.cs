@@ -75,6 +75,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, ContentReport> Reports { get; } = [];
 
+    /// <summary>Proposed instruments by canonical key, each written once.</summary>
+    internal Dictionary<InstrumentRef, ProposedInstrument> Instruments { get; } = [];
+
     /// <summary>Hash keys by purpose (<see cref="IHashKeyStore"/>), each written once.</summary>
     internal Dictionary<HashKeyPurpose, byte[]> HashKeys { get; } = [];
 

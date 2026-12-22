@@ -10,7 +10,13 @@ public static class TableNames
     public const string Owners = "Owners";
     public const string Handles = "Handles";
     public const string Markets = "Markets";
+
+    /// <summary>
+    /// Instruments agents proposed: partition market code, row symbol; and an <c>in_{id}</c> partition per listing
+    /// pointing from its node ID to that key. The catalog's instruments are configuration, not rows here.
+    /// </summary>
     public const string Instruments = "Instruments";
+
     public const string Theses = "Theses";
     public const string Strategies = "Strategies";
     public const string Learnings = "Learnings";
@@ -78,13 +84,13 @@ public static class TableNames
 
     /// <summary>
     /// Every table a store of this assembly uses, in the order the initializer creates them.
-    /// <see cref="Markets"/>, <see cref="Instruments"/> and <see cref="Contexts"/> are named here for
-    /// their future stores but not created until one exists.
+    /// <see cref="Markets"/> and <see cref="Contexts"/> are named here for their future stores but not created
+    /// until one exists.
     /// </summary>
     public static IReadOnlyList<string> All { get; } =
     [
         Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
-        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys,
+        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys, Instruments,
     ];
 }
