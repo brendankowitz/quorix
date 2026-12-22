@@ -12,6 +12,9 @@ name: Deploy
 # elsewhere that run with sign-in off.
 # Before the template is deployed, the workflow retires quorix-claim-agent, the job of the removed operator claim
 # path: Bicep does not delete a resource that left the template, and the old image could still claim without a token.
+# secEdgarUserAgent comes from the SEC_EDGAR_USER_AGENT repository variable (not secret): the operator's name and a
+# contact address that SEC EDGAR's fair-access policy asks for. Without it, EDGAR stays off and fundamentals claims
+# stay unverified.
 on:
   workflow_run:
     workflows: [CI]
@@ -171,6 +174,7 @@ jobs:
         env:
           # Read from the environment, not written into the command, so the value is never in the script text.
           OWNER_DATA_KEY: ${{ secrets.OWNER_DATA_KEY }}
+          SEC_EDGAR_USER_AGENT: ${{ vars.SEC_EDGAR_USER_AGENT }}
         run: |
           outputs=$(az deployment group create \
             --resource-group "$RESOURCE_GROUP" \
@@ -181,6 +185,7 @@ jobs:
               workersImage="${{ steps.images.outputs.workers }}" \
               webImage="${{ steps.images.outputs.web }}" \
               ownerDataKey="$OWNER_DATA_KEY" \
+              secEdgarUserAgent="$SEC_EDGAR_USER_AGENT" \
             --query "[properties.outputs.apiFqdn.value, properties.outputs.webFqdn.value]" --output tsv)
           echo "api=$(echo "$outputs" | sed -n 1p)" >> "$GITHUB_OUTPUT"
           echo "web=$(echo "$outputs" | sed -n 2p)" >> "$GITHUB_OUTPUT"
@@ -188,7 +193,7 @@ jobs:
       - name: Check the worker jobs run the new image
         if: steps.tip.outputs.current == 'true'
         run: |
-          for job in visibility-outbox unclaimed-agents visibility-rebuild moderator aggregates-rebuild; do
+          for job in visibility-outbox resolve-claims unclaimed-agents visibility-rebuild moderator aggregates-rebuild; do
             image=$(az containerapp job show --resource-group "$RESOURCE_GROUP" --name "quorix-$job" \
               --query "properties.template.containers[0].image" --output tsv)
             if [ "$image" != "${{ steps.images.outputs.workers }}" ]; then

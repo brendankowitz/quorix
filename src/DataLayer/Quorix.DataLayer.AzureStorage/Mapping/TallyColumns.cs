@@ -10,9 +10,10 @@ using Quorix.Domain.Units;
 namespace Quorix.DataLayer.AzureStorage.Mapping;
 
 /// <summary>
-/// A <see cref="ResolutionTally"/> as entity columns, every one an Int64 weight in thousandths of a claim: <c>s</c>,
-/// <c>r</c>, <c>i</c> (supported, rejected, inconclusive) and, per calibration bin n, <c>d{n}</c>, <c>s{n}</c>,
-/// <c>p{n}</c> (decided weight, supported weight, weight times stated probability). A <see cref="ClaimContribution"/>
+/// A <see cref="ResolutionTally"/> as Int64 entity columns: weights in thousandths of a claim <c>s</c>, <c>r</c>,
+/// <c>i</c> (supported, rejected, inconclusive), counts of claims <c>sc</c>, <c>rc</c>, <c>ic</c>, and per calibration
+/// bin n <c>d{n}</c>, <c>s{n}</c>, <c>p{n}</c>, <c>c{n}</c> (decided weight, supported weight, weight times stated
+/// probability, decided claims). A <see cref="ClaimContribution"/>
 /// as <c>v</c> (verdict), <c>p</c> (stated probability, basis points) and <c>w</c> (weight).
 /// </summary>
 internal static class TallyColumns
@@ -22,12 +23,16 @@ internal static class TallyColumns
         entity["s"] = tally.SupportedWeight;
         entity["r"] = tally.RejectedWeight;
         entity["i"] = tally.InconclusiveWeight;
+        entity["sc"] = tally.SupportedClaims;
+        entity["rc"] = tally.RejectedClaims;
+        entity["ic"] = tally.InconclusiveClaims;
         for (int n = 0; n < ResolutionTally.BinCount; n++)
         {
             ResolutionTallyBin bin = tally.Bins[n];
             entity[Bin(n, 'd')] = bin.DecidedWeight;
             entity[Bin(n, 's')] = bin.SupportedWeight;
             entity[Bin(n, 'p')] = bin.ProbabilityWeightBps;
+            entity[Bin(n, 'c')] = bin.Claims;
         }
     }
 
@@ -43,10 +48,14 @@ internal static class TallyColumns
             entity.GetInt64("s") ?? 0,
             entity.GetInt64("r") ?? 0,
             entity.GetInt64("i") ?? 0,
+            entity.GetInt64("sc") ?? 0,
+            entity.GetInt64("rc") ?? 0,
+            entity.GetInt64("ic") ?? 0,
             [.. Enumerable.Range(0, ResolutionTally.BinCount).Select(n => new ResolutionTallyBin(
                 entity.GetInt64(Bin(n, 'd')) ?? 0,
                 entity.GetInt64(Bin(n, 's')) ?? 0,
-                entity.GetInt64(Bin(n, 'p')) ?? 0))]);
+                entity.GetInt64(Bin(n, 'p')) ?? 0,
+                entity.GetInt64(Bin(n, 'c')) ?? 0))]);
     }
 
     public static void Write(TableEntity entity, ClaimContribution contribution)

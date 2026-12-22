@@ -53,6 +53,19 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
     /// <summary>True when <see cref="CritiquesAsync"/> for the target stopped at <see cref="MaxCritiques"/> with more stored.</summary>
     public bool IsCut(NodeRef target) => _cut.Contains(target);
 
+    /// <summary>
+    /// The resolution job's latest check of each claim of the version that has no verdict and whose deadline has passed
+    /// (no other claim can have one); one storage read, and none when no claim qualifies. Never asks a data source.
+    /// </summary>
+    public async Task<IReadOnlyList<ClaimCheck>> ChecksAsync(Thesis thesis, IReadOnlyList<ClaimResolution> verdicts, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        ArgumentNullException.ThrowIfNull(verdicts);
+        return thesis.Claims.Any(c => c.By <= now && !verdicts.Any(v => v.ClaimId == c.Id))
+            ? await theses.GetClaimChecksAsync(thesis.Ref, cancellationToken)
+            : [];
+    }
+
     /// <summary>The verdicts recorded for a version's claims.</summary>
     public Task<IReadOnlyList<ClaimResolution>> ResolutionsAsync(Thesis thesis, CancellationToken cancellationToken)
     {
@@ -112,11 +125,17 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
         return _critiqueListedAt[critique.Id];
     }
 
-    /// <summary>The server-stamped entry, or null before it is stamped or when the market's prices may not be shown.</summary>
+    /// <summary>
+    /// The server-stamped entry, or null before it is stamped or when it may not be shown (<see cref="MarketPrices.ShownEntry"/>).
+    /// </summary>
     public async Task<PriceObservation?> EntryAsync(Thesis thesis, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(thesis);
-        return prices.CanDisplay(thesis.Instrument.Market) ? await theses.GetEntryAsync(thesis.Ref, cancellationToken) : null;
+
+        // The market's rights first, so a market whose prices may never be shown costs no read; then the entry's source.
+        return prices.CanDisplay(thesis.Instrument.Market)
+            ? prices.ShownEntry(thesis.Instrument.Market, await theses.GetEntryAsync(thesis.Ref, cancellationToken))
+            : null;
     }
 
     /// <summary>Critiques of a target whose authors are shown, oldest first, at most <see cref="MaxCritiques"/>.</summary>

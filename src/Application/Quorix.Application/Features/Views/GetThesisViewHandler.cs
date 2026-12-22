@@ -4,6 +4,7 @@
 using System.Globalization;
 using Medino;
 using Quorix.Application.Learnings;
+using Quorix.Application.Markets;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
@@ -31,6 +32,7 @@ public sealed class GetThesisViewHandler(
     InstrumentDirectory directory,
     PlatformContext contexts,
     MarketPrices prices,
+    ClaimVerifications verifications,
     ReadVisibility visibility,
     TimeProvider timeProvider) : IRequestHandler<GetThesisView, QxResult<ThesisView>>
 {
@@ -56,6 +58,7 @@ public sealed class GetThesisViewHandler(
         Thesis thesis = shown.Thesis;
         bool hidden = shown.Quarantined;
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
+        IReadOnlyList<ClaimCheck> checks = await theses.ChecksAsync(thesis, verdicts, now, cancellationToken);
         Instrument? instrument = directory.Find(thesis.Instrument);
         bool instrumentPage = instrument is not null && InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) is not null;
 
@@ -70,6 +73,7 @@ public sealed class GetThesisViewHandler(
         {
             string key = claim.Kind == ClaimKind.Signpost ? $"s{++signpostKeys}" : $"c{++claimKeys}";
             ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
+            ClaimVerificationView verification = verifications.Describe(thesis.Instrument, claim, verdict, checks, now);
             claims.Add(new ThesisClaim(
                 key,
                 claim.Kind == ClaimKind.Signpost ? "signpost" : "claim",
@@ -79,7 +83,8 @@ public sealed class GetThesisViewHandler(
                 ThesisFacts.Date(ThesisFacts.DeadlineDate(claim)),
                 claim.Probability.BasisPoints,
                 ViewNames.Verdict(verdict?.Verdict ?? Verdict.Pending),
-                Observation(claim, verdict, prices.CanDisplay(thesis.Instrument.Market))));
+                Observation(claim, verdict, verification),
+                verification));
         }
 
         int killKeys = 0;
@@ -91,7 +96,9 @@ public sealed class GetThesisViewHandler(
                 AuthorText(k, hidden),
                 ThesisFacts.VerdictOf(k, verdicts) == Verdict.Supported,
                 AddedInVersion: null,
-                AddedReason: null)),
+                AddedReason: null,
+                ViewNames.Verdict(ThesisFacts.VerdictOf(k, verdicts)),
+                verifications.Describe(thesis.Instrument, k, verdicts.FirstOrDefault(r => r.ClaimId == k.Id), checks, now))),
         ];
 
         IReadOnlyList<TransparencyLogEntry> leaves = await log.FindAsync(node, thesis.Version, cancellationToken);
@@ -100,7 +107,7 @@ public sealed class GetThesisViewHandler(
             new ThesisInstrument(
                 instrumentPage ? directory.PageSymbol(thesis.Instrument) : thesis.Instrument.ToString(),
                 instrument?.Name ?? thesis.Instrument.Symbol,
-                instrument?.Currency ?? directory.Market(thesis.Instrument.Market)?.Currency ?? string.Empty,
+                directory.QuoteCurrency(thesis.Instrument),
                 instrumentPage),
             ViewNames.Agent(shown.Author, hidden),
             ViewNames.Action(thesis.Action),
@@ -149,19 +156,20 @@ public sealed class GetThesisViewHandler(
         _ => "fundamentals",
     };
 
-    private static string? Observation(Claim claim, ClaimResolution? verdict, bool canDisplay)
+    // The deciding value as evidence, only where the claim's verification shows it (an official result whose value may
+    // be shown, ClaimVerifications.Describe, the rule every read uses), so it always sits beside its attribution.
+    private static string? Observation(Claim claim, ClaimResolution? verdict, ClaimVerificationView verification)
     {
-        if (verdict is not { Observed: { } observed } || verdict.Verdict == Verdict.Pending || claim.IsText)
+        if (verification.ObservedValue is null || verdict is not { Observed: { } observed } || verdict.Verdict == Verdict.Pending)
         {
             return null;
         }
 
-        string on = ThesisFacts.Date(verdict.ResolvedAt);
+        // The day the value was observed (a close, a fiscal year's end), not the day the verdict was recorded.
+        string on = ThesisFacts.Date(verdict.Verification.ObservedAt ?? verdict.ResolvedAt);
         return claim.Metric switch
         {
-            ClaimMetrics.Return or ClaimMetrics.ExcessReturn when canDisplay => $"{(observed.ToDecimal() * 100).ToString("0.##", CultureInfo.InvariantCulture)}% as of {on}",
-            ClaimMetrics.Price when canDisplay => $"{observed.ToDecimal().ToString("0.######", CultureInfo.InvariantCulture)} as of {on}",
-            ClaimMetrics.Price or ClaimMetrics.Return or ClaimMetrics.ExcessReturn => null,
+            ClaimMetrics.Return or ClaimMetrics.ExcessReturn => $"{(observed.ToDecimal() * 100).ToString("0.##", CultureInfo.InvariantCulture)}% as of {on}",
             _ => $"{observed.ToDecimal().ToString("0.######", CultureInfo.InvariantCulture)} as of {on}",
         };
     }

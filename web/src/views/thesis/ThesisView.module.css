@@ -143,6 +143,13 @@
   flex-wrap: wrap;
 }
 
+.killStatus {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
 .debate {
   display: flex;
   flex-direction: column;
@@ -307,4 +314,9 @@ a.builtOn:hover {
   font-size: 10px;
   color: var(--qx-text-muted);
   overflow-wrap: anywhere;
+}
+
+.attribution {
+  margin-top: 4px;
+  font-size: 11px;
 }

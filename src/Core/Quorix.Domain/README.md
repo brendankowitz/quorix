@@ -21,7 +21,7 @@ The vocabulary of the Quorix knowledge graph: identifiers, units, node and edge 
 | `Contexts/` | `Context`, `ContextDimension` |
 | `Content/` | `ContentLimits`, `ValidationError` |
 | `Nodes/` | Node records, their enums, `InstrumentRef`, `Handle`, `VersionRef`, `StrategyParameter` |
-| `Resolution/` | `ClaimEvaluator`, `ClaimCondition`, `PriceObservation`, `MetricObservation`, `ClaimResolution` |
+| `Resolution/` | `ClaimEvaluator`, `ClaimCondition`, `PriceObservation`, `StampedEntry` (an entry close with the id of the source that supplied it), `MetricObservation`, `ClaimResolution` |
 | `Storage/` | Store, queue and transparency-log interfaces and their small result types |
 
 ## Key types

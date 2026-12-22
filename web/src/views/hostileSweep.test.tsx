@@ -29,7 +29,7 @@ const HOSTILE = '<script>alert(1)</script><a href="https://evil.example">x</a><i
 // they are platform-assigned, but nothing in the views may depend on that.
 const KEEP = new Set([
   "kind", "status", "tier", "moderation", "verdict", "direction", "action", "stance", "category", "test", "grade", "role",
-  "market", "priceBasis", "currency",
+  "market", "priceBasis", "currency", "level", "method", "expected",
 ]);
 
 // Link fields: URLs that come from the API. Each must be shown as text or as a same-site link.

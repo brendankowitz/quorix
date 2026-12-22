@@ -2,12 +2,11 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Quorix.Domain.Identifiers;
-using Quorix.Domain.Resolution;
 
 namespace Quorix.Markets;
 
-/// <summary>The resolutions for a batch, plus claims that could not be handled and why (plain sentences).</summary>
-public sealed record ResolutionBatch(IReadOnlyList<ClaimResolution> Resolutions, IReadOnlyList<ResolutionFailure> Failures);
+/// <summary>The outcome for each handled claim, plus claims that could not be handled at all and why (plain sentences).</summary>
+public sealed record ResolutionBatch(IReadOnlyList<ClaimOutcome> Outcomes, IReadOnlyList<ResolutionFailure> Failures);
 
-/// <summary>A claim the service could not resolve at all, for example because its market has no resolver.</summary>
+/// <summary>A claim the service could not handle at all, for example because its stored deadline is not a session close of its market.</summary>
 public sealed record ResolutionFailure(QxId ClaimId, string Message);

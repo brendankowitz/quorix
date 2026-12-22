@@ -80,18 +80,23 @@ public abstract class ContinuationTokenContract(IStorageFactory factory) : Stora
     }
 
     [Fact]
-    public async Task GivenDueTokenFromAnotherDay_WhenListed_ThenItIsRejected()
+    public async Task GivenDueTokenFromAnotherBoundOrMarket_WhenListed_ThenItIsRejected()
     {
         string market = Samples.NewMarket();
+        string other = Samples.NewMarket();
         DateOnly day = new(2026, 6, 1);
         foreach (DateOnly date in new[] { day, day, day.AddDays(1), day.AddDays(1) })
         {
             await Storage.Due.AddAsync(new DueClaim(market, date, Samples.NewId(), new VersionRef(Samples.NewId(), 1)), Ct);
+            await Storage.Due.AddAsync(new DueClaim(other, date, Samples.NewId(), new VersionRef(Samples.NewId(), 1)), Ct);
         }
 
         await AssertBoundAsync(
-            t => Storage.Due.ListAsync(market, day, 1, t, Ct),
-            t => Storage.Due.ListAsync(market, day.AddDays(1), 1, t, Ct));
+            t => Storage.Due.ListAsync(market, day.AddDays(1), 1, t, Ct),
+            t => Storage.Due.ListAsync(market, day.AddDays(2), 1, t, Ct));
+        await AssertBoundAsync(
+            t => Storage.Due.ListAsync(market, day.AddDays(2), 1, t, Ct),
+            t => Storage.Due.ListAsync(other, day.AddDays(2), 1, t, Ct));
     }
 
     [Fact]

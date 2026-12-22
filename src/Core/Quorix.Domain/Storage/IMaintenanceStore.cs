@@ -28,7 +28,8 @@ public interface IMaintenanceStore
     /// <summary>
     /// Takes or renews the exclusive aggregates rebuild lease for <paramref name="owner"/> (one execution's own id) until
     /// <paramref name="now"/> plus <paramref name="duration"/>: granted when no lease is held, the held one has expired, or
-    /// <paramref name="owner"/> holds it. Conditional on the stored lease, so two executions never both hold it.
+    /// <paramref name="owner"/> holds it. Conditional on the stored lease, so two executions never both hold it. The
+    /// resolve-claims job holds the same lease, so it never counts verdicts while a rebuild clears and recounts.
     /// </summary>
     /// <returns>True when <paramref name="owner"/> holds the lease until the new expiry; false while another holds it.</returns>
     Task<bool> TryHoldRebuildLeaseAsync(string owner, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken);

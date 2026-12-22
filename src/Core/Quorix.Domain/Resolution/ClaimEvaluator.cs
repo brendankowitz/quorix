@@ -78,7 +78,7 @@ public static class ClaimEvaluator
                     return dataCompleteThrough < condition.Deadline ? Verdict.Pending : Verdict.Inconclusive;
                 }
 
-                return Judge(condition.Test, condition.Deadline, closes, o => o.At, o => ReturnMeets(condition, entry, o.Close), dataCompleteThrough);
+                return Judge(condition.Test, condition.Deadline, closes, o => o.At, o => ReturnMeetsExactly(condition, entry, o.Close), dataCompleteThrough);
 
             default:
                 throw new ArgumentException(
@@ -88,7 +88,7 @@ public static class ClaimEvaluator
     }
 
     // return OP target  <=>  (close - entry) * 1e6 OP target * entry, since entry > 0 (exact, no rounding).
-    private static bool ReturnMeets(ClaimCondition condition, Price entry, Price close)
+    private static bool ReturnMeetsExactly(ClaimCondition condition, Price entry, Price close)
     {
         Int128 observed = ((Int128)close.Micros - entry.Micros) * 1_000_000;
         Int128 target = (Int128)condition.Target.Micros * entry.Micros;
@@ -101,44 +101,92 @@ public static class ClaimEvaluator
         IEnumerable<T> observations,
         Func<T, DateTimeOffset> at,
         Func<T, bool> meets,
-        DateTimeOffset dataCompleteThrough)
+        DateTimeOffset dataCompleteThrough) =>
+        Decide(test, deadline, observations as IReadOnlyList<T> ?? [.. observations], at, meets, dataCompleteThrough, out _);
+
+    /// <summary>
+    /// Evaluates a condition against any observations with the caller's own test of whether one meets it (an exact
+    /// ratio, say, where the observation's metric value is rounded for display), and says which observation decided
+    /// the verdict, by the same rule: for a supported touch the first that met it, otherwise the latest on or before
+    /// the deadline (the first of equal timestamps). <paramref name="deciding"/> is -1 when the verdict is pending or
+    /// inconclusive.
+    /// </summary>
+    public static Verdict Evaluate<T>(
+        ClaimCondition condition,
+        IReadOnlyList<T> observations,
+        Func<T, DateTimeOffset> at,
+        Func<T, bool> meets,
+        DateTimeOffset dataCompleteThrough,
+        out int deciding)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        ArgumentNullException.ThrowIfNull(observations);
+        ArgumentNullException.ThrowIfNull(at);
+        ArgumentNullException.ThrowIfNull(meets);
+        return Decide(condition.Test, condition.Deadline, observations, at, meets, dataCompleteThrough, out deciding);
+    }
+
+    /// <summary>
+    /// True when the return from <paramref name="entry"/> to <paramref name="close"/>, <c>(close - entry) / entry</c>,
+    /// meets the condition, compared exactly. False for a non-positive entry, which has no return.
+    /// </summary>
+    public static bool ReturnMeets(ClaimCondition condition, Price entry, Price close)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        return entry.Micros > 0 && ReturnMeetsExactly(condition, entry, close);
+    }
+
+    private static Verdict Decide<T>(
+        ClaimTest test,
+        DateTimeOffset deadline,
+        IReadOnlyList<T> observations,
+        Func<T, DateTimeOffset> at,
+        Func<T, bool> meets,
+        DateTimeOffset dataCompleteThrough,
+        out int deciding)
     {
         bool final = dataCompleteThrough >= deadline;
-        IEnumerable<T> byDeadline = observations.Where(o => at(o) <= deadline);
+        deciding = -1;
+        int latest = -1;
+        for (int i = 0; i < observations.Count; i++)
+        {
+            T observation = observations[i];
+            if (at(observation) > deadline)
+            {
+                continue;
+            }
+
+            if (test == ClaimTest.Touch && meets(observation))
+            {
+                deciding = i;
+                return Verdict.Supported;
+            }
+
+            if (latest < 0 || at(observation) > at(observations[latest]))
+            {
+                latest = i;
+            }
+        }
 
         switch (test)
         {
             case ClaimTest.Touch:
-                bool anyData = false;
-                foreach (T observation in byDeadline)
+                if (!final || latest < 0)
                 {
-                    if (meets(observation))
-                    {
-                        return Verdict.Supported;
-                    }
-
-                    anyData = true;
+                    return !final ? Verdict.Pending : Verdict.Inconclusive;
                 }
 
-                return !final ? Verdict.Pending : anyData ? Verdict.Rejected : Verdict.Inconclusive;
+                deciding = latest;
+                return Verdict.Rejected;
 
             case ClaimTest.At:
-                if (!final)
+                if (!final || latest < 0)
                 {
-                    return Verdict.Pending;
+                    return !final ? Verdict.Pending : Verdict.Inconclusive;
                 }
 
-                bool found = false;
-                T last = default!;
-                foreach (T observation in byDeadline)
-                {
-                    if (!found || at(observation) > at(last))
-                    {
-                        (found, last) = (true, observation);
-                    }
-                }
-
-                return !found ? Verdict.Inconclusive : meets(last) ? Verdict.Supported : Verdict.Rejected;
+                deciding = latest;
+                return meets(observations[latest]) ? Verdict.Supported : Verdict.Rejected;
 
             default:
                 throw new ArgumentOutOfRangeException(nameof(test), test, "Unknown claim test.");

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../../Core/Quorix.Markets/Quorix.Markets.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Quorix.DataLayer.MarketData.Tests" />
+  </ItemGroup>
+
+</Project>

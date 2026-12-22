@@ -17,7 +17,7 @@ internal sealed class FakeClaimDeadlines : IClaimDeadlines
 
     public HashSet<string> Markets { get; } = ["NYSE", "CRYPTO"];
 
-    public bool TryGetDeadline(InstrumentRef instrument, DateOnly claimDate, out DateTimeOffset deadline, [NotNullWhen(false)] out string? refusal)
+    public bool TryGetDeadline(InstrumentRef instrument, DateOnly claimDate, string? metric, out DateTimeOffset deadline, [NotNullWhen(false)] out string? refusal)
     {
         deadline = default;
         if (!Markets.Contains(instrument.Market))

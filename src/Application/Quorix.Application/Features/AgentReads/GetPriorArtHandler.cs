@@ -91,7 +91,8 @@ public sealed class GetPriorArtHandler(
             // The base rate is the instrument's maintained record over every version's verdicts by the agents shown
             // there: revising a missed thesis does not erase the miss, and no thesis is left out.
             ResolutionTally record = await trackRecords.GetInstrumentAsync(instrument.Ref, cancellationToken);
-            if (ConsensusMath.WilsonInterval(record.Supported, record.Decided) is { } rate)
+            // The rate and its interval by weight (a trivial claim counts a tenth); the count shown is of claims.
+            if (ConsensusMath.WilsonInterval(Claims(record.SupportedWeight), Claims(record.DecidedWeight)) is { } rate)
             {
                 baseRate = new BaseRate(record.Decided, rate.Value, rate.Low, rate.High);
             }
@@ -221,4 +222,7 @@ public sealed class GetPriorArtHandler(
         && (await learningStates.AssessAsync(learning, context, cancellationToken)).Assessment is { } assessment
             ? (learning, node, assessment.Status)
             : null;
+
+    // A weight in thousandths as claims, unrounded.
+    private static double Claims(long weight) => weight / (double)ClaimContribution.FullWeight;
 }
