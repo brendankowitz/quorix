@@ -116,6 +116,25 @@ public sealed class AzureOverlapTests(AzuriteFixture fixture)
         Should.Throw<InvalidDataException>(() => codec.Decode(json.ToJsonString()));
     }
 
+    [Theory]
+    [InlineData("e", -2)]
+    [InlineData("e", 4)]
+    [InlineData("e", int.MaxValue)]
+    [InlineData("e", "1")]
+    [InlineData("e", null)]
+    [InlineData("g", "not-an-id")]
+    [InlineData("g", null)]
+    public void GivenAnAttestationWithAnInvalidField_WhenDecoding_ThenItIsReportedAsUndecodable(string field, object? value)
+    {
+        AcceptedWriteCodec codec = new();
+        AcceptedWrite write = new(new NodeRef(NodeType.Claim, Samples.NewId()), null, Samples.Hash("x"), Samples.Now) { Attestation = new AcceptedAttestation(Samples.NewId(), 3) };
+        JsonObject json = JsonNode.Parse(codec.Encode(write))!.AsObject();
+        codec.Decode(json.ToJsonString()).ShouldBe(write);
+        json["t"]![field] = value switch { int number => JsonValue.Create(number), string text => JsonValue.Create(text), _ => null };
+
+        Should.Throw<InvalidDataException>(() => codec.Decode(json.ToJsonString()));
+    }
+
     [Fact]
     public async Task GivenASizeRolledSegmentWithRoomLeft_WhenAWriterRestarts_ThenItContinuesInTheHighestSegment()
     {

@@ -87,6 +87,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, SortedDictionary<int, (Thesis Thesis, ContentHash Hash)>> Theses { get; } = [];
 
+    /// <summary>The first version of its thesis each claim is in, so finding it reads no version.</summary>
+    internal Dictionary<(QxId Thesis, QxId Claim), int> ClaimVersions { get; } = [];
+
     internal Dictionary<VersionRef, StampedEntry> Entries { get; } = [];
 
     internal Dictionary<VersionRef, string> Issuers { get; } = [];

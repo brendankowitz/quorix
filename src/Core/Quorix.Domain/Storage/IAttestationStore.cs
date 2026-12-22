@@ -46,7 +46,7 @@ public interface IAttestationStore
 
     /// <summary>
     /// Closes the claim to new reports, for an official result. A report whose write came first is stored; one that comes
-    /// after answers <see cref="AttestationWrite.Closed"/>. Idempotent.
+    /// after answers <see cref="AttestationWrite.Closed"/>, whatever becomes of the counts. Idempotent.
     /// </summary>
     /// <returns>True when the claim has a report.</returns>
     Task<bool> CloseAsync(QxId claimId, CancellationToken cancellationToken);
@@ -67,8 +67,9 @@ public interface IAttestationStore
     Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Corrects the claim's owner tallies and counts from its attesters' states, for the aggregates rebuild; run
-    /// <see cref="DecideAsync"/> for each attester first. Reads the whole claim.
+    /// Corrects everything derived about the claim, for the aggregates rebuild: each attester's owner, stance and
+    /// withdrawal from its history (only the decision is taken from the state, so run <see cref="DecideAsync"/> for each
+    /// attester first), then the owner tallies and the counts. Reads the whole claim.
     /// </summary>
     /// <returns>False when other writes to the claim kept winning.</returns>
     Task<bool> RecountAsync(QxId claimId, CancellationToken cancellationToken);
