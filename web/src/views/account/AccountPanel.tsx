@@ -35,17 +35,13 @@ export function accountAfterRefresh(
   return accountAfterAppeal(shown, answer);
 }
 
-/**
- * An older page has no owner of its own. Keep it only when the account read afterwards is still the
- * owner who asked for the page.
- */
+/** Keep an older page only when it names the owner already on screen. */
 export function olderPageForOwner(
   shownOwnerId: string,
-  answer: OwnerAccount,
   shownOlder: readonly ContentQuarantine[],
-  page: { readonly items: readonly ContentQuarantine[]; readonly next_after: string | null },
+  page: { readonly owner_id: string; readonly items: readonly ContentQuarantine[]; readonly next_after: string | null },
 ): { readonly older: readonly ContentQuarantine[]; readonly olderAfter: string | null } | null {
-  if (shownOwnerId !== answer.owner_id) {
+  if (shownOwnerId !== page.owner_id) {
     return null;
   }
   return { older: [...shownOlder, ...page.items], olderAfter: page.next_after };
@@ -285,17 +281,15 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
                 void api!.olderContentQuarantines(cursor).then(
                   async (page) => {
                     try {
-                      // The older page does not name its owner. Read the account again before combining it
-                      // with rows already on screen.
-                      const latest = await api!.account();
-                      if (latest === null) {
-                        setOlder([]);
-                        setOlderAfter(null);
-                        setStage({ kind: "signed-out" });
-                        return;
-                      }
-                      const kept = olderPageForOwner(ownerId, latest, shown.current.older, page);
+                      const kept = olderPageForOwner(ownerId, shown.current.older, page);
                       if (kept === null) {
+                        const latest = await api!.account();
+                        if (latest === null) {
+                          setOlder([]);
+                          setOlderAfter(null);
+                          setStage({ kind: "signed-out" });
+                          return;
+                        }
                         const nextStage = { kind: "signed-in" as const, account: latest };
                         setOlder([]);
                         setOlderAfter(latest.content_quarantines_after);

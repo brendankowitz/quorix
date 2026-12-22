@@ -172,7 +172,9 @@ internal static class OwnerAccountEndpoints
             return Send.Failure(page.Error!);
         }
 
+        QxId ownerId = HumanCaller.Owner(context);
         return TypedResults.Ok(new OwnerContentQuarantinesResponse(
+            new NodeRef(NodeType.Owner, ownerId).ToString(),
             [.. page.Value.Items.Select(q => new ContentQuarantineDto(
                 new NodeRef(NodeType.EnforcementAction, q.ActionId).ToString(),
                 q.Subject.ToString(),

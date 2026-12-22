@@ -82,7 +82,7 @@ describe("accountAfterRefresh", () => {
 
   it("keeps only the new owner's rows and cursor after loading older rows when the owner changed", () => {
     const answer = { ...account([other], "01other"), owner_id: "ow_2", display_name: "Other" };
-    const kept = olderPageForOwner("ow_1", answer, [older], { items: [other], next_after: "01more" });
+    const kept = olderPageForOwner("ow_1", [older], { owner_id: "ow_2", items: [other], next_after: "01more" });
     const next = accountAfterRefresh(shown, answer, false);
 
     expect(kept).toBeNull();
@@ -93,7 +93,7 @@ describe("accountAfterRefresh", () => {
   });
 
   it("keeps an older page when the account is still the same owner", () => {
-    const kept = olderPageForOwner("ow_1", account([first], "01first"), [older], { items: [{ ...older, action_id: "01more" }], next_after: "01end" });
+    const kept = olderPageForOwner("ow_1", [older], { owner_id: "ow_1", items: [{ ...older, action_id: "01more" }], next_after: "01end" });
 
     expect(kept?.older.map((row) => row.action_id)).toEqual(["01older", "01more"]);
     expect(kept?.olderAfter).toBe("01end");

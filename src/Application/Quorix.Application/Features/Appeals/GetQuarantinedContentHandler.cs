@@ -32,6 +32,12 @@ public sealed class GetQuarantinedContentHandler(IEnforcementStore enforcement, 
             return Missing();
         }
 
+        if (ContentQuarantineLinks.Original(history, request.ActionId) is not { } original
+            || ContentQuarantineLinks.WasWithdrawn(original, current))
+        {
+            return QxResult.Failure<QuarantinedContent>(QxError.Conflict("This quarantine was withdrawn because its write did not land. It cannot be decided."));
+        }
+
         ShownRead shown = await authors.ReadShownAsync(
             request.Subject,
             current.SubjectVersion ?? started.SubjectVersion,

@@ -64,6 +64,7 @@ export interface OwnerAccount {
 }
 
 export interface ContentQuarantinePage {
+  readonly owner_id: string;
   readonly items: readonly ContentQuarantine[];
   readonly next_after: string | null;
 }

@@ -535,6 +535,45 @@ public sealed class ContentQuarantineAppealTests
     }
 
     [Fact]
+    public async Task GivenAWithdrawnQuarantineWithoutAHash_WhenAModeratorOpensItByEitherId_ThenTheReadConflictsAndShowsNoText()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt published = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = "Version 1 summary." }))).Value;
+        DateTimeOffset started = host.Time.GetUtcNow();
+        EnforcementAction quarantine = new(TestHost.NewId(), published.Node, SanctionStep.ContentQuarantine, "spam", [published.Node], DecisionMaker.Automated, [], started, started.AddDays(7), AppealState.None, null);
+        await host.Enforcement.AppendAsync(quarantine, TestContext.Current.CancellationToken);
+        await using (ILifetimeScope scope = host.Root.BeginLifetimeScope())
+        {
+            await scope.Resolve<EnforcementService>().WithdrawAsync(published.Node, quarantine.Id, TestContext.Current.CancellationToken);
+        }
+
+        QxId successor = (await host.Enforcement.ListAsync(published.Node, 10, null, TestContext.Current.CancellationToken)).Items.Single(action => action.Supersedes == quarantine.Id).Id;
+        QxResult<QuarantinedContent> first = await host.SendAsync(new GetQuarantinedContent(published.Node, quarantine.Id));
+        QxResult<QuarantinedContent> later = await host.SendAsync(new GetQuarantinedContent(published.Node, successor));
+
+        first.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        later.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        first.Error.Message.ShouldBe("This quarantine was withdrawn because its write did not land. It cannot be decided.");
+        later.Error.Message.ShouldBe(first.Error.Message);
+        first.IsSuccess.ShouldBeFalse();
+        later.IsSuccess.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenAnExpiredQuarantineThatWasNotWithdrawn_WhenAModeratorOpensIt_ThenTheTextIsStillShown()
+    {
+        using TestHost host = new();
+        (_, _, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        host.Time.Advance(TimeSpan.FromDays(8));
+
+        QuarantinedContent content = (await host.SendAsync(new GetQuarantinedContent(thesis, actionId))).Value;
+
+        content.Texts.ShouldContain(text => text.Text.Text == Unsure);
+    }
+
+    [Fact]
     public async Task GivenAnAppealRequestedBeforeWithdrawal_WhenTheOwnerAndAModeratorAct_ThenTheQuarantineIsHiddenAndTheDecisionConflicts()
     {
         using TestHost host = new();

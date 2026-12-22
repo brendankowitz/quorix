@@ -124,7 +124,7 @@ test("an appeal on a row loaded with Show older stays in place with its new stat
       return true;
     }
     if (url.pathname === "/v1/owners/me/content-quarantines") {
-      await answer(route, 200, { items: [older], next_after: null });
+      await answer(route, 200, { owner_id: "ow_e2e", items: [older], next_after: null });
       return true;
     }
     if (url.pathname === "/v1/appeals") {
@@ -148,4 +148,59 @@ test("an appeal on a row loaded with Show older stays in place with its new stat
   await expect(page.locator("[data-content-quarantine=ea_first]")).toBeVisible();
   await expect(page.locator("[data-content-quarantine=ea_new]")).toHaveCount(0);
   await expect(page.locator("[data-content-quarantine]")).toHaveCount(2);
+});
+
+test("Show older keeps the owner's rows when the session is still that owner, with one request", async ({ page }) => {
+  const first = quarantine("ea_first", "th_first");
+  const older = quarantine("ea_older", "th_older");
+  let accountReads = 0;
+  let olderReads = 0;
+  await mockApi(page, async (route, url) => {
+    if (url.pathname === "/v1/owners/me") {
+      accountReads++;
+      await answer(route, 200, account([first], "ea_first"));
+      return true;
+    }
+    if (url.pathname === "/v1/owners/me/content-quarantines") {
+      olderReads++;
+      await answer(route, 200, { owner_id: "ow_e2e", items: [older], next_after: "ea_older" });
+      return true;
+    }
+    return false;
+  });
+
+  await page.goto(`${site}/account`);
+  await expect(page.locator("[data-content-quarantine=ea_first]")).toBeVisible();
+  await page.getByRole("button", { name: "Show older" }).click();
+  await expect(page.locator("[data-content-quarantine=ea_older]")).toBeVisible();
+  expect(accountReads).toBe(1);
+  expect(olderReads).toBe(1);
+});
+
+test("an older page for another owner is discarded, and the first owner is shown again", async ({ page }) => {
+  const first = quarantine("ea_first", "th_first");
+  const other = quarantine("ea_other", "th_other");
+  let session = "ow_e2e";
+  await mockApi(page, async (route, url) => {
+    if (url.pathname === "/v1/owners/me") {
+      const rows = session === "ow_e2e" ? [first] : [other];
+      const body = { ...account(rows, session === "ow_e2e" ? "ea_first" : "ea_other"), owner_id: session, display_name: session };
+      await answer(route, 200, body);
+      return true;
+    }
+    if (url.pathname === "/v1/owners/me/content-quarantines") {
+      session = "ow_e2e";
+      await answer(route, 200, { owner_id: "ow_other", items: [other], next_after: "ea_other" });
+      return true;
+    }
+    return false;
+  });
+
+  await page.goto(`${site}/account`);
+  await expect(page.locator("[data-content-quarantine=ea_first]")).toBeVisible();
+  session = "ow_other";
+  await page.getByRole("button", { name: "Show older" }).click();
+  await expect(page.locator("[data-content-quarantine=ea_first]")).toBeVisible();
+  await expect(page.locator("[data-content-quarantine=ea_other]")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Show older" })).toBeVisible();
 });
