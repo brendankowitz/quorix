@@ -24,7 +24,14 @@ namespace Quorix.Domain.Storage;
 /// for; <see cref="By"/> is then the acceptance time. It is a separate row (<see cref="Key"/>) with its own lifecycle:
 /// the claim's own row settles the claim, and finishing the binding never touches it.
 /// </param>
-public sealed record DueClaim(string Market, DateOnly Date, QxId ClaimId, VersionRef Thesis, DateTimeOffset? By = null, bool BindsIssuer = false)
+/// <param name="Watches">
+/// True for a row that looks at a touch kill criterion before its deadline, daily from the day after acceptance, so it
+/// takes effect when met rather than at the deadline; <see cref="By"/> is the criterion's deadline. It is a separate
+/// row (<see cref="Key"/>), listed apart from the rows that are due (<see cref="IDueClaimStore.ListWatchesAsync"/>),
+/// and it is never filed on or after the day the settlement row is filed on, so the deadline still decides an unmet
+/// criterion.
+/// </param>
+public sealed record DueClaim(string Market, DateOnly Date, QxId ClaimId, VersionRef Thesis, DateTimeOffset? By = null, bool BindsIssuer = false, bool Watches = false)
 {
     /// <summary>
     /// The deadline the retry windows are measured from: <see cref="By"/>, or the start of <see cref="Date"/> (UTC) on a
@@ -35,11 +42,18 @@ public sealed record DueClaim(string Market, DateOnly Date, QxId ClaimId, Versio
     /// <summary>The suffix that sets a binding row's key apart from its claim's settlement row.</summary>
     public const string BindSuffix = ":bind";
 
+    /// <summary>The suffix that sets a watch row's key apart from its claim's settlement row.</summary>
+    public const string WatchSuffix = ":watch";
+
     /// <summary>
     /// The row's key within its market and day: the claim ID for the settlement row, and the claim ID with
-    /// <see cref="BindSuffix"/> for a binding row, so the two never replace or remove each other.
+    /// <see cref="BindSuffix"/> for a binding row or <see cref="WatchSuffix"/> for a watch row, so they never replace or
+    /// remove each other.
     /// </summary>
-    public string Key => BindsIssuer ? ClaimId + BindSuffix : ClaimId.ToString();
+    public string Key => BindsIssuer ? ClaimId + BindSuffix : Watches ? ClaimId + WatchSuffix : ClaimId.ToString();
+
+    /// <summary>The claim's settlement row, filed on the day its deadline ends, before any retry moved it.</summary>
+    public DueClaim Settlement => new(Market, DayEnding(Deadline), ClaimId, Thesis, Deadline);
 
     /// <summary>
     /// The UTC day whose end is the first at or after <paramref name="at"/>: a claim due then is filed on it, so it is

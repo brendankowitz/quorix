@@ -38,12 +38,18 @@ internal sealed class FakeDueClaimStore : IDueClaimStore
     /// <summary>When true, every list request answers with an empty page that still carries a continuation, as Azure may.</summary>
     public bool EmptyPages { get; set; }
 
-    public Task<Page<DueClaim>> ListAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<DueClaim>> ListAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        List(market, before, watches: false);
+
+    public Task<Page<DueClaim>> ListWatchesAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        List(market, before, watches: true);
+
+    private Task<Page<DueClaim>> List(string market, DateOnly before, bool watches)
     {
         OnList?.Invoke(market, before);
         return Task.FromResult(EmptyPages
             ? new Page<DueClaim>([], "more")
-            : new Page<DueClaim>([.. All.Where(d => d.Market == market && d.Date < before).OrderBy(d => d.Date).ThenBy(d => d.Key, StringComparer.Ordinal)], null));
+            : new Page<DueClaim>([.. All.Where(d => d.Market == market && d.Date < before && d.Watches == watches).OrderBy(d => d.Date).ThenBy(d => d.Key, StringComparer.Ordinal)], null));
     }
 
     public Task RemoveAsync(DueClaim due, CancellationToken cancellationToken)

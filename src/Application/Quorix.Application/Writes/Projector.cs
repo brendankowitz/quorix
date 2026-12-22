@@ -11,10 +11,11 @@ namespace Quorix.Application.Writes;
 
 /// <summary>
 /// The projections each node type needs after its home write: graph edges and the resolution schedule.
-/// Everything here is derived from the stored node alone and is idempotent, so the API and a replaying
-/// worker can both run it. Edge times are the node's acceptance time, so replays write identical edges.
+/// Everything here is derived from the stored node (and, for a kill criterion's daily looks, which sources are enabled)
+/// and is idempotent, so the API and a replaying worker can both run it. Edge times are the node's acceptance time, so
+/// replays write identical edges.
 /// </summary>
-public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingReconciler listings)
+public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingReconciler listings, MarketRegistry markets)
 {
     public async Task ProjectThesisAsync(Thesis thesis, CancellationToken cancellationToken)
     {
@@ -31,6 +32,21 @@ public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingRecon
             if (!claim.IsText)
             {
                 await due.AddAsync(new DueClaim(thesis.Instrument.Market, DueClaim.DayEnding(claim.By), claim.Id, thesis.Ref, claim.By), cancellationToken);
+
+                // A touch kill criterion takes effect when met (spec: touch is met at any close before the deadline;
+                // a met kill criterion owes a retrospective), so one an enabled price source covers is also looked at
+                // daily before its deadline: first on the day after acceptance, once the entry close can be in. One no
+                // source covers now is decided at its deadline only, where every close since entry still counts.
+                DateOnly accepted = DateOnly.FromDateTime(thesis.PublishedAt.UtcDateTime);
+                if (claim.Kind == ClaimKind.Kill
+                    && claim.Test == ClaimTest.Touch
+                    && accepted < DueClaim.DayEnding(claim.By)
+                    && markets.TryGet(thesis.Instrument.Market, out IMarketResolver? market)
+                    && market.NeedsOf(claim).HasFlag(ResolutionNeeds.Prices)
+                    && market.OfficialSourceFor(thesis.Instrument, claim) is not null)
+                {
+                    await due.AddAsync(new DueClaim(thesis.Instrument.Market, accepted, claim.Id, thesis.Ref, claim.By, Watches: true), cancellationToken);
+                }
 
                 // A fundamentals claim is read for the issuer bound near acceptance, so one row per version asks the
                 // resolution job to bind it now: it is filed on the day before acceptance, already over, so the next

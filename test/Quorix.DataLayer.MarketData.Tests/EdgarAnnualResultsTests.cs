@@ -311,6 +311,56 @@ public sealed class EdgarAnnualResultsTests
             "2025-03-31",
             Pending),
 
+        ["a 10-K and a 10-KT of one period filed the same day, the 10-K accepted first: a year that decides"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25", "10-KT", "2026-02-20"),
+            ],
+            [("a25", "2026-02-20T14:00:00Z"), ("t25", "2026-02-20T16:00:00Z")],
+            "2026-03-31",
+            Decides("2025-12-31", 200, "a25", knownBefore: "2026-12-16")),
+
+        ["a 10-K and a 10-KT of one period filed the same day, the 10-K accepted first: no transition bound before it"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25", "10-KT", "2026-02-20"),
+            ],
+            [("a25", "2026-02-20T14:00:00Z"), ("t25", "2026-02-20T16:00:00Z")],
+            "2025-03-31",
+            Decides("2024-12-31", 100, "a24", knownBefore: "2026-12-16")),
+
+        ["a 10-K and a 10-KT of one period filed the same day, the 10-KT accepted first: a transition, not a year"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25", "10-KT", "2026-02-20"),
+            ],
+            [("t25", "2026-02-20T14:00:00Z"), ("a25", "2026-02-20T16:00:00Z")],
+            "2026-03-31",
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-16")),
+
+        ["a 10-K and a 10-KT of one period filed the same day in an unknown order: the period decides nothing"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25", "10-KT", "2026-02-20"),
+            ],
+            [("a25", "2026-02-20T14:00:00Z")],
+            "2026-03-31",
+            Pending),
+
+        ["a 10-K and a 10-KT of one period accepted at the same time: the year before is known only to before it ends"] = new(
+            [
+                Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "a25", "10-K", "2026-02-20"),
+                Fy("Top", "2025-01-01", "2025-12-31", 200, "t25", "10-KT", "2026-02-20"),
+            ],
+            [("a25", "2026-02-20T14:00:00Z"), ("t25", "2026-02-20T14:00:00Z")],
+            "2025-03-31",
+            Decides("2024-12-31", 100, "a24", knownBefore: "2025-12-31")),
+
         ["a year from a transition report alone is not a year"] = new(
             [
                 Fy("Top", "2024-01-01", "2024-12-31", 100, "a24", "10-K", "2025-02-20"),

@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using System.Net;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Units;
@@ -279,6 +280,35 @@ public sealed class SecEdgarFundamentalsSourceTests
         FundamentalsPoint point = reading.ShouldNotBeNull().Point.ShouldNotBeNull();
         point.Value.ShouldBe(MetricValue.FromDecimal(1000m));
         point.Reference.ShouldBe("EDGAR fy25 us-gaap:Revenues 10-K fiscal year ended 2025-12-31");
+    }
+
+    [Theory]
+    [InlineData(false, "2.5", "EarningsPerShareBasicAndDiluted")] // a company with no dilution reports one figure for both
+    [InlineData(true, "2.4", "EarningsPerShareDiluted")] // a filing with both: the diluted figure decides
+    public async Task GivenAFilingWithTheCombinedBasicAndDilutedFigure_WhenDilutedEpsIsRead_ThenItCountsOnlyWhenTheFilingReportsNoDilutedFigure(bool withDiluted, string expected, string concept)
+    {
+        // Arrange
+        string diluted = withDiluted
+            ? """
+              "EarningsPerShareDiluted": {"units": {"USD/shares": [
+                {"start": "2025-01-01", "end": "2025-12-31", "val": 2.4, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}},
+              """
+            : string.Empty;
+        FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath, """
+            {"facts": {"us-gaap": {
+              DILUTED
+              "EarningsPerShareBasicAndDiluted": {"units": {"USD/shares": [
+                {"start": "2025-01-01", "end": "2025-12-31", "val": 2.5, "accn": "fy25", "fp": "FY", "form": "10-K", "filed": "2026-02-20"}]}}
+            }}}
+            """.Replace("DILUTED", diluted, StringComparison.Ordinal));
+
+        // Act
+        FundamentalsReading? reading = await ReadAsync(Source(http), Ko, FundamentalsMetrics.EpsDiluted, new DateOnly(2026, 3, 31), Ct);
+
+        // Assert
+        FundamentalsPoint point = reading.ShouldNotBeNull().Point.ShouldNotBeNull();
+        point.Value.ShouldBe(MetricValue.FromDecimal(decimal.Parse(expected, CultureInfo.InvariantCulture)));
+        point.Reference.ShouldBe($"EDGAR fy25 us-gaap:{concept} 10-K fiscal year ended 2025-12-31");
     }
 
     [Theory]

@@ -23,15 +23,21 @@ public sealed class InMemoryDueClaimStore(InMemoryDatabase database) : IDueClaim
         return Task.CompletedTask;
     }
 
-    public Task<Page<DueClaim>> ListAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<DueClaim>> ListAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        List(market, before, watches: false, limit, continuationToken);
+
+    public Task<Page<DueClaim>> ListWatchesAsync(string market, DateOnly before, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        List(market, before, watches: true, limit, continuationToken);
+
+    private Task<Page<DueClaim>> List(string market, DateOnly before, bool watches, int limit, string? continuationToken)
     {
         OrderKeys.Market(market);
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
-                $"due:{market}:<{before.DayNumber}",
+                $"due:{market}:{(watches ? "w" : string.Empty)}<{before.DayNumber}",
                 // Day first, as the Azure partition keys sort: yyyyMMdd, then the row key ('\n' sorts before any key).
-                _db.Due.Where(d => d.Key.Market == market && d.Key.Day < before)
+                _db.Due.Where(d => d.Key.Market == market && d.Key.Day < before && d.Value.Watches == watches)
                     .Select(d => (d.Key.Day.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + "\n" + d.Key.Key, d.Value)),
                 limit,
                 continuationToken));

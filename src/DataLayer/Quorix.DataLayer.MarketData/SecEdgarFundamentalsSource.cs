@@ -73,13 +73,14 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
     // - net_income: net income attributable to the parent (NetIncomeLoss), excluding noncontrolling interests;
     // - operating_income: operating income or loss as reported (OperatingIncomeLoss);
     // - eps_diluted: diluted earnings per share on total net income (EarningsPerShareDiluted), discontinued operations
-    //   included, not the continuing-operations figure.
+    //   included, not the continuing-operations figure; else the one figure a company with no dilutive securities
+    //   reports for both (EarningsPerShareBasicAndDiluted), which is its diluted earnings per share.
     private static readonly Dictionary<string, (string Unit, string[] Concepts)> Metrics = new(StringComparer.Ordinal)
     {
         [FundamentalsMetrics.Revenue] = ("USD", ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet", "RevenueFromContractWithCustomerIncludingAssessedTax"]),
         [FundamentalsMetrics.NetIncome] = ("USD", ["NetIncomeLoss"]),
         [FundamentalsMetrics.OperatingIncome] = ("USD", ["OperatingIncomeLoss"]),
-        [FundamentalsMetrics.EpsDiluted] = ("USD/shares", ["EarningsPerShareDiluted"]),
+        [FundamentalsMetrics.EpsDiluted] = ("USD/shares", ["EarningsPerShareDiluted", "EarningsPerShareBasicAndDiluted"]),
     };
 
     private readonly HttpClient _http;

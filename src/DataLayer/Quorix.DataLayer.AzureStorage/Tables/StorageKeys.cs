@@ -266,11 +266,14 @@ public static class StorageKeys
     /// <summary><c>Votes</c>: one target in one context; the row key is the voting agent.</summary>
     public static string VotePartition(NodeRef target, string contextHash) => $"{target}:{contextHash}";
 
-    /// <summary><c>Due</c>: one market on one day (<c>NYSE:20260320</c>).</summary>
-    public static string DuePartition(string market, DateOnly day)
+    /// <summary>
+    /// <c>Due</c>: one market on one day (<c>NYSE:20260320</c>), or its watch rows on that day (<c>NYSE:w20260320</c>),
+    /// which sort after all of the market's due days.
+    /// </summary>
+    public static string DuePartition(string market, DateOnly day, bool watches = false)
     {
         OrderKeys.Market(market);
-        return $"{market}:{day.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}";
+        return $"{market}:{(watches ? "w" : string.Empty)}{day.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}";
     }
 
     /// <summary><c>Enforcement</c>: an action under its subject, newest first.</summary>

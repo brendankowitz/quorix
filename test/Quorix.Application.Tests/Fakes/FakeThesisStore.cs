@@ -426,11 +426,19 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>When set and true for a verdict, recording it fails as malformed stored data would.</summary>
     public Func<ClaimResolution, bool>? FailRecording { get; set; }
 
+    /// <summary>When set and returning an exception for a verdict, recording it throws that, as a storage fault would.</summary>
+    public Func<ClaimResolution, Exception?>? RecordingFault { get; set; }
+
     public Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
     {
         if (FailRecording?.Invoke(resolution) == true)
         {
             throw new InvalidDataException($"The verdict row for claim {resolution.ClaimId} does not read.");
+        }
+
+        if (RecordingFault?.Invoke(resolution) is { } fault)
+        {
+            throw fault;
         }
 
         lock (_gate)

@@ -19,8 +19,10 @@ namespace Quorix.DataLayer.MarketData;
 /// runs <see cref="MinYearDays"/> to <see cref="MaxYearDays"/> days from its start to its end. That length limit is
 /// applied here once and nowhere else. 52/53-week years (363 or 370 days) fall inside it, and no other tolerance is
 /// used: such years still start the day after the last one ended. A period first reported on a transition report
-/// (10-KT, 10-KT/A; on the earliest filing date of that period, any such report) stays a transition period, though a
-/// later 10-K repeats it as a fiscal year; a fiscal year a later transition report repeats stays a year.</item>
+/// (10-KT, 10-KT/A) stays a transition period, though a later 10-K repeats it as a fiscal year; a fiscal year a later
+/// transition report repeats stays a year. "First" is the order that picks a year's deciding filing (below): when an
+/// annual and a transition report of the period share its earliest filing date and their acceptance order is unknown,
+/// the period is ambiguous: it decides nothing as a year and bounds the watermark as a transition period.</item>
 /// <item><b>Which filing decides.</b> For each period end, the facts of the filing reported first decide, whichever
 /// concept they use. Filings are ordered by filing date; filings that share the earliest date are ordered by EDGAR's
 /// acceptance time, from the submissions list. If any of them is not on the list, or two were accepted at the same
@@ -37,7 +39,8 @@ namespace Quorix.DataLayer.MarketData;
 /// <item>at a short period, X is also no later than the day that period ends;</item>
 /// <item>at an overlap, or a next year whose reports disagree on its start, X = E + 1: nothing after E is known.</item>
 /// </list>
-/// Apart from the chain, every reported transition period (from a 10-KT or 10-KT/A, or first reported on one) that
+/// Apart from the chain, every reported transition period (from a 10-KT or 10-KT/A, first reported on one, or
+/// ambiguous) that
 /// ends after the deciding year is a fiscal period after it, wherever it starts (the day after, after a gap, or
 /// overlapping the year): X is also no later than the day the first of them ends. The watermark is the end of the day
 /// before X.</item>
@@ -57,7 +60,7 @@ internal static class EdgarAnnualResults
     /// <exception cref="MarketDataException">A chosen value is outside the range a metric holds.</exception>
     internal static FundamentalsReading Read(CompanyFacts facts, string unit, string[] concepts, Submissions filings, DateOnly deadline)
     {
-        List<Candidate> reported = Candidates(facts, unit, concepts);
+        List<Candidate> reported = Candidates(facts, unit, concepts, filings);
         List<Year> years = Years(reported, filings);
         int deciding = years.FindLastIndex(y => y.End <= deadline);
         if (deciding < 0 || years[deciding] is not { Chosen: { } chosen } year || !year.OneStart || years.Any(other => !ReferenceEquals(other, year) && Overlap(other, year)))
@@ -72,7 +75,14 @@ internal static class EdgarAnnualResults
             filings.PublicAt(year.End, chosen.Fact.Accession));
         List<Stretch> stretches = Stretches(reported, years);
         DateTimeOffset complete = Chain(years, deciding, [.. stretches.Where(s => !s.TransitionReport)]);
-        DateOnly[] transitionsAfter = [.. stretches.Where(s => s.TransitionReport && s.End > year.End).Select(s => s.End)];
+
+        // Transition periods after the deciding year: those of transition reports, and years that may have been one.
+        DateOnly[] transitionsAfter =
+        [
+            .. stretches.Where(s => s.TransitionReport).Select(s => s.End)
+                .Concat(reported.Where(c => c.Annual && c.Transition).Select(c => c.Fact.End))
+                .Where(end => end > year.End),
+        ];
         if (transitionsAfter.Length > 0 && EndOfDayBefore(transitionsAfter.Min()) is var bound && bound < complete)
         {
             complete = bound;
@@ -85,7 +95,7 @@ internal static class EdgarAnnualResults
     internal static DateTimeOffset CompleteThrough(DateOnly latest) => EndOfDayBefore(latest.AddDays(1 + MinYearDays));
 
     // Every fact of the metric's concepts in its unit from an annual or transition report, with the concept's priority.
-    private static List<Candidate> Candidates(CompanyFacts facts, string unit, string[] concepts)
+    private static List<Candidate> Candidates(CompanyFacts facts, string unit, string[] concepts, Submissions filings)
     {
         List<Candidate> candidates = [];
         for (int priority = 0; priority < concepts.Length; priority++)
@@ -98,16 +108,36 @@ internal static class EdgarAnnualResults
             }
         }
 
-        // A period is what its first report made it: one first reported as a transition is no fiscal year when a later
-        // 10-K repeats it as one.
-        HashSet<(DateOnly, DateOnly)> transitions =
+        // A period is what its first report made it, by the same order that picks a year's deciding filing: one first
+        // reported as a transition is no fiscal year when a later 10-K repeats it as one. When a transition report and
+        // an annual report share the earliest filing date and their order is unknown, the period may be either: it is
+        // ambiguous, so its facts keep their form (an annual one still makes a year, which then decides nothing) and
+        // count as a transition period too, bounding the watermark as one would.
+        Dictionary<(DateOnly, DateOnly), bool> transitions = [];
+        foreach (IGrouping<(DateOnly, DateOnly), Candidate> period in candidates.GroupBy(c => (c.Fact.Start!.Value, c.Fact.End)))
+        {
+            DateOnly earliest = period.Min(c => c.Fact.Filed);
+            Candidate[] first = [.. period.Where(c => c.Fact.Filed == earliest)];
+            if (!first.Any(c => c.Transition))
+            {
+                continue;
+            }
+
+            bool? transition = first.All(c => c.Transition) ? true
+                : FirstFiling(first, filings) is { } accession ? first.First(c => c.Fact.Accession == accession).Transition
+                : null;
+            if (transition != false)
+            {
+                transitions[period.Key] = transition is null;
+            }
+        }
+
+        return
         [
-            .. candidates
-                .GroupBy(c => (c.Fact.Start!.Value, c.Fact.End))
-                .Where(period => period.Where(c => c.Fact.Filed == period.Min(f => f.Fact.Filed)).Any(c => c.Transition))
-                .Select(period => period.Key),
+            .. candidates.Select(c => transitions.TryGetValue((c.Fact.Start!.Value, c.Fact.End), out bool ambiguous)
+                ? c with { Annual = ambiguous && c.Annual, Transition = true }
+                : c),
         ];
-        return [.. candidates.Select(c => transitions.Contains((c.Fact.Start!.Value, c.Fact.End)) ? c with { Annual = false, Transition = true } : c)];
     }
 
     private static bool IsTransitionReport(Fact fact) => fact.Form.StartsWith("10-KT", StringComparison.Ordinal);
@@ -126,7 +156,9 @@ internal static class EdgarAnnualResults
         foreach (IGrouping<DateOnly, Candidate> reports in candidates.Where(c => c.Annual).GroupBy(c => c.Fact.End).OrderBy(g => g.Key))
         {
             DateOnly[] starts = [.. reports.Select(c => c.Fact.Start!.Value).Distinct()];
-            years.Add(new Year(starts.Min(), reports.Key, starts.Length == 1, Choose(reports, filings)));
+            // A period that may have been a transition (its first reports' order unknown) is a year that decides nothing.
+            Chosen? chosen = reports.Any(c => c.Transition) ? null : Choose(reports, filings);
+            years.Add(new Year(starts.Min(), reports.Key, starts.Length == 1, chosen));
         }
 
         return years;

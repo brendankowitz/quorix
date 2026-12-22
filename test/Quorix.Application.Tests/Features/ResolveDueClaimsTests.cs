@@ -416,6 +416,136 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
+    public async Task GivenATouchKillCriterionMetWeeksBeforeItsDeadline_WhenTheDailyLooksRun_ThenItSettlesSupportedOnTheDayItIsSeenAndOwesItsRetrospective()
+    {
+        // Arrange: kill if BTC closes below 50 at any close by 31 March; it closes at 40 on 6 March.
+        using TestHost host = new();
+        host.Theses.ProjectKills = true;
+        Thesis thesis = await PublishAsync(host, Btc, TestHost.MetricClaim(new DateOnly(2026, 3, 12)), TouchKill(new DateOnly(2026, 3, 31)));
+        Claim kill = thesis.KillCriteria.ShouldHaveSingleItem();
+        List<PriceObservation> closes = [.. DailyCloses(80m).Where(c => c.At <= new DateTimeOffset(2026, 3, 5, 0, 0, 0, TimeSpan.Zero))];
+        host.Prices.Set(Btc, closes, closes[^1].At);
+        DueClaim[] filed = [.. host.DueClaims.All.Where(d => d.ClaimId == kill.Id)];
+
+        // Act: one run each morning; the close of 40 comes in on 6 March.
+        List<(DateOnly Day, DateOnly? Watch)> looks = [];
+        for (DateTimeOffset day = new(2026, 3, 3, 1, 0, 0, TimeSpan.Zero); day <= new DateTimeOffset(2026, 3, 7, 1, 0, 0, TimeSpan.Zero); day = day.AddDays(1))
+        {
+            if (day.Day == 7)
+            {
+                closes.Add(new PriceObservation(new DateTimeOffset(2026, 3, 6, 0, 0, 0, TimeSpan.Zero), Price.FromDecimal(40m)));
+                host.Prices.Set(Btc, closes, closes[^1].At);
+            }
+
+            host.Time.SetUtcNow(day);
+            await RunAsync(host);
+            looks.Add((DateOnly.FromDateTime(day.UtcDateTime), host.DueClaims.All.SingleOrDefault(d => d.ClaimId == kill.Id && d.Watches)?.Date));
+        }
+
+        // Assert: filed on the acceptance day beside its settlement row, moved a day at a time while unmet, with no
+        // check recorded, then settled supported as soon as the close is in, taking its settlement row with it.
+        filed.Select(d => (d.Date, d.Watches, d.By)).Order().ShouldBe([(new DateOnly(2026, 3, 2), true, kill.By), (new DateOnly(2026, 3, 31), false, kill.By)]);
+        looks.ShouldBe(
+        [
+            (new DateOnly(2026, 3, 3), new DateOnly(2026, 3, 3)),
+            (new DateOnly(2026, 3, 4), new DateOnly(2026, 3, 4)),
+            (new DateOnly(2026, 3, 5), new DateOnly(2026, 3, 5)),
+            (new DateOnly(2026, 3, 6), new DateOnly(2026, 3, 6)),
+            (new DateOnly(2026, 3, 7), null),
+        ]);
+        ClaimResolution verdict = (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem();
+        verdict.ClaimId.ShouldBe(kill.Id);
+        verdict.Verdict.ShouldBe(Verdict.Supported);
+        verdict.Verification.Level.ShouldBe(VerificationLevel.Official);
+        verdict.Observed.ShouldBe(MetricValue.FromDecimal(40m));
+        host.DueClaims.All.ShouldNotContain(d => d.ClaimId == kill.Id);
+        (await host.Theses.GetClaimChecksAsync(thesis.Ref, Ct)).ShouldNotContain(c => c.ClaimId == kill.Id, "a look before the deadline is never a late check");
+        host.Theses.Triggers.ShouldHaveSingleItem().Trigger.ShouldBe(RetroTrigger.KillCriterionMet);
+    }
+
+    [Fact]
+    public async Task GivenATouchKillCriterionNeverMet_WhenTheDailyLooksReachItsDeadline_ThenTheLastLookIsTheDayBeforeAndTheDeadlineRejectsIt()
+    {
+        // Arrange: kill if BTC closes below 50 by 20 March, due at 00:00 UTC on 21 March; it stays at 80.
+        Fakes.CapturingLogger<ResolveDueClaimsHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<Microsoft.Extensions.Logging.ILogger<ResolveDueClaimsHandler>>());
+        Thesis thesis = await PublishAsync(host, Btc, TestHost.MetricClaim(new DateOnly(2026, 3, 12)), TouchKill(new DateOnly(2026, 3, 20)));
+        Claim kill = thesis.KillCriteria.ShouldHaveSingleItem();
+        List<PriceObservation> closes = [];
+        List<DateOnly> watched = [];
+        bool checkedEarly = false;
+
+        // Act: one run each morning through 21 March, the data complete through each run's day.
+        for (DateTimeOffset day = new(2026, 3, 3, 1, 0, 0, TimeSpan.Zero); day <= new DateTimeOffset(2026, 3, 21, 1, 0, 0, TimeSpan.Zero); day = day.AddDays(1))
+        {
+            closes.Add(new PriceObservation(day.AddHours(-1), Price.FromDecimal(80m)));
+            host.Prices.Set(Btc, closes, day.AddHours(-1));
+            host.Time.SetUtcNow(day);
+            await RunAsync(host);
+            watched.AddRange(host.DueClaims.All.Where(d => d.ClaimId == kill.Id && d.Watches).Select(d => d.Date));
+            checkedEarly |= day < kill.By && (await host.Theses.GetClaimChecksAsync(thesis.Ref, Ct)).Any(c => c.ClaimId == kill.Id);
+        }
+
+        // Assert
+        kill.By.ShouldBe(new DateTimeOffset(2026, 3, 21, 0, 0, 0, TimeSpan.Zero));
+        watched.ShouldBe([.. Enumerable.Range(3, 17).Select(d => new DateOnly(2026, 3, d))], "filed a day at a time, the last on 19 March, read on the 20th");
+        checkedEarly.ShouldBeFalse("a look before the deadline records no check");
+        logger.Entries.Count(e => e.EventId.Id == 3072).ShouldBe(1);
+        logger.Entries.ShouldNotContain(e => e.Level >= Microsoft.Extensions.Logging.LogLevel.Warning);
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).Single(r => r.ClaimId == kill.Id).Verdict.ShouldBe(Verdict.Rejected);
+        host.DueClaims.All.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAWatchRowFiledBeforeADueRow_WhenTheRunsWorkTimeEndsAfterOneRow_ThenTheDueRowWentFirst()
+    {
+        // Arrange: a touch kill criterion's watch row is filed on 2 March, before a claim due on 12 March; the first
+        // request for closes uses the run's whole work time.
+        InMemoryPriceSource prices = new("test", new PriceLicence(Display: true, Derived: true));
+        TestHost? running = null;
+        ProbeSource slow = new(prices, () =>
+        {
+            running!.Time.Advance(ResolutionOptions.Default.WorkTime);
+            return Task.CompletedTask;
+        });
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(slow)])).SingleInstance());
+        running = host;
+        Thesis watched = await PublishAsync(host, Btc, TestHost.MetricClaim(new DateOnly(2026, 3, 31)), TouchKill(new DateOnly(2026, 3, 31)));
+        Thesis due = await PublishAsync(host);
+        prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        DueClaim watch = host.DueClaims.All.Single(d => d.Watches);
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert
+        run.ShouldBe(new JobRun(1, Finished: false));
+        watch.Date.ShouldBe(new DateOnly(2026, 3, 2));
+        (await host.Theses.GetResolutionsAsync(due.Ref, Ct)).ShouldHaveSingleItem();
+        host.DueClaims.All.Single(d => d.Watches).ShouldBe(watch, "the watch row waits for the next run");
+        (await host.Theses.GetResolutionsAsync(watched.Ref, Ct)).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(ClaimKind.Kill, ClaimTest.At, true)] // an at test is judged at the deadline alone
+    [InlineData(ClaimKind.Claim, ClaimTest.Touch, true)] // only a kill criterion ends the thesis early
+    [InlineData(ClaimKind.Kill, ClaimTest.Touch, false)] // no enabled source covers it
+    public async Task GivenAClaimThatIsNotACoveredTouchKillCriterion_WhenPublished_ThenOnlyItsDeadlineRowIsFiled(ClaimKind kind, ClaimTest test, bool covered)
+    {
+        // Arrange
+        using TestHost host = covered ? new() : new(b => b.Register(_ => new MarketRegistry([])).SingleInstance());
+        ClaimInput claim = new(kind, ClaimMetrics.Price, ComparisonOp.Lt, MetricValue.FromDecimal(50m), test, new DateOnly(2026, 3, 31), new Probability(2_000), null);
+
+        // Act
+        Thesis thesis = await PublishAsync(host, Btc, TestHost.MetricClaim(new DateOnly(2026, 3, 12)), claim);
+
+        // Assert
+        host.DueClaims.All.ShouldNotContain(d => d.Watches);
+        host.DueClaims.All.Count.ShouldBe(thesis.Claims.Length);
+    }
+
+    [Fact]
     public async Task GivenOneVerdictThatFailsToRecordOnItsOwnData_WhenTheJobRuns_ThenTheOtherClaimsStillSettleAndItMoves()
     {
         // Arrange
@@ -435,6 +565,42 @@ public sealed class ResolveDueClaimsTests
         DueClaim moved = host.DueClaims.All.ShouldHaveSingleItem();
         moved.Thesis.ShouldBe(bad.Ref);
         moved.Date.ShouldBe(new DateOnly(2026, 3, 13));
+    }
+
+    [Theory]
+    [InlineData("time-out")]
+    [InlineData("network")]
+    public async Task GivenAStorageFaultWhileRecordingAVerdictFromAHealthySource_WhenTheJobRuns_ThenTheRunStopsWithoutChargingTheSourceAndTheNextRunSettles(string fault)
+    {
+        // Arrange: two claims on one healthy source; storing the first's verdict fails with the kind of exception a
+        // source call can throw too.
+        Fakes.CapturingLogger<ResolveDueClaimsHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<Microsoft.Extensions.Logging.ILogger<ResolveDueClaimsHandler>>());
+        Thesis first = await PublishAsync(host);
+        Thesis second = await PublishAsync(host);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        DueClaim[] scheduled = [.. host.DueClaims.All];
+        Exception storageFault = fault == "time-out" ? new TimeoutException("The table did not answer.") : new HttpRequestException("The table's connection reset.");
+        host.Theses.RecordingFault = r => r.Thesis == first.Ref ? storageFault : null;
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+
+        // Act
+        Exception stopped = await Should.ThrowAsync<Exception>(() => host.SendAsync(new ResolveDueClaims()));
+
+        // Assert: the fault stops the run as a storage fault; no source is charged and no row moves.
+        stopped.ShouldBeSameAs(storageFault);
+        logger.Entries.ShouldNotContain(e => e.EventId.Id == 3061 || e.EventId.Id == 3069, "the source answered; storage failed");
+        host.DueClaims.All.OrderBy(d => d.Key, StringComparer.Ordinal).ShouldBe(scheduled.OrderBy(d => d.Key, StringComparer.Ordinal));
+
+        // Act: storage recovers.
+        host.Theses.RecordingFault = null;
+        host.Time.Advance(TimeSpan.FromHours(1));
+        await RunAsync(host);
+
+        // Assert
+        (await host.Theses.GetResolutionsAsync(first.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+        (await host.Theses.GetResolutionsAsync(second.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+        host.DueClaims.All.ShouldBeEmpty();
     }
 
     [Fact]
@@ -813,6 +979,40 @@ public sealed class ResolveDueClaimsTests
         moved.By.ShouldBe(thesis.PublishedAt, "the window is measured from acceptance");
         (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe("CIK-A");
         host.DueClaims.All.ShouldNotContain(d => d.BindsIssuer);
+    }
+
+    [Theory]
+    [InlineData(9, true)] // recovers on the final morning, before the cutoff at noon: that run binds
+    [InlineData(12, false)] // recovers at the cutoff: too late, the row leaves
+    public async Task GivenANoonAcceptanceAndASourceDownAllWeek_WhenItRecoversOnTheFinalDay_ThenEveryRunBeforeTheExactCutoffStillTriesToBind(int recoversAtHour, bool bound)
+    {
+        // Arrange: accepted at noon on 3 March, so the bind window ends at noon on 10 March; the source is down until
+        // the final day, and the job runs every morning at 00:30.
+        ListedFundamentals fundamentals = new() { Down = true };
+        fundamentals.Tickers["KO"] = "CIK-A";
+        using TestHost host = FundamentalsHost(fundamentals);
+        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 3, 12, 0, 0, TimeSpan.Zero));
+        Thesis thesis = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 31)));
+        DateTimeOffset cutoff = thesis.PublishedAt.AddDays(ResolutionOptions.Default.IssuerBindDays);
+        for (DateTimeOffset run = new(2026, 3, 4, 0, 30, 0, TimeSpan.Zero); run <= new DateTimeOffset(2026, 3, 10, 0, 30, 0, TimeSpan.Zero); run = run.AddDays(1))
+        {
+            host.Time.SetUtcNow(run);
+            await RunAsync(host);
+        }
+
+        DueClaim[] afterTheFinalMidnight = [.. host.DueClaims.All.Where(d => d.BindsIssuer)];
+
+        // Act: the source recovers on the final day and the hourly run after it binds, if the window is still open.
+        fundamentals.Down = false;
+        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 10, recoversAtHour, 30, 0, TimeSpan.Zero));
+        await RunAsync(host);
+
+        // Assert
+        cutoff.ShouldBe(new DateTimeOffset(2026, 3, 10, 12, 0, 0, TimeSpan.Zero));
+        afterTheFinalMidnight.ShouldHaveSingleItem().Date.ShouldBe(new DateOnly(2026, 3, 9), "kept on a day that is over, so the final morning's runs read it");
+        (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe(bound ? "CIK-A" : null);
+        host.DueClaims.All.ShouldNotContain(d => d.BindsIssuer, "bound, or the window closed");
+        host.DueClaims.All.ShouldHaveSingleItem().BindsIssuer.ShouldBeFalse();
     }
 
     [Fact]
@@ -1250,6 +1450,9 @@ public sealed class ResolveDueClaimsTests
         receipt.IsSuccess.ShouldBeTrue(receipt.Error is { } error ? string.Join("; ", error.Details.Select(d => $"{d.Path}: {d.Message}")) : null);
         return (await host.Theses.GetAsync(receipt.Value.Node.Id, 1, Ct))!;
     }
+
+    private static ClaimInput TouchKill(DateOnly by) =>
+        new(ClaimKind.Kill, ClaimMetrics.Price, ComparisonOp.Lt, MetricValue.FromDecimal(50m), ClaimTest.Touch, by, new Probability(2_000), null);
 
     private static ClaimInput Revenue(DateOnly by) =>
         new(ClaimKind.Claim, "revenue", ComparisonOp.Gt, MetricValue.FromDecimal(1_000m), ClaimTest.At, by, new Probability(6_000), null);

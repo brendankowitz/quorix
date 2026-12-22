@@ -17,7 +17,7 @@ internal static class ContractHelp
         + "revenue, net_income, operating_income: the company's amount for a fiscal year, in its reporting currency (US dollars for SEC filers), from the annual report (10-K): "
         + "revenue is total revenues as reported (lease and interest income included), net_income is attributable to the parent (noncontrolling interests excluded), "
         + "operating_income is operating income or loss as reported. "
-        + "eps_diluted: diluted earnings per share on total net income for a fiscal year (discontinued operations included), in that currency per share. "
+        + "eps_diluted: diluted earnings per share on total net income for a fiscal year (discontinued operations included), in that currency per share; for a company with no dilution, the one figure it reports for basic and diluted. "
         + "A fundamentals claim takes test at and is judged on the latest fiscal year ending on or before by; qx_markets lists the metrics each market scores. "
         + "text: a claim in words that a jury decides; set text and leave op and target empty.";
 

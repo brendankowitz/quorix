@@ -99,6 +99,38 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
     }
 
     [Fact]
+    public async Task GivenSettlementBindingAndWatchRowsOnManyDays_WhenListed_ThenWatchRowsAreListedOnlyApartOldestDayFirstAndEachRowIsRemovedAlone()
+    {
+        // Arrange: one claim's settlement, binding and watch rows on one day, watch rows a year apart and on the first
+        // day not listed, and watch rows of markets whose codes extend this one's.
+        string market = Samples.NewMarket();
+        DateOnly before = new(2026, 9, 18);
+        DateOnly day = before.AddDays(-1);
+        DueClaim settles = new(market, day, Samples.NewId(), new VersionRef(Samples.NewId(), 1), Samples.Now.AddDays(30));
+        DueClaim binds = settles with { By = Samples.Now, BindsIssuer = true };
+        DueClaim watches = settles with { Watches = true };
+        DueClaim Watch(string code, DateOnly on) => new(code, on, Samples.NewId(), new VersionRef(Samples.NewId(), 1), Samples.Now, Watches: true);
+        DueClaim[] otherWatches = [Watch(market, new DateOnly(2025, 9, 1)), Watch(market, day), Watch(market, before), Watch(market + "Z", day), Watch(market + "_", day)];
+        foreach (DueClaim row in new[] { settles, binds, watches }.Concat(otherWatches))
+        {
+            await Storage.Due.AddAsync(row, Ct);
+        }
+
+        // Act
+        List<DueClaim> dueRows = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, before, 1, t, Ct));
+        List<DueClaim> watchRows = await Equivalence.ReadAllAsync(t => Storage.Due.ListWatchesAsync(market, before, 1, t, Ct));
+        await Storage.Due.RemoveAsync(watches, Ct);
+        List<DueClaim> dueAfter = await Equivalence.ReadAllAsync(t => Storage.Due.ListAsync(market, before, 10, t, Ct));
+        List<DueClaim> watchAfter = await Equivalence.ReadAllAsync(t => Storage.Due.ListWatchesAsync(market, before, 10, t, Ct));
+
+        // Assert
+        dueRows.ShouldBe(new[] { settles, binds }.OrderBy(d => d.Key, StringComparer.Ordinal));
+        watchRows.ShouldBe(new[] { otherWatches[0], otherWatches[1], watches }.OrderBy(d => d.Date).ThenBy(d => d.Key, StringComparer.Ordinal));
+        dueAfter.ShouldBe(dueRows);
+        watchAfter.ShouldBe([otherWatches[0], otherWatches[1]]);
+    }
+
+    [Fact]
     public async Task GivenEnforcementActions_WhenAppendedReplayedAndChanged_ThenTheyListNewestFirstAndChangesAreRefused()
     {
         // Arrange

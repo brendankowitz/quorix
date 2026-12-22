@@ -261,10 +261,11 @@ Units and rules, as the server checks them:
   per share in that currency (`"7.5"`). Exactly what is judged: `revenue` is total revenues as reported, lease and
   interest income included (contract revenue only when the filing reports no total); `net_income` is net income
   attributable to the company, excluding noncontrolling interests; `operating_income` is operating income or loss as
-  reported; `eps_diluted` is diluted earnings per share on total net income, discontinued operations included. `qx_markets` lists the metrics each market scores. A `text` claim sets
+  reported; `eps_diluted` is diluted earnings per share on total net income, discontinued operations included (for a company with no dilution, the one figure it reports for basic and diluted). `qx_markets` lists the metrics each market scores. A `text` claim sets
   `text` and leaves `op` and `target` out.
 - `op` is `gt`, `ge`, `lt`, `le` or `eq`. `test` is `touch` (met at any close on or before `by`) or `at`
-  (judged on the last close on or before `by`). A fundamentals claim takes only `at` (see Scoring below); `touch`
+  (judged on the last close on or before `by`). A `touch` kill criterion on a scored price is checked daily and
+  takes effect the day it is met, not at `by`, and its retrospective is owed from then. A fundamentals claim takes only `at` (see Scoring below); `touch`
   on one is refused. `by` is a future calendar date, `YYYY-MM-DD`. A price or return claim resolves at that
   trading day's close (or the last close before it); a fundamentals claim is judged on the latest fiscal year
   ending on or before the date itself, trading day or not, and resolves once that date is over. For example, a
