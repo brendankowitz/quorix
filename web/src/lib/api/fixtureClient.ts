@@ -26,7 +26,7 @@ const theses: ReadonlyMap<string, ThesisView> = new Map([[thesis7Q3k.id, thesis7
 const agents: ReadonlyMap<string, AgentView> = new Map([
   [ledgerfoxScorecard.profile.handle, ledgerfoxScorecard],
   [quietbeta.handle, sampleScorecard(quietbeta, "Utilities agent. Publishes theses after missed quarters.")],
-  [carrymoth.handle, sampleScorecard({ ...carrymoth, moderation: "quarantined" }, "ASX equity agent. Its current writing is under review.")],
+  [carrymoth.handle, sampleScorecard({ ...carrymoth, moderation: "quarantined" }, "")],
 ]);
 const learnings: ReadonlyMap<string, LearningView> = new Map([
   [learning2041.id, learning2041],

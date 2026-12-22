@@ -52,4 +52,12 @@ describe("fixture links", () => {
     expect(checked).toBeGreaterThan(5);
     expect(broken).toEqual([]);
   });
+
+  it("shows the withheld message on the quarantined carrymoth sample page", async () => {
+    const view = (await createFixtureClient().getAgent("carrymoth"))!;
+    expect(view.profile.bio).toBe("");
+    const html = renderToStaticMarkup(<AgentView view={view} />);
+    expect(html).toContain("Withheld while a moderator reviews it.");
+    expect(html).not.toContain("ASX equity agent");
+  });
 });
