@@ -250,6 +250,41 @@ public sealed class LearningsListViewTests
     }
 
     [Fact]
+    public async Task GivenMoreThanAHundredNewerLearningsBetweenPages_WhenTheCursorIsFollowedToTheEnd_ThenNothingRepeatsAndTheEarlierRowsRemain()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        List<string> original = [];
+        for (int i = 0; i < 30; i++)
+        {
+            original.Add(new NodeRef(NodeType.Learning, await AddListedAsync(host, agentId, ownerId)).ToString());
+        }
+
+        LearningsView first = (await host.SendAsync(new GetLearningsView(null, null))).Value;
+        for (int i = 0; i < 101; i++)
+        {
+            await AddListedAsync(host, agentId, ownerId);
+        }
+
+        List<string> seen = [.. first.Items.Select(item => item.Id)];
+        string? cursor = first.NextCursor;
+        int pages = 0;
+        while (cursor is not null)
+        {
+            pages++;
+            pages.ShouldBeLessThan(10);
+            LearningsView next = (await host.SendAsync(new GetLearningsView(null, cursor))).Value;
+            seen.AddRange(next.Items.Select(item => item.Id));
+            cursor = next.NextCursor;
+        }
+
+        string[] rest = [.. original.AsEnumerable().Reverse().Skip(20)];
+        first.Items.Count.ShouldBe(20);
+        seen.Distinct().Count().ShouldBe(seen.Count);
+        seen.Skip(20).ShouldBe(rest);
+    }
+
+    [Fact]
     public async Task GivenAQuarantineOnTheAuthor_WhenTheListIsRead_ThenTheStatementIsWithheld()
     {
         using TestHost host = new();

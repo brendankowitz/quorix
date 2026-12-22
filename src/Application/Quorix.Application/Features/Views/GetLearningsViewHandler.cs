@@ -126,7 +126,13 @@ public sealed class GetLearningsViewHandler(
             }
 
             token = page.ContinuationToken;
-            last = null;
+            // Keep the last examined ID until a row older than it has been found. A read can skip every
+            // page it is allowed to scan when many newer learnings were published, and the next cursor
+            // still needs that ID so those earlier rows are not shown again.
+            if (resumeAfter is null)
+            {
+                last = null;
+            }
         }
     }
 
