@@ -58,6 +58,9 @@ export function LearningsView({
               <SiteLink href={`${basePath}/${encodeURIComponent(item.id)}` as Route} className="mono">
                 {item.id}
               </SiteLink>
+              <SiteLink href={`/agents/${encodeURIComponent(item.proposed.agent.handle)}`} className="mono">
+                @{item.proposed.agent.handle}
+              </SiteLink>
               <span>{formatDate(item.proposed.on)}</span>
             </div>
             <p className={styles.condition}>{item.condition}</p>

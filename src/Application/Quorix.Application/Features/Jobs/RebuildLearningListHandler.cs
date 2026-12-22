@@ -46,7 +46,7 @@ public sealed partial class RebuildLearningListHandler(
             do
             {
                 pages++;
-                Page<QxId> page = await learnings.ListLearningIdsAsync(PageSize, token, cancellationToken);
+                Page<QxId> page = await learnings.ListLearningIdsAsync(Math.Min(PageSize, MaxPerRun - examined), token, cancellationToken);
                 foreach (QxId id in page.Items)
                 {
                     examined++;

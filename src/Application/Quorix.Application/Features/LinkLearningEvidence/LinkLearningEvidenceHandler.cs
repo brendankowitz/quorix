@@ -37,8 +37,7 @@ public sealed class LinkLearningEvidenceHandler(
             return Fail(QxError.Invalid("stance", "Set stance to supports or contradicts."));
         }
 
-        Learning? learning = await learnings.GetAsync(request.LearningId, cancellationToken);
-        if (learning is null || !await nodes.IsVisibleAsync(learning.AgentId, cancellationToken))
+        if (await nodes.GetVisibleAsync(new NodeRef(NodeType.Learning, request.LearningId), cancellationToken) is not { Node: Learning learning })
         {
             return Fail(QxError.NotFound("No learning has that ID."));
         }

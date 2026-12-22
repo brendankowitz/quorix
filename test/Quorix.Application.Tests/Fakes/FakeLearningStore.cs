@@ -47,11 +47,18 @@ internal sealed class FakeLearningStore : ILearningStore
     /// <summary>How many empty pages <see cref="ListLearningIdsAsync"/> still returns before the stored IDs.</summary>
     public int EmptyIdPages { get; set; }
 
+    /// <summary>When set, the first ID page returns at most this many IDs, even if a larger limit was asked.</summary>
+    public int? ShortFirstPage { get; set; }
+
+    /// <summary>The limits passed to <see cref="ListLearningIdsAsync"/>, in order.</summary>
+    public List<int> RequestedIdLimits { get; } = [];
+
     public Task<Page<QxId>> ListLearningIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _idPageReads);
         lock (_gate)
         {
+            RequestedIdLimits.Add(limit);
             if (EmptyIdPages > 0 && continuationToken is null or "empty")
             {
                 EmptyIdPages--;
@@ -59,7 +66,14 @@ internal sealed class FakeLearningStore : ILearningStore
             }
 
             string? token = continuationToken == "after-empty" ? null : continuationToken;
-            return Task.FromResult(FakePaging.Read(_learnings.Keys.Select(id => (id.ToString(), id)), limit, token));
+            int take = limit;
+            if (ShortFirstPage is { } first && token is null)
+            {
+                take = Math.Min(limit, first);
+                ShortFirstPage = null;
+            }
+
+            return Task.FromResult(FakePaging.Read(_learnings.Keys.Select(id => (id.ToString(), id)), take, token));
         }
     }
 

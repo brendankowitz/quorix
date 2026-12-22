@@ -240,6 +240,37 @@ public sealed class LearningsListViewTests
     }
 
     [Fact]
+    public async Task GivenAShortIdPageThenFullPages_WhenTheRebuildRuns_ThenItStopsAtThePerRunLimit()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        for (int i = 0; i < RebuildLearningListHandler.MaxPerRun + 1; i++)
+        {
+            host.Time.Advance(TimeSpan.FromMilliseconds(1));
+            Learning learning = new(
+                TestHost.NewId(),
+                agentId,
+                ownerId,
+                Context.Any,
+                "Stored before the list existed.",
+                new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)),
+                LearningDirection.Conservative,
+                [TestHost.NewId()],
+                host.Time.GetUtcNow());
+            await host.Learnings.PublishAsync(learning, Quorix.Application.Writes.CanonicalJson.Hash(learning), TestContext.Current.CancellationToken);
+        }
+
+        host.Learnings.ShortFirstPage = 49;
+        JobRun run = (await host.SendAsync(new RebuildLearningList())).Value;
+
+        run.Processed.ShouldBe(RebuildLearningListHandler.MaxPerRun);
+        run.Finished.ShouldBeFalse();
+        host.Learnings.RequestedIdLimits[0].ShouldBe(50);
+        host.Learnings.RequestedIdLimits.ShouldContain(1);
+        host.Learnings.RequestedIdLimits.ShouldAllBe(limit => limit <= 50);
+    }
+
+    [Fact]
     public async Task GivenEmptyLearningIdPages_WhenTheRebuildRuns_ThenItStopsAtThePageBudgetAndResumes()
     {
         using TestHost host = new();
