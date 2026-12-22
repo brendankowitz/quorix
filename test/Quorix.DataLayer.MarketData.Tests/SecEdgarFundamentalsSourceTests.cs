@@ -104,9 +104,10 @@ public sealed class SecEdgarFundamentalsSourceTests
     }
 
     [Fact]
-    public async Task GivenACompanyEdgarDoesNotKnowOrHasNoFacts_WhenRead_ThenItIsNotCovered()
+    public async Task GivenACompanyEdgarDoesNotKnowOrHasNoFactsYet_WhenRead_ThenTheFirstIsNotCoveredAndTheSecondNotYetAvailable()
     {
-        // Arrange: BRK.B is in the ticker map as BRK-B; its facts are not recorded, so EDGAR answers 404.
+        // Arrange: ZZZZ is not in the ticker map. BRK.B is, as BRK-B, but its facts are not recorded, so EDGAR answers
+        // 404, as for a newly listed company before its first annual filing.
         FakeHttp http = Recorded();
         SecEdgarFundamentalsSource source = Source(http);
 
@@ -116,7 +117,7 @@ public sealed class SecEdgarFundamentalsSourceTests
 
         // Assert
         unknown.ShouldBeNull();
-        noFacts.ShouldBeNull();
+        noFacts.ShouldBe(new FundamentalsReading(null, DateTimeOffset.MinValue));
         http.Requests[^1].RequestUri!.AbsolutePath.ShouldBe("/api/xbrl/companyfacts/CIK0001067983.json");
     }
 
@@ -250,14 +251,19 @@ public sealed class SecEdgarFundamentalsSourceTests
     }
 
     [Fact]
-    public async Task GivenACompanyThatNeverReportsTheMetric_WhenRead_ThenItIsNotCovered()
+    public async Task GivenACompanyThatHasNotReportedTheMetric_WhenRead_ThenItIsNotYetAvailableAndNoFilingsAreFetched()
     {
-        // Arrange: facts exist, but none under any revenue concept.
+        // Arrange: facts exist, but none under any revenue concept yet (a company before its first annual report
+        // tagging it, or one that never tags it; EDGAR cannot tell them apart).
         FakeHttp http = new FakeHttp().ServeFixture(TickersPath, "company_tickers_exchange.json").Serve(KoFactsPath,
             """{"cik": 21344, "facts": {"us-gaap": {"NetIncomeLoss": {"units": {"USD": []}}}}}""");
 
         // Act / Assert
-        (await ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 12, 31), Ct)).ShouldBeNull();
+        FundamentalsReading? reading = await ReadAsync(Source(http), Ko, FundamentalsMetrics.Revenue, new DateOnly(2026, 12, 31), Ct);
+
+        // Assert: no point and nothing complete, so the claim waits; the submissions list was not asked for.
+        reading.ShouldBe(new FundamentalsReading(null, DateTimeOffset.MinValue));
+        http.Requests.ShouldNotContain(r => r.RequestUri!.AbsolutePath == KoSubmissionsPath);
     }
 
     [Fact]

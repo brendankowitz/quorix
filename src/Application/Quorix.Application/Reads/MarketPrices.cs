@@ -14,6 +14,9 @@ namespace Quorix.Application.Reads;
 /// </summary>
 public sealed class MarketPrices(MarketRegistry markets)
 {
+    /// <summary>True when the market has a price source whose licence allows prices to be shown.</summary>
+    public bool CanDisplay(string market) => Source(market) is not null;
+
     /// <summary>
     /// The stamped entry's close, when the market's price source may show prices and is the source that supplied it
     /// (<see cref="DataSource.Supplied"/>, the rule claim values follow too); otherwise null, so a replacement source's

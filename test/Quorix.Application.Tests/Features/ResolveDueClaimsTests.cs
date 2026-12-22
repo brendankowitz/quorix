@@ -277,6 +277,38 @@ public sealed class ResolveDueClaimsTests
         host.DueClaims.All.ShouldBeEmpty();
     }
 
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public async Task GivenARowFirstReachedAfterAnOutage_WhenItsWindowHasClosed_ThenItLeavesTheScheduleBeforeTheSourceIsAsked(int daysLate, bool settles)
+    {
+        // Arrange: the late-check and uncovered windows close 3 days after the deadline (16 March 00:00); the data is
+        // in, but the job was down until the run on the day given.
+        int asked = 0;
+        InMemoryPriceSource prices = new("test", new PriceLicence(Display: true, Derived: true));
+        ProbeSource probe = new(prices, () =>
+        {
+            Interlocked.Increment(ref asked);
+            return Task.CompletedTask;
+        });
+        using TestHost host = new(b =>
+        {
+            b.Register(_ => new MarketRegistry([new CryptoSpotResolver(probe)])).SingleInstance();
+            b.RegisterInstance(new ResolutionOptions { LateCheckDays = 3, WindowDays = 3 });
+        });
+        Thesis thesis = await PublishAsync(host);
+        prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddDays(daysLate).AddHours(1));
+
+        // Act
+        await RunAsync(host);
+
+        // Assert: inside the window it settles; after it, no source call and no verdict, and the row is gone.
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).Count.ShouldBe(settles ? 1 : 0);
+        (asked > 0).ShouldBe(settles);
+        host.DueClaims.All.ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task GivenARowNamingAThesisThatIsNotStored_WhenTheJobRuns_ThenItMovesToTomorrowAndOtherClaimsStillSettle()
     {
@@ -902,6 +934,38 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task GivenOneMarketWhoseStoreAnswersEmptyPagesWithAContinuation_WhenTheJobRuns_ThenTheOtherMarketsClaimsStillSettle(int hour)
+    {
+        // Arrange: NYSE's listing pages forever through empty pages, a minute each; a crypto claim is due. The hour
+        // decides which market takes the first turn.
+        using TestHost host = new();
+        Thesis thesis = await PublishAsync(host);
+        host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        host.Time.SetUtcNow(Deadline.AddHours(1 + hour));
+        int emptyPages = 0;
+        host.DueClaims.EmptyPagesIn.Add(UsEquityResolver.Nyse);
+        host.DueClaims.OnList = (market, _) =>
+        {
+            if (market == UsEquityResolver.Nyse)
+            {
+                emptyPages++;
+                host.Time.Advance(TimeSpan.FromMinutes(1));
+            }
+        };
+
+        // Act
+        JobRun run = await RunAsync(host);
+
+        // Assert: the crypto claim settled on its market's first turn; NYSE's listing kept going until the work time,
+        // a page a turn, and the empty pages counted no rows.
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+        run.ShouldBe(new JobRun(1, Finished: false));
+        emptyPages.ShouldBe((int)Math.Ceiling(ResolutionOptions.Default.WorkTime.TotalMinutes));
+    }
+
+    [Theory]
     [InlineData("recording")]
     [InlineData("verdict")]
     [InlineData("thesis")]
@@ -1116,6 +1180,53 @@ public sealed class ResolveDueClaimsTests
         moved.By.ShouldBe(thesis.PublishedAt, "the window is measured from acceptance");
         (await host.Theses.GetIssuerAsync(thesis.Ref, Ct)).ShouldBe("CIK-A");
         host.DueClaims.All.ShouldNotContain(d => d.BindsIssuer);
+    }
+
+    [Fact]
+    public async Task GivenADelayedProjectionReplay_WhenItRecreatesAFinishedBindingRowAndSettlementRow_ThenTheyCauseNoLookupNoSecondCountAndLeave()
+    {
+        // Arrange: a price claim settled and counted; a fundamentals thesis whose source was down through its bind window,
+        // so its binding row left. Then the accepted-write replay runs both projections again, refiling the first rows.
+        ListedFundamentals fundamentals = new() { Down = true };
+        fundamentals.Tickers["KO"] = "CIK-A";
+        InMemoryPriceSource prices = new("test", new PriceLicence(Display: true, Derived: true));
+        MarketRegistry registry = new([new UsEquityResolver(UsEquityResolver.Nyse, null, fundamentals), new CryptoSpotResolver(prices)]);
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(registry);
+            b.RegisterInstance(new MarketClaimDeadlines(registry)).As<IClaimDeadlines>();
+        });
+        Thesis price = await PublishAsync(host);
+        Thesis fundamental = await PublishAsync(host, TestHost.Ko, Revenue(new DateOnly(2026, 3, 31)));
+        prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
+        for (DateTimeOffset run = host.Time.GetUtcNow().AddHours(1); run < Deadline; run = run.AddDays(1))
+        {
+            host.Time.SetUtcNow(run);
+            await RunAsync(host);
+        }
+
+        host.Time.SetUtcNow(Deadline.AddHours(1));
+        await RunAsync(host);
+
+        int looked = fundamentals.Identified;
+        host.DueClaims.All.ShouldNotContain(d => d.BindsIssuer || d.Thesis == price.Ref);
+        fundamentals.Down = false;
+        Projector projector = host.Root.Resolve<Projector>();
+        await projector.ProjectThesisAsync(price, Ct);
+        await projector.ProjectThesisAsync(fundamental, Ct);
+        host.DueClaims.All.ShouldContain(d => d.BindsIssuer);
+        host.DueClaims.All.ShouldContain(d => d.Thesis == price.Ref);
+
+        // Act
+        await RunAsync(host);
+
+        // Assert: the binding row is read after its window, so the source is not asked and nothing is bound; the
+        // settlement row replays the stored verdict, counted once.
+        fundamentals.Identified.ShouldBe(looked);
+        (await host.Theses.GetIssuerAsync(fundamental.Ref, Ct)).ShouldBeNull();
+        host.DueClaims.All.ShouldNotContain(d => d.BindsIssuer || d.Thesis == price.Ref);
+        (await host.Theses.GetResolutionsAsync(price.Ref, Ct)).ShouldHaveSingleItem();
+        (await host.TrackRecords.GetAgentAsync(price.AgentId, Ct)).Supported.ShouldBe(1);
     }
 
     [Theory]
@@ -1533,6 +1644,24 @@ public sealed class ResolveDueClaimsTests
             host.DueClaims.All.ShouldContain(r => r.ClaimId == thesis.Claims[0].Id && r.Date > DateOnly.FromDateTime(host.Time.GetUtcNow().UtcDateTime));
             (await host.Theses.GetEntryAsync(thesis.Ref, Ct)).ShouldNotBeNull().Source.ShouldBe(entrySource);
         }
+    }
+
+    [Fact]
+    public async Task GivenAMarketWhosePricesMayNotBeShown_WhenTheThesisPageIsRead_ThenTheEntryIsNotEvenRead()
+    {
+        // Arrange: the market's source is licensed for derived use but not display, as the ECB's is; the entry is its own.
+        InMemoryPriceSource restricted = new("restricted", new PriceLicence(Display: false, Derived: true));
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(restricted)])).SingleInstance());
+        Thesis thesis = await PublishAsync(host);
+        await host.Theses.TryStampEntryAsync(thesis.Ref, new StampedEntry(new PriceObservation(Deadline.AddDays(-9), Price.FromDecimal(60m)), "restricted"), Ct);
+        int readsBefore = host.Theses.EntryReads;
+
+        // Act
+        ThesisView page = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value;
+
+        // Assert
+        page.Entry.ShouldBeNull();
+        host.Theses.EntryReads.ShouldBe(readsBefore);
     }
 
     [Fact]

@@ -397,10 +397,14 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    /// <summary>How many entry reads were made.</summary>
+    public int EntryReads { get; private set; }
+
     public Task<StampedEntry?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
+            EntryReads++;
             return Task.FromResult(_entries.GetValueOrDefault(thesis));
         }
     }

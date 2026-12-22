@@ -159,11 +159,18 @@ public sealed class SecEdgarFundamentalsSource : IFundamentalsSource
     {
         if (!Enabled
             || !Metrics.TryGetValue(metric, out Metric? wanted)
-            || !TryParseIssuer(issuer, out int cik)
-            || await _facts.GetAsync(cik, () => LoadFactsAsync(cik, cancellationToken)) is not { } facts
-            || !wanted.Concepts.Any(c => facts.Concepts.ContainsKey((c, wanted.Unit))))
+            || !TryParseIssuer(issuer, out int cik))
         {
             return null;
+        }
+
+        // A company EDGAR named in its ticker map but with no company facts yet, or none for the metric, may simply not
+        // have filed its first annual report: its result is not yet available, not uncovered, so its claims are looked at
+        // daily through the late-check window.
+        if (await _facts.GetAsync(cik, () => LoadFactsAsync(cik, cancellationToken)) is not { } facts
+            || !wanted.Concepts.Any(c => facts.Concepts.ContainsKey((c, wanted.Unit))))
+        {
+            return EdgarAnnualResults.Pending;
         }
 
         Submissions filings = await _submissions.GetAsync(cik, () => LoadSubmissionsAsync(cik, cancellationToken));

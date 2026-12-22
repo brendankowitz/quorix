@@ -41,7 +41,8 @@ namespace Quorix.DataLayer.MarketData;
 /// </remarks>
 internal static class EdgarAnnualResults
 {
-    private static readonly FundamentalsReading Pending = new(null, DateTimeOffset.MinValue);
+    // No point and nothing complete: the claim cannot be settled yet.
+    internal static readonly FundamentalsReading Pending = new(null, DateTimeOffset.MinValue);
 
     /// <summary>
     /// The reading for a claim dated <paramref name="deadline"/>: the deciding result and the end of the last day through

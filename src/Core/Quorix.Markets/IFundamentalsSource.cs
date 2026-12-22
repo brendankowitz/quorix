@@ -32,8 +32,9 @@ public interface IFundamentalsSource
     /// the time through which every fiscal year ending by then has been reported, and when the year's result was first
     /// public. Allow for the reporting lag: a source that has not yet seen a year-end's filing must not report a
     /// watermark at or after that year-end, and a year missing between two reported ones holds the watermark before it.
-    /// Null when the source does not cover the issuer at all (unknown, or not reporting in the source's taxonomy or
-    /// currency).
+    /// Null only when the source cannot cover the claim: the metric is not one it supports, or the issuer id is not one of
+    /// its own. An issuer it knows that has not reported the metric yet (a company before its first annual filing) is a
+    /// reading with no point and nothing complete, so the claim waits rather than counting as uncovered.
     /// </summary>
     Task<FundamentalsReading?> ReadAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken);
 }

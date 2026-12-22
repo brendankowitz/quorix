@@ -54,8 +54,9 @@ namespace Quorix.Application.Features.Jobs;
 /// <see cref="DueClaim.By"/>, so its window does not move) or dropped when its window closed. So the next run starts on
 /// claims not yet looked at, and a claim that keeps failing costs one look a day and cannot starve the rest (a binding
 /// row is the one exception, and only on its window's last day: see Binding). No row can
-/// age out of what is read: a job down for months, or a backlog above its capacity, delays claims but loses none, and
-/// the oldest are read first. A claim is settled at most a day after
+/// age out of what is read: a job down for months, or a backlog above its capacity, delays claims but loses none still
+/// inside its window, and the oldest are read first; a row first read after its window closed leaves before any source
+/// is asked, once a stored verdict is applied. A claim is settled at most a day after
 /// its deadline (A1: official within 24 hours of the source publishing), the price of reading whole days; no current
 /// source needs same-day settlement. Rows are settled one at a time, each outcome stored before the next row is read,
 /// and a run asks for no page and starts no row after <see cref="ResolutionOptions.WorkTime"/>, so a run the platform
@@ -64,7 +65,9 @@ namespace Quorix.Application.Features.Jobs;
 /// <para>
 /// <b>Sharing the run between markets.</b> One market's backlog or slow source cannot take a run: the markets take
 /// turns, one row from each in rotation, starting from a different market each hour, until the run's bound
-/// (<see cref="MaxPerRun"/>), its work time or the rows run out, and a market with nothing left drops out. So the rows
+/// (<see cref="MaxPerRun"/>, rows only), its work time or the rows run out, and a market with nothing left drops out. A
+/// turn makes at most one page request, so a store answering empty pages with a continuation spends only that market's
+/// turns. So the rows
 /// and the time are shared alike without separate budgets, each market's oldest day first; only a total load above the
 /// job's capacity makes claims wait longer, and then in every market alike. Publishing paused during a run stops it
 /// before its next claim. Watch rows add one look a day per open touch kill criterion. They are listed apart and read
@@ -197,7 +200,9 @@ public sealed partial class ResolveDueClaimsHandler(
 
     // The markets take turns: one row from each in rotation, until the run's bound, its work time or a publishing pause
     // stops it, or every listing runs out (a market with nothing left drops out). So rows and time are shared alike,
-    // whatever one market's source costs. True when every listing ran out.
+    // whatever one market's source costs. A turn makes at most one page request: an empty page that carries a
+    // continuation spends the turn but keeps the market's listing, so a store paging through empty ranges cannot take
+    // other markets' turns. The row bound counts rows only. True when every listing ran out.
     private async Task<bool> TakeTurnsAsync(Run run, List<Listing> listings, CancellationToken cancellationToken)
     {
         while (listings.Count > 0)
@@ -211,12 +216,19 @@ public sealed partial class ResolveDueClaimsHandler(
 
                 if (await NextRowAsync(run, listings[i], cancellationToken) is not { } row)
                 {
-                    if (WorkTimeUsed(run))
+                    if (listings[i].Done)
+                    {
+                        listings.RemoveAt(i);
+                    }
+                    else if (WorkTimeUsed(run))
                     {
                         return false;
                     }
+                    else
+                    {
+                        i++;
+                    }
 
-                    listings.RemoveAt(i);
                     continue;
                 }
 
@@ -243,20 +255,16 @@ public sealed partial class ResolveDueClaimsHandler(
         return true;
     }
 
-    // A market's next row on a day that is over, oldest day first, in one ordered listing however far back it goes;
-    // null when none is left or the work time ended before a page request. Every such row is due: it is filed on the day its deadline ends
-    // (DueClaim.DayEnding). Each row's outcome is stored before the next is read, so a run stopped by the platform keeps
-    // everything it did; a row moved goes to today or later, outside the listing.
+    // A market's next row on a day that is over, oldest day first, in one ordered listing however far back it goes,
+    // reading at most one page; null when none is left (Listing.Done), the page read was empty (a store can answer with
+    // empty pages that still carry a continuation) or the work time ended before a page request. Every such row is due:
+    // it is filed on the day its deadline ends (DueClaim.DayEnding). Each row's outcome is stored before the next is
+    // read, so a run stopped by the platform keeps everything it did; a row moved goes to today or later, outside the
+    // listing.
     private async Task<DueClaim?> NextRowAsync(Run run, Listing listing, CancellationToken cancellationToken)
     {
-        while (listing.Rows.Count == 0 && !listing.Done)
+        if (listing.Rows.Count == 0 && !listing.Done && !WorkTimeUsed(run))
         {
-            // Before every request too: a store can answer with empty pages that still carry a continuation.
-            if (WorkTimeUsed(run))
-            {
-                return null;
-            }
-
             await HoldLeaseAsync(run, cancellationToken);
             listing.Next(listing.Watches
                 ? await due.ListWatchesAsync(listing.Market, run.Today, PageSize, listing.Token, cancellationToken)
@@ -339,6 +347,15 @@ public sealed partial class ResolveDueClaimsHandler(
         // A row scheduled before rows carried the deadline takes the claim's, so a move keeps it and every window is
         // measured from it.
         work.Row = row = row with { By = claim.By };
+
+        // A row first reached after its window closed (a job down longer than the window) leaves the schedule before any
+        // source is asked, as it would have at its last look inside it: a late verdict is never scored. A verdict stored
+        // for it was applied above, whatever the window.
+        if (WindowClosed(row))
+        {
+            await KeepOrDropAsync(run, row, WindowEnds(row), cancellationToken);
+            return;
+        }
 
         markets.TryGet(thesis.Instrument.Market, out IMarketResolver? market);
         work.Source = market?.OfficialSourceFor(thesis.Instrument, claim);
@@ -520,20 +537,23 @@ public sealed partial class ResolveDueClaimsHandler(
     private Task DeferAsync(Run run, Work work, CancellationToken cancellationToken)
     {
         DueClaim row = work.Row;
-        if (row.BindsIssuer)
-        {
-            return KeepOrDropAsync(run, row, BindWindowCloses(row.Deadline), cancellationToken);
-        }
-
-        if (row.Watches && !work.VerdictStored)
-        {
-            // A look before the deadline: retried daily only while a look can come before the settlement row is read.
-            return KeepOrDropAsync(run, row, row.Deadline, cancellationToken);
-        }
-
-        DateTimeOffset windowEnds = work.VerdictStored ? DateTimeOffset.MaxValue : row.Deadline.AddDays(options.LateCheckDays);
+        DateTimeOffset windowEnds = work.VerdictStored ? DateTimeOffset.MaxValue
+            : row.BindsIssuer || row.Watches ? WindowEnds(row)
+            : row.Deadline.AddDays(options.LateCheckDays);
         return KeepOrDropAsync(run, row, windowEnds, cancellationToken);
     }
+
+    // The longest a row may be looked at: a binding row through its bind window (its deadline is the acceptance); a
+    // watch row until its deadline, before its settlement row is read; a settlement row through the longer of the
+    // late-check and uncovered windows after its deadline (each outcome then files it inside its own).
+    private DateTimeOffset WindowEnds(DueClaim row) =>
+        row.BindsIssuer ? BindWindowCloses(row.Deadline)
+        : row.Watches ? row.Deadline
+        : row.Deadline.AddDays(Math.Max(options.LateCheckDays, options.WindowDays));
+
+    // Whether the row's window has closed, against the clock as the bind window is: a row KeepOrDropAsync filed on the
+    // last day it could is read before the window closes.
+    private bool WindowClosed(DueClaim row) => timeProvider.GetUtcNow() >= WindowEnds(row);
 
     // Records a final verdict (or applies the stored one again) through the whole record path, then reviews the
     // author's trust tier, which the verdict may have changed. A review that cannot be completed (the agent missing, or

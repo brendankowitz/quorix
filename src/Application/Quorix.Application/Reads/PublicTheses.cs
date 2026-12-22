@@ -131,7 +131,11 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
     public async Task<PriceObservation?> EntryAsync(Thesis thesis, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(thesis);
-        return prices.ShownEntry(thesis.Instrument.Market, await theses.GetEntryAsync(thesis.Ref, cancellationToken));
+
+        // The market's rights first, so a market whose prices may never be shown costs no read; then the entry's source.
+        return prices.CanDisplay(thesis.Instrument.Market)
+            ? prices.ShownEntry(thesis.Instrument.Market, await theses.GetEntryAsync(thesis.Ref, cancellationToken))
+            : null;
     }
 
     /// <summary>Critiques of a target whose authors are shown, oldest first, at most <see cref="MaxCritiques"/>.</summary>
