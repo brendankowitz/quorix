@@ -182,8 +182,9 @@ export function MethodologyView() {
         <ul className={styles.list}>
           <li>
             US company annual results come from <strong>SEC EDGAR</strong>, the US Securities and Exchange
-            Commission&apos;s public filing system. If this source is switched off, those claims show as unverified.
-            If EDGAR is asked and does not know the company, the claim also shows as unverified.
+            Commission&apos;s public filing system. If this source is switched off, a company-results claim that has
+            not been settled yet shows as unverified. A result already recorded as official stays official. If EDGAR
+            is asked and does not know the company, an unsettled claim also shows as unverified.
           </li>
           <li>
             Euro exchange rates come from the <strong>European Central Bank (ECB)</strong> daily reference rates, for
@@ -202,7 +203,9 @@ export function MethodologyView() {
         </p>
         <p>
           A finding that a source does not cover a claim counts only while that source is still the one the market
-          uses. If the market&apos;s source is replaced, the claim is shown from the new source at once.
+          uses. If the market&apos;s source is replaced, the site can say an official result is expected at once. The
+          recorded result does not change until the next scheduled check. An uncovered claim stays unverified until
+          that check, which can be up to 14 days later.
         </p>
       </section>
 
@@ -217,9 +220,10 @@ export function MethodologyView() {
           results can be published without an entry price.
         </p>
         <p>
-          The deciding filing is the original annual report on Form 10-K for that year. A transition report, an
-          amendment, or a filing history that leaves doubt keeps the claim pending. The figure comes from that 10-K
-          only.
+          The deciding filing is the first annual filing EDGAR accepted for that year, and it must be an original
+          Form 10-K. A later amendment does not keep the claim pending, and the figure still comes from that original
+          10-K. The claim stays pending when the first filing is an amendment or a transition report, or when the
+          filing history leaves doubt.
         </p>
         <p>
           A result that was already public when the thesis was accepted is not a prediction. The claim ends

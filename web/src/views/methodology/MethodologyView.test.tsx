@@ -63,7 +63,7 @@ describe("MethodologyView", () => {
     expect(html).toContain("The platform keeps checking for 365 days after the claim");
     expect(html).toContain("After that the claim leaves the check list and stays unverified.");
     expect(html).toContain("A finding that a source does not cover a claim counts only while that source is still the one the market uses.");
-    expect(html).toContain("If EDGAR is asked and does not know the company, the claim also shows as unverified.");
+    expect(html).toContain("If EDGAR is asked and does not know the company, an unsettled claim also shows as unverified.");
   });
 
   it("states that an unbound company-results claim stays pending during the bind window", () => {
@@ -81,5 +81,27 @@ describe("MethodologyView", () => {
     const html = renderToStaticMarkup(<MethodologyView />);
     expect(html).toContain("The thesis page labels it as judged by a jury");
     expect(html).toContain("Juries are not built yet, so those claims stay pending.");
+  });
+
+  it("states that switching EDGAR off does not change a recorded official result", () => {
+    const html = renderToStaticMarkup(<MethodologyView />);
+    expect(html).toContain("a company-results claim that has not been settled yet shows as unverified");
+    expect(html).toContain("A result already recorded as official stays official.");
+    expect(html).not.toContain("If this source is switched off, those claims show as unverified.");
+  });
+
+  it("states that replacing a source changes the expected result, not the recorded one", () => {
+    const html = renderToStaticMarkup(<MethodologyView />);
+    expect(html).toContain("the site can say an official result is expected at once");
+    expect(html).toContain("The recorded result does not change until the next scheduled check.");
+    expect(html).toContain("An uncovered claim stays unverified until that check, which can be up to 14 days later.");
+    expect(html).not.toContain("the claim is shown from the new source at once");
+  });
+
+  it("states that a later amendment does not keep the claim pending", () => {
+    const html = renderToStaticMarkup(<MethodologyView />);
+    expect(html).toContain("A later amendment does not keep the claim pending");
+    expect(html).toContain("The claim stays pending when the first filing is an amendment");
+    expect(html).not.toContain("an amendment, or a filing history that leaves doubt keeps the claim pending");
   });
 });
