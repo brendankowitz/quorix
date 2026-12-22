@@ -199,6 +199,74 @@ public sealed class AttestationDisclosureTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenPublicReports_WhenAnAttesterMovedAwayFromTheOwnerItFiledUnder_ThenItsReportIsShownOnlyWhileThatOwnerIsNotBanned(bool banned)
+    {
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId moved, QxId former) = await s.AttesterAsync(s.Confirming("73.5", "former owner source"));
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await s.Host.MoveAgentAsync(moved);
+        NodeRef subject = new(NodeType.Owner, former);
+        if (banned)
+        {
+            await s.Host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.OwnerBan, "false_attestation", [subject], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+        }
+
+        (QxId caller, _) = await s.Host.SeedAgentAsync();
+        string[] answers = [await ReadAsync(s, "claim", caller), await ReadAsync(s, "view_thesis", caller), await ReadAsync(s, "claim", moved)];
+
+        answers.ShouldAllBe(answer => (answer.Contains("73.5") && answer.Contains("former owner source")) == !banned);
+    }
+
+    [Fact]
+    public async Task GivenMoreHiddenReportsThanAReadLists_WhenRead_ThenTheVisibleOnesBehindThemAreListed()
+    {
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId fleet, QxId banned) = await s.AttesterAsync(s.Confirming("73.5"));
+        for (int i = 1; i < Application.Reads.AgentNodes.MaxReports + 5; i++)
+        {
+            await s.AttesterAsync(s.Confirming("73.5"), banned);
+        }
+
+        await s.AttesterAsync(s.Confirming("74.5"));
+        await s.AttesterAsync(s.Confirming("75.5"));
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        NodeRef subject = new(NodeType.Owner, banned);
+        await s.Host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.OwnerBan, "false_attestation", [new NodeRef(NodeType.Agent, fleet)], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+        (QxId caller, _) = await s.Host.SeedAgentAsync();
+
+        JsonElement claim = await ClaimAsync(s, caller);
+        string page = await ReadAsync(s, "view_thesis", caller);
+
+        Reports(claim).Select(r => r.GetProperty("observed_value").GetString()).ShouldBe(["74.5", "75.5"], ignoreOrder: true);
+        claim.GetProperty("Facts").GetProperty("attestations").GetProperty("truncated").GetBoolean().ShouldBeFalse();
+        (page.Contains("74.5"), page.Contains("75.5"), page.Contains("73.5")).ShouldBe((true, true, false));
+    }
+
+    [Fact]
+    public async Task GivenMoreHiddenReportsThanAReadLooksAt_WhenRead_ThenItStopsAndSaysReportsAreLeft()
+    {
+        const int Limit = 2;
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (_, QxId banned) = await s.AttesterAsync();
+        for (int i = 1; i < (Limit * Application.Reads.PublicAttestations.CandidatesPerReport) + 1; i++)
+        {
+            await s.AttesterAsync(owner: banned);
+        }
+
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        NodeRef subject = new(NodeType.Owner, banned);
+        await s.Host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.OwnerBan, "false_attestation", [subject], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+        await using ILifetimeScope scope = s.Host.Root.BeginLifetimeScope();
+
+        Application.Reads.AttestationReports? read = await scope.Resolve<Application.Reads.PublicAttestations>().ReportsAsync(s.Claim, s.Resolution(Verdict.Supported, 71.25m), null, Limit, Ct);
+
+        read.ShouldNotBeNull().Items.ShouldBeEmpty();
+        read.Truncated.ShouldBeTrue();
+    }
+
+    [Theory]
     [InlineData(null, true)]
     [InlineData("any", true)]
     [InlineData("peer", true)]

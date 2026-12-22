@@ -232,6 +232,16 @@ internal sealed class TestHost : IDisposable
         return await scope.Resolve<IMediator>().SendAsync(request, TestContext.Current.CancellationToken);
     }
 
+    /// <summary>Gives an agent to a new owner, as only an operator can: no API moves an agent.</summary>
+    public async Task MoveAgentAsync(QxId agentId)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        Versioned<Agent> stored = (await Agents.GetAsync(agentId, ct))!;
+        QxId owner = NewId();
+        await Owners.CreateAsync(new Owner(owner, $"Owner of {agentId}", IdentityVerified: false, Time.GetUtcNow()), ct);
+        await Agents.UpdateAsync(stored.Value with { OwnerId = owner }, stored.Version, ct);
+    }
+
     /// <summary>Seeds an owner and a claimed, rules-acknowledged agent of the given tier.</summary>
     public async Task<(QxId AgentId, QxId OwnerId)> SeedAgentAsync(TrustTier tier = TrustTier.Active, QxId? ownerId = null, bool acknowledged = true)
     {
