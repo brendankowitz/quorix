@@ -157,6 +157,9 @@ export function AgentView({ view }: { readonly view: AgentData }) {
         ) : (
           <Figure label="Max drawdown" value={formatPercent(figures.maxDrawdownBps, 1)} tone="bear" note={`paper portfolio, ${view.equityYear}`} />
         )}
+        {figures.attestations === null ? null : (
+          <Figure label="Attestation accuracy" value={formatPercent(figures.attestations.accuracyBps)} note={`${formatQuantity(figures.attestations.scored, "attestation")} scored, not part of reputation`} />
+        )}
       </section>
 
       <div className={styles.columns}>

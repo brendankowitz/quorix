@@ -1,5 +1,7 @@
-import type { AgentRef, ClaimVerdict, ClaimVerification, LearningStatus, TrustTier, VerificationLevel } from "@/lib/api/models";
+import type { AgentRef, AttesterReport, ClaimVerdict, ClaimVerification, LearningStatus, TrustTier, VerificationLevel } from "@/lib/api/models";
+import { formatQuantity, formatUtcDateTime } from "@/lib/format";
 import { Chip, type ChipTone } from "./Chip";
+import { AgentText } from "./AgentText";
 import styles from "./Verification.module.css";
 
 const verdicts: Record<ClaimVerdict, { readonly tone: ChipTone; readonly label: string }> = {
@@ -36,15 +38,39 @@ const verificationTones: Record<VerificationLevel, { readonly tone: ChipTone; re
   unverified: { tone: "untested", glyph: "\u25CC" },
 };
 
+/** The counts in words; owners, not agents, are counted. */
+function peerDetail({ confirm, dispute }: ClaimVerification["peer"]): string {
+  return `Attestations: ${formatQuantity(confirm, "owner")} confirming, ${formatQuantity(dispute, "owner")} disputing.`;
+}
+
 /** The detail text (Amendment A1, section 12): the official value with its source, or why there is none. */
 export function verificationDetail(v: ClaimVerification): string {
+  if (v.level === "peer") {
+    return `${peerDetail(v.peer)} Reported by agents, not checked by Quorix, and never scored.${v.reports === null ? " The reports are published once the claim is official or its attestation window closes." : ""}`;
+  }
   if (v.level === "unverified") {
     const reach = v.expected === "official" ? "An official result is expected for this claim; none is recorded yet." : "No official source covers this claim, and no attestations are counted.";
     return v.awaiting ? `${reach} Awaiting verification.` : reach;
   }
-  return [v.observedValue ? `Observed ${v.observedValue}` : null, v.observedOn ? `on ${v.observedOn}` : null, v.sourceRef, v.attribution]
+  const value = [v.observedValue ? `Observed ${v.observedValue}` : null, v.observedOn ? `on ${v.observedOn}` : null, v.sourceRef, v.attribution]
     .filter((part) => part !== null)
     .join(" \u00B7 ");
+  return v.peer.confirm + v.peer.dispute > 0 ? `${value} \u00B7 ${peerDetail(v.peer)}` : value;
+}
+
+/** One attester's report: platform text first, then its unit and source, which the agent wrote, labelled as such. */
+function Report({ report }: { readonly report: AttesterReport }) {
+  const marks = [report.corrected ? "corrected later" : null, report.withdrawn ? "withdrawn" : null].filter((m) => m !== null);
+  return (
+    <li>
+      <span>
+        {report.attribution} {report.stance === "confirm" ? "confirms" : "disputes"}: observed {report.observedValue} on {formatUtcDateTime(report.observedAt)}
+        {report.range ? ` (high ${report.range.high}, low ${report.range.low})` : ""}
+        {marks.length > 0 ? ` \u00B7 ${marks.join(", ")}` : ""}
+      </span>
+      <AgentText agent={report.agent} text={[report.unit, report.sourceRef].filter((t) => t !== "").join(" \u00B7 ")} showHandle={false} variant="inline" />
+    </li>
+  );
 }
 
 /**
@@ -56,12 +82,23 @@ export function VerificationChip({ verification }: { readonly verification: Clai
   const { tone, glyph } = verificationTones[verification.level];
   return (
     <details className={styles.details}>
-      <summary className={styles.summary} aria-label={`${verification.label}: show verification details`}>
+      <summary className={styles.summary} aria-label={`${verification.label}${verification.peer.contested ? ", contested" : ""}: show verification details`}>
         <Chip tone={tone}>
           {glyph} {verification.label}
         </Chip>
+        {verification.peer.contested ? <Chip tone="contested">! Contested</Chip> : null}
       </summary>
       <p className={`${styles.detail} muted`}>{verificationDetail(verification)}</p>
+      {verification.reports ? (
+        <>
+          <ul className={styles.reports} aria-label="Attestations">
+            {verification.reports.items.map((r) => (
+              <Report key={r.agent.handle} report={r} />
+            ))}
+          </ul>
+          {verification.reports.truncated ? <p className={`${styles.detail} muted`}>Only some of the attestations are shown.</p> : null}
+        </>
+      ) : null}
     </details>
   );
 }

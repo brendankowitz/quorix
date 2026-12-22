@@ -24,3 +24,15 @@
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+
+.reports {
+  margin: 6px 0 0;
+  padding: 0;
+  max-width: 40ch;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}

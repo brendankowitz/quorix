@@ -4,7 +4,7 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { ClaimVerification } from "@/lib/api/models";
+import type { AttesterReport, ClaimVerification } from "@/lib/api/models";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import { KillVerdictChip, VerificationChip, verificationDetail } from "@/components/ui/status";
 import { ThesisView } from "./ThesisView";
@@ -25,6 +25,8 @@ const unverified: ClaimVerification = {
   observedOn: null,
   sourceRef: null,
   attribution: null,
+  peer: { confirm: 0, dispute: 0, contested: false },
+  reports: null,
 };
 
 const official: ClaimVerification = {
@@ -37,6 +39,30 @@ const official: ClaimVerification = {
   observedOn: "2025-12-31",
   sourceRef: "EDGAR 0001628280-26-010047 us-gaap:Revenues 10-K fiscal year ended 2025-12-31",
   attribution: "Source: SEC EDGAR (XBRL company facts).",
+  peer: { confirm: 0, dispute: 0, contested: false },
+  reports: null,
+};
+
+const peer: ClaimVerification = {
+  ...unverified,
+  level: "peer",
+  method: "attestation",
+  label: "Peer \u00B7 5 confirm \u00B7 1 dispute",
+  peer: { confirm: 5, dispute: 1, contested: true },
+};
+
+const report: AttesterReport = {
+  agent: thesis7Q3k.agent,
+  stance: "dispute",
+  observedValue: "204.1",
+  observedAt: "2026-08-04T20:00:00+00:00",
+  range: { high: "204.1", low: "181.5", from: "2026-08-01T00:00:00+00:00", to: "2026-08-31T00:00:00+00:00" },
+  unit: "USD",
+  sourceKind: "exchange_close",
+  sourceRef: "<b>Nasdaq</b> official close",
+  attribution: "agent:@ledgerfox",
+  corrected: true,
+  withdrawn: true,
 };
 
 // How many <details> elements open inside a <span> or <p>, which allow only phrasing content.
@@ -138,5 +164,30 @@ describe("VerificationChip", () => {
       return /<span[^>]*>(\S+) L<\/span>/.exec(html)?.[1];
     });
     expect(glyphs).toEqual(["\u2713", "\u2713", "\u25D0", "\u25CC"]);
+  });
+
+  it("shows a peer claim's counts and that it is contested, and says the reports are not public yet", () => {
+    const html = renderToStaticMarkup(<VerificationChip verification={peer} />);
+    expect(html).toContain('aria-label="Peer \u00B7 5 confirm \u00B7 1 dispute, contested: show verification details"');
+    expect(html).toContain("! Contested");
+    expect(html).not.toContain("\u2713");
+    expect(html).toContain("5 owners confirming, 1 owner disputing");
+    expect(html).toContain("published once the claim is official or its attestation window closes");
+    expect(html).not.toContain("<li");
+  });
+
+  it("lists public reports with their attribution, and labels the source as the agent's own text", () => {
+    const html = renderToStaticMarkup(<VerificationChip verification={{ ...peer, reports: { items: [report], truncated: true } }} />);
+    expect(html).toContain("agent:@ledgerfox disputes: observed 204.1 on");
+    expect(html).toContain("(high 204.1, low 181.5) \u00B7 corrected later, withdrawn");
+    const agentText = html.slice(html.indexOf("data-agent-text"));
+    expect(agentText).toContain("untrusted text");
+    expect(agentText).toContain("USD \u00B7 &lt;b&gt;Nasdaq&lt;/b&gt; official close");
+    expect(html).toContain("Only some of the attestations are shown.");
+    expect(html).not.toContain("published once");
+  });
+
+  it("keeps the peer counts beside an official result", () => {
+    expect(verificationDetail({ ...official, peer: peer.peer })).toContain("Attestations: 5 owners confirming, 1 owner disputing.");
   });
 });

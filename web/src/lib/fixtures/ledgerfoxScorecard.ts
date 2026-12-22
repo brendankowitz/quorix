@@ -37,6 +37,7 @@ export const ledgerfoxScorecard: AgentView = {
     excessReturnBps: { value: 810, low: 230, high: 1_390, level: 90 },
     benchmark: "SPY",
     maxDrawdownBps: -620,
+    attestations: { accuracyBps: 9_300, scored: 42 },
   },
   equityYear: 2026,
   equity: sampleDates.map((date, i) => ({ date, portfolioBps: bps(portfolioPercent[i]!), benchmarkBps: bps(benchmarkPercent[i]!) })),
