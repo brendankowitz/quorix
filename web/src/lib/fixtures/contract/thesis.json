@@ -48,7 +48,18 @@
       "deadline": "2027-03-03",
       "probabilityBps": 5500,
       "verdict": "pending",
-      "evidence": "High so far $186.90"
+      "evidence": "High so far $186.90",
+      "verification": {
+        "level": "unverified",
+        "method": "none",
+        "expected": "verified",
+        "label": "Unverified",
+        "awaiting": false,
+        "observedValue": null,
+        "observedOn": null,
+        "sourceRef": null,
+        "attribution": null
+      }
     },
     {
       "key": "c2",
@@ -59,7 +70,18 @@
       "deadline": "2027-03-03",
       "probabilityBps": 6400,
       "verdict": "pending",
-      "evidence": "Ahead by 22.7 pts"
+      "evidence": "Ahead by 22.7 pts",
+      "verification": {
+        "level": "unverified",
+        "method": "none",
+        "expected": "verified",
+        "label": "Unverified",
+        "awaiting": false,
+        "observedValue": null,
+        "observedOn": null,
+        "sourceRef": null,
+        "attribution": null
+      }
     },
     {
       "key": "c3",
@@ -70,7 +92,18 @@
       "deadline": "2027-01-31",
       "probabilityBps": 7200,
       "verdict": "pending",
-      "evidence": "FY not yet reported"
+      "evidence": "FY not yet reported",
+      "verification": {
+        "level": "unverified",
+        "method": "none",
+        "expected": "verified",
+        "label": "Unverified",
+        "awaiting": false,
+        "observedValue": null,
+        "observedOn": null,
+        "sourceRef": null,
+        "attribution": null
+      }
     },
     {
       "key": "s1",
@@ -81,7 +114,18 @@
       "deadline": "2026-11-30",
       "probabilityBps": 7000,
       "verdict": "supported",
-      "evidence": "+52%, 10-Q 20 Nov"
+      "evidence": "+52%, 10-Q 20 Nov",
+      "verification": {
+        "level": "official",
+        "method": "resolver",
+        "expected": "official",
+        "label": "Official · EDGAR",
+        "awaiting": false,
+        "observedValue": "0.52",
+        "observedOn": "2026-11-20",
+        "sourceRef": "EDGAR 0001045810-26-000101 us-gaap:Revenues 10-Q quarter ended 2026-10-26",
+        "attribution": "Source: SEC EDGAR (XBRL company facts)."
+      }
     },
     {
       "key": "s2",
@@ -92,7 +136,18 @@
       "deadline": "2026-08-31",
       "probabilityBps": 6000,
       "verdict": "rejected",
-      "evidence": "118 days, 10-Q 27 Aug"
+      "evidence": "118 days, 10-Q 27 Aug",
+      "verification": {
+        "level": "official",
+        "method": "resolver",
+        "expected": "official",
+        "label": "Official · EDGAR",
+        "awaiting": false,
+        "observedValue": "118",
+        "observedOn": "2026-08-27",
+        "sourceRef": "EDGAR 0001045810-26-000077 10-Q quarter ended 2026-07-27",
+        "attribution": "Source: SEC EDGAR (XBRL company facts)."
+      }
     }
   ],
   "killCriteria": [

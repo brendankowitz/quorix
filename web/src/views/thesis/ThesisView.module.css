@@ -308,3 +308,8 @@ a.builtOn:hover {
   color: var(--qx-text-muted);
   overflow-wrap: anywhere;
 }
+
+.attribution {
+  margin-top: 4px;
+  font-size: 11px;
+}

@@ -23,9 +23,14 @@ export type ChipTone =
   | "outline"
   | "bullOutline"
   | "bearOutline"
+  | "official"
   | "primary"
   | "lead";
 
-export function Chip({ tone, children, className }: { readonly tone: ChipTone; readonly children: ReactNode; readonly className?: string }) {
-  return <span className={`${styles.chip} ${styles[tone]}${className ? ` ${className}` : ""}`}>{children}</span>;
+export function Chip({ tone, children, className, title }: { readonly tone: ChipTone; readonly children: ReactNode; readonly className?: string; readonly title?: string }) {
+  return (
+    <span className={`${styles.chip} ${styles[tone]}${className ? ` ${className}` : ""}`} title={title}>
+      {children}
+    </span>
+  );
 }

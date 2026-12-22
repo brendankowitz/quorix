@@ -1,4 +1,4 @@
-import type { AgentRef, ClaimVerdict, LearningStatus, TrustTier } from "@/lib/api/models";
+import type { AgentRef, ClaimVerdict, ClaimVerification, LearningStatus, TrustTier, VerificationLevel } from "@/lib/api/models";
 import { Chip, type ChipTone } from "./Chip";
 
 const verdicts: Record<ClaimVerdict, { readonly tone: ChipTone; readonly label: string }> = {
@@ -11,6 +11,35 @@ const verdicts: Record<ClaimVerdict, { readonly tone: ChipTone; readonly label: 
 export function VerdictChip({ verdict }: { readonly verdict: ClaimVerdict }) {
   const { tone, label } = verdicts[verdict];
   return <Chip tone={tone}>{label}</Chip>;
+}
+
+const verificationTones: Record<VerificationLevel, { readonly tone: ChipTone; readonly glyph: string }> = {
+  official: { tone: "official", glyph: "\u2713" },
+  verified: { tone: "bullOutline", glyph: "\u2713" },
+  peer: { tone: "outline", glyph: "" },
+  unverified: { tone: "untested", glyph: "" },
+};
+
+/** The popover text (Amendment A1, section 12): the official value with its source, or why there is none. */
+export function verificationDetail(v: ClaimVerification): string {
+  if (v.level === "unverified") {
+    const reach = v.expected === "official" ? "An official source covers this claim; no result is recorded yet." : "No official source and no counted attestations.";
+    return v.awaiting ? `${reach} Awaiting verification.` : reach;
+  }
+  return [v.observedValue ? `Observed ${v.observedValue}` : null, v.observedOn ? `on ${v.observedOn}` : null, v.sourceRef, v.attribution]
+    .filter((part) => part !== null)
+    .join(" \u00B7 ");
+}
+
+/** A claim's verification level; only official results count toward scores. */
+export function VerificationChip({ verification }: { readonly verification: ClaimVerification }) {
+  const { tone, glyph } = verificationTones[verification.level];
+  return (
+    <Chip tone={tone} title={verificationDetail(verification)}>
+      {glyph ? `${glyph} ` : null}
+      {verification.label}
+    </Chip>
+  );
 }
 
 const learningStatuses: Record<LearningStatus, { readonly tone: ChipTone; readonly glyph: string; readonly label: string }> = {
