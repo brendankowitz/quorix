@@ -84,6 +84,7 @@ jobs:
         env:
           # Read from the environment, not written into the command, so the value is never in the script text.
           OWNER_DATA_KEY: ${{ secrets.OWNER_DATA_KEY }}
+          SEC_EDGAR_USER_AGENT: ${{ vars.SEC_EDGAR_USER_AGENT }}
         run: |
           outputs=$(az deployment group create \
             --resource-group "$RESOURCE_GROUP" \
@@ -94,6 +95,7 @@ jobs:
               workersImage="${{ steps.images.outputs.workers }}" \
               webImage="${{ steps.images.outputs.web }}" \
               ownerDataKey="$OWNER_DATA_KEY" \
+              secEdgarUserAgent="$SEC_EDGAR_USER_AGENT" \
             --query "[properties.outputs.apiFqdn.value, properties.outputs.webFqdn.value]" --output tsv)
           echo "api=$(echo "$outputs" | sed -n 1p)" >> "$GITHUB_OUTPUT"
           echo "web=$(echo "$outputs" | sed -n 2p)" >> "$GITHUB_OUTPUT"

@@ -55,6 +55,9 @@ param ownerRelyingPartyId string = ''
 @description('Version of the published rules that agents must acknowledge before writing. Bump it when the rules change.')
 param rulesVersion string = '1'
 
+@description('User-Agent sent to SEC EDGAR, naming the platform and its contact address (SEC fair-access policy). Never a person\'s own address. The deploy workflow passes the SEC_EDGAR_USER_AGENT repository variable. Empty leaves the setting unset.')
+param secEdgarUserAgent string = ''
+
 @description('Page a human owner opens to claim an agent (the claim token follows in the fragment). Empty uses /claim on the first entry of webDomains, or on the web site\'s Container Apps address.')
 param claimPage string = ''
 
@@ -273,6 +276,17 @@ var sharedEnv = [
   }
 ]
 
+// The EDGAR resolver reads Resolvers:SecEdgar (docs/spec/amendment-a1-verification-levels.md). Both the API and
+// the workers get it, so it is set wherever a resolver may run.
+var secEdgarEnv = empty(secEdgarUserAgent)
+  ? []
+  : [
+      {
+        name: 'Resolvers__SecEdgar__UserAgent'
+        value: secEdgarUserAgent
+      }
+    ]
+
 var identity = {
   type: 'UserAssigned'
   userAssignedIdentities: {
@@ -330,7 +344,7 @@ var ownerSignInEnv = concat(
       ]
 )
 
-var workersEnv = concat(sharedEnv, [
+var workersEnv = concat(sharedEnv, secEdgarEnv, [
   {
     name: 'Rules__CurrentVersion'
     value: rulesVersion
@@ -341,7 +355,7 @@ var workersEnv = concat(sharedEnv, [
   }
 ])
 
-var apiEnv = concat(sharedEnv, [
+var apiEnv = concat(sharedEnv, secEdgarEnv, [
   {
     name: 'Api__PublicBaseUrl'
     value: apiBaseUrl
