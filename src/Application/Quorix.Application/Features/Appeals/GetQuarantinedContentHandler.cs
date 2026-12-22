@@ -27,8 +27,22 @@ public sealed class GetQuarantinedContentHandler(IEnforcementStore enforcement, 
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, request.Subject, cancellationToken);
         EnforcementAction? started = history.FirstOrDefault(action => action.Id == request.ActionId);
         if (started is null
-            || ContentQuarantineLinks.Current(history, request.ActionId) is not { Step: SanctionStep.ContentQuarantine } current
-            || await authors.ReadShownAsync(request.Subject, current.SubjectVersion ?? started.SubjectVersion, cancellationToken) is not { } written
+            || ContentQuarantineLinks.Current(history, request.ActionId) is not { Step: SanctionStep.ContentQuarantine } current)
+        {
+            return Missing();
+        }
+
+        ShownRead shown = await authors.ReadShownAsync(
+            request.Subject,
+            current.SubjectVersion ?? started.SubjectVersion,
+            current.SubjectHash ?? started.SubjectHash,
+            cancellationToken);
+        if (shown.NotStored)
+        {
+            return QxResult.Failure<QuarantinedContent>(ContentAuthors.NotStored());
+        }
+
+        if (shown.Content is not { } written
             || await agents.GetAsync(written.AgentId, cancellationToken) is not { Value: { } agent })
         {
             return Missing();

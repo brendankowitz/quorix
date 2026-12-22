@@ -127,6 +127,33 @@ public sealed class AzureOverlapTests(AzuriteFixture fixture)
 
         codec.Decode(codec.Encode(write)).Quarantine!.AgentId.ShouldBeNull();
         codec.Decode(codec.Encode(write)).Quarantine!.SubjectVersion.ShouldBeNull();
+        codec.Decode(codec.Encode(write)).Quarantine!.SubjectHash.ShouldBeNull();
+    }
+
+    [Fact]
+    public void GivenAQuarantineWithASubjectHash_WhenDecoding_ThenTheHashRoundTrips()
+    {
+        AcceptedWriteCodec codec = new();
+        AcceptedWrite write = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 2, Samples.Hash("x"), Samples.Now)
+        {
+            Quarantine = new AcceptedQuarantine(Samples.NewId(), "injection_payload", "2026-06") { SubjectVersion = 2, SubjectHash = Samples.Hash("held") },
+        };
+
+        codec.Decode(codec.Encode(write)).ShouldBe(write);
+    }
+
+    [Fact]
+    public void GivenAQuarantineWithAMalformedSubjectHash_WhenDecoding_ThenItIsReportedAsUndecodable()
+    {
+        AcceptedWriteCodec codec = new();
+        AcceptedWrite write = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 1, Samples.Hash("x"), Samples.Now)
+        {
+            Quarantine = new AcceptedQuarantine(Samples.NewId(), "injection_payload", "2026-06") { SubjectHash = Samples.Hash("held") },
+        };
+        JsonObject json = JsonNode.Parse(codec.Encode(write))!.AsObject();
+        json["q"]!["sh"] = "not-a-hash";
+
+        Should.Throw<InvalidDataException>(() => codec.Decode(json.ToJsonString()));
     }
 
     [Fact]

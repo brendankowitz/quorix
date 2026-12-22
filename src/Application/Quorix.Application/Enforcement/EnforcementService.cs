@@ -31,6 +31,7 @@ public sealed class EnforcementService(
     IOwnerStore owners,
     IThesisStore theses,
     IStrategyStore strategies,
+    ContentAuthors authors,
     IQxIdGenerator ids,
     RulesOptions rules,
     IVisibilityOutbox visibility,
@@ -114,6 +115,7 @@ public sealed class EnforcementService(
         {
             RulesVersion = fixedAs?.RulesVersion ?? rules.CurrentVersion,
             SubjectVersion = fixedAs is null ? await LatestVersionAsync(decision, cancellationToken) : fixedAs.SubjectVersion,
+            SubjectHash = fixedAs?.SubjectHash,
             PriorTier = priorTier == TrustTier.Banned ? null : priorTier,
             PriorAgentTiers = priorAgentTiers.ToImmutable(),
         };
@@ -171,6 +173,7 @@ public sealed class EnforcementService(
             && string.Equals(recorded.RulesVersion, fixedAs.RulesVersion, StringComparison.Ordinal)
             && recorded.StartsAt == fixedAs.DecidedAt
             && recorded.SubjectVersion == fixedAs.SubjectVersion
+            && recorded.SubjectHash == fixedAs.SubjectHash
             && recorded.EndsAt == (decision.Duration is { } duration ? fixedAs.DecidedAt + duration : null)
             && recorded.DecidedBy == decision.DecidedBy
             && recorded.Evidence.SequenceEqual(decision.Evidence)
@@ -336,6 +339,11 @@ public sealed class EnforcementService(
         if (await WithdrawnAsync(subject, actionId, current, cancellationToken))
         {
             return QxResult.Failure<EnforcementAction>(QxError.Conflict("This quarantine was withdrawn because its write did not land. It cannot be decided."));
+        }
+
+        if (await UnstoredWriteAsync(subject, actionId, current, cancellationToken))
+        {
+            return QxResult.Failure<EnforcementAction>(ContentAuthors.NotStored());
         }
 
         if (current.Appeal is AppealState.Overturned or AppealState.Upheld)
@@ -577,6 +585,30 @@ public sealed class EnforcementService(
             ? QxResult.Failure<EnforcementAction>(QxError.DataIntegrity(
                 $"The successor of enforcement action {current.Id} is reserved as {appended.Winner.Id}, but a different action is stored under that ID; operators must investigate."))
             : QxResult.Success(appended.Winner);
+    }
+
+    // A hash is recorded before the home write. Until that write lands, or after it loses, the stored
+    // text is not the quarantined write, so a decision must not be recorded against it.
+    private async Task<bool> UnstoredWriteAsync(NodeRef subject, QxId actionId, EnforcementAction current, CancellationToken cancellationToken)
+    {
+        if (current.Step != SanctionStep.ContentQuarantine)
+        {
+            return false;
+        }
+
+        ContentHash? hash = current.SubjectHash;
+        int? version = current.SubjectVersion;
+        if (hash is null || version is null)
+        {
+            IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
+            if (history.FirstOrDefault(action => action.Id == actionId) is { } started)
+            {
+                hash ??= started.SubjectHash;
+                version ??= started.SubjectVersion;
+            }
+        }
+
+        return hash is { } recorded && !await authors.HoldsWriteAsync(subject, version, recorded, cancellationToken);
     }
 
     private async Task<bool> WithdrawnAsync(NodeRef subject, QxId actionId, EnforcementAction current, CancellationToken cancellationToken)

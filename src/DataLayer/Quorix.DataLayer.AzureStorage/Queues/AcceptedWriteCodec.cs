@@ -44,6 +44,11 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
                     writer.WriteNumber("sv", subjectVersion);
                 }
 
+                if (quarantine.SubjectHash is { } subjectHash)
+                {
+                    writer.WriteString("sh", subjectHash.Value);
+                }
+
                 writer.WriteEndObject();
             }
 
@@ -82,7 +87,18 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
     {
         AgentId = ReadAgent(quarantine),
         SubjectVersion = quarantine.TryGetProperty("sv", out JsonElement subjectVersion) ? subjectVersion.GetInt32() : null,
+        SubjectHash = ReadHash(quarantine),
     };
+
+    private static ContentHash? ReadHash(JsonElement quarantine)
+    {
+        if (!quarantine.TryGetProperty("sh", out JsonElement hash) || hash.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        return ContentHash.TryParse(hash.GetString(), out ContentHash subjectHash) ? subjectHash : throw new FormatException("The quarantine hash is malformed.");
+    }
 
     private static QxId? ReadAgent(JsonElement quarantine)
     {

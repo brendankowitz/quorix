@@ -58,6 +58,7 @@ public sealed class WriteCommitter(
             {
                 AgentId = write.AuthorAgentId,
                 SubjectVersion = write.Node.Type is NodeType.Thesis or NodeType.Strategy ? write.Version : null,
+                SubjectHash = write.Hash,
             }
             : null;
         AcceptedWrite accepted = new(write.Node, write.Version, write.Hash, write.AcceptedAt) { Quarantine = quarantine };
@@ -115,7 +116,7 @@ public sealed class WriteCommitter(
         ArgumentNullException.ThrowIfNull(quarantine);
         QxResult<EnforcementAction> applied = await enforcement.ApplyAsync(
             new SanctionDecision(node, SanctionStep.ContentQuarantine, quarantine.ReasonCode, [node], DecisionMaker.Automated, [], SanctionPolicy.MaxQuarantine),
-            new FixedSanction(quarantine.ActionId, acceptedAt, quarantine.RulesVersion) { SubjectVersion = quarantine.SubjectVersion },
+            new FixedSanction(quarantine.ActionId, acceptedAt, quarantine.RulesVersion) { SubjectVersion = quarantine.SubjectVersion, SubjectHash = quarantine.SubjectHash },
             cancellationToken);
         if (applied.IsSuccess && quarantine.AgentId is { } agentId)
         {

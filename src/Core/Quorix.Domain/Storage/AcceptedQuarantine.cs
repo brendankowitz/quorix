@@ -22,6 +22,9 @@ public sealed record AcceptedQuarantine(QxId ActionId, string ReasonCode, string
     /// <summary>The thesis or strategy version this write quarantines. Null for an unversioned node or an older message.</summary>
     public int? SubjectVersion { get; init; }
 
+    /// <summary>The canonical hash of the quarantined write. Null on a message accepted before the hash was stored.</summary>
+    public ContentHash? SubjectHash { get; init; }
+
     /// <exception cref="ArgumentException">The reason code is null, empty or white space.</exception>
     public string ReasonCode { get; init => field = Checked(value, nameof(ReasonCode)); } = Checked(ReasonCode, nameof(ReasonCode));
 

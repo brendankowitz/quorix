@@ -171,6 +171,7 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
             Step = SanctionStep.OwnerBan,
             RulesVersion = "2026-06",
             SubjectVersion = 2,
+            SubjectHash = Samples.Hash("held"),
             PriorTier = TrustTier.Active,
             PriorAgentTiers = [new AgentPriorTier(Samples.NewId(), TrustTier.Trusted), new AgentPriorTier(Samples.NewId(), TrustTier.Probation)],
         };
@@ -181,6 +182,7 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
         WriteOutcome replay = await Storage.Enforcement.AppendAsync(action with { PriorAgentTiers = [.. action.PriorAgentTiers] }, Ct);
         WriteOutcome changed = await Storage.Enforcement.AppendAsync(action with { PriorAgentTiers = [action.PriorAgentTiers[0]] }, Ct);
         WriteOutcome changedVersion = await Storage.Enforcement.AppendAsync(action with { SubjectVersion = 3 }, Ct);
+        WriteOutcome changedHash = await Storage.Enforcement.AppendAsync(action with { SubjectHash = Samples.Hash("other") }, Ct);
         await Storage.Enforcement.AppendAsync(bare, Ct);
         List<EnforcementAction> listed = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListAsync(subject, 10, t, Ct));
 
@@ -189,6 +191,7 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
         replay.ShouldBe(WriteOutcome.AlreadyExists);
         changed.ShouldBe(WriteOutcome.Conflict);
         changedVersion.ShouldBe(WriteOutcome.Conflict);
+        changedHash.ShouldBe(WriteOutcome.Conflict);
         listed.Count.ShouldBe(2);
         listed[1].ShouldBeEquivalentJson(action);
         listed[1].PriorAgentTiers.ShouldBe(action.PriorAgentTiers);

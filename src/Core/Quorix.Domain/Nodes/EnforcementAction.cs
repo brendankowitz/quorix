@@ -48,6 +48,12 @@ public sealed record EnforcementAction(
     public int? SubjectVersion { get; init; }
 
     /// <summary>
+    /// The canonical hash of the write this content quarantine holds. Null for an action recorded before
+    /// the hash was stored, and for a sanction that is not an accepted write.
+    /// </summary>
+    public ContentHash? SubjectHash { get; init; }
+
+    /// <summary>
     /// For an agent ban, the agent's tier just before it; restored if the ban is overturned on appeal.
     /// Null for every other step.
     /// </summary>

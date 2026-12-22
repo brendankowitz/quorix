@@ -20,6 +20,9 @@ public sealed record FixedSanction(QxId ActionId, DateTimeOffset DecidedAt, stri
     /// <summary>The thesis or strategy version a content quarantine holds. Null for every other sanction.</summary>
     public int? SubjectVersion { get; init; }
 
+    /// <summary>The canonical hash of the quarantined write. Null when the sanction is not an accepted write, or the hash was not recorded.</summary>
+    public ContentHash? SubjectHash { get; init; }
+
     private static string Checked(string value)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(value, nameof(RulesVersion));
