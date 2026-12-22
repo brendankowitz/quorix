@@ -5,22 +5,24 @@ using Quorix.Domain.Nodes;
 
 namespace Quorix.Markets;
 
-/// <summary>Annual fundamentals (revenue, earnings per share and the like) from a licensed provider.</summary>
+/// <summary>Annual fundamentals (revenue, earnings per share and the like) from one registered source.</summary>
 public interface IFundamentalsSource
 {
-    /// <summary>True when the source can supply the metric.</summary>
+    /// <summary>The registered source, recorded with every official value it supplied.</summary>
+    DataSource Source { get; }
+
+    /// <summary>False when the source's flag is off; its claims then become <see cref="ResolutionOutcome.Unavailable"/>.</summary>
+    bool Enabled { get; }
+
+    /// <summary>True when the source can supply the metric (see <see cref="FundamentalsMetrics"/>).</summary>
     bool Supports(string metric);
 
     /// <summary>
-    /// The time through which all fiscal years ending by that time have been reported. Allow for the
-    /// reporting lag: a source that has not yet seen a year-end's filing must not report a watermark
-    /// at or after that year-end.
+    /// The metric for the latest fiscal year ending on or before <paramref name="deadline"/> (see
+    /// <see cref="FundamentalsRule.LatestFiscalYearEndingBy"/>), with the time through which every fiscal year ending by
+    /// then has been reported. Allow for the reporting lag: a source that has not yet seen a year-end's filing must not
+    /// report a watermark at or after that year-end. Null when the source does not cover the instrument at all (an
+    /// unknown company, or one that does not report in the source's taxonomy or currency).
     /// </summary>
-    Task<DateTimeOffset> GetDataCompleteThroughAsync(InstrumentRef instrument, CancellationToken cancellationToken);
-
-    /// <summary>
-    /// The metric for the latest fiscal year ending on or before <paramref name="deadline"/>, or null when
-    /// none is reported (see <see cref="FundamentalsRule.LatestFiscalYearEndingBy"/>).
-    /// </summary>
-    Task<FundamentalsPoint?> GetLatestFiscalYearAsync(InstrumentRef instrument, string metric, DateOnly deadline, CancellationToken cancellationToken);
+    Task<FundamentalsReading?> ReadAsync(InstrumentRef instrument, string metric, DateOnly deadline, CancellationToken cancellationToken);
 }

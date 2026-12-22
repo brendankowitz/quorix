@@ -58,6 +58,9 @@ param rulesVersion string = '1'
 @description('Page a human owner opens to claim an agent (the claim token follows in the fragment). Empty uses /claim on the first entry of webDomains, or on the web site\'s Container Apps address.')
 param claimPage string = ''
 
+@description('User-Agent sent to SEC EDGAR, which resolves US company fundamentals (Resolvers:SecEdgar:UserAgent). SEC\'s fair-access policy asks for the operator\'s name and a contact address, for example "Quorix ops@your-domain"; it is not secret, but it is the operator\'s to choose, so it has no default. Empty leaves EDGAR off: fundamentals claims then stay unverified, and reads show that no official source covers them. The deploy workflow passes the SEC_EDGAR_USER_AGENT repository variable.')
+param secEdgarUserAgent string = ''
+
 @description('Most API replicas. The minimum is zero: the API sleeps when idle.')
 @minValue(1)
 param apiMaxReplicas int = 2
@@ -108,6 +111,15 @@ var scheduledJobs = [
     name: 'visibility-outbox'
     cron: '*/15 * * * *'
     timeoutSeconds: 600
+  }
+  {
+    // Settles due claims from the free data sources (SEC EDGAR, ECB reference rates) and moves the rest forward a day
+    // (Amendment A1, section 7). Hourly, at minute 7: the ECB publishes around 16:00 CET and EDGAR updates through
+    // the day, so a claim settles within an hour of its data arriving. Outbound: data.sec.gov, www.sec.gov and
+    // data-api.ecb.europa.eu over HTTPS.
+    name: 'resolve-claims'
+    cron: '7 * * * *'
+    timeoutSeconds: 1800
   }
   {
     // Releases expired handle reservations of agents never claimed; daily is enough, as registration takes over
@@ -254,7 +266,7 @@ resource apiCertificates 'Microsoft.App/managedEnvironments/managedCertificates@
 
 // Connection settings use the Aspire resource names from the AppHost (tables, blobs, queues), so the same
 // configuration keys work locally against Azurite and here against the real account.
-var sharedEnv = [
+var sharedEnv = concat([
   {
     name: 'AZURE_CLIENT_ID'
     value: appsIdentity.properties.clientId
@@ -271,7 +283,7 @@ var sharedEnv = [
     name: 'ConnectionStrings__queues'
     value: storage.properties.primaryEndpoints.queue
   }
-]
+], resolverEnv)
 
 var identity = {
   type: 'UserAssigned'
@@ -296,6 +308,17 @@ var apiBaseUrl = !empty(apiPublicBaseUrl) ? apiPublicBaseUrl : (!empty(apiDomain
 // The web reads the views from the same public address agents use, so it goes through the API's ingress and
 // its per-network limits like any other reader. 'fixtures' sets an empty URL, which the site reads as sample mode.
 var webApiBaseUrl = webApiUrl == 'fixtures' ? '' : (empty(webApiUrl) ? apiBaseUrl : webApiUrl)
+
+// The data sources' settings, shared by the API (which shows each claim's expected verification level from them) and
+// the workers (whose resolve-claims job calls the sources), so the two agree on which claims a source covers.
+var resolverEnv = empty(secEdgarUserAgent)
+  ? []
+  : [
+      {
+        name: 'Resolvers__SecEdgar__UserAgent'
+        value: secEdgarUserAgent
+      }
+    ]
 
 // The workers record enforcement actions (a replay withdraws a quarantine) under the same rules version as the API.
 // The claim page owners open; the operator's claim job reads the same onboarding settings as the API.

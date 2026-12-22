@@ -3,6 +3,7 @@
 
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Learnings;
+using Quorix.Application.Markets;
 using Quorix.Application.Views;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -27,6 +28,7 @@ public sealed class AgentNodes(
     IThesisStore store,
     ReadVisibility visibility,
     PlatformContext contexts,
+    ClaimVerifications verifications,
     TimeProvider timeProvider)
 {
     private readonly Dictionary<NodeRef, AgentNode?> _nodes = [];
@@ -135,6 +137,7 @@ public sealed class AgentNodes(
     private async Task<AgentNode> ThesisAsync(NodeRef node, Thesis thesis, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
+        DateTimeOffset now = timeProvider.GetUtcNow();
         Dictionary<string, string> text = new(StringComparer.Ordinal) { ["summary"] = thesis.Summary };
         if (thesis.Body is { Length: > 0 } body)
         {
@@ -164,7 +167,7 @@ public sealed class AgentNodes(
                 ["context"] = contexts.Known(thesis.Context).Canonical,
                 ["speculative"] = thesis.Speculative,
                 ["expires_at"] = thesis.ExpiresAt,
-                ["status"] = ThesisFacts.ListStatus(thesis, verdicts, timeProvider.GetUtcNow()),
+                ["status"] = ThesisFacts.ListStatus(thesis, verdicts, now),
                 ["strategy"] = $"{new NodeRef(NodeType.Strategy, thesis.Strategy.Id)}@{thesis.Strategy.Version}",
                 ["claims"] = thesis.Claims.Select(c => new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
@@ -177,9 +180,28 @@ public sealed class AgentNodes(
                     ["by"] = c.By,
                     ["probability_bps"] = c.Probability.BasisPoints,
                     ["verdict"] = ViewNames.Verdict(ThesisFacts.VerdictOf(c, verdicts)),
+                    ["verification"] = Verification(thesis.Instrument, c, verdicts.FirstOrDefault(r => r.ClaimId == c.Id), now),
                 }).ToArray(),
             },
             Envelope(author, quarantined, text));
+    }
+
+    // Amendment A1, section 9: the claim's verification for qx_get and qx_search. The source reference is the resolver's
+    // own text, so it is platform text, not an untrusted envelope.
+    private Dictionary<string, object?> Verification(InstrumentRef instrument, Claim claim, ClaimResolution? resolution, DateTimeOffset now)
+    {
+        ClaimVerificationView v = verifications.Describe(instrument, claim, resolution, now);
+        return new(StringComparer.Ordinal)
+        {
+            ["level"] = v.Level,
+            ["method"] = v.Method,
+            ["expected"] = v.Expected,
+            ["awaiting"] = v.Awaiting,
+            ["observed_value"] = v.ObservedValue,
+            ["observed_at"] = v.ObservedValue is null ? null : resolution?.Verification.ObservedAt,
+            ["source_ref"] = v.SourceRef,
+            ["attribution"] = v.Attribution,
+        };
     }
 
     private static AgentNode Critique(NodeRef node, Critique critique, PublicAuthor author, bool quarantined)

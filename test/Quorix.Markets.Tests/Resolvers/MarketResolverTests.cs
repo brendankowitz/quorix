@@ -120,7 +120,7 @@ public sealed class MarketResolverTests
     public void GivenATouchFundamentalsClaimMetByAnEarlyYear_WhenTheWatermarkIsBeforeTheDeadline_ThenItStaysPending()
     {
         // Arrange: FY2025 revenue already meets "> 1000", but FY2026 has not been reported yet.
-        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source(), new Fixtures.StubFundamentals());
         PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
         DateTimeOffset deadline = resolver.DeadlineFor(new DateOnly(2026, 12, 31));
         Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.Touch, deadline);
@@ -303,7 +303,7 @@ public sealed class MarketResolverTests
     }
 
     [Fact]
-    public void GivenNoBenchmark_WhenAnExcessReturnClaimIsResolved_ThenItIsInconclusive()
+    public void GivenNoBenchmark_WhenAnExcessReturnClaimIsResolved_ThenNoSourceCoversItAndItStaysPendingAndUnverified()
     {
         MarketResolver resolver = new("FUT", ResolutionMode.DailyClose, SessionCalendar.RoundTheClock(), Source(), FixedBenchmark.None, null);
         PriceObservation entry = new(Fixtures.Utc(2026, 3, 9), Fixtures.P(100));
@@ -311,7 +311,9 @@ public sealed class MarketResolverTests
 
         ClaimResolution resolution = resolver.Resolve(Fixtures.Item(claim, InstrumentRef.Create("FUT", "ES"), entry), ResolutionData.Empty, AsOf);
 
-        resolution.Verdict.ShouldBe(Verdict.Inconclusive);
+        resolution.Verdict.ShouldBe(Verdict.Pending);
+        resolution.Verification.Level.ShouldBe(VerificationLevel.Unverified);
+        resolver.OfficialSourceFor(InstrumentRef.Create("FUT", "ES"), ClaimMetrics.ExcessReturn).ShouldBeNull();
         resolver.SupportsMetric(InstrumentRef.Create("FUT", "ES"), ClaimMetrics.ExcessReturn).ShouldBeFalse();
     }
 
@@ -332,7 +334,7 @@ public sealed class MarketResolverTests
     public void GivenAFundamentalsReading_WhenAClaimIsJudged_ThenTheFiscalYearEndingByTheDeadlineDecides()
     {
         // Arrange
-        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source());
+        UsEquityResolver resolver = new(UsEquityResolver.Nyse, Source(), new Fixtures.StubFundamentals());
         PriceObservation entry = new(Fixtures.Utc(2026, 3, 9, 20), Fixtures.P(100));
         DateTimeOffset deadline = resolver.DeadlineFor(new DateOnly(2026, 12, 31));
         Claim claim = Fixtures.MakeClaim("revenue", ComparisonOp.Gt, 1000, ClaimTest.At, deadline);
@@ -348,8 +350,12 @@ public sealed class MarketResolverTests
         // Assert
         latest.FiscalYearEnd.ShouldBe(new DateOnly(2026, 12, 31));
         reported.Verdict.ShouldBe(Verdict.Supported);
+        reported.Verification.Attribution.ShouldBe("stub-fundamentals");
+        reported.Verification.SourceRef.ShouldBe("NYSE:KO revenue fiscal year ended 2026-12-31");
         notYet.Verdict.ShouldBe(Verdict.Pending);
+        notYet.Verification.ShouldBe(ClaimVerification.Unverified);
         never.Verdict.ShouldBe(Verdict.Inconclusive);
+        never.Verification.Level.ShouldBe(VerificationLevel.Official);
     }
 
     [Fact]

@@ -7,54 +7,67 @@ using Quorix.Domain.Resolution;
 namespace Quorix.Markets;
 
 /// <summary>
-/// Resolves a batch of due claims. Groups by market, fetches each instrument's closes and watermark
-/// once for all its claims, then judges every claim with its market's resolver. Does no storage I/O: the
-/// caller loads the claims and persists the resolutions.
+/// Dispatches a batch of due claims to their resolvers (Amendment A1, section 7) and says, for each, whether it was
+/// <see cref="ResolutionOutcome.Resolved"/> officially, is <see cref="ResolutionOutcome.NotYetAvailable"/> from a
+/// source that covers it, or is <see cref="ResolutionOutcome.Unavailable"/> because no enabled source covers its
+/// instrument and metric. Groups by market and fetches each instrument's closes and watermark once for all its
+/// claims. Does no storage I/O: the caller loads the claims (with their stamped entries) and persists the outcomes.
 /// </summary>
 /// <remarks>
-/// A source that throws fails the whole call; the caller retries (queue delivery is at least once and
-/// resolutions are idempotent). Resolutions come back grouped by market, in input order within a market.
+/// A source that throws fails the whole call; the caller retries (queue delivery and jobs are at least once, and
+/// resolutions are idempotent). Outcomes come back grouped by market, in input order within a market. A claim whose
+/// stored deadline its market cannot map is a <see cref="ResolutionFailure"/>: the stored row is wrong, not the data.
 /// </remarks>
 public sealed class ClaimResolutionService(MarketRegistry registry)
 {
     public async Task<ResolutionBatch> ResolveAsync(IReadOnlyCollection<ClaimToResolve> claims, DateTimeOffset asOf, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claims);
-        List<ClaimResolution> resolutions = [];
+        List<ClaimOutcome> outcomes = [];
         List<ResolutionFailure> failures = [];
 
         foreach (IGrouping<string, ClaimToResolve> market in claims.GroupBy(c => c.Instrument.Market, StringComparer.Ordinal))
         {
             if (!registry.TryGet(market.Key, out IMarketResolver? resolver))
             {
-                failures.AddRange(market.Select(c => new ResolutionFailure(
-                    c.Claim.Id,
-                    $"Market '{market.Key}' has no resolver; register one for it before its claims fall due.")));
+                outcomes.AddRange(market.Select(c => ClaimOutcome.Unavailable(c.Claim.Id, c.Thesis, $"Market {market.Key} has no resolver.")));
                 continue;
             }
 
             // A claim whose deadline the market cannot map fails alone; the rest of the batch still resolves.
-            List<ClaimToResolve> valid = [];
+            List<ClaimToResolve> covered = [];
             foreach (ClaimToResolve item in market)
             {
                 try
                 {
                     resolver.DeadlineOf(item.Claim);
-                    valid.Add(item);
                 }
                 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
                 {
                     failures.Add(new ResolutionFailure(item.Claim.Id, ex.Message));
+                    continue;
+                }
+
+                if (resolver.OfficialSourceFor(item.Instrument, item.Claim.Metric) is null)
+                {
+                    outcomes.Add(ClaimOutcome.Unavailable(item.Claim.Id, item.Thesis, item.Claim.IsText
+                        ? "A text claim is decided by a jury, not a resolver."
+                        : $"No enabled source covers {item.Instrument} for this metric."));
+                }
+                else
+                {
+                    covered.Add(item);
                 }
             }
 
-            resolutions.AddRange(await ResolveMarketAsync(resolver, valid, asOf, cancellationToken));
+            outcomes.AddRange(await ResolveMarketAsync(resolver, covered, asOf, cancellationToken));
         }
 
-        return new ResolutionBatch(resolutions, failures);
+        return new ResolutionBatch(outcomes, failures);
     }
 
-    private static async Task<List<ClaimResolution>> ResolveMarketAsync(
+    // Every item here has an official source for its instrument and metric.
+    private static async Task<List<ClaimOutcome>> ResolveMarketAsync(
         IMarketResolver resolver,
         List<ClaimToResolve> items,
         DateTimeOffset asOf,
@@ -87,29 +100,43 @@ public sealed class ClaimResolutionService(MarketRegistry registry)
             series[instrument] = new PriceSeries(closes, watermark);
         }
 
-        Dictionary<(InstrumentRef, string, DateOnly), FundamentalsReading> readings = [];
-        List<ClaimResolution> resolutions = [];
+        Dictionary<(InstrumentRef, string, DateOnly), FundamentalsReading?> readings = [];
+        List<ClaimOutcome> outcomes = [];
         foreach (ClaimToResolve item in items)
         {
-            PriceSeries? prices = series.GetValueOrDefault(item.Instrument);
-            PriceSeries? benchmark = resolver.Benchmark.BenchmarkFor(item.Instrument) is { } b ? series.GetValueOrDefault(b) : null;
+            ResolutionNeeds needs = resolver.NeedsOf(item.Claim);
+            if (needs.HasFlag(ResolutionNeeds.Prices) && item.Entry is null)
+            {
+                outcomes.Add(ClaimOutcome.NotYetAvailable(item.Claim.Id, item.Thesis, "The entry reference is not stamped yet: the source has no close after acceptance."));
+                continue;
+            }
+
             FundamentalsReading? fundamentals = null;
-            if (item.Entry is not null && resolver.NeedsOf(item.Claim).HasFlag(ResolutionNeeds.Fundamentals) && resolver.Fundamentals?.Supports(item.Claim.Metric) == true)
+            if (needs.HasFlag(ResolutionNeeds.Fundamentals))
             {
                 DateOnly deadline = resolver.Calendar.LocalDate(resolver.DeadlineOf(item.Claim));
                 (InstrumentRef, string, DateOnly) key = (item.Instrument, item.Claim.Metric, deadline);
                 if (!readings.TryGetValue(key, out fundamentals))
                 {
-                    DateTimeOffset watermark = await resolver.Fundamentals.GetDataCompleteThroughAsync(item.Instrument, cancellationToken);
-                    FundamentalsPoint? point = await resolver.Fundamentals.GetLatestFiscalYearAsync(item.Instrument, item.Claim.Metric, deadline, cancellationToken);
-                    fundamentals = readings[key] = new FundamentalsReading(point, watermark);
+                    fundamentals = readings[key] = await resolver.Fundamentals!.ReadAsync(item.Instrument, item.Claim.Metric, deadline, cancellationToken);
+                }
+
+                if (fundamentals is null)
+                {
+                    outcomes.Add(ClaimOutcome.Unavailable(item.Claim.Id, item.Thesis, $"The fundamentals source does not cover {item.Instrument}."));
+                    continue;
                 }
             }
 
-            resolutions.Add(resolver.Resolve(item, new ResolutionData(prices, benchmark, fundamentals), asOf));
+            PriceSeries? prices = series.GetValueOrDefault(item.Instrument);
+            PriceSeries? benchmark = resolver.Benchmark.BenchmarkFor(item.Instrument) is { } b ? series.GetValueOrDefault(b) : null;
+            ClaimResolution resolution = resolver.Resolve(item, new ResolutionData(prices, benchmark, fundamentals), asOf);
+            outcomes.Add(resolution.Verdict == Verdict.Pending
+                ? ClaimOutcome.NotYetAvailable(item.Claim.Id, item.Thesis, "The source's data is not yet complete through the claim's deadline.")
+                : ClaimOutcome.Resolved(resolution));
         }
 
-        return resolutions;
+        return outcomes;
     }
 
     private static void Widen(Dictionary<InstrumentRef, (DateTimeOffset From, DateTimeOffset To)> windows, InstrumentRef instrument, DateTimeOffset from, DateTimeOffset to)

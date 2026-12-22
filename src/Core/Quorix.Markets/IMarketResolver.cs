@@ -20,8 +20,8 @@ public interface IMarketResolver
     ResolutionMode Mode { get; }
 
     /// <summary>
-    /// False when the market has no price source licensed for derived use. Its claims stay unscored: they
-    /// are never anything but pending.
+    /// True when the market has an enabled price source licensed for derived use, so its price, return and excess
+    /// return claims can be resolved officially. Fundamentals claims depend on <see cref="Fundamentals"/> instead.
     /// </summary>
     bool IsScored { get; }
 
@@ -32,8 +32,15 @@ public interface IMarketResolver
 
     IBenchmarkProvider Benchmark { get; }
 
-    /// <summary>The fundamentals source, or null; fundamentals claims then stay pending.</summary>
+    /// <summary>The fundamentals source, or null; fundamentals claims then have no official source.</summary>
     IFundamentalsSource? Fundamentals { get; }
+
+    /// <summary>
+    /// The enabled source that can resolve a claim on the instrument and metric officially, or null when none can
+    /// (A1 section 7: such a claim awaits other verification). Text claims have none: a jury decides them. A pure
+    /// check with no I/O, so the publish path can work out the expected verification level.
+    /// </summary>
+    DataSource? OfficialSourceFor(InstrumentRef instrument, string metric);
 
     /// <summary>True when the market can judge a claim on the metric (price, return, text, excess return with a benchmark, or a fundamentals metric the source supplies).</summary>
     bool SupportsMetric(InstrumentRef instrument, string metric);
@@ -71,8 +78,9 @@ public interface IMarketResolver
     ResolutionNeeds NeedsOf(Claim claim);
 
     /// <summary>
-    /// Judges a claim from the data. Pending until the data's watermark allows a verdict; text claims,
-    /// claims without an entry and claims in an unscored market are pending.
+    /// Judges a claim from the data. Pending (and unverified) until the data's watermark allows a verdict; text claims,
+    /// price claims without an entry and claims no enabled source covers are pending. A final verdict is official, with
+    /// the source's attribution id, a reference to the value read and when it was observed.
     /// <paramref name="asOf"/> is recorded as the resolution time and plays no part in the verdict.
     /// </summary>
     ClaimResolution Resolve(ClaimToResolve item, ResolutionData data, DateTimeOffset asOf);

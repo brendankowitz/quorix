@@ -60,4 +60,17 @@ internal static class Fixtures
 
         return [.. closes];
     }
+
+    /// <summary>An enabled fundamentals source for revenue that is never read: resolvers judge from the data they are handed.</summary>
+    public sealed class StubFundamentals : IFundamentalsSource
+    {
+        public DataSource Source { get; } = new("stub-fundamentals", "Stub", "Source: stub.");
+
+        public bool Enabled => true;
+
+        public bool Supports(string metric) => metric == "revenue";
+
+        public Task<FundamentalsReading?> ReadAsync(InstrumentRef instrument, string metric, DateOnly deadline, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("A resolver judges from the data it is handed.");
+    }
 }

@@ -54,14 +54,15 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
 
     /// <summary>
     /// Applies a stored final verdict to the track records only, as <see cref="ApplyAsync"/> does, for callers that
-    /// apply every verdict of a thesis and reconcile it once (the rebuild job). Safe to repeat; a pending verdict is
-    /// ignored.
+    /// apply every verdict of a thesis and reconcile it once (the rebuild job). Safe to repeat; a pending verdict, or one
+    /// at a verification level that is not scored, is ignored.
     /// </summary>
     /// <exception cref="ArgumentException">The thesis version or the claim is not stored.</exception>
     public async Task ApplyCountsAsync(ClaimResolution kept, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(kept);
-        if (kept.Verdict == Verdict.Pending)
+        // Only a scored verification level counts (A1 section 8): an unscored verdict leaves the track records alone.
+        if (kept.Verdict == Verdict.Pending || !kept.Verification.IsScored)
         {
             return;
         }
@@ -70,8 +71,8 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
             ?? throw new ArgumentException($"Thesis version {kept.Thesis} is not stored.", nameof(kept));
         Claim claim = version.Claims.FirstOrDefault(c => c.Id == kept.ClaimId)
             ?? throw new ArgumentException($"Claim {kept.ClaimId} is not part of {kept.Thesis}.", nameof(kept));
-        // Every verdict is a whole claim today; a later verification level that overrides it with another verdict or
-        // weight is applied the same way, and the store replaces the old contribution exactly.
+        // An official verdict is a whole claim; a later verification level that overrides it with another verdict or
+        // weight (a verified result at reduced weight) is applied the same way, and the store replaces the old contribution exactly.
         ClaimContribution contribution = ClaimContribution.Full(kept.Verdict, claim.Probability);
         await trackRecords.ApplyToAgentAsync(version.AgentId, kept.Thesis, kept.ClaimId, contribution, cancellationToken);
 

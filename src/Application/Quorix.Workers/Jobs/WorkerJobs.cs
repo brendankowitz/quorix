@@ -18,6 +18,9 @@ public static class WorkerJobs
     /// <summary>Queues the visibility walks still pending in the outbox after its grace period (scheduled).</summary>
     public const string VisibilityOutbox = "visibility-outbox";
 
+    /// <summary>Settles the claims due in every market from the free sources, or keeps them open for other verification (scheduled; see <see cref="ResolveDueClaims"/>).</summary>
+    public const string ResolveClaims = "resolve-claims";
+
     /// <summary>Releases the reservations of agents never claimed, or redeemed and never bound (scheduled).</summary>
     public const string UnclaimedAgents = "unclaimed-agents";
 
@@ -47,7 +50,7 @@ public static class WorkerJobs
 
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, ClaimAgent, Moderator];
+        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, ClaimAgent, Moderator];
 
     /// <summary>True for a job that mints IDs, so its process must lease an ID-generator instance first.</summary>
     public static bool MintsIds(string name) => name == ClaimAgent;
@@ -63,6 +66,7 @@ public static class WorkerJobs
         IRequest<QxResult<JobRun>>? request = (name, arguments) switch
         {
             (VisibilityOutbox, []) => new SweepVisibilityOutbox(),
+            (ResolveClaims, []) => new ResolveDueClaims(),
             (UnclaimedAgents, []) => new SweepUnclaimedAgents(),
             (VisibilityRebuild, []) => new RebuildVisibility(),
             (PublishingPause, []) => new SetPublishingPaused(Paused: true),

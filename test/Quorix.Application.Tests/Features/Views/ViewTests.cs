@@ -649,7 +649,7 @@ public sealed class ViewTests
         Thesis version = (await host.Theses.GetAsync(node.Id, 1, ct))!;
         for (int n = 2; n <= 30; n++)
         {
-            await host.RecordResolutionAsync(new ClaimResolution(version.Claims[0].Id, version.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+            await host.RecordResolutionAsync(new ClaimResolution(version.Claims[0].Id, version.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
             version = version with { Version = n, Claims = [version.Claims[0] with { Id = TestHost.NewId() }], PublishedAt = host.Time.GetUtcNow() };
             await host.Theses.PublishAsync(version, ContentHash.Of("{}"u8), ct);
         }
@@ -1186,7 +1186,7 @@ public sealed class ViewTests
         AgentView before = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
         foreach (Claim claim in thesis.Claims.Where(c => c.Kind != ClaimKind.Kill))
         {
-            await host.RecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
+            await host.RecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
         }
 
         AgentView after = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
@@ -1211,10 +1211,10 @@ public sealed class ViewTests
         Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
         host.Time.Advance(thesis.ExpiresAt - host.Time.GetUtcNow() + TimeSpan.FromDays(1));
         Claim claim = thesis.Claims.Single(c => c.Kind == ClaimKind.Claim);
-        await host.RecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
         if (kill != Verdict.Pending)
         {
-            await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, kill, host.Time.GetUtcNow(), null, null), ct);
+            await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, kill, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
         }
 
         Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
@@ -1243,8 +1243,8 @@ public sealed class ViewTests
         (QxId agentId, NodeRef node) = await PublishAsync(host, TestHost.MetricClaim(by), TestHost.MetricClaim(by) with { Kind = ClaimKind.Kill, Op = ComparisonOp.Lt });
         Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
         host.Time.Advance(TimeSpan.FromDays(31));
-        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims.Single(c => c.Kind == ClaimKind.Claim).Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
-        await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims.Single(c => c.Kind == ClaimKind.Claim).Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
         Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
         (QxId reader, _) = await host.SeedAgentAsync();
 
@@ -1314,7 +1314,7 @@ public sealed class ViewTests
             await host.Theses.PublishAsync(thesis, ContentHash.Of("{}"u8), ct);
             foreach (Claim decided in thesis.Claims)
             {
-                await host.RecordResolutionAsync(new ClaimResolution(decided.Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+                await host.RecordResolutionAsync(new ClaimResolution(decided.Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
             }
         }
 
@@ -1432,7 +1432,7 @@ public sealed class ViewTests
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         Thesis v1 = (await host.Theses.GetAsync(node.Id, 1, ct))!;
-        await host.RecordResolutionAsync(new ClaimResolution(v1.Claims[0].Id, v1.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(v1.Claims[0].Id, v1.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
         host.Time.Advance(TimeSpan.FromHours(1));
         Thesis v2 = v1 with { Version = 2, Claims = [v1.Claims[0] with { Id = TestHost.NewId() }], PublishedAt = host.Time.GetUtcNow() };
         await host.Theses.PublishAsync(v2, ContentHash.Of("{}"u8), ct);

@@ -57,7 +57,7 @@ public class MarketResolver : IMarketResolver
 
     public ResolutionMode Mode { get; }
 
-    public bool IsScored => PriceSource is { Licence.Derived: true };
+    public bool IsScored => PriceSource is { Enabled: true, Licence.Derived: true };
 
     public IMarketCalendar Calendar { get; }
 
@@ -77,6 +77,21 @@ public class MarketResolver : IMarketResolver
             _ => Fundamentals?.Supports(metric) == true,
         };
     }
+
+    public DataSource? OfficialSourceFor(InstrumentRef instrument, string metric)
+    {
+        ArgumentNullException.ThrowIfNull(metric);
+        return metric switch
+        {
+            ClaimMetrics.Text => null,
+            ClaimMetrics.Price or ClaimMetrics.Return => PricedBy(instrument),
+            ClaimMetrics.ExcessReturn => Benchmark.BenchmarkFor(instrument) is { } benchmark && PricedBy(benchmark) is not null ? PricedBy(instrument) : null,
+            _ => Fundamentals is { Enabled: true } source && source.Supports(metric) ? source.Source : null,
+        };
+    }
+
+    // The price source when it may resolve claims on the instrument: enabled, licensed for derived use, covering it.
+    private DataSource? PricedBy(InstrumentRef instrument) => IsScored && PriceSource!.Covers(instrument) ? PriceSource.Source : null;
 
     public DateTimeOffset DeadlineFor(DateOnly by) =>
         Mode == ResolutionMode.FixedUtc
@@ -114,13 +129,13 @@ public class MarketResolver : IMarketResolver
 
     public async Task<PriceObservation?> StampEntryAsync(InstrumentRef instrument, DateTimeOffset acceptedAt, CancellationToken cancellationToken)
     {
-        if (!IsScored || PriceSource is null)
+        if (PricedBy(instrument) is null)
         {
             return null;
         }
 
         DateTimeOffset mark = EntryMarkAfter(acceptedAt);
-        DateTimeOffset watermark = await PriceSource.GetDataCompleteThroughAsync(instrument, cancellationToken);
+        DateTimeOffset watermark = await PriceSource!.GetDataCompleteThroughAsync(instrument, cancellationToken);
         if (watermark < mark)
         {
             return null;
@@ -159,16 +174,12 @@ public class MarketResolver : IMarketResolver
     public ResolutionNeeds NeedsOf(Claim claim)
     {
         ArgumentNullException.ThrowIfNull(claim);
-        if (!IsScored || claim.IsText)
-        {
-            return ResolutionNeeds.None;
-        }
-
         return claim.Metric switch
         {
-            ClaimMetrics.Price or ClaimMetrics.Return => ResolutionNeeds.Prices,
-            ClaimMetrics.ExcessReturn => ResolutionNeeds.Prices | ResolutionNeeds.Benchmark,
-            _ => ResolutionNeeds.Fundamentals,
+            ClaimMetrics.Text => ResolutionNeeds.None,
+            ClaimMetrics.Price or ClaimMetrics.Return => IsScored ? ResolutionNeeds.Prices : ResolutionNeeds.None,
+            ClaimMetrics.ExcessReturn => IsScored ? ResolutionNeeds.Prices | ResolutionNeeds.Benchmark : ResolutionNeeds.None,
+            _ => Fundamentals is { Enabled: true } source && source.Supports(claim.Metric) ? ResolutionNeeds.Fundamentals : ResolutionNeeds.None,
         };
     }
 
@@ -177,56 +188,71 @@ public class MarketResolver : IMarketResolver
         ArgumentNullException.ThrowIfNull(item);
         ArgumentNullException.ThrowIfNull(data);
         Claim claim = item.Claim with { By = DeadlineOf(item.Claim) };
-        (Verdict verdict, MetricValue? observed) = Judge(claim, item.Instrument, item.Entry, data);
-        return new ClaimResolution(claim.Id, item.Thesis, verdict, asOf, item.Entry?.Close, observed);
+        Judgement judged = Judge(claim, item.Instrument, item.Entry, data);
+        ClaimVerification verification = judged.Verdict == Verdict.Pending || judged.Source is null
+            ? ClaimVerification.Unverified
+            : ClaimVerification.ByResolver(judged.Source.Id, judged.Reference, judged.Observed?.At);
+        Verdict verdict = verification.Level == VerificationLevel.Official ? judged.Verdict : Verdict.Pending;
+        return new ClaimResolution(claim.Id, item.Thesis, verdict, asOf, item.Entry?.Close, verdict == Verdict.Pending ? null : judged.Observed?.Value, verification);
     }
 
-    private (Verdict Verdict, MetricValue? Observed) Judge(Claim claim, InstrumentRef instrument, PriceObservation? entry, ResolutionData data)
+    // A verdict with the observation it rests on, the source that supplied the data and platform text naming the value.
+    private sealed record Judgement(Verdict Verdict, MetricObservation? Observed, DataSource? Source, string Reference)
     {
-        if (!IsScored || claim.IsText || entry is not { } stamped)
+        public static Judgement Pending { get; } = new(Verdict.Pending, null, null, string.Empty);
+    }
+
+    private Judgement Judge(Claim claim, InstrumentRef instrument, PriceObservation? entry, ResolutionData data)
+    {
+        if (claim.IsText || OfficialSourceFor(instrument, claim.Metric) is not { } source)
         {
-            return (Verdict.Pending, null);
+            return Judgement.Pending;
         }
 
         switch (claim.Metric)
         {
             case ClaimMetrics.Price or ClaimMetrics.Return:
-                if (data.Prices is null)
+                if (data.Prices is null || entry is not { } stamped)
                 {
-                    return (Verdict.Pending, null);
+                    return Judgement.Pending;
                 }
 
                 PriceObservation[] closes = [.. data.Prices.Closes.Where(c => c.At >= stamped.At)];
                 Verdict byCloses = ClaimEvaluator.Evaluate(claim, stamped.Close, closes, data.Prices.CompleteThrough);
                 MetricObservation[] series = [.. closes.Select(c => new MetricObservation(c.At, claim.Metric == ClaimMetrics.Price ? c.Close.AsMetric() : new MetricValue(ReturnMicros(stamped.Close, c.Close))))];
-                return (byCloses, Observed(claim, byCloses, series));
+                MetricObservation? observed = Observed(claim, byCloses, series);
+                return new Judgement(byCloses, observed, source, PriceReference(instrument, null, stamped, observed));
 
             case ClaimMetrics.ExcessReturn:
-                if (Benchmark.BenchmarkFor(instrument) is null)
+                if (data.Prices is null || data.Benchmark is null || entry is not { } start || Benchmark.BenchmarkFor(instrument) is not { } benchmark)
                 {
-                    return (Verdict.Inconclusive, null);
+                    return Judgement.Pending;
                 }
 
-                if (data.Prices is null || data.Benchmark is null)
-                {
-                    return (Verdict.Pending, null);
-                }
-
-                MetricObservation[] excess = ExcessSeries(stamped, data.Prices, data.Benchmark);
+                MetricObservation[] excess = ExcessSeries(start, data.Prices, data.Benchmark);
                 DateTimeOffset watermark = data.Prices.CompleteThrough < data.Benchmark.CompleteThrough ? data.Prices.CompleteThrough : data.Benchmark.CompleteThrough;
                 Verdict byExcess = ClaimEvaluator.Evaluate(claim, excess, watermark);
-                return (byExcess, Observed(claim, byExcess, excess));
+                MetricObservation? beat = Observed(claim, byExcess, excess);
+                return new Judgement(byExcess, beat, source, PriceReference(instrument, benchmark, start, beat));
 
             default:
-                return JudgeFundamentals(claim, data.Fundamentals);
+                return JudgeFundamentals(claim, instrument, data.Fundamentals, source);
         }
     }
 
-    private static (Verdict Verdict, MetricValue? Observed) JudgeFundamentals(Claim claim, FundamentalsReading? reading)
+    // "NYSE:KO close 2026-03-09 to 2026-03-20", local session dates; the benchmark is named for an excess return.
+    private string PriceReference(InstrumentRef instrument, InstrumentRef? benchmark, PriceObservation entry, MetricObservation? observed)
+    {
+        string against = benchmark is { } b ? $" vs {b}" : string.Empty;
+        string to = observed is { } o ? $" to {Calendar.LocalDate(o.At):yyyy-MM-dd}" : string.Empty;
+        return $"{instrument}{against} close {Calendar.LocalDate(entry.At):yyyy-MM-dd}{to}";
+    }
+
+    private static Judgement JudgeFundamentals(Claim claim, InstrumentRef instrument, FundamentalsReading? reading, DataSource source)
     {
         if (reading is null)
         {
-            return (Verdict.Pending, null);
+            return Judgement.Pending;
         }
 
         MetricObservation[] series = reading.Point is { } point
@@ -236,7 +262,10 @@ public class MarketResolver : IMarketResolver
         // gets no early verdict from an earlier year: judge by the at rule whatever the claim's test.
         Claim atClaim = claim with { Test = ClaimTest.At };
         Verdict verdict = ClaimEvaluator.Evaluate(atClaim, series, reading.CompleteThrough);
-        return (verdict, Observed(atClaim, verdict, series));
+        string reference = reading.Point is { } read
+            ? read.Reference ?? $"{instrument} {claim.Metric} fiscal year ended {read.FiscalYearEnd:yyyy-MM-dd}"
+            : $"{instrument} {claim.Metric}: no fiscal year reported by the deadline";
+        return new Judgement(verdict, Observed(atClaim, verdict, series), source, reference);
     }
 
     // The instrument's return minus the benchmark's, on closes both have, from the entry onward.
@@ -276,8 +305,8 @@ public class MarketResolver : IMarketResolver
     private static long Clamp(Int128 value) =>
         value > long.MaxValue ? long.MaxValue : value < long.MinValue ? long.MinValue : (long)value;
 
-    // The value that decided the claim: for a supported touch the first observation that met it, otherwise the last one by the deadline.
-    private static MetricValue? Observed(Claim claim, Verdict verdict, IReadOnlyList<MetricObservation> series)
+    // The observation that decided the claim: for a supported touch the first that met it, otherwise the last one by the deadline.
+    private static MetricObservation? Observed(Claim claim, Verdict verdict, IReadOnlyList<MetricObservation> series)
     {
         if (verdict is Verdict.Pending or Verdict.Inconclusive)
         {
@@ -297,11 +326,11 @@ public class MarketResolver : IMarketResolver
             {
                 if (condition.IsMetBy(o.Value))
                 {
-                    return o.Value;
+                    return o;
                 }
             }
         }
 
-        return byDeadline[^1].Value;
+        return byDeadline[^1];
     }
 }

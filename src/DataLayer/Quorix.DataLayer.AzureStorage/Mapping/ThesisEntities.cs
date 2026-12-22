@@ -122,6 +122,11 @@ internal static class ThesisEntities
             ["at"] = Values.Ticks(r.ResolvedAt),
             ["er"] = r.EntryReference?.Micros,
             ["ob"] = r.Observed?.Micros,
+            ["vl"] = (int)r.Verification.Level,
+            ["vm"] = (int)r.Verification.Method,
+            ["va"] = r.Verification.Attribution,
+            ["vr"] = r.Verification.SourceRef,
+            ["vo"] = r.Verification.ObservedAt is { } observedAt ? Values.Ticks(observedAt) : null,
         }.Pruned();
 
     public static ClaimResolution ToResolution(TableEntity e, VersionRef thesis) => new(
@@ -130,5 +135,25 @@ internal static class ThesisEntities
         Values.Enum<Verdict>(e, "vd"),
         Values.Time(e, "at"),
         e.GetInt64("er") is { } entry ? new Price(entry) : null,
-        e.GetInt64("ob") is { } observed ? new MetricValue(observed) : null);
+        e.GetInt64("ob") is { } observed ? new MetricValue(observed) : null,
+        Verification(e));
+
+    // A1 section 9 lists these properties on the claim row; they are kept on the verdict row instead, because today
+    // only an official result is recorded and it is the verdict: one insert-only row holds both, written atomically.
+    private static ClaimVerification Verification(TableEntity e)
+    {
+        try
+        {
+            return ClaimVerification.Restore(
+                Values.Enum<VerificationLevel>(e, "vl"),
+                Values.Enum<VerificationMethod>(e, "vm"),
+                e.GetString("va"),
+                e.GetString("vr"),
+                Values.OptionalTime(e, "vo"));
+        }
+        catch (ArgumentException)
+        {
+            throw Values.Malformed(e, "vl");
+        }
+    }
 }

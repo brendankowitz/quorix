@@ -1,0 +1,70 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Units;
+using Quorix.Markets;
+
+namespace Quorix.DataLayer.MarketData.Tests;
+
+/// <summary>
+/// The production markets end to end over recorded responses (Amendment A1, section 7): each claim goes to the source
+/// that covers it and comes back official with its attribution, or is unavailable when no free source covers it.
+/// </summary>
+public sealed class MarketResolversTests
+{
+    private static readonly DateTimeOffset AsOf = new(2026, 12, 22, 0, 0, 0, TimeSpan.Zero);
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task GivenTheDefaultMarkets_WhenClaimsAreDispatched_ThenFundamentalsAndEuroRatesAreOfficialAndUsPricesAndCryptoAreUnavailable()
+    {
+        // Arrange
+        FakeHttp http = new FakeHttp()
+            .ServeFixture("/files/company_tickers.json", "company_tickers.json")
+            .ServeFixture("/api/xbrl/companyfacts/CIK0000021344.json", "companyfacts-CIK0000021344.json")
+            .ServeFixture("/service/data/EXR/D.USD.EUR.SP00.A", "ecb-exr-usd.csv");
+        MarketRegistry registry = new(MarketResolvers.Create(Options(), TimeProvider.System, http.Client()));
+        ClaimResolutionService service = new(registry);
+        IMarketResolver nyse = Market(registry, "NYSE");
+        IMarketResolver ecb = Market(registry, "ECB");
+        InstrumentRef ko = InstrumentRef.Create("NYSE", "KO");
+        InstrumentRef eurUsd = InstrumentRef.Create("ECB", "EUR-USD");
+        Claim revenue = Claim("revenue", ComparisonOp.Gt, 47_000_000_000m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 31)));
+        Claim rate = Claim(ClaimMetrics.Price, ComparisonOp.Ge, 1.17m, ClaimTest.At, ecb.DeadlineFor(new DateOnly(2026, 1, 6)));
+        Claim usPrice = Claim(ClaimMetrics.Price, ComparisonOp.Gt, 50m, ClaimTest.At, nyse.DeadlineFor(new DateOnly(2026, 3, 13)));
+        PriceObservation rateEntry = new(new DateTimeOffset(2026, 1, 2, 13, 10, 0, TimeSpan.Zero), Price.FromDecimal(1.1721m));
+
+        // Act
+        ResolutionBatch batch = await service.ResolveAsync(
+            [new ClaimToResolve(revenue, Thesis(), ko, null), new ClaimToResolve(rate, Thesis(), eurUsd, rateEntry), new ClaimToResolve(usPrice, Thesis(), ko, null)],
+            AsOf,
+            Ct);
+
+        // Assert
+        batch.Failures.ShouldBeEmpty();
+        ClaimResolution byEdgar = batch.Outcomes.Single(o => o.ClaimId == revenue.Id).Resolution.ShouldNotBeNull();
+        byEdgar.Verdict.ShouldBe(Verdict.Supported);
+        byEdgar.Verification.ShouldBe(ClaimVerification.ByResolver("sec-edgar", "EDGAR 0001628280-26-010047 us-gaap:Revenues 10-K fiscal year ended 2025-12-31", new DateTimeOffset(2025, 12, 31, 0, 0, 0, TimeSpan.Zero)));
+        ClaimResolution byEcb = batch.Outcomes.Single(o => o.ClaimId == rate.Id).Resolution.ShouldNotBeNull();
+        byEcb.Verdict.ShouldBe(Verdict.Supported, "the 6 January fixing was 1.1707");
+        byEcb.Verification.Attribution.ShouldBe("ecb-fx");
+        byEcb.Verification.ObservedAt.ShouldBe(new DateTimeOffset(2026, 1, 6, 13, 10, 0, TimeSpan.Zero));
+        batch.Outcomes.Single(o => o.ClaimId == usPrice.Id).Outcome.ShouldBe(ResolutionOutcome.Unavailable);
+        Market(registry, "CRYPTO").OfficialSourceFor(InstrumentRef.Create("CRYPTO", "BTC-USD"), ClaimMetrics.Price).ShouldBeNull();
+    }
+
+    private static IMarketResolver Market(MarketRegistry registry, string code) =>
+        registry.TryGet(code, out IMarketResolver? resolver) ? resolver : throw new InvalidOperationException($"No market {code}.");
+
+    private static MarketDataOptions Options() => new() { SecEdgar = new SecEdgarOptions { UserAgent = "Quorix-Test/1.0", MaxRequestsPerSecond = 1000 } };
+
+    private static VersionRef Thesis() => new(QxId.Create(new DateTimeOffset(2025, 12, 1, 0, 0, 0, TimeSpan.Zero), 1, 1), 1);
+
+    private static Claim Claim(string metric, ComparisonOp op, decimal target, ClaimTest test, DateTimeOffset by) =>
+        new(QxId.Create(new DateTimeOffset(2025, 12, 1, 0, 0, 0, TimeSpan.Zero), 0, Interlocked.Increment(ref _sequence)), ClaimKind.Claim, metric, op, MetricValue.FromDecimal(target), test, by, new Probability(6000), Text: null);
+
+    private static int _sequence;
+}

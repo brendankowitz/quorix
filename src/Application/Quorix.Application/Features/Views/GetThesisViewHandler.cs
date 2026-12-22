@@ -4,6 +4,7 @@
 using System.Globalization;
 using Medino;
 using Quorix.Application.Learnings;
+using Quorix.Application.Markets;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
@@ -31,6 +32,7 @@ public sealed class GetThesisViewHandler(
     InstrumentDirectory directory,
     PlatformContext contexts,
     MarketPrices prices,
+    ClaimVerifications verifications,
     ReadVisibility visibility,
     TimeProvider timeProvider) : IRequestHandler<GetThesisView, QxResult<ThesisView>>
 {
@@ -79,7 +81,8 @@ public sealed class GetThesisViewHandler(
                 ThesisFacts.Date(ThesisFacts.DeadlineDate(claim)),
                 claim.Probability.BasisPoints,
                 ViewNames.Verdict(verdict?.Verdict ?? Verdict.Pending),
-                Observation(claim, verdict, prices.CanDisplay(thesis.Instrument.Market))));
+                Observation(claim, verdict, prices.CanDisplay(thesis.Instrument.Market)),
+                verifications.Describe(thesis.Instrument, claim, verdict, now)));
         }
 
         int killKeys = 0;
