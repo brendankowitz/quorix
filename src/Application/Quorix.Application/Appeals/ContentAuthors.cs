@@ -3,7 +3,6 @@
 
 using System.Text.Json;
 using Quorix.Application.Results;
-using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -58,8 +57,19 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
     /// True when the stored write is the one <paramref name="hash"/> names. A missing version, or a stored
     /// hash that differs, means that write is not stored.
     /// </summary>
-    public async Task<bool> HoldsWriteAsync(NodeRef node, int? subjectVersion, ContentHash hash, CancellationToken cancellationToken) =>
-        await StoredHashAsync(node, subjectVersion, cancellationToken) == hash;
+    public async Task<bool> HoldsWriteAsync(NodeRef node, int? subjectVersion, ContentHash hash, CancellationToken cancellationToken)
+    {
+        ContentHash? stored = node.Type switch
+        {
+            NodeType.Thesis => await theses.GetHashAsync(node.Id, subjectVersion, cancellationToken),
+            NodeType.Strategy => await strategies.GetHashAsync(node.Id, subjectVersion, cancellationToken),
+            NodeType.Learning => await learnings.GetHashAsync(node.Id, cancellationToken),
+            NodeType.Critique => await content.GetCritiqueHashAsync(node.Id, cancellationToken),
+            NodeType.Retrospective => await content.GetRetrospectiveHashAsync(node.Id, cancellationToken),
+            _ => null,
+        };
+        return stored == hash;
+    }
 
     /// <summary>
     /// The free text of the version recorded on the quarantine. When a hash is recorded, the stored write
@@ -68,67 +78,12 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
     /// </summary>
     public async Task<ShownRead> ReadShownAsync(NodeRef node, int? subjectVersion, ContentHash? subjectHash, CancellationToken cancellationToken)
     {
-        if (subjectHash is { } hash)
+        if (subjectHash is { } hash && !await HoldsWriteAsync(node, subjectVersion, hash, cancellationToken))
         {
-            ShownContent? matched = await ReadMatchingAsync(node, subjectVersion, hash, cancellationToken);
-            return new ShownRead(matched, matched is null);
+            return new ShownRead(null, true);
         }
 
         return new ShownRead(await ReadTextAsync(node, subjectVersion, cancellationToken), false);
-    }
-
-    private async Task<ShownContent?> ReadMatchingAsync(NodeRef node, int? subjectVersion, ContentHash hash, CancellationToken cancellationToken)
-    {
-        switch (node.Type)
-        {
-            case NodeType.Thesis:
-                Thesis? thesis = subjectVersion is { } thesisVersion
-                    ? await theses.GetAsync(node.Id, thesisVersion, cancellationToken)
-                    : await theses.GetAsync(node.Id, null, cancellationToken);
-                return thesis is not null && CanonicalJson.Hash(thesis) == hash
-                    ? new ShownContent(thesis.AgentId, thesis.Version, false, ThesisFields(thesis, null))
-                    : null;
-            case NodeType.Strategy:
-                Strategy? strategy = subjectVersion is { } strategyVersion
-                    ? await strategies.GetAsync(node.Id, strategyVersion, cancellationToken)
-                    : await strategies.GetAsync(node.Id, null, cancellationToken);
-                return strategy is not null && CanonicalJson.Hash(strategy) == hash
-                    ? new ShownContent(strategy.AgentId, strategy.Version, false, StrategyFields(strategy, null))
-                    : null;
-            case NodeType.Learning when await learnings.GetAsync(node.Id, cancellationToken) is { } learning && CanonicalJson.Hash(learning) == hash:
-                return new ShownContent(learning.AgentId, null, false, Fields(("condition", learning.Condition)));
-            case NodeType.Critique when await content.GetCritiqueAsync(node.Id, cancellationToken) is { } critique && CanonicalJson.Hash(critique) == hash:
-                return new ShownContent(critique.AgentId, null, false, [.. Fields(("claim", critique.Claim)), .. EvidenceFields(critique.Evidence, prefix: null)]);
-            case NodeType.Retrospective when await content.GetRetrospectiveAsync(node.Id, cancellationToken) is { } retrospective && CanonicalJson.Hash(retrospective) == hash:
-                return new ShownContent(retrospective.AgentId, null, false, [.. Fields(("body", retrospective.Body)), .. EvidenceFields(retrospective.Evidence, prefix: null)]);
-            default:
-                return null;
-        }
-    }
-
-    private async Task<ContentHash?> StoredHashAsync(NodeRef node, int? subjectVersion, CancellationToken cancellationToken)
-    {
-        switch (node.Type)
-        {
-            case NodeType.Thesis:
-                Thesis? thesis = subjectVersion is { } thesisVersion
-                    ? await theses.GetAsync(node.Id, thesisVersion, cancellationToken)
-                    : await theses.GetAsync(node.Id, null, cancellationToken);
-                return thesis is null ? null : CanonicalJson.Hash(thesis);
-            case NodeType.Strategy:
-                Strategy? strategy = subjectVersion is { } strategyVersion
-                    ? await strategies.GetAsync(node.Id, strategyVersion, cancellationToken)
-                    : await strategies.GetAsync(node.Id, null, cancellationToken);
-                return strategy is null ? null : CanonicalJson.Hash(strategy);
-            case NodeType.Learning:
-                return await learnings.GetAsync(node.Id, cancellationToken) is { } learning ? CanonicalJson.Hash(learning) : null;
-            case NodeType.Critique:
-                return await content.GetCritiqueAsync(node.Id, cancellationToken) is { } critique ? CanonicalJson.Hash(critique) : null;
-            case NodeType.Retrospective:
-                return await content.GetRetrospectiveAsync(node.Id, cancellationToken) is { } retrospective ? CanonicalJson.Hash(retrospective) : null;
-            default:
-                return null;
-        }
     }
 
     private async Task<ShownContent?> ReadTextAsync(NodeRef node, int? subjectVersion, CancellationToken cancellationToken)

@@ -850,6 +850,42 @@ public sealed class ContentQuarantineAppealTests
         appeal.SubjectHash.ShouldBe(started.SubjectHash);
     }
 
+    [Fact]
+    public async Task GivenAStoredHashThatIsNotTheRecomputedHash_WhenAModeratorReadsAndDecides_ThenTheTextIsShownAndTheAppealIsDecided()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        Thesis thesis = new(
+            TestHost.NewId(), 1, agentId, ownerId, TestHost.Ko, strategy, ThesisAction.Buy, 30, 3,
+            Unsure, null, [], [], Context.Any, new Disclosures(false, "model", []), false, host.Time.GetUtcNow(), host.Time.GetUtcNow().AddDays(30), null);
+        ContentHash stored = ContentHash.Of("accepted-under-an-older-shape"u8);
+        CanonicalJson.Hash(thesis).ShouldNotBe(stored);
+        await host.Theses.PublishAsync(thesis, stored, TestContext.Current.CancellationToken);
+        NodeRef subject = new(NodeType.Thesis, thesis.Id);
+        QxId actionId = TestHost.NewId();
+        AcceptedQuarantine quarantine = new(actionId, "classifier_uncertain_nonpublic", TestHost.RulesVersion)
+        {
+            AgentId = agentId,
+            SubjectVersion = 1,
+            SubjectHash = stored,
+        };
+        await using (ILifetimeScope scope = host.Root.BeginLifetimeScope())
+        {
+            (await WriteCommitter.ApplyQuarantineAsync(
+                scope.Resolve<EnforcementService>(), host.ContentQuarantines, subject, quarantine, host.Time.GetUtcNow(), TestContext.Current.CancellationToken))
+                .IsSuccess.ShouldBeTrue();
+        }
+
+        QuarantinedContent content = (await host.SendAsync(new GetQuarantinedContent(subject, actionId))).Value;
+        (await host.SendAsync(new RequestAppeal(ownerId, subject, actionId))).IsSuccess.ShouldBeTrue();
+        QxResult<EnforcementAction> decided = await host.SendAsync(new DecideAppeal(TestHost.NewId(), subject, actionId, Overturn: false));
+
+        content.Texts.ShouldContain(text => text.Text.Text == Unsure);
+        decided.IsSuccess.ShouldBeTrue(decided.Error?.ToString());
+        decided.Value.Appeal.ShouldBe(AppealState.Upheld);
+    }
+
     private static EnforcementAction CurrentQuarantine(TestHost host, NodeRef subject)
     {
         List<EnforcementAction> history = [.. host.Enforcement.All.Where(action => action.Subject == subject)];

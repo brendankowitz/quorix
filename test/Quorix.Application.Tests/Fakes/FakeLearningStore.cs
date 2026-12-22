@@ -41,6 +41,14 @@ internal sealed class FakeLearningStore : ILearningStore
         }
     }
 
+    public Task<ContentHash?> GetHashAsync(QxId learningId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_learnings.TryGetValue(learningId, out (Learning Learning, ContentHash Hash) v) ? v.Hash : (ContentHash?)null);
+        }
+    }
+
     /// <summary>How many learning ID pages were read.</summary>
     public int IdPageReads => Volatile.Read(ref _idPageReads);
 

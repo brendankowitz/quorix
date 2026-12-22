@@ -22,6 +22,9 @@ public abstract class StrategyStoreContract(IStorageFactory factory) : StorageCo
         // Act
         WriteOutcome first = await Store.PublishAsync(v1, Samples.Hash("v1"), Ct);
         WriteOutcome second = await Store.PublishAsync(v2, Samples.Hash("v2"), Ct);
+        (await Store.GetHashAsync(v1.Id, 1, Ct)).ShouldBe(Samples.Hash("v1"));
+        (await Store.GetHashAsync(v1.Id, null, Ct)).ShouldBe(Samples.Hash("v2"));
+        (await Store.GetHashAsync(v1.Id, 3, Ct)).ShouldBeNull();
 
         // Assert
         first.ShouldBe(WriteOutcome.Created);

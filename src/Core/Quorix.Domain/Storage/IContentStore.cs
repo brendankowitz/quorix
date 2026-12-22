@@ -25,8 +25,14 @@ public interface IContentStore
     /// <summary>Reads a critique, or null.</summary>
     Task<Critique?> GetCritiqueAsync(QxId critiqueId, CancellationToken cancellationToken);
 
+    /// <summary>The hash the critique was accepted with, or null when it is absent. Reads only the stored hash.</summary>
+    Task<ContentHash?> GetCritiqueHashAsync(QxId critiqueId, CancellationToken cancellationToken);
+
     /// <summary>Reads a retrospective, or null.</summary>
     Task<Retrospective?> GetRetrospectiveAsync(QxId retrospectiveId, CancellationToken cancellationToken);
+
+    /// <summary>The hash the retrospective was accepted with, or null when it is absent. Reads only the stored hash.</summary>
+    Task<ContentHash?> GetRetrospectiveHashAsync(QxId retrospectiveId, CancellationToken cancellationToken);
 
     /// <summary>
     /// Critiques of a target, oldest first, each with when its listing entry was first written (see

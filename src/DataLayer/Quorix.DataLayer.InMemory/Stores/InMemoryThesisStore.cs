@@ -56,6 +56,24 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
+    public Task<ContentHash?> GetHashAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            if (!_db.Theses.TryGetValue(thesisId, out SortedDictionary<int, (Thesis Thesis, ContentHash Hash)>? versions) || versions.Count == 0)
+            {
+                return Task.FromResult<ContentHash?>(null);
+            }
+
+            if (version is null)
+            {
+                return Task.FromResult<ContentHash?>(versions.Values.Last().Hash);
+            }
+
+            return Task.FromResult<ContentHash?>(versions.TryGetValue(version.Value, out (Thesis Thesis, ContentHash Hash) stored) ? stored.Hash : null);
+        }
+    }
+
     public Task<Page<Listed<Thesis>>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

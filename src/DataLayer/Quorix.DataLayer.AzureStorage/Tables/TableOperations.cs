@@ -28,9 +28,13 @@ internal static class TableOperations
     private const int ScopeTagLength = 12;
 
     /// <summary>Point read; null when absent.</summary>
-    public static async Task<TableEntity?> GetAsync(this TableClient table, string partitionKey, string rowKey, CancellationToken cancellationToken)
+    public static Task<TableEntity?> GetAsync(this TableClient table, string partitionKey, string rowKey, CancellationToken cancellationToken) =>
+        GetAsync(table, partitionKey, rowKey, select: null, cancellationToken);
+
+    /// <summary>Point read of the named properties only; null when absent.</summary>
+    public static async Task<TableEntity?> GetAsync(this TableClient table, string partitionKey, string rowKey, IEnumerable<string>? select, CancellationToken cancellationToken)
     {
-        NullableResponse<TableEntity> response = await table.GetEntityIfExistsAsync<TableEntity>(partitionKey, rowKey, cancellationToken: cancellationToken);
+        NullableResponse<TableEntity> response = await table.GetEntityIfExistsAsync<TableEntity>(partitionKey, rowKey, select, cancellationToken);
         return response.HasValue ? response.Value : null;
     }
 

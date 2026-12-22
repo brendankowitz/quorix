@@ -92,6 +92,18 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    public Task<ContentHash?> GetHashAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            IEnumerable<(Thesis Thesis, ContentHash Hash)> versions = _versions.Values.Where(v => v.Thesis.Id == thesisId);
+            (Thesis Thesis, ContentHash Hash)? stored = version is { } v
+                ? versions.Where(item => item.Thesis.Version == v).Select(item => ((Thesis, ContentHash)?)item).FirstOrDefault()
+                : versions.OrderBy(item => item.Thesis.Version).Select(item => ((Thesis, ContentHash)?)item).LastOrDefault();
+            return Task.FromResult(stored?.Hash);
+        }
+    }
+
     /// <summary>The clock that stamps a thesis's listing entry, on its first published version.</summary>
     public TimeProvider Clock { get; set; } = TimeProvider.System;
 
