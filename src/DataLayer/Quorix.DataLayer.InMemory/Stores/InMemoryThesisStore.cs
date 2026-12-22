@@ -214,6 +214,17 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
+    public Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.Theses.GetValueOrDefault(thesisId)?.Values
+                .Where(v => v.Thesis.Claims.Any(c => c.Id == claimId))
+                .Select(v => (VersionRef?)v.Thesis.Ref)
+                .FirstOrDefault());
+        }
+    }
+
     public Task<StampedEntry?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

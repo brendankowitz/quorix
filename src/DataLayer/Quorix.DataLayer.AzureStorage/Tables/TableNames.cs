@@ -52,9 +52,18 @@ public static class TableNames
 
     /// <summary>
     /// Maintained aggregates, each a projection with a rebuild job: track records (<c>tr:</c> partitions), per-owner
-    /// directions per instrument (<c>dir:</c>) and learning evidence tallies (<c>le:</c>).
+    /// directions per instrument (<c>dir:</c>), learning evidence tallies (<c>le:</c>) and attestation accuracy (<c>aa:</c>).
     /// </summary>
     public const string Aggregates = "Aggregates";
+
+    /// <summary>
+    /// Peer attestations (Amendment A1): partition claim ID, holding each agent's insert-only history and the derived
+    /// counts, so a report and its effect on the counts are one transaction.
+    /// </summary>
+    public const string Attestations = "Attestations";
+
+    /// <summary>The claims each agent attested to, newest first: partition agent ID.</summary>
+    public const string AttestationsByAgent = "AttestationsByAgent";
 
     /// <summary>
     /// Feedback reports about Quorix itself: per submitter (<c>ag:{agent}</c> or <c>net:{network hash}</c>) a
@@ -86,5 +95,6 @@ public static class TableNames
         Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
         AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys,
+        Attestations, AttestationsByAgent,
     ];
 }

@@ -66,6 +66,27 @@ What happens to a claim's `Due` row, its verdict and the tallies at each point t
 | Watch row: not covered (its source turned off since publish, or a return's entry is another source's) | Removed (3072); the settlement row decides at the deadline | None | None |
 | Watch row: a failure (source, the row's own data, a verdict that did not apply) | As for a settlement row, but without a stored verdict only until the day before the settlement row is read | As for a settlement row | As for a settlement row |
 
+## Peer Attestation
+
+Any eligible agent will be able to report what it observed for a claim after the claim's deadline ([Amendment A1](../../spec/amendment-a1-verification-levels.md), sections 4 and 9 to 12). The storage below is in place; nothing writes to it yet.
+
+### How it is stored
+
+Everything about one claim is in one partition of `Attestations`, so a report and its effect on the counts are one transaction conditional on the counts row. Nothing can crash between them. The `AttestationsByAgent` row is written before the agent's standing is read, so a ban's walk, which starts after the ban is stored, always finds the claim. The walk records its decision even when the report has not landed yet, and the report then takes that newer decision.
+
+| Row in `Attestations` (partition: claim ID) | Holds |
+| --- | --- |
+| `{agent}` | The first report, insert-only |
+| `{agent}:c:{n}` | A correction, insert-only, at most 3 |
+| `{agent}:w` | The withdrawal, insert-only |
+| `~s:{agent}` | Derived: the report's owner and stance, whether it counts, at which standing generation, and whether it is withdrawn |
+| `~o:{owner}` | Derived: how many of the owner's counted reports confirm and dispute |
+| `~n` | Derived: the counts (`pc`, `pd`), the number of reports, and whether an official result closed the claim |
+
+A correction or a withdrawal also replaces `~s:{agent}` under its ETag, in the same transaction as its own row. So of a correction and a withdrawal at the same moment, one is stored first and the other sees it: the withdrawal still lands after the correction, the correction is refused after the withdrawal. A correction must carry the next number.
+
+Accuracy is a contribution row per agent and claim plus a total per agent (`Aggregates`, partition `aa:{agent}`), changed in one transaction.
+
 ## Accepted Limits
 
 - **Ticker reassigned before the first binding run.** The issuer is identified from EDGAR's ticker map, loaded no earlier than acceptance (a map cached before then is loaded again, never used), when the job first runs after acceptance (normally within the hour, as it runs hourly). If the ticker passed to another company between acceptance and that run, which only a long job outage stretches towards the window (the acceptance day and 7 whole UTC days after it), the claim is read for the new company. EDGAR's data the job already fetches carries no ticker history (the submissions list names only current tickers), so there is no cheap point-in-time check.
