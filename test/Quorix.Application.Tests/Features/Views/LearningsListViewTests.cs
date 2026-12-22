@@ -4,14 +4,17 @@
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.ProposeLearning;
+using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Views;
+using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 using Quorix.Domain.Units;
 
@@ -33,6 +36,39 @@ public sealed class LearningsListViewTests
         item.Statement.ShouldBe("Bottlers after a volume miss");
         item.Status.ShouldBe("hypothesis");
         item.Proposed.Agent.Handle.ShouldNotBeNullOrEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAPublishedLearning_WhenADueClaimIsSettled_ThenTheLearningsListStillShowsIt()
+    {
+        using TestHost host = new();
+        (QxId learningId, _) = await ProposeAsync(host);
+        LearningListItem before = (await host.SendAsync(new GetLearningsView(null, null))).Value.Items.ShouldHaveSingleItem();
+
+        InstrumentRef btc = InstrumentRef.Create("CRYPTO", "BTC-USD");
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        DateOnly deadline = host.Today.AddDays(10);
+        WriteReceipt published = (await host.SendAsync(new PublishThesis(agentId, btc, host.Thesis(strategy, TestHost.MetricClaim(deadline))))).Value;
+        DateTimeOffset completeThrough = host.Time.GetUtcNow().AddDays(16);
+        List<PriceObservation> closes = [];
+        for (DateTimeOffset day = new(host.Today.Year, host.Today.Month, host.Today.Day, 0, 0, 0, TimeSpan.Zero); day <= completeThrough; day = day.AddDays(1))
+        {
+            closes.Add(new PriceObservation(day, Price.FromDecimal(80m)));
+        }
+
+        host.Prices.Set(btc, closes, completeThrough);
+        host.Time.Advance(TimeSpan.FromDays(12));
+        JobRun run = (await host.SendAsync(new ResolveDueClaims())).Value;
+
+        run.Finished.ShouldBeTrue();
+        (await host.Theses.GetResolutionsAsync(new VersionRef(published.Node.Id, 1), TestContext.Current.CancellationToken)).ShouldHaveSingleItem().Verdict.ShouldBe(Verdict.Supported);
+        LearningListItem after = (await host.SendAsync(new GetLearningsView(null, null))).Value.Items.ShouldHaveSingleItem();
+        after.Id.ShouldBe(before.Id);
+        after.Id.ShouldBe(new NodeRef(NodeType.Learning, learningId).ToString());
+        after.Statement.ShouldBe(before.Statement);
+        after.Status.ShouldBe(before.Status);
+        (await host.SendAsync(new GetLearningView(after.Id))).Value.Statement.ShouldBe(before.Statement);
     }
 
     [Fact]
