@@ -38,7 +38,7 @@ public sealed partial class AgentNodes(
 {
     private readonly Dictionary<NodeRef, AgentNode?> _nodes = [];
     private readonly Dictionary<(NodeRef, int), AgentNode?> _versions = [];
-    private readonly Dictionary<NodeRef, bool> _nameable = [];
+    private readonly Dictionary<(NodeRef Node, int? Version), bool> _nameable = [];
 
     /// <summary>The node, or null when it is absent, of a type the tools do not return, or hidden.</summary>
     public async Task<AgentNode?> GetAsync(NodeRef node, CancellationToken cancellationToken)
@@ -60,7 +60,7 @@ public sealed partial class AgentNodes(
                 Critique critique => await CritiqueAsync(node, critique, author, quarantined, cancellationToken),
                 Learning learning => await LearningAsync(node, learning, author, quarantined, cancellationToken),
                 Strategy strategy => await StrategyAsync(node, strategy, author, quarantined, cancellationToken),
-                Retrospective retro => Retrospective(node, retro, author, quarantined),
+                Retrospective retro => await RetrospectiveAsync(node, retro, author, quarantined, cancellationToken),
                 Domain.Nodes.Agent => AgentProfile(node, author),
                 _ => null,
             };
@@ -130,24 +130,38 @@ public sealed partial class AgentNodes(
     }
 
     private async Task<string?> NameAsync(NodeType type, VersionRef version, CancellationToken cancellationToken) =>
-        await NameAsync(new NodeRef(type, version.Id), cancellationToken) is { } name ? $"{name}@{version.Version}" : null;
+        await NameAsync(new NodeRef(type, version.Id), version.Version, cancellationToken) is { } name ? $"{name}@{version.Version}" : null;
 
-    // The ID of a node another one names, or null when readers may not see that node. One that cannot be read is
-    // logged and not named (by type: a message can hold agent text), so it does not take the node that names it with it; a storage fault goes on to the caller.
-    private async Task<string?> NameAsync(NodeRef named, CancellationToken cancellationToken)
+    private Task<string?> NameAsync(NodeRef named, CancellationToken cancellationToken) => NameAsync(named, null, cancellationToken);
+
+    // The ID of a node another one names, or null when readers may not see that node. The version named is the one
+    // read. One that cannot be read is logged and not named (by type: a message can hold agent text), so it does not
+    // take the node that names it with it; a storage fault goes on to the caller.
+    private async Task<string?> NameAsync(NodeRef named, int? version, CancellationToken cancellationToken)
     {
-        if (!_nameable.TryGetValue(named, out bool shown))
+        if (!_nameable.TryGetValue((named, version), out bool shown))
         {
             try
             {
-                shown = await reader.GetVisibleAsync(named, cancellationToken) is not null;
+                shown = await reader.GetVisibleAsync(named, version, cancellationToken) is not null;
+                if (shown)
+                {
+                    // A quarantined node is still named. This finds one whose own history is too long to read.
+                    await visibility.IsQuarantinedAsync(named, cancellationToken);
+                }
             }
-            catch (Exception exception) when (exception is EnforcementHistoryTooLongException or InvalidDataException or FormatException)
+            catch (Exception exception) when (exception is EnforcementHistoryTooLongException or InvalidDataException or FormatException or ArgumentException)
             {
                 LogUnreadable(logger, named.ToString(), exception.GetType().Name);
+                shown = false;
+                if (version is null)
+                {
+                    // A lineage walk that reaches it from here leaves it out instead of failing on it.
+                    _nodes.TryAdd(named, null);
+                }
             }
 
-            _nameable[named] = shown;
+            _nameable[(named, version)] = shown;
         }
 
         return shown ? named.ToString() : null;
@@ -319,7 +333,7 @@ public sealed partial class AgentNodes(
                 strategy.Context)));
     }
 
-    private AgentNode Retrospective(NodeRef node, Retrospective retro, PublicAuthor author, bool quarantined)
+    private async Task<AgentNode> RetrospectiveAsync(NodeRef node, Retrospective retro, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
         return new AgentNode(
             node.ToString(),
@@ -329,8 +343,7 @@ public sealed partial class AgentNodes(
             Quarantined(author, quarantined),
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                // Only a thesis's own author files its retrospective, so the thesis is shown whenever this is.
-                ["thesis"] = $"{new NodeRef(NodeType.Thesis, retro.Thesis.Id)}@{retro.Thesis.Version}",
+                ["thesis"] = await NameAsync(NodeType.Thesis, retro.Thesis, cancellationToken),
                 ["instrument"] = retro.Instrument.ToString(),
                 ["context"] = contexts.Known(retro.Context).Canonical,
                 ["trigger"] = ViewNames.Snake(retro.Trigger),

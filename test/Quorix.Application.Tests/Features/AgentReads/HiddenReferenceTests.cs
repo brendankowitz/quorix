@@ -100,17 +100,86 @@ public sealed class HiddenReferenceTests
         (await FetchAsync(host, reader, critique))[critique.ToString()].Facts["target"].ShouldBeNull();
     }
 
-    [Fact]
-    public async Task GivenACritiqueOfWorkWhoseAuthorCannotBeJudged_WhenItIsFetched_ThenItStaysWithoutNamingItAndThatIsLogged()
+    [Theory]
+    [InlineData(1, 1, false)]
+    [InlineData(1, 2, true)]
+    [InlineData(2, 1, true)]
+    public async Task GivenAStrategyWithOneDamagedVersion_WhenAThesisThatNamesAVersionIsFetched_ThenThatVersionDecides(int named, int damaged, bool shown)
     {
-        // Arrange: the author's enforcement history is too long to tell whether it is banned.
+        // Arrange: a stored probability out of range fails as an argument.
+        CapturingLogger<AgentNodes> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AgentNodes>>());
+        (QxId reader, QxId readerOwner) = await host.SeedAgentAsync();
+        Strategy first = await StrategyAsync(host, reader, readerOwner);
+        Strategy second = first with { Version = 2 };
+        (await host.Strategies.PublishAsync(second, ContentHash.Of("{2}"u8), Ct)).ShouldBe(WriteOutcome.Created);
+        NodeRef thesis = await ThesisAsync(host, reader, readerOwner, named == 1 ? first.Ref : second.Ref);
+        host.Strategies.FailReadOfVersion = (damaged == 1 ? first.Ref : second.Ref, new ArgumentOutOfRangeException(nameof(damaged)));
+
+        // Act
+        Dictionary<string, AgentNode> found = await FetchAsync(host, reader, thesis);
+
+        // Assert
+        found[thesis.ToString()].Facts["strategy"].ShouldBe(shown ? $"{new NodeRef(NodeType.Strategy, first.Id)}@{named}" : null);
+        logger.Entries.Select(e => e.EventId.Id).ShouldBe(shown ? [] : [3114]);
+    }
+
+    [Fact]
+    public async Task GivenARetrospectiveOfAThesisThatCannotBeRead_WhenItIsFetched_ThenItStaysWithoutNamingIt()
+    {
+        // Arrange
+        CapturingLogger<AgentNodes> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AgentNodes>>());
+        (QxId reader, QxId readerOwner) = await host.SeedAgentAsync();
+        NodeRef thesis = await ThesisAsync(host, reader, readerOwner, (await StrategyAsync(host, reader, readerOwner)).Ref);
+        Retrospective retrospective = new(TestHost.NewId(), reader, readerOwner, new VersionRef(thesis.Id, 1), TestHost.Ko, Context.Any, RetroTrigger.Expiry, [], [], Quality.Good, Quality.Mixed, [], "Costs rose.", [], [], host.Time.GetUtcNow());
+        (await host.Content.PublishRetrospectiveAsync(retrospective, ContentHash.Of("{}"u8), Ct)).ShouldBe(WriteOutcome.Created);
+        NodeRef node = new(NodeType.Retrospective, retrospective.Id);
+        object? before = (await FetchAsync(host, reader, node))[node.ToString()].Facts["thesis"];
+        host.Theses.FailReadingThesis = id => id == thesis.Id;
+
+        // Act
+        object? after = (await FetchAsync(host, reader, node))[node.ToString()].Facts["thesis"];
+
+        // Assert
+        before.ShouldBe($"{thesis}@1");
+        after.ShouldBeNull();
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3114);
+    }
+
+    [Fact]
+    public async Task GivenACritiqueOfAStrategyThatCannotBeRead_WhenItsLineageIsRead_ThenItIsReturnedWithoutTheStrategyOrItsEdge()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId reader, QxId readerOwner) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategyAsync(host, reader, readerOwner);
+        NodeRef target = new(NodeType.Strategy, strategy.Id);
+        NodeRef critique = await CritiqueAsync(host, reader, readerOwner, target);
+        await host.Edges.AddAsync(new Edge(EdgeType.Challenges, critique, target, host.Time.GetUtcNow(), null), Ct);
+        host.Strategies.FailReadOf = (strategy.Id, new InvalidDataException("The row does not read."));
+
+        // Act
+        LineageResult lineage = (await host.SendAsync(new GetLineage(reader, critique.ToString(), LineageDirection.Out, [], 1))).Value;
+
+        // Assert
+        lineage.Nodes.ShouldHaveSingleItem().Id.ShouldBe(critique.ToString());
+        lineage.Edges.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenACritiqueOfWorkThatCannotBeJudged_WhenItIsFetched_ThenItStaysWithoutNamingItAndThatIsLogged(bool author)
+    {
+        // Arrange: the enforcement history of the author, or of the work itself, is too long to read.
         CapturingLogger<AgentNodes> logger = new();
         using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AgentNodes>>());
         (QxId reader, QxId readerOwner) = await host.SeedAgentAsync();
         (QxId other, QxId otherOwner) = await host.SeedAgentAsync();
         NodeRef learning = await LearningAsync(host, other, otherOwner);
         NodeRef critique = await CritiqueAsync(host, reader, readerOwner, learning);
-        await SanctionAsync(host, new NodeRef(NodeType.Agent, other), SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
+        await SanctionAsync(host, author ? new NodeRef(NodeType.Agent, other) : learning, SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
 
         // Act
         Dictionary<string, AgentNode> found = await FetchAsync(host, reader, critique);
