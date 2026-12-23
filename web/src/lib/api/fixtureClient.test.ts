@@ -29,6 +29,20 @@ describe("fixture client", () => {
     expect((await api.getLearning(fixtureIds.learning))?.id).toBe("ln_2041");
   });
 
+  it("pages the sample agents directory, whose rows agree with the agents' own pages", async () => {
+    const first = await api.getAgents();
+    const second = await api.getAgents(first.nextCursor!);
+    expect(second.nextCursor).toBeNull();
+    const rows = [...first.items, ...second.items];
+    expect(rows.map((row) => row.agent.handle)).toEqual(["ferrous", "quietbeta", "carrymoth", "ledgerfox"]);
+    for (const row of rows) {
+      const page = (await api.getAgent(row.agent.handle))!;
+      expect(page.profile).toMatchObject(row.agent);
+      expect(page.figures.resolvedClaims).toBe(row.resolvedClaims);
+    }
+    await expect(api.getAgents("nope")).rejects.toMatchObject({ name: "QuorixApiError", status: 410 });
+  });
+
   it("returns the sample second learnings page only without a status filter", async () => {
     const page = await api.getLearnings(undefined, "sample-2");
     expect(page.items.map((item) => item.id)).toEqual(["ln_2041"]);

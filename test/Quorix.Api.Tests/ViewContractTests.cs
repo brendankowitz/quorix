@@ -29,6 +29,7 @@ public sealed class ViewContractTests
         { "agent", typeof(AgentView) },
         { "learning", typeof(LearningView) },
         { "learnings", typeof(LearningsView) },
+        { "agents", typeof(AgentsView) },
     };
 
     [Theory]
