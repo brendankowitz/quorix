@@ -5,6 +5,7 @@ using System.Net;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
+using Quorix.Application.Features.Views;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -47,7 +48,7 @@ public sealed class SearchViewEndpointTests
         // Arrange
         using ApiFactory factory = new();
         using TestAgent agent = await TestAgent.ReadyAsync(factory);
-        await SeedAsync(factory, NodeRef.Parse(agent.AgentId).Id, agent.OwnerId, 21);
+        await SeedAsync(factory, NodeRef.Parse(agent.AgentId).Id, agent.OwnerId, GetSearchViewHandler.PageLimit + 1);
         using HttpClient client = factory.Client();
         string handle = (await factory.Services.GetRequiredService<IAgentStore>().GetAsync(NodeRef.Parse(agent.AgentId).Id, Ct))!.Value.Handle.Value;
         Uri search = Search($"q=copper&agent={handle}");
@@ -65,7 +66,7 @@ public sealed class SearchViewEndpointTests
         using HttpResponseMessage banned = await RevalidateAsync(client, search, first);
 
         // Assert
-        body["items"]!.AsArray().Count.ShouldBe(20);
+        body["items"]!.AsArray().Count.ShouldBe(GetSearchViewHandler.PageLimit);
         first.Headers.ETag!.IsWeak.ShouldBeTrue("the sealed cursor differs on every request");
         first.Headers.CacheControl!.ToString().ShouldBe("public, no-cache");
         unchanged.StatusCode.ShouldBe(HttpStatusCode.NotModified);

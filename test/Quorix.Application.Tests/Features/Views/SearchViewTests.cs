@@ -482,8 +482,12 @@ public sealed class SearchViewTests
         // Act
         SearchView alone = await SearchAsync(host, new("IT", null, null, null, null, null));
         SearchView withAnother = await SearchAsync(host, new("it moat", null, null, null, null, null));
+        SearchView onUsVenues = await SearchAsync(host, new("IT", null, "us", null, null, null));
+        SearchView elsewhere = await SearchAsync(host, new("IT", null, "asx", null, null, null));
 
-        // Assert
+        // Assert: the catalog has no NYSE:IT, but its exchange is a US one.
+        onUsVenues.Items.ShouldHaveSingleItem().Instrument!.HasPage.ShouldBeFalse();
+        elsewhere.Items.ShouldBeEmpty();
         alone.IgnoredWords.ShouldBeEmpty();
         alone.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Thesis, onIt.Id).ToString());
         withAnother.IgnoredWords.ShouldBe(["it"]);
@@ -552,7 +556,7 @@ public sealed class SearchViewTests
     {
         // Arrange
         using TestHost host = Host();
-        for (int i = 0; i < 21; i++)
+        for (int i = 0; i <= GetSearchViewHandler.PageLimit; i++)
         {
             (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
             await StrategyAsync(host, agentId, ownerId, "Copper.");
@@ -653,6 +657,102 @@ public sealed class SearchViewTests
     }
 
     [Theory]
+    [InlineData("profile")]
+    [InlineData("author's history")]
+    [InlineData("item's history")]
+    public async Task GivenADamagedRecordBehindAMatch_WhenItsWordIsSearched_ThenItIsLoggedAndTheRestIsShown(string damaged)
+    {
+        // Arrange
+        CapturingLogger<GetSearchViewHandler> logger = new();
+        using TestHost host = Host(b => b.RegisterInstance(logger).As<ILogger<GetSearchViewHandler>>());
+        (QxId sound, QxId soundOwner) = await host.SeedAgentAsync();
+        Strategy shown = await StrategyAsync(host, sound, soundOwner, "Copper.");
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy behind = await StrategyAsync(host, agentId, ownerId, "Copper.");
+        await IndexAsync(host);
+        InvalidDataException failure = new("The row holds Copper.");
+        switch (damaged)
+        {
+            case "profile":
+                host.Agents.FailReadOf = (agentId, failure);
+                break;
+            case "author's history":
+                host.Enforcement.FailListOf = (new NodeRef(NodeType.Agent, agentId), failure);
+                break;
+            default:
+                host.Enforcement.FailListOf = (new NodeRef(NodeType.Strategy, behind.Id), failure);
+                break;
+        }
+
+        // Act
+        SearchView view = await SearchAsync(host, new("copper", null, null, null, null, null));
+        SearchView byAuthor = await SearchAsync(host, new("copper", null, null, null, HandleOf(host, agentId), null));
+
+        // Assert
+        view.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Strategy, shown.Id).ToString());
+        (byAuthor.Items.Count, byAuthor.NextCursor).ShouldBe((0, null));
+        logger.Entries.Count(e => e.EventId.Id == 3144).ShouldBe(2, "once a search");
+        logger.Entries.ShouldAllBe(e => !e.Message.Contains("copper", StringComparison.OrdinalIgnoreCase));
+        logger.Exceptions.ShouldBeEmpty("an exception's message may hold the author's text");
+    }
+
+    [Theory]
+    [InlineData(9)]
+    [InlineData(10)]
+    [InlineData(11)]
+    [InlineData(25)]
+    public async Task GivenTenMatchesThatMayNotBeShown_WhenTheirWordIsSearched_ThenEveryPageIsAsWithoutThem(int others)
+    {
+        // Arrange: the same visible items, once with ten newer matches that are quarantined, banned, damaged or outdated.
+        using TestHost host = Host();
+        for (int i = 0; i < others; i++)
+        {
+            (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+            await StrategyAsync(host, agentId, ownerId, "Copper.");
+        }
+
+        await IndexAsync(host);
+        List<SearchView> without = await PagesAsync(host);
+        for (int i = 0; i < GetSearchViewHandler.MaxExamined - GetSearchViewHandler.PageLimit; i++)
+        {
+            (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+            Strategy hidden = await StrategyAsync(host, agentId, ownerId, "Copper.");
+            await IndexAsync(host);
+            switch (i % 3)
+            {
+                case 0:
+                    await SanctionAsync(host, new NodeRef(NodeType.Strategy, hidden.Id), SanctionStep.ContentQuarantine);
+                    break;
+                case 1:
+                    await SanctionAsync(host, new NodeRef(NodeType.Agent, agentId), SanctionStep.AgentBan);
+                    break;
+                default:
+                    await host.Strategies.PublishAsync(hidden.Revise(s => s with { Summary = "Zinc." }, host.Time.GetUtcNow()), ContentHash.Of("2"u8), Ct);
+                    break;
+            }
+        }
+
+        // Act
+        List<SearchView> with = await PagesAsync(host);
+
+        // Assert: also the validator, so a cursor stands for the same position.
+        with.Select(p => Json(p.ValidatorForm ?? p)).ShouldBe(without.Select(p => Json(p.ValidatorForm ?? p)));
+        with.Select(p => p.Items.Count).Take(others / 10).ShouldAllBe(count => count == GetSearchViewHandler.PageLimit);
+
+        static async Task<List<SearchView>> PagesAsync(TestHost host)
+        {
+            List<SearchView> pages = [await SearchAsync(host, new("copper", null, null, null, null, null))];
+            while (pages[^1].NextCursor is { } cursor)
+            {
+                pages.Count.ShouldBeLessThan(10);
+                pages.Add(await SearchAsync(host, new("copper", null, null, null, null, cursor)));
+            }
+
+            return pages;
+        }
+    }
+
+    [Theory]
     [InlineData("index")]
     [InlineData("item")]
     [InlineData("enforcement")]
@@ -688,7 +788,7 @@ public sealed class SearchViewTests
         configure?.Invoke(b);
     });
 
-    private static string Json(SearchView view) => System.Text.Json.JsonSerializer.Serialize(view);
+    private static string Json(object view) => System.Text.Json.JsonSerializer.Serialize(view);
 
     private static string HandleOf(TestHost host, QxId agentId) => host.Agents.All.Single(a => a.Id == agentId).Handle.Value;
 

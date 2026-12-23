@@ -12,6 +12,12 @@ namespace Quorix.DataLayer.AzureStorage.Tables;
 /// </summary>
 internal static class TablePaging
 {
+    /// <summary>
+    /// The most service pages one read of an anonymous search follows. A range inside one partition is one page; more
+    /// come only when the service cuts a read short.
+    /// </summary>
+    public const int SearchPages = 3;
+
     private const int PageSize = 10;
 
     /// <summary>The first entity, in key order, of one partition whose row key starts with <paramref name="prefix"/>; null when there is none.</summary>
@@ -83,18 +89,35 @@ internal static class TablePaging
     /// Up to <paramref name="max"/> entities, in key order, of one partition with <paramref name="from"/> &lt;= row key
     /// &lt; <paramref name="before"/>, read through every page (empty ones included) until enough are read or the range ends.
     /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="partitionKey">The partition.</param>
+    /// <param name="from">The first row key of the range.</param>
+    /// <param name="before">The first row key after the range.</param>
+    /// <param name="max">The most entities to return.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="maxPages">
+    /// The most service pages to read, for a caller whose work must be bounded. Fewer entities than asked mean that the
+    /// range ended, so a range that needs more pages is thrown as a storage fault and never returned as a part.
+    /// </param>
+    /// <exception cref="TimeoutException">The range needs more than <paramref name="maxPages"/> pages.</exception>
     public static async Task<List<TableEntity>> TakeRangeAsync(
-        this TableClient table, string partitionKey, string from, string before, int max, CancellationToken cancellationToken)
+        this TableClient table, string partitionKey, string from, string before, int max, CancellationToken cancellationToken, int maxPages = int.MaxValue)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(max, 1);
         List<TableEntity> taken = [];
         string filter = TableClient.CreateQueryFilter($"PartitionKey eq {partitionKey} and RowKey ge {from} and RowKey lt {before}");
-        await foreach (TableEntity entity in table.QueryAsync<TableEntity>(filter, maxPerPage: Math.Min(max, 1_000), cancellationToken: cancellationToken))
+        int pages = 0;
+        await foreach (Azure.Page<TableEntity> page in table.QueryAsync<TableEntity>(filter, maxPerPage: Math.Min(max, 1_000), cancellationToken: cancellationToken).AsPages())
         {
-            taken.Add(entity);
+            taken.AddRange(page.Values.Take(max - taken.Count));
             if (taken.Count == max)
             {
                 break;
+            }
+
+            if (++pages == maxPages && !string.IsNullOrEmpty(page.ContinuationToken))
+            {
+                throw new TimeoutException($"A range of table {table.Name} is not read after {maxPages} pages; storage is answering in parts.");
             }
         }
 

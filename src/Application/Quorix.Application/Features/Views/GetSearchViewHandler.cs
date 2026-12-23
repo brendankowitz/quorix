@@ -10,7 +10,6 @@ using Quorix.Application.Features.Jobs;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Search;
-using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Domain.Content;
 using Quorix.Domain.Contexts;
@@ -44,8 +43,11 @@ public sealed partial class GetSearchViewHandler(
     /// <summary>The most different words in a query.</summary>
     public const int MaxWords = 6;
 
-    /// <summary>The most items one page returns.</summary>
-    public const int PageLimit = 20;
+    /// <summary>
+    /// The most items one page returns. Half of <see cref="MaxExamined"/>, so that a page still fills up when some of the
+    /// items loaded may not be shown: a page that came out short would tell that they exist.
+    /// </summary>
+    public const int PageLimit = 10;
 
     /// <summary>The most items one page loads.</summary>
     public const int MaxExamined = 20;
@@ -336,20 +338,31 @@ public sealed partial class GetSearchViewHandler(
         return (items, moreFrom, next);
     }
 
-    private async Task<QxId?> SearchableAsync(Handle handle, CancellationToken cancellationToken) =>
-        (await agents.GetByHandleAsync(handle, cancellationToken))?.Value.Id is { } agentId
-        && await AuthorAsync(agentId, cancellationToken) is not null
-            ? agentId
-            : null;
+    private async Task<QxId?> SearchableAsync(Handle handle, CancellationToken cancellationToken)
+    {
+        QxId? agentId;
+        try
+        {
+            agentId = (await agents.GetByHandleAsync(handle, cancellationToken))?.Value.Id;
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            // Only a stored agent can fail to read, so this handle is a public name and not free text.
+            LogLeftOut(logger, handle.Value, exception.GetType().Name);
+            return null;
+        }
 
-    /// <summary>The author, or null when nothing they wrote may be found: hidden, quarantined, or a history too long to tell (logged).</summary>
+        return agentId is { } id && await AuthorAsync(id, cancellationToken) is not null ? id : null;
+    }
+
+    /// <summary>The author, or null when nothing they wrote may be found: hidden, quarantined, or not readable well enough to tell (logged).</summary>
     private async Task<PublicAuthor?> AuthorAsync(QxId agentId, CancellationToken cancellationToken)
     {
         try
         {
             return await visibility.AuthorAsync(agentId, cancellationToken) is { Quarantined: false } author ? author : null;
         }
-        catch (EnforcementHistoryTooLongException exception)
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
             LogLeftOut(logger, new NodeRef(NodeType.Agent, agentId).ToString(), exception.GetType().Name);
             return null;
@@ -396,7 +409,7 @@ public sealed partial class GetSearchViewHandler(
                 return null;
             }
         }
-        catch (EnforcementHistoryTooLongException exception)
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
             LogLeftOut(logger, entry.Node.ToString(), exception.GetType().Name);
             return null;
@@ -451,7 +464,10 @@ public sealed partial class GetSearchViewHandler(
 
         if (instrument is { } of)
         {
-            return directory.Find(of) is { } listed && InstrumentDirectory.Group(of, listed.AssetClass)?.Code == InstrumentDirectory.FilterGroup(market);
+            // The catalog decides whether an instrument has a page, not where it trades. Outside it only the venue is known,
+            // which is enough for a stock exchange.
+            AssetClass assetClass = directory.Find(of)?.AssetClass ?? AssetClass.Equity;
+            return InstrumentDirectory.Group(of, assetClass)?.Code == InstrumentDirectory.FilterGroup(market);
         }
 
         return InstrumentDirectory.FilterMarketTag(market) is { } name && context[ContextDimension.Market].Contains(name, StringComparer.Ordinal);

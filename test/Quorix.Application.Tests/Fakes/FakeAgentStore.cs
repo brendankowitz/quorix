@@ -119,6 +119,11 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     {
         lock (_gate)
         {
+            if (FailReadOf is { } fail && _handles.TryGetValue(handle.Value, out HandleRow failing) && failing.Agent == fail.Agent)
+            {
+                throw fail.Failure;
+            }
+
             return Task.FromResult(_handles.TryGetValue(handle.Value, out HandleRow holder) ? _agents.GetValueOrDefault(holder.Agent) : null);
         }
     }
