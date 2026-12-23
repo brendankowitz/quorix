@@ -65,7 +65,7 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
     {
         ArgumentNullException.ThrowIfNull(contribution);
         string partition = InstrumentPartition(instrument);
-        string row = $"m:{agentId}:{ContributionRow(thesis, claimId)[ContributionPrefix.Length..]}";
+        string row = InstrumentContributionRow(agentId, thesis, claimId);
         for (int attempt = 1; ; attempt++)
         {
             TableEntity? stored = await _tables.Aggregates.GetAsync(partition, row, cancellationToken);
@@ -173,7 +173,11 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
     private static string ContributionRow(VersionRef thesis, QxId claimId) =>
         string.Create(CultureInfo.InvariantCulture, $"{ContributionPrefix}{thesis.Id}:{thesis.Version:D6}:{claimId}");
 
-    // An instrument's contribution row, m:{agent}:{thesis}:{version}:{claim}.
+    private static string InstrumentContributionRow(QxId agentId, VersionRef thesis, QxId claimId) =>
+        $"{ContributionPrefix}{agentId}:{ContributionRow(thesis, claimId)[ContributionPrefix.Length..]}";
+
+    // An instrument's contribution row, m:{agent}:{thesis}:{version}:{claim}. A key that is not spelled as this store
+    // writes it is damaged: it would name the same claim as the real row.
     private static InstrumentContribution ReadInstrumentContribution(TableEntity row)
     {
         string[] parts = row.RowKey.Split(':');
@@ -182,7 +186,8 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
             || !QxId.TryParse(parts[2], out QxId thesis)
             || !int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out int version)
             || version < 1
-            || !QxId.TryParse(parts[4], out QxId claim))
+            || !QxId.TryParse(parts[4], out QxId claim)
+            || row.RowKey != InstrumentContributionRow(agent, new VersionRef(thesis, version), claim))
         {
             throw new InvalidDataException($"Row key {row.RowKey} is not an instrument's contribution row.");
         }

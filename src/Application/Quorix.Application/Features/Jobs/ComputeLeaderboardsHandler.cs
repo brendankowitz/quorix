@@ -195,7 +195,7 @@ public sealed partial class ComputeLeaderboardsHandler(
                     if (claim.By >= oldest && claim.By <= now && ClaimScores.OutcomeOf(row.Contribution.Verdict) is { } outcome)
                     {
                         ClaimWindow window = new(instrument, claim.Metric, thesis.PublishedAt, claim.By);
-                        found.Add(new PeerClaim(row.AgentId, thesis.OwnerId, rows.Key, row.ClaimId, window, row.Contribution.Probability, outcome, row.Contribution.Weight));
+                        found.Add(new PeerClaim(row.AgentId, thesis.OwnerId, rows.Key, row.ClaimId, window, ClaimQuestion.Of(claim), row.Contribution.Probability, outcome, row.Contribution.Weight));
                     }
                 }
 

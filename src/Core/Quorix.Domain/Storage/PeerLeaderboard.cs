@@ -56,7 +56,7 @@ public sealed record PeerLeaderboard
     /// <summary>When the run that computed the board started reading.</summary>
     public DateTimeOffset ComputedAt { get; }
 
-    /// <summary>Agents readers may see with at least one claim comparable with another owner's.</summary>
+    /// <summary>Agents readers may see with at least one claim that asks the same question as another owner's.</summary>
     public int AgentsWithClaims { get; }
 
     /// <summary>Those of them that met the minimum, listed or not.</summary>

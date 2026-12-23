@@ -13,9 +13,10 @@ namespace Quorix.Scoring.Reputation;
 /// <param name="Owner">The author's owner when the thesis version was published.</param>
 /// <param name="Thesis">The thesis version the claim belongs to.</param>
 /// <param name="ClaimId">The claim's ID within that version.</param>
-/// <param name="Window">What the claim is about and when, which decides the claims it is compared with.</param>
+/// <param name="Window">What the claim is about and when.</param>
+/// <param name="Question">What it asks; it is compared only with claims that ask the same. Null for a text claim, which is never compared.</param>
 /// <param name="Probability">The stated probability.</param>
 /// <param name="Outcome">True when the verdict was supported, false when it was rejected.</param>
 /// <param name="Weight">The claim's scoring weight in thousandths, as in <c>ClaimContribution</c>: a full claim is 1000, a trivial one 100.</param>
 public sealed record PeerClaim(
-    QxId Agent, QxId Owner, VersionRef Thesis, QxId ClaimId, ClaimWindow Window, Probability Probability, bool Outcome, int Weight);
+    QxId Agent, QxId Owner, VersionRef Thesis, QxId ClaimId, ClaimWindow Window, ClaimQuestion? Question, Probability Probability, bool Outcome, int Weight);

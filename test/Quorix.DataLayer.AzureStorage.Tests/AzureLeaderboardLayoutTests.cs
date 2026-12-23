@@ -46,6 +46,7 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
     [InlineData("e", "not json")]
     [InlineData("e", """[{"a":"nope","s":1,"l":0,"h":2,"c":30,"p":30,"o":2}]""")]
     [InlineData("e", """[{"a":"0000000000001","s":5,"l":0,"h":2,"c":30,"p":30,"o":2}]""")]
+    [InlineData("e", """[{"a":"0000000000001","s":1,"l":0,"h":2,"c":30,"p":29,"o":2}]""")]
     [InlineData("e", null)]
     [InlineData("e", "")]
     [InlineData("m", """[{"c":3}]""")]
@@ -58,8 +59,12 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
     [InlineData("t", null)]
     public async Task GivenADamagedBoard_WhenRead_ThenItIsADataFaultAndANewRunRepairsIt(string column, object? value)
     {
-        // Arrange
-        await PlantAsync(row => row[column] = value);
+        // Arrange: totals that allow an agent in either list, so that only the damaged column is at fault.
+        await PlantAsync(row =>
+        {
+            (row["a"], row["g"]) = (9, 9);
+            row[column] = value;
+        });
 
         // Act / Assert
         await Should.ThrowAsync<InvalidDataException>(() => Store.GetPeerAsync(Ct));
@@ -85,7 +90,7 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
     [Fact]
     public async Task GivenDamagedContributionRows_WhenAnInstrumentIsListed_ThenTheyAreNamedAndTheRestAreRead()
     {
-        // Arrange: one good row, one with a key that is not a contribution's, one without its verdict, and three with a column of another type.
+        // Arrange: one good row, one with a key that is not a contribution's, two that spell the good row's key another way, one without its verdict, and three with a column of another type.
         InstrumentRef instrument = InstrumentRef.Create("NYSE", "D" + Samples.Unique(4).ToUpperInvariant());
         AzureTrackRecordStore store = new(fixture.Tables);
         InstrumentContribution good = new(Samples.NewId(), new VersionRef(Samples.NewId(), 1), Samples.NewId(), ClaimContribution.Full(Verdict.Supported, new Probability(7_000)));
@@ -95,6 +100,13 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
         string badKey = "m:not-a-contribution";
         await fixture.Tables.Aggregates.AddEntityAsync(new TableEntity(partition, noVerdict) { ["p"] = 5_000, ["w"] = 1_000 }, Ct);
         await fixture.Tables.Aggregates.AddEntityAsync(new TableEntity(partition, badKey) { ["v"] = 1, ["p"] = 5_000, ["w"] = 1_000 }, Ct);
+
+        string goodKey = $"m:{good.AgentId}:{good.Thesis.Id}:000001:{good.ClaimId}";
+        string[] otherSpellings = [goodKey.Replace(":000001:", ":0000001:", StringComparison.Ordinal), "m" + goodKey[1..].ToLowerInvariant()];
+        foreach (string key in otherSpellings)
+        {
+            await fixture.Tables.Aggregates.AddEntityAsync(new TableEntity(partition, key) { ["v"] = 1, ["p"] = 5_000, ["w"] = 1_000 }, Ct);
+        }
 
         List<string> wrongType = [];
         foreach (string column in (string[])["v", "p", "w"])
@@ -109,7 +121,7 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
 
         // Assert
         page.Items.ShouldBe([good]);
-        page.Damaged.ShouldBe([noVerdict, badKey, .. wrongType], ignoreOrder: true);
+        page.Damaged.ShouldBe([noVerdict, badKey, .. otherSpellings, .. wrongType], ignoreOrder: true);
     }
 
     private static PeerLeaderboard Board(DateTimeOffset at) => new(at, 0, 0, [], []);
