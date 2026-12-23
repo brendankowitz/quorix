@@ -193,7 +193,7 @@ jobs:
       - name: Check the worker jobs run the new image
         if: steps.tip.outputs.current == 'true'
         run: |
-          for job in visibility-outbox resolve-claims unclaimed-agents visibility-rebuild learning-list-rebuild agent-list-rebuild strategy-list-rebuild report-cases-rebuild moderator aggregates-rebuild quarantine-pointers enforcement-list-rebuild; do
+          for job in visibility-outbox resolve-claims unclaimed-agents visibility-rebuild learning-list-rebuild agent-list-rebuild strategy-list-rebuild report-cases-rebuild search-index-rebuild moderator aggregates-rebuild quarantine-pointers enforcement-list-rebuild; do
             image=$(az containerapp job show --resource-group "$RESOURCE_GROUP" --name "quorix-$job" \
               --query "properties.template.containers[0].image" --output tsv)
             if [ "$image" != "${{ steps.images.outputs.workers }}" ]; then
