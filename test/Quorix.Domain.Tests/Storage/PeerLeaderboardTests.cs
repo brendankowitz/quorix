@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Collections.Immutable;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 
@@ -8,8 +9,6 @@ namespace Quorix.Domain.Tests.Storage;
 
 public sealed class PeerLeaderboardTests
 {
-    private static readonly PeerLeaderboardEntry Entry = new(new QxId(1), 5, 2, 8, 30, 10, 4);
-
     [Theory]
     [InlineData(5, 6, 8, 30, 10, 4)]
     [InlineData(9, 2, 8, 30, 10, 4)]
@@ -31,7 +30,14 @@ public sealed class PeerLeaderboardTests
     [InlineData(0, 2, 1, 0)]
     public void GivenTooManyEntriesOrTotalsBelowThem_WhenABoardIsMade_ThenItIsRefused(int entries, int mostClaims, int withClaims, int eligible) =>
         Should.Throw<ArgumentException>(() => new PeerLeaderboard(
-            DateTimeOffset.UnixEpoch, withClaims, eligible, [.. Enumerable.Repeat(Entry, entries)], [.. Enumerable.Repeat(new AgentClaimCount(new QxId(1), 30), mostClaims)]));
+            DateTimeOffset.UnixEpoch, withClaims, eligible, Entries(entries), Counts(mostClaims)));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GivenAnAgentTwiceInOneList_WhenABoardIsMade_ThenItIsRefused(bool inEntries) =>
+        Should.Throw<ArgumentException>(() => new PeerLeaderboard(
+            DateTimeOffset.UnixEpoch, 100, 100, inEntries ? [.. Entries(2), .. Entries(1)] : Entries(2), inEntries ? Counts(2) : [.. Counts(2), .. Counts(1)]));
 
     [Fact]
     public void GivenANegativeClaimCount_WhenItIsMade_ThenItIsRefused() =>
@@ -39,6 +45,10 @@ public sealed class PeerLeaderboardTests
 
     [Fact]
     public void GivenAFullBoard_WhenItIsMade_ThenItIsAccepted() =>
-        new PeerLeaderboard(DateTimeOffset.UnixEpoch, 60, 60, [.. Enumerable.Repeat(Entry, 60)], [.. Enumerable.Repeat(new AgentClaimCount(new QxId(1), 30), 10)])
+        new PeerLeaderboard(DateTimeOffset.UnixEpoch, 60, 60, Entries(60), Counts(10))
             .Entries.Length.ShouldBe(PeerLeaderboard.MaxEntries);
+
+    private static ImmutableArray<PeerLeaderboardEntry> Entries(int count) => [.. Enumerable.Range(1, count).Select(i => new PeerLeaderboardEntry(new QxId((ulong)i), 5, 2, 8, 30, 10, 4))];
+
+    private static ImmutableArray<AgentClaimCount> Counts(int count) => [.. Enumerable.Range(1, count).Select(i => new AgentClaimCount(new QxId((ulong)i), 30))];
 }

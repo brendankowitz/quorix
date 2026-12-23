@@ -17,11 +17,13 @@ namespace Quorix.Scoring.Reputation;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Claims that come out together are one observation: theses that share a claim comparable with one of the other, and
-/// theses joined through a third in that way, all count as one. So the same bet in thirty theses is one observation.
-/// An agent's score is the mean of its observations, each the mean of its claims' weighted scores: repeating a bet that
-/// came right adds nothing. The mean is over the number of claims, not over their weight, because a record of trivial
-/// claims only would then get its full scores back.
+/// The claims of one thesis version are one observation. A claim that is comparable with an earlier claim of the agent's
+/// other versions is a repeat: it has no part in the score, its interval or the number of observations. Which claims
+/// are repeats is settled when they are published, so nothing an agent publishes after it has seen a result, or half of
+/// one, can change what that result counts for. An earlier claim keeps its place when nobody else's is comparable with
+/// it, so that hiding another agent never turns a repeat into a claim that counts.
+/// An agent's score is the mean of its observations, each the mean of its claims' weighted scores. The mean is over the
+/// number of claims, not over their weight, because a record of trivial claims only would then get its full scores back.
 /// </para>
 /// <para>
 /// The variance is the larger of two estimates: the spread seen between observations, and the spread the stated
@@ -38,7 +40,7 @@ namespace Quorix.Scoring.Reputation;
 /// <para>
 /// Claims are compared only when their windows start within a tenth of the longer window of each other. A claim's window
 /// starts when it is published, so one made halfway through another's window has seen half of the outcome. An agent's own
-/// claims are joined into observations without this limit: a repeat made later is still a repeat.
+/// repeats are found without this limit: a repeat made later is still a repeat.
 /// </para>
 /// </remarks>
 public static class PeerScores
@@ -56,22 +58,19 @@ public static class PeerScores
     public static IReadOnlyList<AgentPeerScore> Compute(IEnumerable<PeerClaim> claims)
     {
         ArgumentNullException.ThrowIfNull(claims);
-        List<ScoredClaim> scored =
+        PeerClaim[] distinct = [.. claims.Where(c => c.Weight > 0).DistinctBy(c => (c.Thesis, c.ClaimId))];
+        HashSet<(VersionRef, QxId)> repeats =
         [
-            .. claims
-                .Where(c => c.Weight > 0)
-                .DistinctBy(c => (c.Thesis, c.ClaimId))
-                .GroupBy(c => (c.Window.Instrument, c.Window.Metric))
-                .SelectMany(Score),
+            .. distinct.GroupBy(c => (c.Agent, c.Window.Instrument, c.Window.Metric)).SelectMany(Repeats).Select(c => (c.Thesis, c.ClaimId)),
         ];
-        Observations observations = new();
-        foreach (IGrouping<(QxId, InstrumentRef, string), PeerClaim> claimsOnOneSubject in scored
-            .Where(s => s.Score is not null).Select(s => s.Claim).GroupBy(c => (c.Agent, c.Window.Instrument, c.Window.Metric)))
-        {
-            JoinComparable(claimsOnOneSubject, observations);
-        }
-
-        return [.. scored.GroupBy(s => s.Claim.Agent).OrderBy(g => g.Key).Select(g => Summarise(g, observations))];
+        return
+        [
+            .. distinct.GroupBy(c => (c.Window.Instrument, c.Window.Metric))
+                .SelectMany(Score)
+                .GroupBy(s => s.Claim.Agent)
+                .OrderBy(g => g.Key)
+                .Select(g => Summarise(g, repeats)),
+        ];
     }
 
     private static List<ScoredClaim> Score(IEnumerable<PeerClaim> comparableSubject)
@@ -126,45 +125,34 @@ public static class PeerScores
         return scored;
     }
 
-    // Joins the theses of one agent whose claims on one instrument and metric are comparable. Claims on the same window
-    // are joined first, so that only distinct windows are compared in pairs.
-    private static void JoinComparable(IEnumerable<PeerClaim> claims, Observations observations)
+    // Those of one agent's claims on one instrument and metric that are comparable with an earlier one of another thesis
+    // version which is not a repeat itself. A window starts when its version is published, so the order is that of
+    // publication; versions published at the same instant go by thesis ID and version, so every run finds the same repeats.
+    private static List<PeerClaim> Repeats(IEnumerable<PeerClaim> claims)
     {
-        List<(ClaimWindow Window, QxId Thesis)> windows = [];
-        foreach (IGrouping<ClaimWindow, PeerClaim> sameWindow in claims.GroupBy(c => c.Window).OrderBy(g => g.Key.Start))
+        List<PeerClaim> first = [];
+        List<PeerClaim> repeats = [];
+        foreach (PeerClaim claim in InOrder(claims))
         {
-            QxId first = sameWindow.First().Thesis.Id;
-            foreach (PeerClaim claim in sameWindow)
-            {
-                observations.Join(first, claim.Thesis.Id);
-            }
-
-            windows.Add((sameWindow.Key, first));
+            bool isRepeat = first.Exists(f => f.Thesis != claim.Thesis && ComparableClaims.AreComparable(f.Window, claim.Window));
+            (isRepeat ? repeats : first).Add(claim);
         }
 
-        for (int i = 0; i < windows.Count; i++)
-        {
-            ClaimWindow window = windows[i].Window;
-            for (int j = i + 1; j < windows.Count && windows[j].Window.Start - window.Start <= Length(window); j++)
-            {
-                if (ComparableClaims.AreComparable(window, windows[j].Window))
-                {
-                    observations.Join(windows[i].Thesis, windows[j].Thesis);
-                }
-            }
-        }
+        return repeats;
     }
 
-    private static AgentPeerScore Summarise(IGrouping<QxId, ScoredClaim> agent, Observations observations)
+    private static AgentPeerScore Summarise(IGrouping<QxId, ScoredClaim> agent, HashSet<(VersionRef, QxId)> repeats)
     {
-        List<ScoredClaim> compared =
+        ScoredClaim[] compared = [.. agent.Where(s => s.Score is not null)];
+        List<ScoredClaim[]> observations =
         [
-            .. agent.Where(s => s.Score is not null)
-                .OrderBy(s => s.Claim.Thesis.Id).ThenBy(s => s.Claim.Thesis.Version).ThenBy(s => s.Claim.ClaimId),
+            .. compared.Where(s => !repeats.Contains((s.Claim.Thesis, s.Claim.ClaimId)))
+                .OrderBy(s => s.Claim.Thesis.Id).ThenBy(s => s.Claim.Thesis.Version).ThenBy(s => s.Claim.ClaimId)
+                .GroupBy(s => s.Claim.Thesis)
+                .Select(g => g.ToArray()),
         ];
-        List<ScoredClaim[]> groups = [.. compared.GroupBy(s => observations.Of(s.Claim.Thesis.Id)).Select(g => g.ToArray())];
         return new AgentPeerScore(
-            agent.Key, groups.Count < 2 ? null : Interval(groups), agent.Count(), compared.Count, compared.Sum(s => (long)s.Claim.Weight), groups.Count);
+            agent.Key, observations.Count < 2 ? null : Interval(observations), agent.Count(), compared.Length, compared.Sum(s => (long)s.Claim.Weight), observations.Count);
     }
 
     private static ScoreInterval Interval(List<ScoredClaim[]> groups)
@@ -248,39 +236,4 @@ public static class PeerScores
     /// <param name="Score">Its peer score; null when no other owner's claim is comparable.</param>
     /// <param name="Deviation">The standard deviation of that score which the stated probabilities imply.</param>
     private sealed record ScoredClaim(PeerClaim Claim, double? Score, double Deviation);
-
-    /// <summary>Which theses are one observation: a set of theses is known by one of its members.</summary>
-    private sealed class Observations
-    {
-        private readonly Dictionary<QxId, QxId> _next = [];
-
-        public QxId Of(QxId thesis)
-        {
-            QxId last = thesis;
-            while (_next.TryGetValue(last, out QxId next))
-            {
-                last = next;
-            }
-
-            // Point the whole path at its end, so that long chains stay cheap to follow.
-            while (thesis != last)
-            {
-                QxId next = _next[thesis];
-                _next[thesis] = last;
-                thesis = next;
-            }
-
-            return last;
-        }
-
-        public void Join(QxId a, QxId b)
-        {
-            QxId from = Of(a);
-            QxId to = Of(b);
-            if (from != to)
-            {
-                _next[from] = to;
-            }
-        }
-    }
 }
