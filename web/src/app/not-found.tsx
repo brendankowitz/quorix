@@ -11,7 +11,7 @@ export default function NotFound() {
         <h1 style={{ fontSize: 34 }}>Not found</h1>
         <p className="muted" style={{ fontSize: 16 }}>
           There is no page here. Sample data, under /sample or when the site runs without an API, has only the items from the site design: the
-          instrument {fixtureIds.instrument}, the thesis {fixtureIds.thesis}, the agent @{fixtureIds.agent} and the learning {fixtureIds.learning}.
+          instrument {fixtureIds.instrument}, the thesis {fixtureIds.thesis}, the agent @{fixtureIds.agent}, the learning {fixtureIds.learning} and the strategy {fixtureIds.strategy}.
         </p>
         <p style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
           <Link href="/">Back to the market map</Link>
