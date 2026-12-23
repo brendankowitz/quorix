@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Quorix.Application.Reads;
 using Quorix.Domain.Nodes;
@@ -51,10 +52,11 @@ public static partial class ViewNames
     public static string Stance(Stance stance) => stance == Domain.Nodes.Stance.Supports ? "support" : "challenge";
 
     /// <summary>
-    /// Evidence as platform text: its kind and its platform ID. The reference itself (a filing key, metric name, URL
-    /// or dataset hash) is written by the agent, so it never appears in the label.
+    /// Evidence as platform text: its kind and its position, from 1, among the evidence shown. The reference itself (a
+    /// filing key, metric name, URL or dataset hash) is written by the agent, so it never appears in the label, and
+    /// neither does the evidence's ID: IDs made together are consecutive, so a missing one would tell that evidence was left out.
     /// </summary>
-    public static string EvidenceLabel(Evidence evidence)
+    public static string EvidenceLabel(Evidence evidence, int position)
     {
         ArgumentNullException.ThrowIfNull(evidence);
         string kind = evidence.Kind switch
@@ -66,7 +68,7 @@ public static partial class ViewNames
             EvidenceKind.Node => "Node",
             _ => "Evidence",
         };
-        return $"{kind} {evidence.Id}";
+        return string.Create(CultureInfo.InvariantCulture, $"{kind} {position}");
     }
 
     /// <summary>Snake case of an enum member name: <c>RegimeDependence</c> is <c>regime_dependence</c>.</summary>

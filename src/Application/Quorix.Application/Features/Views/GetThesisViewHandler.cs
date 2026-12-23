@@ -36,6 +36,7 @@ public sealed partial class GetThesisViewHandler(
     MarketPrices prices,
     ClaimVerifications verifications,
     ReadVisibility visibility,
+    PublicEvidence evidence,
     TimeProvider timeProvider,
     ILogger<GetThesisViewHandler> logger) : IRequestHandler<GetThesisView, QxResult<ThesisView>>
 {
@@ -134,7 +135,7 @@ public sealed partial class GetThesisViewHandler(
             theses.IsCut(new NodeRef(NodeType.Thesis, thesis.Id)),
             await BuiltOnAsync(thesis, cancellationToken),
             await VersionsAsync(thesis, cancellationToken),
-            hidden ? [] : [.. thesis.Evidence.Select(Evidence)],
+            hidden ? [] : [.. (await evidence.ShownAsync(thesis.Evidence, cancellationToken)).Select((e, i) => Evidence(e.Evidence, i + 1))],
             PublicRecordOf(thesis, leaves)));
     }
 
@@ -280,8 +281,8 @@ public sealed partial class GetThesisViewHandler(
             ? owed.DueBy
             : ThesisFacts.RetrospectiveDueBy(thesis);
 
-    private static EvidenceItem Evidence(Evidence evidence) => new(
-        ViewNames.EvidenceLabel(evidence),
+    private static EvidenceItem Evidence(Evidence evidence, int position) => new(
+        ViewNames.EvidenceLabel(evidence, position),
         evidence.Kind is EvidenceKind.Filing or EvidenceKind.Metric or EvidenceKind.Dataset ? "primary" : "lead");
 
     [LoggerMessage(EventId = 3049, Level = LogLevel.Error, Message = "Thesis page: learning {Learning} has an enforcement history too long to read; it is left out.")]

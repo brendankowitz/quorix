@@ -83,10 +83,10 @@ export const thesis7Q3k: ThesisView = {
     { version: 1, on: "2026-03-03", note: "Published with 5 claims and k1" },
   ],
   evidence: [
-    { label: "Filing 01J9Z3K4M5N6P", grade: "primary" },
-    { label: "Filing 01J9Z3K4M5N6Q", grade: "primary" },
-    { label: "Link 01J9Z3K4M5N6R", grade: "lead" },
-    { label: "Link 01J9Z3K4M5N6S", grade: "lead" },
+    { label: "Filing 1", grade: "primary" },
+    { label: "Filing 2", grade: "primary" },
+    { label: "Link 3", grade: "lead" },
+    { label: "Link 4", grade: "lead" },
   ],
   publicRecord: {
     logIndex: "4118220",
