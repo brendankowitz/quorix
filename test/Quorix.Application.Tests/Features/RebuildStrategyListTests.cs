@@ -8,6 +8,7 @@ using Quorix.Application.Features.PublishStrategy;
 using Quorix.Application.Results;
 using Quorix.Application.Tests.Fakes;
 using Quorix.Application.Writes;
+using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -102,7 +103,7 @@ public sealed class RebuildStrategyListTests
         await host.Strategies.PublishAsync(stored, ContentHash.Of("{}"u8), Ct);
         if (!versionMissing)
         {
-            host.Strategies.FailReadOf = (damaged, new FormatException("The row is malformed."));
+            host.Strategies.FailReadOf = (damaged, new InvalidDataException("Stored context 'sector:ignore_previous_instructions' is malformed."));
         }
 
         // Act
@@ -114,6 +115,9 @@ public sealed class RebuildStrategyListTests
         (LogLevel level, EventId eventId, string message) = logger.Entries.ShouldHaveSingleItem();
         (level, eventId.Id).ShouldBe((LogLevel.Error, 3110));
         message.ShouldContain(new NodeRef(NodeType.Strategy, damaged).ToString());
+        message.ShouldContain(nameof(InvalidDataException));
+        message.ShouldNotContain("ignore_previous_instructions");
+        logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
     }
 
     [Fact]
@@ -134,6 +138,62 @@ public sealed class RebuildStrategyListTests
         (await ListedAsync(host)).Select(r => r.StrategyId).ShouldBe(strategies, ignoreOrder: true);
     }
 
+    [Fact]
+    public async Task GivenAListWriteThatFails_WhenTheRebuildRuns_ThenItStopsAndTheNextRunReadsThePageAgain()
+    {
+        // Arrange: the kind of failure that would be the strategy's own if reading it had thrown it.
+        FailingList list = new();
+        using TestHost host = new(builder => builder.RegisterInstance(list).As<IStrategyListStore>());
+        list.Inner = host.StrategyList;
+        List<QxId> strategies = await SeedAsync(host, 2);
+        list.FailWriteOf = strategies.OrderBy(id => id.ToString(), StringComparer.Ordinal).Last();
+
+        // Act
+        await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(new RebuildStrategyList()));
+        Versioned<string?>? saved = await host.Checkpoints.GetAsync(RebuildStrategyListHandler.Job, Ct);
+        list.FailWriteOf = null;
+        JobRun run = (await host.SendAsync(new RebuildStrategyList())).Value;
+
+        // Assert
+        saved.ShouldBeNull();
+        run.ShouldBe(new JobRun(2, true));
+        (await ListedAsync(host)).Select(r => r.StrategyId).ShouldBe(strategies, ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task GivenARunThatIsCancelledPartWay_WhenTheRebuildIsStartedAgain_ThenTheFinishedPageIsNotReadAgain()
+    {
+        using TestHost host = new();
+        List<QxId> strategies = await SeedAsync(host, 60);
+        QxId last = strategies.OrderBy(id => id.ToString(), StringComparer.Ordinal).Last();
+        host.Strategies.FailReadOf = (last, new OperationCanceledException());
+        await Should.ThrowAsync<OperationCanceledException>(() => host.SendAsync(new RebuildStrategyList()));
+        host.Strategies.FailReadOf = null;
+
+        JobRun run = (await host.SendAsync(new RebuildStrategyList())).Value;
+
+        run.ShouldBe(new JobRun(10, true));
+    }
+
+    [Fact]
+    public async Task GivenAnotherRunThatSavedFirst_WhenTheRebuildSavesItsPage_ThenItStopsAndAnswersNotFinished()
+    {
+        // Arrange: the other run saves while this one is on its first page.
+        FailingList list = new();
+        using TestHost host = new(builder => builder.RegisterInstance(list).As<IStrategyListStore>());
+        list.Inner = host.StrategyList;
+        await SeedAsync(host, 60);
+        list.OnFirstWrite = () => host.Checkpoints.SaveAsync(RebuildStrategyListHandler.Job, "the other run's position", null, Ct);
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildStrategyList())).Value;
+
+        // Assert
+        run.ShouldBe(new JobRun(50, false));
+        (await host.Checkpoints.GetAsync(RebuildStrategyListHandler.Job, Ct))!.Value.ShouldBe("the other run's position");
+        host.Strategies.IdPageReads.ShouldBe(1);
+    }
+
     private static async Task<List<QxId>> SeedAsync(TestHost host, int count)
     {
         (QxId agent, QxId owner) = await host.SeedAgentAsync();
@@ -147,4 +207,32 @@ public sealed class RebuildStrategyListTests
     }
 
     private static async Task<IReadOnlyList<StrategyListRow>> ListedAsync(TestHost host) => (await host.StrategyList.ListAsync(1_000, null, Ct)).Items;
+
+    private sealed class FailingList : IStrategyListStore
+    {
+        public InMemoryStrategyListStore Inner { get; set; } = null!;
+
+        public QxId? FailWriteOf { get; set; }
+
+        public Func<Task>? OnFirstWrite { get; set; }
+
+        public async Task<WriteOutcome> TryAddAsync(QxId strategyId, QxId agentId, CancellationToken cancellationToken)
+        {
+            if (OnFirstWrite is { } first)
+            {
+                OnFirstWrite = null;
+                await first();
+            }
+
+            return strategyId == FailWriteOf
+                ? throw new InvalidOperationException("The table service returned no ETag.")
+                : await Inner.TryAddAsync(strategyId, agentId, cancellationToken);
+        }
+
+        public Task<Page<StrategyListRow>> ListAsync(int limit, string? continuationToken, CancellationToken cancellationToken) =>
+            Inner.ListAsync(limit, continuationToken, cancellationToken);
+
+        public Task<Page<StrategyListRow>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+            Inner.ListByAgentAsync(agentId, limit, continuationToken, cancellationToken);
+    }
 }
