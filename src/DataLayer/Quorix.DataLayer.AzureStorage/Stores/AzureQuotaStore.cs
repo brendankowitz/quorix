@@ -170,6 +170,8 @@ public sealed class AzureQuotaStore(StorageTables tables) : IQuotaStore
             }
 
             // Another attempt with this ID was refused by the owner in its window and gave the agent unit back: take it again.
+            // If another charge has filled that place, this one is refused, and the owner's unit stays with the ID for the
+            // next attempt: given back here, it could be missing from an attempt that has just been allowed on it.
             await BackOffAsync(attempt, cancellationToken);
         }
 

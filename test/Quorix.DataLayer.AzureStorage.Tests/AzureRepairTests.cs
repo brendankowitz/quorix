@@ -164,6 +164,34 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAnAttemptWhoseAgentUnitWasGivenBackAndUsedByAnother_WhenItTakesTheOwnersUnit_ThenTheNextAttemptUsesThatUnit()
+    {
+        // Arrange: the first attempt is held before it takes the owner's unit. A retry meets a full owner counter in the next
+        // window and gives the agent's unit back, and another charge of the agent takes its place.
+        (TableServiceClient slow, NthRequestGate gate) = NthRequestGate.Client(fixture.ConnectionString, NthRequestGate.Batch, 2);
+        (QxId agent, QxId owner) = (Samples.NewId(), Samples.NewId());
+        Guid charge = Guid.NewGuid();
+        await ChargeAsync(fixture.Tables, Samples.NewId(), owner, Guid.NewGuid(), WindowStart.AddDays(1));
+        Task<QuotaDecision> first = ChargeAsync(new StorageTables(slow, fixture.Prefix), agent, owner, charge);
+        await gate.Reached.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await ChargeAsync(fixture.Tables, agent, owner, charge, WindowStart.AddDays(1));
+        await ChargeAsync(fixture.Tables, agent, Samples.NewId(), Guid.NewGuid());
+
+        // Act
+        gate.Release();
+        QuotaDecision refused = await first;
+        (int, int) left = await UsedAsync(agent, owner);
+        QuotaDecision next = await ChargeAsync(fixture.Tables, agent, owner, charge, WindowStart.AddDays(2));
+
+        // Assert
+        refused.RefusedBy.ShouldBe(QuotaSubject.Agent);
+        left.ShouldBe((1, 1));
+        next.Allowed.ShouldBeTrue();
+        (next.AgentUsed, next.OwnerUsed).ShouldBe((1, 0), "the owner's unit was taken before");
+        (await UsedAsync(agent, owner)).ShouldBe((1, 1));
+    }
+
+    [Fact]
     public async Task GivenARetryAboutToGiveTheAgentUnitBack_WhenTheFirstAttemptSettles_ThenTheUnitStaysAndTheRetryIsAllowed()
     {
         // Arrange: the retry, in a window whose owner counter is full, is held at its give-back.

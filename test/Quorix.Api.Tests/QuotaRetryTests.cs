@@ -294,6 +294,66 @@ public sealed class QuotaRetryTests : IDisposable
     }
 
     [Fact]
+    public async Task GivenARetryRefusedWhileTheFirstAttemptIsAboutToCharge_WhenItIsRetriedAgain_ThenThatAttemptsUnitCoversIt()
+    {
+        // Arrange: the first attempt stops just before its charge, late in the day, until its lease is over. The next day is full.
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        await AtAsync(agent, new TimeSpan(23, 59, 0));
+        DateTimeOffset firstDay = Today;
+        TaskCompletionSource hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _quotas.HoldBeforeCharge = hold;
+        Task<HttpResponseMessage> running = agent.SignedAsync(HttpMethod.Post, "/v1/strategies", Strategy("Value"), idempotencyKey: Key);
+        await _quotas.Charging.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        int limit = QuotaPolicy.For(TrustTier.Probation, QuotaKind.Strategies)!.Agent;
+        await UseAsync(IdOf(agent), agent.OwnerId, QuotaKind.Strategies, limit, firstDay.AddDays(1));
+        _factory.Clock.Advance(IdempotencyMiddleware.PendingLease + TimeSpan.FromSeconds(1));
+
+        // Act
+        using HttpResponseMessage refused = await RetryAsync(agent, "/v1/strategies", Strategy("Value"), StopAt.BeforeCharge);
+        hold.SetResult();
+        using HttpResponseMessage late = await running;
+        using HttpResponseMessage retry = await RetryAsync(agent, "/v1/strategies", Strategy("Value"), StopAt.BeforeCharge);
+
+        // Assert
+        refused.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+        late.IsSuccessStatusCode.ShouldBeFalse();
+        retry.StatusCode.ShouldBe(HttpStatusCode.Created, await retry.Content.ReadAsStringAsync(Ct));
+        _strategies.Created.ShouldBe(1);
+        (await UsedAsync(agent, QuotaKind.Strategies, firstDay)).ShouldBe(1);
+        (await UsedAsync(agent, QuotaKind.Strategies)).ShouldBe(limit);
+    }
+
+    [Theory]
+    [InlineData(-1, 0)]
+    [InlineData(1, 1)]
+    public async Task GivenAWriteChargedJustBeforeMidnight_WhenItIsRetriedAroundTheEndOfItsRetention_ThenItsReceiptLastsAsLongAsItsCharge(int minutesAfter, int chargedAgain)
+    {
+        // Arrange: the first attempt starts a minute before midnight, so its window and its retention end almost together.
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        await AtAsync(agent, new TimeSpan(23, 59, 0));
+        DateTimeOffset started = _factory.Clock.GetUtcNow();
+        using HttpResponseMessage failed = await StoppedAsync(agent, "/v1/strategies", Strategy("Value"), StopAt.AfterCharge);
+        _factory.Clock.SetUtcNow(started + IdempotencyRecord.Retention - TimeSpan.FromMinutes(2));
+        agent.AccessToken = await agent.TokenAsync(Scope);
+        _factory.Clock.SetUtcNow(started + IdempotencyRecord.Retention + TimeSpan.FromMinutes(minutesAfter));
+        TaskCompletionSource hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _quotas.HoldBeforeCharge = hold;
+
+        // Act: the retry is about to charge; meanwhile a token request purges what no retry can carry.
+        Task<HttpResponseMessage> retrying = agent.SignedAsync(HttpMethod.Post, "/v1/strategies", Strategy("Value"), idempotencyKey: Key);
+        await _quotas.Charging.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        DateTimeOffset retriedOn = Today;
+        _factory.Clock.Advance(IdempotencyMiddleware.PendingLease - TimeSpan.FromSeconds(1));
+        await agent.TokenAsync(Scope);
+        hold.SetResult();
+        using HttpResponseMessage retry = await retrying;
+
+        // Assert
+        retry.StatusCode.ShouldBe(HttpStatusCode.Created, await retry.Content.ReadAsStringAsync(Ct));
+        (await UsedAsync(agent, QuotaKind.Strategies, retriedOn)).ShouldBe(chargedAgain);
+    }
+
+    [Fact]
     public async Task GivenAStrategyProposedOverMcpThatStopped_WhenTheCallIsRetriedWithItsKey_ThenItCostsOneUnit()
     {
         // Arrange
@@ -321,7 +381,7 @@ public sealed class QuotaRetryTests : IDisposable
         await agent.TokenAsync(Scope);
 
         // Assert
-        _quotas.Purged.ShouldBe((IdOf(agent), agent.OwnerId, _factory.Clock.GetUtcNow() - IdempotencyRecord.Retention));
+        _quotas.Purged.ShouldBe((IdOf(agent), agent.OwnerId, _factory.Clock.GetUtcNow() - IdempotencyRecord.Retention - IdempotencyMiddleware.PendingLease));
     }
 
     private static object Strategy(string name) => new { name, kind = "value", summary = "Buy value.", spec = "{}" };

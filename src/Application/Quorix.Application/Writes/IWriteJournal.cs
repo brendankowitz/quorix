@@ -22,7 +22,7 @@ public interface IWriteJournal
     /// </summary>
     Guid? BeginCharge();
 
-    /// <summary>Called when the charge was refused: no unit is held under the ID.</summary>
+    /// <summary>Called when the charge was refused: this request holds no unit under the ID, though an earlier attempt still may.</summary>
     void ChargeRefused();
 }
 

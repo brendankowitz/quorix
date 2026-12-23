@@ -27,7 +27,8 @@ public interface IQuotaStore
     /// ID together takes one unit from each counter, whatever window the later calls name and however full the
     /// counters are by then, and it is allowed once that unit is taken. Each counter moves in one atomic step
     /// with the note that this ID took its unit, so a call that failed half way holds what it took and the
-    /// next call takes only the rest. A refused call holds nothing, so the ID can be charged later.
+    /// next call takes only the rest. A refused call holds nothing, so the ID can be charged later; only where calls with
+    /// one ID overlap can the owner's unit stay with the ID after a refusal, and the next call then uses it.
     /// The counts returned are always those of the window asked for.
     /// </para>
     /// </remarks>

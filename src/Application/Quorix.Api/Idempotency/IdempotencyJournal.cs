@@ -22,12 +22,16 @@ public sealed class IdempotencyJournal(IIdempotencyStore store) : IWriteJournal
     /// </summary>
     internal bool MayHoldCharge { get; private set; }
 
+    // Whether the charge ID is an earlier attempt's. That attempt may still be running without its key, and take a unit
+    // under the ID after this request was refused.
+    private bool _inheritedCharge;
+
     /// <param name="record">The record this request started.</param>
     /// <param name="mintedChargeId">The charge ID this request brought; another one on the record is an earlier attempt's.</param>
     internal void Begin(Versioned<IdempotencyRecord> record, Guid mintedChargeId)
     {
         Record = record;
-        MayHoldCharge = record.Value.ChargeId != mintedChargeId;
+        MayHoldCharge = _inheritedCharge = record.Value.ChargeId != mintedChargeId;
     }
 
     public Guid? BeginCharge()
@@ -36,7 +40,7 @@ public sealed class IdempotencyJournal(IIdempotencyStore store) : IWriteJournal
         return Record?.Value.ChargeId;
     }
 
-    public void ChargeRefused() => MayHoldCharge = false;
+    public void ChargeRefused() => MayHoldCharge = _inheritedCharge;
 
     /// <summary>Replaces the record if this request still holds it; false when another request took the key over.</summary>
     internal async Task<bool> TryUpdateAsync(IdempotencyRecord record, CancellationToken cancellationToken)

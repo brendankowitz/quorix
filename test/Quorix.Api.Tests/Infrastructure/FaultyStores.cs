@@ -196,6 +196,11 @@ public sealed class FaultyQuotaStore(IQuotaStore inner) : IQuotaStore
 
     public bool FailAfterCharge { get; set; }
 
+    /// <summary>When set, the next charge waits for this before it is taken; <see cref="Charging"/> completes meanwhile.</summary>
+    public TaskCompletionSource? HoldBeforeCharge { get; set; }
+
+    public TaskCompletionSource Charging { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     /// <summary>When set, the next charge is taken and its answer then waits for this; <see cref="Charged"/> completes meanwhile.</summary>
     public TaskCompletionSource? HoldAfterCharge { get; set; }
 
@@ -210,6 +215,13 @@ public sealed class FaultyQuotaStore(IQuotaStore inner) : IQuotaStore
         {
             FailBeforeCharge = false;
             throw new IOException("storage unavailable");
+        }
+
+        if (HoldBeforeCharge is { } wait)
+        {
+            HoldBeforeCharge = null;
+            Charging.TrySetResult();
+            await wait.Task.WaitAsync(cancellationToken);
         }
 
         QuotaDecision decision = await inner.TryConsumeAsync(agentId, ownerId, kind, windowStart, windowEnd, agentLimit, ownerLimit, chargeId, cancellationToken);

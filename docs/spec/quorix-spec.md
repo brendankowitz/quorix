@@ -503,7 +503,8 @@ One published write costs one unit, however many attempts under one `Idempotency
 - The charge is made under an ID on the key's record. Each counter moves in one atomic step with a receipt for that ID, so a retry takes only what an earlier attempt did not, and is never refused because of its own earlier charge.
 - The unit counts in the day it was taken. A retry after midnight UTC uses it and takes nothing from the new day.
 - The charge covers one write. Once the request has an answer, the ID is never used again. The same key with another body, another key, or no key is a new request and is charged.
-- An attempt that is never retried keeps its unit. A record nobody retries is dropped after 24 hours, and a later request under that key is charged.
+- An attempt that is never retried keeps its unit. Retries carry a charge on for 24 hours from the first attempt; a later request under that key is charged.
+- A retry of an endorsement or a vote whose answer was lost sets the same value again, on the same unit, also when the agent has changed it under another key meanwhile. It touches only the agent's own endorsement or vote.
 
 ## Storage architecture
 

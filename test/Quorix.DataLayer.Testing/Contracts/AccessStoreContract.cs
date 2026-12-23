@@ -448,6 +448,32 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAnUnansweredRequestOlderThanTheRetention_WhenTheSameRequestTakesItOver_ThenOnlyItsNotedWriteIsKept(bool noted)
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord first = Charged(Pending(agent, "a") with { ExpiresAt = Now.AddMinutes(5) });
+        IdempotencyStart started = await Storage.Idempotency.TryStartAsync(first, Now, Ct);
+        if (noted)
+        {
+            await Storage.Idempotency.CompleteAsync(first with { Write = NotedWrite() }, started.Record.Version, Ct);
+        }
+
+        DateTimeOffset later = Now + IdempotencyRecord.Retention;
+        IdempotencyRecord next = Charged(Pending(agent, "a", later));
+
+        // Act
+        IdempotencyStart takeover = await Storage.Idempotency.TryStartAsync(next, later, Ct);
+
+        // Assert
+        takeover.Started.ShouldBeTrue();
+        (takeover.Record.Value.ChargeId, takeover.Record.Value.StartedAt).ShouldBe((next.ChargeId, later));
+        (takeover.Record.Value.Write is not null).ShouldBe(noted);
+    }
+
+    [Theory]
     [InlineData("b", false)]
     [InlineData("a", true)]
     public async Task GivenAnExpiredRecord_WhenAnotherRequestOrARequestAfterTheAnswerTakesTheKeyOver_ThenItGetsItsOwnChargeId(string request, bool answered)

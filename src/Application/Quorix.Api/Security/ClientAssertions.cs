@@ -4,6 +4,7 @@
 using System.Buffers.Text;
 using System.Text;
 using System.Text.Json;
+using Quorix.Api.Idempotency;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -125,8 +126,9 @@ public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, 
         await useOnce.PurgeExpiredAsync(marker, now, cancellationToken);
         await idempotency.PurgeExpiredAsync(agent.Id, now, cancellationToken);
 
-        // A charge is made after its record started, so once its window ended a retention period ago no record carries it.
-        await quotas.PurgeChargesAsync(agent.Id, agent.OwnerId, now - IdempotencyRecord.Retention, cancellationToken);
+        // A charge is made after its record started, and carried on by retries that start within a retention period of that.
+        // The last of them may charge until its lease ends.
+        await quotas.PurgeChargesAsync(agent.Id, agent.OwnerId, now - IdempotencyRecord.Retention - IdempotentRequests.PendingLease, cancellationToken);
 
         return (new VerifiedAssertion(agent, key), null);
     }

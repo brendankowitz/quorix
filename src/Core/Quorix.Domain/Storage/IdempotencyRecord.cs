@@ -36,14 +36,21 @@ public sealed record IdempotencyRecord(QxId AgentId, ContentHash Key, ContentHas
     /// <summary>
     /// This new record as stored when it takes over <paramref name="earlier"/>, an expired one under its key. A retry
     /// of the same request that never got a response carries on where it stopped: the noted write, the charge ID and
-    /// the start time stay. Another request, or one after a response, starts with nothing of the earlier record.
+    /// the start time stay. From <see cref="Retention"/> after that start on, receipts of its charge may be gone: only the
+    /// noted write stays then, and the charge ID and the start time are this record's. Another request, or one after a
+    /// response, starts with nothing of the earlier record.
     /// </summary>
     public IdempotencyRecord TakingOver(IdempotencyRecord earlier)
     {
         ArgumentNullException.ThrowIfNull(earlier);
-        return earlier.Response is null && earlier.RequestHash == RequestHash && earlier is not { Write: null, ChargeId: null }
+        if (earlier.Response is not null || earlier.RequestHash != RequestHash || earlier is { Write: null, ChargeId: null })
+        {
+            return this;
+        }
+
+        return StartedAt < earlier.StartedAt + Retention
             ? this with { Write = earlier.Write, ChargeId = earlier.ChargeId ?? ChargeId, StartedAt = earlier.StartedAt }
-            : this;
+            : this with { Write = earlier.Write };
     }
 
     /// <summary>True when a purge at <paramref name="now"/> may delete the record: expired, and past the time a retry may carry it on.</summary>
