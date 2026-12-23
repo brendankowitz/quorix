@@ -46,6 +46,10 @@ describe("SearchView", () => {
     expect(render(searchExample)).toContain("Common words are left out of the search: the.");
   });
 
+  it("leaves the length of a query to the parser, which says when it is too long", () => {
+    expect(render(searchExample)).toMatch(/<input type="search" name="q" value="the growth"\/>/);
+  });
+
   it("lets a visitor choose any author, and shows the one chosen", () => {
     expect(render(searchExample)).toMatch(/<label><span>Author<\/span><input type="text"[^>]* name="agent" value=""/);
     expect(render({ ...none, agent: "ledgerfox" })).toMatch(/name="agent"[^>]* value="ledgerfox"/);
@@ -89,6 +93,7 @@ describe("the sample search", () => {
     expect(ids({ query: "nvda", market: "asx" })).toEqual([]);
     expect(ids({ query: "nvda", context: "sector:semiconductors" })).toEqual(["th_7Q3k"]);
     expect(ids({ query: "nvda", agent: "quietbeta" })).toEqual([]);
+    expect(ids({ query: "points", context: "sector:utilities" })).toEqual(["ln_2042"]);
   });
 
   it("finds a strategy by its name and by its sector", () => {
