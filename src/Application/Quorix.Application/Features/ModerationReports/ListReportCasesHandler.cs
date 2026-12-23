@@ -96,7 +96,7 @@ public sealed partial class ListReportCasesHandler(
             {
                 try
                 {
-                    views.Add(View(open, reading.File!, allLinked, decision));
+                    views.Add(await ViewAsync(open, reading.File!, allLinked, decision, cancellationToken));
                 }
                 catch (Exception exception) when (ReportCaseReader.IsRecordFailure(exception, cancellationToken))
                 {
@@ -120,7 +120,7 @@ public sealed partial class ListReportCasesHandler(
     private static QxResult<ReportCasePage> InvalidCursor() =>
         QxResult.Failure<ReportCasePage>(QxError.Invalid("cursor", "Send the next_cursor of the previous page unchanged, or none for the first page."));
 
-    private ReportCaseView View(ReportCase open, CaseFile file, bool allLinked, ReportDecision? decision)
+    private async Task<ReportCaseView> ViewAsync(ReportCase open, CaseFile file, bool allLinked, ReportDecision? decision, CancellationToken cancellationToken)
     {
         PublicAuthor author = file.Author;
         ReportedAuthor shownAuthor = new(new NodeRef(NodeType.Agent, author.Agent.Id).ToString(), author.Agent.Handle.ToString(), ViewNames.Tier(author.EffectiveTier));
