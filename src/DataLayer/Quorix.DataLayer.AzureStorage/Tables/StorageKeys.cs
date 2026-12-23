@@ -110,6 +110,9 @@ public static class StorageKeys
     /// <summary><c>Theses</c>: the verdict of one claim of a version.</summary>
     public static string VerdictRow(int version, QxId claimId) => $"{VersionRow(version)}:verdict:{claimId}";
 
+    /// <summary>The verdict chosen for a claim, kept before the claim is closed and its <see cref="VerdictRow"/> stored (insert-only).</summary>
+    public static string ChosenRow(int version, QxId claimId) => $"{VersionRow(version)}:chosen:{claimId}";
+
     /// <summary>The resolution job's latest check of a claim with no verdict yet (replaced on each check).</summary>
     public static string CheckRow(int version, QxId claimId) => $"{CheckRowPrefix(version)}{claimId}";
 

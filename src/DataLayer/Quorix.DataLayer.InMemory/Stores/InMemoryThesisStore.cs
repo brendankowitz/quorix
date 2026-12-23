@@ -272,6 +272,29 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
+    public Task<ClaimResolution> ChooseResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(resolution);
+        if (resolution.Verdict == Verdict.Pending)
+        {
+            throw new ArgumentException("A pending verdict is the absence of a resolution; record only final verdicts.", nameof(resolution));
+        }
+
+        lock (_db.Gate)
+        {
+            _db.ChosenResolutions.TryAdd((resolution.Thesis, resolution.ClaimId), resolution);
+            return Task.FromResult(_db.ChosenResolutions[(resolution.Thesis, resolution.ClaimId)]);
+        }
+    }
+
+    public Task<ClaimResolution?> GetChosenResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.ChosenResolutions.GetValueOrDefault((thesis, claimId)));
+        }
+    }
+
     public Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(resolution);

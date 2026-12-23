@@ -486,6 +486,25 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>When set and returning an exception for a verdict, recording it throws that, as a storage fault would.</summary>
     public Func<ClaimResolution, Exception?>? RecordingFault { get; set; }
 
+    private readonly Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> _chosen = [];
+
+    public Task<ClaimResolution> ChooseResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _chosen.TryAdd((resolution.Thesis, resolution.ClaimId), resolution);
+            return Task.FromResult(_chosen[(resolution.Thesis, resolution.ClaimId)]);
+        }
+    }
+
+    public Task<ClaimResolution?> GetChosenResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_chosen.GetValueOrDefault((thesis, claimId)));
+        }
+    }
+
     public Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
     {
         if (FailRecording?.Invoke(resolution) == true)

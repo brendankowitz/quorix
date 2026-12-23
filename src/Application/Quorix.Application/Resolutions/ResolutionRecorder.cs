@@ -33,9 +33,15 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
     {
         ArgumentNullException.ThrowIfNull(resolution);
 
-        // First, so that no report is accepted once the verdict is stored. A crash in between leaves the claim closed without
-        // a verdict until the resolver, which still has it on its schedule, runs again.
-        await attestations.RefuseNewAsync(resolution, cancellationToken);
+        // The claim is closed first, so that no report is accepted once the verdict is stored. Before that the verdict is
+        // kept: after a crash in between, the resolver, which still has the claim on its schedule, finishes with it whatever
+        // has become of the source, so no claim stays closed without a verdict.
+        if (AttestationLedger.IsOfficial(resolution))
+        {
+            resolution = await theses.ChooseResolutionAsync(resolution, cancellationToken);
+            await attestations.RefuseNewAsync(resolution, cancellationToken);
+        }
+
         bool recorded = await theses.TryRecordResolutionAsync(resolution, cancellationToken);
 
         // The verdict stored first wins; apply that one, not this call's, so a race of two resolvers counts one verdict.

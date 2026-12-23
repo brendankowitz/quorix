@@ -722,6 +722,40 @@ public sealed class ResolveDueClaimsTests
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldHaveSingleItem().ShouldBe(stored);
     }
 
+    [Theory]
+    [InlineData(ClaimKind.Kill, 8)]
+    [InlineData(ClaimKind.Kill, 1_000)]
+    [InlineData(ClaimKind.Claim, 14)]
+    [InlineData(ClaimKind.Claim, 1_000)]
+    public async Task GivenARunThatStoppedBeforeStoringTheVerdictItClosedTheClaimFor_WhenTheSourceIsTurnedOffAfterwards_ThenTheNextRunRecordsThatVerdict(ClaimKind kind, int nextRunDay)
+    {
+        // Arrange: a touch kill criterion met on 6 March, weeks before its deadline, and a claim settled at its own. The
+        // run that decides one closes it to attestations and stops; then the source is turned off for good.
+        SwitchableSource source = new(new InMemoryPriceSource("test", PriceLicence.Full));
+        using TestHost host = new(b => b.Register(_ => new MarketRegistry([new CryptoSpotResolver(source)])).SingleInstance());
+        Thesis thesis = await PublishAsync(host, Btc, TestHost.MetricClaim(new DateOnly(2026, 3, 12)), TouchKill(new DateOnly(2026, 3, 31)));
+        Claim decided = kind == ClaimKind.Kill ? thesis.KillCriteria.Single() : thesis.Claims.Single(c => c.Kind == kind);
+        decimal observed = kind == ClaimKind.Kill ? 40m : 80m;
+        source.Inner.Set(Btc, DailyCloses(observed), Deadline.AddDays(5));
+        host.Time.SetUtcNow(kind == ClaimKind.Kill ? new DateTimeOffset(2026, 3, 7, 1, 0, 0, TimeSpan.Zero) : Deadline.AddHours(1));
+        host.Theses.RecordingFault = r => r.ClaimId == decided.Id ? new TimeoutException() : null;
+        await Should.ThrowAsync<TimeoutException>(() => RunAsync(host));
+        (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldNotContain(r => r.ClaimId == decided.Id);
+        (await host.Attestations.GetCountsAsync(decided.Id, Ct)).Closed.ShouldBeTrue();
+        DateTimeOffset at = host.Time.GetUtcNow();
+        host.Theses.RecordingFault = null;
+        source.Enabled = false;
+
+        // Act
+        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 1, 1, 0, 0, TimeSpan.Zero).AddDays(nextRunDay - 1));
+        await RunAsync(host);
+
+        // Assert
+        ClaimResolution verdict = (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).Single(r => r.ClaimId == decided.Id);
+        (verdict.Verdict, verdict.Observed, verdict.ResolvedAt, verdict.Verification.Level).ShouldBe((Verdict.Supported, MetricValue.FromDecimal(observed), at, VerificationLevel.Official));
+        host.DueClaims.All.ShouldNotContain(d => d.ClaimId == decided.Id);
+    }
+
     [Fact]
     public async Task GivenTheSourceFailedEarlierInTheRun_WhenALaterClaimHasAStoredVerdict_ThenItIsStillReplayedAndOnlyTheSourceBoundClaimMoves()
     {

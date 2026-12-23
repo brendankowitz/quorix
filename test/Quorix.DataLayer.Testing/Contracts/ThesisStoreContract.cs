@@ -294,6 +294,32 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenAChosenVerdict_WhenAnotherIsChosen_ThenTheFirstIsKeptAndIsNotTheClaimsVerdict()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        ClaimResolution supported = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(5), Price.FromDecimal(61m), MetricValue.FromDecimal(73m), ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
+
+        // Act
+        ClaimResolution? before = await Store.GetChosenResolutionAsync(thesis.Ref, supported.ClaimId, Ct);
+        ClaimResolution first = await Store.ChooseResolutionAsync(supported, Ct);
+        ClaimResolution second = await Store.ChooseResolutionAsync(supported with { Verdict = Verdict.Rejected, Observed = null }, Ct);
+
+        // Assert
+        before.ShouldBeNull();
+        first.ShouldBe(supported);
+        second.ShouldBe(supported);
+        (await Store.GetChosenResolutionAsync(thesis.Ref, supported.ClaimId, Ct)).ShouldBe(supported);
+        (await Store.GetChosenResolutionAsync(thesis.Ref, thesis.Claims[1].Id, Ct)).ShouldBeNull();
+        (await Store.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
+        (await Store.GetResolutionsFromAsync(thesis.Id, 1, Ct)).ShouldBeEmpty();
+        (await Store.GetClaimChecksAsync(thesis.Ref, Ct)).ShouldBeEmpty();
+        (await Store.GetAsync(thesis.Id, null, Ct))!.Claims.Select(c => c.Id).ShouldBe(thesis.Claims.Select(c => c.Id));
+        await Should.ThrowAsync<ArgumentException>(() => Store.ChooseResolutionAsync(supported with { Verdict = Verdict.Pending }, Ct));
+    }
+
+    [Fact]
     public async Task GivenClaimChecks_WhenRecordedAgain_ThenTheLatestOfEachClaimIsReadAndOtherRowsAreUnaffected()
     {
         // Arrange
