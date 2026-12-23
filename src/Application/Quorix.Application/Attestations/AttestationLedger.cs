@@ -32,35 +32,58 @@ public sealed partial class AttestationLedger(
 {
     private const int MaxRounds = 3;
 
-    /// <summary>Records whether the agent's report on the claim counts under its standing as stored now.</summary>
+    /// <summary>
+    /// Records whether the agent's report on the claim counts under its standing as stored now. The histories a standing is
+    /// made of are read one after the other, so one read can mix what was there before a ban with what came after it, and be
+    /// ordered above the decision of that ban's walk. So the standing is read again after each decision, which is settled
+    /// only when nothing changed.
+    /// </summary>
     /// <exception cref="DamagedAttestationsException">What is derived about the claim is damaged; the rebuild must repair it first.</exception>
     /// <exception cref="InvalidOperationException">The claim or the standing kept changing; run it again.</exception>
     public async Task DecideAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken)
     {
         // Before the report lands (it is indexed first), the owner it will be filed under is the agent's own.
         QxId? filedUnder = (await attestations.GetAsync(claimId, agentId, cancellationToken))?.First.OwnerId;
+        (bool Counted, long Generation) decision = await standing.CountedAsync(agentId, filedUnder, cancellationToken);
         for (int round = 0; round < MaxRounds; round++)
         {
-            (bool counted, long generation) = await standing.CountedAsync(agentId, filedUnder, cancellationToken);
-            AttesterState? stored = await attestations.DecideAsync(claimId, agentId, counted, generation, cancellationToken);
+            AttesterState? stored = await attestations.DecideAsync(claimId, agentId, decision.Counted, decision.Generation, cancellationToken);
 
             // The report may have landed since, under an owner that is no longer the agent's: the decision then needs that
             // owner's history too, whatever generation is stored.
-            if (stored?.OwnerId is { } filed && filed != filedUnder)
-            {
-                filedUnder = filed;
-                continue;
-            }
+            filedUnder = stored?.OwnerId ?? filedUnder;
+            (bool Counted, long Generation) now = await standing.CountedAsync(agentId, filedUnder, cancellationToken);
 
-            // A later decision stored by someone else stands. The opposite one at this generation means a standing was
-            // read while it changed, so it is read again.
-            if (stored is not null && (stored.Generation > generation || stored.Counted == counted))
+            // A later decision stored by someone else stands: its writer reads again too. The opposite one at this generation
+            // means a standing was read while it changed, so another round is needed.
+            if (now == decision && stored is not null && (stored.Generation > decision.Generation || stored.Counted == decision.Counted))
             {
                 return;
             }
+
+            decision = now;
         }
 
         throw new InvalidOperationException($"The attestation of agent {agentId} to claim {claimId} kept changing while its standing was applied.");
+    }
+
+    /// <summary>
+    /// The step after a first report is stored, run by its request and again by the replay of its accepted write: decides
+    /// it again (<see cref="DecideAsync"/>), as the standing it was stored with may have been read while it changed. A
+    /// decision that fails on its own leaves a mark for the agent's walk instead, so the report, which is stored, is still
+    /// logged and answered.
+    /// </summary>
+    public async Task SettleAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await DecideAsync(claimId, agentId, cancellationToken);
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            LogNotSettled(logger, claimId, agentId, exception.GetType().Name);
+            await outbox.MarkAsync(new NodeRef(NodeType.Agent, agentId), null, true, timeProvider.GetUtcNow(), cancellationToken);
+        }
     }
 
     /// <summary>
@@ -285,6 +308,9 @@ public sealed partial class AttestationLedger(
 
     [LoggerMessage(EventId = 3093, Level = LogLevel.Error, Message = "Aggregates rebuild: whether the attestation of agent {AgentId} to claim {ClaimId} counts could not be decided ({Error}); the other attesters are decided. Run the rebuild again.")]
     private static partial void LogNotDecided(ILogger logger, QxId claimId, QxId agentId, string error);
+
+    [LoggerMessage(EventId = 3099, Level = LogLevel.Warning, Message = "The attestation of agent {AgentId} to claim {ClaimId} is stored, but whether it counts could not be settled ({Error}); the agent's walk is owed and decides it.")]
+    private static partial void LogNotSettled(ILogger logger, QxId claimId, QxId agentId, string error);
 
     [LoggerMessage(EventId = 3095, Level = LogLevel.Error, Message = "The stored attestation of agent {AgentId} to claim {ClaimId} cannot be read ({Error}), so it is neither scored nor decided; the work goes on with the other attesters. No job repairs a report: correct its rows by hand, then run the aggregates rebuild.")]
     private static partial void LogUnreadable(ILogger logger, QxId claimId, string agentId, string error);

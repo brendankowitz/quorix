@@ -1835,6 +1835,95 @@ public sealed class AttestTests
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(1, 0, 2, false), "only the other owner's report counts");
     }
 
+    [Fact]
+    public async Task GivenAStandingReadAcrossABan_WhenAReportIsDecidedAfterTheBansWalk_ThenItDoesNotCount()
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, QxId owner) = await s.AttesterAsync();
+        MixNextStanding(s, agent, owner);
+
+        // Act
+        await s.Host.Root.Resolve<AttestationLedger>().DecideAsync(s.Claim.Id, agent, Ct);
+
+        // Assert
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(0, 0, 1, false));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAStandingReadAcrossABan_WhenTheReportIsStoredWithIt_ThenItIsDecidedAgainAlsoAfterACrash(bool crash)
+    {
+        // Arrange: the standing the report is stored with is mixed, and the request may stop right after the report is stored.
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, QxId owner) = await s.Host.SeedAgentAsync();
+        AttestationCounts atFirst = AttestationCounts.None;
+        s.Host.Attestations.BeforeNextIndex = () =>
+        {
+            MixNextStanding(s, agent, owner);
+            return Task.CompletedTask;
+        };
+        s.Host.Attestations.AfterNextAdd = async () =>
+        {
+            atFirst = await s.CountsAsync();
+            if (crash)
+            {
+                throw new TimeoutException();
+            }
+        };
+
+        // Act
+        if (crash)
+        {
+            await Should.ThrowAsync<TimeoutException>(() => s.AttestAsync(agent));
+            await s.Host.SendAsync(new ReplayAcceptedWrite(s.Host.Accepted.Enqueued.Select(e => e.Message).Single(m => m.Node == s.ClaimNode)));
+        }
+        else
+        {
+            (await s.AttestAsync(agent)).IsSuccess.ShouldBeTrue();
+        }
+
+        // Assert
+        atFirst.ShouldBe(new AttestationCounts(1, 0, 1, false), "the mixed standing outranks the walk's decision");
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(0, 0, 1, false));
+        Leaves(s).ShouldHaveSingleItem();
+    }
+
+    [Fact]
+    public async Task GivenAReportThatCannotBeDecidedAgain_WhenItIsStored_ThenItIsAnsweredAndLoggedAndAWalkIsOwed()
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.Host.SeedAgentAsync();
+        s.Host.Attestations.AfterNextAdd = () =>
+        {
+            s.Host.Attestations.Undecidable = s.Claim.Id;
+            return Task.CompletedTask;
+        };
+
+        // Act
+        QxResult<AttestationRecorded> result = await s.AttestAsync(agent);
+
+        // Assert
+        result.Value.Created.ShouldBeTrue();
+        Leaves(s).ShouldHaveSingleItem();
+        (await s.Host.VisibilityOutbox.GetAsync(new NodeRef(NodeType.Agent, agent), null, Ct)).ShouldNotBeNull("the walk decides it");
+    }
+
+    // The next read of the agent's standing sees it as before a ban, and its owner's history as after two notices that came
+    // once the ban's walk had finished: together a later generation than the walk's.
+    private static void MixNextStanding(AttestationScenario s, QxId agent, QxId owner) =>
+        s.Host.Enforcement.BeforeNextListOf = (new NodeRef(NodeType.Owner, owner), async () =>
+        {
+            await s.Host.ApplySanctionAsync(Ban(NodeType.Agent, agent));
+            await s.Host.DrainVisibilityAsync();
+            for (int i = 0; i < 2; i++)
+            {
+                await s.Host.ApplySanctionAsync(new SanctionDecision(new NodeRef(NodeType.Owner, owner), SanctionStep.Notice, "spam", [new NodeRef(NodeType.Owner, owner)], DecisionMaker.Automated, [], null));
+            }
+        });
+
     private static List<ContentHash> Leaves(AttestationScenario s) => [.. s.Host.Log.All.Where(e => e.Node == s.ClaimNode).Select(e => e.Hash)];
 
     // Every message of the claim replayed once nothing can still land: the given number lost to what is stored, or never

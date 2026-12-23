@@ -12,6 +12,9 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
 {
     private const string EmptyPageToken = "after-the-empty-page";
 
+    /// <summary>Runs once just before the next claim is listed under its agent, which comes before the standing is read.</summary>
+    public Func<Task>? BeforeNextIndex { get; set; }
+
     /// <summary>Runs once just before the next first report is stored.</summary>
     public Func<Task>? BeforeNextAdd { get; set; }
 
@@ -63,10 +66,15 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>Makes every first report lose to other writes, as when a claim stays contended.</summary>
     public bool AlwaysContended { get; set; }
 
-    public Task IndexAsync(QxId agentId, QxId claimId, DateTimeOffset at, CancellationToken cancellationToken)
+    public async Task IndexAsync(QxId agentId, QxId claimId, DateTimeOffset at, CancellationToken cancellationToken)
     {
+        (Func<Task>? before, BeforeNextIndex) = (BeforeNextIndex, null);
+        await (before?.Invoke() ?? Task.CompletedTask);
         (bool lost, LoseNextListing) = (LoseNextListing, false);
-        return lost ? Task.CompletedTask : inner.IndexAsync(agentId, claimId, at, cancellationToken);
+        if (!lost)
+        {
+            await inner.IndexAsync(agentId, claimId, at, cancellationToken);
+        }
     }
 
     public async Task<AttestationWrite> TryAddAsync(Attestation attestation, bool counted, long generation, CancellationToken cancellationToken)
