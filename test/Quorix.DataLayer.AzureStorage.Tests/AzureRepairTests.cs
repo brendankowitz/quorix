@@ -597,6 +597,17 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         (await new AzureQuotaStore(fixture.Tables).TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 0, null, Ct)).AgentUsed;
 
     [Fact]
+    public async Task GivenAPropertyOfAnotherType_WhenAStrategyIsRead_ThenItIsReportedAsDamagedData()
+    {
+        // Arrange: readers leave out an item whose data is damaged, but let an invalid operation fail the request.
+        QxId id = Samples.NewId();
+        await fixture.Tables.Strategies.AddEntityAsync(new TableEntity(StorageKeys.ObjectPartition(id), StorageKeys.Head) { ["v"] = "one" }, Ct);
+
+        // Act and assert
+        await Should.ThrowAsync<InvalidDataException>(() => new AzureStrategyStore(fixture.Tables).GetAsync(id, null, Ct));
+    }
+
+    [Fact]
     public async Task GivenDamagedEdges_WhenTheyAreListedByRow_ThenEachIsNullAndTheRestIsListed()
     {
         // Arrange
@@ -604,7 +615,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         AzureEdgeStore store = new(fixture.Tables);
         Edge sound = new(EdgeType.Forks, new NodeRef(NodeType.Strategy, Samples.NewId()), target, DateTimeOffset.UnixEpoch, null);
         await store.AddAsync(sound, Ct);
-        foreach (Action<TableEntity> damage in new Action<TableEntity>[] { e => e.Remove("f"), e => e["f"] = "nope", e => e["ty"] = "text", e => e["c"] = long.MaxValue })
+        foreach (Action<TableEntity> damage in new Action<TableEntity>[] { e => e.Remove("f"), e => e["f"] = "nope", e => e["f"] = new NodeRef(NodeType.Strategy, Samples.NewId()).ToString(), e => e["ty"] = "text", e => e["c"] = long.MaxValue })
         {
             TableEntity row = GraphEntities.EdgeIn(sound with { From = new NodeRef(NodeType.Strategy, Samples.NewId()) });
             damage(row);
@@ -615,7 +626,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         List<Edge?> listed = await Equivalence.ReadAllAsync(t => ((IEdgeStore)store).ListIncomingRowsAsync(target, EdgeType.Forks, 2, t, Ct));
 
         // Assert
-        listed.ShouldBe([sound, null, null, null, null], ignoreOrder: true);
+        listed.ShouldBe([sound, null, null, null, null, null], ignoreOrder: true);
         await Should.ThrowAsync<Exception>(() => store.ListIncomingAsync(target, EdgeType.Forks, 10, null, Ct));
     }
 
@@ -637,11 +648,14 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
 
             await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, "zz:not-an-id") { ["a"] = sound.AgentId.Value.ToString() }, Ct);
 
+            // A sound ID under another prefix is out of the list's order.
+            await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, $"0000000000000000:{Samples.NewId()}") { ["a"] = sound.AgentId.Value.ToString() }, Ct);
+
             // Act
             List<StrategyListRow> listed = await Equivalence.ReadAllAsync(t => store.ListAsync(1, t, Ct));
 
             // Assert
-            listed.ShouldBe([sound, .. damaged.Select(id => new StrategyListRow(id, null)), new StrategyListRow(null, sound.AgentId)], ignoreOrder: true);
+            listed.ShouldBe([sound, .. damaged.Select(id => new StrategyListRow(id, null)), new StrategyListRow(null, sound.AgentId), new StrategyListRow(null, sound.AgentId)], ignoreOrder: true);
         }
         finally
         {

@@ -83,7 +83,7 @@ internal static class ThesisEntities
             Values.Int(v, "hd"),
             Values.Int(v, "cv"),
             Values.String(v, "su"),
-            v.GetString("b"),
+            Values.OptionalString(v, "b"),
             claims,
             CompactJson.Evidence(v, "e"),
             Values.Context(v, "cx"),
@@ -98,12 +98,12 @@ internal static class ThesisEntities
         Values.Id(c, "i"),
         Values.Enum<ClaimKind>(c, "k"),
         Values.String(c, "m"),
-        c.GetInt32("op") is { } op ? (ComparisonOp)op : null,
-        c.GetInt64("t") is { } target ? new MetricValue(target) : null,
+        Values.OptionalInt(c, "op") is { } op ? (ComparisonOp)op : null,
+        Values.OptionalLong(c, "t") is { } target ? new MetricValue(target) : null,
         Values.Enum<ClaimTest>(c, "ts"),
         Values.Time(c, "by"),
         new Probability(Values.Int(c, "p")),
-        c.GetString("tx"));
+        Values.OptionalString(c, "tx"));
 
     // "s" is the supplying source's id; a row written before it existed has none and matches no source.
     public static TableEntity Entry(VersionRef thesis, StampedEntry entry) =>
@@ -115,12 +115,12 @@ internal static class ThesisEntities
         };
 
     public static StampedEntry ToEntry(TableEntity e) =>
-        new(new PriceObservation(Values.Time(e, "at"), new Price(Values.Long(e, "c"))), e.GetString("s"));
+        new(new PriceObservation(Values.Time(e, "at"), new Price(Values.Long(e, "c"))), Values.OptionalString(e, "s"));
 
     public static TableEntity Issuer(VersionRef thesis, string issuer) =>
         new(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.IssuerRow(thesis.Version)) { ["i"] = issuer };
 
-    public static string ToIssuer(TableEntity e) => e.GetString("i") ?? throw new InvalidDataException($"Issuer row {e.PartitionKey}/{e.RowKey} has no issuer.");
+    public static string ToIssuer(TableEntity e) => Values.OptionalString(e, "i") ?? throw new InvalidDataException($"Issuer row {e.PartitionKey}/{e.RowKey} has no issuer.");
 
     public static TableEntity Check(VersionRef thesis, ClaimCheck check) =>
         new(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.CheckRow(thesis.Version, check.ClaimId))
@@ -132,7 +132,7 @@ internal static class ThesisEntities
         };
 
     public static ClaimCheck ToCheck(TableEntity e) =>
-        new(Values.Id(e, "c"), Values.Enum<ClaimCheckResult>(e, "r"), Values.Time(e, "t"), e.GetString("s"));
+        new(Values.Id(e, "c"), Values.Enum<ClaimCheckResult>(e, "r"), Values.Time(e, "t"), Values.OptionalString(e, "s"));
 
     public static TableEntity Verdict(ClaimResolution r) =>
         new TableEntity(StorageKeys.ObjectPartition(r.Thesis.Id), StorageKeys.VerdictRow(r.Thesis.Version, r.ClaimId))
@@ -154,8 +154,8 @@ internal static class ThesisEntities
         thesis,
         Values.Enum<Verdict>(e, "vd"),
         Values.Time(e, "at"),
-        e.GetInt64("er") is { } entry ? new Price(entry) : null,
-        e.GetInt64("ob") is { } observed ? new MetricValue(observed) : null,
+        Values.OptionalLong(e, "er") is { } entry ? new Price(entry) : null,
+        Values.OptionalLong(e, "ob") is { } observed ? new MetricValue(observed) : null,
         Verification(e));
 
     // A1 section 9 lists these properties on the claim row; they are kept on the verdict row instead, because today
@@ -167,8 +167,8 @@ internal static class ThesisEntities
             return ClaimVerification.Restore(
                 Values.Enum<VerificationLevel>(e, "vl"),
                 Values.Enum<VerificationMethod>(e, "vm"),
-                e.GetString("va"),
-                e.GetString("vr"),
+                Values.OptionalString(e, "va"),
+                Values.OptionalString(e, "vr"),
                 Values.OptionalTime(e, "vo"));
         }
         catch (ArgumentException)
