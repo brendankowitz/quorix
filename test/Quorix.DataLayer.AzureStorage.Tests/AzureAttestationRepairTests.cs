@@ -471,10 +471,13 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     }
 
     [Theory]
-    [InlineData("st", (int)AttestationStance.Dispute)]
-    [InlineData("w", true)]
-    [InlineData("ow", "00000000000AA")]
-    public async Task GivenAStateRowThatContradictsItsHistory_WhenTheClaimIsRecounted_ThenItIsCorrectedFromTheHistory(string column, object wrong)
+    [InlineData("st", (int)AttestationStance.Dispute, false)]
+    [InlineData("w", true, false)]
+    [InlineData("ow", "00000000000AA", false)]
+    [InlineData("st", (int)AttestationStance.Dispute, true)]
+    [InlineData("w", true, true)]
+    [InlineData("ow", "00000000000AA", true)]
+    public async Task GivenAStateRowThatContradictsItsHistory_WhenTheClaimIsRecountedOrDecided_ThenItIsCorrectedFromTheHistory(string column, object wrong, bool decided)
     {
         // Arrange
         AzureAttestationStore store = new(fixture.Tables);
@@ -485,12 +488,17 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         row[column] = wrong;
         await table.UpdateEntityAsync(row, ETag.All, TableUpdateMode.Replace, Ct);
 
-        // Act: the decision of a rebuild is not a newer one, so it changes nothing.
-        await store.DecideAsync(report.ClaimId, report.AgentId, true, 0, Ct);
-        bool recounted = await store.RecountAsync(report.ClaimId, Ct);
+        // Act: each on its own, as either alone must correct it; the decision is the one stored already.
+        if (decided)
+        {
+            await store.DecideAsync(report.ClaimId, report.AgentId, true, 0, Ct);
+        }
+        else
+        {
+            (await store.RecountAsync(report.ClaimId, Ct)).ShouldBeTrue();
+        }
 
         // Assert
-        recounted.ShouldBeTrue();
         TableEntity stored = await table.GetEntityAsync<TableEntity>(report.ClaimId.ToString(), $"~s:{report.AgentId}", cancellationToken: Ct);
         TableOperations.SameContent(stored, right).ShouldBeTrue();
         TableEntity tally = await table.GetEntityAsync<TableEntity>(report.ClaimId.ToString(), $"~o:{report.OwnerId}", cancellationToken: Ct);
@@ -597,10 +605,12 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         // Act: generation 0 is that of an agent with no enforcement history.
         AttestationWrite corrected = await store.TryCorrectAsync(report.ClaimId, report.AgentId, 1, new AttestationCorrection(report.Report, report.AttestedAt, "s1"), Ct);
         await store.DecideAsync(report.ClaimId, report.AgentId, true, 0, Ct);
+        AttestationCounts decided = await store.GetCountsAsync(report.ClaimId, Ct);
         await store.RecountAsync(report.ClaimId, Ct);
 
-        // Assert
+        // Assert: right before the recount, and unchanged by it.
         corrected.ShouldBe(AttestationWrite.Written);
+        decided.ShouldBe(new AttestationCounts(1, 0, 1, false));
         (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 1, false));
     }
 
