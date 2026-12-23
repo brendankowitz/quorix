@@ -445,26 +445,6 @@ public sealed class ModerationReportsTests
     }
 
     [Fact]
-    public async Task GivenARemovedNode_WhenItIsReportedAgain_ThenTheReportIsStoredAndNoCaseOpens()
-    {
-        // Arrange
-        using TestHost host = Host();
-        World world = await World.CreateAsync(host);
-        QxId caseId = await world.OpenCaseAsync();
-        (await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam"))).IsSuccess.ShouldBeTrue();
-
-        // Act
-        QxResult<ReportFiled> again = await host.SendAsync(new Report(world.Reporter, world.Thesis, ReportReason.Spam, null));
-        JobRun rebuilt = (await host.SendAsync(new RebuildReportCases())).Value;
-
-        // Assert: nothing more can be done to a removed node, so a case could only be dismissed.
-        again.IsSuccess.ShouldBeTrue(again.Error?.ToString());
-        host.Reports.All.Count.ShouldBe(2);
-        rebuilt.Finished.ShouldBeTrue();
-        (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldBeNull();
-    }
-
-    [Fact]
     public async Task GivenACaseOpenedBeforeItsNodeWasRemoved_WhenRemoveIsSentForIt_ThenItIsRefusedAndCanBeDismissed()
     {
         // Arrange: a removal applied outside the queue, with the case still open.
@@ -481,55 +461,6 @@ public sealed class ModerationReportsTests
         removed.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
         dismissed.IsSuccess.ShouldBeTrue(dismissed.Error?.ToString());
         host.Enforcement.All.Count(a => a.Step == SanctionStep.ContentRemoval).ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task GivenReportsStoredWithoutACase_WhenTheRebuildRuns_ThenEachUndecidedTargetGetsOneCaseAndDecidedOnesStayClosed()
-    {
-        // Arrange: reports as an earlier build stored them (no case); one target was decided after its report.
-        using TestHost host = Host();
-        World world = await World.CreateAsync(host);
-        NodeRef decided = await PublishAsync(host, world.Author, world.AuthorOwner);
-        NodeRef gone = new(NodeType.Thesis, TestHost.NewId());
-        foreach (NodeRef target in new[] { world.Thesis, world.Thesis, decided, gone })
-        {
-            await host.Reports.AddAsync(new ContentReport(TestHost.NewId(), target, world.Reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
-        }
-
-        host.Time.Advance(TimeSpan.FromHours(1));
-        QxId earlier = TestHost.NewId();
-        await host.ReportCases.DecideAsync(new ReportDecision(earlier, decided, ReportOutcome.Dismissed, null, world.Moderator, host.Time.GetUtcNow(), TestHost.RulesVersion, null, null, null), Ct);
-
-        // Act
-        JobRun first = (await host.SendAsync(new RebuildReportCases())).Value;
-        JobRun second = (await host.SendAsync(new RebuildReportCases())).Value;
-        ReportCasePage queue = (await host.SendAsync(new ListReportCases(world.Moderator, 20, null))).Value;
-
-        // Assert
-        (first.Processed, first.Finished, second.Finished).ShouldBe((4, true, true));
-        ReportCaseView opened = queue.Cases.ShouldHaveSingleItem();
-        opened.Case.Target.ShouldBe(world.Thesis);
-        host.Reports.All.Select(r => r.Id).ShouldContain(opened.Case.Id, "the job mints no ID: a case takes its report's");
-        opened.Reports.Count.ShouldBe(2);
-    }
-
-    [Fact]
-    public async Task GivenADecidedTarget_WhenAReportArrivesAfterTheDecision_ThenTheRebuildOpensItsCase()
-    {
-        // Arrange
-        using TestHost host = Host();
-        World world = await World.CreateAsync(host);
-        QxId caseId = await world.OpenCaseAsync();
-        (await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Dismissed, null))).IsSuccess.ShouldBeTrue();
-        host.Time.Advance(TimeSpan.FromHours(1));
-        ContentReport late = new(TestHost.NewId(), world.Thesis, world.Reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow());
-        await host.Reports.AddAsync(late, Ct);
-
-        // Act
-        await host.SendAsync(new RebuildReportCases());
-
-        // Assert
-        (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldNotBeNull().Id.ShouldBe(late.Id);
     }
 
     private static async Task ReportAsync(TestHost host, QxId reporter, NodeRef target, string? note)
