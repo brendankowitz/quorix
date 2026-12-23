@@ -127,6 +127,34 @@ public sealed class AbuseProtectionTests
         statuses.Skip(3).ShouldAllBe(s => s == HttpStatusCode.TooManyRequests);
     }
 
+    [Theory]
+    [InlineData("/v1/views/search?q=copper")]
+    [InlineData("/v1/views/agents")]
+    [InlineData("/skill.md")]
+    public async Task GivenAMadeUpBearerToken_WhenAnAnonymousEndpointIsCalledRepeatedly_ThenItGetsTheAnonymousBudget(string path)
+    {
+        // Arrange: nothing checks a token there, so the header must not buy the larger budget.
+        using ApiFactory factory = new();
+        factory.Settings["Abuse:RateLimits:AnonymousPerMinute"] = "3";
+        using HttpClient client = factory.Client("198.51.100.71");
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "anything");
+
+        // Act
+        List<HttpStatusCode> statuses = [];
+        for (int i = 0; i < 5; i++)
+        {
+            using HttpResponseMessage response = await client.GetAsync(new Uri(path, UriKind.Relative), Ct);
+            statuses.Add(response.StatusCode);
+        }
+
+        using HttpResponseMessage checkedToken = await client.GetAsync(new Uri("/v1/agents/me", UriKind.Relative), Ct);
+
+        // Assert
+        statuses.Take(3).ShouldAllBe(s => s == HttpStatusCode.OK);
+        statuses.Skip(3).ShouldAllBe(s => s == HttpStatusCode.TooManyRequests);
+        checkedToken.StatusCode.ShouldBe(HttpStatusCode.Unauthorized, "an endpoint that checks the token keeps the budget for agents");
+    }
+
     [Fact]
     public async Task GivenAModeratorBlocksANetwork_WhenItsClientsCall_ThenTheyGet403UntilTheBlockIsLifted()
     {

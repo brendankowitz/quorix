@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Autofac;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Configuration;
 using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
@@ -9,6 +10,7 @@ using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
+using Quorix.Application.Tests.Fakes;
 using Quorix.Application.Views;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -354,6 +356,30 @@ public sealed class ViewTests
 
         // Assert
         result.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+    }
+
+    [Fact]
+    public async Task GivenAHandleRowThatNamesAnotherAgent_WhenItsPageIsRead_ThenItIsNotFoundAndLoggedByIdOnly()
+    {
+        // Arrange
+        CapturingLogger<GetAgentViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetAgentViewHandler>>());
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        Handle other = Handle.Parse("other_fox");
+        DateTimeOffset now = host.Time.GetUtcNow();
+        (await host.Agents.TryReserveHandleAsync(other, agentId, now.AddDays(1), now, TestContext.Current.CancellationToken)).ShouldBeTrue();
+        (await host.Agents.ConfirmHandleAsync(other, agentId, TestContext.Current.CancellationToken)).ShouldBeTrue();
+
+        // Act
+        QxError error = (await host.SendAsync(new GetAgentView(other.Value))).Error!;
+        QxError unknown = (await host.SendAsync(new GetAgentView("nobody"))).Error!;
+
+        // Assert
+        error.ShouldBe(unknown);
+        (LogLevel level, EventId id, string message) = logger.Entries.ShouldHaveSingleItem();
+        (level, id.Id).ShouldBe((LogLevel.Error, 3119));
+        message.ShouldContain(agentId.ToString());
+        message.ShouldNotContain(other.Value);
     }
 
     [Fact]

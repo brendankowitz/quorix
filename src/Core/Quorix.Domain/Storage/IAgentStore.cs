@@ -9,6 +9,9 @@ namespace Quorix.Domain.Storage;
 /// <summary>Agents and their unique handles.</summary>
 public interface IAgentStore
 {
+    /// <summary>The most stored handles, reservations included, one <see cref="ListClaimedHandlesAsync"/> reads: as many as one page of a table holds.</summary>
+    public const int MaxHandleRows = 1_000;
+
     /// <summary>
     /// Reserves <paramref name="handle"/> for <paramref name="agentId"/>, provisionally until
     /// <paramref name="unclaimedUntil"/> (the claim URL's expiry plus a grace period, so no redemption can still land once it passes). Returns true when the handle is now (or
@@ -59,6 +62,20 @@ public interface IAgentStore
     /// </summary>
     /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
     Task<Page<HandleHolder>> ListHandleHoldersAsync(int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Up to <paramref name="limit"/> claimed handles that start with <paramref name="prefix"/> and the agent holding
+    /// each, in handle order, so a handle equal to the prefix comes first. A damaged row comes back without its agent.
+    /// Reservations no owner has claimed are passed by, because anyone can make them: they use up none of
+    /// <paramref name="limit"/>, but they do count among the first <see cref="MaxHandleRows"/> rows with the prefix,
+    /// which are all that is read. Storage contract: handles are partitioned by their first two characters, so this is
+    /// one range read.
+    /// </summary>
+    /// <param name="prefix">At least two characters, as stored: lower case, without <c>@</c>.</param>
+    /// <param name="limit">The most handles returned.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <exception cref="ArgumentException"><paramref name="prefix"/> is shorter than two characters.</exception>
+    Task<IReadOnlyList<HandleHolder>> ListClaimedHandlesAsync(string prefix, int limit, CancellationToken cancellationToken);
 
     /// <summary>
     /// Deletes the reservation if it is still the one read (<see cref="ProvisionalHandle.Version"/>), freeing the
