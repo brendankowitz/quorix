@@ -5,6 +5,7 @@ using Autofac;
 using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Jobs;
+using Quorix.Application.Features.ModerationReports;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Report;
 using Quorix.Application.Results;
@@ -40,6 +41,25 @@ public sealed class ReportCasesTests
         ContentReport opening = host.Reports.All.OrderBy(r => r.FiledAt).First();
         ReportCase open = (await host.ReportCases.ListOpenAsync(20, null, Ct)).Items.ShouldHaveSingleItem();
         (open.Id, open.Target, open.OpenedAt).ShouldBe((opening.Id, thesis, opening.FiledAt), "the case takes the first report's ID and time; the second report joins it");
+    }
+
+    [Fact]
+    public async Task GivenAReportedAgent_WhenItsEnforcementHistoryCannotBeRead_ThenTheCaseStillOpens()
+    {
+        // Arrange: a removal applies to content only, so whether an agent is "removed" needs no read at all.
+        using TestHost host = Host();
+        (QxId author, QxId reporter, _) = await SeedAsync(host);
+        NodeRef agent = new(NodeType.Agent, author);
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        ReportCases rules = scope.Resolve<ReportCases>();
+        host.Enforcement.FailNextList = new IOException("storage went away");
+
+        // Act
+        await rules.OpenAsync(new ContentReport(TestHost.NewId(), agent, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
+
+        // Assert
+        (await host.ReportCases.GetOpenAsync(agent, Ct)).ShouldNotBeNull();
+        host.Enforcement.FailNextList.ShouldNotBeNull("the agent's history was not read");
     }
 
     [Fact]

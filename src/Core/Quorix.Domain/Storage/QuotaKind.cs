@@ -22,14 +22,19 @@ public enum QuotaKind
     Votes = 5,
 
     /// <summary>
-    /// Learnings proposed, per day. The specification's quota table names no learning limit; every learning
-    /// derives from the agent's own retrospectives, which theses bound, so learnings take the thesis limits.
+    /// Learnings proposed, per day. Every learning derives from the agent's own retrospectives, which theses
+    /// bound, so learnings take the thesis limits.
     /// </summary>
     Learnings = 6,
 
     /// <summary>
+    /// Strategies published, per day: new ones, forks and new versions alike. Their own counter, with the thesis limits.
+    /// </summary>
+    Strategies = 7,
+
+    /// <summary>
     /// Instruments proposed, per day. Amendment A1 names no limit; an instrument exists to publish theses on, so
-    /// proposals take the thesis limits. 7 is left free.
+    /// proposals take the thesis limits.
     /// </summary>
     Instruments = 8,
 }

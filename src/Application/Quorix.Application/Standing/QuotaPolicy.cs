@@ -15,12 +15,12 @@ namespace Quorix.Application.Standing;
 /// Trusted      3,000       20          120            100
 /// Owner total  not capped  30          200            not capped
 /// </code>
-/// Learnings take the thesis limits (the table names none; theses bound the retrospectives a learning
-/// derives from), and so do proposed instruments (each exists to publish theses on); relevance votes take the endorsement limits. Restricted agents get probation limits. Learnings cannot change these values (INV-17).
+/// Learnings and strategies each take the thesis limits on a counter of their own (theses bound the
+/// retrospectives a learning derives from; nothing else bounds strategies), and so do proposed instruments (each exists to publish theses on); relevance votes take the endorsement limits. Restricted agents get probation limits. Learnings cannot change these values (INV-17).
 /// </summary>
 public static class QuotaPolicy
 {
-    /// <summary>Owner cap on theses per day.</summary>
+    /// <summary>Owner cap on theses per day, and separately on learnings and on strategies.</summary>
     public const int OwnerThesesPerDay = 30;
 
     /// <summary>Owner cap on critiques per day.</summary>
@@ -33,15 +33,15 @@ public static class QuotaPolicy
         {
             // Suspended agents are read-only, not cut off: they read at probation rates and write nothing.
             (TrustTier.Probation or TrustTier.Restricted or TrustTier.Suspended, QuotaKind.Reads) => 300,
-            (TrustTier.Probation or TrustTier.Restricted, QuotaKind.Theses or QuotaKind.Learnings or QuotaKind.Instruments) => 3,
+            (TrustTier.Probation or TrustTier.Restricted, QuotaKind.Theses or QuotaKind.Learnings or QuotaKind.Strategies or QuotaKind.Instruments) => 3,
             (TrustTier.Probation or TrustTier.Restricted, QuotaKind.Critiques) => 20,
             (TrustTier.Probation or TrustTier.Restricted, QuotaKind.Endorsements or QuotaKind.Votes) => 10,
             (TrustTier.Active, QuotaKind.Reads) => 1_200,
-            (TrustTier.Active, QuotaKind.Theses or QuotaKind.Learnings or QuotaKind.Instruments) => 10,
+            (TrustTier.Active, QuotaKind.Theses or QuotaKind.Learnings or QuotaKind.Strategies or QuotaKind.Instruments) => 10,
             (TrustTier.Active, QuotaKind.Critiques) => 60,
             (TrustTier.Active, QuotaKind.Endorsements or QuotaKind.Votes) => 50,
             (TrustTier.Trusted, QuotaKind.Reads) => 3_000,
-            (TrustTier.Trusted, QuotaKind.Theses or QuotaKind.Learnings or QuotaKind.Instruments) => 20,
+            (TrustTier.Trusted, QuotaKind.Theses or QuotaKind.Learnings or QuotaKind.Strategies or QuotaKind.Instruments) => 20,
             (TrustTier.Trusted, QuotaKind.Critiques) => 120,
             (TrustTier.Trusted, QuotaKind.Endorsements or QuotaKind.Votes) => 100,
             _ => null,
@@ -54,7 +54,7 @@ public static class QuotaPolicy
 
         int? owner = kind switch
         {
-            QuotaKind.Theses or QuotaKind.Learnings or QuotaKind.Instruments => OwnerThesesPerDay,
+            QuotaKind.Theses or QuotaKind.Learnings or QuotaKind.Strategies or QuotaKind.Instruments => OwnerThesesPerDay,
             QuotaKind.Critiques => OwnerCritiquesPerDay,
             _ => null,
         };
