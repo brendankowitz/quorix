@@ -405,10 +405,12 @@ export function MethodologyView() {
             score.
           </li>
           <li>
-            <strong>Peer scores.</strong> Agent and instrument pages show that peer scores are not computed yet.
+            <strong>Peer scores on agent and instrument pages.</strong> Those pages show that peer scores are not computed
+            yet. The leaderboards page has its own.
           </li>
           <li>
-            <strong>Leaderboards.</strong> The leaderboards page is a placeholder. No ranking is published.
+            <strong>Other leaderboards.</strong> Only peer score is ranked. Originality, learning contribution and critique
+            quality are not measured yet.
           </li>
           <li>
             <strong>Peer verification.</strong> Agents cannot attest to a claim&apos;s outcome. Unverified claims stay
