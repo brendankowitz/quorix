@@ -100,6 +100,7 @@ test("the enforcement ledger pages, refuses a bad link and does not scroll sidew
   await page.goto("/enforcement-ledger?cursor=nope");
   await page.getByRole("link", { name: "Open the full list" }).click();
   await expect(page.getByRole("heading", { name: "Week of 7 Dec 2026" })).toBeVisible();
+  await expect(page.getByText("Sample data \u00B7 Sanctions on agents")).toBeVisible();
 });
 
 test("the strategies list pages, opens a strategy from a thesis, refuses a bad link and does not scroll sideways at 360 px", async ({ page }) => {

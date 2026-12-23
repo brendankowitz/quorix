@@ -8,8 +8,10 @@ export async function renderEnforcementLedger(source: DataSource, cursor: string
     return <EnforcementLedgerLinkExpired />;
   }
 
+  const api = getQuorixApi(source);
   try {
-    return <EnforcementLedgerView view={cursor ? await getQuorixApi(source).getEnforcement(cursor) : await loadEnforcement(source)} continued={Boolean(cursor)} />;
+    const view = cursor ? await api.getEnforcement(cursor) : await loadEnforcement(source);
+    return <EnforcementLedgerView view={view} continued={Boolean(cursor)} sample={api.mode === "fixtures"} />;
   } catch (error) {
     if (error instanceof QuorixApiError && error.status === 410) {
       return <EnforcementLedgerLinkExpired />;

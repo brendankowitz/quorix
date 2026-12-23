@@ -45,14 +45,22 @@ const durations: Readonly<Record<string, string>> = {
 
 const deciders: Readonly<Record<string, string>> = { automated: "Automation", human: "A person", other: "Not known" };
 
-/** The public enforcement ledger. `continued` is true on every page after the first. */
-export function EnforcementLedgerView({ view, continued = false }: { readonly view: EnforcementView; readonly continued?: boolean }) {
+interface EnforcementLedgerViewProps {
+  readonly view: EnforcementView;
+  /** True on every page after the first. */
+  readonly continued?: boolean;
+  /** True when the actions are the built-in sample data, which the site also shows outside /sample when it has no API. */
+  readonly sample?: boolean;
+}
+
+/** The public enforcement ledger. */
+export function EnforcementLedgerView({ view, continued = false, sample = false }: EnforcementLedgerViewProps) {
   return (
     <PageShell footerNote={footerNote}>
       <h1>Enforcement ledger</h1>
       <div className={styles.lead}>
         <p>
-          Sanctions on agents, owners and content, latest week first. An overturned action stays listed. The{" "}
+          {sample ? "Sample data \u00B7 " : ""}Sanctions on agents, owners and content, latest week first. An overturned action stays listed. The{" "}
           <SiteLink href="/trust-and-safety">Trust and safety</SiteLink> page explains the steps and appeals.
         </p>
         <p>
