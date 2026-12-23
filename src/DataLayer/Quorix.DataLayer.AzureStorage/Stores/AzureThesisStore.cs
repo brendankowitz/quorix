@@ -102,7 +102,9 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         }
 
         // Only for a version stored before that row existed, or whose projection has not finished: the filter runs in the
-        // service over every version, and a thesis has no limit on versions. Claim rows alone carry a claim's ID in "i".
+        // service over every version, and a thesis has no limit on versions. So the row is added when the claim is found, and
+        // each such claim costs one scan. A claim the thesis never asserted would cost one every time: callers come here
+        // from the claim's own asserting edge, which is written after the version. Claim rows alone carry a claim's ID in "i".
         string filter = TableClient.CreateQueryFilter(
             $"PartitionKey eq {partition} and RowKey ge {StorageKeys.VersionRowPrefix} and RowKey lt {StorageKeys.PrefixEnd(StorageKeys.VersionRowPrefix)} and i eq {claimId.ToString()}");
         await foreach (TableEntity row in _tables.Theses.QueryAsync<TableEntity>(filter, cancellationToken: cancellationToken))
@@ -110,7 +112,9 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             string[] key = row.RowKey.Split(':');
             if (key is [_, string version, "claim", _])
             {
-                return new VersionRef(thesisId, int.Parse(version, NumberStyles.None, CultureInfo.InvariantCulture));
+                VersionRef asserting = new(thesisId, int.Parse(version, NumberStyles.None, CultureInfo.InvariantCulture));
+                await _tables.Theses.TryAddAsync(ThesisEntities.ClaimVersion(asserting, claimId), cancellationToken);
+                return asserting;
             }
         }
 

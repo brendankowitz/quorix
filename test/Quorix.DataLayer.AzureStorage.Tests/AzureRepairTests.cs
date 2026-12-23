@@ -46,6 +46,28 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAClaimStoredBeforeItsLookupRow_WhenItsVersionIsFoundTwice_ThenTheVersionsAreScannedOnce()
+    {
+        // Arrange
+        AzureThesisStore store = new(fixture.Tables);
+        Thesis thesis = Samples.Thesis();
+        await store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ClaimVersionRow(thesis.Claims[0].Id), ETag.All, Ct);
+        RequestProbe probe = new();
+        AzureThesisStore probed = new(probe.Tables(fixture));
+
+        // Act
+        VersionRef? first = await probed.FindClaimVersionAsync(thesis.Id, thesis.Claims[0].Id, Ct);
+        int scansOfTheFirst = probe.Requests.Count(r => r.Contains("$filter", StringComparison.Ordinal));
+        VersionRef? second = await probed.FindClaimVersionAsync(thesis.Id, thesis.Claims[0].Id, Ct);
+
+        // Assert
+        (first, second).ShouldBe((thesis.Ref, thesis.Ref));
+        scansOfTheFirst.ShouldBe(1);
+        probe.Requests.Count(r => r.Contains("$filter", StringComparison.Ordinal)).ShouldBe(1);
+    }
+
+    [Fact]
     public async Task GivenTheOwnerQuotaStepFails_WhenConsuming_ThenTheAgentUnitIsGivenBackAndTheErrorSurfaces()
     {
         // Arrange: Owners requests fail with a 503 after the agent counter has moved.
