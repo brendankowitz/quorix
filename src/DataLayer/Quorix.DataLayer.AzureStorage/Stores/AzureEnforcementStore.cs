@@ -91,11 +91,6 @@ public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementSt
     public async Task<RecordedEnforcementAction?> GetRecordedAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken) =>
         await _tables.Enforcement.GetAsync(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(actionId), cancellationToken) is { } row ? ToRecorded(row) : null;
 
-    public async Task<EnforcementAction?> GetSuccessorAsync(QxId actionId, CancellationToken cancellationToken) =>
-        await _tables.Enforcement.GetAsync(StorageKeys.NodePartition(new NodeRef(NodeType.EnforcementAction, actionId)), StorageKeys.SuccessorRow, cancellationToken) is { } row
-            ? GraphEntities.ToEnforcement(row)
-            : null;
-
     // The service dates the insert itself, so a call that runs past the end of a week cannot date its row before it. A row
     // with neither property was written by an earlier build, which replaced rows on every replay: its service time tells
     // nothing, so it counts from when it was decided: an original's start (its ID can be minted after it), a successor's ID (it keeps the original's start).

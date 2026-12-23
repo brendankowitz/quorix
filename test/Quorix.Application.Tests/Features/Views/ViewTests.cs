@@ -405,7 +405,7 @@ public sealed class ViewTests
     [Fact]
     public async Task GivenABanOverturnedOnAppeal_WhenTheRestoredAgentsScorecardIsRead_ThenTheProfileDoesNotListIt()
     {
-        // Arrange: the public ledger shows the ban of that week without a name, and the profile must not give the name away.
+        // Arrange: both links as the service stores them. Neither page may lead to the other.
         using TestHost host = new();
         (QxId agentId, _) = await host.SeedAgentAsync();
         Agent agent = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value;
@@ -413,8 +413,8 @@ public sealed class ViewTests
         EnforcementAction ban = new(TestHost.NewId(), subject, SanctionStep.AgentBan, "spam", [subject], DecisionMaker.Human, [TestHost.NewId()], host.Time.GetUtcNow(), null, AppealState.None, null);
         EnforcementAction appealed = ban with { Id = TestHost.NewId(), Appeal = AppealState.Requested, Supersedes = ban.Id };
         await host.Enforcement.AppendAsync(ban, TestContext.Current.CancellationToken);
-        await host.Enforcement.AppendAsync(appealed, TestContext.Current.CancellationToken);
-        await host.Enforcement.AppendAsync(ban with { Id = TestHost.NewId(), Appeal = AppealState.Overturned, Supersedes = appealed.Id }, TestContext.Current.CancellationToken);
+        await host.Enforcement.AppendSuccessorAsync(appealed, TestContext.Current.CancellationToken);
+        await host.Enforcement.AppendSuccessorAsync(ban with { Id = TestHost.NewId(), Appeal = AppealState.Overturned, Supersedes = appealed.Id }, TestContext.Current.CancellationToken);
 
         EnforcementListPlace place = await new EnforcementListOrder(host.HashKeys, NullLogger<EnforcementListOrder>.Instance).PlaceAsync(ban.Id, ban.StartsAt, TestContext.Current.CancellationToken);
         await host.EnforcementList.TryAddAsync(new(place.ListingId, place.Tiebreak, ban.Id, subject, ban.Step, TestHost.NewId(), host.Time.GetUtcNow()), TestContext.Current.CancellationToken);
@@ -426,7 +426,7 @@ public sealed class ViewTests
 
         // Assert
         EnforcementListItem row = ledger.Items.ShouldHaveSingleItem();
-        (row.Withheld, row.Step).ShouldBe((true, "agent_ban"));
+        (row.Withheld, row.Step).ShouldBe((true, null));
         ledger.Appeals.ShouldBeEmpty();
         view.Profile.Sanctions12Months.ShouldBeEmpty();
     }

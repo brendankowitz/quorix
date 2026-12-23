@@ -36,12 +36,6 @@ public interface IEnforcementStore
     Task<RecordedEnforcementAction?> GetRecordedAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The successor that <see cref="AppendSuccessorAsync"/> reserved for an action, or null. A crash can leave one that its
-    /// subject's history does not hold yet: only <see cref="GetRecordedAsync"/> says that it was recorded, and when.
-    /// </summary>
-    Task<EnforcementAction?> GetSuccessorAsync(QxId actionId, CancellationToken cancellationToken);
-
-    /// <summary>
     /// One page of every stored action, in no set order, for the quarantine-pointer rebuild. A page may be
     /// empty while a token is still returned. A row that cannot be read comes back without its action. Not used
     /// by a public read.

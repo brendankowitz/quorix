@@ -224,8 +224,6 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
             read.RecordedAt.ShouldBe(recorded.RecordedAt);
         }
 
-        (await Storage.Enforcement.GetSuccessorAsync(original.Id, Ct)).ShouldNotBeNull().ShouldBeEquivalentJson(successor);
-        (await Storage.Enforcement.GetSuccessorAsync(successor.Id, Ct)).ShouldBeNull();
         (await Storage.Enforcement.GetRecordedAsync(subject, Samples.NewId(), Ct)).ShouldBeNull();
         (await Storage.Enforcement.GetRecordedAsync(new NodeRef(NodeType.Agent, Samples.NewId()), original.Id, Ct)).ShouldBeNull();
     }

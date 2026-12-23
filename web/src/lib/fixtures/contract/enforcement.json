@@ -19,9 +19,9 @@
     {
       "weekOf": "2026-11-30",
       "withheld": true,
-      "step": "agent_ban",
+      "step": null,
       "reasonCode": null,
-      "duration": "permanent",
+      "duration": null,
       "decidedBy": null
     }
   ],
