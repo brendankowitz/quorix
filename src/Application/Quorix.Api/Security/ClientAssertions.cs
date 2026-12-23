@@ -19,7 +19,7 @@ public sealed record VerifiedAssertion(Agent Agent, AgentPublicKey Key);
 /// (<c>ag_…</c>), <c>aud</c> = the token endpoint, an <c>exp</c> at most five minutes ahead, and a
 /// <c>jti</c> that is used once (remembered until the assertion expires). Errors are fixed sentences.
 /// </summary>
-public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, IIdempotencyStore idempotency, TimeProvider timeProvider)
+public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, IIdempotencyStore idempotency, IQuotaStore quotas, TimeProvider timeProvider)
 {
     /// <summary>The longest assertion lifetime accepted.</summary>
     public static readonly TimeSpan MaxLifetime = TimeSpan.FromMinutes(5);
@@ -120,10 +120,13 @@ public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, 
             return (null, "This assertion was already used; sign a new one with a fresh jti.");
         }
 
-        // The agent's partitions also hold its request-signature markers and idempotency records. A token
+        // The agent's partitions also hold its request-signature markers, idempotency records and charge receipts. A token
         // is taken about every 15 minutes, so purging here bounds them without a query on every write.
         await useOnce.PurgeExpiredAsync(marker, now, cancellationToken);
         await idempotency.PurgeExpiredAsync(agent.Id, now, cancellationToken);
+
+        // A charge is made after its record started, so once its window ended a retention period ago no record carries it.
+        await quotas.PurgeChargesAsync(agent.Id, agent.OwnerId, now - IdempotencyRecord.Retention, cancellationToken);
 
         return (new VerifiedAssertion(agent, key), null);
     }
