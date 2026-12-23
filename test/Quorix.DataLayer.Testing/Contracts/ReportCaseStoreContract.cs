@@ -143,9 +143,9 @@ public abstract class ReportCaseStoreContract(IStorageFactory factory) : Storage
             await Storage.Reports.AddAsync(report, Ct);
         }
 
-        List<ContentReport> scanned = await Equivalence.ReadAllAsync(t => Storage.Reports.ListAllAsync(2, t, Ct));
+        List<StoredContentReport> scanned = await Equivalence.ReadAllAsync(t => Storage.Reports.ListAllAsync(2, t, Ct));
 
-        scanned.Where(filed.Contains).ShouldBe(filed, ignoreOrder: true);
+        scanned.Where(s => filed.Contains(s.Report)).ShouldBe(filed.Select(r => new StoredContentReport(r.Id.ToString(), r)), ignoreOrder: true);
         string foreign = (await Storage.Reports.ListAsync(target, 1, null, Ct)).ContinuationToken.ShouldNotBeNull();
         await Should.ThrowAsync<ArgumentException>(() => Storage.Reports.ListAllAsync(1, foreign, Ct));
     }
