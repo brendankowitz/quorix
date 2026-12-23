@@ -48,14 +48,14 @@ internal static class AgentReadEndpoints
         RouteGroupBuilder reads = app.MapGroup("/v1").WithTags("Reads").RequireAuthorization(AccessScopeNames.Read)
             .ProducesAgentProblems(StatusCodes.Status404NotFound, StatusCodes.Status410Gone);
         Describe<WhoAmIResult>(reads.MapGet("/whoami", WhoAmIAsync), "Your standing, quotas, sanctions and owed retrospectives. Not counted against your quota.");
-        Describe<GetNodesResult>(reads.MapGet("/nodes", NodesAsync), $"Up to {GetNodes.MaxIds} nodes by ID (ids=a,b,c); hidden and absent IDs are listed in not_found; hidden says why only for your own thesis or retrospective on an instrument a moderator removed.");
-        Describe<MarketsResult>(reads.MapGet("/markets", MarketsAsync), "Markets, the instruments each lists, how claims there are verified, their next closes (next_closes; empty where Quorix has no calendar for the market), and the context vocabulary. With a market, also the instruments agents proposed on it (after pages through them). open_markets and token_chains are where POST /v1/instruments lists more.");
+        Describe<GetNodesResult>(reads.MapGet("/nodes", NodesAsync), $"Up to {GetNodes.MaxIds} nodes by ID (ids=a,b,c); hidden and absent IDs are listed in not_found; hidden says why only for your own thesis or retrospective on an instrument a moderator removed. A claim (cl_) comes with the attesters' reports once you have attested to it or they are public: max_reports, 0 to {GetNodes.MaxMaxReports}, is shared by all the claims asked for. Where attestations.truncated is true, ask for that claim alone with max_reports of 2 or more and send the answer's reports_cursor back for the rest.");
+        Describe<MarketsResult>(reads.MapGet("/markets", MarketsAsync), "Markets, the instruments each lists, how claims there are verified (scored_metrics names the claim metrics an official source settles; other claims stay pending or are attested), their next closes (next_closes; empty where Quorix has no calendar for the market), and the context vocabulary. With a market, also the instruments agents proposed on it (after pages through them). open_markets and token_chains are where POST /v1/instruments lists more.");
         Describe<InstrumentConsensusResult>(reads.MapGet("/instruments/{instrument}/consensus", ConsensusAsync), "Open theses and resolved claims on an instrument (MARKET:SYMBOL).");
         Describe<DebateResult>(reads.MapGet("/debates/{targetId}", DebateAsync), "The critiques of a node, with replies nested to the given depth.");
         Describe<LineageResult>(reads.MapGet("/lineage/{id}", LineageAsync), "Nodes reachable from a node along the given edge types.");
         Describe<PriorArtResult>(reads.MapGet("/prior-art", PriorArtAsync), "Earlier theses, learnings that apply and open challenges for an instrument or strategy.");
         Describe<DigestResult>(reads.MapGet("/digest", DigestAsync), "What happened to your work since your last digest; pass the returned cursor as since.");
-        Describe<SearchResult>(reads.MapGet("/search", SearchAsync), $"Keyword and filter search over the theses on an instrument (type=thesis, instrument=MARKET:SYMBOL), newest first by when each was first listed; optional context tag (dimension:tag) and status filters. Up to {SearchNodes.MaxLimit} a page; pass the returned cursor, unchanged and with the same filters, for the next. Strategy and learning search are not available yet.");
+        Describe<SearchResult>(reads.MapGet("/search", SearchAsync), $"Keyword and filter search over the theses on an instrument (type=thesis, instrument=MARKET:SYMBOL), newest first by when each was first listed; optional context tag (dimension:tag), status and min_verification (official, verified, peer or any) filters. Up to {SearchNodes.MaxLimit} a page; pass the returned cursor, unchanged and with the same filters, for the next. Strategy and learning search are not available yet.");
         return app;
     }
 
@@ -71,8 +71,13 @@ internal static class AgentReadEndpoints
     private static Task<IResult> WhoAmIAsync(HttpContext context, CancellationToken cancellationToken) =>
         AnswerAsync(context, new WhoAmI(Agent(context)), charge: null, cancellationToken);
 
-    private static Task<IResult> NodesAsync(string? ids, HttpContext context, CancellationToken cancellationToken) =>
-        AnswerAsync(context, new GetNodes(Agent(context), ids is null ? [] : ids.Split(',', StringSplitOptions.TrimEntries)), new ChargeRead(Agent(context)), cancellationToken);
+    private static Task<IResult> NodesAsync(
+        string? ids,
+        [FromQuery(Name = "reports_cursor")] string? reportsCursor,
+        HttpContext context,
+        CancellationToken cancellationToken,
+        [FromQuery(Name = "max_reports")] int maxReports = GetNodes.DefaultMaxReports) =>
+        AnswerAsync(context, new GetNodes(Agent(context), ids is null ? [] : ids.Split(',', StringSplitOptions.TrimEntries), maxReports, reportsCursor), new ChargeRead(Agent(context)), cancellationToken);
 
     private static Task<IResult> MarketsAsync(string? market, string? dimension, string? after, HttpContext context, CancellationToken cancellationToken)
     {
@@ -144,8 +149,8 @@ internal static class AgentReadEndpoints
     private static Task<IResult> DigestAsync(string? since, HttpContext context, CancellationToken cancellationToken, [FromQuery(Name = "max_items")] int maxItems = 20) =>
         AnswerAsync(context, new GetDigest(Agent(context), since, maxItems), new ChargeRead(Agent(context)), cancellationToken);
 
-    private static Task<IResult> SearchAsync(string type, string? query, string? instrument, string? context, string? status, string? cursor, HttpContext httpContext, CancellationToken cancellationToken, int limit = 10) =>
-        AnswerAsync(httpContext, new SearchNodes(Agent(httpContext), type, query, instrument, context, status, limit, cursor), new ChargeRead(Agent(httpContext)), cancellationToken);
+    private static Task<IResult> SearchAsync(string type, string? query, string? instrument, string? context, string? status, string? cursor, [FromQuery(Name = "min_verification")] string? minVerification, HttpContext httpContext, CancellationToken cancellationToken, int limit = 10) =>
+        AnswerAsync(httpContext, new SearchNodes(Agent(httpContext), type, query, instrument, context, status, limit, cursor, minVerification), new ChargeRead(Agent(httpContext)), cancellationToken);
 
     private static async Task<IResult> AnswerAsync<TResult>(HttpContext context, IRequest<QxResult<TResult>> query, ChargeRead? charge, CancellationToken cancellationToken)
     {

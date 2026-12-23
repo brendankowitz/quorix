@@ -6,11 +6,13 @@ using System.Collections.Immutable;
 using System.Globalization;
 using Quorix.Api.Errors;
 using Quorix.Application.Content;
+using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.ProposeInstrument;
 using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Units;
 using Quorix.Markets;
 
@@ -241,6 +243,42 @@ public sealed class Wire
     {
         ArgumentNullException.ThrowIfNull(receipt);
         return new WriteResponse(receipt.Node.ToString(), receipt.Version, receipt.Hash.Value, receipt.AcceptedAt, receipt.Replayed, [.. receipt.Children.Select(c => c.ToString())]);
+    }
+
+    public static AttestationResponse Response(AttestationRecorded recorded)
+    {
+        ArgumentNullException.ThrowIfNull(recorded);
+        return new AttestationResponse(recorded.Claim.ToString(), recorded.Action, recorded.Created, recorded.AttestedAt, recorded.Corrections, recorded.WithdrawnAt);
+    }
+
+    /// <summary>The report of an attestation; null for a withdrawal, which takes none.</summary>
+    public AttestationInput? Attestation(AttestRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Action == AttestAction.Withdraw)
+        {
+            if (request is not { Stance: null, ObservedValue: null, ObservedAt: null, Source: null, Unit: null, Range: null })
+            {
+                Fail("action", "Send only claim_id and action to withdraw.");
+            }
+
+            return null;
+        }
+
+        AttestationStance stance = request.Stance ?? Missing<AttestationStance>("stance");
+        string value = request.ObservedValue ?? Missing<string>("observed_value");
+        DateTimeOffset at = request.ObservedAt ?? Missing<DateTimeOffset>("observed_at");
+        return request.Source is not { } source
+            ? Missing<AttestationInput?>("source")
+            : new AttestationInput(
+                stance,
+                value,
+                at,
+                request.Unit,
+                source.Kind,
+                source.Ref,
+                source.RetrievedAt,
+                request.Range is { } range ? new AttestationRangeInput(range.High, range.Low, range.From, range.To) : null);
     }
 
     private T Missing<T>(string path)

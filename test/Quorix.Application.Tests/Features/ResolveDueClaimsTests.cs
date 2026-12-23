@@ -153,7 +153,7 @@ public sealed class ResolveDueClaimsTests
         left.ShouldBe(new DateTimeOffset(2026, 6, 10, 1, 0, 0, TimeSpan.Zero));
         left.ShouldBeLessThan(windowEnds);
         host.DueClaims.All.ShouldBeEmpty("the late-check window has closed");
-        shown!.Verification.ShouldBe(new ClaimVerificationView("unverified", "none", "verified", "Unverified", Awaiting: true, null, null, null, null));
+        shown!.Verification.ShouldBe(new ClaimVerificationView("unverified", "none", "verified", "Unverified", Awaiting: true, null, null, null, null, new PeerCounts(0, 0, false)));
         (await host.Theses.GetClaimChecksAsync(thesis.Ref, Ct)).ShouldBeEmpty("with no source enabled, reads tell from the configuration");
         (await host.Theses.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty("nothing is faked when no source covers the claim");
         (await host.Theses.GetEntryAsync(thesis.Ref, Ct)).ShouldBeNull("no entry is stamped from a disabled source");

@@ -12,6 +12,7 @@ import {
   formatAtLeast,
   formatSigned,
   formatSpread,
+  formatExactUtcDateTime,
   formatUtcDateTime,
   microsToNumber,
   shortHash,
@@ -80,6 +81,14 @@ describe("counts and dates", () => {
     expect(formatDate("2026-12-18")).toBe("18 Dec 2026");
     expect(formatDate("2026-01-01")).toBe("1 Jan 2026");
     expect(formatUtcDateTime("2026-12-18T21:00:00Z")).toBe("18 Dec 2026 21:00 UTC");
+  });
+
+  it("keeps every digit of an exact instant, and converts an offset", () => {
+    expect(formatExactUtcDateTime("2026-12-18T21:00:57.1234567Z")).toBe("18 Dec 2026 21:00:57.1234567 UTC");
+    expect(formatExactUtcDateTime("2026-12-18T21:00Z")).toBe("18 Dec 2026 21:00:00 UTC");
+    expect(formatExactUtcDateTime("2026-12-31T23:30:01.5-05:00")).toBe("1 Jan 2027 04:30:01.5 UTC");
+    expect(() => formatExactUtcDateTime("2026-12-18")).toThrow(RangeError);
+    expect(() => formatExactUtcDateTime("2026-13-18T21:00:00Z")).toThrow(RangeError);
   });
 
   it("rejects malformed dates instead of printing nonsense", () => {

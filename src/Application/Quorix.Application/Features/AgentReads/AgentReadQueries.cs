@@ -30,9 +30,28 @@ public interface IValidatedRead
 public sealed record WhoAmI(QxId AgentId) : IRequest<QxResult<WhoAmIResult>>, IAgentRequest;
 
 /// <summary><c>qx_get</c>: up to <see cref="GetNodes.MaxIds"/> nodes by reference.</summary>
-public sealed record GetNodes(QxId AgentId, IReadOnlyList<string> Ids) : IRequest<QxResult<GetNodesResult>>, IAgentRequest, IValidatedRead
+/// <param name="AgentId">The caller.</param>
+/// <param name="Ids">The node references.</param>
+/// <param name="MaxReports">The most attesters' reports listed, over all the claims asked for.</param>
+/// <param name="ReportsCursor">The <c>reports_cursor</c> of an earlier answer for the one claim asked for.</param>
+public sealed record GetNodes(QxId AgentId, IReadOnlyList<string> Ids, int MaxReports = GetNodes.DefaultMaxReports, string? ReportsCursor = null)
+    : IRequest<QxResult<GetNodesResult>>, IAgentRequest, IValidatedRead
 {
     public const int MaxIds = 10;
+
+    /// <summary>
+    /// The most reports one request lists. A report with its corrections can take some 2,500 characters, and each one read
+    /// costs up to six storage reads: with ten claims this keeps the answer within the 12,000-token maximum and the
+    /// reads, one after another, within a request's time.
+    /// </summary>
+    public const int MaxMaxReports = 10;
+
+    public const int DefaultMaxReports = 5;
+
+    internal static QxError InvalidCursor { get; } = QxError.Invalid("reports_cursor", "Pass back the reports_cursor of an earlier answer for the same claim unchanged, or omit it to start again.");
+
+    /// <summary>As <see cref="SearchNodes.ExpiredCursor"/>: of the right form, but it does not open for this caller and claim.</summary>
+    internal static QxError ExpiredCursor { get; } = QxError.CursorExpired("This cursor no longer opens: a deployment may have replaced the cursor key, or it was issued for another claim or agent. Ask for the claim again without it.");
 
     public QxError? Validate(DateTimeOffset now)
     {
@@ -49,7 +68,14 @@ public sealed record GetNodes(QxId AgentId, IReadOnlyList<string> Ids) : IReques
             }
         }
 
-        return null;
+        if (MaxReports is < 0 or > MaxMaxReports)
+        {
+            return QxError.Invalid("max_reports", $"Use 0 to {MaxMaxReports}; it is shared by all the claims you ask for.");
+        }
+
+        return ReportsCursor is not null && (Ids.Count != 1 || !NodeRef.TryParse(Ids[0], out NodeRef only) || only.Type != NodeType.Claim)
+            ? QxError.Invalid("reports_cursor", "Send it with the ID of its claim alone.")
+            : null;
     }
 }
 

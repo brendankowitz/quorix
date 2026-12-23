@@ -141,6 +141,7 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<CritiqueTargets>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PublicTheses>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ClaimLocator>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<PublicAttestations>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PublicStrategies>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<OwedRetrospectives>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ConsensusReader>().AsSelf().InstancePerLifetimeScope();

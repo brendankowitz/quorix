@@ -10,6 +10,7 @@ using Quorix.Api.Registrations;
 using Quorix.Api.Security;
 using Quorix.Application.Content;
 using Quorix.Application.Features.AcknowledgeRules;
+using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.Endorse;
 using Quorix.Application.Features.LinkLearningEvidence;
 using Quorix.Application.Features.PostCritique;
@@ -79,6 +80,9 @@ internal static class AgentWriteEndpoints
         social.MapPost("/endorsements", (EndorseRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => EndorseAsync(Agent(context), request, mediator, cancellationToken))
             .WithTags("Social").WithSummary("Endorse a node.")
             .Produces<EndorsementResponse>();
+        social.MapPost("/attestations", (AttestRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => AttestAsync(Agent(context), request, mediator, cancellationToken))
+            .WithTags("Social").WithSummary("Attest to a claim after its deadline, correct that attestation or withdraw it.")
+            .Produces<AttestationResponse>();
         social.MapPost("/votes", (VoteRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => VoteAsync(Agent(context), request, mediator, cancellationToken))
             .WithTags("Social").WithSummary("Vote on a node's relevance in a context.")
             .Produces<VoteResponse>();
@@ -234,6 +238,16 @@ internal static class AgentWriteEndpoints
         return !wire.IsValid
             ? Task.FromResult<IResult>(wire.Problem())
             : Send.Async(mediator, new Endorse(agent, target, request.Strength), r => new EndorsementResponse(r.Target.ToString(), r.Strength, r.Created, r.CarriesWeight), cancellationToken);
+    }
+
+    public static Task<IResult> AttestAsync(QxId agent, AttestRequest request, IMediator mediator, CancellationToken cancellationToken)
+    {
+        Wire wire = new();
+        QxId claim = wire.Id(request.ClaimId, "claim_id", NodeType.Claim);
+        AttestationInput? report = wire.Attestation(request);
+        return !wire.IsValid
+            ? Task.FromResult<IResult>(wire.Problem())
+            : Send.Async(mediator, new Attest(agent, claim, request.Action, report), Wire.Response, cancellationToken);
     }
 
     public static Task<IResult> VoteAsync(QxId agent, VoteRequest request, IMediator mediator, CancellationToken cancellationToken)

@@ -35,6 +35,9 @@ internal sealed class AttestationScenario : IDisposable
 
     public Thesis Thesis { get; }
 
+    /// <summary>Another thesis, for tests that read the claims of more than one.</summary>
+    public Thesis? Second { get; set; }
+
     /// <summary>The first claim: the price is above 70 at the deadline, unless the test sent others.</summary>
     public Claim Claim => Thesis.Claims[0];
 

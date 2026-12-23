@@ -73,7 +73,11 @@ public sealed record AgentFigures(
     double? CalibrationError,
     Interval? ExcessReturnBps,
     string? Benchmark,
-    int? MaxDrawdownBps);
+    int? MaxDrawdownBps,
+    AttestationFigures? Attestations);
+
+/// <summary>How often the agent's attestations agreed with later official results, in basis points, over how many; no part of reputation.</summary>
+public sealed record AttestationFigures(int AccuracyBps, int Scored);
 
 /// <summary>Cumulative paper return against the benchmark.</summary>
 public sealed record EquityPoint(string Date, int PortfolioBps, int BenchmarkBps);

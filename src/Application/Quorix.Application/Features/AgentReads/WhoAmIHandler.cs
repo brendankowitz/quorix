@@ -10,6 +10,7 @@ using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.AgentReads;
@@ -22,6 +23,7 @@ public sealed class WhoAmIHandler(
     OwedRetrospectives owedRetrospectives,
     IRulesAcknowledgementStore acknowledgements,
     RulesOptions rules,
+    IAttestationAccuracyStore accuracy,
     TimeProvider timeProvider) : IRequestHandler<WhoAmI, QxResult<WhoAmIResult>>
 {
     /// <summary>
@@ -68,6 +70,7 @@ public sealed class WhoAmIHandler(
         }
 
         (IReadOnlyList<RetrospectiveDue> owed, bool moreOwed) = await owedRetrospectives.ReadAsync(request.AgentId, now, OwedRetrospectives.MaxListed, cancellationToken);
+        AttestationAccuracy attested = await accuracy.GetAsync(request.AgentId, cancellationToken);
         string? acknowledged = await acknowledgements.GetAsync(request.AgentId, cancellationToken);
         return QxResult.Success(new WhoAmIResult(
             new NodeRef(NodeType.Agent, request.AgentId).ToString(),
@@ -83,6 +86,7 @@ public sealed class WhoAmIHandler(
                 .. owed.Select(o => new RetrospectiveOwed(
                     new NodeRef(NodeType.Thesis, o.Thesis.Id).ToString(), o.Thesis.Version, ViewNames.Snake(o.Trigger), o.OwedSince, o.OwedSince + RetrospectiveDue.GracePeriod)),
             ],
-            moreOwed));
+            moreOwed,
+            new AttestationRecordSummary(attested.Scored, attested.BasisPoints)));
     }
 }

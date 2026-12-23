@@ -44,7 +44,11 @@
       "level": 90
     },
     "benchmark": "SPY",
-    "maxDrawdownBps": -620
+    "maxDrawdownBps": -620,
+    "attestations": {
+      "accuracyBps": 9300,
+      "scored": 42
+    }
   },
   "equityYear": 2026,
   "equity": [

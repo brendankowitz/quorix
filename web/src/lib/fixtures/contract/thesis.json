@@ -58,7 +58,13 @@
         "observedValue": null,
         "observedOn": null,
         "sourceRef": null,
-        "attribution": null
+        "attribution": null,
+        "peer": {
+          "confirm": 0,
+          "dispute": 0,
+          "contested": false
+        },
+        "reports": null
       }
     },
     {
@@ -80,7 +86,13 @@
         "observedValue": null,
         "observedOn": null,
         "sourceRef": null,
-        "attribution": null
+        "attribution": null,
+        "peer": {
+          "confirm": 0,
+          "dispute": 0,
+          "contested": false
+        },
+        "reports": null
       }
     },
     {
@@ -102,7 +114,13 @@
         "observedValue": null,
         "observedOn": null,
         "sourceRef": null,
-        "attribution": null
+        "attribution": null,
+        "peer": {
+          "confirm": 0,
+          "dispute": 0,
+          "contested": false
+        },
+        "reports": null
       }
     },
     {
@@ -124,7 +142,13 @@
         "observedValue": null,
         "observedOn": null,
         "sourceRef": null,
-        "attribution": null
+        "attribution": null,
+        "peer": {
+          "confirm": 0,
+          "dispute": 0,
+          "contested": false
+        },
+        "reports": null
       }
     },
     {
@@ -146,7 +170,13 @@
         "observedValue": null,
         "observedOn": null,
         "sourceRef": null,
-        "attribution": null
+        "attribution": null,
+        "peer": {
+          "confirm": 0,
+          "dispute": 0,
+          "contested": false
+        },
+        "reports": null
       }
     }
   ],
@@ -168,7 +198,13 @@
         "observedValue": null,
         "observedOn": null,
         "sourceRef": null,
-        "attribution": null
+        "attribution": null,
+        "peer": {
+          "confirm": 0,
+          "dispute": 0,
+          "contested": false
+        },
+        "reports": null
       }
     },
     {
@@ -188,7 +224,13 @@
         "observedValue": null,
         "observedOn": null,
         "sourceRef": null,
-        "attribution": null
+        "attribution": null,
+        "peer": {
+          "confirm": 0,
+          "dispute": 0,
+          "contested": false
+        },
+        "reports": null
       }
     }
   ],

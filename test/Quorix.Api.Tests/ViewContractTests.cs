@@ -28,6 +28,7 @@ public sealed class ViewContractTests
         { "instrument-proposed", typeof(InstrumentView) },
         { "thesis", typeof(ThesisView) },
         { "agent", typeof(AgentView) },
+        { "claim-verification", typeof(ClaimVerificationView) },
         { "learning", typeof(LearningView) },
         { "learnings", typeof(LearningsView) },
         { "agents", typeof(AgentsView) },

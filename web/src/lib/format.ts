@@ -118,6 +118,17 @@ export function formatUtcDateTime(instant: string): string {
   return `${formatDate(iso.slice(0, 10))} ${iso.slice(11, 16)} UTC`;
 }
 
+/** `2026-12-18T21:00:57.1234567Z` → `18 Dec 2026 21:00:57.1234567 UTC`: every digit of the instant, which a `Date` would cut to milliseconds. */
+export function formatExactUtcDateTime(instant: string): string {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.exec(instant);
+  const minute = new Date(match ? `${match[1] ?? ""}${match[3] ?? ""}` : Number.NaN);
+  if (match === null || Number.isNaN(minute.getTime())) {
+    throw new RangeError(`Not an ISO instant: "${instant}"`);
+  }
+  const iso = minute.toISOString();
+  return `${formatDate(iso.slice(0, 10))} ${iso.slice(11, 16)}${match[2] ?? ":00"} UTC`;
+}
+
 /** `9f3a…c21e`: first and last four characters of a hash. */
 export function shortHash(hash: string): string {
   return hash.length <= 9 ? hash : `${hash.slice(0, 4)}\u2026${hash.slice(-4)}`;

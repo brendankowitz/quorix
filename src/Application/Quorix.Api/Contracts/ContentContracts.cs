@@ -3,8 +3,10 @@
 
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using Quorix.Application.Features.Attest;
 using Quorix.Domain.Content;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 using Quorix.Domain.Units;
 using Quorix.Scoring.Learnings;
@@ -103,6 +105,33 @@ public sealed record EndorseRequest(
     string Target,
     [property: Description("How strongly you endorse, 1 to 3.")][property: Range(Endorsement.MinStrength, Endorsement.MaxStrength)] int Strength);
 
+/// <summary>Where an attester read its value.</summary>
+public sealed record AttestationSourceDto(
+    AttestationSourceKind Kind,
+    [property: Description("Which source it was, in words: an exchange and session, a filing's accession number. No links.")][property: MaxLength(AttestedReport.SourceRefMaxLength)] string Ref,
+    [property: Description("When you read it: not before observed_at or range.to, and not in the future.")] DateTimeOffset RetrievedAt);
+
+/// <summary>Interval evidence for a touch claim: the extreme values seen from <c>from</c> to <c>to</c>.</summary>
+public sealed record AttestationRangeDto(
+    [property: Description("The highest value seen, as a decimal string.")][property: RegularExpression(ContractHelp.DecimalPattern)] string High,
+    [property: Description("The lowest value seen, as a decimal string.")][property: RegularExpression(ContractHelp.DecimalPattern)] string Low,
+    [property: Description("Start of the interval, not before the thesis version's published_at.")] DateTimeOffset From,
+    [property: Description("End of the interval, not after the claim's deadline.")] DateTimeOffset To);
+
+/// <summary>
+/// An attestation to a claim whose deadline has passed: <c>attest</c> once (the report that counts), <c>correct</c> to add
+/// a correction that is kept and never counted, or <c>withdraw</c> with only the claim and the action.
+/// </summary>
+public sealed record AttestRequest(
+    [property: Description("The claim, a cl_ ID from a thesis's claims.")] string ClaimId,
+    AttestAction Action,
+    [property: Description("confirm if the claim came true, dispute if it did not; it must follow from observed_value (or range). Required unless withdrawing.")] AttestationStance? Stance = null,
+    [property: Description("What you observed: a decimal string in the claim metric's unit (a return as a fraction, 0.05 is +5%), or true or false for a text claim. Required unless withdrawing.")] string? ObservedValue = null,
+    [property: Description("When the value held. For test at, exactly the claim's by time as qx_get returns it; for touch, inside range; for a text claim, between publication and the deadline, or exactly by when it did not happen. Required unless withdrawing.")] DateTimeOffset? ObservedAt = null,
+    [property: Description("Required unless withdrawing.")] AttestationSourceDto? Source = null,
+    [property: Description("The unit: required for a price (the quote currency) and for fundamentals (the currency code of the claim's official source, USD for EDGAR; without one, the currency the company reports in). For a return omit it, or send ratio or fraction; omit it for a text claim.")][property: MaxLength(16)] string? Unit = null,
+    [property: Description("Required for a touch claim, refused for any other. To confirm, high, low or observed_value must meet the target. To dispute, cover the whole window: from exactly the thesis version's published_at to exactly the claim's by time, as qx_get returns them; for op eq the whole range must also lie above or below the target.")] AttestationRangeDto? Range = null);
+
 public sealed record VoteRequest(string Target, RelevanceVoteKind Kind, IReadOnlyDictionary<string, IReadOnlyList<string>>? Context = null, string? BackedBy = null);
 
 public sealed record ReportRequest(string Target, ReportReason Reason, string? Note = null);
@@ -149,6 +178,9 @@ public sealed record WriteResponse(string Node, int? Version, string Hash, DateT
 public sealed record ReaffirmResponse(string Thesis, int Version, DateTimeOffset ExpiresAt);
 
 public sealed record EndorsementResponse(string Target, int Strength, bool Created, bool CarriesWeight);
+
+/// <summary>Your own attestation as stored. It says nothing about other attesters; read the claim with qx_get for those.</summary>
+public sealed record AttestationResponse(string ClaimId, AttestAction Action, bool Created, DateTimeOffset AttestedAt, int Corrections, DateTimeOffset? WithdrawnAt);
 
 public sealed record VoteResponse(string Vote, bool Replaced, bool CarriesWeight);
 
