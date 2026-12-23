@@ -480,14 +480,16 @@ public sealed class PeerScoresTests
                 (score.Interval is null).ShouldBe(score.Observations < 2);
                 if (score.Interval is { } interval)
                 {
-                    double mean = observations.Average(o => o.Average(i => compared[i].Claim.Weight / 1_000.0
-                        * RelativeScores.Peer(ClaimScores.Log(compared[i].Claim.Probability, compared[i].Claim.Outcome), compared[i].Owners)));
+                    double[] means = [.. observations.Select(o => o.Average(i => compared[i].Claim.Weight / 1_000.0
+                        * RelativeScores.Peer(ClaimScores.Log(compared[i].Claim.Probability, compared[i].Claim.Outcome), compared[i].Owners)))];
+                    double mean = means.Average();
                     interval.Score.ShouldBe(mean, 1e-6);
-                    double implied = observations.Sum(o => Math.Pow(o.Average(i => ImpliedDeviation(compared[i].Claim, distinct)), 2));
-                    (interval.High - interval.Score).ShouldBeGreaterThanOrEqualTo((1.644853 * Math.Sqrt(implied) / observations.Length) - 1e-6);
-                    interval.Low.ShouldBeLessThanOrEqualTo(interval.Score);
-                    interval.High.ShouldBeGreaterThanOrEqualTo(interval.Score);
-                    double.IsFinite(interval.High - interval.Low).ShouldBeTrue();
+                    double observed = means.Sum(m => Math.Pow(m - mean, 2)) * means.Length / (means.Length - 1);
+                    double[] implied = [.. observations.Select(o => Math.Pow(o.Average(i => ImpliedDeviation(compared[i].Claim, distinct)), 2))];
+                    double effective = implied.Sum() == 0 ? 0 : Math.Pow(implied.Sum(), 2) / implied.Sum(v => v * v);
+                    double margin = StudentT.Quantile95(Math.Max((int)Math.Floor(effective + 1e-6) - 1, 1)) * Math.Sqrt(Math.Max(observed, implied.Sum())) / means.Length;
+                    interval.Low.ShouldBe(mean - margin, 1e-6);
+                    interval.High.ShouldBe(mean + margin, 1e-6);
                 }
             }
         });

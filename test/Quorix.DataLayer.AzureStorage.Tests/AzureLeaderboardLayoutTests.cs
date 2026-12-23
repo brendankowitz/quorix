@@ -67,6 +67,21 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
         (await Store.GetPeerAsync(Ct)).ShouldNotBeNull();
     }
 
+    [Theory]
+    [InlineData("e", """{"a":"0000000000001","s":1,"l":0,"h":2,"c":30,"p":30,"o":2}""")]
+    [InlineData("m", """{"a":"0000000000001","c":3}""")]
+    public async Task GivenABoardWithAnAgentTwice_WhenRead_ThenItIsADataFault(string column, string agent)
+    {
+        // Arrange
+        Task PlantAgentAsync(string list) => PlantAsync(row => (row["a"], row["g"], row[column]) = (9, 9, list));
+        await PlantAgentAsync($"[{agent}]");
+        (await Store.GetPeerAsync(Ct)).ShouldNotBeNull();
+        await PlantAgentAsync($"[{agent},{agent}]");
+
+        // Act / Assert
+        await Should.ThrowAsync<InvalidDataException>(() => Store.GetPeerAsync(Ct));
+    }
+
     [Fact]
     public async Task GivenDamagedContributionRows_WhenAnInstrumentIsListed_ThenTheyAreNamedAndTheRestAreRead()
     {
