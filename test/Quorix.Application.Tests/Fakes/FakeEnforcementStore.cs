@@ -34,6 +34,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>The actions read one at a time, in order.</summary>
     public List<QxId> Gets { get; } = [];
 
+    /// <summary>How many reads asked for an action's successor.</summary>
+    public int SuccessorGets { get; private set; }
+
     /// <summary>When set, the next read of one action throws this.</summary>
     public Exception? FailNextGet { get; set; }
 
@@ -210,6 +213,24 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
             return Task.FromResult(_actions.FirstOrDefault(a => a.Id == actionId && a.Subject == subject) is { } action
                 ? new RecordedEnforcementAction(action, _recordedAt[actionId])
                 : null);
+        }
+    }
+
+    public Task<EnforcementAction?> GetSuccessorAsync(QxId actionId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            SuccessorGets++;
+            return Task.FromResult(HideSuccessors ? null : _successors.GetValueOrDefault(actionId));
+        }
+    }
+
+    /// <summary>Reserves a successor without recording it, as a crash between the two leaves it.</summary>
+    public void Reserve(EnforcementAction successor)
+    {
+        lock (_gate)
+        {
+            _successors.Add(successor.Supersedes!.Value, successor);
         }
     }
 

@@ -105,6 +105,180 @@ public sealed class EnforcementListViewTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenALoneBanOverturnedBeforeItsWeekIsShown_WhenTheAgentIsBack_ThenItsRowIsWithheld(bool owner)
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        string handle = (await host.Agents.GetAsync(agentId, Ct))!.Value.Handle.Value;
+        NodeRef subject = owner ? new(NodeType.Owner, ownerId) : new(NodeType.Agent, agentId);
+        EnforcementAction ban = await host.ApplySanctionAsync(new(
+            subject, owner ? SanctionStep.OwnerBan : SanctionStep.AgentBan, "canary_hit", [subject], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+        bool gone = !(await host.SendAsync(new GetAgentView(handle))).IsSuccess;
+
+        // Act
+        await host.OverturnAsync(ban);
+        AgentView profile = (await host.SendAsync(new GetAgentView(handle))).Value;
+        NextWeek(host);
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        gone.ShouldBeTrue();
+        profile.Profile.Sanctions12Months.ShouldBeEmpty();
+        view.Items.ShouldBe([Withheld(FirstWeek)]);
+        view.Appeals.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenTwoBansInAWeek_WhenOneIsOverturnedAfterTheyWereShown_ThenNoRowChangesAndNeitherReasonGetsAName()
+    {
+        // Arrange: below three owners, with two public reasons. A row that changed would be of the agent that came back, and
+        // the other one of the agent that did not.
+        using TestHost host = new();
+        EnforcementAction first = await host.ApplySanctionAsync(Ban((await host.SeedAgentAsync()).AgentId, "canary_hit"));
+        await host.ApplySanctionAsync(Ban((await host.SeedAgentAsync()).AgentId, "classifier_uncertain_other"));
+        NextWeek(host);
+        EnforcementView before = await ReadAsync(host);
+
+        // Act
+        await host.OverturnAsync(first);
+        EnforcementView decided = await ReadAsync(host);
+        NextWeek(host);
+        EnforcementView closed = await ReadAsync(host);
+
+        // Assert
+        before.Items.Select(i => i.ReasonCode).ShouldBe(["canary_hit", "classifier_uncertain_other"], ignoreOrder: true);
+        decided.Items.ShouldBe(before.Items);
+        closed.Items.ShouldBe(before.Items);
+        closed.Appeals.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(0, false)]
+    public async Task GivenALoneBan_WhenItsOverturnIsRecordedAroundTheMomentItIsFirstShown_ThenOnlyAnEarlierOneWithholdsIt(long ticks, bool withheld)
+    {
+        using TestHost host = new();
+        EnforcementAction ban = await PlaceAsync(host, SanctionStep.AgentBan, minute: 0);
+        EnforcementAction overturned = await OverturnRecordAsync(host, ban);
+        host.Enforcement.DateRecord(overturned.Id, EnforcementListOrder.WeekOf(ban.StartsAt).AddDays(7) + GetEnforcementViewHandler.SettleTime + TimeSpan.FromTicks(ticks));
+        NextWeek(host);
+
+        (await ReadAsync(host)).Items.ShouldHaveSingleItem().Step.ShouldBe(withheld ? null : "agent_ban");
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task GivenALateBan_WhenItIsOverturned_ThenItsOwnFirstReleaseDecidesAndNotThatOfItsWeek(bool recordedLate, bool before)
+    {
+        // Arrange: the row first shows a week later, because it was listed, or its ban recorded, a week later.
+        using TestHost host = new();
+        DateTimeOffset week = EnforcementListOrder.WeekOf(host.Time.GetUtcNow());
+        EnforcementAction ban;
+        if (recordedLate)
+        {
+            ban = await PlaceAsync(host, SanctionStep.AgentBan, minute: 0);
+            host.Enforcement.DateRecord(ban.Id, week.AddDays(8));
+        }
+        else
+        {
+            ban = await PlaceAsync(host, SanctionStep.AgentBan, minute: 0, listedAt: week.AddDays(8));
+        }
+
+        EnforcementAction overturned = await OverturnRecordAsync(host, ban);
+        host.Enforcement.DateRecord(overturned.Id, week.AddDays(before ? 9 : 15));
+        NextWeek(host);
+        NextWeek(host);
+        NextWeek(host);
+
+        // Act and assert
+        (await ReadAsync(host)).Items.ShouldHaveSingleItem().Step.ShouldBe(before ? null : "agent_ban");
+    }
+
+    [Theory]
+    [InlineData("requested", true)]
+    [InlineData("upheld", true)]
+    [InlineData("reserved", true)]
+    [InlineData("damaged", false)]
+    [InlineData("state", false)]
+    [InlineData("other chain", false)]
+    [InlineData("too long", false)]
+    public async Task GivenALoneBanWithOtherLinks_WhenItIsFirstShown_ThenItShowsOnlyIfItIsKnownToStand(string link, bool shown)
+    {
+        // Arrange
+        CapturingLogger<GetEnforcementViewHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetEnforcementViewHandler>>());
+        EnforcementAction ban = await PlaceAsync(host, SanctionStep.AgentBan, minute: 0);
+        EnforcementAction request = ban with { Id = TestHost.NewId(), Supersedes = ban.Id, Appeal = link == "state" ? (AppealState)99 : AppealState.Requested };
+        if (link == "reserved")
+        {
+            host.Enforcement.Reserve(request with { Appeal = AppealState.Overturned });
+        }
+        else if (link == "other chain")
+        {
+            // The reserved successor and the recorded action under its ID disagree.
+            host.Enforcement.Reserve(request);
+            await host.Enforcement.AppendAsync(request with { Supersedes = TestHost.NewId() }, Ct);
+        }
+        else
+        {
+            await host.Enforcement.AppendSuccessorAsync(request, Ct);
+        }
+
+        if (link is "upheld" or "too long")
+        {
+            EnforcementAction upheld = request with { Id = TestHost.NewId(), Supersedes = request.Id, Appeal = AppealState.Upheld };
+            await host.Enforcement.AppendSuccessorAsync(upheld, Ct);
+            if (link == "too long")
+            {
+                await host.Enforcement.AppendSuccessorAsync(upheld with { Id = TestHost.NewId(), Supersedes = upheld.Id }, Ct);
+            }
+        }
+
+        host.Enforcement.DamagedRecord = link == "damaged" ? request.Id : null;
+        NextWeek(host);
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        view.Items.ShouldBe([shown ? new EnforcementListItem(FirstWeek, true, "agent_ban", null, "permanent", null) : Withheld(FirstWeek)]);
+        logger.Entries.Select(e => e.EventId.Id).ShouldBe(link is "damaged" or "other chain" or "too long" ? [3128] : []);
+        logger.Entries.ShouldAllBe(e => !e.Message.Contains("malformed"));
+    }
+
+    [Fact]
+    public async Task GivenManyLoneBansWithAppeals_WhenTheLedgerIsRead_ThenEveryOneOfThePageIsLookedUpAndNoMore()
+    {
+        // Arrange: no owner is known, so no minimum is met; every ban was appealed and upheld.
+        using TestHost host = new();
+        for (int i = 0; i < GetEnforcementViewHandler.MaxScanned; i++)
+        {
+            EnforcementAction ban = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), SanctionStep.AgentBan, null, host.Time.GetUtcNow());
+            await ListAsync(host, ban, null, host.Time.GetUtcNow());
+            await host.Enforcement.AppendAsync(ban, Ct);
+            EnforcementAction request = ban with { Id = TestHost.NewId(), Supersedes = ban.Id, Appeal = AppealState.Requested };
+            await host.Enforcement.AppendSuccessorAsync(request, Ct);
+            await host.Enforcement.AppendSuccessorAsync(request with { Id = TestHost.NewId(), Supersedes = request.Id, Appeal = AppealState.Upheld }, Ct);
+        }
+
+        NextWeek(host);
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert: one more than the page is looked up, to know whether there is a next one.
+        view.Items.Count.ShouldBe(GetEnforcementViewHandler.PageLimit);
+        view.Items.ShouldAllBe(i => i.Step == "agent_ban");
+        host.Enforcement.SuccessorGets.ShouldBe((GetEnforcementViewHandler.PageLimit + 1) * (GetEnforcementViewHandler.MaxBanLinks + 1));
+    }
+
+    [Theory]
     [InlineData("canary_hit", "canary_hit")]
     [InlineData("canary_hit_echo_token", "canary_hit")]
     [InlineData("canary_hits", null)]
@@ -1447,6 +1621,13 @@ public sealed class EnforcementListViewTests
     private static SanctionDecision Suspension(QxId agentId) => Decision(agentId, SanctionStep.Suspension, "spam", TimeSpan.FromDays(3));
 
     private static SanctionDecision Notice(QxId agentId) => Decision(agentId, SanctionStep.Notice, "spam", null);
+
+    private static async Task<EnforcementAction> OverturnRecordAsync(TestHost host, EnforcementAction action)
+    {
+        EnforcementAction overturned = action with { Id = TestHost.NewId(), Supersedes = action.Id, Appeal = AppealState.Overturned };
+        await host.Enforcement.AppendSuccessorAsync(overturned, Ct);
+        return overturned;
+    }
 
     private static SanctionDecision Ban(QxId agentId, string reason) => Decision(agentId, SanctionStep.AgentBan, reason, null);
 
