@@ -39,6 +39,9 @@ internal sealed class FakeEnforcementListStore(InMemoryDatabase database) : IEnf
     /// <summary>When set, the row of this action comes back as damaged.</summary>
     public QxId? DamagedAction { get; set; }
 
+    /// <summary>When set, each row comes back as this makes it, or not at all: a change made in storage by hand.</summary>
+    public Func<StoredEnforcementListEntry, StoredEnforcementListEntry?>? Edit { get; set; }
+
     /// <summary>The page size of every listing read so far.</summary>
     public List<int> Reads { get; } = [];
 
@@ -79,6 +82,7 @@ internal sealed class FakeEnforcementListStore(InMemoryDatabase database) : IEnf
         }
 
         Page<StoredEnforcementListEntry> page = await _inner.ListAsync(from, before, limit, continuationToken, cancellationToken);
+        page = Edit is null ? page : page with { Items = [.. page.Items.Select(Edit).OfType<StoredEnforcementListEntry>()] };
         return page with { Items = [.. page.Items.Select(r => r.Entry?.ActionId == DamagedAction ? r with { Place = DamagedKey ? null : r.Place, Entry = null } : r)] };
     }
 }
