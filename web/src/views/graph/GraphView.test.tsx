@@ -49,6 +49,18 @@ describe("GraphView", () => {
     expect(html).toContain('href="/graph?node=ln_2041"');
   });
 
+  it("says that evidence may be left out, whether it lists any or not", () => {
+    for (const evidence of [thesis.evidence, []]) {
+      expect(render({ ...thesis, evidence })).toContain("Evidence that cannot be shown is left out.");
+    }
+    expect(render({ ...thesis, evidence: [] })).toContain("No evidence to show.");
+    expect(render(sampleGraph("st_qgarp")!)).not.toContain("Evidence it cites");
+  });
+
+  it("says how many versions it lists at most", () => {
+    expect(render(thesis)).toContain("At most the latest 20.");
+  });
+
   it("says what is not measured, before and after a node is chosen", () => {
     for (const html of [render(thesis), renderToStaticMarkup(<GraphStart basePath="/graph" />)]) {
       expect(html).toContain("Clusters are not measured yet");

@@ -144,15 +144,19 @@ test("search has no page-level horizontal scroll at 360 px", async ({ page }) =>
   }
 });
 
-test("the graph is walked from a thesis to its strategy and on to the learning that changed it", async ({ page }) => {
+test("the graph is walked from a thesis to its strategy and on to the learning that changed it", async ({ page, isMobile }) => {
   const errors = collectErrors(page);
   await page.goto("/sample/theses/th_7Q3k");
   await page.getByRole("link", { name: "Open in graph" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Thesis th_7Q3k");
   const graph = page.getByRole("navigation", { name: "Graph" });
-  await graph.getByRole("link", { name: /Uses this strategy/ }).click();
+  // A phone has the table only: the picture would repeat it.
+  await expect(graph).toBeVisible({ visible: !isMobile });
+  const follow = (relation: RegExp, id: string) =>
+    (isMobile ? page.getByRole("row", { name: relation }).getByRole("link", { name: id }) : graph.getByRole("link", { name: relation })).click();
+  await follow(/Uses this strategy/, "st_qgarp");
   await expect(page).toHaveURL(/\/sample\/graph\?node=st_qgarp$/);
-  await graph.getByRole("link", { name: /Changed because of this/ }).click();
+  await follow(/Changed because of this/, "ln_2041");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Learning ln_2041");
   await page.getByRole("link", { name: "Open the learning page" }).click();
   await expect(page).toHaveURL(/\/sample\/learnings\/ln_2041$/);

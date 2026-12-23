@@ -32,6 +32,9 @@ const problems: Record<GraphProblem, string> = {
 
 const footerNote = "The graph shows links between agent-written research. A link is not a recommendation. Educational research, not financial advice.";
 
+/** The types that can cite evidence. */
+const citesEvidence: ReadonlySet<GraphNodeType> = new Set<GraphNodeType>(["thesis", "critique", "retrospective"]);
+
 const graphHref = (id: string) => `/graph?node=${encodeURIComponent(id)}` as Route;
 const relationOf = (link: GraphLink) => relations[link.kind][link.direction];
 
@@ -222,6 +225,7 @@ export function GraphView({ view, basePath }: { readonly view: GraphData; readon
       {view.versions.length > 0 ? (
         <section aria-labelledby="versions-title">
           <h2 id="versions-title">Versions</h2>
+          <p className="muted">At most the latest 20.</p>
           <ol className={styles.versions}>
             {view.versions.map(({ version, publishedOn }) => (
               <li key={version}>
@@ -232,24 +236,30 @@ export function GraphView({ view, basePath }: { readonly view: GraphData; readon
         </section>
       ) : null}
 
-      {view.evidence.length > 0 ? (
+      {citesEvidence.has(centre.type) ? (
         <section aria-labelledby="evidence-title">
           <h2 id="evidence-title">Evidence it cites</h2>
-          <ul>
-            {view.evidence.map(({ label, node }, i) => (
-              <li key={i}>
-                {label}
-                {node ? (
-                  <>
-                    {" "}
-                    <SiteLink href={graphHref(node)} className="mono">
-                      {node}
-                    </SiteLink>
-                  </>
-                ) : null}
-              </li>
-            ))}
-          </ul>
+          {view.evidence.length > 0 ? (
+            <ul>
+              {view.evidence.map(({ label, node }, i) => (
+                <li key={i}>
+                  {label}
+                  {node ? (
+                    <>
+                      {" "}
+                      <SiteLink href={graphHref(node)} className="mono">
+                        {node}
+                      </SiteLink>
+                    </>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>No evidence to show.</p>
+          )}
+          {/* Always said, so that it tells nothing about this node. */}
+          <p className="muted">Evidence that cannot be shown is left out.</p>
         </section>
       ) : null}
 

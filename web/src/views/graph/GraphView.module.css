@@ -47,7 +47,7 @@
 
 .picture {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 72px minmax(0, 200px) 72px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 72px minmax(0, 260px) 72px minmax(0, 1fr);
   align-items: center;
 }
 
@@ -92,6 +92,12 @@ a.box:hover {
   border-color: var(--qx-accent-line);
   background: var(--qx-accent-bg);
   text-align: center;
+}
+
+/* Wide enough for a whole ID; where the page is narrower, the ID wraps instead of being cut. */
+.centre > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .relation {
@@ -170,19 +176,8 @@ a.box:hover {
     flex: 1 1 100%;
   }
 
-  /* The table says everything the picture does, and reads better on a phone. */
-  .picture {
-    order: 1;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-  }
-
-  .slot {
-    height: auto;
-    padding: 4px 0;
-  }
-
-  .lines,
+  /* The table has every link the picture has, and reads better on a phone. */
+  .picture,
   .table thead {
     display: none;
   }
