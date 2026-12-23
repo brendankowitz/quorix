@@ -49,7 +49,19 @@ describe("renderEnforcementLedger", () => {
   it("answers a cursor of an earlier week as an expired link", async () => {
     getEnforcement.mockRejectedValue(new QuorixApiError("expired", 410, "/views/enforcement"));
 
-    expect(renderToStaticMarkup(await renderEnforcementLedger("configured", "AZaz09_-"))).toContain("when a new week starts");
+    // Another cursor than the tests above: a page that was read is remembered for a while.
+    expect(renderToStaticMarkup(await renderEnforcementLedger("configured", "earlier-week"))).toContain("when a new week starts");
+  });
+
+  it("reads the first page as before, whatever later pages have cost", async () => {
+    getEnforcement.mockRejectedValue(new QuorixApiError("busy", 429, "/views/enforcement"));
+    for (let i = 0; i < 20; i++) {
+      await expect(renderEnforcementLedger("configured", `spent${i}`)).rejects.toMatchObject({ status: 429 });
+    }
+    expect(getEnforcement.mock.calls.length).toBeLessThan(20);
+
+    await renderEnforcementLedger("configured", undefined);
+    expect(loadEnforcement).toHaveBeenCalledOnce();
   });
 
   it("leaves any other failure to the site's error page, never an empty ledger", async () => {

@@ -82,7 +82,7 @@ Job `quarantine-pointer-rebuild` scans enforcement actions and inserts missing p
 
 ### Trust and safety page
 
-The page says an owner can appeal a content quarantine, and that a moderator can decide that appeal.
+The page says an owner can appeal a content quarantine or a removal, that a moderator can decide that appeal, and what a moderator can do with a report: dismiss it, warn, or remove the content. It also says that no moderator tool restricts, suspends or bans an agent or an owner.
 
 ## Enforcement ledger
 

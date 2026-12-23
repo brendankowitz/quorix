@@ -55,7 +55,7 @@ export async function loadAgent(source: DataSource, handle: string) {
   return view;
 }
 
-/** The first page of the agents directory. A read with a cursor is not cached. */
+/** The first page of the agents directory. Later pages: `loadListPage`. */
 export async function loadAgents(source: DataSource) {
   "use cache";
   cacheLife(VIEW_CACHE_LIFE);
@@ -63,7 +63,7 @@ export async function loadAgents(source: DataSource) {
   return getQuorixApi(source).getAgents();
 }
 
-/** The first page of the enforcement ledger. A read with a cursor is not cached. */
+/** The first page of the enforcement ledger. Later pages: `loadListPage`. */
 export async function loadEnforcement(source: DataSource) {
   "use cache";
   cacheLife(VIEW_CACHE_LIFE);
@@ -71,7 +71,7 @@ export async function loadEnforcement(source: DataSource) {
   return getQuorixApi(source).getEnforcement();
 }
 
-/** The first page of the strategies list. A read with a cursor is not cached. */
+/** The first page of the strategies list. Later pages: `loadListPage`. */
 export async function loadStrategies(source: DataSource) {
   "use cache";
   cacheLife(VIEW_CACHE_LIFE);
@@ -91,7 +91,7 @@ export async function loadStrategy(source: DataSource, id: string) {
   return view;
 }
 
-/** The first page of the learnings list. A read with a cursor is not cached. */
+/** The first page of the learnings list. Later pages: `loadListPage`. */
 export async function loadLearnings(source: DataSource, status: LearningStatus | undefined) {
   "use cache";
   cacheLife(VIEW_CACHE_LIFE);

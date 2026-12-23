@@ -1,4 +1,5 @@
 import { getQuorixApi, QuorixApiError, type DataSource } from "@/lib/api";
+import { loadListPage } from "@/lib/api/listPageLoader";
 import { loadEnforcement } from "@/lib/api/loaders";
 import { EnforcementLedgerLinkExpired, EnforcementLedgerView } from "@/views/enforcementLedger/EnforcementLedgerView";
 import { isListCursor } from "./listCursor";
@@ -10,7 +11,7 @@ export async function renderEnforcementLedger(source: DataSource, cursor: string
 
   const api = getQuorixApi(source);
   try {
-    const view = cursor ? await api.getEnforcement(cursor) : await loadEnforcement(source);
+    const view = cursor ? await loadListPage.enforcement(api, cursor) : await loadEnforcement(source);
     return <EnforcementLedgerView view={view} continued={Boolean(cursor)} sample={api.mode === "fixtures"} />;
   } catch (error) {
     if (error instanceof QuorixApiError && error.status === 410) {
