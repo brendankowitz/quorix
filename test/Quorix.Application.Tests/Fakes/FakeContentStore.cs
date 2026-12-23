@@ -16,6 +16,7 @@ internal sealed class FakeContentStore : IContentStore
     private readonly Dictionary<QxId, DateTimeOffset> _listedAt = [];
     private readonly HashSet<QxId> _unlisted = [];
     private int _failNextRetrospectivePublish;
+    private int _critiqueReads;
 
     /// <summary>The clock that stamps a critique's listing entry.</summary>
     public TimeProvider Clock { get; set; } = TimeProvider.System;
@@ -94,11 +95,23 @@ internal sealed class FakeContentStore : IContentStore
         }
     }
 
+    /// <summary>How often a critique was read by its ID.</summary>
+    public int CritiqueReads => _critiqueReads;
+
     /// <summary>While set, this critique's row does not read, as a malformed one would not.</summary>
     public QxId? DamagedCritique { get; set; }
 
+    /// <summary>While set, storage is away whenever this critique is read by its ID.</summary>
+    public QxId? FaultOnCritique { get; set; }
+
     public Task<Critique?> GetCritiqueAsync(QxId critiqueId, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref _critiqueReads);
+        if (FaultOnCritique == critiqueId)
+        {
+            throw new IOException("Storage is away.");
+        }
+
         if (DamagedCritique == critiqueId)
         {
             throw new InvalidDataException("A stored critique does not read.");
@@ -145,19 +158,15 @@ internal sealed class FakeContentStore : IContentStore
 
     private int _critiqueListReads;
 
-    public Task<Page<Listed<Critique>>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<StoredCritique>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _critiqueListReads);
         lock (_gate)
         {
-            // The Azure list reads each critique's own row, so one that does not read fails the page.
-            if (DamagedCritique is { } damaged && _critiques.TryGetValue(damaged, out (Critique Critique, ContentHash Hash) row) && row.Critique.Target == target)
-            {
-                throw new InvalidDataException("A stored critique does not read.");
-            }
-
-            return Task.FromResult(new Page<Listed<Critique>>(
-                [.. _critiques.Values.Select(v => v.Critique).Where(c => c.Target == target && _listedAt.ContainsKey(c.Id)).OrderBy(c => c.Id).Select(c => new Listed<Critique>(c, _listedAt[c.Id]))],
+            return Task.FromResult(new Page<StoredCritique>(
+                [.. _critiques.Values.Select(v => v.Critique).Where(c => c.Target == target && _listedAt.ContainsKey(c.Id)).OrderBy(c => c.Id).Select(c => c.Id == DamagedCritique
+                    ? new StoredCritique(c.Id, null, nameof(InvalidDataException))
+                    : new StoredCritique(c.Id, new Listed<Critique>(c, _listedAt[c.Id])))],
                 null));
         }
     }
