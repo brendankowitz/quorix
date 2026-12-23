@@ -284,23 +284,27 @@ public sealed partial class GetEnforcementViewHandler(
                 return null;
             }
 
-            List<string> states = [];
+            EnforcementAppealCounts counts = new(0, 0, 0, 0, 0);
             foreach (EnforcementListEntry entry in rows.Where(r => r.Step == step))
             {
-                if (!MayCount(entry.Subject))
+                if (!MayCount(entry.Subject) || await HistoryAsync(entry.Subject) is not { } history)
                 {
                     return null;
                 }
 
+                // A readable history without the action means that it was never recorded, so the ledger does not list it.
                 if (await OriginalAsync(entry) is { } original)
                 {
-                    states.Add(AppealOf(original, Settled(_histories[entry.Subject]!, original)));
+                    if (WithAppealOf(counts, original, Settled(history, original)) is not { } more)
+                    {
+                        return null;
+                    }
+
+                    counts = more;
                 }
             }
 
-            return new EnforcementAppealCounts(Count("none"), Count("requested"), Count("upheld"), Count("overturned"), Count("withdrawn"));
-
-            int Count(string state) => states.Count(s => s == state);
+            return counts;
         }
 
         // False once the reads made only to count are used up.
@@ -388,7 +392,8 @@ public sealed partial class GetEnforcementViewHandler(
             return false;
         }
 
-        // The week's first rows, without the ones that wait for this week to end, and whether they are all of them.
+        // The week's first rows, without the ones that wait for this week to end, and whether they are all of them: a damaged row
+        // may be of any step.
         private async Task<(IReadOnlyList<EnforcementListEntry> Rows, bool Complete)> WeekAsync(DateTimeOffset week)
         {
             if (_weeks.TryGetValue(week, out (IReadOnlyList<EnforcementListEntry> Rows, bool Complete) known))
@@ -398,6 +403,7 @@ public sealed partial class GetEnforcementViewHandler(
 
             List<EnforcementListEntry> rows = [];
             bool full = false;
+            bool damaged = false;
             string? token = null;
             for (int reads = 0; reads < MaxWeekReads; reads++)
             {
@@ -407,6 +413,7 @@ public sealed partial class GetEnforcementViewHandler(
                     if (row.Entry is null)
                     {
                         ReportUnreadable(row);
+                        damaged = true;
                     }
                     else if (row.Entry.ListedAt < thisWeek)
                     {
@@ -427,7 +434,7 @@ public sealed partial class GetEnforcementViewHandler(
                 }
             }
 
-            (IReadOnlyList<EnforcementListEntry>, bool) read = (rows, token is null && !full);
+            (IReadOnlyList<EnforcementListEntry>, bool) read = (rows, token is null && !full && !damaged);
             _weeks.Add(week, read);
             return read;
         }
@@ -461,8 +468,18 @@ public sealed partial class GetEnforcementViewHandler(
             _ => new("open_ended", null),
         };
 
-        private static string AppealOf(EnforcementAction original, EnforcementAction current) =>
-            ContentQuarantineLinks.WasWithdrawn(original, current) ? "withdrawn" : ViewNames.Snake(current.Appeal);
+        // Null for a state this version does not know.
+        private static EnforcementAppealCounts? WithAppealOf(EnforcementAppealCounts counts, EnforcementAction original, EnforcementAction current) =>
+            ContentQuarantineLinks.WasWithdrawn(original, current)
+                ? counts with { Withdrawn = counts.Withdrawn + 1 }
+                : current.Appeal switch
+                {
+                    AppealState.None => counts with { None = counts.None + 1 },
+                    AppealState.Requested => counts with { Requested = counts.Requested + 1 },
+                    AppealState.Upheld => counts with { Upheld = counts.Upheld + 1 },
+                    AppealState.Overturned => counts with { Overturned = counts.Overturned + 1 },
+                    _ => null,
+                };
     }
 
     [LoggerMessage(EventId = 3124, Level = LogLevel.Error, Message = "Enforcement ledger: the row with key {Row} cannot be read; it is left out.")]

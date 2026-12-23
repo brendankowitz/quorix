@@ -112,7 +112,7 @@ Critique categories are the spec's list plus `concentration`, which the site des
 An item does not say how its appeal went, because what an appeal restores is public again and would name the author. `appeals` counts instead. It has one entry for each `weekOf` and `step` among the items that are not `withheld`, in the order the items first name them:
 
 - `weekOf`, `step`: as on the items.
-- `counts`: `{ none, requested, upheld, overturned, withdrawn }`, every listed action of that week and step by the state of its appeal when last week closed, also the ones on other pages. `withdrawn` is a quarantine whose write was never published. It is `null` when there are more actions than one request may read: say that the figures are not available, never zero.
+- `counts`: `{ none, requested, upheld, overturned, withdrawn }`, every listed action of that week and step by the state of its appeal when last week closed, also the ones on other pages. `withdrawn` is a quarantine whose write was never published. It is `null` when there are more actions than one request may read, or one of them cannot be read: say that the figures are not available, never zero.
 
 An overturned action stays listed.
 

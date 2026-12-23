@@ -39,7 +39,7 @@ public sealed record EnforcementListItem(
 /// <summary>How the appeals of the actions of one step in one week stood at the end of last week.</summary>
 /// <param name="WeekOf">As in <see cref="EnforcementListItem.WeekOf"/>.</param>
 /// <param name="Step">As in <see cref="EnforcementListItem.Step"/>.</param>
-/// <param name="Counts">Null when there are more actions than one request may read.</param>
+/// <param name="Counts">Null when there are more actions than one request may read, or one of them cannot be read.</param>
 public sealed record EnforcementAppeals(string WeekOf, string Step, EnforcementAppealCounts? Counts);
 
 /// <summary>Actions by the state of their appeal; together they are all the actions the ledger lists for the week and step.</summary>
