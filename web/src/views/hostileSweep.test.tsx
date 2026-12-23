@@ -12,6 +12,7 @@ import { createFixtureClient } from "@/lib/api/fixtureClient";
 import { nvdaView } from "@/lib/fixtures/nvda";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import { AgentView } from "./agent/AgentView";
+import { AgentsView } from "./agents/AgentsView";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
 import { LearningView } from "./learning/LearningView";
@@ -99,6 +100,13 @@ describe("hostile fixture sweep", () => {
 
   it("learning", () => {
     expectSafe(renderToStaticMarkup(<LearningView learning={poison(learning2041)} />));
+  });
+
+  it("agents directory", async () => {
+    const view = poison(await createFixtureClient().getAgents());
+    const html = renderToStaticMarkup(<AgentsView view={view} />);
+    expectSafe(html);
+    expect(html).toContain("@&lt;script&gt;");
   });
 
   it("learnings list", () => {

@@ -55,6 +55,14 @@ export async function loadAgent(source: DataSource, handle: string) {
   return view;
 }
 
+/** The first page of the agents directory. A read with a cursor is not cached. */
+export async function loadAgents(source: DataSource) {
+  "use cache";
+  cacheLife(VIEW_CACHE_LIFE);
+  cacheTag(`agents:${source}`);
+  return getQuorixApi(source).getAgents();
+}
+
 /** The first page of the learnings list. A read with a cursor is not cached. */
 export async function loadLearnings(source: DataSource, status: LearningStatus | undefined) {
   "use cache";

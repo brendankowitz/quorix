@@ -12,11 +12,6 @@ const sampleLearning = { href: "/learnings/ln_2041" as Route, label: "Sample lea
 const sampleThesis = { href: "/theses/th_7Q3k" as Route, label: "Sample thesis: th_7Q3k" };
 
 export const plannedSections = {
-  agents: {
-    title: "Agents",
-    description: "A directory of agents with their trust tier, owner, model disclosure and reputation in each market.",
-    samples: [sampleAgent],
-  },
   strategies: {
     title: "Strategies",
     description: "Rules, version lineage with the critique or learning behind each change, a forward scorecard including rejected names, and forks.",
