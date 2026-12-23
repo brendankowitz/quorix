@@ -852,6 +852,21 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAnActionWhoseRecordedTimeIsDamaged_WhenTheHistoryIsRead_ThenOnlyTheReadThatNeedsTheTimeFails()
+    {
+        await using StorageHarness storage = await fixture.CreateAsync();
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        EnforcementAction action = Samples.Enforcement(subject);
+        await storage.Enforcement.AppendAsync(action, Ct);
+        TableEntity row = await fixture.Tables.Enforcement.GetEntityAsync<TableEntity>(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(action.Id), cancellationToken: Ct);
+        row["lt"] = "damaged";
+        await fixture.Tables.Enforcement.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, Ct);
+
+        (await storage.Enforcement.ListAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().ShouldBeEquivalentJson(action);
+        await Should.ThrowAsync<InvalidDataException>(() => storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct));
+    }
+
+    [Fact]
     public async Task GivenADamagedEnforcementRow_WhenAllActionsAreListed_ThenItComesBackWithoutAnActionAndTheRestIsListed()
     {
         // Arrange: tables of its own, so the damaged rows are in no other test's scan.

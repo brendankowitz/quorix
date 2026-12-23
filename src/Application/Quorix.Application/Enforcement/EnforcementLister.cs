@@ -19,6 +19,13 @@ public sealed partial class EnforcementLister(
     ILogger<EnforcementLister> logger)
 {
     /// <summary>
+    /// How long before an action its agent must have been claimed for the owner to be recorded. A claim is dated when its
+    /// request starts and binds the owner before it ends. A request is stopped after 60 seconds at most, so this covers it
+    /// and any difference between the clocks of two replicas.
+    /// </summary>
+    public static readonly TimeSpan ClaimMargin = TimeSpan.FromMinutes(5);
+
+    /// <summary>
     /// Lists <paramref name="action"/> for a sanction being applied. A storage fault is thrown, so a retry completes both.
     /// A damaged order key is logged and the row left out: a retry would not repair it, and a sanction matters more than
     /// its place in a list. The rebuild adds the row once the key is restored.
@@ -66,8 +73,8 @@ public sealed partial class EnforcementLister(
             QxId? agentId = action.Subject.Type == NodeType.Agent ? action.Subject.Id : authorId ?? await authors.ReadAsync(action.Subject, cancellationToken);
             Agent? agent = agentId is { } id ? (await agents.GetAsync(id, cancellationToken))?.Value : null;
 
-            // Claimed since: the action was under another owner, or none. The rebuild meets this for old actions.
-            return agent?.ClaimedAt > action.StartsAt ? null : agent?.OwnerId;
+            // Claimed since, or at about the same time: the action may have been under another owner, or none.
+            return agent?.ClaimedAt <= action.StartsAt - ClaimMargin ? agent.OwnerId : null;
         }
         catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
         {

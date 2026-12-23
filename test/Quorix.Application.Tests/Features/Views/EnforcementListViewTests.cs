@@ -358,17 +358,20 @@ public sealed class EnforcementListViewTests
     [InlineData("history")]
     [InlineData("row")]
     [InlineData("state")]
+    [InlineData("state of an ended quarantine")]
     [InlineData("orphan")]
     public async Task GivenAFourthActionThatCannotBeCounted_WhenAppealsAreCounted_ThenThereIsNoCountUnlessItWasNeverRecorded(string problem)
     {
         // Arrange: three owners are enough for details. The fourth action comes last, after every one of them was read.
         using TestHost host = new();
+        bool ended = problem == "state of an ended quarantine";
+        SanctionStep step = ended ? SanctionStep.ContentQuarantine : SanctionStep.Suspension;
         for (int i = 0; i < 3; i++)
         {
-            await PlaceAsync(host, SanctionStep.Suspension, minute: i);
+            await PlaceAsync(host, step, minute: i);
         }
 
-        EnforcementAction fourth = await PlaceAsync(host, SanctionStep.Suspension, minute: 10, recorded: problem != "orphan");
+        EnforcementAction fourth = await PlaceAsync(host, step, minute: 10, recorded: problem != "orphan", endsAfter: ended ? SanctionPolicy.MaxQuarantine : null);
         switch (problem)
         {
             case "history":
@@ -384,6 +387,9 @@ public sealed class EnforcementListViewTests
             case "state":
                 await host.Enforcement.AppendSuccessorAsync(fourth with { Id = IdNow(host), Supersedes = fourth.Id, Appeal = (AppealState)99 }, Ct);
                 break;
+            case "state of an ended quarantine":
+                await host.Enforcement.AppendSuccessorAsync(fourth with { Id = IdNow(host), Supersedes = fourth.Id, Appeal = (AppealState)99, EndsAt = fourth.StartsAt.AddHours(1) }, Ct);
+                break;
         }
 
         NextWeek(host);
@@ -392,9 +398,9 @@ public sealed class EnforcementListViewTests
         EnforcementView view = await ReadAsync(host);
 
         // Assert
-        view.Items.Count.ShouldBe(problem == "state" ? 4 : 3);
+        view.Items.Count.ShouldBe(problem.StartsWith("state", StringComparison.Ordinal) ? 4 : 3);
         view.Items.ShouldAllBe(i => !i.Withheld);
-        view.Appeals.ShouldBe([problem == "orphan" ? Tally(FirstWeek, "suspension", none: 3) : new EnforcementAppeals(FirstWeek, "suspension", null)]);
+        view.Appeals.ShouldBe([problem == "orphan" ? Tally(FirstWeek, "suspension", none: 3) : new EnforcementAppeals(FirstWeek, ViewNames.Snake(step), null)]);
     }
 
     [Fact]
@@ -1356,12 +1362,12 @@ public sealed class EnforcementListViewTests
     }
 
     // Lists an action at a known place: a higher minute comes later in the ledger. Its week is this one unless given, and it is recorded now unless in time.
-    private static async Task<EnforcementAction> PlaceAsync(TestHost host, SanctionStep step, int minute, bool recorded = true, string? week = null, DateTimeOffset? listedAt = null, ulong sequence = 0, bool inTime = false)
+    private static async Task<EnforcementAction> PlaceAsync(TestHost host, SanctionStep step, int minute, bool recorded = true, string? week = null, DateTimeOffset? listedAt = null, ulong sequence = 0, bool inTime = false, TimeSpan? endsAfter = null)
     {
         DateTimeOffset start = week is null
             ? EnforcementListOrder.WeekOf(host.Time.GetUtcNow())
             : DateTimeOffset.ParseExact(week, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
-        EnforcementAction action = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), step, null, start);
+        EnforcementAction action = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), step, endsAfter, start);
         await host.EnforcementList.TryAddAsync(
             new(QxId.Create(start.AddDays(6).AddMinutes(-minute).ToUnixTimeMilliseconds(), 0, 0), sequence, action.Id, action.Subject, step, TestHost.NewId(), listedAt ?? host.Time.GetUtcNow()), Ct);
         if (recorded)
