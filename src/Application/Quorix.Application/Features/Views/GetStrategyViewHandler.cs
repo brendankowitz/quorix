@@ -298,6 +298,11 @@ public sealed partial class GetStrategyViewHandler(
         ILookup<int, ClaimResolution> verdicts = (await theses.GetResolutionsFromAsync(node.Id, from, cancellationToken))
             .Select(l => l.Item)
             .ToLookup(r => r.Thesis.Version);
+        if (verdicts.SelectMany(v => v).Any(r => !Enum.IsDefined(r.Verdict)))
+        {
+            // No count holds it, so it would vanish from the scorecard unmarked.
+            throw new InvalidDataException("A recorded verdict has an unknown value.");
+        }
 
         // Everything is read before anything is counted, so a thesis that cannot be read adds nothing.
         List<(Thesis Thesis, IReadOnlyList<ClaimResolution> Verdicts)> decided = [];

@@ -319,6 +319,53 @@ public sealed class StrategyViewTests
     }
 
     [Fact]
+    public async Task GivenARecordedVerdictWithAnUnknownValue_WhenTheScorecardIsCounted_ThenThatThesisIsLeftOutLoggedAndMarked()
+    {
+        // Arrange
+        CapturingLogger<GetStrategyViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetStrategyViewHandler>>());
+        (QxId author, _) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategySeeds.StrategyAsync(host, author);
+        await StrategySeeds.DecideAsync(host, await StrategySeeds.ThesisAsync(host, author, strategy.Ref), 0, (Verdict)99);
+        Thesis sound = await StrategySeeds.ThesisAsync(host, author, strategy.Ref);
+        await StrategySeeds.DecideAsync(host, sound, 0, Verdict.Supported);
+
+        // Act
+        ForwardScorecard scorecard = (await ReadAsync(host, strategy)).Scorecard;
+
+        // Assert
+        scorecard.Items.ShouldHaveSingleItem().Id.ShouldBe(StrategySeeds.Node(sound).ToString());
+        (scorecard.Claims, scorecard.Limited).ShouldBe((new VerdictCounts(1, 0, 0, 0), true));
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3112);
+    }
+
+    [Fact]
+    public async Task GivenEdgesWrittenOutOfOrder_WhenThereAreMoreThesesThanAreCounted_ThenTheOldestAreCounted()
+    {
+        // Arrange: the oldest thesis adopts the strategy last, by a revision.
+        using TestHost host = new();
+        (QxId author, _) = await host.SeedAgentAsync();
+        Strategy other = await StrategySeeds.StrategyAsync(host, author, "Other");
+        Strategy strategy = await StrategySeeds.StrategyAsync(host, author);
+        Thesis oldest = await StrategySeeds.ThesisAsync(host, author, other.Ref);
+        NodeRef node = StrategySeeds.Node(strategy);
+        for (int i = 0; i < GetStrategyViewHandler.MaxTheses; i++)
+        {
+            await StrategySeeds.ThesisAsync(host, author, strategy.Ref);
+        }
+
+        await StrategySeeds.ReviseAsync(host, oldest, strategy.Ref);
+
+        // Act
+        ForwardScorecard scorecard = (await ReadAsync(host, strategy)).Scorecard;
+
+        // Assert
+        scorecard.Items.Select(t => t.Id).ShouldContain(StrategySeeds.Node(oldest).ToString());
+        (scorecard.Theses, scorecard.Limited).ShouldBe((GetStrategyViewHandler.MaxTheses, true));
+        (await host.Edges.ListIncomingAsync(node, EdgeType.Applies, 1, null, TestContext.Current.CancellationToken)).Items[0].From.ShouldBe(StrategySeeds.Node(oldest));
+    }
+
+    [Fact]
     public async Task GivenDamagedEdgesAndAValueOutOfRange_WhenThePageIsRead_ThenTheSoundItemsAreShownAndTheSectionsMarked()
     {
         // Arrange
@@ -414,6 +461,40 @@ public sealed class StrategyViewTests
 
         // Assert
         second.NextCursor.ShouldBeNull();
+        first.Items.Concat(second.Items).Select(i => i.Id).ShouldBe(rows.Select(r => new NodeRef(NodeType.Strategy, r.StrategyId!.Value).ToString()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenADamagedRowRightAfterAFullPage_WhenTheListIsPagedToItsEnd_ThenItIsLoggedOnce(bool onTheNextListingPage)
+    {
+        // Arrange
+        ScriptedList list = new();
+        CapturingLogger<GetStrategiesViewHandler> logger = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(list).As<IStrategyListStore>();
+            b.RegisterInstance(logger).As<ILogger<GetStrategiesViewHandler>>();
+        });
+        (QxId author, _) = await host.SeedAgentAsync();
+        List<StrategyListRow> rows = [];
+        for (int i = 0; i <= GetStrategiesViewHandler.PageLimit; i++)
+        {
+            rows.Insert(0, new StrategyListRow((await StrategySeeds.StrategyAsync(host, author)).Id, author));
+        }
+
+        StrategyListRow[] full = [.. rows.Take(GetStrategiesViewHandler.PageLimit)];
+        StrategyListRow[] rest = [new(null, author), rows[^1]];
+        list.Pages = onTheNextListingPage ? [full, rest] : [[.. full, .. rest]];
+
+        // Act
+        StrategiesView first = (await host.SendAsync(new GetStrategiesView(null))).Value;
+        StrategiesView second = (await host.SendAsync(new GetStrategiesView(first.NextCursor.ShouldNotBeNull()))).Value;
+
+        // Assert
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3111);
+        (first.Items.Count, second.NextCursor).ShouldBe((GetStrategiesViewHandler.PageLimit, null));
         first.Items.Concat(second.Items).Select(i => i.Id).ShouldBe(rows.Select(r => new NodeRef(NodeType.Strategy, r.StrategyId!.Value).ToString()));
     }
 
