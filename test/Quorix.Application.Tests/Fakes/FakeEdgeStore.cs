@@ -73,6 +73,14 @@ internal sealed class FakeEdgeStore : IEdgeStore
         }
     }
 
+    /// <summary>When set, a page holds at most this many edges while more follow, as storage may answer.</summary>
+    public int? ShortPage { get; set; }
+
+    /// <summary>How many pages of edges have been listed.</summary>
+    public int PagesListed => Volatile.Read(ref _pagesListed);
+
+    private int _pagesListed;
+
     /// <summary>The edges from these nodes are damaged: a listing by row returns null for them, and the other incoming listing fails.</summary>
     public HashSet<NodeRef> DamagedFrom { get; } = [];
 
@@ -85,16 +93,19 @@ internal sealed class FakeEdgeStore : IEdgeStore
 
     public Task<Page<Edge?>> ListIncomingRowsAsync(NodeRef target, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        ThrowIfDamaged(type);
         Page<Edge> page = Incoming(target, type, limit, continuationToken);
-        return Task.FromResult(new Page<Edge?>([.. page.Items.Select(e => DamagedFrom.Contains(e.From) ? null : e)], page.ContinuationToken));
+        return Task.FromResult(new Page<Edge?>([.. page.Items.Select(e => DamagedFrom.Contains(e.From) || e.Validate().Count > 0 ? null : e)], page.ContinuationToken));
     }
 
     private Page<Edge> Incoming(NodeRef target, EdgeType? type, int limit, string? continuationToken) =>
         Paged(All.Where(e => e.To == target && (type is null || e.Type == type)), e => e.From, limit, continuationToken);
 
     // Pages by edge type, then the other end's ID, as both storage adapters do; the token is the offset of the next page, as opaque to callers as a real one.
-    private static Page<Edge> Paged(IEnumerable<Edge> found, Func<Edge, NodeRef> otherEnd, int limit, string? continuationToken)
+    private Page<Edge> Paged(IEnumerable<Edge> found, Func<Edge, NodeRef> otherEnd, int limit, string? continuationToken)
     {
+        Interlocked.Increment(ref _pagesListed);
+        limit = Math.Min(limit, ShortPage ?? limit);
         List<Edge> matches = [.. found.OrderBy(e => e.Type).ThenBy(e => otherEnd(e).ToString(), StringComparer.Ordinal)];
         int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
         string? next = offset + limit < matches.Count ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;

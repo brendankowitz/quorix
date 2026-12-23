@@ -205,7 +205,7 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
     }
 
     /// <summary>
-    /// Whether the text of a critique, or of what one is about, is withheld. Unlike
+    /// Whether the text of a critique, of what one is about, or of a node in the graph is withheld. Unlike
     /// <see cref="ReadVisibility.IsWithheldAsync"/>, it reads the node's own history even when its author's quarantine
     /// already withholds the text, so a history that does not read always fails as damaged data. Every read of a
     /// critique uses this one, and combines it with the target's state only afterwards.

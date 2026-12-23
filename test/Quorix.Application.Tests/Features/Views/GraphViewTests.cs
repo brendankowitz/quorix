@@ -753,6 +753,187 @@ public sealed class GraphViewTests
     }
 
     [Theory]
+    [InlineData("missing")]
+    [InlineData("damaged")]
+    [InlineData("fault")]
+    public async Task GivenARetrospectiveWhoseThesisDoesNotRead_WhenItIsCentreOrNeighbour_ThenItsTextAndEvidenceAreWithheld(string why)
+    {
+        // Arrange
+        CapturingLogger<GetGraphViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetGraphViewHandler>>());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        QxId thesis = why == "missing" ? TestHost.NewId() : await seed.ThesisAsync(await seed.StrategyAsync());
+        Retrospective retrospective = (await seed.RetrospectiveAsync(thesis)) with
+        {
+            Id = TestHost.NewId(),
+            Evidence = [new(TestHost.NewId(), EvidenceKind.Url, "https://example.com/authored", null)],
+        };
+        await host.Content.PublishRetrospectiveAsync(retrospective, ContentHash.Of("e"u8), Ct);
+        Learning learning = await seed.LearningAsync(retrospective);
+        if (why == "fault")
+        {
+            host.Theses.FailReadingWith = new IOException("Storage is away.");
+            await Should.ThrowAsync<IOException>(() => host.SendAsync(new GetGraphView(Node(retrospective).ToString())));
+            await Should.ThrowAsync<IOException>(() => host.SendAsync(new GetGraphView(Node(learning).ToString())));
+            return;
+        }
+
+        host.Theses.FailReadingThesis = id => why == "damaged" && id == thesis;
+
+        // Act
+        GraphView centre = await ViewAsync(host, Node(retrospective));
+        GraphNode neighbour = (await ViewAsync(host, Node(learning))).Links.ShouldHaveSingleItem().Node;
+
+        // Assert
+        (centre.Centre.Text, centre.Centre.Agent.Moderation, centre.Evidence.Count).ShouldBe((string.Empty, "quarantined", 0));
+        neighbour.ShouldBe(centre.Centre);
+        logger.Entries.Count(e => e.EventId.Id == 3147 && e.Message.Contains(Node(retrospective).ToString())).ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task GivenLinksNoWriteAllows_WhenACentreIsRead_ThenEachIsLeftOutAndLoggedAndTheRestIsServed()
+    {
+        // Arrange: a strategy cannot support one, and cannot be forked from a thesis; one incoming row does not read at all.
+        CapturingLogger<GetGraphViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetGraphViewHandler>>());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy strategy = await seed.StrategyAsync();
+        Strategy original = await seed.StrategyAsync();
+        NodeRef thesis = new(NodeType.Thesis, await seed.ThesisAsync(original));
+        Critique good = await seed.CritiqueAsync(Node(strategy), Stance.Supports);
+        Critique unread = await seed.CritiqueAsync(Node(strategy), Stance.Supports);
+        host.Edges.DamagedFrom.Add(Node(unread));
+        await seed.LinkAsync(EdgeType.Supports, Node(original), Node(strategy));
+        await seed.LinkAsync(EdgeType.Forks, Node(strategy), Node(original));
+        await seed.LinkAsync(EdgeType.Forks, Node(strategy), thesis);
+
+        // Act
+        IEnumerable<(string, string, NodeRef)> links = await LinksAsync(host, Node(strategy));
+
+        // Assert
+        links.ShouldBe([("forks", "out", Node(original)), ("supports", "in", Node(good))]);
+        logger.Entries.Select(e => e.EventId.Id).ShouldBe([3147, 3147, 3147]);
+        logger.Entries.Count(e => e.Message.Contains("one link of supports in")).ShouldBe(2);
+        logger.Entries.Count(e => e.Message.Contains("one link of forks out")).ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public async Task GivenStorageThatAnswersInParts_WhenACentreIsRead_ThenEveryLinkIsFoundOrTheRequestFails(int perPage, bool found)
+    {
+        // Arrange: three links of a kind, one to a page; or pages with nothing on them that never end.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy strategy = await seed.StrategyAsync();
+        NodeRef thesis = new(NodeType.Thesis, await seed.ThesisAsync(strategy));
+        Strategy fork = await seed.StrategyAsync();
+        for (int i = 0; i < GetGraphViewHandler.MaxPages; i++)
+        {
+            await seed.CritiqueAsync(thesis, Stance.Challenges);
+            await seed.RetrospectiveAsync(thesis.Id);
+            await seed.LinkAsync(EdgeType.Forks, Node(fork), Node(await seed.StrategyAsync()));
+        }
+
+        host.Edges.ShortPage = perPage;
+        if (!found)
+        {
+            int before = host.Edges.PagesListed;
+            await Should.ThrowAsync<TimeoutException>(() => host.SendAsync(new GetGraphView(thesis.ToString())));
+            (host.Edges.PagesListed - before).ShouldBe(GetGraphViewHandler.MaxPages);
+            return;
+        }
+
+        host.Content.ShortRetrospectivePage = perPage;
+
+        // Act and assert
+        (await LinksAsync(host, thesis)).GroupBy(l => l.Kind).Select(g => (g.Key, g.Count())).ShouldBe([("applies", 1), ("challenges", 3), ("reviews", 3)]);
+        (await LinksAsync(host, Node(fork))).Count().ShouldBe(3);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAQuarantinedAuthor_WhenTheHistoryOfTheirWorkDoesNotRead_ThenItIsLeftOutAndAFaultFails(bool fault)
+    {
+        // Arrange
+        CapturingLogger<GetGraphViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetGraphViewHandler>>());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        (QxId other, QxId otherOwner) = await host.SeedAgentAsync();
+        Strategy original = await new Seed(host, other, otherOwner).StrategyAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy fork = await seed.StrategyAsync();
+        await seed.LinkAsync(EdgeType.Forks, Node(fork), Node(original));
+        await SanctionAsync(host, new NodeRef(NodeType.Agent, other), SanctionStep.ContentQuarantine);
+        (await ViewAsync(host, Node(fork))).Links.ShouldHaveSingleItem();
+
+        // Act and assert
+        if (fault)
+        {
+            host.Enforcement.FailListOf = Node(original);
+            await Should.ThrowAsync<IOException>(() => host.SendAsync(new GetGraphView(Node(fork).ToString())));
+            return;
+        }
+
+        host.Enforcement.DamagedListOf = Node(original);
+        (await ViewAsync(host, Node(fork))).Links.ShouldBeEmpty();
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3146);
+    }
+
+    [Theory]
+    [InlineData("neighbour")]
+    [InlineData("links")]
+    [InlineData("version")]
+    public async Task GivenAProgrammingError_WhenACentreIsRead_ThenTheRequestFails(string part)
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy original = await seed.StrategyAsync();
+        Strategy fork = await seed.StrategyAsync();
+        await host.Strategies.PublishAsync(fork.Revise(s => s with { Summary = "Revised." }, host.Time.GetUtcNow()), ContentHash.Of("2"u8), Ct);
+        await seed.LinkAsync(EdgeType.Forks, Node(fork), Node(original));
+        InvalidOperationException error = new("A bug.");
+        switch (part)
+        {
+            case "neighbour":
+                host.Strategies.FailReadOf = (original.Id, error);
+                break;
+            case "links":
+                host.Edges.FailListOf = (EdgeType.Forks, error);
+                break;
+            default:
+                host.Strategies.FailReadOfVersion = (new VersionRef(fork.Id, 1), error);
+                break;
+        }
+
+        await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(new GetGraphView(Node(fork).ToString())));
+    }
+
+    [Fact]
+    public async Task GivenAnEarlierVersionThatIsGone_WhenTheCentreIsRead_ThenItIsLoggedAndTheRestIsListed()
+    {
+        CapturingLogger<GetGraphViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetGraphViewHandler>>());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy strategy = await new Seed(host, agentId, ownerId).StrategyAsync();
+        Strategy later = strategy with { Id = TestHost.NewId(), Version = 3 };
+        await host.Strategies.PublishAsync(later with { Version = 1 }, ContentHash.Of("1"u8), Ct);
+        await host.Strategies.PublishAsync(later, ContentHash.Of("3"u8), Ct);
+
+        GraphView view = await ViewAsync(host, Node(later));
+
+        view.Versions.Select(v => v.Version).ShouldBe([3, 1]);
+        (LogLevel level, EventId id, string message) = logger.Entries.ShouldHaveSingleItem();
+        (level, id.Id).ShouldBe((LogLevel.Error, 3147));
+        message.ShouldContain($"'version 2' of {Node(later)}");
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task GivenALearningFiledUnderAFormerOwner_WhenThatOwnerIsBanned_ThenItIsNeitherCentreNorNeighbour(bool banned)

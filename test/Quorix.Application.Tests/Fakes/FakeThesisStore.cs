@@ -98,8 +98,16 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>The theses whose row for the latest version is gone while their versions are still stored.</summary>
     public Func<QxId, bool>? HeadLost { get; set; }
 
+    /// <summary>When set, every read of a thesis fails with this exception.</summary>
+    public Exception? FailReadingWith { get; set; }
+
     public Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {
+        if (FailReadingWith is { } failure)
+        {
+            throw failure;
+        }
+
         if (FailReadingThesis?.Invoke(thesisId) == true || (version is null && FailReadingHead?.Invoke(thesisId) == true))
         {
             throw new InvalidDataException($"Thesis {thesisId} does not read.");
