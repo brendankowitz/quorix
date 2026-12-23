@@ -134,8 +134,10 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
             if (actions.Count == 0 || await Claims.TrySubmitAsync(actions, cancellationToken))
             {
-                // Told by the counts or by the reports themselves: either can be lost.
-                return (Values.TryRead(row, r => Values.Count(r, "n"), out int reports) && reports > 0) || await HasReportsAsync(partition, cancellationToken);
+                // Told by the counts, by the reports themselves or by a state stored with one: any of them can be lost.
+                return (Values.TryRead(row, r => Values.Count(r, "n"), out int reports) && reports > 0)
+                    || await HasReportsAsync(partition, cancellationToken)
+                    || await AnyRowAsync(partition, StatePrefix, StorageKeys.PrefixEnd(StatePrefix), r => IsAgent(r.RowKey[StatePrefix.Length..]) && ShowsReport(r), cancellationToken);
             }
 
             await BackOffAsync(attempt, cancellationToken);
@@ -496,14 +498,17 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
     // Whether any agent's history has a row. Rows whose key names no agent are passed over; behind too many of them there
     // may be one, so the answer is that there is.
-    private async Task<bool> HasReportsAsync(string partition, CancellationToken cancellationToken)
+    private Task<bool> HasReportsAsync(string partition, CancellationToken cancellationToken) =>
+        AnyRowAsync(partition, FirstAgent, ClosedRow, r => IsAgent(AgentKey(r.RowKey)), cancellationToken);
+
+    // Whether a row of the range is one that is looked for, or may be behind more than MaxPagesOfNobody pages of others.
+    private async Task<bool> AnyRowAsync(string partition, string from, string to, Func<TableEntity, bool> wanted, CancellationToken cancellationToken)
     {
         const int Rows = 100;
-        string from = FirstAgent;
         for (int page = 0; page < MaxPagesOfNobody; page++)
         {
-            List<TableEntity> rows = await Claims.TakeRangeAsync(partition, from, ClosedRow, Rows, cancellationToken);
-            if (rows.Any(r => IsAgent(AgentKey(r.RowKey))))
+            List<TableEntity> rows = await Claims.TakeRangeAsync(partition, from, to, Rows, cancellationToken);
+            if (rows.Any(wanted))
             {
                 return true;
             }

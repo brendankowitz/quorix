@@ -108,6 +108,31 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 1, true));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAClaimWhoseCountsAndHistoryAreGone_WhenItIsClosed_ThenOnlyAStateStoredWithAReportSaysThereWasOne(bool reported)
+    {
+        // Arrange: a ban leaves a state too, of a decision alone, which shows no report.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await ReportedAsync(store);
+        QxId claim = reported ? report.ClaimId : Samples.NewId();
+        await store.DecideAsync(claim, Samples.NewId(), false, 1, Ct);
+        if (reported)
+        {
+            await fixture.Tables.Attestations.DeleteEntityAsync(claim.ToString(), report.AgentId.ToString(), ETag.All, Ct);
+        }
+
+        await fixture.Tables.Attestations.DeleteEntityAsync(claim.ToString(), "~n", ETag.All, Ct);
+
+        // Act
+        bool any = await store.CloseAsync(claim, Ct);
+
+        // Assert: the walk this starts finds the report as one that cannot be read, so the scoring stays owed.
+        any.ShouldBe(reported);
+        (await store.ListAsync(claim, 10, null, Ct)).Items.Count.ShouldBe(reported ? 1 : 0);
+    }
+
     [Fact]
     public async Task GivenAClosureStoredAfterAReportReadTheClaim_WhenTheReportIsStored_ThenItIsRefused()
     {
