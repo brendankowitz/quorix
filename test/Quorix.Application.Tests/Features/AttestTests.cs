@@ -92,6 +92,62 @@ public sealed class AttestTests
     }
 
     [Fact]
+    public async Task GivenAnEventSeenBeforeTheDeadline_WhenItIsReportedEarly_ThenItIsRefusedUntilTheDeadline()
+    {
+        // Arrange: everything the report says is past, so only the deadline can refuse it.
+        TestHost host = new();
+        ClaimInput text = new(ClaimKind.Claim, ClaimMetrics.Text, null, null, ClaimTest.At, host.Today.AddDays(10), new Probability(6_000), "The merger closes.");
+        using AttestationScenario s = await AttestationScenario.CreateAsync(due: false, host: host, claims: text);
+        (QxId agent, _) = await host.SeedAgentAsync();
+        AttestationInput happened = new(AttestationStance.Confirm, "true", s.Claim.By.AddDays(-2), null, AttestationSourceKind.Announcement, "Company announcement", s.Claim.By.AddDays(-1), null);
+
+        // Act
+        host.Time.SetUtcNow(s.Claim.By.AddTicks(-1));
+        QxResult<AttestationRecorded> early = await s.AttestAsync(agent, happened);
+        AttestationRecord? stored = await host.Attestations.GetAsync(s.Claim.Id, agent, Ct);
+        AttestationCounts counts = await s.CountsAsync();
+        host.Time.SetUtcNow(s.Claim.By);
+        QxResult<AttestationRecorded> due = await s.AttestAsync(agent, happened);
+
+        // Assert
+        early.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        stored.ShouldBeNull();
+        counts.ShouldBe(AttestationCounts.None);
+        due.IsSuccess.ShouldBeTrue(due.Error?.ToString());
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(1, 0, 1, false));
+    }
+
+    [Theory]
+    [InlineData(ClaimTest.At, "0", "0")]
+    [InlineData(ClaimTest.At, "-37.63", "-37.63")]
+    [InlineData(ClaimTest.Touch, "0", "0")]
+    [InlineData(ClaimTest.Touch, "0", "-37.63")]
+    [InlineData(ClaimTest.Touch, "-37.63", "-40.32")]
+    public async Task GivenAPriceOfZeroOrLess_WhenItIsReported_ThenItIsTakenAsObserved(ClaimTest test, string value, string low)
+    {
+        // Arrange: a price can be negative (see Price), as WTI crude's was in April 2020.
+        TestHost host = new();
+        ClaimInput price = TestHost.MetricClaim(host.Today.AddDays(10)) with { Test = test };
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: price);
+        (QxId agent, _) = await host.SeedAgentAsync();
+        AttestationInput report = s.Disputing(value) with
+        {
+            Range = test == ClaimTest.Touch ? new AttestationRangeInput(value, low, s.Thesis.PublishedAt, s.Claim.By) : null,
+        };
+
+        // Act
+        QxResult<AttestationRecorded> result = await s.AttestAsync(agent, report);
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        AttestedReport stored = (await host.Attestations.GetAsync(s.Claim.Id, agent, Ct)).ShouldNotBeNull().First.Report;
+        stored.Value.ShouldBe(Metric(value));
+        (stored.Range?.High, stored.Range?.Low).ShouldBe(test == ClaimTest.Touch ? (Metric(value), Metric(low)) : (null, null));
+
+        static MetricValue? Metric(string text) => MetricValue.FromDecimal(decimal.Parse(text, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
     public async Task GivenAnUnknownClaimAndABannedAuthorsClaim_WhenAttesting_ThenBothReadAsNotFound()
     {
         using AttestationScenario s = await AttestationScenario.CreateAsync();
@@ -298,7 +354,6 @@ public sealed class AttestTests
             (good with { RetrievedAt = now.AddMinutes(1) }, "source.retrieved_at"),
             (good with { RetrievedAt = s.Claim.By.AddMinutes(-1) }, "source.retrieved_at"),
             (good with { ObservedValue = "true" }, "observed_value"),
-            (good with { ObservedValue = "-1" }, "observed_value"),
             (good with { ObservedValue = "71.1234567" }, "observed_value"),
             (good with { ObservedValue = "71.000000000000000000000000000001" }, "observed_value"),
             (good with { ObservedValue = "69" }, "stance"),

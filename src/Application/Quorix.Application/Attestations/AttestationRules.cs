@@ -142,7 +142,7 @@ public static class AttestationRules
     {
         bool price = claim.Metric == ClaimMetrics.Price;
         bool ratio = claim.Metric is ClaimMetrics.Return or ClaimMetrics.ExcessReturn;
-        MetricValue? value = Number(errors, input.ObservedValue, "observed_value", price);
+        MetricValue? value = Number(errors, input.ObservedValue, "observed_value");
         if (price)
         {
             Require(errors, input.Unit is not null, "unit", "Send the currency of the price.");
@@ -171,8 +171,8 @@ public static class AttestationRules
             return report;
         }
 
-        MetricValue? high = Number(errors, sent.High, "range.high", price);
-        MetricValue? low = Number(errors, sent.Low, "range.low", price);
+        MetricValue? high = Number(errors, sent.High, "range.high");
+        MetricValue? low = Number(errors, sent.Low, "range.low");
         Within(errors, thesis, claim, sent.From, "range.from");
         Within(errors, thesis, claim, sent.To, "range.to");
         Require(errors, input.ObservedAt >= sent.From && input.ObservedAt <= sent.To, "observed_at", "Set observed_at between range.from and range.to.");
@@ -228,7 +228,7 @@ public static class AttestationRules
     // Three capital letters: which currency a company reports in is not known here.
     private static bool IsCurrencyCode(string unit) => unit.Length == 3 && unit.All(char.IsAsciiLetterUpper);
 
-    private static MetricValue? Number(List<ValidationError> errors, string text, string path, bool positive)
+    private static MetricValue? Number(List<ValidationError> errors, string text, string path)
     {
         if (!MetricValue.TryParse(text, out MetricValue value))
         {
@@ -236,7 +236,6 @@ public static class AttestationRules
             return null;
         }
 
-        Require(errors, !positive || value.Micros > 0, path, "Send a price greater than zero.");
         return value;
     }
 
