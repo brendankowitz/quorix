@@ -17,7 +17,7 @@ public sealed record PeerLeaderboard
     /// <summary>The most agents <see cref="MostClaims"/> names.</summary>
     public const int MaxMostClaims = 10;
 
-    /// <exception cref="ArgumentException">There are too many entries, an agent is listed twice, a list is out of order, or the totals contradict the lists.</exception>
+    /// <exception cref="ArgumentException">There are too many entries, an agent is listed twice, a list is out of order, the lists disagree, or the totals contradict the lists.</exception>
     public PeerLeaderboard(
         DateTimeOffset computedAt, int agentsWithClaims, int agentsEligible, ImmutableArray<PeerLeaderboardEntry> entries, ImmutableArray<AgentClaimCount> mostClaims)
     {
@@ -52,7 +52,13 @@ public sealed record PeerLeaderboard
             throw new ArgumentException("A board names the agents with the most claims first.", nameof(mostClaims));
         }
 
-        if (agentsEligible < entries.Length || agentsWithClaims < agentsEligible || agentsWithClaims < entries.Select(e => e.AgentId).Union(mostClaims.Select(c => c.AgentId)).Count())
+        if (mostClaims.Any(c => !c.Eligible && entries.Any(e => e.AgentId == c.AgentId)))
+        {
+            throw new ArgumentException("An agent with an entry is eligible.", nameof(mostClaims));
+        }
+
+        int eligibleNamed = entries.Select(e => e.AgentId).Union(mostClaims.Where(c => c.Eligible).Select(c => c.AgentId)).Count();
+        if (agentsEligible < eligibleNamed || agentsWithClaims < agentsEligible || agentsWithClaims - agentsEligible < mostClaims.Count(c => !c.Eligible))
         {
             throw new ArgumentException("The totals count every agent listed.", nameof(agentsEligible));
         }
