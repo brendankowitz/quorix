@@ -109,4 +109,10 @@ public sealed class InMemoryContentStore(InMemoryDatabase database) : IContentSt
                 continuationToken));
         }
     }
+
+    public async Task<Page<QxId?>> ListRetrospectiveIdsAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<Retrospective> page = await ListRetrospectivesAsync(thesisId, limit, continuationToken, cancellationToken);
+        return new Page<QxId?>([.. page.Items.Select(r => (QxId?)r.Id)], page.ContinuationToken);
+    }
 }

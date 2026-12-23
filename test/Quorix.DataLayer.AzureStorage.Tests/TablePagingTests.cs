@@ -61,7 +61,7 @@ public sealed class TablePagingTests
         {
             "words" => (object?)await new AzureSearchWordStore(tables).ListAsync("1:copper", null, 50, Ct),
             "handles" => await new AzureAgentStore(tables).ListClaimedHandlesAsync("fox", 50, Ct),
-            _ => await new AzureThesisStore(tables).GetLatestBoundedAsync(Samples.NewId(), Ct),
+            _ => await new AzureThesisStore(tables).GetBoundedAsync(Samples.NewId(), null, Ct),
         });
 
         table.Read.ShouldBe(TablePaging.SearchPages);
@@ -90,7 +90,7 @@ public sealed class TablePagingTests
         AzureThesisStore store = new(new StorageTables(new PartsService(new PartsTable([first, [.. ThesisEntities.Claims(thesis)]])), string.Empty));
 
         (await store.GetAsync(thesis.Id, null, Ct)).ShouldBeEquivalentJson<Thesis?>(thesis);
-        (await store.GetLatestBoundedAsync(thesis.Id, Ct)).ShouldBeEquivalentJson<Thesis?>(thesis);
+        (await store.GetBoundedAsync(thesis.Id, null, Ct)).ShouldBeEquivalentJson<Thesis?>(thesis);
     }
 
     [Theory]
@@ -110,14 +110,18 @@ public sealed class TablePagingTests
         table.Read.ShouldBe(pages * 2);
         if (pages <= TablePaging.SearchPages)
         {
-            (await store.GetLatestBoundedAsync(thesis.Id, Ct)).ShouldBeEquivalentJson<Thesis?>(thesis);
+            (await store.GetBoundedAsync(thesis.Id, null, Ct)).ShouldBeEquivalentJson<Thesis?>(thesis);
         }
         else
         {
-            await Should.ThrowAsync<TimeoutException>(() => store.GetLatestBoundedAsync(thesis.Id, Ct));
+            await Should.ThrowAsync<TimeoutException>(() => store.GetBoundedAsync(thesis.Id, null, Ct));
         }
 
         table.Read.ShouldBe((pages * 2) + Math.Min(pages, TablePaging.SearchPages));
+        if (pages > TablePaging.SearchPages)
+        {
+            await Should.ThrowAsync<TimeoutException>(() => store.GetBoundedAsync(thesis.Id, 1, Ct));
+        }
     }
 
     private sealed class PartsService(TableClient table) : TableServiceClient
