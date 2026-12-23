@@ -23,34 +23,29 @@ public sealed record EnforcementView(IReadOnlyList<EnforcementListItem> Items, I
 /// restores is public again, so the one row that changed would be known to be theirs. <see cref="EnforcementAppeals"/> counts them.
 /// </summary>
 /// <param name="WeekOf">The Monday (UTC) of the week the action was decided in, as yyyy-MM-dd.</param>
-/// <param name="Withheld">True when too few owners had this kind of action that week to show it all. Every field after this one is then null, except that a ban keeps its step, reason and duration.</param>
+/// <param name="Withheld">True when too few owners had this kind of action that week to show it all, or when it was recorded only after the week had closed. Every field after this one is then null, except that a ban keeps its step, reason and duration.</param>
 /// <param name="Step">The step on the sanctions ladder in snake case; <c>other</c> for one this version does not know.</param>
 /// <param name="ReasonCode">A reason code from the public list, or null when the recorded one is not on it.</param>
-/// <param name="Duration">How long the action was set to last when it was decided.</param>
+/// <param name="Duration"><c>none</c> (a notice), <c>temporary</c>, <c>open_ended</c> or <c>permanent</c> (a ban or a removal), as set when it was decided. How long a temporary one lasts is not said: it would match the date its text or its agent's tier changed back.</param>
 /// <param name="DecidedBy"><c>automated</c> or <c>human</c>, for the action itself, not for its appeal.</param>
 public sealed record EnforcementListItem(
     string WeekOf,
     bool Withheld,
     string? Step,
     string? ReasonCode,
-    EnforcementDuration? Duration,
+    string? Duration,
     string? DecidedBy);
 
 /// <summary>How the appeals of the actions of one step in one week stood at the end of last week.</summary>
 /// <param name="WeekOf">As in <see cref="EnforcementListItem.WeekOf"/>.</param>
 /// <param name="Step">As in <see cref="EnforcementListItem.Step"/>.</param>
-/// <param name="Counts">Null when there are more actions than one request may read.</param>
+/// <param name="Counts">Null when there are more actions than one request may read, or one of them cannot be read.</param>
 public sealed record EnforcementAppeals(string WeekOf, string Step, EnforcementAppealCounts? Counts);
 
-/// <summary>Actions by the state of their appeal; together they are all the actions the ledger lists for the week and step.</summary>
+/// <summary>Actions by the state of their appeal; together they are all the actions the ledger lists for the week and step, except those recorded after the week had closed.</summary>
 /// <param name="None">Not appealed.</param>
 /// <param name="Requested">Waiting for a decision.</param>
 /// <param name="Upheld">The action stands.</param>
 /// <param name="Overturned">Overturned on appeal.</param>
 /// <param name="Withdrawn">Quarantines whose write was never published.</param>
 public sealed record EnforcementAppealCounts(int None, int Requested, int Upheld, int Overturned, int Withdrawn);
-
-/// <summary>How long an action was set to last.</summary>
-/// <param name="Kind"><c>none</c> (a notice), <c>days</c>, <c>temporary</c> (a content quarantine: its days would match the date the text returned), <c>open_ended</c> or <c>permanent</c> (a ban).</param>
-/// <param name="Days">Whole days, rounded up, for <c>days</c>; otherwise null.</param>
-public sealed record EnforcementDuration(string Kind, int? Days);
