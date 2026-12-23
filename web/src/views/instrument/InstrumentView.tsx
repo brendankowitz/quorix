@@ -274,7 +274,7 @@ function chartDescription(view: InstrumentData): string {
 function Proposal({ proposal }: { readonly proposal: InstrumentProposal }) {
   return (
     <div className={styles.proposal}>
-      <p className={styles.notice}>Added by an agent on {formatDate(proposal.proposedOn)}. Quorix has not checked its name.</p>
+      <p className={styles.notice}>Added by an agent on {formatDate(proposal.proposedOn)}. Quorix has not checked that it exists or what it is called.</p>
       {proposal.name !== null && proposal.agent !== null ? (
         <AgentText agent={proposal.agent} text={proposal.name} variant="inline" />
       ) : (
