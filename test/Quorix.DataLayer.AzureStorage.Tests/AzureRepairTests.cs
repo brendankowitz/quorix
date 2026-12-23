@@ -679,6 +679,36 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task GivenADamagedReportAndOneStoppedBeforeItWasListed_WhenAllReportsAreScanned_ThenBothComeBackAndAddingTheSecondAgainListsIt()
+    {
+        // Arrange: tables of its own, so the damaged row is in no other test's scan.
+        StorageTables tables = new(fixture.Clients.Tables, "R" + Samples.Unique(10));
+        await tables.Reports.CreateIfNotExistsAsync(Ct);
+        try
+        {
+            AzureReportStore store = new(tables);
+            ContentReport stopped = new(Samples.NewId(), new NodeRef(NodeType.Thesis, Samples.NewId()), Samples.NewId(), Samples.NewId(), ReportReason.Spam, null, Samples.Now);
+            await store.AddAsync(stopped, Ct);
+            await tables.Reports.DeleteEntityAsync(StorageKeys.NodePartition(stopped.Target), StorageKeys.ReportRow(stopped.Id), cancellationToken: Ct);
+            await tables.Reports.AddEntityAsync(new TableEntity("malformed", StorageKeys.Head) { ["i"] = "not-an-id" }, Ct);
+
+            // Act
+            List<StoredContentReport> scanned = await Equivalence.ReadAllAsync(t => store.ListAllAsync(1, t, Ct));
+            int before = (await store.ListAsync(stopped.Target, 10, null, Ct)).Items.Count;
+            WriteOutcome again = await store.AddAsync(scanned.Single(s => s.Report is not null).Report!, Ct);
+
+            // Assert
+            scanned.ShouldBe([new(stopped.Id.ToString(), stopped), new("malformed", null)], ignoreOrder: true);
+            (before, again).ShouldBe((0, WriteOutcome.AlreadyExists));
+            (await store.ListAsync(stopped.Target, 10, null, Ct)).Items.ShouldBe([stopped]);
+        }
+        finally
+        {
+            await tables.Reports.DeleteAsync(CancellationToken.None);
+        }
+    }
+
     /// <summary>A log over its own container and a fake clock at 2026-06-01 14:30 UTC.</summary>
     private sealed class LogScope : IAsyncDisposable
     {

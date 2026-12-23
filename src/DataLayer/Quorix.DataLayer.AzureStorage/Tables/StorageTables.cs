@@ -71,6 +71,8 @@ public sealed class StorageTables
 
     public TableClient Reports => Get(TableNames.Reports);
 
+    public TableClient ReportCases => Get(TableNames.ReportCases);
+
     public TableClient AccessTokens => Get(TableNames.AccessTokens);
 
     public TableClient UseOnce => Get(TableNames.UseOnce);

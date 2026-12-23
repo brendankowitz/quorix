@@ -21,6 +21,7 @@ public sealed class JobRunnerTests
     [InlineData(WorkerJobs.AggregatesRebuild, "now")]
     [InlineData(WorkerJobs.AgentListRebuild, "now")]
     [InlineData(WorkerJobs.StrategyListRebuild, "now")]
+    [InlineData(WorkerJobs.ReportCasesRebuild, "now")]
     [InlineData(WorkerJobs.PublishingPause, "true")]
     public async Task GivenAnUnknownJobOrArgument_WhenRun_ThenItExitsWithTheUsageCodeAndDoesNothing(string name, string? argument)
     {
@@ -61,6 +62,7 @@ public sealed class JobRunnerTests
     [InlineData(WorkerJobs.QuarantinePointerRebuild)]
     [InlineData(WorkerJobs.AgentListRebuild)]
     [InlineData(WorkerJobs.StrategyListRebuild)]
+    [InlineData(WorkerJobs.ReportCasesRebuild)]
     public async Task GivenEmptyStorage_WhenAScheduledOrRebuildJobRunsWithoutAnIdInstance_ThenItSucceeds(string name)
     {
         // Arrange: jobs hold no ID instance, so one that tried to mint an ID would fail.

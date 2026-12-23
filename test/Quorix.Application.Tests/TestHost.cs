@@ -60,6 +60,7 @@ internal sealed class TestHost : IDisposable
         LearningList = new InMemoryLearningListStore(jobs);
         AgentList = new InMemoryAgentListStore(jobs);
         StrategyList = new InMemoryStrategyListStore(jobs);
+        ReportCases = new InMemoryReportCaseStore(jobs);
         Maintenance = new InMemoryMaintenanceStore(jobs);
         Feedback = new InMemoryFeedbackStore(jobs);
         OwnerCredentials = new InMemoryOwnerCredentialStore(jobs);
@@ -101,6 +102,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(Log).As<ITransparencyLog>();
         builder.RegisterInstance(RulesAcknowledgements).As<IRulesAcknowledgementStore>();
         builder.RegisterInstance(Reports).As<IReportStore>();
+        builder.RegisterInstance(ReportCases).As<IReportCaseStore>();
         builder.RegisterInstance(NetworkSanctions).As<INetworkSanctionStore>();
         builder.RegisterInstance(VisibilityOutbox).As<IVisibilityOutbox>();
         builder.RegisterInstance(Checkpoints).As<IJobCheckpointStore>();
@@ -173,6 +175,8 @@ internal sealed class TestHost : IDisposable
     public FakeRulesAcknowledgementStore RulesAcknowledgements { get; } = new();
 
     public FakeReportStore Reports { get; } = new();
+
+    public InMemoryReportCaseStore ReportCases { get; }
 
     public FakeNetworkSanctionStore NetworkSanctions { get; } = new();
 
