@@ -163,6 +163,31 @@ public sealed class CritiqueOfWithheldWorkTests
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3114);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAThesisWithADamagedVerdict_WhenItsCritiqueIsRead_ThenOnlyItsModerationDecidesAboutTheText(bool withheld)
+    {
+        // Arrange: the verdict does not read, so the thesis itself cannot be fetched; its row and moderation do read.
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef thesis = await WorkAsync(host, author, NodeType.Thesis);
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        host.Theses.FailReadingResolutions = _ => true;
+        if (withheld)
+        {
+            await StrategySeeds.SanctionAsync(host, thesis, SanctionStep.ContentQuarantine);
+        }
+
+        // Act
+        AgentNode fetched = await FetchAsync(host, critic, critique);
+
+        // Assert
+        await Should.ThrowAsync<Exception>(() => FetchAsync(host, critic, thesis));
+        (fetched.Quarantined, fetched.UntrustedText is null, fetched.Facts["target"]).ShouldBe((withheld, withheld, thesis.ToString()));
+    }
+
     [Fact]
     public async Task GivenOneRequestForACritiqueOfHiddenWorkAndAStrategyThatNamesIt_WhenItIsRead_ThenTheirOrderDoesNotMatter()
     {
