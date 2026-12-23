@@ -72,10 +72,10 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
 
     // A version has a few dozen rows at most (its claims, their verdicts and checks), which is one page. Only the pages are
     // limited: a limit on rows would return a thesis without some of its claims.
-    public Task<Thesis?> GetLatestBoundedAsync(QxId thesisId, CancellationToken cancellationToken) =>
+    public Task<Thesis?> GetBoundedAsync(QxId thesisId, int? version, CancellationToken cancellationToken) =>
         ReadAsync(
             thesisId,
-            null,
+            version,
             (partitionKey, versionRow) => _tables.Theses.TakeRangeAsync(partitionKey, versionRow, StorageKeys.PrefixEnd(versionRow), int.MaxValue, cancellationToken, TablePaging.SearchPages),
             cancellationToken);
 

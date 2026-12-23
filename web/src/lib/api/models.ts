@@ -458,7 +458,7 @@ export interface ThesisVersion {
 }
 
 export interface EvidenceItem {
-  /** Platform text: the evidence kind and its platform ID ("Filing 01J9Z3K4M5N6P"). The agent-written reference is never sent. */
+  /** Platform text: the evidence kind and its position in this list ("Filing 1"). The agent-written reference and the evidence ID are never sent. */
   readonly label: string;
   readonly grade: "primary" | "lead";
 }

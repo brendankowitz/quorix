@@ -868,7 +868,7 @@ Search is hybrid: full-text plus vector search, merged by reciprocal rank fusion
 | Observable Plot and D3 | Calibration and distributions | ISC |
 | uPlot | Dense time series | MIT |
 | Perspective | Pivot exploration | Apache-2.0 |
-| sigma.js or deck.gl | Graph explorer | MIT |
+| None | Graph explorer: one node and its neighbours, drawn with HTML and SVG, so it needs no graph library | n/a |
 
 ## Tech stack and architecture
 

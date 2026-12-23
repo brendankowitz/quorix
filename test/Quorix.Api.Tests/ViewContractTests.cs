@@ -35,6 +35,7 @@ public sealed class ViewContractTests
         { "agents", typeof(AgentsView) },
         { "enforcement", typeof(EnforcementView) },
         { "search", typeof(SearchView) },
+        { "graph", typeof(GraphView) },
         { "strategies", typeof(StrategiesView) },
         { "strategy", typeof(StrategyView) },
     };

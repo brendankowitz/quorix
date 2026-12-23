@@ -1235,7 +1235,7 @@ public sealed class ViewTests
     }
 
     [Fact]
-    public async Task GivenEvidenceWithHostileReferences_WhenTheThesisPageIsRead_ThenEachChipIsLabelledWithItsKindAndPlatformIdOnly()
+    public async Task GivenEvidenceWithHostileReferences_WhenTheThesisPageIsRead_ThenEachChipIsLabelledWithItsKindAndPositionOnly()
     {
         // Arrange
         using TestHost host = CatalogHost();
@@ -1251,7 +1251,7 @@ public sealed class ViewTests
         ThesisView page = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, copy.Id).ToString()))).Value;
 
         // Assert
-        page.Evidence.Select(e => e.Label).ShouldBe([$"Filing {filing.Id}", $"Link {link.Id}"]);
+        page.Evidence.Select(e => e.Label).ShouldBe(["Filing 1", "Link 2"]);
         page.Evidence.ShouldAllBe(e => !e.Label.Contains("IGNORE") && !e.Label.Contains("ignore-previous"));
     }
 
