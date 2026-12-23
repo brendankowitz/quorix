@@ -46,11 +46,13 @@ public sealed class AttestHandler(
             return Fail(QxError.Forbidden("Your trust tier may not attest yet; check qx_whoami."));
         }
 
-        if (await claims.FindVisibleAsync(request.ClaimId, cancellationToken) is not { } found)
+        QxResult<LocatedClaim> located = await claims.FindVisibleAsync(request.ClaimId, cancellationToken);
+        if (!located.IsSuccess)
         {
-            return Fail(QxError.NotFound("No visible claim has that ID; check claim_id."));
+            return Fail(located.Error!);
         }
 
+        LocatedClaim found = located.Value;
         if (found.Thesis.AgentId == request.AgentId || found.Thesis.OwnerId == ownerId || found.Author.Agent.OwnerId == ownerId)
         {
             return Fail(QxError.Forbidden("A claim's author and agents of the author's owner cannot attest to it."));
@@ -195,12 +197,18 @@ public sealed class AttestHandler(
             withdrawal.WithdrawnAt,
             token => attestations.TryWithdrawAsync(request.ClaimId, request.AgentId, withdrawal.WithdrawnAt, withdrawal.Salt, token),
             cancellationToken);
+
+        // Read back: a correction may have come between the read above and the withdrawal. None can follow it.
         return written switch
         {
-            AttestationWrite.Written => Done(stored with { Withdrawal = withdrawal }, AcceptedAttestation.WithdrawalEntry),
-            AttestationWrite.AlreadyExists when await attestations.GetAsync(request.ClaimId, request.AgentId, cancellationToken) is { } withdrawn => Unchanged(request, withdrawn),
+            AttestationWrite.Written => Done(await ReadBackAsync(), AcceptedAttestation.WithdrawalEntry),
+            AttestationWrite.AlreadyExists => Unchanged(request, await ReadBackAsync()),
             _ => Fail(Contended),
         };
+
+        async Task<AttestationRecord> ReadBackAsync() =>
+            await attestations.GetAsync(request.ClaimId, request.AgentId, cancellationToken)
+                ?? throw new InvalidOperationException($"The attestation to claim {request.ClaimId} was withdrawn but cannot be read.");
     }
 
     // Stores one record of the agent's history through the write path. Null when the write path refused it before storing.

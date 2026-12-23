@@ -99,6 +99,26 @@ public sealed class AttestTests
         unknown.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
     }
 
+    [Theory]
+    [InlineData(1, null)]
+    [InlineData(1_000, QxErrorCodes.Conflict)]
+    public async Task GivenEmptyPagesBeforeTheClaimsThesis_WhenAttesting_ThenItIsFoundOrTheAnswerIsToTryAgainAndNeverNotFound(int emptyPages, string? refusal)
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.Host.SeedAgentAsync();
+        s.Host.Edges.EmptyIncomingPages = emptyPages;
+
+        // Act
+        QxResult<AttestationRecorded> result = await s.AttestAsync(agent);
+
+        // Assert
+        result.Error?.Code.ShouldBe(refusal);
+        result.IsSuccess.ShouldBe(refusal is null);
+        (result.Error?.Message ?? "send the request again").ShouldContain("send the request again");
+        s.Host.Edges.IncomingReads.ShouldBeLessThan(10, "the lookup is bounded");
+    }
+
     // What a report must say (criterion 18 and section 4.2).
 
     [Fact]
@@ -450,6 +470,24 @@ public sealed class AttestTests
         (await s.Host.Attestations.GetAsync(s.Claim.Id, agent, Ct))!.Corrections.ShouldBeEmpty();
         Leaves(s).Count.ShouldBe(2, "the report and the withdrawal");
         await ShouldBeDiscardedUnloggedAsync(s, 1);
+    }
+
+    [Fact]
+    public async Task GivenACorrectionDuringAWithdrawal_WhenBothAreStored_ThenTheAnswerCountsTheCorrection()
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        s.Host.Attestations.BeforeNextWithdrawal = () => s.SendAsync(agent, AttestAction.Correct, s.Confirming("71.5"));
+
+        // Act
+        QxResult<AttestationRecorded> withdrawn = await s.SendAsync(agent, AttestAction.Withdraw);
+
+        // Assert
+        AttestationRecord stored = (await s.Host.Attestations.GetAsync(s.Claim.Id, agent, Ct))!;
+        stored.Corrections.ShouldHaveSingleItem();
+        withdrawn.Value.ShouldBe(AttestationRecorded.Stored(stored, AcceptedAttestation.WithdrawalEntry));
+        withdrawn.Value.Corrections.ShouldBe(1);
     }
 
     [Theory]

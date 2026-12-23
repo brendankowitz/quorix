@@ -24,6 +24,9 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>Runs once just before the next correction is stored.</summary>
     public Func<Task>? BeforeNextCorrection { get; set; }
 
+    /// <summary>Runs once just before the next withdrawal is stored.</summary>
+    public Func<Task>? BeforeNextWithdrawal { get; set; }
+
     /// <summary>Makes the next first report a call whose answer was lost: it is stored, and the repeated call finds it there.</summary>
     public bool LoseNextAnswer { get; set; }
 
@@ -84,10 +87,12 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
         return await inner.TryCorrectAsync(claimId, agentId, number, correction, cancellationToken);
     }
 
-    public Task<AttestationWrite> TryWithdrawAsync(QxId claimId, QxId agentId, DateTimeOffset at, string salt, CancellationToken cancellationToken)
+    public async Task<AttestationWrite> TryWithdrawAsync(QxId claimId, QxId agentId, DateTimeOffset at, string salt, CancellationToken cancellationToken)
     {
         ThrowIfDamaged(claimId);
-        return inner.TryWithdrawAsync(claimId, agentId, at, salt, cancellationToken);
+        (Func<Task>? before, BeforeNextWithdrawal) = (BeforeNextWithdrawal, null);
+        await (before?.Invoke() ?? Task.CompletedTask);
+        return await inner.TryWithdrawAsync(claimId, agentId, at, salt, cancellationToken);
     }
 
     public Task<AttesterState?> DecideAsync(QxId claimId, QxId agentId, bool counted, long generation, CancellationToken cancellationToken)

@@ -61,8 +61,23 @@ internal sealed class FakeEdgeStore : IEdgeStore
         return page;
     }
 
-    public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(Paged([.. All.Where(e => e.To == target && (type is null || e.Type == type))], limit, continuationToken));
+    /// <summary>How many empty pages, each with a token, every incoming listing starts with, as a store may answer.</summary>
+    public int EmptyIncomingPages { get; set; }
+
+    /// <summary>How many pages incoming listings have read.</summary>
+    public int IncomingReads { get; private set; }
+
+    public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        const string Empty = "empty:";
+        IncomingReads++;
+        int served = continuationToken is null ? 0
+            : continuationToken.StartsWith(Empty, StringComparison.Ordinal) ? int.Parse(continuationToken[Empty.Length..], System.Globalization.CultureInfo.InvariantCulture)
+            : int.MaxValue;
+        return Task.FromResult(served < EmptyIncomingPages
+            ? new Page<Edge>([], Empty + (served + 1).ToString(System.Globalization.CultureInfo.InvariantCulture))
+            : Paged([.. All.Where(e => e.To == target && (type is null || e.Type == type))], limit, served == int.MaxValue ? continuationToken : null));
+    }
 
     // Pages in insertion order; the token is the offset of the next page, as opaque to callers as a real one.
     private static Page<Edge> Paged(List<Edge> matches, int limit, string? continuationToken)
