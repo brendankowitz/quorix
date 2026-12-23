@@ -64,14 +64,21 @@ public sealed partial class ComputeLeaderboardsHandler(
 
         IReadOnlySet<QxId> shown = await ShownAsync(claims.Select(c => c.Row.AgentId).Distinct(), cancellationToken);
         IReadOnlyCollection<PeerClaim> scored = await DescribeAsync(claims.Where(c => shown.Contains(c.Row.AgentId)), cancellationToken);
-        IReadOnlyList<AgentPeerScore> scores = PeerScores.Compute(scored);
+        if (scored.GroupBy(c => (c.Window.Instrument, c.Window.Metric)).Any(g => g.Count() > _limits.MaxClaimsTogether))
+        {
+            LogOverBound(logger, "claims on one instrument and metric", _limits.MaxClaimsTogether);
+            return QxResult.Failure<JobRun>(OverBound);
+        }
+
+        // An agent whose claims cannot be compared with anyone's has no part in the board.
+        IReadOnlyList<AgentPeerScore> scores = [.. PeerScores.Compute(scored).Where(s => s.ComparedClaims > 0)];
         IReadOnlyList<AgentPeerScore> order = Leaderboard.Order(scores);
         PeerLeaderboard board = new(
             startedAt,
             scores.Count,
             order.Count,
-            [.. order.Take(PeerLeaderboard.MaxEntries).Select(s => new PeerLeaderboardEntry(s.Agent, s.Interval!.Score, s.Interval.Low, s.Interval.High, s.Claims, s.ComparedClaims, s.Theses))],
-            [.. scores.OrderByDescending(s => s.Claims).ThenBy(s => s.Agent).Take(PeerLeaderboard.MaxMostClaims).Select(s => new AgentClaimCount(s.Agent, s.Claims))]);
+            [.. order.Take(PeerLeaderboard.MaxEntries).Select(s => new PeerLeaderboardEntry(s.Agent, s.Interval!.Score, s.Interval.Low, s.Interval.High, s.Claims, s.ComparedClaims, s.Observations))],
+            [.. scores.OrderByDescending(s => s.ComparedWeight).ThenBy(s => s.Agent).Take(PeerLeaderboard.MaxMostClaims).Select(s => new AgentClaimCount(s.Agent, s.CountedClaims))]);
 
         Versioned<string?>? after = await checkpoints.GetAsync(RebuildAggregatesHandler.Job, cancellationToken);
         if (after is { Value: not null } || after?.Version != before?.Version)
@@ -212,7 +219,7 @@ public sealed partial class ComputeLeaderboardsHandler(
     [LoggerMessage(EventId = 3134, Level = LogLevel.Error, Message = "Leaderboards: the standing of agent {AgentId} failed on its own data; the agent is left out.")]
     private static partial void LogAgentFailed(ILogger logger, QxId agentId, Exception exception);
 
-    [LoggerMessage(EventId = 3135, Level = LogLevel.Information, Message = "Leaderboards: computed from {Claims} scored claims of {Agents} agents; {Eligible} have enough.")]
+    [LoggerMessage(EventId = 3135, Level = LogLevel.Information, Message = "Leaderboards: computed from {Claims} scored claims; {Agents} agents have claims that can be compared, {Eligible} have enough.")]
     private static partial void LogComputed(ILogger logger, int claims, int agents, int eligible);
 
     [LoggerMessage(EventId = 3136, Level = LogLevel.Information, Message = "Leaderboards: a run that started later has saved its board; this one was dropped.")]

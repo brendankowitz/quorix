@@ -95,10 +95,10 @@ public sealed partial class GetLeaderboardsViewHandler(
         rank,
         ViewNames.Agent(author),
         new Interval(entry.Score, entry.Low, entry.High, IntervalLevel),
-        entry.Claims,
         entry.ComparedClaims,
-        entry.Theses,
-        new VerificationMix(Official: entry.Claims, Verified: 0));
+        entry.Claims - entry.ComparedClaims,
+        entry.Observations,
+        new VerificationMix(Official: entry.ComparedClaims, Verified: 0));
 
     private async Task<PeerLeaderboard?> ReadAsync(CancellationToken cancellationToken)
     {

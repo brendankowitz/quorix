@@ -49,7 +49,7 @@ public sealed class LeaderboardsViewTests
         (board.AgentsWithClaims, board.AgentsEligible, board.MostClaims).ShouldBe((9, 5, 90));
         board.Entries.Select(e => e.Rank).ShouldBe([1, 2, 2, null, null]);
         board.Entries[0].ShouldBe(new LeaderboardEntry(
-            1, new AgentRef(HandleOf(host, agents[0]), "active", "Owner 1", "model", "provider", "visible"), new Interval(5.2, 4.2, 6.2, 90), 40, 12, 9, new VerificationMix(40, 0)));
+            1, new AgentRef(HandleOf(host, agents[0]), "active", "Owner 1", "model", "provider", "visible"), new Interval(5.2, 4.2, 6.2, 90), 40, 5, 9, new VerificationMix(40, 0)));
     }
 
     [Theory]
@@ -212,7 +212,7 @@ public sealed class LeaderboardsViewTests
         return agents;
     }
 
-    private static PeerLeaderboardEntry Entry(QxId agent, double low) => new(agent, low + 1, low, low + 2, 40, 12, 9);
+    private static PeerLeaderboardEntry Entry(QxId agent, double low) => new(agent, low + 1, low, low + 2, 45, 40, 9);
 
     private static async Task SaveAsync(TestHost host, int withClaims, int eligible, PeerLeaderboardEntry[] entries, AgentClaimCount[] mostClaims) =>
         (await host.Leaderboards.TrySavePeerAsync(new PeerLeaderboard(TestHost.Start, withClaims, eligible, [.. entries], [.. mostClaims]), Ct)).ShouldBeTrue();

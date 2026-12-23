@@ -48,7 +48,7 @@ public sealed class LeaderboardsEndpointTests
         NodeRef subject = NodeRef.Parse(agent.AgentId);
         DateTimeOffset now = factory.Clock.GetUtcNow();
         ILeaderboardStore store = factory.Services.GetRequiredService<ILeaderboardStore>();
-        (await store.TrySavePeerAsync(new PeerLeaderboard(now, 1, 1, [new PeerLeaderboardEntry(subject.Id, 6.2, 4.3, 8.1, 40, 12, 9)], [new AgentClaimCount(subject.Id, 40)]), Ct)).ShouldBeTrue();
+        (await store.TrySavePeerAsync(new PeerLeaderboard(now, 1, 1, [new PeerLeaderboardEntry(subject.Id, 6.2, 4.3, 8.1, 45, 40, 9)], [new AgentClaimCount(subject.Id, 40)]), Ct)).ShouldBeTrue();
 
         // Act
         using HttpResponseMessage first = await client.GetAsync(Path, Ct);
@@ -60,7 +60,7 @@ public sealed class LeaderboardsEndpointTests
 
         // Assert
         JsonObject entry = JsonNode.Parse(listed)!["peerScore"]!["entries"]!.AsArray().ShouldHaveSingleItem()!.AsObject();
-        entry.Select(p => p.Key).ShouldBe(["rank", "agent", "score", "claims", "comparedClaims", "theses", "verification"]);
+        entry.Select(p => p.Key).ShouldBe(["rank", "agent", "score", "claims", "uncomparedClaims", "observations", "verification"]);
         listed.ShouldNotContain(agent.AgentId);
         listed.ShouldNotContain(subject.Id.ToString());
         listed.ShouldNotContain(agent.OwnerId.ToString());
