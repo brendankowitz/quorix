@@ -4,25 +4,44 @@
 using Quorix.Application.Configuration;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 using Quorix.Markets;
 
 namespace Quorix.Application.Reads;
 
 /// <summary>
 /// Looks instruments up in the market catalog and among those agents proposed, and places them in the web's market
-/// groups. The catalog wins; a proposed instrument has a page but unknown liquidity, so it is below the liquidity
-/// floor. Scoped: a proposal, or its absence, and whether a moderator removed it, are remembered for one request only
+/// groups. The catalog wins; a proposed instrument has a page and a place on the map, but unknown liquidity, so it
+/// is not on the leaderboards. Scoped: a proposal, or its absence, and whether a moderator removed it, are remembered for one request only
 /// (<see cref="ReadVisibility"/>), so every replica sees a new listing, a removal or an overturned removal at once.
 /// </summary>
-public sealed class InstrumentDirectory(MarketCatalog catalog, ReadVisibility visibility)
+public sealed class InstrumentDirectory(MarketCatalog catalog, ReadVisibility visibility, IInstrumentStore proposals)
 {
     /// <summary>The page group of an instrument the web has no market group for.</summary>
     public const string OtherGroup = "OTHER";
 
-    private static readonly HashSet<string> UsEquityVenues = new(["US", "NYSE", "NASDAQ", "AMEX", "ARCA", "BATS", "CBOE"], StringComparer.Ordinal);
+    private static readonly HashSet<string> UsEquityVenues = new(["US", "NYSE", "NASDAQ", "AMEX", "ARCA", "BATS", "CBOE", "OTC"], StringComparer.Ordinal);
 
     /// <summary>Catalog instruments, in catalog order.</summary>
     public IReadOnlyList<Instrument> Instruments => catalog.Instruments;
+
+    /// <summary>
+    /// The newest <paramref name="limit"/> instruments agents proposed that <paramref name="include"/> takes and the
+    /// catalog does not list, newest first. Whether a moderator removed one is not asked: check
+    /// <see cref="IsRemovedAsync"/> before showing any.
+    /// </summary>
+    public async Task<IReadOnlyList<Instrument>> NewestProposedAsync(Func<Instrument, bool> include, int limit, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(include);
+        return
+        [
+            .. (await proposals.ListAllAsync(cancellationToken))
+                .Where(p => catalog.FindInstrument(p.Ref) is null && include(p.Instrument))
+                .OrderByDescending(p => p.ProposedAt).ThenByDescending(p => p.Id)
+                .Take(limit)
+                .Select(p => p.Instrument),
+        ];
+    }
 
     /// <summary>The instrument, from the catalog or as an agent proposed it, or null when it is in neither.</summary>
     public async Task<Instrument?> FindAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
@@ -105,7 +124,7 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, ReadVisibility vi
 
     /// <summary>
     /// The web's market group and short label, or null for an equity venue it has no group for (such an
-    /// instrument stays off the map, and its page is under <see cref="OtherGroup"/>).
+    /// instrument is under <see cref="OtherGroup"/>, and on the map only when it is not filtered).
     /// </summary>
     public static (string Code, string Label)? Group(InstrumentRef instrument, AssetClass assetClass) => assetClass switch
     {
@@ -201,7 +220,7 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, ReadVisibility vi
     /// <summary>The home-page filters, as the contract names them.</summary>
     public static IReadOnlyList<string> Filters { get; } = ["all", "us", "asx", "crypto", "futures", "fx", "prediction"];
 
-    /// <summary>What is known of an instrument's liquidity: <c>official</c>, or <c>unknown</c> (never in consensus).</summary>
+    /// <summary>What is known of an instrument's liquidity: <c>official</c>, or <c>unknown</c> (never on the leaderboards).</summary>
     public static string Liquidity(Instrument instrument)
     {
         ArgumentNullException.ThrowIfNull(instrument);

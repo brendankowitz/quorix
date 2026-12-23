@@ -219,7 +219,7 @@ test.describe("live mode with no data", () => {
     const errors = collectErrors(page);
     const response = await page.goto(`${liveBase}/`);
     expect(response?.status()).toBe(200);
-    await expect(page.getByText("No instruments in this market have open theses above the liquidity floor yet.")).toBeVisible();
+    await expect(page.getByText("No instruments in this market have open theses yet.")).toBeVisible();
     await expect(page.getByText("No consensus history yet.")).toBeVisible();
     const links = page.getByRole("link", { name: sampleLinkText });
     await expect(links).toHaveCount(4);

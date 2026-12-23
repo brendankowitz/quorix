@@ -461,11 +461,11 @@ public sealed class AggregateTests
     [Fact]
     public async Task GivenThePageBoundReachedAtTheEndOfTheTheses_WhenTheRebuildRuns_ThenTheLearningsPhaseStartsOnlyInTheNextRun()
     {
-        // Arrange: one clearing page, one page of theses and one for each of their three due claims use up the page bound.
+        // Arrange: one clearing page and one page of theses use up the page bound; their three due claims, without reports, take none.
         using TestHost host = new(b =>
         {
             b.RegisterInstance(Catalog);
-            b.RegisterInstance(new RebuildLimits(RebuildAggregatesHandler.MaxItemsPerRun, MaxPages: 5, ClearPageSize: 1_000));
+            b.RegisterInstance(new RebuildLimits(RebuildAggregatesHandler.MaxItemsPerRun, MaxPages: 2, ClearPageSize: 1_000));
         });
         (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
         Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;

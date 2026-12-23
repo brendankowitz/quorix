@@ -297,7 +297,7 @@ public sealed class AttestTests
         (await s.SendAsync(corrector, AttestAction.Correct, corrected)).IsSuccess.ShouldBeTrue();
         (QxId late, _) = await host.SeedAgentAsync();
         IRequestHandler<Attest, QxResult<AttestationRecorded>> changed = host.Root.Resolve<IRequestHandler<Attest, QxResult<AttestationRecorded>>>(
-            new TypedParameter(typeof(MarketRegistry), Markets(true)), new TypedParameter(typeof(InstrumentDirectory), new InstrumentDirectory(Catalog("USD"), host.Root.Resolve<ReadVisibility>())));
+            new TypedParameter(typeof(MarketRegistry), Markets(true)), new TypedParameter(typeof(InstrumentDirectory), new InstrumentDirectory(Catalog("USD"), host.Root.Resolve<ReadVisibility>(), host.Root.Resolve<IInstrumentStore>())));
         Task<QxResult<AttestationRecorded>> SendAsync(QxId agent, AttestAction action, AttestationInput report) => changed.HandleAsync(new Attest(agent, s.Claim.Id, action, report), Ct);
 
         // Act
@@ -357,7 +357,7 @@ public sealed class AttestTests
         using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
         AttestationInput report = (stance == AttestationStance.Confirm ? s.Confirming() : s.Disputing()) with { Unit = "EUR" };
         (QxId agent, _) = await s.AttesterAsync(report);
-        AttestationLedger changed = host.Root.Resolve<AttestationLedger>(new TypedParameter(typeof(InstrumentDirectory), new InstrumentDirectory(Catalog("USD"), host.Root.Resolve<ReadVisibility>())));
+        AttestationLedger changed = host.Root.Resolve<AttestationLedger>(new TypedParameter(typeof(InstrumentDirectory), new InstrumentDirectory(Catalog("USD"), host.Root.Resolve<ReadVisibility>(), host.Root.Resolve<IInstrumentStore>())));
         IRequestHandler<RebuildAggregates, QxResult<JobRun>> rebuild =
             host.Root.Resolve<IRequestHandler<RebuildAggregates, QxResult<JobRun>>>(new TypedParameter(typeof(AttestationLedger), changed));
         await s.ResolveAsync(Verdict.Supported, 71.25m);
@@ -1598,6 +1598,32 @@ public sealed class AttestTests
         Task<int> UsedAsync() => s.Host.Quotas.GetUsedAsync(QuotaSubject.Agent, agent, QuotaKind.Attestations, start, Ct);
     }
 
+    [Theory]
+    [InlineData(5_000, 1)]
+    [InlineData(3, 3)]
+    public async Task GivenDueClaimsNobodyReportedOn_WhenTheAggregatesAreRebuilt_ThenTheyTakeRecountsAndNoPages(int maxRecounts, int expectedRuns)
+    {
+        // Arrange: eight due claims without a report, and room for four pages in a run.
+        TestHost host = new(b => b.RegisterInstance(new RebuildLimits(2_000, 4, 1_000) { MaxRecounts = maxRecounts }));
+        using AttestationScenario s = await AttestationScenario.CreateAsync(
+            host: host, claims: [.. Enumerable.Repeat(TestHost.MetricClaim(host.Today.AddDays(10)), 8)]);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        int runs = 0;
+        bool finished = false;
+        while (!finished)
+        {
+            QxResult<JobRun> run = await host.SendAsync(new RebuildAggregates());
+            run.IsSuccess.ShouldBeTrue(run.Error?.ToString());
+            finished = run.Value.Finished;
+            (++runs).ShouldBeLessThan(20);
+        }
+
+        // Assert
+        runs.ShouldBe(expectedRuns);
+    }
+
     [Fact]
     public async Task GivenABannedAttesterWhoseProfileAndDecisionAreLost_WhenTheAggregatesAreRebuilt_ThenItsReportNeverCounts()
     {
@@ -1704,7 +1730,7 @@ public sealed class AttestTests
             finished = result.Value.Finished;
             read.Add((host.Attestations.PageLimits.Count, host.Attestations.PageLimits.DefaultIfEmpty().Max()));
             (++runs).ShouldBeLessThan(200);
-            if (runs >= 4 && !finished && !reported)
+            if (runs >= 3 && !finished && !reported)
             {
                 await host.Maintenance.SetPublishingPausedAsync(false, Ct);
                 try
@@ -1721,10 +1747,11 @@ public sealed class AttestTests
             }
         }
 
-        // Assert: every page is one of the run's, and none asks for more than the items the run may still do.
-        runs.ShouldBeGreaterThan(4);
+        // Assert: every page is one of the run's, of which the outer list took one and a recount that found a report may go
+        // one past the bound, and none asks for more than the items the run may still do.
+        runs.ShouldBeGreaterThan(3);
         reported.ShouldBeTrue("the report was stored before the rebuild finished");
-        read.ShouldAllBe(r => r.Pages < maxPages && r.Largest <= maxItems);
+        read.ShouldAllBe(r => r.Pages <= maxPages && r.Largest <= maxItems);
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(3, 3, 7, true));
         (await host.Attestations.GetCountsAsync(open, Ct)).ShouldBe(new AttestationCounts(5, 2, 8, false));
         for (int i = 0; i < agents.Count; i++)

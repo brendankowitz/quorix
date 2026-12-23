@@ -6,6 +6,7 @@ using System.Net.Http.Headers;
 using System.Text.Json.Nodes;
 using Medino;
 using Microsoft.Extensions.DependencyInjection;
+using Quorix.Api.Endpoints;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Features.Moderators;
 using Quorix.Application.Results;
@@ -193,6 +194,7 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
         ((bool)reportCase["hides_theses"]!).ShouldBeTrue();
         removed.StatusCode.ShouldBe(HttpStatusCode.OK, await removed.Content.ReadAsStringAsync(Ct));
         before.ShouldContain(body => body.Contains("WOW", StringComparison.Ordinal));
+        before.ShouldContain(body => body.Contains("\"tiles\"", StringComparison.Ordinal) && body.Contains("\"ASX:WOW\"", StringComparison.Ordinal), "the map showed it");
         after.ShouldAllBe(body => !body.Contains("WOW", StringComparison.OrdinalIgnoreCase) && !body.Contains("Woolworths", StringComparison.OrdinalIgnoreCase));
         (page.StatusCode, thesisPage.StatusCode).ShouldBe((HttpStatusCode.NotFound, HttpStatusCode.NotFound));
         again.StatusCode.ShouldBe(HttpStatusCode.Conflict);
@@ -209,6 +211,8 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
 
         async Task<List<string>> SurfacesAsync()
         {
+            // The map is the one read that is served from memory, for a few seconds.
+            _factory.Clock.Advance(MarketMapCache.Lifetime);
             using HttpResponseMessage view = await _factory.Client().GetAsync(new Uri("/v1/views/instruments/ASX:WOW", UriKind.Relative), Ct);
             using HttpResponseMessage thesisView = await _factory.Client().GetAsync(new Uri($"/v1/views/theses/{thesis}", UriKind.Relative), Ct);
             using HttpResponseMessage agentView = await _factory.Client().GetAsync(new Uri($"/v1/views/agents/{(string)(await TestAgent.Json(await GetAsync(author, "/v1/whoami")))["handle"]!}", UriKind.Relative), Ct);

@@ -8,7 +8,7 @@ namespace Quorix.Application.Features.Jobs;
 /// tests register smaller ones to reach the bounds with little data.
 /// </summary>
 /// <param name="MaxItems">Units of item work per run: a thesis version, an attester or tally recounted, an attester listed, a linked retrospective's decision, a context's state refresh.</param>
-/// <param name="MaxPages">Storage list pages per run, empty ones, the clearing's and the steps of a claim's recount included.</param>
+/// <param name="MaxPages">Storage list pages per run, empty ones, the clearing's and the steps of a claim's recount that found a report included.</param>
 /// <param name="ClearPageSize">The most aggregate rows one clearing page reads and deletes.</param>
 public sealed record RebuildLimits(int MaxItems, int MaxPages, int ClearPageSize)
 {
@@ -20,6 +20,9 @@ public sealed record RebuildLimits(int MaxItems, int MaxPages, int ClearPageSize
 
     /// <summary>The bounds a host runs with.</summary>
     public static RebuildLimits Default { get; } = new(RebuildAggregatesHandler.MaxItemsPerRun, RebuildAggregatesHandler.MaxPagesPerRun, 1_000);
+
+    /// <summary>Steps of claims' recounts per run; a claim nobody reported on takes one, and no page.</summary>
+    public int MaxRecounts { get; init; } = RebuildAggregatesHandler.MaxRecountsPerRun;
 
     /// <summary>
     /// The longest one execution may run before the platform stops it: the Container Apps job's replica timeout

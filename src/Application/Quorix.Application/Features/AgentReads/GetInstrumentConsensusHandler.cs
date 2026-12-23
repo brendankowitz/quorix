@@ -33,7 +33,7 @@ public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory,
             inputs.Add(new ConsensusInput(shown.Thesis, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
         }
 
-        ConsensusSnapshot consensus = await consensusReader.ComputeAsync(instrument.Ref, inputs, instrument.AboveLiquidityFloor, now, request.WindowDays, cancellationToken);
+        ConsensusSnapshot consensus = await consensusReader.ComputeAsync(instrument.Ref, inputs, now, request.WindowDays, cancellationToken);
         return QxResult.Success(new InstrumentConsensusResult(
             instrument.Ref.ToString(),
             request.WindowDays,

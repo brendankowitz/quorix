@@ -59,6 +59,12 @@ public sealed partial class RebuildAggregatesHandler(
     /// </summary>
     public const int MaxPagesPerRun = 500;
 
+    /// <summary>
+    /// The most steps of claims' recounts one run does. They have a bound of their own because every claim that is due
+    /// takes one, also when nobody reported on it, which only a few point reads and one range read find out.
+    /// </summary>
+    public const int MaxRecountsPerRun = 5_000;
+
     /// <summary>The refusal when publishing is not paused.</summary>
     public static QxError NotPaused { get; } = QxError.Conflict(
         "The aggregates rebuild is not safe under live traffic: pause publishing first (job publishing-pause), then run it again.");
@@ -332,8 +338,8 @@ public sealed partial class RebuildAggregatesHandler(
     // The attestations to the claims of version at.Index, claim by claim (at.InnerSkip of them done): each claim's derived
     // rows are repaired, step by step, and then its attesters are gone through a page at a time (at.Inner). The position
     // at the next version's start when the version is done, or null when the run stopped inside it (saved). Only claims past
-    // their deadline have any. Every step and page is charged as a page, and every attester in it as an item, so each holds
-    // no more than the run may still do.
+    // their deadline have any. Every step of a recount is charged as a recount, every step that found a report and every page
+    // as a page, and every attester in it as an item, so each holds no more than the run may still do.
     private async Task<Position?> RebuildAttestationsAsync(Run run, Position at, Thesis version, Dictionary<QxId, ClaimResolution?> verdicts, CancellationToken cancellationToken)
     {
         Position nextVersion = at with { Step = VerdictsStep, InnerSkip = 0, Inner = null };
@@ -350,18 +356,28 @@ public sealed partial class RebuildAggregatesHandler(
                 continue;
             }
 
-            if (!run.CanReadPage)
+            bool recounts = at.Step == RecountStep;
+            if (recounts ? !run.CanRecount : !run.CanReadPage)
             {
                 await SaveAsync(run, at, cancellationToken);
                 return null;
             }
 
-            await PageAsync(run, cancellationToken);
+            if (recounts)
+            {
+                run.Recounts++;
+                await HoldLeaseAsync(run, cancellationToken);
+            }
+            else
+            {
+                await PageAsync(run, cancellationToken);
+            }
+
             int limit = Math.Min(PageSize, run.ItemsLeft);
             int read = 0;
             try
             {
-                if (at.Step == RecountStep)
+                if (recounts)
                 {
                     (read, int? reports) = await attestations.RecountAsync(claim.Id, verdict, limit, cancellationToken);
                     at = reports switch
@@ -370,6 +386,7 @@ public sealed partial class RebuildAggregatesHandler(
                         0 => nextClaim,
                         _ => at with { Step = AttestersStep },
                     };
+                    run.Pages += reports == 0 ? 0 : 1;
                 }
                 else
                 {
@@ -702,6 +719,8 @@ public sealed partial class RebuildAggregatesHandler(
 
         public int Pages { get; set; }
 
+        public int Recounts { get; set; }
+
         public int Failed { get; set; }
 
         // The rebuild's totals saved by the executions before this one.
@@ -714,6 +733,9 @@ public sealed partial class RebuildAggregatesHandler(
         public int ItemsLeft => Math.Max(limits.MaxItems - Items, 0);
 
         public bool CanWork => Items < limits.MaxItems;
+
+        // Whether a step costs a page is known only after it, so it may go one page past the bound, and then no other starts.
+        public bool CanRecount => CanWork && Recounts < limits.MaxRecounts && Pages <= limits.MaxPages;
 
         public bool HasPages => Pages < limits.MaxPages;
 

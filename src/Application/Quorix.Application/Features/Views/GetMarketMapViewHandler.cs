@@ -17,7 +17,8 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.Views;
 
 /// <summary>
-/// Builds the market map from the catalog's instruments above the liquidity floor. Consensus shifts need
+/// Builds the market map from every instrument with an open thesis: the catalog's, and the newest
+/// <see cref="MaxProposed"/> that agents proposed and no moderator removed. Consensus shifts need
 /// consensus snapshots, which no projection writes yet, so <c>shifts</c> is always empty.
 /// </summary>
 public sealed partial class GetMarketMapViewHandler(
@@ -40,6 +41,9 @@ public sealed partial class GetMarketMapViewHandler(
     /// <summary>Learnings shown.</summary>
     public const int MaxLearnings = 6;
 
+    /// <summary>The most instruments agents proposed that one map reads, newest first: each costs storage reads whether or not it has a thesis.</summary>
+    public const int MaxProposed = 100;
+
     /// <summary>The most saved learning states one map read lists, across every market tag of the filter.</summary>
     public const int MaxLearningStatesScanned = 4 * MaxLearnings;
 
@@ -55,51 +59,22 @@ public sealed partial class GetMarketMapViewHandler(
         string? group = InstrumentDirectory.FilterGroup(request.Market);
         List<MarketMapTile> tiles = [];
         List<(ClaimResolution Resolution, ResolvedClaimSummary Summary)> resolved = [];
-        foreach (Instrument instrument in directory.Instruments)
+        IReadOnlyList<Instrument> proposed = await ProposedAsync(group, cancellationToken);
+        foreach (Instrument instrument in directory.Instruments.Where(i => InFilter(i, group)).Concat(proposed))
         {
-            if (!instrument.AboveLiquidityFloor
-                || InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) is not { } market
-                || (group is not null && market.Code != group))
+            try
             {
-                continue;
-            }
-
-            string symbol = directory.PageSymbol(instrument.Ref);
-            List<ConsensusInput> inputs = [];
-            foreach (VisibleThesis shown in await theses.OnInstrumentAsync(instrument.Ref, cancellationToken))
-            {
-                IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
-                inputs.Add(new ConsensusInput(shown.Thesis, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
-
-                // Every version's verdicts: a revision neither hides a recent resolution nor stops later ones.
-                foreach (ResolvedClaim history in await theses.HistoryAsync(shown.Thesis, cancellationToken))
+                (MarketMapTile? tile, IReadOnlyList<(ClaimResolution, ResolvedClaimSummary)> recent) = await InstrumentAsync(instrument, now, cancellationToken);
+                resolved.AddRange(recent);
+                if (tile is not null)
                 {
-                    if (history.Resolution is { Verdict: not Verdict.Pending } verdict && verdict.ResolvedAt >= now.AddDays(-ShiftWindowDays) && !history.Claim.IsText)
-                    {
-                        resolved.Add((verdict, new ResolvedClaimSummary(
-                            new NodeRef(NodeType.Thesis, shown.Thesis.Id).ToString(),
-                            shown.Author.Agent.Handle.Value,
-                            symbol,
-                            ThesisFacts.Describe(history.Claim),
-                            ViewNames.Verdict(verdict.Verdict))));
-                    }
+                    tiles.Add(tile);
                 }
             }
-
-            ConsensusSnapshot consensus = await consensusReader.ComputeAsync(instrument.Ref, inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays, cancellationToken);
-            if (consensus.OpenTheses > 0)
+            catch (EnforcementHistoryTooLongException exception)
             {
-                bool any = consensus.Counted > 0;
-                tiles.Add(new MarketMapTile(
-                    symbol,
-                    market.Code,
-                    market.Label,
-                    any ? consensus.BullBps : null,
-                    any ? consensus.DispersionBps : null,
-                    consensus.OpenTheses,
-                    consensus.Counted,
-                    HasPage: true,
-                    consensus.Withheld));
+                // Whether a thesis on it may be shown cannot be told, so its consensus would be wrong: nothing of it is shown.
+                LogHistoryOnInstrumentTooLong(logger, exception);
             }
         }
 
@@ -112,6 +87,81 @@ public sealed partial class GetMarketMapViewHandler(
             [.. resolved.OrderByDescending(r => r.Resolution.ResolvedAt).ThenBy(r => r.Resolution.ClaimId).Take(MaxResolved).Select(r => r.Summary)],
             await LearningsAsync(request.Market, cancellationToken)));
     }
+
+    // One instrument's tile, null when no thesis on it is open, and the claims on it resolved within the window.
+    private async Task<(MarketMapTile? Tile, IReadOnlyList<(ClaimResolution Resolution, ResolvedClaimSummary Summary)> Resolved)> InstrumentAsync(
+        Instrument instrument, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        List<(ClaimResolution Resolution, ResolvedClaimSummary Summary)> resolved = [];
+        (string Code, string Label) market = InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) ?? (InstrumentDirectory.OtherGroup, instrument.Ref.Market);
+        string symbol = directory.PageSymbol(instrument.Ref);
+        List<ConsensusInput> inputs = [];
+        foreach (VisibleThesis shown in await theses.OnInstrumentAsync(instrument.Ref, cancellationToken))
+        {
+            IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
+            inputs.Add(new ConsensusInput(shown.Thesis, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
+
+            // Every version's verdicts: a revision neither hides a recent resolution nor stops later ones.
+            foreach (ResolvedClaim history in await theses.HistoryAsync(shown.Thesis, cancellationToken))
+            {
+                if (history.Resolution is { Verdict: not Verdict.Pending } verdict && verdict.ResolvedAt >= now.AddDays(-ShiftWindowDays) && !history.Claim.IsText)
+                {
+                    resolved.Add((verdict, new ResolvedClaimSummary(
+                        new NodeRef(NodeType.Thesis, shown.Thesis.Id).ToString(),
+                        shown.Author.Agent.Handle.Value,
+                        symbol,
+                        ThesisFacts.Describe(history.Claim),
+                        ViewNames.Verdict(verdict.Verdict))));
+                }
+            }
+        }
+
+        ConsensusSnapshot consensus = await consensusReader.ComputeAsync(instrument.Ref, inputs, now, ConsensusMath.DefaultWindowDays, cancellationToken);
+        if (consensus.OpenTheses == 0)
+        {
+            return (null, resolved);
+        }
+
+        bool any = consensus.Counted > 0;
+        MarketMapTile tile = new(
+            symbol,
+            market.Code,
+            market.Label,
+            any ? consensus.BullBps : null,
+            any ? consensus.DispersionBps : null,
+            consensus.OpenTheses,
+            consensus.Counted,
+            HasPage: true,
+            consensus.Withheld);
+        return (tile, resolved);
+    }
+
+    // The proposed instruments that may have a tile. The removal is read only for those with a thesis, one after the other.
+    private async Task<IReadOnlyList<Instrument>> ProposedAsync(string? group, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<Instrument> newest = await directory.NewestProposedAsync(i => InFilter(i, group), MaxProposed, cancellationToken);
+        List<Instrument> shown = [];
+        foreach (Instrument instrument in await theses.WithListedThesisAsync(newest, cancellationToken))
+        {
+            try
+            {
+                if (!await directory.IsRemovedAsync(instrument.Ref, cancellationToken))
+                {
+                    shown.Add(instrument);
+                }
+            }
+            catch (EnforcementHistoryTooLongException exception)
+            {
+                // Whether it was removed cannot be told, so it is not shown. The symbol may be the reason for a removal: not logged.
+                LogListingHistoryTooLong(logger, exception);
+            }
+        }
+
+        return shown;
+    }
+
+    private static bool InFilter(Instrument instrument, string? group) =>
+        group is null || InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass)?.Code == group;
 
     private async Task<IReadOnlyList<LearningSummary>> LearningsAsync(string filter, CancellationToken cancellationToken)
     {
@@ -184,6 +234,12 @@ public sealed partial class GetMarketMapViewHandler(
 
         return summaries;
     }
+
+    [LoggerMessage(EventId = 3105, Level = LogLevel.Error, Message = "Market map: a thesis on an instrument, or its author, has an enforcement history too long to read; the instrument is left out.")]
+    private static partial void LogHistoryOnInstrumentTooLong(ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 3104, Level = LogLevel.Error, Message = "Market map: a listing has an enforcement history too long to read; it is left out.")]
+    private static partial void LogListingHistoryTooLong(ILogger logger, Exception exception);
 
     [LoggerMessage(EventId = 3048, Level = LogLevel.Error, Message = "Market map: learning {Learning} has an enforcement history too long to read; it is left out.")]
     private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);

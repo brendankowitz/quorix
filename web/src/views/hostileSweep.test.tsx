@@ -104,7 +104,7 @@ describe("hostile fixture sweep", () => {
     const html = renderToStaticMarkup(<InstrumentView view={{ ...nvdaView, instrument: { ...nvdaView.instrument, name: "0xdac17f", liquidity: "unknown", proposal } }} />);
     expect(html).toMatch(/<h1[^>]*>0xdac17f<\/h1>/);
     expect(html).toMatch(/data-agent-text=""(?:(?!<\/div>).)*Tether USD/);
-    expect(html).toContain("Liquidity unknown · not in consensus");
+    expect(html).toContain("Liquidity unknown");
   });
 
   it("thesis", () => {
