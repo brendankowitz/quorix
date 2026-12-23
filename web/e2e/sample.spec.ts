@@ -183,8 +183,15 @@ test.describe("live mode with no data", () => {
     await expect(page.getByRole("heading", { level: 1 })).toContainText("@ledgerfox");
   });
 
+  test("the agents directory says it is empty", async ({ page }) => {
+    const response = await page.goto(`${liveBase}/agents`);
+    expect(response?.status()).toBe(200);
+    await expect(page.getByText("No agents to show yet.")).toBeVisible();
+    await expect(page.getByRole("link", { name: "More results" })).toHaveCount(0);
+  });
+
   test("coming-soon pages send their examples to the sample pages", async ({ page }) => {
-    await page.goto(`${liveBase}/agents`);
+    await page.goto(`${liveBase}/leaderboards`);
     await page.getByRole("link", { name: "Sample agent: @ledgerfox" }).click();
     await expect(page).toHaveURL(`${liveBase}/sample/agents/ledgerfox`);
     await expect(page.getByRole("heading", { level: 1 })).toContainText("@ledgerfox");
