@@ -100,16 +100,25 @@ public sealed class CatchUpJobTests
         (done, Count(host, Done), Count(host, 4025)).ShouldBe((CatchUpJob.Rebuilds.Count - 1, CatchUpJob.Rebuilds.Count, 1));
     }
 
-    [Fact]
-    public async Task GivenARebuildThatUsesUpEveryRunAndFails_WhenTheJobRunsAgain_ThenTheOthersGetTheirTurn()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task GivenARebuildThatUsesUpEveryRunAndFails_WhenTheJobRunsAgain_ThenTheOthersGetTheirTurn(int read)
     {
-        // Arrange: reading the first rebuild's position takes longer than a whole run, and then fails.
+        // Arrange: reading the first rebuild's position takes longer than a whole run, and then fails: when its pass is
+        // prepared, or in its first step.
+        int reads = 0;
         Action? step = null;
         using WorkerHost host = new(job: true, configure: b => b.RegisterDecorator<IJobCheckpointStore>((_, _, inner) => new SlowCheckpoints(inner, () => step?.Invoke())));
         await ConfirmAsync(host);
         host.Time.Advance(CatchUpJob.Settling);
         step = () =>
         {
+            if (++reads < read)
+            {
+                return;
+            }
+
             host.Time.Advance(CatchUpJob.Budget);
             throw new InvalidOperationException("The storage is slow.");
         };
@@ -140,8 +149,15 @@ public sealed class CatchUpJobTests
         VersionToken? read = (await checkpoints.GetAsync(RebuildEnforcementListHandler.Job, Ct))?.Version;
         await ConfirmAsync(host);
         List<ConditionalWriteStatus> late = [];
+        int reads = 0;
         step = () =>
         {
+            // The first read prepares the pass; the second is its first step.
+            if (++reads < 2)
+            {
+                return;
+            }
+
             step = null;
             late.Add(checkpoints.SaveAsync(RebuildEnforcementListHandler.Job, "behind the pass", read, Ct).GetAwaiter().GetResult().Status);
         };
@@ -208,18 +224,17 @@ public sealed class CatchUpJobTests
         CatchUpJob.Rebuilds.ShouldNotContain(r => r.Job == WorkerJobs.AggregatesRebuild);
     }
 
-    // Runs `step` when a step of the first rebuild reads its position: after the job noted that it tries that rebuild.
+    // Runs `step` each time the first rebuild's position is read.
     private sealed class SlowCheckpoints(IJobCheckpointStore inner, Action step) : IJobCheckpointStore
     {
-        public async Task<Versioned<string?>?> GetAsync(string job, CancellationToken cancellationToken)
+        public Task<Versioned<string?>?> GetAsync(string job, CancellationToken cancellationToken)
         {
-            if (job == RebuildEnforcementListHandler.Job
-                && (await inner.GetAsync(CatchUpJob.LastRow, cancellationToken))?.Value == WorkerJobs.EnforcementListRebuild)
+            if (job == RebuildEnforcementListHandler.Job)
             {
                 step();
             }
 
-            return await inner.GetAsync(job, cancellationToken);
+            return inner.GetAsync(job, cancellationToken);
         }
 
         public Task<ConditionalWriteResult> SaveAsync(string job, string? position, VersionToken? expected, CancellationToken cancellationToken) =>

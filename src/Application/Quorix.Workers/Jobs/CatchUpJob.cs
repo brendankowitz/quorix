@@ -11,7 +11,7 @@ namespace Quorix.Workers.Jobs;
 /// <summary>
 /// Runs each rebuild that a deployment needs once, so no operator has to start it: the lists and indexes that did not
 /// hold what was stored before they existed. Only rebuilds that are safe while the platform is in use are here. It runs
-/// on a schedule, and does nothing but read one row per rebuild when all of them are done.
+/// on a schedule, and only looks at one row per rebuild when all of them are done.
 /// </summary>
 /// <remarks>
 /// A rebuild is due when its <see cref="Rebuild.Revision"/> is above the last one finished, and starts only after the
@@ -89,8 +89,18 @@ public sealed partial class CatchUpJob(IJobCheckpointStore checkpoints, ScopedMe
         int first = Rebuilds.ToList().FindIndex(r => r.Job == last) + 1;
         foreach (Rebuild rebuild in Rebuilds.Skip(first).Concat(Rebuilds.Take(first)))
         {
+            // Out of time: the next run starts with this one.
+            if (timeProvider.GetUtcNow() - started >= Budget)
+            {
+                finished = false;
+                break;
+            }
+
             try
             {
+                // Noted before anything is done for it, so that whatever is slow or fails, and a run the platform stops,
+                // counts as its turn. Losing the write to another run is fine.
+                await checkpoints.SaveAsync(LastRow, rebuild.Job, (await checkpoints.GetAsync(LastRow, cancellationToken))?.Version, cancellationToken);
                 (int items, bool done, bool failed) = await RunAsync(rebuild, started, cancellationToken);
                 processed += items;
                 finished &= done;
@@ -121,12 +131,6 @@ public sealed partial class CatchUpJob(IJobCheckpointStore checkpoints, ScopedMe
             return (0, true, false);
         }
 
-        // Out of time: what follows would only start a pass that another run has to go on with.
-        if (timeProvider.GetUtcNow() - started >= Budget)
-        {
-            return (0, false, false);
-        }
-
         VersionToken? version = saved!.Version;
         Phase phase = state.Phase;
         if (phase != Phase.Second && started - state.Since >= Settling)
@@ -154,9 +158,6 @@ public sealed partial class CatchUpJob(IJobCheckpointStore checkpoints, ScopedMe
                 return (0, false, false);
             }
         }
-
-        // Noted before the first step, so that a run the platform stops during it counts too. Losing it to another run is fine.
-        await checkpoints.SaveAsync(LastRow, rebuild.Job, (await checkpoints.GetAsync(LastRow, cancellationToken))?.Version, cancellationToken);
 
         int processed = 0;
         while (timeProvider.GetUtcNow() - started < Budget)
