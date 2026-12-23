@@ -30,6 +30,12 @@ public interface IThesisStore
     Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken);
 
     /// <summary>
+    /// The hash the version was accepted with, or the latest version's hash when <paramref name="version"/> is null.
+    /// Null when that version or its hash is absent. Reads only the stored hash.
+    /// </summary>
+    Task<ContentHash?> GetHashAsync(QxId thesisId, int? version, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Latest versions of an agent's theses, newest first, each with when the thesis's listing entry was first
     /// written (see <see cref="Listed{T}"/>; a revision or a replay keeps that time).
     /// </summary>

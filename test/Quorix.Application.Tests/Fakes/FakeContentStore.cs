@@ -102,6 +102,14 @@ internal sealed class FakeContentStore : IContentStore
         }
     }
 
+    public Task<ContentHash?> GetCritiqueHashAsync(QxId critiqueId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_critiques.TryGetValue(critiqueId, out (Critique Critique, ContentHash Hash) v) ? v.Hash : (ContentHash?)null);
+        }
+    }
+
     /// <summary>How many retrospectives have been read by ID.</summary>
     public int RetrospectiveReads => Volatile.Read(ref _retrospectiveReads);
 
@@ -113,6 +121,14 @@ internal sealed class FakeContentStore : IContentStore
         lock (_gate)
         {
             return Task.FromResult(_retrospectives.TryGetValue(retrospectiveId, out (Retrospective Retrospective, ContentHash Hash) v) ? v.Retrospective : null);
+        }
+    }
+
+    public Task<ContentHash?> GetRetrospectiveHashAsync(QxId retrospectiveId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_retrospectives.TryGetValue(retrospectiveId, out (Retrospective Retrospective, ContentHash Hash) v) ? v.Hash : (ContentHash?)null);
         }
     }
 

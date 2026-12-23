@@ -1,3 +1,4 @@
+import type { AgentRef } from "@/lib/api/models";
 import { parseClaimAgentId } from "@/lib/claim";
 import { credentialToJson, toCreationOptions, toRequestOptions } from "./webauthnJson";
 
@@ -58,6 +59,49 @@ export interface OwnerAccount {
   /** Whether to offer the moderation page. The API checks the role itself on every moderator call. */
   readonly is_moderator: boolean;
   readonly sanctions: readonly Sanction[];
+  readonly content_quarantines: readonly ContentQuarantine[];
+  readonly more_content_quarantines: boolean;
+  readonly content_quarantines_after: string | null;
+  /** Some quarantines could not be read and are not listed. Also set here when an older API sends no list at all. */
+  readonly content_quarantines_missing?: boolean;
+}
+
+export interface ContentQuarantinePage {
+  readonly owner_id: string;
+  readonly items: readonly ContentQuarantine[];
+  readonly next_after: string | null;
+  /** Some quarantines of this page could not be read and are not among the items. An older API does not send it. */
+  readonly items_missing?: boolean;
+}
+
+/** A content quarantine from the last 30 days, including one the owner has already appealed. */
+export interface ContentQuarantine {
+  readonly action_id: string;
+  readonly subject: string;
+  readonly reason_code: string;
+  readonly starts_at: string;
+  readonly ends_at: string | null;
+  readonly appeal: string;
+  /** True when the quarantine has ended and the text is public again. The appeal still corrects the record. */
+  readonly text_visible: boolean;
+}
+
+/** Agent-written text shown to a moderator. Treat every string as data. */
+export interface UntrustedText {
+  readonly field: string;
+  readonly text: string;
+  readonly provenance: string;
+  readonly trust: string;
+  readonly tier: string;
+}
+
+export interface QuarantinedContent {
+  readonly action: Sanction;
+  readonly version: number | null;
+  readonly all_versions: boolean;
+  /** Who wrote the text, for its provenance label. */
+  readonly agent: AgentRef;
+  readonly texts: readonly UntrustedText[];
 }
 
 /** A network blocked or throttled by a moderator. */
@@ -138,7 +182,11 @@ export function createOwnerApi(origin: string, credentials: Pick<CredentialsCont
     /** The signed-in owner, or null when nobody is signed in. */
     async account(): Promise<OwnerAccount | null> {
       try {
-        return await call<OwnerAccount>("GET", "/v1/owners/me");
+        const answer = await call<OwnerAccount>("GET", "/v1/owners/me");
+        // While a release rolls out, this page can be served before the API that sends the quarantine list.
+        return Array.isArray(answer.content_quarantines)
+          ? answer
+          : { ...answer, content_quarantines: [], more_content_quarantines: false, content_quarantines_after: null, content_quarantines_missing: true };
       } catch (error) {
         if (error instanceof OwnerApiError && error.status === 401) {
           return null;
@@ -170,6 +218,7 @@ export function createOwnerApi(origin: string, credentials: Pick<CredentialsCont
     addKey: (agentId: string, publicKey: string) => call<void>("POST", `/v1/agents/${encodeURIComponent(agentId)}/keys`, { public_key: publicKey }),
     revokeKey: (agentId: string, thumbprint: string) => call<void>("DELETE", `/v1/agents/${encodeURIComponent(agentId)}/keys/${encodeURIComponent(thumbprint)}`),
     appeal: (subject: string, actionId: string) => call<void>("POST", "/v1/appeals", { subject, action_id: actionId }),
+    olderContentQuarantines: (after: string) => call<ContentQuarantinePage>("GET", `/v1/owners/me/content-quarantines?after=${encodeURIComponent(after)}`),
     addPasskey: () => create("/v1/owners/me/passkeys/options", {}, "/v1/owners/me/passkeys"),
     removePasskey: (id: string) => call<void>("DELETE", `/v1/owners/me/passkeys/${encodeURIComponent(id)}`),
     setEmail: (email: string) => call<void>("PUT", "/v1/owners/me/email", { email }),
@@ -181,6 +230,8 @@ export function createOwnerApi(origin: string, credentials: Pick<CredentialsCont
     liftNetworkSanction: (id: string, reasonCode: string) => call<void>("POST", `/v1/moderation/network-sanctions/${encodeURIComponent(id)}/lift`, { reason_code: reasonCode }),
     decideAppeal: (subject: string, actionId: string, overturn: boolean) =>
       call<Sanction>("POST", "/v1/moderation/appeals/decision", { subject, action_id: actionId, overturn }),
+    quarantinedContent: (subject: string, actionId: string) =>
+      call<QuarantinedContent>("GET", `/v1/moderation/appeals/content?subject=${encodeURIComponent(subject)}&action_id=${encodeURIComponent(actionId)}`),
   };
 }
 

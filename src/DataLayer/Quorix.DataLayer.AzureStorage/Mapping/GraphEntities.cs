@@ -99,6 +99,8 @@ internal static class GraphEntities
             ["ap"] = (int)a.Appeal,
             ["ss"] = a.Supersedes?.ToString(),
             ["rl"] = a.RulesVersion,
+            ["sv"] = a.SubjectVersion,
+            ["sh"] = a.SubjectHash?.Value,
             ["pt"] = a.PriorTier is { } tier ? (int)tier : null,
             ["pa"] = a.PriorAgentTiers.IsEmpty ? null : string.Join(',', a.PriorAgentTiers.Select(p => $"{p.AgentId}:{((int)p.Tier).ToString(System.Globalization.CultureInfo.InvariantCulture)}")),
         }.Pruned();
@@ -117,6 +119,8 @@ internal static class GraphEntities
         Values.OptionalId(e, "ss"))
     {
         RulesVersion = e.GetString("rl"),
+        SubjectVersion = e.GetInt32("sv"),
+        SubjectHash = Values.OptionalHash(e, "sh"),
         PriorTier = e.GetInt32("pt") is null ? null : DefinedTier(e, "pt"),
         PriorAgentTiers = PriorTiers(e, "pa"),
     };
