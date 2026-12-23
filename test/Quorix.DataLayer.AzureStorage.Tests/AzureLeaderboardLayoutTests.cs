@@ -49,8 +49,10 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
     [InlineData("e", """[{"a":"0000000000001","s":1,"l":0,"h":2,"c":30,"p":29,"o":2}]""")]
     [InlineData("e", null)]
     [InlineData("e", "")]
-    [InlineData("m", """[{"c":3}]""")]
-    [InlineData("m", """[{"a":"0000000000001","c":-1}]""")]
+    [InlineData("m", """[{"c":3,"e":false}]""")]
+    [InlineData("m", """[{"a":"0000000000001","c":-1,"e":false}]""")]
+    [InlineData("m", """[{"a":"0000000000001","c":3}]""")]
+    [InlineData("m", """[{"a":"0000000000001","c":3,"e":1}]""")]
     [InlineData("m", null)]
     [InlineData("m", "")]
     [InlineData("a", -1)]
@@ -74,7 +76,7 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
 
     [Theory]
     [InlineData("e", """{"a":"0000000000001","s":1,"l":0,"h":2,"c":30,"p":30,"o":2}""")]
-    [InlineData("m", """{"a":"0000000000001","c":3}""")]
+    [InlineData("m", """{"a":"0000000000001","c":3,"e":true}""")]
     public async Task GivenABoardWithAnAgentTwice_WhenRead_ThenItIsADataFault(string column, string agent)
     {
         // Arrange
@@ -118,7 +120,7 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
     public async Task GivenClaimCountsOutOfOrder_WhenRead_ThenTheBoardIsADataFault(int first, int second, bool damaged)
     {
         // Arrange: the higher ID first, since equal counts may come in any order.
-        await PlantAsync(row => (row["a"], row["m"]) = (9, $$"""[{"a":"0000000000002","c":{{first}}},{"a":"0000000000001","c":{{second}}}]"""));
+        await PlantAsync(row => (row["a"], row["m"]) = (9, $$"""[{"a":"0000000000002","c":{{first}},"e":false},{"a":"0000000000001","c":{{second}},"e":false}]"""));
 
         // Act / Assert
         if (damaged)
@@ -139,7 +141,7 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
     {
         // Arrange
         await PlantAsync(row => (row["a"], row["g"], row["e"], row["m"]) = (
-            withClaims, 1, """[{"a":"0000000000001","s":1,"l":0,"h":2,"c":30,"p":30,"o":2}]""", $$"""[{"a":"000000000000{{mostClaims}}","c":30}]"""));
+            withClaims, 1, """[{"a":"0000000000001","s":1,"l":0,"h":2,"c":30,"p":30,"o":2}]""", $$"""[{"a":"000000000000{{mostClaims}}","c":30,"e":{{(mostClaims == 1 ? "true" : "false")}}}]"""));
 
         // Act / Assert
         if (damaged)
