@@ -13,9 +13,11 @@ namespace Quorix.DataLayer.AzureStorage.Tests.Contracts;
 public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : EnforcementListStoreContract(fixture)
 {
     [Theory]
-    [InlineData("sj")]
-    [InlineData("lt")]
-    public async Task GivenADamagedRow_WhenThePageIsListed_ThenItComesBackInPlaceWithItsTimeAndWithoutAnEntry(string property)
+    [InlineData("sj", "damaged")]
+    [InlineData("lt", "damaged")]
+    [InlineData("lt", -1L)]
+    [InlineData("lt", long.MaxValue)]
+    public async Task GivenADamagedRow_WhenThePageIsListed_ThenItComesBackInPlaceWithItsTimeAndWithoutAnEntry(string property, object value)
     {
         // Arrange: tables of its own, so the damaged row is in no other test's listing.
         StorageTables tables = new(fixture.Clients.Tables, "E" + Samples.Unique(10));
@@ -31,7 +33,7 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             {
                 if (row.GetString("i") == damaged.ActionId.ToString())
                 {
-                    row[property] = "damaged";
+                    row[property] = value;
                     await tables.EnforcementList.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, Ct);
                 }
             }

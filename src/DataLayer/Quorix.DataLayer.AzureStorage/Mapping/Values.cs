@@ -75,10 +75,16 @@ internal static class Values
         ?? entity.Timestamp
         ?? throw new InvalidOperationException($"The table service returned row {entity.RowKey} without a Timestamp.");
 
-    public static DateTimeOffset Time(TableEntity entity, string name) => new(Long(entity, name), TimeSpan.Zero);
+    public static DateTimeOffset Time(TableEntity entity, string name) => OptionalTime(entity, name) ?? throw Missing(entity, name);
 
+    /// <summary>A stored time. Ticks that are no time are malformed, like a property of another type.</summary>
     public static DateTimeOffset? OptionalTime(TableEntity entity, string name) =>
-        OptionalLong(entity, name) is { } ticks ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
+        OptionalLong(entity, name) switch
+        {
+            null => null,
+            long ticks when ticks >= DateTime.MinValue.Ticks && ticks <= DateTime.MaxValue.Ticks => new DateTimeOffset(ticks, TimeSpan.Zero),
+            _ => throw Malformed(entity, name),
+        };
 
     public static string? OptionalString(TableEntity entity, string name) => Typed(entity, name, static (e, n) => e.GetString(n));
 
