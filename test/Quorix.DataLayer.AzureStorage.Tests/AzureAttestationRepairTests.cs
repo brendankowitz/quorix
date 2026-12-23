@@ -1176,6 +1176,27 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenEndlessRowsInOneAgentsHistory_WhenItIsReadOrDecided_ThenItIsRefusedAfterOnePage()
+    {
+        // Arrange: far more rows than one service page holds, all under the agent's key.
+        Attestation report = await ReportedAsync(new AzureAttestationStore(fixture.Tables));
+        foreach (int[] batch in Enumerable.Range(0, 1_500).Chunk(100))
+        {
+            await fixture.Tables.Attestations.SubmitTransactionAsync(
+                batch.Select(i => new TableTransactionAction(TableTransactionActionType.Add, new TableEntity(report.ClaimId.ToString(), $"{report.AgentId}:x{i:D4}"))), Ct);
+        }
+
+        RequestProbe probe = new();
+        AzureAttestationStore store = new(probe.Tables(fixture));
+
+        // Act and assert
+        await Should.ThrowAsync<InvalidDataException>(() => store.GetAsync(report.ClaimId, report.AgentId, Ct));
+        probe.Requests.Count.ShouldBe(1);
+        await Should.ThrowAsync<InvalidDataException>(() => store.DecideAsync(report.ClaimId, report.AgentId, false, 1, Ct));
+        probe.Transactions.ShouldBe(0, "nothing was written");
+    }
+
+    [Fact]
     public async Task GivenEndlessHistoryRowsThatNameNoAgent_WhenTheClaimIsRecountedOrWritten_ThenEachStopsAfterABoundedNumberOfReads()
     {
         // Arrange

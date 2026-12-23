@@ -153,10 +153,18 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         HistoryAsync(StorageKeys.ObjectPartition(claimId), agentId, cancellationToken);
 
     // The report's key is a prefix of its corrections' and withdrawal's, so this reads that agent's rows only.
+    // A sound history never fills the read. One that does is damaged and may be cut, so it is refused as it is: however many
+    // rows it has, it keeps no walk from the agent's other claims for longer than one that does not read.
     private async Task<AttestationRecord?> HistoryAsync(string partition, QxId agentId, CancellationToken cancellationToken)
     {
         string agent = agentId.ToString();
-        List<TableEntity> rows = [.. (await Claims.QueryPrefixAsync(partition, agent, cancellationToken)).Where(r => AgentKey(r.RowKey) == agent)];
+        List<TableEntity> read = await Claims.TakeRangeAsync(partition, agent, StorageKeys.PrefixEnd(agent), RowsPerRecord + 1, cancellationToken);
+        if (read.Count > RowsPerRecord)
+        {
+            throw new InvalidDataException($"Attestation history {partition}/{agent} has rows too many.");
+        }
+
+        List<TableEntity> rows = [.. read.Where(r => AgentKey(r.RowKey) == agent)];
         return rows.Count == 0 ? null : ToRecord(rows);
     }
 
