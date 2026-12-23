@@ -116,11 +116,9 @@ describe("ReportQueue", () => {
   it("says that removing an instrument hides its theses before Remove is pressed, and reads an older API's answer without that field", () => {
     const instrument = { ...reportCase, target: "in_01", content: [{ ...reportCase.content[0]!, field: "symbol", text: "ASX:BHP" }] };
 
-    const { hides_theses: _, ...older } = instrument;
-
     expect(render({ ...instrument, hides_theses: true })).toContain("also hides every thesis on it");
     expect(render(instrument)).not.toContain("also hides");
-    expect(render(older)).not.toContain("also hides");
+    expect(render({ ...instrument, hides_theses: undefined })).not.toContain("also hides");
   });
 
   it("renders only a waiting state on the server: no case, no control, and not the API address", () => {
