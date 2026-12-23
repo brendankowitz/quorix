@@ -18,7 +18,7 @@ namespace Quorix.Application.Features.ReplayAcceptedWrite;
 /// <summary>
 /// Loads the node from its home partition, checks its canonical hash against the message, then re-runs
 /// the idempotent storage publish (which repairs listings and markers written after the home row), the
-/// projections, quarantine and log append. A hash mismatch on a fresh-ID node is a data-integrity
+/// projections, quarantine and log append, and last the search index. A hash mismatch on a fresh-ID node is a data-integrity
 /// failure; on a versioned node it is a lost version race and the message is discarded.
 /// </summary>
 /// <remarks>

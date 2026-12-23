@@ -133,3 +133,31 @@ The projector inserts both rows after each version's home write. They are two in
 ### Rebuild
 
 Job `strategy-list-rebuild` scans `IStrategyStore.ListStrategyIdsAsync`, reads the first version of each strategy for its author and inserts its rows. It never deletes, so it is safe while publishing continues. After the first deploy, once no earlier version of the API or workers is running, an operator starts `quorix-strategy-list-rebuild` and starts it again until the run finishes. Each skipped strategy is logged as an error with event 3110; if a run logged one, fix the cause and run a new full pass. Until then, strategies published before the deploy are missing from the list.
+
+## Keyword search
+
+A word index in Table Storage, written by the worker and checked on every read. The table, the worker step and the rebuild job are in place; the view and the page that read them are not yet.
+
+### What is searched
+
+- Theses: the instrument's symbol, the summary and the claim texts. Not the body or the evidence.
+- Strategies: the name, the kind and the summary. Not the JSON spec.
+- Learnings: the statement.
+
+An item is found by at most 128 different words; later words are not findable. That bounds what one item adds, and the daily quotas bound the items.
+
+### Word rules
+
+`SearchWords.Of` runs on the text and on the query, so both fold alike: `UnicodeNormaliser`, lower case, accents dropped, look-alike letters read as the Latin they imitate (`Confusables.Skeleton`), then runs of letters and digits. A word longer than 64 characters is compared by its first 64. A short list of common English words is not indexed. The rules have a version, which starts every partition key. A change to them needs a new version and a full `search-index-rebuild`.
+
+### Table and writes
+
+Table `SearchWords`. Partition `1:{word}`, row `rev(id):{node}`. An item has one row for each word however often it is revised, and the same row key under every word, so the lists of several words can be walked together. A row holds the author, a thesis's instrument and the context tags of the published vocabulary. An author's own tags are left out, because nothing can filter by them.
+
+`ReplayAcceptedWrite` indexes the item as its last step, about 30 seconds after the publish, and only for the queue's copy of a message. A publish never waits for it and cannot fail because of it. The step writes the latest version, reads the version again and repeats if a newer one landed (3 rounds, then the message is delivered again). A failure leaves the publish whole; see [Poison messages](../../../src/Application/Quorix.Workers/README.md#poison-messages) for what an operator sees.
+
+Quarantined and banned authors' items are indexed like any other. Every search decides visibility from the live records, so a sanction works at once and lifting it needs no write.
+
+### Rebuild
+
+Job `search-index-rebuild` indexes every thesis, strategy and learning. It never deletes. After the first deploy, once no earlier version of the workers is running, an operator starts `quorix-search-index-rebuild` and starts it again until the run finishes. Each skipped item is logged as an error, event 3141 or 3142.
