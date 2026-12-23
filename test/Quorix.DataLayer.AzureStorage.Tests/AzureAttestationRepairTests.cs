@@ -658,7 +658,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         string partition = first.ClaimId.ToString();
         List<TableEntity> right = await RowsAsync(first.ClaimId);
         TableEntity state = right.Single(r => r.RowKey == $"~s:{first.AgentId}");
-        string[] agents = ["!", $"{first.AgentId}:x", "zzzz-none"];
+        string[] agents = ["!", $"{first.AgentId}:x", first.AgentId.ToString().ToLowerInvariant(), "zzzz-none"];
         foreach (string row in agents.SelectMany(a => new[] { $"~s:{a}", $"~d:{a}", $"~o:{a}" }))
         {
             await fixture.Tables.Attestations.AddEntityAsync(new TableEntity(state) { PartitionKey = partition, RowKey = row }, Ct);

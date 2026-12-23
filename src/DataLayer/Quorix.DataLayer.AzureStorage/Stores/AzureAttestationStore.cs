@@ -316,7 +316,8 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
         return await SaveStepAsync(fixes, ToRow(partition, correct), done);
 
-        // Takes a page of the tallies from the agents counted, and adds the owners it counts.
+        // Takes a page of the tallies from the agents counted, and adds the owners it counts. More agents than were counted
+        // leave less than none, which is as wrong at the end as some left over, and reads as no place before it.
         async Task<AttestationRecount?> CheckTalliesAsync(Recounted from)
         {
             string first = from.Owner is { } owner ? $"{OwnerRow(owner)}:" : OwnerPrefix;
@@ -325,8 +326,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             foreach (TableEntity row in rows.Take(size))
             {
                 if (!QxId.TryParse(row.RowKey[OwnerPrefix.Length..], out QxId of) || OwnerRow(of) != row.RowKey
-                    || !Values.TryRead(row, OwnerTally.Of, out OwnerTally tally)
-                    || tally.Confirming > to.Confirming || tally.Disputing > to.Disputing)
+                    || !Values.TryRead(row, OwnerTally.Of, out OwnerTally tally))
                 {
                     return await StartOverAsync();
                 }
