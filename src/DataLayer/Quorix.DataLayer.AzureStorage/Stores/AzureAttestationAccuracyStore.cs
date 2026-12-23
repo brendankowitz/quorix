@@ -12,8 +12,10 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
 /// <see cref="IAttestationAccuracyStore"/> over <c>Aggregates</c>, partition <c>aa:{agent}</c>: a <c>c:{claim}</c> row per
-/// scored attestation and the total <c>t</c>, changed together, conditional on both as read. A total that was lost, or that
-/// cannot hold the contributions it is known to have, is added up again from their rows before it is changed.
+/// scored attestation and the total <c>t</c>, changed together, conditional on both as read. When the total was lost, does
+/// not read, or cannot hold the contribution stored for the claim, the same transaction stores one added up again from the
+/// contributions. The rebuild needs that too: it applies the scores to a table it cleared, where a score applied while it
+/// was being cleared can be left without its total.
 /// </summary>
 public sealed class AzureAttestationAccuracyStore(StorageTables tables) : IAttestationAccuracyStore
 {
@@ -31,15 +33,16 @@ public sealed class AzureAttestationAccuracyStore(StorageTables tables) : IAttes
         {
             TableEntity? total = await _tables.Aggregates.GetAsync(partition, TotalRow, cancellationToken);
             TableEntity? stored = await _tables.Aggregates.GetAsync(partition, ContributionPrefix + claimId, cancellationToken);
-            bool? before = stored is null ? null : Values.Bool(stored, "r");
-            AttestationAccuracy sum = ToAccuracy(total);
+            bool? before = IsRight(stored);
+            bool readable = Values.TryRead(total, ToAccuracy, out AttestationAccuracy? sum);
             // The stored score is one of those right, or one of the others.
-            bool damaged = total is null || sum.Right < (before == true ? 1 : 0) || sum.Scored - sum.Right < (before == false ? 1 : 0);
+            bool damaged = !readable || (stored is not null && before is null) || sum!.Right < (before == true ? 1 : 0) || sum.Scored - sum.Right < (before == false ? 1 : 0);
             if (damaged)
             {
                 // Every contribution is written with the total, so the write below fails if one lands after the total was read.
                 List<TableEntity> scored = await _tables.Aggregates.QueryPrefixAsync(partition, ContributionPrefix, cancellationToken);
-                sum = new AttestationAccuracy(scored.Count, scored.Count(r => Values.Bool(r, "r")));
+                // One that does not read is left out until its own claim is scored again.
+                sum = new AttestationAccuracy(scored.Count(r => IsRight(r) is not null), scored.Count(r => IsRight(r) == true));
             }
 
             if (before == right && !damaged)
@@ -47,7 +50,7 @@ public sealed class AzureAttestationAccuracyStore(StorageTables tables) : IAttes
                 return AggregateWrite.Unchanged;
             }
 
-            AttestationAccuracy updated = new(sum.Scored + (before is null ? 1 : 0), sum.Right + (right ? 1 : 0) - (before == true ? 1 : 0));
+            AttestationAccuracy updated = new(sum!.Scored + (before is null ? 1 : 0), sum.Right + (right ? 1 : 0) - (before == true ? 1 : 0));
             if (await _tables.Aggregates.TrySubmitAsync(
                 [
                     Save(new TableEntity(partition, ContributionPrefix + claimId) { ["r"] = right }, stored),
@@ -69,12 +72,14 @@ public sealed class AzureAttestationAccuracyStore(StorageTables tables) : IAttes
     }
 
     public async Task<AttestationAccuracy> GetAsync(QxId agentId, CancellationToken cancellationToken) =>
-        ToAccuracy(await _tables.Aggregates.GetAsync(Partition(agentId), TotalRow, cancellationToken));
+        await _tables.Aggregates.GetAsync(Partition(agentId), TotalRow, cancellationToken) is { } total ? ToAccuracy(total) : AttestationAccuracy.None;
 
     private static string Partition(QxId agentId) => $"aa:{agentId}";
 
-    private static AttestationAccuracy ToAccuracy(TableEntity? row) =>
-        row is null ? AttestationAccuracy.None : new AttestationAccuracy(Values.Int(row, "s"), Values.Int(row, "r"));
+    private static AttestationAccuracy ToAccuracy(TableEntity row) => new(Values.Int(row, "s"), Values.Int(row, "r"));
+
+    // Null for a contribution that is absent or does not read.
+    private static bool? IsRight(TableEntity? contribution) => contribution?["r"] as bool?;
 
     private static TableTransactionAction Save(TableEntity updated, TableEntity? read) =>
         read is null

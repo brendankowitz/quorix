@@ -328,7 +328,7 @@ public abstract class AttestationStoreContract(IStorageFactory factory) : Storag
         // Assert: owner 0 disagrees (0 confirms, 8 disputes); owner 4's three agents withdrew; owner 3 disputes; the rest confirm.
         AttestationCounts counts = await CountsAsync(claim);
         counts.ShouldBe(new AttestationCounts(5, 1, 24, false));
-        (await Storage.Attestations.RecountAsync(claim, Ct)).ShouldBeTrue();
+        (await Storage.Attestations.RecountAsync(claim, (_, _, _) => throw new InvalidOperationException("No decision was lost."), Ct)).ShouldBeTrue();
         (await CountsAsync(claim)).ShouldBe(counts);
     }
 
@@ -353,6 +353,20 @@ public abstract class AttestationStoreContract(IStorageFactory factory) : Storag
         after.ShouldBe(new AttestationAccuracy(2, 1));
         after.BasisPoints.ShouldBe(7_500);
         (await Storage.AttestationAccuracy.GetAsync(Samples.NewId(), Ct)).ShouldBe(AttestationAccuracy.None);
+    }
+
+    [Fact]
+    public async Task GivenManyClaimsOfOneAgentScoredAtOnce_WhenAllAreApplied_ThenTheTotalHoldsEveryScore()
+    {
+        // Arrange: enough to collide on the agent's one total, few enough for every writer to land within its attempts.
+        QxId agent = Samples.NewId();
+        (QxId Claim, bool Right)[] scores = [.. Enumerable.Range(0, 6).Select(i => (Samples.NewId(), i % 3 != 0))];
+
+        // Act
+        await Task.WhenAll(scores.Select(s => Task.Run(() => Storage.AttestationAccuracy.ApplyAsync(agent, s.Claim, s.Right, Ct), Ct)));
+
+        // Assert
+        (await Storage.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(6, 4));
     }
 
     private static Attestation Report(QxId claim, QxId agent, QxId owner, AttestationStance stance) => new(

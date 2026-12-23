@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Azure.Data.Tables;
 using Quorix.Domain.Contexts;
@@ -28,6 +29,29 @@ internal static class Values
         }
 
         return entity;
+    }
+
+    /// <summary>
+    /// Reads a derived row; false when it is absent, or a property it needs is missing or malformed. What is derived can
+    /// be computed again, so there that is damage to report or repair, not a fault that stops the reader.
+    /// </summary>
+    public static bool TryRead<T>(TableEntity? entity, Func<TableEntity, T> read, [MaybeNullWhen(false)] out T value)
+    {
+        value = default;
+        try
+        {
+            if (entity is not null)
+            {
+                value = read(entity);
+            }
+
+            return entity is not null;
+        }
+        catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException)
+        {
+            // InvalidOperationException is the SDK's answer to a property of another type.
+            return false;
+        }
     }
 
     /// <summary>The ID that is the entity's partition key.</summary>

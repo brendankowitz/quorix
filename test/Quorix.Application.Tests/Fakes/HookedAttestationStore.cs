@@ -91,5 +91,6 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     public Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         inner.ListByAgentAsync(agentId, limit, continuationToken, cancellationToken);
 
-    public Task<bool> RecountAsync(QxId claimId, CancellationToken cancellationToken) => claimId == NeverRecounted ? Task.FromResult(false) : inner.RecountAsync(claimId, cancellationToken);
+    public Task<bool> RecountAsync(QxId claimId, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken) =>
+        claimId == NeverRecounted ? Task.FromResult(false) : inner.RecountAsync(claimId, standing, cancellationToken);
 }

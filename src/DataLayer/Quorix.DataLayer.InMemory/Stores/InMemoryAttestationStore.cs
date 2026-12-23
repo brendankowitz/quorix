@@ -152,7 +152,8 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
     }
 
     // The counts are computed from the states on every read, so there is nothing to correct.
-    public Task<bool> RecountAsync(QxId claimId, CancellationToken cancellationToken) => Task.FromResult(true);
+    public Task<bool> RecountAsync(QxId claimId, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken) =>
+        Task.FromResult(true);
 
     private AttesterState Decided((QxId, QxId) key, bool counted, long generation) =>
         _db.AttesterStates.GetValueOrDefault(key)?.Decide(counted, generation) ?? new AttesterState(null, null, counted, generation, false);

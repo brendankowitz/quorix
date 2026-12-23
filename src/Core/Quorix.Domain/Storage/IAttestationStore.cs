@@ -11,6 +11,11 @@ namespace Quorix.Domain.Storage;
 /// attester and the counts share one partition, so every change to them is one transaction conditional on the rows it
 /// read: a report is never stored uncounted, nor counted without being stored.
 /// </summary>
+/// <remarks>
+/// No write can make what is derived drift from the histories, so only damage from outside can. A write does not repair
+/// it: one that would build on damaged rows stores nothing and throws <see cref="DamagedAttestationsException"/>, and the
+/// aggregates rebuild repairs the claim (<see cref="RecountAsync"/>). A repeat of a stored record is still answered.
+/// </remarks>
 public interface IAttestationStore
 {
     /// <summary>
@@ -39,16 +44,17 @@ public interface IAttestationStore
     /// <summary>
     /// Records whether the agent's standing at <paramref name="generation"/> lets its report count, and brings the counts
     /// in line. Recorded even when no report has landed, for the report to take. Writes nothing when a decision of that
-    /// generation or a later one is stored and the derived rows are present.
+    /// generation or a later one is stored.
     /// </summary>
     /// <returns>The state stored for the attester, which may hold a later decision; null when other writes to the claim kept winning.</returns>
     Task<AttesterState?> DecideAsync(QxId claimId, QxId agentId, bool counted, long generation, CancellationToken cancellationToken);
 
     /// <summary>
     /// Closes the claim to new reports, for an official result. A report whose write came first is stored; one that comes
-    /// after answers <see cref="AttestationWrite.Closed"/>, whatever becomes of the counts. Idempotent.
+    /// after answers <see cref="AttestationWrite.Closed"/>, whatever becomes of the counts. Idempotent, and never refused
+    /// for damage.
     /// </summary>
-    /// <returns>True when the claim has a report.</returns>
+    /// <returns>True when the claim has a report, told by the reports themselves.</returns>
     Task<bool> CloseAsync(QxId claimId, CancellationToken cancellationToken);
 
     /// <summary>The counts; <see cref="AttestationCounts.None"/> for a claim nobody attested to. One point read.</summary>
@@ -67,10 +73,15 @@ public interface IAttestationStore
     Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Corrects everything derived about the claim, for the aggregates rebuild: each attester's owner, stance and
-    /// withdrawal from its history (only the decision is taken from the state, so run <see cref="DecideAsync"/> for each
-    /// attester first), then the owner tallies and the counts. Reads the whole claim.
+    /// Corrects everything derived about the claim, for the aggregates rebuild only: each attester's owner, stance and
+    /// withdrawal from its history, then the owner tallies and the counts. A standing decision is in no history, so one
+    /// that is stored is kept, and one that was lost is taken from <paramref name="standing"/>: it comes back at the
+    /// attester's current generation, in the write that restores it, so no older decision can win after it. Reads the
+    /// whole claim. A recount that was stopped leaves the claim refusing writes; run it again.
     /// </summary>
+    /// <param name="claimId">The claim.</param>
+    /// <param name="standing">Whether an agent's report filed under an owner (null before it reported) counts now, and the generation of that decision, read from storage.</param>
+    /// <param name="cancellationToken">Cancels the recount.</param>
     /// <returns>False when other writes to the claim kept winning.</returns>
-    Task<bool> RecountAsync(QxId claimId, CancellationToken cancellationToken);
+    Task<bool> RecountAsync(QxId claimId, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken);
 }
