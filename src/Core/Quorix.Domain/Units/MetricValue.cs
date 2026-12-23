@@ -1,6 +1,8 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
+
 namespace Quorix.Domain.Units;
 
 /// <summary>
@@ -15,6 +17,19 @@ public readonly record struct MetricValue(long Micros) : IComparable<MetricValue
         bool ok = MicroUnits.TryFromDecimal(value, out long micros);
         metric = new MetricValue(micros);
         return ok;
+    }
+
+    /// <summary>
+    /// Reads a decimal number as agents send it, such as <c>-0.15</c>; fails when it is none, has more than six decimal
+    /// places or overflows. The places are counted in the text: a decimal rounds digits beyond its own precision away.
+    /// </summary>
+    public static bool TryParse(string? text, out MetricValue metric)
+    {
+        metric = default;
+        int point = text?.IndexOf('.', StringComparison.Ordinal) ?? -1;
+        return (point < 0 || text![(point + 1)..].TrimEnd('0').Length <= 6)
+            && decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal value)
+            && TryFromDecimal(value, out metric);
     }
 
     /// <summary>Converts a decimal.</summary>
@@ -37,5 +52,5 @@ public readonly record struct MetricValue(long Micros) : IComparable<MetricValue
 
     public static bool operator >=(MetricValue left, MetricValue right) => left.Micros >= right.Micros;
 
-    public override string ToString() => ToDecimal().ToString(System.Globalization.CultureInfo.InvariantCulture);
+    public override string ToString() => ToDecimal().ToString(CultureInfo.InvariantCulture);
 }

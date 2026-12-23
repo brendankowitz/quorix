@@ -32,7 +32,7 @@ public sealed class ClaimLocator(IEdgeStore edges, IThesisStore theses, ReadVisi
         if (asserting.Count == 0
             || await theses.FindClaimVersionAsync(asserting[0].From.Id, claimId, cancellationToken) is not { } version
             || await theses.GetAsync(version.Id, version.Version, cancellationToken) is not { } thesis
-            || await visibility.AuthorAsync(thesis.AgentId, cancellationToken) is not { } author)
+            || await visibility.AuthorOfAsync(thesis, cancellationToken) is not { } author)
         {
             return QxResult.Failure<LocatedClaim>(QxError.NotFound("No visible claim has that ID; check claim_id."));
         }

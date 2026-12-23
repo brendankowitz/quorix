@@ -3,7 +3,6 @@
 
 using System.Buffers.Text;
 using System.Collections.Immutable;
-using System.Globalization;
 using Quorix.Api.Errors;
 using Quorix.Application.Content;
 using Quorix.Application.Writes;
@@ -185,9 +184,7 @@ public sealed class Wire
     /// <summary>A decimal string with at most six decimal places, as metric targets and learning deltas are sent.</summary>
     public MetricValue? Metric(string? value, string path)
     {
-        if (value is not null
-            && decimal.TryParse(value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal number)
-            && MetricValue.TryFromDecimal(number, out MetricValue metric))
+        if (MetricValue.TryParse(value, out MetricValue metric))
         {
             return metric;
         }

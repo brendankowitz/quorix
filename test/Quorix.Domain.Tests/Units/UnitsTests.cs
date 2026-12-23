@@ -39,6 +39,24 @@ public sealed class UnitsTests
         Should.Throw<ArgumentException>(() => MetricValue.FromDecimal(0.0000001m));
     }
 
+    [Theory]
+    [InlineData("71", 71_000_000L)]
+    [InlineData("-0.15", -150_000L)]
+    [InlineData("71.0000000000000000000000000000000000", 71_000_000L)]
+    [InlineData("71.000000000000000000000000000001", null)]
+    [InlineData("-71.999999999999999999999999999999", null)]
+    [InlineData("71.1234567", null)]
+    [InlineData("9223372036854775807", null)]
+    [InlineData("7e1", null)]
+    [InlineData(".", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void GivenANumberAsText_WhenRead_ThenItIsExactOrRefusedAndNeverRounded(string? text, long? micros)
+    {
+        MetricValue.TryParse(text, out MetricValue value).ShouldBe(micros is not null);
+        value.Micros.ShouldBe(micros ?? 0);
+    }
+
     [Fact]
     public void GivenAnyBasisPointValue_WhenAProbabilityIsMade_ThenItAcceptsExactlyZeroToTenThousand()
     {

@@ -10,6 +10,7 @@ using Quorix.Application.Features.Appeals;
 using Quorix.Application.Features.OwnerAccount;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
@@ -56,6 +57,30 @@ public sealed class RemovedSymbolTests
         nodes.Nodes.ShouldBeEmpty("the thesis and the retrospective that repeats its symbol read as absent");
         nodes.NotFound.Count.ShouldBe(2);
         restored.ShouldAllBe(read => read.Contains(Symbol, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenARemovedThesisOnASymbolTheCatalogDoesNotList_WhenItsClaimIsLookedUp_ThenItIsNotFound()
+    {
+        // Arrange: every write about a claim finds it here; each call is a request of its own.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host, MadeUp);
+        QxId claim = (await host.Theses.GetAsync(world.Thesis.Id, null, Ct))!.Claims[0].Id;
+        bool before = (await FindAsync()).IsSuccess;
+
+        // Act
+        await world.RemoveAsync(world.Thesis);
+        QxResult<LocatedClaim> after = await FindAsync();
+
+        // Assert
+        before.ShouldBeTrue();
+        after.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.NotFound);
+
+        async Task<QxResult<LocatedClaim>> FindAsync()
+        {
+            await using ILifetimeScope request = host.Root.BeginLifetimeScope();
+            return await request.Resolve<ClaimLocator>().FindVisibleAsync(claim, Ct);
+        }
     }
 
     [Fact]
