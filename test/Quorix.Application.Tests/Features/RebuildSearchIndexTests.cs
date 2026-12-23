@@ -9,6 +9,7 @@ using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Search;
 using Quorix.Application.Tests.Fakes;
+using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -89,6 +90,59 @@ public sealed class RebuildSearchIndexTests
 
         // Assert
         (again, last).ShouldBe((new JobRun(RebuildSearchIndexHandler.MaxPerRun, false), new JobRun(1, true)));
+    }
+
+    [Fact]
+    public async Task GivenARestartThatFailsOnItsFirstPage_WhenTheNextRunIsAnOrdinaryOne_ThenItStillStartsFromTheBeginning()
+    {
+        // Arrange: an unfinished pass, then a restart that storage stops at its first item, a thesis.
+        HookedSearchWordStore index = new();
+        using TestHost host = new(builder => builder.RegisterInstance(index).As<ISearchWordStore>());
+        index.Inner = host.SearchWords;
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategyAsync(host, "Sterling carry.", agentId, ownerId);
+        (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy.Ref)))).IsSuccess.ShouldBeTrue();
+        for (int i = 0; i < RebuildSearchIndexHandler.MaxPerRun; i++)
+        {
+            await StrategyAsync(host, "Sterling carry.");
+        }
+
+        (await host.SendAsync(new RebuildSearchIndex())).Value.Finished.ShouldBeFalse();
+        index.AfterSave = (_, _) => throw new IOException("Storage is unavailable.");
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new RebuildSearchIndex(FromStart: true)));
+        index.AfterSave = null;
+
+        // Act
+        JobRun next = (await host.SendAsync(new RebuildSearchIndex())).Value;
+
+        // Assert
+        next.ShouldBe(new JobRun(RebuildSearchIndexHandler.MaxPerRun, false));
+    }
+
+    [Fact]
+    public async Task GivenAnItemWhoseLatestVersionGoesMissingDuringTheWrite_WhenTheRebuildRuns_ThenItIsLoggedAndTheRestIsIndexed()
+    {
+        // Arrange
+        CapturingLogger<RebuildSearchIndexHandler> logger = new();
+        HookedSearchWordStore index = new();
+        using TestHost host = new(builder =>
+        {
+            builder.RegisterInstance(logger).As<ILogger<RebuildSearchIndexHandler>>();
+            builder.RegisterInstance(index).As<ISearchWordStore>();
+        });
+        index.Inner = host.SearchWords;
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategyAsync(host, "Sterling carry.", agentId, ownerId);
+        (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy.Ref)))).IsSuccess.ShouldBeTrue();
+        host.Theses.HeadLost = _ => index.Saves > 0;
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildSearchIndex())).Value;
+
+        // Assert
+        run.ShouldBe(new JobRun(2, true));
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3142);
+        (await FoundAsync(host, "sterling")).ShouldHaveSingleItem();
     }
 
     [Fact]
@@ -201,6 +255,31 @@ public sealed class RebuildSearchIndexTests
     }
 
     [Fact]
+    public async Task GivenAnotherRunThatMovesThePositionFirst_WhenARestartIsAskedFor_ThenItIndexesNothingAndSaysSo()
+    {
+        // Arrange: the other run saves between this run's read of the position and its reset.
+        CapturingLogger<RebuildSearchIndexHandler> logger = new();
+        OvertakenCheckpoints overtaken = new();
+        using TestHost host = new(builder =>
+        {
+            builder.RegisterInstance(logger).As<ILogger<RebuildSearchIndexHandler>>();
+            builder.RegisterInstance(overtaken).As<IJobCheckpointStore>();
+        });
+        overtaken.Inner = host.Checkpoints;
+        await StrategyAsync(host, "Sterling carry.");
+        await host.Checkpoints.SaveAsync(RebuildSearchIndexHandler.Job, "before", null, Ct);
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildSearchIndex(FromStart: true))).Value;
+
+        // Assert
+        run.ShouldBe(new JobRun(0, false));
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3149);
+        (await FoundAsync(host, "sterling")).ShouldBeEmpty();
+        (await host.Checkpoints.GetAsync(RebuildSearchIndexHandler.Job, Ct))!.Value.ShouldBe("moved");
+    }
+
+    [Fact]
     public async Task GivenAStorageFaultPartWay_WhenTheRebuildIsStartedAgain_ThenItGoesOnFromThePageItStoppedOn()
     {
         using TestHost host = new();
@@ -229,4 +308,26 @@ public sealed class RebuildSearchIndexTests
 
     private static async Task<IReadOnlyList<NodeRef>> FoundAsync(TestHost host, string word) =>
         [.. (await host.SearchWords.ListAsync(SearchWords.Key(word), null, 1_000, Ct)).Select(r => r.Entry!.Node)];
+
+    // Another run saves a position right after each read of it.
+    private sealed class OvertakenCheckpoints : IJobCheckpointStore
+    {
+        public InMemoryJobCheckpointStore Inner { get; set; } = null!;
+
+        public async Task<Versioned<string?>?> GetAsync(string job, CancellationToken cancellationToken)
+        {
+            Versioned<string?>? read = await Inner.GetAsync(job, cancellationToken);
+            await Inner.SaveAsync(job, "moved", read?.Version, cancellationToken);
+            return read;
+        }
+
+        public Task<ConditionalWriteResult> SaveAsync(string job, string? position, VersionToken? expected, CancellationToken cancellationToken) =>
+            Inner.SaveAsync(job, position, expected, cancellationToken);
+
+        public Task<VersionToken> RecordObligationAsync(string job, JobObligation obligation, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<Page<Versioned<JobObligation>>> ListObligationsAsync(string job, int limit, string? continuationToken, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<bool> SettleObligationAsync(string job, string key, VersionToken expected, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
 }

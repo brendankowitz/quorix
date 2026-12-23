@@ -30,13 +30,24 @@ public sealed class SearchIndexer(
     /// <summary>True for the node types keyword search reads from the index.</summary>
     public static bool Indexes(NodeType type) => type is NodeType.Thesis or NodeType.Strategy or NodeType.Learning;
 
+    private readonly string _vocabulary = VocabularyOf(instruments);
+
     /// <summary>
     /// Names what decides the rows besides the items: the word rules and the vocabulary. A rebuild that began under
     /// another one starts over.
     /// </summary>
-    public string Generation { get; } = GenerationOf(instruments);
+    public string Generation => $"{SearchWords.RulesVersion}-{_vocabulary}";
 
-    /// <summary>Indexes <paramref name="node"/>; false when it is not stored.</summary>
+    /// <summary>Names the vocabulary, for <see cref="SearchEntry.Vocabulary"/>: two with the same tags have the same name.</summary>
+    public static string VocabularyOf(InstrumentDirectory instruments)
+    {
+        ArgumentNullException.ThrowIfNull(instruments);
+        IEnumerable<string> tags = Enum.GetValues<ContextDimension>()
+            .Select(d => $"{d}={string.Join(',', instruments.Tags(d).Order(StringComparer.Ordinal))}");
+        return ContentHash.Of(Encoding.UTF8.GetBytes(string.Join(';', tags))).Value[..12];
+    }
+
+    /// <summary>Indexes <paramref name="node"/>; false when its latest version is not stored, before or after the write.</summary>
     /// <exception cref="SearchItemUnreadableException">The item's stored data is damaged.</exception>
     /// <exception cref="InvalidOperationException">New versions kept landing for <see cref="MaxRounds"/> rounds.</exception>
     public async Task<bool> IndexAsync(NodeRef node, CancellationToken cancellationToken)
@@ -54,8 +65,11 @@ public sealed class SearchIndexer(
                 return true;
             }
 
-            (SearchEntry Entry, SearchDocument Document) latest = await LoadAsync(node, cancellationToken)
-                ?? throw new InvalidOperationException($"{node} was indexed and is no longer stored.");
+            if (await LoadAsync(node, cancellationToken) is not { } latest)
+            {
+                return false;
+            }
+
             if (latest.Document.Version == item.Document.Version)
             {
                 return true;
@@ -85,26 +99,19 @@ public sealed class SearchIndexer(
         {
             case NodeType.Thesis:
                 return await theses.GetAsync(node.Id, null, cancellationToken) is { } t
-                    ? (new SearchEntry(node, t.Version, t.AgentId, t.Instrument, Listed(t.Context)), SearchDocument.Of(t))
+                    ? (new SearchEntry(node, t.Version, t.AgentId, t.Instrument, Listed(t.Context), _vocabulary), SearchDocument.Of(t))
                     : null;
             case NodeType.Strategy:
                 return await strategies.GetAsync(node.Id, null, cancellationToken) is { } s
-                    ? (new SearchEntry(node, s.Version, s.AgentId, null, Listed(s.Context)), SearchDocument.Of(s))
+                    ? (new SearchEntry(node, s.Version, s.AgentId, null, Listed(s.Context), _vocabulary), SearchDocument.Of(s))
                     : null;
             case NodeType.Learning:
                 return await learnings.GetAsync(node.Id, cancellationToken) is { } l
-                    ? (new SearchEntry(node, 1, l.AgentId, null, Listed(l.Context)), SearchDocument.Of(l))
+                    ? (new SearchEntry(node, 1, l.AgentId, null, Listed(l.Context), _vocabulary), SearchDocument.Of(l))
                     : null;
             default:
                 throw new ArgumentException($"Nodes of type {node.Type} are not in the search index.", nameof(node));
         }
-    }
-
-    private static string GenerationOf(InstrumentDirectory instruments)
-    {
-        IEnumerable<string> tags = Enum.GetValues<ContextDimension>()
-            .Select(d => $"{d}={string.Join(',', instruments.Tags(d).Order(StringComparer.Ordinal))}");
-        return $"{SearchWords.RulesVersion}-{ContentHash.Of(Encoding.UTF8.GetBytes(string.Join(';', tags))).Value[..12]}";
     }
 
     // Only vocabulary tags can be filtered by, and an author may add up to 16 tags of their own per dimension, which

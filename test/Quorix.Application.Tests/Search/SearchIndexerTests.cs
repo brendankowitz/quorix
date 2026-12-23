@@ -6,6 +6,7 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Content;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.ReplayAcceptedWrite;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Search;
 using Quorix.Application.Tests.Fakes;
@@ -46,7 +47,7 @@ public sealed class SearchIndexerTests
 
         // Assert
         outcome.Value.ShouldBe(ReplayOutcome.Completed);
-        SearchEntry expected = new(receipt.Node, 1, agentId, TestHost.Ko, Context.Any.With(ContextDimension.Sector, "energy"));
+        SearchEntry expected = new(receipt.Node, 1, agentId, TestHost.Ko, Context.Any.With(ContextDimension.Sector, "energy"), SearchIndexer.VocabularyOf(host.Root.Resolve<InstrumentDirectory>()));
         foreach (string word in new[] { "ko", "refinery", "margin", "widens" })
         {
             (await RowsAsync(host, word)).ShouldHaveSingleItem().Entry.ShouldBe(expected, word);
@@ -195,13 +196,16 @@ public sealed class SearchIndexerTests
         entry.Context[ContextDimension.Sector].ShouldBe(["energy"]);
     }
 
-    [Fact]
-    public async Task GivenTheLatestVersionIsMissing_WhenAnOlderOneIsReplayed_ThenTheMessageIsNotCompleted()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenTheLatestVersionIsMissing_WhenAnOlderOneIsReplayed_ThenTheMessageIsNotCompleted(bool lostDuringTheWrite)
     {
         // Arrange: the message's own version is intact.
-        using TestHost host = new();
+        HookedSearchWordStore index = new();
+        using TestHost host = Host(index);
         AcceptedWrite message = await PublishAsync(host);
-        host.Theses.HeadLost = id => id == message.Node.Id;
+        host.Theses.HeadLost = id => id == message.Node.Id && (!lostDuringTheWrite || index.Saves > 0);
 
         QxResult<ReplayOutcome> outcome = await host.SendAsync(new ReplayAcceptedWrite(message));
 

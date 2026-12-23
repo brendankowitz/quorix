@@ -7,7 +7,7 @@
 
 namespace Quorix.Application.Search;
 
-/// <summary>Lower-case Latin, Greek and Cyrillic letters with an accent built in, by their plain letter.</summary>
+/// <summary>Latin, Greek and Cyrillic letters with an accent built in, lower case where they have one, by their plain letter.</summary>
 internal static class AccentTable
 {
     /// <summary>Each plain letter and its accented forms, in code point order.</summary>
@@ -60,6 +60,7 @@ internal static class AccentTable
         ('\u03C5', "\u1FE3\u1FE6\u1FE7"),
         ('\u03C9', "\u03CE\u1F60\u1F61\u1F62\u1F63\u1F64\u1F65\u1F66\u1F67\u1F7C\u1F7D\u1FA0\u1FA1\u1FA2\u1FA3\u1FA4"),
         ('\u03C9', "\u1FA5\u1FA6\u1FA7\u1FF2\u1FF3\u1FF4\u1FF6\u1FF7"),
+        ('\u03D2', "\u03D3\u03D4"),
         ('\u0430', "\u04D1\u04D3"),
         ('\u0433', "\u0453"),
         ('\u0435', "\u0450\u0451\u04D7"),

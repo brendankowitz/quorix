@@ -42,7 +42,8 @@ public sealed class AzureSearchWordStore(StorageTables tables) : ISearchWordStor
         return [.. rows.Select(row => new SearchRow(row.RowKey, ToEntry(row)))];
     }
 
-    // Insert first: most writes are an item's first. A damaged row is replaced, since its version cannot be told.
+    // Insert first: most writes are an item's first. The version is read by itself, so that a row damaged elsewhere
+    // still keeps an older version out; a row without a readable version is replaced.
     private async Task SaveAsync(string word, string rowKey, SearchEntry entry, CancellationToken cancellationToken)
     {
         TableEntity row = Entity(word, rowKey, entry);
@@ -56,7 +57,7 @@ public sealed class AzureSearchWordStore(StorageTables tables) : ISearchWordStor
             }
 
             TableEntity? stored = await _tables.SearchWords.GetAsync(word, rowKey, cancellationToken);
-            if (stored is not null && ToEntry(stored)?.Version > entry.Version)
+            if (stored is not null && stored.TryGetValue("v", out object? version) && version is int later && later > entry.Version)
             {
                 return;
             }
@@ -74,6 +75,7 @@ public sealed class AzureSearchWordStore(StorageTables tables) : ISearchWordStor
             ["v"] = entry.Version,
             ["a"] = entry.AgentId.ToString(),
             ["cx"] = entry.Context.Canonical,
+            ["vo"] = entry.Vocabulary,
         };
         if (entry.Instrument is { } instrument)
         {
@@ -89,7 +91,7 @@ public sealed class AzureSearchWordStore(StorageTables tables) : ISearchWordStor
         try
         {
             return OrderKeys.TryParseSearchPosition(row.RowKey, out NodeRef node)
-                ? new SearchEntry(node, Values.Int(row, "v"), Values.Id(row, "a"), row.ContainsKey("i") ? Values.Instrument(row, "i") : null, Values.Context(row, "cx"))
+                ? new SearchEntry(node, Values.Int(row, "v"), Values.Id(row, "a"), row.ContainsKey("i") ? Values.Instrument(row, "i") : null, Values.Context(row, "cx"), Values.String(row, "vo"))
                 : null;
         }
         catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException or FormatException or ArgumentException)

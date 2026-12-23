@@ -25,6 +25,10 @@ public sealed class SearchWordsTests
     [InlineData("\u0130 I\u0307", "i")]
     [InlineData("\u0439 \u0438\u0306", "\u0438")]
     [InlineData("\u1F00 \u03B1\u0313", "a")]
+    [InlineData("\u03C7\u03C1\u03C5\u03C3\u03CC\u03C2 \u03A7\u03A1\u03A5\u03A3\u039F\u03A3", "xpuooo")]
+    [InlineData("\u017Fale SALE", "sale")]
+    [InlineData("\u03D3 \u03D2\u0301 \u03D4 \u03D2\u0308", "y")]
+    [InlineData("\u03B1\u0345", "a")]
     [InlineData("... --- !", "")]
     public void GivenText_WhenItIsSplit_ThenCaseAccentsAndLookAlikesFold(string text, string? expected)
     {
@@ -42,7 +46,10 @@ public sealed class SearchWordsTests
 
     [Fact]
     public void GivenAnyLetter_WhenItsCaseChanges_ThenItsWordDoesNot() =>
-        Gen.Char.Where(char.IsLetter).Sample(c => SearchWords.Of(c.ToString()).SequenceEqual(SearchWords.Of(char.ToLowerInvariant(c).ToString())));
+        Enumerable.Range(0, char.MaxValue + 1).Select(i => (char)i).Where(char.IsLetter)
+            .Where(c => !Folds(c, char.ToLowerInvariant(c)) || !Folds(c, char.ToUpperInvariant(c)))
+            .Select(c => $"U+{(int)c:X4}")
+            .ShouldBeEmpty();
 
     [Theory]
     [InlineData("IT", true)]
@@ -73,4 +80,6 @@ public sealed class SearchWordsTests
 
     [Fact]
     public void GivenAWord_WhenItsKeyIsBuilt_ThenItCarriesTheRulesVersion() => SearchWords.Key("dividend").ShouldBe("1:dividend");
+
+    private static bool Folds(char one, char other) => SearchWords.Of(one.ToString()).SequenceEqual(SearchWords.Of(other.ToString()));
 }

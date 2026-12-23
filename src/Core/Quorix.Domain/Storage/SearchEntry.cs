@@ -16,4 +16,8 @@ namespace Quorix.Domain.Storage;
 /// <param name="AgentId">Its author.</param>
 /// <param name="Instrument">A thesis's instrument; null for the other types.</param>
 /// <param name="Context">The item's context, holding only tags of the published vocabulary, so a row stays small.</param>
-public sealed record SearchEntry(NodeRef Node, int Version, QxId AgentId, InstrumentRef? Instrument, Context Context);
+/// <param name="Vocabulary">
+/// Names the vocabulary <paramref name="Context"/> was cut down to. Under another one the context may miss tags, because
+/// a writer of an older build can finish after a newer one: a reader then ignores it and checks the item instead.
+/// </param>
+public sealed record SearchEntry(NodeRef Node, int Version, QxId AgentId, InstrumentRef? Instrument, Context Context, string Vocabulary);

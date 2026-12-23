@@ -1,6 +1,6 @@
 # Accent table generator
 
-Generates `src/Application/Quorix.Application/Search/AccentTable.g.cs`: the lower-case Latin, Greek and Cyrillic letters with an accent built in, by their plain letter. Keyword search uses it to drop accents.
+Generates `src/Application/Quorix.Application/Search/AccentTable.g.cs`: the Latin, Greek and Cyrillic letters with an accent built in (lower case, or without one), by their plain letter. Keyword search uses it to drop accents.
 
 ## Why
 

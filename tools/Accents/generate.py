@@ -5,8 +5,8 @@
 
 Usage: python3 -I tools/Accents/generate.py <output.cs>
 
-Lists every lower-case Latin, Greek and Cyrillic letter that Unicode decomposes into one letter and combining marks, by
-that letter. The canonical decomposition is used, never the compatibility one.
+Lists every Latin, Greek and Cyrillic letter that is lower case, or has no lower case, and that Unicode decomposes into
+one letter and combining marks, by that letter. The canonical decomposition is used, never the compatibility one.
 """
 import sys
 import unicodedata
@@ -24,10 +24,10 @@ def base(code_point: int) -> str | None:
         return UPPER_CASE[code_point]
     letter = chr(code_point)
     decomposed = unicodedata.normalize("NFD", letter)
-    if unicodedata.category(letter) != "Ll" or len(decomposed) < 2:
+    if letter.lower() != letter or not letter.isalpha() or len(decomposed) < 2:
         return None
     marks = all(unicodedata.category(c) == "Mn" for c in decomposed[1:])
-    return decomposed[0] if marks and unicodedata.category(decomposed[0]) == "Ll" else None
+    return decomposed[0] if marks and decomposed[0].isalpha() else None
 
 
 def escape(letter: str) -> str:
@@ -50,7 +50,7 @@ def main(target: str) -> None:
         "",
         "namespace Quorix.Application.Search;",
         "",
-        "/// <summary>Lower-case Latin, Greek and Cyrillic letters with an accent built in, by their plain letter.</summary>",
+        "/// <summary>Latin, Greek and Cyrillic letters with an accent built in, lower case where they have one, by their plain letter.</summary>",
         "internal static class AccentTable",
         "{",
         "    /// <summary>Each plain letter and its accented forms, in code point order.</summary>",

@@ -123,7 +123,8 @@ public abstract class SearchWordStoreContract(IStorageFactory factory) : Storage
         1,
         Samples.NewId(),
         type == NodeType.Thesis ? InstrumentRef.Create("CRYPTO", "BTC-USD") : null,
-        sector is null ? Context.Any : Context.Any.With(ContextDimension.Sector, sector));
+        sector is null ? Context.Any : Context.Any.With(ContextDimension.Sector, sector),
+        "v1");
 
     private Task<IReadOnlyList<SearchRow>> ListAsync(string word) => Storage.SearchWords.ListAsync(word, null, 100, Ct);
 }

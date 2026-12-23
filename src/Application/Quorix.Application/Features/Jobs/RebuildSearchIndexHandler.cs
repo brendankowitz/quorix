@@ -48,6 +48,19 @@ public sealed partial class RebuildSearchIndexHandler(
         ArgumentNullException.ThrowIfNull(request);
         Versioned<string?>? saved = await checkpoints.GetAsync(Job, cancellationToken);
         VersionToken? version = saved?.Version;
+        if (request.FromStart && saved is { Value: not null })
+        {
+            // Before any item: a run that fails on its first page must not leave the old position to the next one.
+            ConditionalWriteResult reset = await checkpoints.SaveAsync(Job, null, version, cancellationToken);
+            if (reset.Status != ConditionalWriteStatus.Updated)
+            {
+                LogRestartLost(logger);
+                return QxResult.Success(new JobRun(0, false));
+            }
+
+            version = reset.Version;
+        }
+
         (int part, string? token) = request.FromStart ? (0, null) : Parse(saved?.Value);
         int examined = 0;
         int pages = 0;
@@ -118,6 +131,9 @@ public sealed partial class RebuildSearchIndexHandler(
 
     [LoggerMessage(EventId = 3148, Level = LogLevel.Information, Message = "Search index rebuild: the unfinished pass was made with other word rules or another vocabulary; starting over.")]
     private static partial void LogOtherGeneration(ILogger logger);
+
+    [LoggerMessage(EventId = 3149, Level = LogLevel.Warning, Message = "Search index rebuild: another run moved the position first, so this one did not start over; start it with restart again.")]
+    private static partial void LogRestartLost(ILogger logger);
 
     [LoggerMessage(EventId = 3142, Level = LogLevel.Error, Message = "Search index rebuild: {Node} is listed but its latest version is not stored; skipped, the rebuild goes on.")]
     private static partial void LogItemMissing(ILogger logger, string node);

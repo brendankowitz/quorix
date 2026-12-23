@@ -25,6 +25,8 @@ public static class SearchWords
     /// <summary>The most characters of a word that count: a longer word is compared by its first ones.</summary>
     public const int MaxWordLength = 64;
 
+    private const int LongS = 0x017F;
+
     // Words so frequent that their lists would hold most items. Chosen by hand; none is a market or finance term.
     private static readonly FrozenSet<string> Common = FrozenSet.ToFrozenSet(
         ["a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "has", "have", "if", "in", "into", "is", "it", "its", "no", "not", "of", "on", "or", "than", "that", "the", "their", "then", "there", "these", "this", "to", "was", "were", "will", "with"],
@@ -70,7 +72,22 @@ public static class SearchWords
     public static string Key(string word) => $"{RulesVersion}:{word}";
 
     private static IEnumerable<string> Split(string text) =>
-        SearchText.Words(ReadAsLatin(WithoutAccents(UnicodeNormaliser.Normalise(text).Normalised.ToLowerInvariant()))).Select(Shorten);
+        SearchText.Words(ReadAsLatin(WithoutAccents(FoldCase(UnicodeNormaliser.Normalise(text).Normalised)))).Select(Shorten);
+
+    // Through the capital, because a letter can have two small forms, as the Greek sigma has. The long s is named, because
+    // .NET gives it no capital. Marks stay: the capital of one of them is a letter.
+    private static string FoldCase(string text)
+    {
+        StringBuilder folded = new(text.Length);
+        foreach (Rune rune in text.EnumerateRunes())
+        {
+            folded.Append((rune.Value == LongS ? new Rune('s')
+                : Rune.IsLetter(rune) ? Rune.ToLowerInvariant(Rune.ToUpperInvariant(rune))
+                : rune).ToString());
+        }
+
+        return folded.ToString();
+    }
 
     // A letter whose small form imitates no Latin letter is read as its capital is, in either case: "\u0412\u0422\u0421" in
     // Cyrillic is BTC, and folding must not depend on the case. Where the two forms imitate different letters (Greek nu
