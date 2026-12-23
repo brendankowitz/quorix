@@ -188,6 +188,12 @@ public interface IThesisStore
     Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken);
 
     /// <summary>
+    /// The verdict recorded for one claim of a thesis version, or null. Unlike <see cref="GetResolutionsAsync"/>, it does not
+    /// fail when the verdict of another claim does not read.
+    /// </summary>
+    Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Records the resolution job's latest check of a claim that has no verdict yet, replacing the previous one. Not
     /// part of the record: a check only tells readers what the claim is waiting for.
     /// </summary>

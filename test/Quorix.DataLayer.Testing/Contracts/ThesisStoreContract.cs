@@ -291,6 +291,9 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         second.ShouldBeFalse();
         IReadOnlyList<ClaimResolution> resolutions = await Store.GetResolutionsAsync(thesis.Ref, Ct);
         resolutions.OrderBy(r => r.ClaimId).ShouldBe(new[] { supported, other }.OrderBy(r => r.ClaimId));
+        (await Store.GetResolutionAsync(thesis.Ref, other.ClaimId, Ct)).ShouldBe(other);
+        (await Store.GetResolutionAsync(thesis.Ref, Samples.NewId(), Ct)).ShouldBeNull();
+        (await Store.GetResolutionAsync(new VersionRef(thesis.Id, 2), supported.ClaimId, Ct)).ShouldBeNull("another version has its own verdicts");
     }
 
     [Fact]

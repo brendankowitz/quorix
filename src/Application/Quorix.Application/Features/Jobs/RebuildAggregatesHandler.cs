@@ -268,18 +268,51 @@ public sealed partial class RebuildAggregatesHandler(
                 await WorkAsync(run, cancellationToken);
             }
 
-            IReadOnlyList<ClaimResolution> verdicts = await theses.GetResolutionsAsync(new VersionRef(thesisId, v), cancellationToken);
+            Thesis version;
+            try
+            {
+                version = await theses.GetAsync(thesisId, v, cancellationToken)
+                    ?? throw new InvalidDataException("The thesis has later versions, but this one is not stored.");
+            }
+            catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+            {
+                // Contained to this version: its claims are not known, so none of its verdicts is counted, their derived rows
+                // stay as they were and the scores of their attesters stay cleared until a rebuild reads it.
+                LogVersionFailed(logger, v, thesisId, exception);
+                at = at with { Step = VerdictsStep, InnerSkip = 0, Inner = null, Bad = true };
+                continue;
+            }
+
+            // Read again when a run resumes inside the version, and one by one: a verdict that does not read, or cannot be
+            // counted, is contained to its claim, whose attesters are then decided but not scored.
+            Dictionary<QxId, ClaimResolution?> verdicts = [];
+            foreach (Claim claim in version.Claims)
+            {
+                verdicts[claim.Id] = null;
+                try
+                {
+                    if (await theses.GetResolutionAsync(version.Ref, claim.Id, cancellationToken) is { } verdict)
+                    {
+                        verdicts[claim.Id] = verdict;
+                        if (at.Step == VerdictsStep)
+                        {
+                            await recorder.ApplyCountsAsync(verdict, cancellationToken);
+                        }
+                    }
+                }
+                catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+                {
+                    LogVerdictFailed(logger, claim.Id, v, thesisId, exception.GetType().Name);
+                    at = at with { Bad = true };
+                }
+            }
+
             if (at.Step == VerdictsStep)
             {
-                foreach (ClaimResolution verdict in verdicts)
-                {
-                    await recorder.ApplyCountsAsync(verdict, cancellationToken);
-                }
-
                 at = at with { Step = RecountStep, InnerSkip = 0, Inner = null };
             }
 
-            if (await RebuildAttestationsAsync(run, at, verdicts, cancellationToken) is not { } next)
+            if (await RebuildAttestationsAsync(run, at, version, verdicts, cancellationToken) is not { } next)
             {
                 return null;
             }
@@ -303,30 +336,15 @@ public sealed partial class RebuildAggregatesHandler(
     // at the next version's start when the version is done, or null when the run stopped inside it (saved). Only claims past
     // their deadline have any. Every step and page is charged as a page, and every attester in it as an item, so each holds
     // no more than the run may still do.
-    private async Task<Position?> RebuildAttestationsAsync(Run run, Position at, IReadOnlyList<ClaimResolution> verdicts, CancellationToken cancellationToken)
+    private async Task<Position?> RebuildAttestationsAsync(Run run, Position at, Thesis version, Dictionary<QxId, ClaimResolution?> verdicts, CancellationToken cancellationToken)
     {
-        QxId thesisId = QxId.Parse(at.Item!, null);
         Position nextVersion = at with { Step = VerdictsStep, InnerSkip = 0, Inner = null };
-        Thesis version;
-        try
-        {
-            version = await theses.GetAsync(thesisId, at.Index, cancellationToken)
-                ?? throw new InvalidDataException("The thesis has later versions, but this one is not stored.");
-        }
-        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
-        {
-            // Contained to this version: its claims are not known, so their derived rows stay as they were and the
-            // scores of their attesters stay cleared until a rebuild reads it.
-            LogVersionFailed(logger, at.Index, thesisId, exception);
-            return nextVersion with { Bad = true };
-        }
-
         ImmutableArray<Claim> claims = version.Claims;
         DateTimeOffset now = timeProvider.GetUtcNow();
         while (at.InnerSkip < claims.Length)
         {
             Claim claim = claims[at.InnerSkip];
-            ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
+            ClaimResolution? verdict = verdicts[claim.Id];
             Position nextClaim = at with { Step = RecountStep, InnerSkip = at.InnerSkip + 1, Inner = null };
             if (claim.By > now && verdict is null)
             {
@@ -365,7 +383,7 @@ public sealed partial class RebuildAggregatesHandler(
             {
                 // Contained to this claim: its attesters are still listed and scored, only not decided, and the thesis's
                 // other claims and versions, and their track records, go on.
-                LogAttestationsFailed(logger, claim.Id, thesisId, exception);
+                LogAttestationsFailed(logger, claim.Id, version.Id, exception);
                 at = (at.Step == UndecidedStep ? nextClaim : at with { Step = UndecidedStep }) with { Bad = true };
             }
 
@@ -725,8 +743,11 @@ public sealed partial class RebuildAggregatesHandler(
     [LoggerMessage(EventId = 3089, Level = LogLevel.Error, Message = "Aggregates rebuild: the attestations of claim {ClaimId} of thesis {ThesisId} kept changing or failed on their own data; skipped, the rebuild goes on.")]
     private static partial void LogAttestationsFailed(ILogger logger, QxId claimId, QxId thesisId, Exception exception);
 
-    [LoggerMessage(EventId = 3098, Level = LogLevel.Error, Message = "Aggregates rebuild: version {Version} of thesis {ThesisId} is not stored or does not read, so the attestations to its claims are not repaired; skipped, the rebuild goes on.")]
+    [LoggerMessage(EventId = 3098, Level = LogLevel.Error, Message = "Aggregates rebuild: version {Version} of thesis {ThesisId} is not stored or does not read, so its verdicts are not counted and the attestations to its claims are not repaired; skipped, the rebuild goes on.")]
     private static partial void LogVersionFailed(ILogger logger, int version, QxId thesisId, Exception exception);
+
+    [LoggerMessage(EventId = 3088, Level = LogLevel.Error, Message = "Aggregates rebuild: the verdict on claim {ClaimId} of version {Version} of thesis {ThesisId} does not read or could not be counted ({Error}), so the claim is missing from the track records and from its attesters' accuracy; the thesis's other claims and versions go on. Correct its row by hand, then run the rebuild again.")]
+    private static partial void LogVerdictFailed(ILogger logger, QxId claimId, int version, QxId thesisId, string error);
 
     [LoggerMessage(EventId = 3036, Level = LogLevel.Information, Message = "Aggregates rebuild: cleared {Cleared} aggregate rows; recomputing from the source rows.")]
     private static partial void LogCleared(ILogger logger, int cleared);

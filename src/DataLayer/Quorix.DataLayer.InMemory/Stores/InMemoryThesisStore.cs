@@ -348,6 +348,9 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
+    public async Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken) =>
+        (await GetResolutionsAsync(thesis, cancellationToken)).FirstOrDefault(r => r.ClaimId == claimId);
+
     public Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

@@ -46,7 +46,7 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
         bool recorded = await theses.TryRecordResolutionAsync(resolution, cancellationToken);
 
         // The verdict stored first wins; apply that one, not this call's, so a race of two resolvers counts one verdict.
-        ClaimResolution kept = (await theses.GetResolutionsAsync(resolution.Thesis, cancellationToken)).FirstOrDefault(r => r.ClaimId == resolution.ClaimId)
+        ClaimResolution kept = await theses.GetResolutionAsync(resolution.Thesis, resolution.ClaimId, cancellationToken)
             ?? throw new InvalidOperationException($"The verdict on claim {resolution.ClaimId} of {resolution.Thesis} was recorded but cannot be read.");
         await ApplyStoredAsync(kept, reported, cancellationToken);
         return recorded;

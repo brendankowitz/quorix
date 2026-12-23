@@ -595,6 +595,25 @@ internal sealed class FakeThesisStore : IThesisStore
 
     public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
+        IReadOnlyList<ClaimResolution> found = Resolutions(thesis);
+        return found.Any(r => r.ClaimId == DamagedResolution)
+            ? throw new InvalidDataException($"A verdict row of {thesis} does not read.")
+            : Task.FromResult(found);
+    }
+
+    /// <summary>The claim whose stored verdict does not read; those of the version's other claims do, one by one.</summary>
+    public QxId? DamagedResolution { get; set; }
+
+    public Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken)
+    {
+        ClaimResolution? found = Resolutions(thesis).FirstOrDefault(r => r.ClaimId == claimId);
+        return found is not null && claimId == DamagedResolution
+            ? throw new InvalidDataException($"The verdict row of claim {claimId} does not read.")
+            : Task.FromResult(found);
+    }
+
+    private IReadOnlyList<ClaimResolution> Resolutions(VersionRef thesis)
+    {
         if (FailReadingResolutions?.Invoke(thesis) == true)
         {
             throw new InvalidDataException($"A verdict row of {thesis} does not read.");
@@ -604,7 +623,7 @@ internal sealed class FakeThesisStore : IThesisStore
         lock (_gate)
         {
             HashSet<QxId> claims = _versions.TryGetValue(thesis, out (Thesis Thesis, ContentHash Hash) v) ? [.. v.Thesis.Claims.Select(c => c.Id)] : [];
-            return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. _resolutions.Values.Where(r => claims.Contains(r.ClaimId))]);
+            return [.. _resolutions.Values.Where(r => claims.Contains(r.ClaimId))];
         }
     }
 
