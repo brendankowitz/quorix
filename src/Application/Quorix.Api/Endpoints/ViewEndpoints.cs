@@ -57,6 +57,7 @@ internal static class ViewEndpoints
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status410Gone);
         Describe<LearningView>(views.MapMethods("/learnings/{id}", Methods, LearningAsync), "GetLearningView", "A learning page.");
+        Describe<LeaderboardsView>(views.MapMethods("/leaderboards", Methods, LeaderboardsAsync), "GetLeaderboardsView", "The leaderboards, as last computed.");
         return app;
     }
 
@@ -121,6 +122,9 @@ internal static class ViewEndpoints
 
     private static Task<IResult> LearningAsync(string id, IMediator mediator, CancellationToken cancellationToken) =>
         Lookup(id, i => new GetLearningView(i), mediator, cancellationToken);
+
+    private static Task<IResult> LeaderboardsAsync(IMediator mediator, CancellationToken cancellationToken) =>
+        SendAsync(mediator, new GetLeaderboardsView(), cancellationToken);
 
     private static Task<IResult> Lookup<TView>(string identifier, Func<string, IRequest<QxResult<TView>>> query, IMediator mediator, CancellationToken cancellationToken) =>
         IsIdentifier(identifier)

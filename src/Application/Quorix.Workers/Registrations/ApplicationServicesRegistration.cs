@@ -66,6 +66,8 @@ public static class ApplicationServicesRegistration
             builder.RegisterInstance(resolver).As<IMarketResolver>();
         }
 
+        // The catalog the API serves, whose liquidity tiers say which instruments the leaderboards job counts.
+        builder.RegisterInstance(DefaultMarketCatalog.Create()).IfNotRegistered(typeof(MarketCatalog));
         builder.Register(c => new MarketRegistry(c.Resolve<IEnumerable<IMarketResolver>>())).SingleInstance();
         builder.RegisterInstance(ResolutionOptionsFrom(configuration));
 
