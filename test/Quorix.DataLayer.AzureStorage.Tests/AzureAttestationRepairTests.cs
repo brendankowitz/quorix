@@ -164,6 +164,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("withdraw", "owners over the reports")]
     [InlineData("withdraw", "counts of no report")]
     [InlineData("withdraw", "owner unreadable")]
+    [InlineData("withdraw", "stance unknown")]
     [InlineData("withdraw", "decision unreadable", true)]
     [InlineData("withdraw", "tally unreadable")]
     [InlineData("withdraw", "counts unreadable")]
@@ -819,6 +820,8 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [Theory]
     [InlineData("source of the report")]
     [InlineData("source of a correction")]
+    [InlineData("stance no one can take")]
+    [InlineData("kind of source that does not exist")]
     [InlineData("type of a value")]
     [InlineData("report lost")]
     [InlineData("keys")]
@@ -846,6 +849,12 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
                 break;
             case "source of a correction":
                 await SpoilAsync(table, partition, $"{damaged}:c:1", "sr", null);
+                break;
+            case "stance no one can take":
+                await SpoilAsync(table, partition, damaged, "st", 99);
+                break;
+            case "kind of source that does not exist":
+                await SpoilAsync(table, partition, damaged, "sk", 99);
                 break;
             case "type of a value":
                 await SpoilAsync(table, partition, damaged, "ov", "one");
@@ -883,6 +892,8 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [Theory]
     [InlineData("stance", 1)]
     [InlineData("stance", 50)]
+    [InlineData("stance unknown", 1)]
+    [InlineData("stance unknown", 50)]
     [InlineData("owner", 1)]
     [InlineData("report lost", 1)]
     [InlineData("report lost", 50)]
@@ -912,14 +923,16 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(4, 0, 5, false), "the claim takes reports again");
     }
 
-    [Fact]
-    public async Task GivenAHistoryAndAStateThatDoNotRead_WhenTheClaimIsRecounted_ThenNoCountIsMadeUp()
+    [Theory]
+    [InlineData("stance", "owner unreadable")]
+    [InlineData("stance unknown", "stance unknown")]
+    public async Task GivenAHistoryAndAStateThatDoNotRead_WhenTheClaimIsRecounted_ThenNoCountIsMadeUp(string history, string state)
     {
         // Arrange
         AzureAttestationStore store = new(fixture.Tables);
         Attestation report = await ReportedAsync(store);
-        await SpoilHistoryAsync(report.ClaimId, report.AgentId, "stance");
-        await DamageAsync(report, "owner unreadable");
+        await SpoilHistoryAsync(report.ClaimId, report.AgentId, history);
+        await DamageAsync(report, state);
         List<TableEntity> before = await RowsAsync(report.ClaimId);
 
         // Act and assert
@@ -1255,7 +1268,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         }
         else
         {
-            await SpoilAsync(table, claim.ToString(), agent.ToString(), damage == "stance" ? "st" : "ow", null);
+            await SpoilAsync(table, claim.ToString(), agent.ToString(), damage.StartsWith("stance") ? "st" : "ow", damage == "stance unknown" ? 99 : null);
         }
     }
 
@@ -1421,6 +1434,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         {
             "stance wrong" => (state, "st", (int)AttestationStance.Dispute),
             "owner wrong" => (state, "ow", Samples.NewId().ToString()),
+            "stance unknown" => (state, "st", 99),
             "owner unreadable" => (state, "ow", "no owner"),
             "decision unreadable" => (state, "g", null),
             "tally over the reports" => (tally, "c", 4),

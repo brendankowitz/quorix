@@ -18,6 +18,9 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>Runs once just after the next first report is stored, before its writer hears of it.</summary>
     public Func<Task>? AfterNextAdd { get; set; }
 
+    /// <summary>Runs once just before the next decision on an attester is stored.</summary>
+    public Func<Task>? BeforeNextDecision { get; set; }
+
     /// <summary>Runs once just before the next claim is closed.</summary>
     public Func<Task>? BeforeNextClose { get; set; }
 
@@ -107,10 +110,12 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
         return await inner.TryWithdrawAsync(claimId, agentId, at, salt, cancellationToken);
     }
 
-    public Task<AttesterState?> DecideAsync(QxId claimId, QxId agentId, bool counted, long generation, CancellationToken cancellationToken)
+    public async Task<AttesterState?> DecideAsync(QxId claimId, QxId agentId, bool counted, long generation, CancellationToken cancellationToken)
     {
         ThrowIfDamaged(claimId);
-        return claimId == Undecidable ? Task.FromResult<AttesterState?>(null) : inner.DecideAsync(claimId, agentId, counted, generation, cancellationToken);
+        (Func<Task>? before, BeforeNextDecision) = (BeforeNextDecision, null);
+        await (before?.Invoke() ?? Task.CompletedTask);
+        return claimId == Undecidable ? null : await inner.DecideAsync(claimId, agentId, counted, generation, cancellationToken);
     }
 
     public async Task<bool> CloseAsync(QxId claimId, CancellationToken cancellationToken)

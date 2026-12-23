@@ -44,6 +44,14 @@ public sealed partial class AttestationLedger(
             (bool counted, long generation) = await standing.CountedAsync(agentId, filedUnder, cancellationToken);
             AttesterState? stored = await attestations.DecideAsync(claimId, agentId, counted, generation, cancellationToken);
 
+            // The report may have landed since, under an owner that is no longer the agent's: the decision then needs that
+            // owner's history too, whatever generation is stored.
+            if (stored?.OwnerId is { } filed && filed != filedUnder)
+            {
+                filedUnder = filed;
+                continue;
+            }
+
             // A later decision stored by someone else stands. The opposite one at this generation means a standing was
             // read while it changed, so it is read again.
             if (stored is not null && (stored.Generation > generation || stored.Counted == counted))

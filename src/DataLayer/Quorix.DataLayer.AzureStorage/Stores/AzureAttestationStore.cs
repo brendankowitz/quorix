@@ -677,8 +677,13 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         row["ra"] = Values.Ticks(r.RetrievedAt);
     }
 
+    // A number that is no value of the enum is damage: as a stance it would count for no side and be scored as a dispute.
+    private static TEnum Known<TEnum>(TableEntity row, string name)
+        where TEnum : struct, Enum =>
+        Values.Enum<TEnum>(row, name) is var value && Enum.IsDefined(value) ? value : throw Values.Malformed(row, name);
+
     private static AttestedReport ToReport(TableEntity row) => new(
-        Values.Enum<AttestationStance>(row, "st"),
+        Known<AttestationStance>(row, "st"),
         row.GetInt64("ov") is { } value ? new MetricValue(value) : null,
         row.GetBoolean("ob"),
         Values.Time(row, "oa"),
@@ -686,7 +691,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         row.GetInt64("rh") is { } high
             ? new AttestedRange(new MetricValue(high), new MetricValue(Values.Long(row, "rl")), Values.Time(row, "rf"), Values.Time(row, "rt"))
             : null,
-        Values.Enum<AttestationSourceKind>(row, "sk"),
+        Known<AttestationSourceKind>(row, "sk"),
         Values.String(row, "sr"),
         Values.Time(row, "ra"));
 
@@ -732,7 +737,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
     private static AttesterState ToState(TableEntity row) => new(
         Values.OptionalId(row, "ow"),
-        row.GetInt32("st") is { } stance ? (AttestationStance)stance : null,
+        row.ContainsKey("st") ? Known<AttestationStance>(row, "st") : null,
         Values.Bool(row, "c"),
         Values.Long(row, "g"),
         Values.Bool(row, "w"));
@@ -768,7 +773,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
                 : throw new InvalidDataException($"Attestation history {partition}/{agent} has no first report that reads, and no state that does.");
 
             // Both rows hold them in the same properties. Whether it was withdrawn shows by a row of its own, or by the state.
-            Reported Read(TableEntity row) => new(Values.Id(row, "ow"), Values.Enum<AttestationStance>(row, "st"), withdrawn);
+            Reported Read(TableEntity row) => new(Values.Id(row, "ow"), Known<AttestationStance>(row, "st"), withdrawn);
         }
     }
 
