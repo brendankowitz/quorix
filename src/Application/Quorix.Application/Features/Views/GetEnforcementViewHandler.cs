@@ -29,7 +29,8 @@ namespace Quorix.Application.Features.Views;
 /// step that week. A ban always shows its step and reason, because the spec makes a ban's reason code public; who
 /// decided it is withheld like the rest.</item>
 /// <item>An action first recorded after its own week ended (Monday, 00:00 UTC) keeps its details withheld for good, except the public ones
-/// of a ban, and counts toward no minimum and no tally: a reader who saw the week before knows which row is new.</item>
+/// of a ban, and counts toward no minimum and no tally: a reader who saw the week before knows which row is new. So does an
+/// action recorded in time whose row was added after the week had first shown others, as a later rebuild can do.</item>
 /// <item>No row says how its appeal went. What an appeal restores is public again at once, so the one row that changed
 /// would be known to be its author's. The appeals of a week and step are counted together instead.</item>
 /// <item>A row that is not shown leaves no trace: the page's length, its cursor and its validator depend only on the
@@ -212,6 +213,12 @@ public sealed partial class GetEnforcementViewHandler(
 
     private static bool IsBan(SanctionStep step) => step is SanctionStep.AgentBan or SanctionStep.OwnerBan;
 
+    /// <summary>What was read of one week.</summary>
+    /// <param name="Rows">Its first rows, without the ones that wait for this week to end or that joined after <paramref name="FirstClosing"/>: those count for nothing, so none is looked up to count.</param>
+    /// <param name="Complete">Whether all its rows were read: a damaged row may be of any step.</param>
+    /// <param name="FirstClosing">The week whose end first showed any of its rows, whatever their step.</param>
+    private sealed record WeekRows(IReadOnlyList<EnforcementListEntry> Rows, bool Complete, DateTimeOffset FirstClosing);
+
     /// <summary>One request's reads: a week, a subject's history and a count are each read once however many rows need them.</summary>
     private sealed class PageRead(
         IEnforcementListStore list,
@@ -221,7 +228,7 @@ public sealed partial class GetEnforcementViewHandler(
         CancellationToken cancellationToken)
     {
         private readonly Dictionary<NodeRef, IReadOnlyList<RecordedEnforcementAction>?> _histories = [];
-        private readonly Dictionary<DateTimeOffset, (IReadOnlyList<EnforcementListEntry> Rows, bool Complete)> _weeks = [];
+        private readonly Dictionary<DateTimeOffset, WeekRows> _weeks = [];
         private readonly Dictionary<(DateTimeOffset Week, SanctionStep Step), bool> _enoughOwners = [];
         private readonly List<(DateTimeOffset Week, SanctionStep Step)> _shown = [];
         private readonly HashSet<string> _reported = [];
@@ -247,7 +254,7 @@ public sealed partial class GetEnforcementViewHandler(
 
             DateTimeOffset week = EnforcementListOrder.WeekOf(entry.ListingId.Timestamp);
             string weekOf = Day(week);
-            bool withheld = IsLate(recorded) || !await EnoughOwnersAsync(week, original.Step);
+            bool withheld = await IsLateAsync(entry, recorded) || !await EnoughOwnersAsync(week, original.Step);
             if (withheld && !IsBan(original.Step))
             {
                 return new EnforcementListItem(weekOf, Withheld: true, null, null, null, null);
@@ -281,15 +288,14 @@ public sealed partial class GetEnforcementViewHandler(
         // Null rather than a part: a count that leaves actions out would be read as one of all of them.
         private async Task<EnforcementAppealCounts?> CountAppealsAsync(DateTimeOffset week, SanctionStep step)
         {
-            (IReadOnlyList<EnforcementListEntry> rows, bool complete) = await WeekAsync(week);
-            if (!complete)
+            WeekRows read = await WeekAsync(week);
+            if (!read.Complete)
             {
                 return null;
             }
 
             EnforcementAppealCounts counts = new(0, 0, 0, 0, 0);
-            DateTimeOffset? shownWith = null;
-            foreach (EnforcementListEntry entry in rows.Where(r => r.Step == step))
+            foreach (EnforcementListEntry entry in read.Rows.Where(r => r.Step == step))
             {
                 if (!MayCount(entry.Subject) || await HistoryAsync(entry.Subject) is not { } history)
                 {
@@ -297,11 +303,9 @@ public sealed partial class GetEnforcementViewHandler(
                 }
 
                 // A readable history without the action means that it was never recorded, so the ledger does not list it.
-                if (await OriginalAsync(entry) is { Action: { } original } recorded && !IsLate(recorded))
+                if (await OriginalAsync(entry) is { Action: { } original } recorded && !await IsLateAsync(entry, recorded))
                 {
-                    // A row that joined rows already shown is known to be the new one, and the change of the counts would tell its appeal.
-                    DateTimeOffset closing = ClosingWeekOf(entry);
-                    if ((shownWith ??= closing) != closing || WithAppealOf(counts, original, Settled(history, original)) is not { } more)
+                    if (WithAppealOf(counts, original, Settled(history, original)) is not { } more)
                     {
                         return null;
                     }
@@ -314,11 +318,8 @@ public sealed partial class GetEnforcementViewHandler(
         }
 
         // The week whose end first showed the row: its own, or the later one in which it was listed.
-        private static DateTimeOffset ClosingWeekOf(EnforcementListEntry entry)
-        {
-            DateTimeOffset own = EnforcementListOrder.WeekOf(entry.ListingId.Timestamp);
-            return entry.ListedAt is { } listedAt && EnforcementListOrder.WeekOf(listedAt) is var listed && listed > own ? listed : own;
-        }
+        private static DateTimeOffset ClosingWeekOf(DateTimeOffset own, DateTimeOffset? listedAt) =>
+            listedAt is { } at && EnforcementListOrder.WeekOf(at) is var listed && listed > own ? listed : own;
 
         // False once the reads made only to count are used up.
         private bool MayCount(NodeRef subject) => _histories.ContainsKey(subject) || _countingReads++ < MaxCountingReads;
@@ -346,10 +347,15 @@ public sealed partial class GetEnforcementViewHandler(
         }
 
         // First recorded after its own week ended, so the week first showed without it, also when it was recorded in the
-        // ten minutes before that: HistoryAsync draws the same line, without SettleTime. By the time the action was recorded, not
-        // the time its row was listed: a row that the rebuild adds for an action recorded in time shows like any other.
-        private static bool IsLate(RecordedEnforcementAction original) =>
-            EnforcementListOrder.WeekOf(original.RecordedAt) > EnforcementListOrder.WeekOf(original.Action.StartsAt);
+        // ten minutes before that: HistoryAsync draws the same line, without SettleTime. Or listed after the week had shown
+        // other rows. Either way a reader knows that the row is new, and may know from its text whose it is. A week without
+        // rows that a rebuild fills before one Monday first shows then, so none of its rows is late for that.
+        private async Task<bool> IsLateAsync(EnforcementListEntry entry, RecordedEnforcementAction original)
+        {
+            DateTimeOffset week = EnforcementListOrder.WeekOf(entry.ListingId.Timestamp);
+            return EnforcementListOrder.WeekOf(original.RecordedAt) > week
+                || ClosingWeekOf(week, entry.ListedAt) > (await WeekAsync(week)).FirstClosing;
+        }
 
         // Without what was recorded this week: the time in an action's ID can be older, when a failed call was completed
         // now. Null when the history cannot be read as one: every action of that subject is then left out.
@@ -402,7 +408,7 @@ public sealed partial class GetEnforcementViewHandler(
                 }
 
                 // A sanction that failed half way leaves a row without an action. It must not vouch for others, nor may a late one.
-                if (await OriginalAsync(entry) is { } recorded && !IsLate(recorded) && owners.Add(owner) && owners.Count == MinOwners)
+                if (await OriginalAsync(entry) is { } recorded && !await IsLateAsync(entry, recorded) && owners.Add(owner) && owners.Count == MinOwners)
                 {
                     return true;
                 }
@@ -411,11 +417,9 @@ public sealed partial class GetEnforcementViewHandler(
             return false;
         }
 
-        // The week's first rows, without the ones that wait for this week to end, and whether they are all of them: a damaged row
-        // may be of any step.
-        private async Task<(IReadOnlyList<EnforcementListEntry> Rows, bool Complete)> WeekAsync(DateTimeOffset week)
+        private async Task<WeekRows> WeekAsync(DateTimeOffset week)
         {
-            if (_weeks.TryGetValue(week, out (IReadOnlyList<EnforcementListEntry> Rows, bool Complete) known))
+            if (_weeks.TryGetValue(week, out WeekRows? known))
             {
                 return known;
             }
@@ -423,12 +427,18 @@ public sealed partial class GetEnforcementViewHandler(
             List<EnforcementListEntry> rows = [];
             bool full = false;
             bool damaged = false;
+            DateTimeOffset? first = null;
             string? token = null;
             for (int reads = 0; reads < MaxWeekReads; reads++)
             {
                 Page<StoredEnforcementListEntry> page = await list.ListAsync(week, week.AddDays(7), MaxWeekRows, token, cancellationToken);
                 foreach (StoredEnforcementListEntry row in page.Items)
                 {
+                    if (row.ListedAt < thisWeek && ClosingWeekOf(week, row.ListedAt) is var closing && !(closing >= first))
+                    {
+                        first = closing;
+                    }
+
                     if (row.Entry is null)
                     {
                         ReportUnreadable(row);
@@ -455,7 +465,10 @@ public sealed partial class GetEnforcementViewHandler(
                 }
             }
 
-            (IReadOnlyList<EnforcementListEntry>, bool) read = (rows, token is null && !full && !damaged);
+            // A row that was not read may have shown first, so then only a row listed in the week itself is sure not to be new.
+            bool all = token is null && !full;
+            DateTimeOffset firstClosing = all ? first ?? week : week;
+            WeekRows read = new([.. rows.Where(r => ClosingWeekOf(week, r.ListedAt) <= firstClosing)], all && !damaged, firstClosing);
             _weeks.Add(week, read);
             return read;
         }

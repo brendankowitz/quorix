@@ -17,6 +17,15 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>Dates each action when it is first recorded.</summary>
     public TimeProvider Clock { get; set; } = TimeProvider.System;
 
+    /// <summary>Says that a recorded action was first recorded at another time.</summary>
+    public void DateRecord(QxId actionId, DateTimeOffset at)
+    {
+        lock (_gate)
+        {
+            _recordedAt[actionId] = at;
+        }
+    }
+
     public IReadOnlyList<EnforcementAction> All { get { lock (_gate) { return [.. _actions]; } } }
 
     /// <summary>How many listing reads named each subject.</summary>

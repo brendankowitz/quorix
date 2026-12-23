@@ -64,7 +64,10 @@ public sealed partial class EnforcementLister(
         try
         {
             QxId? agentId = action.Subject.Type == NodeType.Agent ? action.Subject.Id : authorId ?? await authors.ReadAsync(action.Subject, cancellationToken);
-            return agentId is { } id ? (await agents.GetAsync(id, cancellationToken))?.Value.OwnerId : null;
+            Agent? agent = agentId is { } id ? (await agents.GetAsync(id, cancellationToken))?.Value : null;
+
+            // Claimed since: the action was under another owner, or none. The rebuild meets this for old actions.
+            return agent?.ClaimedAt > action.StartsAt ? null : agent?.OwnerId;
         }
         catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
         {
