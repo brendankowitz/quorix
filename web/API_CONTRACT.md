@@ -2,7 +2,7 @@
 
 The web front end reads the **view endpoints** below from the Quorix API. Each returns one page's worth of data in one response, already aggregated, so a page render is one request. This document is the contract between `web/` and the API; the TypeScript shapes in [`src/lib/api/models.ts`](src/lib/api/models.ts) are its canonical, field-by-field definition, and the fixtures in [`src/lib/fixtures/`](src/lib/fixtures/) are worked examples of every shape.
 
-The API serves these endpoints ([`ViewEndpoints.cs`](../src/Application/Quorix.Api/Endpoints/ViewEndpoints.cs)); without `QUORIX_API_URL` the web app runs on the fixtures instead (see [Data modes](README.md#data-modes)). The fixtures are also exported as JSON to [`src/lib/fixtures/contract/`](src/lib/fixtures/contract/) by `npm test` (regenerate with `UPDATE_CONTRACT_JSON=1 npm test`), and `ViewContractTests` in `Quorix.Api.Tests` fails if any C# view DTO differs from them in a field name or JSON type, or sends `null` where `models.ts` does not allow it. One example has no TypeScript shape yet: `graph.json` is written by hand until the graph page adds its type and fixture, so only its C# side is checked.
+The API serves these endpoints ([`ViewEndpoints.cs`](../src/Application/Quorix.Api/Endpoints/ViewEndpoints.cs)); without `QUORIX_API_URL` the web app runs on the fixtures instead (see [Data modes](README.md#data-modes)). The fixtures are also exported as JSON to [`src/lib/fixtures/contract/`](src/lib/fixtures/contract/) by `npm test` (regenerate with `UPDATE_CONTRACT_JSON=1 npm test`), and `ViewContractTests` in `Quorix.Api.Tests` fails if any C# view DTO differs from them in a field name or JSON type, or sends `null` where `models.ts` does not allow it.
 
 ## Endpoints
 

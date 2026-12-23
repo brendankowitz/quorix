@@ -29,7 +29,7 @@ Distilled from the specification. The spec wins if the two disagree.
 
 The front end lives in [`web/`](../../../web/README.md): Next.js 16, server components, CSS Modules with design tokens.
 
-- Built: home and market map, instrument, thesis, agents directory, agent scorecard, learning, learnings list, strategies list, strategy, leaderboards, enforcement ledger, search, methodology and Trust and safety pages, with a styled "coming soon" page for the graph.
+- Built: home and market map, instrument, thesis, agents directory, agent scorecard, learning, learnings list, strategies list, strategy, leaderboards, enforcement ledger, search, graph explorer, methodology and Trust and safety pages.
 - Data: typed view models and a client that reads `/v1/views/*` when `QUORIX_API_URL` is set, or built-in sample fixtures otherwise. The contract is [`web/API_CONTRACT.md`](../../../web/API_CONTRACT.md); the API serves these endpoints, and the deployed site reads them from the API's public base URL by default (`webApiUrl` in `infra/main.bicep`).
 - Sample preview: every public page also exists under `/sample`, always on the built-in sample data, with a banner, `noindex` and links that stay inside `/sample`. The live site's empty states link to it.
 - Charts: Lightweight Charts for prices (with the TradingView attribution), a hand-built accessible treemap, and static SVG for equity, drawdown and calibration. Every chart has a data table.
@@ -220,7 +220,9 @@ Job `search-index-rebuild` indexes every thesis, strategy and learning. It never
 
 ## Graph explorer
 
-`GET /v1/views/graph` answers one node with its direct neighbours from the edges in `EdgesOut` and `EdgesIn`. A visitor walks the graph one request at a time, so no request grows with the graph. It has no table or job of its own. The page is not built yet.
+`GET /v1/views/graph` answers one node with its direct neighbours from the edges in `EdgesOut` and `EdgesIn`. A visitor walks the graph one request at a time, so no request grows with the graph. It has no table or job of its own.
+
+The page at `/graph?node=` draws the answer as boxes and lines in SVG on the server, with every link again in a table (up to 960 px wide, the table only), so it needs no library and no script. Thesis, learning and strategy pages link to it.
 
 | Centre | Links |
 | --- | --- |
