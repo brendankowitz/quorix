@@ -1777,6 +1777,86 @@ public sealed class AttestTests
         (await s.Host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
     }
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(30, false)]
+    [InlineData(30, true)]
+    public async Task GivenAnAttesterWithADamagedThesisOfItsOwn_WhenItIsBanned_ThenItsReportsStopCountingAndTheWalkStaysOwed(int more, bool unlistable)
+    {
+        // Arrange: an attester that also wrote theses, the first of its list with a verdict that does not read.
+        CapturingLogger<RecomputeVisibilityHandler> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<RecomputeVisibilityHandler>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        AttestationScenario own = await AttestationScenario.CreateAsync(host: host);
+        QxId agent = own.Thesis.AgentId;
+        (await s.AttestAsync(agent)).IsSuccess.ShouldBeTrue();
+        for (int i = 0; i < more; i++)
+        {
+            await host.Theses.PublishAsync(own.Thesis with { Id = TestHost.NewId(), Claims = [own.Claim with { Id = TestHost.NewId() }] }, ContentHash.Of("{}"u8), Ct);
+        }
+
+        Thesis first = (await host.Theses.ListByAgentAsync(agent, 1, null, Ct)).Items.Single().Item;
+        await host.Theses.TryRecordResolutionAsync(own.Resolution(Verdict.Supported, 71.25m) with { Thesis = first.Ref, ClaimId = first.Claims[0].Id }, Ct);
+        await host.DrainVisibilityAsync();
+        AttestationCounts before = await s.CountsAsync();
+        host.Theses.DamagedResolution = unlistable ? null : first.Claims[0].Id;
+        host.Theses.UnlistableAuthor = unlistable ? agent : null;
+
+        // Act
+        await host.ApplySanctionAsync(Ban(NodeType.Agent, agent));
+        await host.DrainVisibilityAsync();
+        AttestationCounts banned = await s.CountsAsync();
+        PendingVisibility[] owed = [.. await OwedAsync()];
+        host.Theses.DamagedResolution = host.Theses.UnlistableAuthor = null;
+        await s.SweepAsync();
+
+        // Assert
+        (before, banned).ShouldBe((new AttestationCounts(1, 0, 1, false), new AttestationCounts(0, 0, 1, false)));
+        owed.ShouldNotBeEmpty();
+        logger.Entries.Single(e => e.EventId.Id is 3101 or 3102).Message.ShouldNotContain("Private");
+        (await OwedAsync()).ShouldBeEmpty();
+
+        async Task<IEnumerable<PendingVisibility>> OwedAsync() =>
+            (await host.VisibilityOutbox.ListAsync(100, null, Ct)).Items.Where(p => p.Mark.Subject == new NodeRef(NodeType.Agent, agent));
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(3)]
+    public async Task GivenAVerdictThatCannotBeCounted_WhenRebuiltInRunsOfAnySize_ThenItsAttestersAreDecidedButNoneIsScored(int maxItems)
+    {
+        // Arrange: seven attesters, more than one small run goes through.
+        FailingTrackRecordStore? records = null;
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        TestHost host = new(b =>
+        {
+            b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>();
+            b.RegisterInstance(new RebuildLimits(maxItems, 500, 1_000));
+            b.RegisterDecorator<ITrackRecordStore>((_, _, inner) => records ??= new FailingTrackRecordStore(inner));
+        });
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        List<QxId> agents = await AttestersAsync(s, 7);
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await host.DrainVisibilityAsync();
+        records!.Claim = s.Claim.Id;
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        bool finished = false;
+        int runs = 0;
+        for (; runs < 50 && !finished; runs++)
+        {
+            finished = (await host.SendAsync(new RebuildAggregates())).Value.Finished;
+        }
+
+        // Assert
+        finished.ShouldBeTrue();
+        (runs > 1).ShouldBe(maxItems == 3);
+        (await UnscoredAsync(host, agents)).Count.ShouldBe(7);
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(7, 0, 7, true));
+        logger.Entries.Last(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled");
+    }
+
     [Fact]
     public async Task GivenAVerdictThatDoesNotRead_WhenScoredOrRebuilt_ThenOnlyItsClaimIsLeftOut()
     {

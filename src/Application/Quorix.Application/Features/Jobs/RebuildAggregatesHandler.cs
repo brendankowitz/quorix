@@ -283,8 +283,9 @@ public sealed partial class RebuildAggregatesHandler(
                 continue;
             }
 
-            // Read again when a run resumes inside the version, and one by one: a verdict that does not read, or cannot be
-            // counted, is contained to its claim, whose attesters are then decided but not scored.
+            // Read and counted again when a run resumes inside the version, which changes nothing that was counted, and one by
+            // one: a verdict that does not read, or cannot be counted, is contained to its claim, whose attesters are then
+            // decided but not scored, also by the runs after the one that first failed.
             Dictionary<QxId, ClaimResolution?> verdicts = [];
             foreach (Claim claim in version.Claims)
             {
@@ -293,11 +294,8 @@ public sealed partial class RebuildAggregatesHandler(
                 {
                     if (await theses.GetResolutionAsync(version.Ref, claim.Id, cancellationToken) is { } verdict)
                     {
+                        await recorder.ApplyCountsAsync(verdict, cancellationToken);
                         verdicts[claim.Id] = verdict;
-                        if (at.Step == VerdictsStep)
-                        {
-                            await recorder.ApplyCountsAsync(verdict, cancellationToken);
-                        }
                     }
                 }
                 catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
