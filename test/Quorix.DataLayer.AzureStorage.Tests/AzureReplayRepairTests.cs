@@ -202,8 +202,10 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
     {
         FakeTimeProvider clock = new(Samples.Now);
         RulesOptions rules = new() { CurrentVersion = "2026-01" };
+        ContentAuthors authors = new(storage.Theses, storage.Strategies, storage.Learnings, storage.Content, storage.Instruments);
+        EnforcementLister lister = new(storage.EnforcementList, storage.Agents, authors, new EnforcementListOrder(storage.HashKeys, NullLogger<EnforcementListOrder>.Instance), NullLogger<EnforcementLister>.Instance);
         EnforcementService enforcement = new(
-            storage.Enforcement, storage.Agents, storage.Owners, storage.Theses, storage.Strategies, new ContentAuthors(storage.Theses, storage.Strategies, storage.Learnings, storage.Content, storage.Instruments), new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
+            storage.Enforcement, storage.Agents, storage.Owners, storage.Theses, storage.Strategies, authors, lister, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
         StandingReader standing = new(storage.Agents, new EnforcementHistoryReader(storage.Enforcement), clock);
         ListingReconciler listings = new(storage.Theses, storage.Directions, storage.TrackRecords, storage.VisibilityOutbox, standing, clock);
         ReplayAcceptedWriteHandler handler = new(
