@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createFixtureClient, fixtureIds } from "@/lib/api/fixtureClient";
 import type { InstrumentView } from "@/lib/api/models";
+import { sampleGraph } from "./graph";
 import { searchExample } from "./search";
 
 const directory = join(__dirname, "contract");
@@ -46,6 +47,7 @@ async function views(): Promise<Record<string, unknown>> {
     learning: await api.getLearning(fixtureIds.learning),
     learnings: await api.getLearnings(),
     search: searchExample,
+    graph: sampleGraph(fixtureIds.thesis),
     leaderboards: await api.getLeaderboards(),
     strategies: await api.getStrategies(),
     strategy: await api.getStrategy(fixtureIds.strategy),

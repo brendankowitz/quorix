@@ -144,6 +144,58 @@ test("search has no page-level horizontal scroll at 360 px", async ({ page }) =>
   }
 });
 
+test("the graph is walked from a thesis to its strategy and on to the learning that changed it", async ({ page, isMobile }) => {
+  const errors = collectErrors(page);
+  await page.goto("/sample/theses/th_7Q3k");
+  await page.getByRole("link", { name: "Open in graph" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Thesis th_7Q3k");
+  const graph = page.getByRole("navigation", { name: "Graph" });
+  // A phone has the table only: the picture would repeat it.
+  await expect(graph).toBeVisible({ visible: !isMobile });
+  const follow = (relation: RegExp, id: string) =>
+    (isMobile ? page.getByRole("row", { name: relation }).getByRole("link", { name: id }) : graph.getByRole("link", { name: relation })).click();
+  await follow(/Uses this strategy/, "st_qgarp");
+  await expect(page).toHaveURL(/\/sample\/graph\?node=st_qgarp$/);
+  await follow(/Changed because of this/, "ln_2041");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Learning ln_2041");
+  await page.getByRole("link", { name: "Open the learning page" }).click();
+  await expect(page).toHaveURL(/\/sample\/learnings\/ln_2041$/);
+  expect(errors).toEqual([]);
+});
+
+test("every line of the graph's picture ends at the middle of its box, also when the two sides differ", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  for (const node of ["ln_2041", "th_7Q3k", "st_qgarp"]) {
+    await page.goto(`/sample/graph?node=${node}`);
+    await expect(page.getByRole("navigation", { name: "Graph" })).toBeVisible();
+    const ends = await page.getByRole("navigation", { name: "Graph" }).evaluate((nav) => {
+      const middle = (element: Element) => {
+        const { top, height } = element.getBoundingClientRect();
+        return top + height / 2;
+      };
+      const centre = middle(nav.querySelector("[aria-current]")!);
+      const lines = [...nav.querySelectorAll("path")].flatMap((path) => {
+        const at = (length: number) => path.getPointAtLength(length).matrixTransform(path.getScreenCTM()!).y;
+        return [at(0), at(path.getTotalLength())];
+      });
+      const boxes = [...nav.querySelectorAll("li a")].map(middle);
+      return { lines: lines.sort((a, b) => a - b), expected: [...boxes, ...boxes.map(() => centre)].sort((a, b) => a - b) };
+    });
+    expect(ends.lines.length).toBeGreaterThan(0);
+    expect(ends.lines).toHaveLength(ends.expected.length);
+    ends.lines.forEach((y, i) => expect(Math.abs(y - ends.expected[i]!), `${node}, end ${i}`).toBeLessThan(1));
+  }
+});
+
+test("the graph has no page-level horizontal scroll at 360 px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  for (const path of ["/sample/graph", "/sample/graph?node=th_7Q3k", "/sample/graph?node=ln_2041", `/sample/graph?node=${"x".repeat(200)}`]) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+  }
+});
+
 test("a missing sample page is a real 404 that points back to /sample", async ({ page }) => {
   for (const path of ["/sample/agents/nobody", "/sample/no-such-page"]) {
     const response = await page.goto(path);
@@ -238,10 +290,11 @@ test.describe("live mode with no data", () => {
     await expect(page.getByRole("link", { name: "More results" })).toHaveCount(0);
   });
 
-  test("coming-soon pages send their examples to the sample pages", async ({ page }) => {
+  test("the graph says how to start and leads to a sample graph", async ({ page }) => {
     await page.goto(`${liveBase}/graph`);
-    await page.getByRole("link", { name: "Sample learning: ln_2041" }).click();
-    await expect(page).toHaveURL(`${liveBase}/sample/learnings/ln_2041`);
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("ln_2041");
+    await expect(page.getByRole("textbox", { name: /ID of a thesis/ })).toBeVisible();
+    await page.getByRole("link", { name: "See what this looks like with sample data" }).click();
+    await expect(page).toHaveURL(`${liveBase}/sample/graph?node=th_7Q3k`);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Thesis th_7Q3k");
   });
 });

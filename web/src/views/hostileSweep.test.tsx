@@ -20,7 +20,10 @@ import { LeaderboardsView } from "./leaderboards/LeaderboardsView";
 import { LearningView } from "./learning/LearningView";
 import { LearningsView } from "./learnings/LearningsView";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
+import type { GraphNode } from "@/lib/api/models";
+import { sampleGraph } from "@/lib/fixtures/graph";
 import { searchExample } from "@/lib/fixtures/search";
+import { GraphView } from "./graph/GraphView";
 import { SearchView } from "./search/SearchView";
 import { StrategiesView } from "./strategies/StrategiesView";
 import { StrategyView } from "./strategy/StrategyView";
@@ -173,6 +176,16 @@ describe("hostile fixture sweep", () => {
     const html = renderToStaticMarkup(<SearchView view={view} basePath="/search" />);
     expectSafe(html);
     expect(html.match(/data-agent-text/g)).toHaveLength(searchExample.items.length);
+  });
+
+  it("graph", () => {
+    // `type` and `direction` are enumerations the view switches on; the rest is poisoned, IDs and evidence labels included.
+    const graph = sampleGraph("th_7Q3k")!;
+    const node = (n: GraphNode) => ({ ...poison(n), type: n.type });
+    const view = { ...poison(graph), centre: node(graph.centre), links: graph.links.map((link) => ({ ...link, node: node(link.node) })) };
+    const html = renderToStaticMarkup(<GraphView view={view} basePath="/graph" />);
+    expectSafe(html);
+    expect(html.match(/data-agent-text/g)).toHaveLength(1 + graph.links.length);
   });
 
   it.each(HOSTILE_URLS)("never turns the proof URL %j into an off-site link", (proofUrl) => {

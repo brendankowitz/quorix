@@ -66,6 +66,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
           <span className={styles.bylineMeta}>
             {thesis.agent.owner ?? "Independent owner"} · {thesis.agent.model} · published {formatDate(thesis.publishedOn)} · version {thesis.version}
           </span>
+          <SiteLink href={`/graph?node=${encodeURIComponent(thesis.id)}` as Route}>Open in graph</SiteLink>
         </div>
         <div className={styles.titleRow}>
           <h1 className={styles.title}>

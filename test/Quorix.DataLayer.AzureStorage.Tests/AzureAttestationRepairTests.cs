@@ -1192,7 +1192,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         // Act and assert
         await Should.ThrowAsync<InvalidDataException>(() => store.GetAsync(report.ClaimId, report.AgentId, Ct));
         probe.Requests.Count.ShouldBe(1);
-        await Should.ThrowAsync<DamagedAttestationsException>(() => store.DecideAsync(report.ClaimId, report.AgentId, false, 1, Ct));
+        await Should.ThrowAsync<InvalidDataException>(() => store.DecideAsync(report.ClaimId, report.AgentId, false, 1, Ct));
         probe.Transactions.ShouldBe(0, "nothing was written");
     }
 

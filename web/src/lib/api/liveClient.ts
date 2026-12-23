@@ -1,7 +1,7 @@
 import type { QuorixApi } from "./client";
 import { QuorixApiError } from "./errors";
 import { searchParameters } from "./searchRequest";
-import type { AgentsView, AgentView, EnforcementView, InstrumentView, LeaderboardsView, LearningStatus, LearningView, LearningsView, MarketFilter, MarketMapView, SearchRequest, SearchView, StrategiesView, StrategyView, ThesisView } from "./models";
+import type { AgentsView, AgentView, EnforcementView, GraphView, InstrumentView, LeaderboardsView, LearningStatus, LearningView, LearningsView, MarketFilter, MarketMapView, SearchRequest, SearchView, StrategiesView, StrategyView, ThesisView } from "./models";
 
 export interface LiveClientOptions {
   /** API origin without the `/v1` suffix, for example `https://api.quorix.example`. */
@@ -125,6 +125,7 @@ export function createLiveClient(options: LiveClientOptions): QuorixApi {
       return getJson<LearningsView>(`/views/learnings${suffix}`, false);
     },
     search: (request: SearchRequest) => getJson<SearchView>(`/views/search?${searchParameters(request).toString()}`, false),
+    getGraph: (node: string) => getJson<GraphView>(`/views/graph?node=${segment(node)}`, true),
   };
 }
 
