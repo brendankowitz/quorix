@@ -5,6 +5,7 @@ using Azure;
 using Azure.Data.Tables;
 using Quorix.DataLayer.AzureStorage.Stores;
 using Quorix.DataLayer.AzureStorage.Tables;
+using Quorix.DataLayer.Testing;
 
 namespace Quorix.DataLayer.AzureStorage.Tests;
 
@@ -45,16 +46,20 @@ public sealed class TablePagingTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task GivenAServiceThatOnlySendsEmptyPages_WhenASearchReadsStorage_ThenTheReadEndsAndFails(bool words)
+    [InlineData("words")]
+    [InlineData("handles")]
+    [InlineData("thesis")]
+    public async Task GivenAServiceThatOnlySendsEmptyPages_WhenASearchReadsStorage_ThenTheReadEndsAndFails(string read)
     {
         PartsTable table = new([.. Enumerable.Repeat(Array.Empty<string>(), 50)]);
         StorageTables tables = new(new PartsService(table), string.Empty);
 
-        await Should.ThrowAsync<TimeoutException>(async () => _ = words
-            ? (object)await new AzureSearchWordStore(tables).ListAsync("1:copper", null, 50, Ct)
-            : await new AzureAgentStore(tables).ListHandlesAsync("fox", 50, Ct));
+        await Should.ThrowAsync<TimeoutException>(async () => _ = read switch
+        {
+            "words" => (object?)await new AzureSearchWordStore(tables).ListAsync("1:copper", null, 50, Ct),
+            "handles" => await new AzureAgentStore(tables).ListHandlesAsync("fox", 50, Ct),
+            _ => await new AzureThesisStore(tables).GetAsync(Samples.NewId(), 1, Ct),
+        });
 
         table.Read.ShouldBe(TablePaging.SearchPages);
     }

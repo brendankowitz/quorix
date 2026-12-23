@@ -72,6 +72,13 @@ public sealed class InstrumentDirectory(MarketCatalog catalog)
     };
 
     /// <summary>
+    /// An instrument's asset class. One the catalog does not list has that of the others it lists on the same market, and
+    /// on a market of which it lists none it counts as equity: then only the venue is known, which decides the group of a stock.
+    /// </summary>
+    public AssetClass AssetClassOf(InstrumentRef instrument) =>
+        (Find(instrument) ?? catalog.Instruments.FirstOrDefault(i => i.Ref.Market == instrument.Market))?.AssetClass ?? AssetClass.Equity;
+
+    /// <summary>
     /// The context an instrument sits in on its own: its market tag (when the vocabulary has one for its
     /// group) and its asset-class tag, every other dimension "any". Prior art uses it when the caller gives
     /// no context of its own, so a bare instrument still finds the learnings adopted for its market.

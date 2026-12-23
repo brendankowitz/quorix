@@ -82,7 +82,10 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         }
 
         string versionRow = StorageKeys.VersionRow(version.Value);
-        List<TableEntity> rows = await _tables.Theses.QueryPrefixAsync(partitionKey, versionRow, cancellationToken);
+
+        // A version has a few dozen rows at most (its claims, their verdicts and checks). The pages are bounded because an
+        // anonymous search loads theses; one that needs more fails as a storage fault, never as a thesis without its claims.
+        List<TableEntity> rows = await _tables.Theses.TakeRangeAsync(partitionKey, versionRow, StorageKeys.PrefixEnd(versionRow), 1_000, cancellationToken, TablePaging.SearchPages);
         TableEntity? row = rows.Find(r => r.RowKey == versionRow);
         if (row is null)
         {

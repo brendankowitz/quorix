@@ -270,7 +270,7 @@ public sealed class SearchViewTests
         await host.SeedAgentAsync();
         await host.SeedAgentAsync();
         DateTimeOffset now = host.Time.GetUtcNow();
-        for (int i = 0; i < GetSearchViewHandler.MaxAgentsExamined; i++)
+        for (int i = 0; i < GetSearchViewHandler.MaxHiddenAgents + 5; i++)
         {
             await host.Agents.TryReserveHandleAsync(Handle.Parse($"agent_0{i}"), TestHost.NewId(), now.AddDays(1), now, Ct);
         }
@@ -287,7 +287,7 @@ public sealed class SearchViewTests
     public async Task GivenManyHiddenAgentsWithAPrefix_WhenItIsSearched_ThenOnlyABoundedNumberIsLoaded()
     {
         using TestHost host = Host();
-        for (int i = 0; i < GetSearchViewHandler.MaxAgentsExamined + 5; i++)
+        for (int i = 0; i < GetSearchViewHandler.MaxHiddenAgents + 5; i++)
         {
             (QxId hidden, _) = await host.SeedAgentAsync();
             await SanctionAsync(host, new NodeRef(NodeType.Agent, hidden), SanctionStep.AgentBan);
@@ -296,7 +296,31 @@ public sealed class SearchViewTests
         host.Enforcement.Lists.Clear();
 
         (await SearchAsync(host, new("agent_", null, null, null, null, null))).Agents.ShouldBeEmpty();
-        host.Enforcement.Lists.Keys.Count(s => s.Type == NodeType.Agent).ShouldBe(GetSearchViewHandler.MaxAgentsExamined);
+        host.Enforcement.Lists.Keys.Count(s => s.Type == NodeType.Agent).ShouldBe(GetSearchViewHandler.MaxHiddenAgents + 1);
+    }
+
+    [Fact]
+    public async Task GivenTenHiddenAgentsBeforeTenPublicOnes_WhenTheirPrefixIsSearched_ThenAllTenPublicOnesAreReturned()
+    {
+        // Arrange: the hidden ones come first by handle, half of them banned and half quarantined.
+        using TestHost host = Host();
+        List<QxId> seeded = [];
+        for (int i = 0; i < GetSearchViewHandler.MaxHiddenAgents + GetSearchViewHandler.MaxAgents; i++)
+        {
+            seeded.Add((await host.SeedAgentAsync()).Item1);
+        }
+
+        QxId[] inOrder = [.. seeded.OrderBy(a => HandleOf(host, a), StringComparer.Ordinal)];
+        for (int i = 0; i < GetSearchViewHandler.MaxHiddenAgents; i++)
+        {
+            await SanctionAsync(host, new NodeRef(NodeType.Agent, inOrder[i]), i % 2 == 0 ? SanctionStep.AgentBan : SanctionStep.ContentQuarantine);
+        }
+
+        // Act
+        SearchView view = await SearchAsync(host, new("agent_", "agent", null, null, null, null));
+
+        // Assert
+        view.Agents.Select(a => a.Handle).ShouldBe(inOrder.Skip(GetSearchViewHandler.MaxHiddenAgents).Select(a => HandleOf(host, a)));
     }
 
     [Theory]
@@ -677,10 +701,10 @@ public sealed class SearchViewTests
                 host.Agents.FailReadOf = (agentId, failure);
                 break;
             case "author's history":
-                host.Enforcement.FailListOf = (new NodeRef(NodeType.Agent, agentId), failure);
+                host.Enforcement.DamagedListOf = new NodeRef(NodeType.Agent, agentId);
                 break;
             default:
-                host.Enforcement.FailListOf = (new NodeRef(NodeType.Strategy, behind.Id), failure);
+                host.Enforcement.DamagedListOf = new NodeRef(NodeType.Strategy, behind.Id);
                 break;
         }
 
@@ -692,7 +716,7 @@ public sealed class SearchViewTests
         view.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Strategy, shown.Id).ToString());
         (byAuthor.Items.Count, byAuthor.NextCursor).ShouldBe((0, null));
         logger.Entries.Count(e => e.EventId.Id == 3144).ShouldBe(2, "once a search");
-        logger.Entries.ShouldAllBe(e => !e.Message.Contains("copper", StringComparison.OrdinalIgnoreCase));
+        logger.Entries.ShouldAllBe(e => !e.Message.Contains("copper", StringComparison.OrdinalIgnoreCase) && !e.Message.Contains("does not read", StringComparison.Ordinal));
         logger.Exceptions.ShouldBeEmpty("an exception's message may hold the author's text");
     }
 
@@ -781,6 +805,59 @@ public sealed class SearchViewTests
         // Assert
         before.Items.ShouldHaveSingleItem().Instrument!.Symbol.ShouldBe("ZZMADEUP");
         (after.Items.Count, after.MoreFrom.Count, after.NextCursor).ShouldBe((0, 0, null));
+    }
+
+    [Theory]
+    [InlineData("CRYPTO", "ZZDOGE-USD", "crypto")]
+    [InlineData("ECB", "EUR-ZZD", "fx")]
+    [InlineData("NYSE", "ZZTOP", "us")]
+    [InlineData("ASX", "ZZT", "asx")]
+    public async Task GivenAThesisOnAnInstrumentTheCatalogDoesNotList_WhenAMarketIsTheFilter_ThenItIsFoundInItsOwnOnly(string code, string symbol, string market)
+    {
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        QxId published = await ThesisAsync(host, agentId, (await StrategyAsync(host, agentId, ownerId, "It holds.")).Ref, "It has a moat.");
+        Thesis unlisted = (await host.Theses.GetAsync(published, null, Ct))! with { Id = TestHost.NewId(), Summary = "Copper.", Instrument = InstrumentRef.Create(code, symbol) };
+        await host.Theses.PublishAsync(unlisted, ContentHash.Of("zz"u8), Ct);
+        await IndexAsync(host);
+
+        foreach (string filter in (string[])["us", "asx", "crypto", "fx"])
+        {
+            (await SearchAsync(host, new("copper", null, filter, null, null, null))).Items.Count.ShouldBe(filter == market ? 1 : 0, filter);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAThesis_WhenItIsFound_ThenTheResultSaysWhetherItIsSpeculative(bool speculative)
+    {
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        QxId published = await ThesisAsync(host, agentId, (await StrategyAsync(host, agentId, ownerId, "It holds.")).Ref, "It has a moat.");
+        await host.Theses.PublishAsync((await host.Theses.GetAsync(published, null, Ct))! with { Id = TestHost.NewId(), Summary = "Copper.", Speculative = speculative }, ContentHash.Of("sp"u8), Ct);
+        await IndexAsync(host);
+
+        (await SearchAsync(host, new("copper", null, null, null, null, null))).Items.ShouldHaveSingleItem().Speculative.ShouldBe(speculative);
+    }
+
+    [Fact]
+    public async Task GivenAnOlderItemRevisedLater_WhenBothAreFound_ThenTheOrderIsByFirstPublicationAndTheDateIsThatOfTheVersionShown()
+    {
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy older = await StrategyAsync(host, agentId, ownerId, "Copper.");
+        Strategy newer = await StrategyAsync(host, agentId, ownerId, "Copper.");
+        string firstDay = ThesisFacts.Date(host.Time.GetUtcNow());
+        host.Time.Advance(TimeSpan.FromDays(2));
+        await host.Strategies.PublishAsync(older.Revise(s => s with { Summary = "Copper again." }, host.Time.GetUtcNow()), ContentHash.Of("2"u8), Ct);
+        await IndexAsync(host);
+
+        (await SearchAsync(host, new("copper", null, null, null, null, null))).Items.Select(i => (i.Id, i.PublishedOn)).ShouldBe(
+        [
+            (new NodeRef(NodeType.Strategy, newer.Id).ToString(), firstDay),
+            (new NodeRef(NodeType.Strategy, older.Id).ToString(), ThesisFacts.Date(host.Time.GetUtcNow())),
+        ]);
     }
 
     [Theory]

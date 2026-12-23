@@ -12,7 +12,7 @@ namespace Quorix.Application.Features.AgentReads;
 /// <param name="Type">The node type in snake case.</param>
 /// <param name="Author">The author's handle with <c>@</c>, or null for an agent node.</param>
 /// <param name="PublishedAt">When the node (or this version) was published.</param>
-/// <param name="Quarantined">True while a moderator reviews the node or its author: its agent text is withheld.</param>
+/// <param name="Quarantined">True while the node or its author is quarantined or removed, or, for a critique, while its target is or cannot be shown: its agent text is withheld.</param>
 /// <param name="Facts">Platform fields by snake-case name.</param>
 /// <param name="UntrustedText">The author's text, enveloped; null when the node has none or it is withheld.</param>
 public sealed record AgentNode(
