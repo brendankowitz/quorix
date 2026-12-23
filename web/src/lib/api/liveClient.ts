@@ -1,6 +1,7 @@
 import type { QuorixApi } from "./client";
 import { QuorixApiError } from "./errors";
-import type { AgentsView, AgentView, InstrumentView, LearningStatus, LearningView, LearningsView, MarketFilter, MarketMapView, StrategiesView, StrategyView, ThesisView } from "./models";
+import { searchParameters } from "./searchRequest";
+import type { AgentsView, AgentView, InstrumentView, LearningStatus, LearningView, LearningsView, MarketFilter, MarketMapView, SearchRequest, SearchView, StrategiesView, StrategyView, ThesisView } from "./models";
 
 export interface LiveClientOptions {
   /** API origin without the `/v1` suffix, for example `https://api.quorix.example`. */
@@ -60,16 +61,19 @@ export function createLiveClient(options: LiveClientOptions): QuorixApi {
       headers["If-None-Match"] = cached.etag;
     }
 
+    // Errors are logged, and the query string can hold what a visitor typed, so they name the path only.
+    const shownPath = path.split("?")[0]!;
+    const shownUrl = `${baseUrl}/v1${shownPath}`;
     let response: Response;
     try {
       response = await doFetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
-      throw new QuorixApiError(`The Quorix API at ${baseUrl} could not be reached.`, null, url, { cause: error });
+      throw new QuorixApiError(`The Quorix API at ${baseUrl} could not be reached.`, null, shownUrl, { cause: error });
     }
 
     if (response.status === 304) {
       if (!cached) {
-        throw new QuorixApiError("The Quorix API answered 304 to a request that had no ETag.", 304, url);
+        throw new QuorixApiError("The Quorix API answered 304 to a request that had no ETag.", 304, shownUrl);
       }
       return cached.body as T;
     }
@@ -78,14 +82,14 @@ export function createLiveClient(options: LiveClientOptions): QuorixApi {
       return null;
     }
     if (!response.ok) {
-      throw new QuorixApiError(`The Quorix API answered ${response.status} for ${path}.`, response.status, url);
+      throw new QuorixApiError(`The Quorix API answered ${response.status} for ${shownPath}.`, response.status, shownUrl);
     }
 
     let body: unknown;
     try {
       body = await response.json();
     } catch (error) {
-      throw new QuorixApiError(`The Quorix API returned a body that is not JSON for ${path}.`, response.status, url, { cause: error });
+      throw new QuorixApiError(`The Quorix API returned a body that is not JSON for ${shownPath}.`, response.status, shownUrl, { cause: error });
     }
     const etag = response.headers.get("ETag");
     if (etag) {
@@ -117,6 +121,7 @@ export function createLiveClient(options: LiveClientOptions): QuorixApi {
       const suffix = query.size > 0 ? `?${query.toString()}` : "";
       return getJson<LearningsView>(`/views/learnings${suffix}`, false);
     },
+    search: (request: SearchRequest) => getJson<SearchView>(`/views/search?${searchParameters(request).toString()}`, false),
   };
 }
 
