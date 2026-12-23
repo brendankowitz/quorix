@@ -108,20 +108,12 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 1, true));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GivenAClosureStoredAfterAReportReadTheClaim_WhenTheReportIsStored_ThenItIsRefused(bool damaged)
+    [Fact]
+    public async Task GivenAClosureStoredAfterAReportReadTheClaim_WhenTheReportIsStored_ThenItIsRefused()
     {
-        // Arrange: no counts row, so the report's transaction has none to be conditional on; or one whose copy of the
-        // closure is wrong, so the closure has nothing to correct in it.
+        // Arrange: no counts row, so the report's transaction has none to be conditional on.
         AzureAttestationStore store = new(fixture.Tables);
         Attestation report = (await ReportedAsync(store)) with { ClaimId = Samples.NewId() };
-        if (damaged)
-        {
-            await fixture.Tables.Attestations.AddEntityAsync(new TableEntity(report.ClaimId.ToString(), "~n") { ["pc"] = 0, ["pd"] = 0, ["n"] = 0, ["x"] = true }, Ct);
-        }
-
         AzureAttestationStore raced = RacedStore(async () => await store.CloseAsync(report.ClaimId, Ct));
 
         // Act
@@ -151,14 +143,17 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("withdraw", "decision unreadable", true)]
     [InlineData("withdraw", "tally unreadable")]
     [InlineData("withdraw", "counts unreadable")]
+    [InlineData("withdraw", "closed only in the counts")]
     [InlineData("withdraw", "unfinished")]
     [InlineData("correct", "state lost", true)]
     [InlineData("correct", "counts lost")]
     [InlineData("correct", "counts past any count")]
     [InlineData("correct", "counts below zero")]
+    [InlineData("correct", "closed only in the counts")]
     [InlineData("correct", "unfinished")]
     [InlineData("decide", "state lost", true)]
     [InlineData("decide", "counts lost")]
+    [InlineData("decide", "closed only in the counts")]
     [InlineData("decide", "unfinished")]
     [InlineData("decide as before", "counts lost")]
     [InlineData("decide as before", "unfinished")]
@@ -168,6 +163,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("report", "counts lost")]
     [InlineData("report", "counts of no report")]
     [InlineData("report", "counts unreadable")]
+    [InlineData("report", "closed only in the counts")]
     [InlineData("report", "unfinished")]
     public async Task GivenADamagedDerivedRow_WhenTheClaimIsWritten_ThenNothingIsStoredUntilTheRebuildRepairedIt(string change, string damage, bool decisionLost = false)
     {
@@ -696,6 +692,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
             "owners over the reports" => ("~n", "pc", 4),
             "counts of no report" => ("~n", "n", 0),
             "counts unreadable" => ("~n", "n", null),
+            "closed only in the counts" => ("~n", "x", true),
             "unfinished" => ("~n", "u", (object?)true),
             _ => throw new ArgumentOutOfRangeException(nameof(damage), damage, null),
         };

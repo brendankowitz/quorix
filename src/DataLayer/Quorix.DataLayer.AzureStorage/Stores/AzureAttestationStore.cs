@@ -55,7 +55,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         Change Report(Derived read) =>
             read.History is not null ? new Change(AttestationWrite.AlreadyExists)
             : read.Closed ? new Change(AttestationWrite.Closed)
-            : read.State?.Generation > generation && read.Agrees ? new Change(AttestationWrite.Outdated)
+            : read.State?.Overrules(counted, generation) == true && read.Agrees ? new Change(AttestationWrite.Outdated)
             : new Change(null, Decided(read, counted, generation) with { OwnerId = attestation.OwnerId, Stance = attestation.Report.Stance }, row, NewReport: true);
     }
 
@@ -533,7 +533,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
         /// <summary>
         /// Whether both rows read, no recount of the claim is unfinished, the attester's state repeats its history, and the
-        /// counts can be right with it: they hold this report, and no more owners than reports. False also when a write
+        /// counts can be right with it: they say what the closure row says, hold this report, and no more owners than reports. False also when a write
         /// landed between the reads.
         /// </summary>
         public bool Agrees =>
@@ -541,6 +541,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             && (StateRow is null) == (State is null)
             && (State?.OwnerId, State?.Stance, State?.Withdrawn ?? false) == (History?.First.OwnerId, History?.First.Report.Stance, History?.Withdrawal is not null)
             && Counts is { } counts
+            && (CountsRow?["x"] is not bool copy || copy == Closed)
             && counts.Reports >= Math.Max(counts.Confirm + counts.Dispute, History is null ? 0 : 1);
     }
 
