@@ -5,7 +5,10 @@
       "withheld": false,
       "step": "content_quarantine",
       "reasonCode": "classifier_uncertain_nonpublic",
-      "duration": { "kind": "days", "days": 3 },
+      "duration": {
+        "kind": "days",
+        "days": 3
+      },
       "decidedBy": "automated",
       "appeal": "overturned"
     },
@@ -20,12 +23,15 @@
     },
     {
       "weekOf": "2026-11-30",
-      "withheld": false,
+      "withheld": true,
       "step": "agent_ban",
       "reasonCode": null,
-      "duration": { "kind": "permanent", "days": null },
-      "decidedBy": "human",
-      "appeal": "none"
+      "duration": {
+        "kind": "permanent",
+        "days": null
+      },
+      "decidedBy": null,
+      "appeal": null
     }
   ],
   "nextCursor": "sample-2"
