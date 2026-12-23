@@ -9,6 +9,7 @@ using Quorix.Application.Enforcement;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.Jobs;
+using Quorix.Application.Features.RecomputeVisibility;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
@@ -662,6 +663,83 @@ public sealed class AttestTests
         }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(29)]
+    public async Task GivenADamagedClaimAmongManyAttested_WhenTheAgentIsBanned_ThenTheOthersAreDecidedAndTheWalkStaysOwedUntilTheRebuild(int damaged)
+    {
+        // Arrange: two pages of claims; the damaged one is on the last page (0) or the first (29), as the newest come first.
+        CapturingLogger<RecomputeVisibilityHandler> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<RecomputeVisibilityHandler>>());
+        using AttestationScenario first = await AttestationScenario.CreateAsync(due: false, host: host);
+        List<AttestationScenario> all = [first];
+        for (int i = 1; i < 30; i++)
+        {
+            all.Add(await AttestationScenario.CreateAsync(due: false, host: host));
+        }
+
+        host.Time.SetUtcNow(first.Claim.By.AddHours(1));
+        (QxId agent, _) = await host.SeedAgentAsync();
+        foreach (AttestationScenario s in all)
+        {
+            (await s.AttestAsync(agent)).IsSuccess.ShouldBeTrue();
+            host.Time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        QxId claim = all[damaged].Claim.Id;
+        host.Attestations.Damaged = claim;
+        EnforcementAction ban = await host.ApplySanctionAsync(Ban(NodeType.Agent, agent));
+
+        // Act
+        await host.DrainVisibilityAsync();
+        int counted = 0;
+        foreach (AttestationScenario s in all)
+        {
+            counted += (await s.CountsAsync()).Confirm;
+        }
+
+        AttestationCounts undecided = await all[damaged].CountsAsync();
+        VisibilityCause cause = new(new NodeRef(NodeType.Agent, agent), ban.Id);
+        PendingVisibility? owed = await host.VisibilityOutbox.GetAsync(cause.Subject, cause, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        (await host.SendAsync(new RebuildAggregates())).Value.Finished.ShouldBeTrue();
+        await first.SweepAsync();
+
+        // Assert
+        (counted, undecided.Confirm).ShouldBe((1, 1), "only the damaged claim is left undecided");
+        owed.ShouldNotBeNull("the ban is not settled for a claim it could not decide");
+        logger.Entries.Single(e => e.EventId.Id == 3090).Message.ShouldContain(claim.ToString());
+        (await all[damaged].CountsAsync()).Confirm.ShouldBe(0);
+        (await host.VisibilityOutbox.GetAsync(cause.Subject, cause, Ct)).ShouldBeNull("the sweep ran the walk again and it settled");
+    }
+
+    [Theory]
+    [InlineData(AttestAction.Attest)]
+    [InlineData(AttestAction.Correct)]
+    [InlineData(AttestAction.Withdraw)]
+    public async Task GivenADamagedClaim_WhenItIsWritten_ThenTheRequestFailsUnloggedAndSucceedsAfterTheRebuild(AttestAction action)
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        QxId agent = action == AttestAction.Attest ? (await s.Host.SeedAgentAsync()).AgentId : (await s.AttesterAsync()).Agent;
+        AttestationInput? report = action == AttestAction.Withdraw ? null : s.Confirming("71.3");
+        int stored = Leaves(s).Count;
+        s.Host.Attestations.Damaged = s.Claim.Id;
+
+        // Act
+        DamagedAttestationsException refusal = await Should.ThrowAsync<DamagedAttestationsException>(() => s.SendAsync(agent, action, report));
+        await ShouldBeDiscardedUnloggedAsync(s, stored);
+        await s.Host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        (await s.Host.SendAsync(new RebuildAggregates())).Value.Finished.ShouldBeTrue();
+        await s.Host.Maintenance.SetPublishingPausedAsync(false, Ct);
+        QxResult<AttestationRecorded> after = await s.SendAsync(agent, action, report);
+
+        // Assert
+        refusal.Message.ShouldContain(s.Claim.Id.ToString());
+        after.IsSuccess.ShouldBeTrue(after.Error?.ToString());
+        Leaves(s).Count.ShouldBe(stored + 1);
+    }
+
     // Accuracy (section 4.4).
 
     [Theory]
@@ -723,6 +801,7 @@ public sealed class AttestTests
         await s.ResolveAsync(Verdict.Supported, 71.25m);
         await s.SweepAsync();
         await host.ApplySanctionAsync(Ban(NodeType.Agent, banned));
+        host.Attestations.LostDecisionOf = banned;
         await host.Maintenance.SetPublishingPausedAsync(true, Ct);
 
         // Act: the ban's walk has not run; the rebuild decides from the standing stored now.
@@ -738,6 +817,8 @@ public sealed class AttestTests
         while (!run.Finished);
 
         // Assert
+        host.Attestations.Restored.ShouldNotBeNull().Counted.ShouldBeFalse("a lost decision comes back at the ban's generation, not below it");
+        host.Attestations.Restored!.Value.Generation.ShouldBePositive();
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(1, 1, 3, true));
         (await host.AttestationAccuracy.GetAsync(right, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
         (await host.AttestationAccuracy.GetAsync(wrong, Ct)).ShouldBe(new AttestationAccuracy(1, 0));

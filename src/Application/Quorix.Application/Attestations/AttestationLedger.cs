@@ -27,6 +27,7 @@ public sealed class AttestationLedger(
     private const int MaxRounds = 3;
 
     /// <summary>Records whether the agent's report on the claim counts under its standing as stored now.</summary>
+    /// <exception cref="DamagedAttestationsException">What is derived about the claim is damaged; the rebuild must repair it first.</exception>
     /// <exception cref="InvalidOperationException">The claim or the standing kept changing; run it again.</exception>
     public async Task DecideAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken)
     {
@@ -90,9 +91,10 @@ public sealed class AttestationLedger(
     }
 
     /// <summary>
-    /// The aggregates rebuild's step for one page of a claim's attesters: lists the claim under each again, decides each and, for an official
-    /// <paramref name="verdict"/>, scores it. After the last page the counts are corrected from the decisions.
-    /// Returns the number read and the next page's token.
+    /// The aggregates rebuild's step for one page of a claim's attesters: lists the claim under each again, scores each for an
+    /// official <paramref name="verdict"/>, and decides each from its standing now. The first page repairs what is derived
+    /// about the whole claim before its decisions, which are refused on damaged rows; it does so for a claim without reports
+    /// too, where damage would refuse the first one. Returns the number read and the next page's token.
     /// </summary>
     public async Task<(int Read, string? Next)> RebuildAsync(Claim claim, ClaimResolution? verdict, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
@@ -108,18 +110,20 @@ public sealed class AttestationLedger(
         {
             // Under the time it was first listed with, so a listing that is there stays one row.
             await attestations.IndexAsync(record.First.AgentId, claim.Id, record.First.AttestedAt, cancellationToken);
-            await DecideAsync(claim.Id, record.First.AgentId, cancellationToken);
             if (official)
             {
                 await ScoreOneAsync(record, claim, verdict!, cancellationToken);
             }
         }
 
-        if (page.ContinuationToken is null
-            && (continuationToken is not null || page.Items.Count > 0)
-            && !await attestations.RecountAsync(claim.Id, cancellationToken))
+        if (continuationToken is null && !await attestations.RecountAsync(claim.Id, standing.CountedAsync, cancellationToken))
         {
             throw new InvalidOperationException($"The attestations of claim {claim.Id} kept changing while they were recounted.");
+        }
+
+        foreach (AttestationRecord record in page.Items)
+        {
+            await DecideAsync(claim.Id, record.First.AgentId, cancellationToken);
         }
 
         return (page.Items.Count, page.ContinuationToken);

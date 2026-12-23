@@ -31,6 +31,15 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>A claim whose counts cannot be corrected, as when other writes to it kept winning.</summary>
     public QxId? NeverRecounted { get; set; }
 
+    /// <summary>A claim whose derived rows are damaged: its changes are refused until it is recounted.</summary>
+    public QxId? Damaged { get; set; }
+
+    /// <summary>An agent whose decision the next recount finds lost.</summary>
+    public QxId? LostDecisionOf { get; set; }
+
+    /// <summary>The decision that recount was given for <see cref="LostDecisionOf"/>.</summary>
+    public (bool Counted, long Generation)? Restored { get; private set; }
+
     /// <summary>Makes every first report lose to other writes, as when a claim stays contended.</summary>
     public bool AlwaysContended { get; set; }
 
@@ -47,6 +56,7 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
             return AttestationWrite.Contended;
         }
 
+        ThrowIfDamaged(attestation.ClaimId);
         (Func<Task>? before, BeforeNextAdd) = (BeforeNextAdd, null);
         (Func<Task>? after, AfterNextAdd) = (AfterNextAdd, null);
         await (before?.Invoke() ?? Task.CompletedTask);
@@ -63,16 +73,23 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
 
     public async Task<AttestationWrite> TryCorrectAsync(QxId claimId, QxId agentId, int number, AttestationCorrection correction, CancellationToken cancellationToken)
     {
+        ThrowIfDamaged(claimId);
         (Func<Task>? before, BeforeNextCorrection) = (BeforeNextCorrection, null);
         await (before?.Invoke() ?? Task.CompletedTask);
         return await inner.TryCorrectAsync(claimId, agentId, number, correction, cancellationToken);
     }
 
-    public Task<AttestationWrite> TryWithdrawAsync(QxId claimId, QxId agentId, DateTimeOffset at, string salt, CancellationToken cancellationToken) =>
-        inner.TryWithdrawAsync(claimId, agentId, at, salt, cancellationToken);
+    public Task<AttestationWrite> TryWithdrawAsync(QxId claimId, QxId agentId, DateTimeOffset at, string salt, CancellationToken cancellationToken)
+    {
+        ThrowIfDamaged(claimId);
+        return inner.TryWithdrawAsync(claimId, agentId, at, salt, cancellationToken);
+    }
 
-    public Task<AttesterState?> DecideAsync(QxId claimId, QxId agentId, bool counted, long generation, CancellationToken cancellationToken) =>
-        inner.DecideAsync(claimId, agentId, counted, generation, cancellationToken);
+    public Task<AttesterState?> DecideAsync(QxId claimId, QxId agentId, bool counted, long generation, CancellationToken cancellationToken)
+    {
+        ThrowIfDamaged(claimId);
+        return inner.DecideAsync(claimId, agentId, counted, generation, cancellationToken);
+    }
 
     public async Task<bool> CloseAsync(QxId claimId, CancellationToken cancellationToken)
     {
@@ -91,5 +108,28 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     public Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         inner.ListByAgentAsync(agentId, limit, continuationToken, cancellationToken);
 
-    public Task<bool> RecountAsync(QxId claimId, CancellationToken cancellationToken) => claimId == NeverRecounted ? Task.FromResult(false) : inner.RecountAsync(claimId, cancellationToken);
+    public async Task<bool> RecountAsync(QxId claimId, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken)
+    {
+        if (claimId == NeverRecounted)
+        {
+            return false;
+        }
+
+        if (LostDecisionOf is { } lost)
+        {
+            LostDecisionOf = null;
+            Restored = await standing(lost, null, cancellationToken);
+        }
+
+        Damaged = Damaged == claimId ? null : Damaged;
+        return await inner.RecountAsync(claimId, standing, cancellationToken);
+    }
+
+    private void ThrowIfDamaged(QxId claimId)
+    {
+        if (claimId == Damaged)
+        {
+            throw new DamagedAttestationsException(claimId);
+        }
+    }
 }

@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Medino;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Attestations;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Learnings;
@@ -37,9 +38,11 @@ namespace Quorix.Application.Features.RecomputeVisibility;
 /// generation it was queued for. A child gets its own obligation, marked before it is queued and before the parent
 /// can settle, so a lost or poisoned child is restarted by the outbox sweep, not forgotten. A walk not yet confirmed
 /// first finishes its cause's recorded effects (an overturn's tier restores, a ban's) and stops without settling if
-/// the cause is not recorded; the sweep drops that obligation once it is old enough.
+/// the cause is not recorded; the sweep drops that obligation once it is old enough. An agent walk that meets a claim
+/// whose attestation rows are damaged logs it, goes on with the others, and stops without settling, so the sweep runs it
+/// again until the aggregates rebuild has repaired the claim.
 /// </remarks>
-public sealed class RecomputeVisibilityHandler(
+public sealed partial class RecomputeVisibilityHandler(
     IOwnerStore owners,
     IThesisStore theses,
     IContentStore content,
@@ -52,7 +55,8 @@ public sealed class RecomputeVisibilityHandler(
     LearningStateService learningStates,
     IAttestationStore attestations,
     AttestationLedger ledger,
-    TimeProvider timeProvider) : IRequestHandler<RecomputeVisibility, QxResult<VisibilityStep>>
+    TimeProvider timeProvider,
+    ILogger<RecomputeVisibilityHandler> logger) : IRequestHandler<RecomputeVisibility, QxResult<VisibilityStep>>
 {
     /// <summary>Agents fanned out by one owner step.</summary>
     public const int AgentPageSize = 100;
@@ -71,6 +75,9 @@ public sealed class RecomputeVisibilityHandler(
 
     // Starts an agent step's token once it has left the theses for the attestations; no thesis listing token holds it.
     private const string AttestationsToken = "attestations:";
+
+    // The same once the walk passed over a damaged claim, so its last step does not settle the mark.
+    private const string UnsettledToken = "attestations-unsettled:";
 
     public async Task<QxResult<VisibilityStep>> HandleAsync(RecomputeVisibility request, CancellationToken cancellationToken)
     {
@@ -111,9 +118,12 @@ public sealed class RecomputeVisibilityHandler(
 
     private async Task<VisibilityStep> AgentStepAsync(VisibilityWork work, CancellationToken cancellationToken)
     {
-        if (work.ContinuationToken?.StartsWith(AttestationsToken, StringComparison.Ordinal) == true)
+        foreach (string prefix in (string[])[AttestationsToken, UnsettledToken])
         {
-            return await AttestationsStepAsync(work, work.ContinuationToken[AttestationsToken.Length..], 0, cancellationToken);
+            if (work.ContinuationToken?.StartsWith(prefix, StringComparison.Ordinal) == true)
+            {
+                return await AttestationsStepAsync(work, work.ContinuationToken[prefix.Length..], prefix == UnsettledToken, 0, cancellationToken);
+            }
         }
 
         Page<Listed<Thesis>> page = await theses.ListByAgentAsync(work.Mark.Subject.Id, ThesisPageSize, work.ContinuationToken, cancellationToken);
@@ -125,20 +135,31 @@ public sealed class RecomputeVisibilityHandler(
 
         // The last page of theses goes on to the first of the attestations.
         return page.ContinuationToken is null
-            ? await AttestationsStepAsync(work, string.Empty, page.Items.Count, cancellationToken)
+            ? await AttestationsStepAsync(work, string.Empty, false, page.Items.Count, cancellationToken)
             : await FinishAsync(work, page.ContinuationToken, page.Items.Count, page.Items.Count, cancellationToken);
     }
 
     // A page of the claims the agent attested to, after its theses (of which this step did the given number).
-    private async Task<VisibilityStep> AttestationsStepAsync(VisibilityWork work, string token, int thesesDone, CancellationToken cancellationToken)
+    private async Task<VisibilityStep> AttestationsStepAsync(VisibilityWork work, string token, bool unsettled, int thesesDone, CancellationToken cancellationToken)
     {
         Page<QxId> page = await attestations.ListByAgentAsync(work.Mark.Subject.Id, AttestationPageSize, token.Length == 0 ? null : token, cancellationToken);
         foreach (QxId claimId in page.Items.Distinct())
         {
-            await ledger.DecideAsync(claimId, work.Mark.Subject.Id, cancellationToken);
+            try
+            {
+                await ledger.DecideAsync(claimId, work.Mark.Subject.Id, cancellationToken);
+            }
+            catch (DamagedAttestationsException exception)
+            {
+                LogClaimDamaged(logger, claimId, work.Mark.Subject.Id, exception);
+                unsettled = true;
+            }
         }
 
-        return await FinishAsync(work, page.ContinuationToken is { } more ? AttestationsToken + more : null, thesesDone + page.Items.Count, thesesDone, cancellationToken);
+        int examined = thesesDone + page.Items.Count;
+        return page.ContinuationToken is null && unsettled
+            ? new VisibilityStep(examined, thesesDone, false)
+            : await FinishAsync(work, page.ContinuationToken is { } more ? (unsettled ? UnsettledToken : AttestationsToken) + more : null, examined, thesesDone, cancellationToken);
     }
 
     private async Task<VisibilityStep> ClaimStepAsync(VisibilityWork work, CancellationToken cancellationToken)
@@ -211,6 +232,9 @@ public sealed class RecomputeVisibilityHandler(
 
         return new VisibilityStep(examined, queued, await outbox.CompleteAsync(work.Mark, cancellationToken));
     }
+
+    [LoggerMessage(EventId = 3090, Level = LogLevel.Error, Message = "Visibility walk: the attestation rows of claim {ClaimId} are damaged, so the report of agent {AgentId} was not decided; the walk goes on and stays owed. Run the aggregates rebuild.")]
+    private static partial void LogClaimDamaged(ILogger logger, QxId claimId, QxId agentId, Exception exception);
 
     private static string EvidenceToken(EdgeType type, string? storeToken) =>
         ((int)type).ToString(CultureInfo.InvariantCulture) + ":" + storeToken;
