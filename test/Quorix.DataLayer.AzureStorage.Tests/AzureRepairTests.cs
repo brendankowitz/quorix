@@ -33,9 +33,10 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     [InlineData(false)]
     public async Task GivenAClaim_WhenItsVersionIsFound_ThenTheLookupRowIsEnoughAndTheVersionRowsAnswerWithoutIt(bool lookup)
     {
-        // Arrange: only one of the two ways to find the claim is left.
+        // Arrange: only one of the two ways to find the claim is left. The thesis stays damaged, so its instrument is its
+        // own: other tests list the sample one's theses.
         AzureThesisStore store = new(fixture.Tables);
-        Thesis thesis = Samples.Thesis();
+        Thesis thesis = Samples.Thesis(instrument: InstrumentRef.Create("NYSE", "Z" + Samples.Unique(6).ToUpperInvariant()));
         await store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
         string removed = lookup ? StorageKeys.ClaimRow(1, 0) : StorageKeys.ClaimVersionRow(thesis.Claims[0].Id);
         (await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), removed, ETag.All, Ct)).Status.ShouldBe(204);
@@ -762,6 +763,50 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         {
             await tables.Enforcement.DeleteAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public async Task GivenDamagedSearchRows_WhenTheirWordIsListed_ThenEachKeepsItsPlaceWithNoEntryAndTheRestAreRead()
+    {
+        AzureSearchWordStore store = new(fixture.Tables);
+        string word = "1:w" + Samples.Unique();
+        SearchEntry sound = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 1, Samples.NewId(), InstrumentRef.Create("NYSE", "KO"), Context.Any, "v1");
+        await store.SaveAsync(sound, [word], Ct);
+        string soundKey = (await store.ListAsync(word, null, 10, Ct)).ShouldHaveSingleItem().Position;
+        string NewKey() => new NodeRef(NodeType.Thesis, Samples.NewId()) is var node ? $"{StorageKeys.ReverseTime(node.Id)}:{node}" : string.Empty;
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, "0000:not-a-node") { ["v"] = 1, ["vo"] = "v1", ["a"] = sound.AgentId.ToString(), ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["v"] = 1, ["vo"] = "v1", ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["v"] = 1, ["vo"] = "v1", ["a"] = 7, ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["v"] = 1, ["vo"] = "v1", ["a"] = sound.AgentId.ToString(), ["cx"] = "nonsense" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["v"] = 1, ["vo"] = "v1", ["a"] = sound.AgentId.ToString(), ["cx"] = "", ["i"] = "KO" }, Ct);
+        SearchEntry unversioned = sound with { Node = new NodeRef(NodeType.Thesis, Samples.NewId()) };
+        string unversionedKey = $"{StorageKeys.ReverseTime(unversioned.Node.Id)}:{unversioned.Node}";
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, unversionedKey) { ["vo"] = "v1", ["a"] = sound.AgentId.ToString(), ["cx"] = "" }, Ct);
+
+        IReadOnlyList<SearchRow> rows = await store.ListAsync(word, null, 10, Ct);
+
+        rows.Count.ShouldBe(7);
+        rows.Where(r => r.Entry is not null).ShouldHaveSingleItem().ShouldBe(new SearchRow(soundKey, sound));
+
+        // Indexing the item again repairs its row.
+        await store.SaveAsync(unversioned, [word], Ct);
+        (await store.ListAsync(word, unversionedKey, 1, Ct)).ShouldHaveSingleItem().Entry.ShouldBe(unversioned);
+    }
+
+    [Fact]
+    public async Task GivenADamagedSearchRowOfALaterVersion_WhenVersionsAreSaved_ThenOnlyTheSameOrALaterOneRepairsIt()
+    {
+        AzureSearchWordStore store = new(fixture.Tables);
+        string word = "1:w" + Samples.Unique();
+        SearchEntry entry = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 1, Samples.NewId(), InstrumentRef.Create("NYSE", "KO"), Context.Any, "v1");
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, $"{StorageKeys.ReverseTime(entry.Node.Id)}:{entry.Node}") { ["v"] = 2, ["vo"] = "v1", ["a"] = entry.AgentId.ToString(), ["cx"] = "nonsense" }, Ct);
+
+        await store.SaveAsync(entry, [word], Ct);
+        SearchEntry? afterOlder = (await store.ListAsync(word, null, 10, Ct)).ShouldHaveSingleItem().Entry;
+        await store.SaveAsync(entry with { Version = 2 }, [word], Ct);
+
+        afterOlder.ShouldBeNull("the row still belongs to version 2");
+        (await store.ListAsync(word, null, 10, Ct)).ShouldHaveSingleItem().Entry.ShouldBe(entry with { Version = 2 });
     }
 
     [Fact]
