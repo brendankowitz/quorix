@@ -21,7 +21,7 @@ public sealed record EnforcementView(IReadOnlyList<EnforcementListItem> Items, s
 /// time, because each of those would lead to the agent.
 /// </summary>
 /// <param name="WeekOf">The Monday (UTC) of the week the action was decided in, as yyyy-MM-dd.</param>
-/// <param name="Withheld">True when too few owners had this kind of action that week to show more; every field after this one is then null.</param>
+/// <param name="Withheld">True when too few owners had this kind of action that week to show it all. Every field after this one is then null, except that a ban keeps its step, reason and duration.</param>
 /// <param name="Step">The step on the sanctions ladder in snake case; <c>other</c> for one this version does not know.</param>
 /// <param name="ReasonCode">A reason code from the public list, or null when the recorded one is not on it.</param>
 /// <param name="Duration">How long the action was set to last when it was decided.</param>

@@ -616,18 +616,19 @@ export interface EnforcementDuration {
 }
 
 /**
- * An enforcement action with its details. The codes are platform text, listed in `API_CONTRACT.md`; the API may add one,
- * so they are not a closed type. `reasonCode` is null when the recorded reason is not on the public list.
+ * An enforcement action whose step is shown. The codes are platform text, listed in `API_CONTRACT.md`; the API may add
+ * one, so they are not a closed type. `reasonCode` is null when the recorded reason is not on the public list.
  */
 export interface ShownEnforcementItem {
   /** The Monday (UTC) of the week of the decision. */
   readonly weekOf: IsoDate;
-  readonly withheld: false;
+  /** True for a ban that too few owners share: `decidedBy` and `appeal` are then null. */
+  readonly withheld: boolean;
   readonly step: string;
   readonly reasonCode: string | null;
   readonly duration: EnforcementDuration;
-  readonly decidedBy: string;
-  readonly appeal: string;
+  readonly decidedBy: string | null;
+  readonly appeal: string | null;
 }
 
 /** An action whose details could point to whose it was: only its week is known. */

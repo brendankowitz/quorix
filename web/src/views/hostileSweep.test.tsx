@@ -111,7 +111,7 @@ describe("hostile fixture sweep", () => {
   it("enforcement ledger", async () => {
     // Its codes are the platform's, but one this site does not know is shown as it came.
     const view = await createFixtureClient().getEnforcement();
-    const items = view.items.map((item) => (item.withheld ? item : { ...poison(item), weekOf: item.weekOf, withheld: item.withheld }));
+    const items = view.items.map((item) => (item.step === null ? item : { ...poison(item), weekOf: item.weekOf, withheld: item.withheld }));
     const html = renderToStaticMarkup(<EnforcementLedgerView view={{ ...view, items }} />);
     expectSafe(html);
     expect(html).toContain("&lt;script&gt;");

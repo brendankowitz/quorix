@@ -39,12 +39,12 @@ const first: readonly EnforcementListItem[] = [
   withheld("2026-12-07"),
   {
     weekOf: "2026-11-30",
-    withheld: false,
+    withheld: true,
     step: "agent_ban",
     reasonCode: null,
     duration: { kind: "permanent", days: null },
-    decidedBy: "human",
-    appeal: "upheld",
+    decidedBy: null,
+    appeal: null,
   },
 ];
 

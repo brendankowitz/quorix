@@ -26,7 +26,10 @@ namespace Quorix.Application.Features.Views;
 /// <item>Whatever happened this week (a row that arrived late, an appeal decision) waits until the week has closed, so
 /// watching the page does not date it.</item>
 /// <item>An action's details show only when at least <see cref="MinOwners"/> different owners had an action of that
-/// step that week. Bans are exempt: the spec keeps agents pseudonymous only below a ban.</item>
+/// step that week. A ban always shows its step and reason, because the spec makes a ban's reason code public; who
+/// decided it and its appeal are withheld like the rest.</item>
+/// <item>A row that is not shown leaves no trace: the page's length, its cursor and its validator depend only on the
+/// items shown. So the cursor names the last of those, never a storage position, which a hidden row would shift.</item>
 /// </list>
 /// The listing row only points at an action. What is shown comes from the recorded history, so a row whose action was
 /// never recorded shows nothing, and counts for nobody.
@@ -41,14 +44,14 @@ public sealed partial class GetEnforcementViewHandler(
     /// <summary>The most items one page returns.</summary>
     public const int PageLimit = 20;
 
-    /// <summary>The most listing rows one page examines.</summary>
+    /// <summary>The most rows whose action one page looks up. A row that waits for this week to end needs no lookup.</summary>
     public const int MaxScanned = 50;
 
     /// <summary>The most listing reads one page makes, not counting the reads of a week for <see cref="MinOwners"/>.</summary>
     public const int MaxPages = 4;
 
     /// <summary>Rows asked of the listing per read.</summary>
-    public const int ListingPageSize = 25;
+    public const int ListingPageSize = 100;
 
     /// <summary>How many different owners must have had an action of one step in one week before its details show.</summary>
     public const int MinOwners = 3;
@@ -61,44 +64,91 @@ public sealed partial class GetEnforcementViewHandler(
 
     private const string Audience = "enforcement-view";
 
-    private static readonly NewestFirstLimits Limits = new(PageLimit, MaxScanned, MaxPages, ListingPageSize);
-
     public async Task<QxResult<EnforcementView>> HandleAsync(GetEnforcementView request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         DateTimeOffset thisWeek = EnforcementListOrder.WeekOf(timeProvider.GetUtcNow());
 
-        // The range the storage token belongs to ends at this week, so a cursor ends with it.
+        // Rows that waited for a week to end appear, in any week, when it does. A cursor ends then too, so that nobody
+        // reads on past them without noticing.
         string filter = Day(thisWeek);
-        ListCursor? start = null;
+        QxId? after = null;
         if (request.Cursor is not null)
         {
-            if (!ListCursor.TryOpen(cursors, request.Cursor, Audience, filter, out ListCursor opened))
+            if (!ListCursor.TryOpen(cursors, request.Cursor, Audience, filter, out ListCursor opened) || opened is not { PageToken: null, LastExamined: { } last })
             {
                 return ExpiredCursor();
             }
 
-            start = opened;
+            after = last;
         }
 
-        PageRead read = new(list, enforcement, logger, thisWeek, cancellationToken);
-        NewestFirstPage<EnforcementListItem>? page = await NewestFirstList.ReadAsync(
-            start,
-            Limits,
-            (size, token) => list.ListAsync(DateTimeOffset.UnixEpoch, thisWeek, size, token, cancellationToken),
-            row => row.ListingId,
-            read.ItemAsync);
-        if (page is null)
+        (IReadOnlyList<EnforcementListItem> items, QxId? position) = await WalkAsync(after, thisWeek, cancellationToken);
+        if (position is not { } reached)
         {
-            return ExpiredCursor();
+            return QxResult.Success(new EnforcementView(items, null));
         }
 
-        return QxResult.Success(page.Next is { } next
-            ? new EnforcementView(page.Items, next.Seal(cursors, Audience, filter))
+        ListCursor next = new(null, reached);
+        return QxResult.Success(new EnforcementView(items, next.Seal(cursors, Audience, filter))
+        {
+            ValidatorForm = new EnforcementView(items, next.Validator(cursors, Audience, filter)),
+        });
+    }
+
+    // The items after a position, and the position to go on from: null when nothing more is shown. It is the last item
+    // shown, also when a limit ends the page early; only a page without items has to name a row that is not shown.
+    private async Task<(IReadOnlyList<EnforcementListItem> Items, QxId? Position)> WalkAsync(QxId? after, DateTimeOffset thisWeek, CancellationToken cancellationToken)
+    {
+        PageRead read = new(list, enforcement, logger, thisWeek, cancellationToken);
+        DateTimeOffset before = after is { } passed ? passed.Timestamp.AddMilliseconds(1) : thisWeek;
+        List<EnforcementListItem> items = [];
+        QxId? lastShown = null;
+        QxId? lastRead = null;
+        string? token = null;
+        int scanned = 0;
+        for (int pages = 0; pages < MaxPages; pages++)
+        {
+            Page<StoredEnforcementListEntry> page = await list.ListAsync(DateTimeOffset.UnixEpoch, before, ListingPageSize, token, cancellationToken);
+            foreach (StoredEnforcementListEntry row in page.Items.Where(r => after is not { } shown || r.ListingId < shown))
             {
-                ValidatorForm = new EnforcementView(page.Items, next.Validator(cursors, Audience, filter)),
+                if (row.Entry is null)
+                {
+                    LogRowUnreadable(logger, row.ListingId.ToString());
+                }
+                else if (row.Entry.ListedAt < thisWeek)
+                {
+                    if (scanned == MaxScanned)
+                    {
+                        return (items, lastShown ?? lastRead);
+                    }
+
+                    scanned++;
+                    if (await read.ItemAsync(row.Entry) is { } item)
+                    {
+                        // One item more than fits, so that a cursor means that there is something to show.
+                        if (items.Count == PageLimit)
+                        {
+                            return (items, lastShown);
+                        }
+
+                        items.Add(item);
+                        lastShown = row.ListingId;
+                    }
+                }
+
+                lastRead = row.ListingId;
             }
-            : new EnforcementView(page.Items, null));
+
+            if (page.ContinuationToken is null)
+            {
+                return (items, null);
+            }
+
+            token = page.ContinuationToken;
+        }
+
+        return (items, lastShown ?? lastRead ?? throw new InvalidOperationException("The enforcement listing returned only empty pages."));
     }
 
     private static QxResult<EnforcementView> ExpiredCursor() =>
@@ -121,34 +171,30 @@ public sealed partial class GetEnforcementViewHandler(
         private readonly Dictionary<(DateTimeOffset Week, SanctionStep Step), bool> _enoughOwners = [];
         private int _countingReads;
 
-        public async Task<EnforcementListItem?> ItemAsync(StoredEnforcementListEntry row)
+        /// <summary>What the ledger shows of <paramref name="entry"/>, or null when its action was never recorded or cannot be read.</summary>
+        public async Task<EnforcementListItem?> ItemAsync(EnforcementListEntry entry)
         {
-            if (row.Entry is not { } entry)
-            {
-                LogRowUnreadable(logger, row.ListingId.ToString());
-                return null;
-            }
-
-            if (entry.ListedAt >= thisWeek || await OriginalAsync(entry) is not { } original)
+            if (await OriginalAsync(entry) is not { } original)
             {
                 return null;
             }
 
             DateTimeOffset week = EnforcementListOrder.WeekOf(entry.ListingId.Timestamp);
             string weekOf = Day(week);
-            if (!IsBan(original.Step) && !await EnoughOwnersAsync(week, original.Step))
+            bool withheld = !await EnoughOwnersAsync(week, original.Step);
+            if (withheld && !IsBan(original.Step))
             {
                 return new EnforcementListItem(weekOf, Withheld: true, null, null, null, null, null);
             }
 
             return new EnforcementListItem(
                 weekOf,
-                Withheld: false,
+                withheld,
                 Enum.IsDefined(original.Step) ? ViewNames.Snake(original.Step) : "other",
                 PublicReasonCodes.For(original.ReasonCode),
                 DurationOf(original),
-                original.DecidedBy == DecisionMaker.Human ? "human" : "automated",
-                AppealOf(original, Settled(_histories[entry.Subject]!, original)));
+                withheld ? null : original.DecidedBy == DecisionMaker.Human ? "human" : "automated",
+                withheld ? null : AppealOf(original, Settled(_histories[entry.Subject]!, original)));
         }
 
         private async Task<EnforcementAction?> OriginalAsync(EnforcementListEntry entry) =>

@@ -38,8 +38,13 @@ describe("EnforcementLedgerView", () => {
     expect(rows[1]).toContain("Withdrawn: the text was never published");
     expect(rows[4]).toContain("Agent ban");
     expect(rows[4]).toContain("Permanent");
-    expect(rows[4]).toContain("A person");
-    expect(rows[4]).toContain("Appeal decided: the action stands");
+  });
+
+  it("says that a ban few owners share withholds who decided it and its appeal", () => {
+    const ban = rowsOf(render(sampleEnforcement()))[4]!;
+    expect(ban).toContain("Not published");
+    expect(ban.match(/>Withheld</g)).toHaveLength(2);
+    expect(ban).not.toMatch(/A person|No appeal/);
   });
 
   it("counts a week's withheld actions in one line after the others", () => {
@@ -51,6 +56,7 @@ describe("EnforcementLedgerView", () => {
     const [row] = rowsOf(render({ items: [suspension], nextCursor: null }));
     expect(row).toContain("Not published");
     expect(row).toContain("1 day<");
+    expect(row).toContain("A person");
     expect(row).toContain("Appeal waiting for a decision");
   });
 
@@ -95,11 +101,14 @@ describe("EnforcementLedgerView", () => {
 });
 
 describe("the sample ledger", () => {
-  it("withholds details as the API does: a step shows three times in its week, or is a ban", () => {
+  it("withholds details as the API does: below three actions of a step in a week", () => {
     const items: readonly EnforcementListItem[] = [...sampleEnforcement().items, ...sampleEnforcement("sample-2").items];
-    const shown = items.filter((item) => !item.withheld);
-    for (const { weekOf, step } of shown.filter((item) => !item.step.endsWith("_ban"))) {
-      expect(shown.filter((item) => item.weekOf === weekOf && item.step === step).length).toBeGreaterThanOrEqual(3);
+    const shown = items.filter((item) => item.step !== null);
+    for (const { weekOf, step, withheld, decidedBy, appeal } of shown) {
+      const enough = shown.filter((item) => item.weekOf === weekOf && item.step === step).length >= 3;
+      expect(withheld).toBe(!enough);
+      expect(enough || step.endsWith("_ban")).toBe(true);
+      expect([decidedBy === null, appeal === null]).toEqual([withheld, withheld]);
     }
   });
 });

@@ -52,7 +52,7 @@ export function EnforcementLedgerView({ view, continued = false }: { readonly vi
         </p>
         <ul>
           <li>A week is listed only after it has ended, without the day. Appeals are shown as they stood at the end of last week.</li>
-          <li>Details are shown only when at least three owners were counted with the same step in the same week. Bans are always shown.</li>
+          <li>Details are shown only when at least three owners were counted with the same step in the same week. Below that, a ban still shows its step and reason, but not who decided it or its appeal.</li>
           <li>A reason is shown only when it is one of the platform&apos;s standard reasons.</li>
         </ul>
       </div>
@@ -72,8 +72,8 @@ export function EnforcementLedgerView({ view, continued = false }: { readonly vi
                 <dl className={styles.facts}>
                   <Fact name="Reason">{item.reasonCode === null ? "Not published" : label(reasons, item.reasonCode)}</Fact>
                   <Fact name="Duration when decided">{durationText(item.duration)}</Fact>
-                  <Fact name="Decided by">{label(deciders, item.decidedBy)}</Fact>
-                  <Fact name="Appeal">{label(appeals, item.appeal)}</Fact>
+                  <Fact name="Decided by">{item.decidedBy === null ? "Withheld" : label(deciders, item.decidedBy)}</Fact>
+                  <Fact name="Appeal">{item.appeal === null ? "Withheld" : label(appeals, item.appeal)}</Fact>
                 </dl>
               </li>
             ))}
@@ -113,7 +113,7 @@ interface Week {
 function byWeek(items: readonly EnforcementListItem[]): readonly Week[] {
   return [...new Set(items.map((item) => item.weekOf))].map((weekOf) => {
     const week = items.filter((item) => item.weekOf === weekOf);
-    const shown = week.filter((item) => !item.withheld);
+    const shown = week.filter((item) => item.step !== null);
     return { weekOf, shown, withheld: week.length - shown.length };
   });
 }
