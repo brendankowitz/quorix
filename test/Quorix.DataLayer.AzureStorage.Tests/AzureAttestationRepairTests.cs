@@ -233,7 +233,8 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         await store.DecideAsync(late.ClaimId, late.AgentId, false, 2, Ct);
         await DamageAsync(late, "state lost");
 
-        // Act: the report was decided at the standing before the ban.
+        // Act: a decision and the report, both from the standing before the ban.
+        await Should.ThrowAsync<DamagedAttestationsException>(() => store.DecideAsync(late.ClaimId, late.AgentId, true, 1, Ct));
         await Should.ThrowAsync<DamagedAttestationsException>(() => store.TryAddAsync(late, true, 1, Ct));
         bool recounted = await store.RecountAsync(late.ClaimId, (_, _, _) => Task.FromResult((false, 2L)), Ct);
         AttestationWrite written = await store.TryAddAsync(late, true, 1, Ct);

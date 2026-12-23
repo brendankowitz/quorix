@@ -335,10 +335,10 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     private async Task<Submission> SubmitAsync(Derived read, Change change, CancellationToken cancellationToken)
     {
         // The first report of a claim makes the counts row, so without one there must be no other report either.
-        // Nor may a decision have been stored for the agent when its state is not there.
+        // Nor, for any change, may a decision have been stored for the agent when its state is not there.
         if (!read.Agrees
             || (change.NewReport && read.CountsRow is null && await HasReportsAsync(read.Partition, cancellationToken))
-            || (change.NewReport && read.StateRow is null && await Claims.GetAsync(read.Partition, DecidedPrefix + read.AgentId, cancellationToken) is not null))
+            || (read.StateRow is null && await Claims.GetAsync(read.Partition, DecidedPrefix + read.AgentId, cancellationToken) is not null))
         {
             return Submission.Contradiction;
         }
@@ -353,7 +353,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         }
         else if (read.StateRow is null && read.History is null)
         {
-            actions.Add(new TableTransactionAction(TableTransactionActionType.UpsertReplace, new TableEntity(read.Partition, DecidedPrefix + read.AgentId)));
+            actions.Add(new TableTransactionAction(TableTransactionActionType.Add, new TableEntity(read.Partition, DecidedPrefix + read.AgentId)));
         }
 
         AttestationStance? from = read.State?.Side;
