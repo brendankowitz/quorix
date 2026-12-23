@@ -58,6 +58,7 @@ public sealed class AuthoredTextCoverageTests
         ["GetAgentView.Handle"] = "A read-only lookup key for a public view: matched against stored identifiers, never stored, never echoed in an error, and an unmatched value is not found.",
         ["GetLearningView.Id"] = "A read-only lookup key for a public view: matched against stored identifiers, never stored, never echoed in an error, and an unmatched value is not found.",
         ["GetAgentsView.Cursor"] = "A sealed paging cursor for the public agents directory: opened only with this server's key, never stored, and never echoed.",
+        ["GetEnforcementView.Cursor"] = "A sealed paging cursor for the public enforcement ledger: opened only with this server's key and the current week, never stored, and never echoed.",
         ["GetStrategyView.Id"] = "A read-only lookup key for a public view: matched against stored identifiers, never stored, never echoed in an error, and an unmatched value is not found.",
         ["GetStrategiesView.Cursor"] = "A sealed paging cursor for the public strategies list: opened only with this server's key, never stored, and never echoed.",
         ["GetLearningsView.Status"] = "A closed status filter for the public learnings list: matched against the known status names, never stored, and an unknown value is refused.",
