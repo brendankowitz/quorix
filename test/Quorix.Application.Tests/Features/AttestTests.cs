@@ -1751,6 +1751,28 @@ public sealed class AttestTests
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(formerOwnerBanned ? 0 : 1, 0, 1, false));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task GivenAReportFiledUnderAFormerOwner_WhenItLandsWhileItsStandingIsApplied_ThenThatOwnersBanStillRemovesIt(long generation)
+    {
+        // Arrange: the walk has found no report when one lands, counted by a standing read before the owner's ban.
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId other, _) = await s.AttesterAsync();
+        AttestedReport report = (await s.Host.Attestations.GetAsync(s.Claim.Id, other, Ct))!.First.Report;
+        (QxId agent, QxId former) = await s.Host.SeedAgentAsync();
+        await s.Host.MoveAgentAsync(agent);
+        await s.Host.ApplySanctionAsync(Ban(NodeType.Owner, former));
+        s.Host.Attestations.BeforeNextDecision = async () =>
+            (await s.Host.Attestations.TryAddAsync(new Attestation(s.Claim.Id, s.Thesis.Ref, agent, former, report, s.Host.Time.GetUtcNow(), "salt"), true, generation, Ct)).ShouldBe(AttestationWrite.Written);
+
+        // Act
+        await s.Host.Root.Resolve<AttestationLedger>().DecideAsync(s.Claim.Id, agent, Ct);
+
+        // Assert
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(1, 0, 2, false), "only the other owner's report counts");
+    }
+
     private static List<ContentHash> Leaves(AttestationScenario s) => [.. s.Host.Log.All.Where(e => e.Node == s.ClaimNode).Select(e => e.Hash)];
 
     // Every message of the claim replayed once nothing can still land: the given number lost to what is stored, or never
