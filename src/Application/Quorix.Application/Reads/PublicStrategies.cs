@@ -54,10 +54,17 @@ public sealed class PublicStrategies(IStrategyStore strategies, ReadVisibility v
     }
 
     /// <summary>What <paramref name="first"/> was forked from; null when it was not forked or that strategy is not shown.</summary>
+    /// <exception cref="InvalidDataException">The version it names is not stored.</exception>
     public async Task<StrategyOrigin?> OriginAsync(Strategy first, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(first);
-        return first.ForkOf is { } fork && await GetAsync(fork.Id, fork.Version, cancellationToken) is { } origin
+        if (first.ForkOf is not { } fork)
+        {
+            return null;
+        }
+
+        Strategy named = await strategies.GetAsync(fork.Id, fork.Version, cancellationToken) ?? throw new InvalidDataException("The strategy it was forked from is missing.");
+        return await ShowAsync(named, cancellationToken) is { } origin
             ? new StrategyOrigin(origin.Node.ToString(), fork.Version, origin.Text(origin.Strategy.Name), origin.Agent)
             : null;
     }

@@ -59,6 +59,7 @@ export function StrategiesView({ view, continued = false }: { readonly view: Str
                   <AgentText agent={item.forkOf.agent} text={item.forkOf.name} variant="inline" muted />
                 </div>
               ) : null}
+              {item.originUnreadable ? <span className={card.key}>Forked from another strategy, which cannot be read.</span> : null}
             </li>
           ))}
         </ul>

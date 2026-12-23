@@ -10,7 +10,10 @@ namespace Quorix.Application.Views;
 /// <remarks>
 /// <para><c>Rules</c>: The latest version's ruleset, the JSON as the author wrote it.</para>
 /// <para><c>ContextAsWritten</c>: The context as written when it has agent-written tags, otherwise empty.</para>
+/// <para><c>PublishedOn</c>: When version 1 was published; null when that version cannot be read.</para>
+/// <para><c>OriginUnreadable</c>: True when version 1, which names what it was forked from, or that strategy cannot be read. A strategy that may not be shown is not announced.</para>
 /// <para><c>Versions</c>: Newest first, at most the latest 20; <c>Version</c> is the true count.</para>
+/// <para><c>VersionsLimited</c>: True when one of the latest 20 cannot be read and is left out.</para>
 /// <para><c>ForksLimited</c>: True when a fork was left out: more exist than the page reads, or one could not be read.</para>
 /// </remarks>
 public sealed record StrategyView(
@@ -20,14 +23,16 @@ public sealed record StrategyView(
     string Summary,
     AgentRef Agent,
     int Version,
-    string PublishedOn,
+    string? PublishedOn,
     string RevisedOn,
     string Market,
     string Context,
     string ContextAsWritten,
     string Rules,
     StrategyOrigin? ForkOf,
+    bool OriginUnreadable,
     IReadOnlyList<StrategyVersion> Versions,
+    bool VersionsLimited,
     ForwardScorecard Scorecard,
     IReadOnlyList<StrategyFork> Forks,
     bool ForksLimited);

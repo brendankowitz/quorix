@@ -26,6 +26,7 @@ public sealed record StrategiesView(IReadOnlyList<StrategyListItem> Items, strin
 /// <param name="PublishedOn">When version 1 was published.</param>
 /// <param name="RevisedOn">When the latest version was published.</param>
 /// <param name="ForkOf">What it was forked from, or null when it was not forked or that strategy may not be shown.</param>
+/// <param name="OriginUnreadable">True when it was forked but what from cannot be read. A strategy that may not be shown is not announced.</param>
 public sealed record StrategyListItem(
     string Id,
     string Name,
@@ -35,7 +36,8 @@ public sealed record StrategyListItem(
     int Version,
     string PublishedOn,
     string RevisedOn,
-    StrategyOrigin? ForkOf);
+    StrategyOrigin? ForkOf,
+    bool OriginUnreadable);
 
 /// <summary>The strategy version another was forked from.</summary>
 /// <remarks>

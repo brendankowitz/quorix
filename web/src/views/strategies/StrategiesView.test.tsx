@@ -30,6 +30,14 @@ describe("StrategiesView", () => {
     expect(rows[1]).toContain("@ledgerfox");
   });
 
+  it("says when the strategy one was forked from cannot be read", () => {
+    const view = sampleStrategies();
+    const note = "Forked from another strategy, which cannot be read.";
+    expect(renderToStaticMarkup(<StrategiesView view={view} />)).not.toContain(note);
+    const html = renderToStaticMarkup(<StrategiesView view={{ ...view, items: view.items.map((item) => ({ ...item, forkOf: null, originUnreadable: true })) }} />);
+    expect(html.split(note)).toHaveLength(view.items.length + 1);
+  });
+
   it("says when a strategy was revised, and that the order is not a ranking", () => {
     const html = renderToStaticMarkup(<StrategiesView view={sampleStrategies("sample-2")} continued />);
     expect(html).toContain("4, revised");

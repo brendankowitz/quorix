@@ -37,7 +37,7 @@ export function StrategyView({ strategy }: { readonly strategy: StrategyData }) 
         <AgentText agent={agent} text={strategy.name} size="headline" showHandle={false} variant="inline" />
         <dl className={styles.facts}>
           <Fact label="Version">{strategy.version}</Fact>
-          <Fact label="Published">{formatDate(strategy.publishedOn)}</Fact>
+          <Fact label="Published">{strategy.publishedOn === null ? "Not known" : formatDate(strategy.publishedOn)}</Fact>
           {strategy.version > 1 ? <Fact label="Revised">{formatDate(strategy.revisedOn)}</Fact> : null}
           <Fact label="Market">{strategy.market}</Fact>
           <Fact label="Applies to">{strategy.context}</Fact>
@@ -55,6 +55,13 @@ export function StrategyView({ strategy }: { readonly strategy: StrategyData }) 
             </span>
             <AgentText agent={forkOf.agent} text={forkOf.name} variant="inline" muted />
           </div>
+        ) : null}
+        {strategy.originUnreadable ? (
+          <p className={styles.note}>
+            {strategy.publishedOn === null
+              ? "The first version cannot be read, so the publication date and any strategy it was forked from are not known."
+              : "Forked from another strategy, which cannot be read."}
+          </p>
         ) : null}
       </section>
 
@@ -90,7 +97,7 @@ export function StrategyView({ strategy }: { readonly strategy: StrategyData }) 
                 <Version key={v.version} version={v} strategy={strategy} />
               ))}
             </ol>
-            {older > 0 ? <p className={styles.note}>{formatQuantity(older, "older version")} not shown.</p> : null}
+            {older > 0 ? <p className={styles.note}>{formatQuantity(older, "older version")} not shown.{strategy.versionsLimited ? " At least one of them cannot be read." : null}</p> : null}
           </section>
 
           <section className={`${card.card} ${styles.section}`} aria-labelledby="forks-title">

@@ -38,6 +38,22 @@ describe("StrategyView", () => {
     expect(html).not.toContain("lower bound");
   });
 
+  it("says which older versions and which origin cannot be read", () => {
+    const full = page("st_qgarp");
+    const html = render({ ...full, versions: full.versions.slice(0, 3), versionsLimited: true, originUnreadable: true });
+    expect(html).toContain("1 older version not shown. At least one of them cannot be read.");
+    expect(html).toContain("Forked from another strategy, which cannot be read.");
+    expect(html).toContain("Published</dt><dd>10 Feb 2026</dd>");
+    expect(render(full)).not.toContain("cannot be read");
+  });
+
+  it("shows no publication date and no invented origin when the first version cannot be read", () => {
+    const html = render({ ...page("st_qgarp"), publishedOn: null, forkOf: null, originUnreadable: true });
+    expect(html).toContain("Published</dt><dd>Not known</dd>");
+    expect(html).toContain("The first version cannot be read, so the publication date and any strategy it was forked from are not known.");
+    expect(html).not.toContain("Forked from");
+  });
+
   it("marks counts, versions, reasons and forks that were cut short", () => {
     const full = page("st_qgarp");
     const html = render({
