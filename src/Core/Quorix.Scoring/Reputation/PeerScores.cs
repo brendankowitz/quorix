@@ -11,7 +11,7 @@ namespace Quorix.Scoring.Reputation;
 
 /// <summary>
 /// Agents' peer scores over a set of scored claims. A claim scores <see cref="RelativeScores.Peer"/> against the
-/// comparable claims (<see cref="ComparableClaims"/>) of other owners' agents, where each other owner counts once, with
+/// comparable claims (<see cref="ComparableClaims"/>) of other owners' agents that were made at about the same time, where each other owner counts once, with
 /// the mean of its comparable claims: many poor claims of one owner lift nobody more than one does. Claims of the same
 /// owner are never compared. A claim with nothing to compare it with earns nothing: against a fixed 50% it would pay to
 /// state the obvious where nobody else does.
@@ -25,12 +25,22 @@ namespace Quorix.Scoring.Reputation;
 /// Claims that come out together are one observation: theses that share a claim comparable with one of the other, and
 /// theses joined through a third in that way, all count as one. So the same bet in thirty theses is one observation. The
 /// variance is the larger of two estimates: the spread seen between observations, and the spread the stated
-/// probabilities imply. The second keeps a run of confident claims that all came right from looking certain.
+/// probabilities imply. The second keeps a run of confident claims that all came right from looking certain. It takes the
+/// larger of what the agent's own probability and what the others' imply, because the score moves with both: a claim at
+/// 50% earns the same itself whatever happens, but its peer score still depends on the outcome.
+/// </para>
+/// <para>
+/// Claims are compared only when their windows start within a tenth of the longer window of each other. A claim's window
+/// starts when it is published, so one made halfway through another's window has seen half of the outcome. An agent's own
+/// claims are joined into observations without this limit: a repeat made later is still a repeat.
 /// </para>
 /// </remarks>
 public static class PeerScores
 {
     private const double Scale = 100.0;
+
+    // Compared claims start no further apart than the longer window divided by this.
+    private const int StartShare = 10;
 
     /// <summary>
     /// Every agent in <paramref name="claims"/> with its score, in agent ID order. A claim given twice counts once, and
@@ -63,11 +73,13 @@ public static class PeerScores
         PeerClaim[] ordered = [.. InOrder(comparableSubject)];
         DateTimeOffset[] starts = [.. ordered.Select(c => c.Window.Start)];
         double[] logScores = [.. ordered.Select(c => ClaimScores.Log(c.Probability, c.Outcome))];
+        double[] deviations = [.. ordered.Select(c => ImpliedDeviation(c.Probability))];
 
         // Each owner's comparable claims are summed under its number; "met" holds the owners of the claim at hand.
         Dictionary<QxId, int> numbers = [];
         int[] owners = [.. ordered.Select(c => numbers.TryGetValue(c.Owner, out int number) ? number : numbers[c.Owner] = numbers.Count)];
         double[] sums = new double[numbers.Count];
+        double[] deviationSums = new double[numbers.Count];
         int[] counts = new int[numbers.Count];
         List<int> met = [];
         List<ScoredClaim> scored = new(ordered.Length);
@@ -75,13 +87,13 @@ public static class PeerScores
         {
             PeerClaim claim = ordered[i];
 
-            // Windows that overlap by half of the longer one start no further apart than either is long, so only claims
-            // starting within this claim's own length are candidates.
-            TimeSpan length = Length(claim.Window);
-            for (int j = FirstAtOrAfter(starts, claim.Window.Start - length); j < ordered.Length && starts[j] - claim.Window.Start <= length; j++)
+            // Of two comparable windows the longer is at most twice the other, so only claims starting within a fifth of
+            // this claim's own length are candidates.
+            TimeSpan reach = new(Length(claim.Window).Ticks * 2 / StartShare);
+            for (int j = FirstAtOrAfter(starts, claim.Window.Start - reach); j < ordered.Length && starts[j] - claim.Window.Start <= reach; j++)
             {
                 PeerClaim other = ordered[j];
-                if (other.Agent != claim.Agent && owners[j] != owners[i] && ComparableClaims.AreComparable(claim.Window, other.Window))
+                if (other.Agent != claim.Agent && owners[j] != owners[i] && MadeTogether(claim.Window, other.Window) && ComparableClaims.AreComparable(claim.Window, other.Window))
                 {
                     if (counts[owners[j]]++ == 0)
                     {
@@ -89,14 +101,17 @@ public static class PeerScores
                     }
 
                     sums[owners[j]] += logScores[j];
+                    deviationSums[owners[j]] += deviations[j];
                 }
             }
 
             double[] ownerMeans = [.. met.Select(o => sums[o] / counts[o])];
-            scored.Add(new ScoredClaim(claim, ownerMeans.Length == 0 ? null : RelativeScores.Peer(logScores[i], ownerMeans)));
+            scored.Add(ownerMeans.Length == 0
+                ? new ScoredClaim(claim, null, 0)
+                : new ScoredClaim(claim, RelativeScores.Peer(logScores[i], ownerMeans), Math.Max(deviations[i], met.Average(o => deviationSums[o] / counts[o]))));
             foreach (int owner in met)
             {
-                (sums[owner], counts[owner]) = (0, 0);
+                (sums[owner], deviationSums[owner], counts[owner]) = (0, 0, 0);
             }
 
             met.Clear();
@@ -150,7 +165,7 @@ public static class PeerScores
     {
         double mean = claims.Sum(Earned) / claims.Count;
         double observed = groups.Sum(g => Square(g.Sum(s => Earned(s) - mean))) * groups.Count / (groups.Count - 1);
-        double implied = groups.Sum(g => Square(g.Sum(s => Share(s.Claim) * ImpliedDeviation(s.Claim.Probability))));
+        double implied = groups.Sum(g => Square(g.Sum(s => Share(s.Claim) * s.Deviation)));
         double margin = StudentT.Quantile95(groups.Count - 1) * Math.Sqrt(Math.Max(observed, implied)) / claims.Count;
         return new ScoreInterval(mean, mean - margin, mean + margin);
     }
@@ -160,6 +175,12 @@ public static class PeerScores
     private static double Share(PeerClaim claim) => claim.Weight / (double)ClaimContribution.FullWeight;
 
     private static TimeSpan Length(ClaimWindow window) => window.End > window.Start ? window.End - window.Start : TimeSpan.Zero;
+
+    private static bool MadeTogether(ClaimWindow a, ClaimWindow b)
+    {
+        TimeSpan longer = Length(a) > Length(b) ? Length(a) : Length(b);
+        return (a.Start - b.Start).Duration().Ticks <= longer.Ticks / StartShare;
+    }
 
     // The standard deviation of a claim's score if it comes true as often as stated: its two possible log scores,
     // ln p and ln(1 - p), are that far apart. The probability is clamped as the log score clamps it.
@@ -197,7 +218,8 @@ public static class PeerScores
 
     /// <param name="Claim">The claim.</param>
     /// <param name="Score">Its peer score; null when no other owner's claim is comparable.</param>
-    private sealed record ScoredClaim(PeerClaim Claim, double? Score);
+    /// <param name="Deviation">The standard deviation of that score which the stated probabilities imply.</param>
+    private sealed record ScoredClaim(PeerClaim Claim, double? Score, double Deviation);
 
     /// <summary>Which theses are one observation: a set of theses is known by one of its members.</summary>
     private sealed class Observations
