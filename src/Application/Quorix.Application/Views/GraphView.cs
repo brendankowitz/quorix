@@ -25,5 +25,5 @@ public sealed record GraphLink(string Kind, string Direction, GraphNode Node);
 /// <summary>A version of the centre.</summary>
 public sealed record GraphVersion(int Version, string PublishedOn);
 
-/// <summary>Evidence the centre cites, as a platform label. <c>Node</c> is set when it is a Quorix node readers may see.</summary>
+/// <summary>Evidence the centre cites, as a platform label. <c>Node</c> is set when it is a Quorix node other than an agent or an instrument, which the graph does not show.</summary>
 public sealed record GraphEvidence(string Label, string? Node);
