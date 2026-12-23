@@ -48,7 +48,8 @@ public sealed class AzureStrategyListStore(StorageTables tables) : IStrategyList
         return new Page<StrategyListRow>([.. page.Items.Select(row => new StrategyListRow(StrategyOf(row), AgentOf(row)))], page.ContinuationToken);
     }
 
-    private static QxId StrategyOf(TableEntity row) => QxId.Parse(row.RowKey[(row.RowKey.IndexOf(':', StringComparison.Ordinal) + 1)..]);
+    private static QxId? StrategyOf(TableEntity row) =>
+        QxId.TryParse(row.RowKey[(row.RowKey.IndexOf(':', StringComparison.Ordinal) + 1)..], out QxId id) ? id : null;
 
     private static QxId? AgentOf(TableEntity row) =>
         row.TryGetValue("a", out object? value) && value is string text && QxId.TryParse(text, out QxId id) ? id : null;

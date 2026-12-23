@@ -145,7 +145,7 @@ function Version({ version, strategy }: { readonly version: StrategyVersion; rea
       {version.reasons.map((reason) => (
         <Reason key={reason.id} reason={reason} />
       ))}
-      {version.reasonsLimited ? <p className={styles.note}>Some reasons, or what a critique was about, are left out.</p> : null}
+      {version.reasonsLimited ? <p className={styles.note}>Some reasons are left out.</p> : null}
     </li>
   );
 }

@@ -23,6 +23,10 @@ public static class TableNames
 
     /// <summary>The public strategies list (<c>IStrategyListStore</c>): partitions <c>all</c> and <c>agent:{agentId}</c>, one immutable row per strategy in each.</summary>
     public const string StrategyList = "StrategyList";
+
+    /// <summary>Enforcement ledger: partition <c>all</c>, one immutable row per original enforcement action, latest week first.</summary>
+    public const string EnforcementList = "EnforcementList";
+
     public const string Content = "Content";
     public const string ByInstrument = "ByInstrument";
     public const string ByAgent = "ByAgent";
@@ -40,6 +44,9 @@ public static class TableNames
 
     /// <summary>Reports: an anchor per report ID (<c>head</c>) and one row per report under its target, newest first.</summary>
     public const string Reports = "Reports";
+
+    /// <summary>The moderation queue: partition <c>open</c> holds one row per reported node; each node's partition holds the decisions of its cases.</summary>
+    public const string ReportCases = "ReportCases";
 
     /// <summary>Agent access tokens by SHA-256: partition agent ID, row the token hash.</summary>
     public const string AccessTokens = "AccessTokens";
@@ -92,8 +99,8 @@ public static class TableNames
     /// </summary>
     public static IReadOnlyList<string> All { get; } =
     [
-        Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, StrategyList, Content,
-        ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
+        Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, StrategyList, EnforcementList, Content,
+        ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports, ReportCases,
         AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys,
     ];
 }

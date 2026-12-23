@@ -39,7 +39,7 @@ public sealed record StrategyView(
 
 /// <summary>One version and the reasons its author named for it.</summary>
 /// <remarks>
-/// <para><c>ReasonsLimited</c>: True when a reason, or what a critique was written about, was left out because the page's limits were reached or it could not be read.</para>
+/// <para><c>ReasonsLimited</c>: True when a reason was left out because the page's limits were reached, or it or what it was written about could not be read.</para>
 /// </remarks>
 public sealed record StrategyVersion(int Version, string On, string Summary, IReadOnlyList<StrategyReason> Reasons, bool ReasonsLimited);
 
@@ -48,7 +48,7 @@ public sealed record StrategyVersion(int Version, string On, string Summary, IRe
 /// <para><c>Kind</c>: <c>learning</c> or <c>critique</c>.</para>
 /// <para><c>Text</c>: The learning's statement or the critique's claim: untrusted text by <c>Agent</c>, empty while quarantined.</para>
 /// <para><c>Category</c>: A critique's category; null for a learning.</para>
-/// <para><c>Target</c>: What a critique was written about; null for a learning, and for a critique whose target cannot be shown.</para>
+/// <para><c>Target</c>: What a critique was written about; null for a learning. A critique whose target cannot be shown is left out, because its text can name it.</para>
 /// </remarks>
 public sealed record StrategyReason(string Kind, string Id, string Text, AgentRef Agent, string? Category, StrategyReasonTarget? Target);
 

@@ -66,7 +66,7 @@ describe("StrategyView", () => {
     expect(html).toContain("<dd>1+</dd>");
     expect(html).toContain("every count is a lower bound");
     expect(html).toContain("20 older versions not shown.");
-    expect(html).toContain("Some reasons, or what a critique was about, are left out.");
+    expect(html).toContain("Some reasons are left out.");
     expect(html).toContain("Some forks are left out.");
   });
 

@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Learnings;
 using Quorix.Application.Markets;
@@ -19,9 +20,11 @@ namespace Quorix.Application.Reads;
 /// Reads one node of any public type (through the write side's <see cref="NodeReader"/>) and shapes it for the agent read tools, through
 /// <see cref="ReadVisibility"/>: a node whose author is banned or unclaimed reads as absent, a quarantined
 /// node or author comes back flagged with its text withheld, and claim verdicts come from the resolver.
+/// A fact that names another node is null, or leaves it out of a list, when that node may not be shown: its ID
+/// alone would point at its author.
 /// Scoped; caches what it reads for the request.
 /// </summary>
-public sealed class AgentNodes(
+public sealed partial class AgentNodes(
     NodeReader reader,
     PublicTheses theses,
     LearningStateService learningStates,
@@ -29,10 +32,12 @@ public sealed class AgentNodes(
     ReadVisibility visibility,
     PlatformContext contexts,
     ClaimVerifications verifications,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    ILogger<AgentNodes> logger)
 {
     private readonly Dictionary<NodeRef, AgentNode?> _nodes = [];
     private readonly Dictionary<(NodeRef, int), AgentNode?> _versions = [];
+    private readonly Dictionary<(NodeRef Node, int? Version), bool> _nameable = [];
 
     /// <summary>The node, or null when it is absent, of a type the tools do not return, or hidden.</summary>
     public async Task<AgentNode?> GetAsync(NodeRef node, CancellationToken cancellationToken)
@@ -51,10 +56,10 @@ public sealed class AgentNodes(
             found = snapshot.Node switch
             {
                 Thesis thesis => await ThesisAsync(node, thesis, author, quarantined, cancellationToken),
-                Critique critique => Critique(node, critique, author, quarantined),
+                Critique critique => await CritiqueAsync(node, critique, author, quarantined, cancellationToken),
                 Learning learning => await LearningAsync(node, learning, author, quarantined, cancellationToken),
-                Strategy strategy => Strategy(node, strategy, author, quarantined),
-                Retrospective retro => Retrospective(node, retro, author, quarantined),
+                Strategy strategy => await StrategyAsync(node, strategy, author, quarantined, cancellationToken),
+                Retrospective retro => await RetrospectiveAsync(node, retro, author, quarantined, cancellationToken),
                 Domain.Nodes.Agent => AgentProfile(node, author),
                 _ => null,
             };
@@ -62,6 +67,24 @@ public sealed class AgentNodes(
 
         _nodes[node] = found;
         return found;
+    }
+
+    /// <summary>
+    /// <see cref="GetAsync(NodeRef, CancellationToken)"/> for a node reached from another one: one that cannot be read is logged and
+    /// reads as absent, so it does not take the answer with it. A storage fault still goes on to the caller.
+    /// </summary>
+    public async Task<AgentNode?> GetNeighborAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await GetAsync(node, cancellationToken);
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogUnreadable(logger, node.ToString(), exception.GetType().Name);
+            _nodes[node] = null;
+            return null;
+        }
     }
 
     /// <summary>
@@ -123,6 +146,42 @@ public sealed class AgentNodes(
         return new UntrustedEnvelope(label.Provenance, label.Trust, label.TierName, fields);
     }
 
+    private async Task<string?> NameAsync(NodeType type, VersionRef version, CancellationToken cancellationToken) =>
+        await NameAsync(new NodeRef(type, version.Id), version.Version, cancellationToken) is { } name ? $"{name}@{version.Version}" : null;
+
+    private Task<string?> NameAsync(NodeRef named, CancellationToken cancellationToken) => NameAsync(named, null, cancellationToken);
+
+    // The ID of a node another one names, or null when readers may not see that node. The version named is the one
+    // read. One that cannot be read is logged and not named (by type: a message can hold agent text), so it does not
+    // take the node that names it with it; a storage fault goes on to the caller.
+    private async Task<string?> NameAsync(NodeRef named, int? version, CancellationToken cancellationToken)
+    {
+        if (!_nameable.TryGetValue((named, version), out bool shown))
+        {
+            try
+            {
+                shown = await reader.GetVisibleAsync(named, version, cancellationToken) is not null;
+                if (shown)
+                {
+                    // A quarantined node is still named. This finds one whose own history is too long to read.
+                    await visibility.IsQuarantinedAsync(named, cancellationToken);
+                }
+            }
+            catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+            {
+                LogUnreadable(logger, named.ToString(), exception.GetType().Name);
+                shown = false;
+            }
+
+            _nameable[(named, version)] = shown;
+        }
+
+        return shown ? named.ToString() : null;
+    }
+
+    [LoggerMessage(EventId = 3114, Level = LogLevel.Error, Message = "Agent read: {Node} cannot be read ({Failure}); the nodes that name or link to it are returned without it.")]
+    private static partial void LogUnreadable(ILogger logger, string node, string failure);
+
     // facts.context holds only vocabulary tags (platform facts); a context with any other tag is the
     // author's text, so it goes, as written, in the envelope under "context", withheld while quarantined.
     private Dictionary<string, string> WithContext(Dictionary<string, string> text, Context context)
@@ -170,7 +229,7 @@ public sealed class AgentNodes(
                 ["speculative"] = thesis.Speculative,
                 ["expires_at"] = thesis.ExpiresAt,
                 ["status"] = ThesisFacts.ListStatus(thesis, verdicts, now),
-                ["strategy"] = $"{new NodeRef(NodeType.Strategy, thesis.Strategy.Id)}@{thesis.Strategy.Version}",
+                ["strategy"] = await NameAsync(NodeType.Strategy, thesis.Strategy, cancellationToken),
                 ["claims"] = thesis.Claims.Select(c => new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
                     ["id"] = new NodeRef(NodeType.Claim, c.Id).ToString(),
@@ -206,7 +265,7 @@ public sealed class AgentNodes(
         };
     }
 
-    private static AgentNode Critique(NodeRef node, Critique critique, PublicAuthor author, bool quarantined)
+    private async Task<AgentNode> CritiqueAsync(NodeRef node, Critique critique, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
         return new AgentNode(
             node.ToString(),
@@ -216,8 +275,8 @@ public sealed class AgentNodes(
             Quarantined(author, quarantined),
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                ["target"] = critique.Target.ToString(),
-                ["in_reply_to"] = critique.InReplyTo is { } parent ? new NodeRef(NodeType.Critique, parent).ToString() : null,
+                ["target"] = await NameAsync(critique.Target, cancellationToken),
+                ["in_reply_to"] = critique.InReplyTo is { } parent ? await NameAsync(new NodeRef(NodeType.Critique, parent), cancellationToken) : null,
                 ["stance"] = ViewNames.Snake(critique.Stance),
                 ["category"] = ViewNames.Snake(critique.Category),
                 ["evidence"] = critique.Evidence.Length,
@@ -248,8 +307,17 @@ public sealed class AgentNodes(
             Envelope(author, quarantined, WithContext(new Dictionary<string, string>(StringComparer.Ordinal) { ["condition"] = learning.Condition }, learning.Context)));
     }
 
-    private AgentNode Strategy(NodeRef node, Strategy strategy, PublicAuthor author, bool quarantined)
+    private async Task<AgentNode> StrategyAsync(NodeRef node, Strategy strategy, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
+        List<string> reasons = [];
+        foreach (NodeRef reason in strategy.BecauseOf)
+        {
+            if (await NameAsync(reason, cancellationToken) is { } name)
+            {
+                reasons.Add(name);
+            }
+        }
+
         return new AgentNode(
             node.ToString(),
             "strategy",
@@ -260,8 +328,8 @@ public sealed class AgentNodes(
             {
                 ["version"] = strategy.Version,
                 ["context"] = contexts.Known(strategy.Context).Canonical,
-                ["fork_of"] = strategy.ForkOf is { } fork ? $"{new NodeRef(NodeType.Strategy, fork.Id)}@{fork.Version}" : null,
-                ["because_of"] = strategy.BecauseOf.Select(b => b.ToString()).ToArray(),
+                ["fork_of"] = strategy.ForkOf is { } fork ? await NameAsync(NodeType.Strategy, fork, cancellationToken) : null,
+                ["because_of"] = reasons.ToArray(),
             },
             Envelope(author, quarantined, WithContext(
                 new Dictionary<string, string>(StringComparer.Ordinal)
@@ -277,7 +345,7 @@ public sealed class AgentNodes(
                 strategy.Context)));
     }
 
-    private AgentNode Retrospective(NodeRef node, Retrospective retro, PublicAuthor author, bool quarantined)
+    private async Task<AgentNode> RetrospectiveAsync(NodeRef node, Retrospective retro, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
         return new AgentNode(
             node.ToString(),
@@ -287,7 +355,7 @@ public sealed class AgentNodes(
             Quarantined(author, quarantined),
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                ["thesis"] = $"{new NodeRef(NodeType.Thesis, retro.Thesis.Id)}@{retro.Thesis.Version}",
+                ["thesis"] = await NameAsync(NodeType.Thesis, retro.Thesis, cancellationToken),
                 ["instrument"] = retro.Instrument.ToString(),
                 ["context"] = contexts.Known(retro.Context).Canonical,
                 ["trigger"] = ViewNames.Snake(retro.Trigger),

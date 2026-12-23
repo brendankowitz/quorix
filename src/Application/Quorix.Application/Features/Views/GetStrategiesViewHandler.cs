@@ -83,6 +83,7 @@ public sealed partial class GetStrategiesViewHandler(
     {
         try
         {
+            QxId strategyId = row.StrategyId ?? throw new InvalidDataException("The listing row names no strategy.");
             QxId listedAuthor = row.AgentId ?? throw new InvalidDataException("The listing row names no author.");
             if (await visibility.AuthorAsync(listedAuthor, cancellationToken) is null)
             {
@@ -91,7 +92,7 @@ public sealed partial class GetStrategiesViewHandler(
 
             // The row is written after the strategy, so a listed strategy that is not stored is damage. Its author is
             // checked again from the strategy itself, so a wrong row cannot show a banned author's strategy.
-            if (await strategies.GetAsync(row.StrategyId, null, cancellationToken) is not { } shown || shown.Strategy.AgentId != listedAuthor)
+            if (await strategies.GetAsync(strategyId, null, cancellationToken) is not { } shown || shown.Strategy.AgentId != listedAuthor)
             {
                 throw new InvalidDataException("The listing row does not match a stored strategy.");
             }
@@ -113,7 +114,7 @@ public sealed partial class GetStrategiesViewHandler(
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
-            LogUnreadable(logger, new NodeRef(NodeType.Strategy, row.StrategyId).ToString(), exception.GetType().Name);
+            LogUnreadable(logger, row.StrategyId is { } id ? new NodeRef(NodeType.Strategy, id).ToString() : "a row without a strategy ID", exception.GetType().Name);
             return null;
         }
     }

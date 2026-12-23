@@ -61,8 +61,23 @@ internal sealed class FakeEdgeStore : IEdgeStore
         return page;
     }
 
-    public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(Paged([.. All.Where(e => e.To == target && (type is null || e.Type == type))], limit, continuationToken));
+    /// <summary>The edges from these nodes are damaged: a listing by row returns null for them, and the other incoming listing fails.</summary>
+    public HashSet<NodeRef> DamagedFrom { get; } = [];
+
+    public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<Edge> page = Incoming(target, type, limit, continuationToken);
+        return page.Items.Any(e => DamagedFrom.Contains(e.From)) ? throw new InvalidDataException("An edge does not read.") : Task.FromResult(page);
+    }
+
+    public Task<Page<Edge?>> ListIncomingRowsAsync(NodeRef target, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<Edge> page = Incoming(target, type, limit, continuationToken);
+        return Task.FromResult(new Page<Edge?>([.. page.Items.Select(e => DamagedFrom.Contains(e.From) ? null : e)], page.ContinuationToken));
+    }
+
+    private Page<Edge> Incoming(NodeRef target, EdgeType? type, int limit, string? continuationToken) =>
+        Paged([.. All.Where(e => e.To == target && (type is null || e.Type == type))], limit, continuationToken);
 
     // Pages in insertion order; the token is the offset of the next page, as opaque to callers as a real one.
     private static Page<Edge> Paged(List<Edge> matches, int limit, string? continuationToken)

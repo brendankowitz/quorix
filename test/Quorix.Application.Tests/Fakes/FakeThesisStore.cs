@@ -531,15 +531,24 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
+    /// <summary>When set, runs once before the next <see cref="GetResolutionsFromAsync"/>, to interleave another request.</summary>
+    public Func<Task>? BeforeNextResolutionsFrom { get; set; }
+
+    public async Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
+        if (BeforeNextResolutionsFrom is { } before)
+        {
+            BeforeNextResolutionsFrom = null;
+            await before();
+        }
+
         Interlocked.Increment(ref _resolutionReads);
         lock (_gate)
         {
-            return Task.FromResult<IReadOnlyList<Listed<ClaimResolution>>>([.. _resolutions.Values
+            return [.. _resolutions.Values
                 .Where(r => r.Thesis.Id == thesisId && r.Thesis.Version >= fromVersion)
                 .OrderBy(r => r.Thesis.Version)
-                .Select(r => new Listed<ClaimResolution>(r, _resolutionListedAt[r.ClaimId]))]);
+                .Select(r => new Listed<ClaimResolution>(r, _resolutionListedAt[r.ClaimId]))];
         }
     }
 

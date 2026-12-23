@@ -16,8 +16,8 @@ public abstract class StrategyListStoreContract(IStorageFactory factory) : Stora
     {
         StrategyListRow row = new(Samples.NewId(), Samples.NewId());
 
-        WriteOutcome first = await Store.TryAddAsync(row.StrategyId, row.AgentId!.Value, Ct);
-        WriteOutcome again = await Store.TryAddAsync(row.StrategyId, row.AgentId!.Value, Ct);
+        WriteOutcome first = await Store.TryAddAsync(row.StrategyId!.Value, row.AgentId!.Value, Ct);
+        WriteOutcome again = await Store.TryAddAsync(row.StrategyId!.Value, row.AgentId!.Value, Ct);
 
         (first, again).ShouldBe((WriteOutcome.Created, WriteOutcome.AlreadyExists));
         (await Equivalence.ReadAllAsync(t => Store.ListAsync(500, t, Ct))).Count(r => r == row).ShouldBe(1);
@@ -29,7 +29,7 @@ public abstract class StrategyListStoreContract(IStorageFactory factory) : Stora
     {
         StrategyListRow row = new(Samples.NewId(), Samples.NewId());
 
-        WriteOutcome[] outcomes = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => Task.Run(() => Store.TryAddAsync(row.StrategyId, row.AgentId!.Value, Ct), Ct)));
+        WriteOutcome[] outcomes = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => Task.Run(() => Store.TryAddAsync(row.StrategyId!.Value, row.AgentId!.Value, Ct), Ct)));
 
         // The two rows are separate inserts, so two callers can each create one.
         outcomes.ShouldAllBe(o => o == WriteOutcome.Created || o == WriteOutcome.AlreadyExists);
@@ -45,7 +45,7 @@ public abstract class StrategyListStoreContract(IStorageFactory factory) : Stora
         StrategyListRow[] rows = [.. Enumerable.Range(0, 6).Select(_ => Samples.NewId()).OrderBy(id => id.Value).Select((id, i) => new StrategyListRow(id, agents[i % 2]))];
         foreach (StrategyListRow row in new[] { rows[2], rows[0], rows[5], rows[4], rows[1], rows[3] })
         {
-            await Store.TryAddAsync(row.StrategyId, row.AgentId!.Value, Ct);
+            await Store.TryAddAsync(row.StrategyId!.Value, row.AgentId!.Value, Ct);
         }
 
         List<StrategyListRow> all = await Equivalence.ReadAllAsync(t => Store.ListAsync(2, t, Ct));

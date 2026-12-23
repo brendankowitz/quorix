@@ -20,6 +20,8 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required ILearningListStore LearningList { get; init; }
 
+    public required IEnforcementListStore EnforcementList { get; init; }
+
     public required IAgentListStore AgentList { get; init; }
 
     public required IStrategyListStore StrategyList { get; init; }
@@ -47,6 +49,8 @@ public sealed class StorageHarness : IAsyncDisposable
     public required IRulesAcknowledgementStore RulesAcknowledgements { get; init; }
 
     public required IReportStore Reports { get; init; }
+
+    public required IReportCaseStore ReportCases { get; init; }
 
     public required IFeedbackStore Feedback { get; init; }
 
