@@ -8,6 +8,7 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Reads;
+using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Tests.Fakes;
 using Quorix.Application.Tests.Features.Views;
@@ -249,6 +250,79 @@ public sealed class CritiqueOfWithheldWorkTests
         logger.Entries.ShouldAllBe(e => e.Message.Contains(unreadable.ToString()));
     }
 
+    [Theory]
+    [InlineData("row")]
+    [InlineData("author")]
+    [InlineData("moderation")]
+    public async Task GivenACritiqueThatCannotBeRead_WhenItIsAskedForByItsId_ThenOnlyItIsMissingAndThatIsLogged(string damaged)
+    {
+        // Arrange
+        CapturingLogger<AgentNodes> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AgentNodes>>());
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        (QxId another, _) = await host.SeedAgentAsync();
+        NodeRef thesis = await WorkAsync(host, author, NodeType.Thesis);
+        NodeRef unreadable = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        NodeRef healthy = await StrategySeeds.CritiqueAsync(host, another, thesis, Quote);
+        host.Content.DamagedCritique = damaged == "row" ? unreadable.Id : null;
+        host.Enforcement.DamagedListOf = damaged switch
+        {
+            "author" => StrategySeeds.Agent(critic),
+            "moderation" => unreadable,
+            _ => null,
+        };
+
+        // Act
+        GetNodesResult batch = (await host.SendAsync(new GetNodes(author, [unreadable.ToString(), healthy.ToString()]))).Value;
+        QxResult<LineageResult> lineage = await host.SendAsync(new GetLineage(author, unreadable.ToString(), LineageDirection.Both, [], 2));
+        QxResult<DebateResult> debate = await host.SendAsync(new GetDebate(author, unreadable.ToString(), 1));
+
+        // Assert
+        batch.Nodes.ShouldHaveSingleItem().Id.ShouldBe(healthy.ToString());
+        batch.NotFound.ShouldBe([unreadable.ToString()]);
+        lineage.IsSuccess.ShouldBeFalse();
+        debate.IsSuccess.ShouldBeFalse();
+        logger.Entries.Count.ShouldBe(3, "one for each request");
+        logger.Entries.ShouldAllBe(e => e.EventId.Id == 3114 && e.Message.Contains(unreadable.ToString()));
+        logger.Exceptions.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAStorageFault_WhenACritiqueIsAskedForByItsId_ThenTheReadFails()
+    {
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, await WorkAsync(host, author, NodeType.Thesis), Quote);
+        host.Enforcement.FailListOf = critique;
+
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new GetNodes(author, [critique.ToString()])));
+    }
+
+    [Fact]
+    public async Task GivenAQuarantinedAgentWithAThesisWhoseModerationCannotBeRead_WhenItsDigestIsRead_ThenTheCritiquesArePassedOverAndTheAnswerSaysItWasLimited()
+    {
+        // Arrange: the agent's own quarantine withholds the thesis without reading the thesis's history.
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef thesis = await WorkAsync(host, author, NodeType.Thesis);
+        await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(author), SanctionStep.ContentQuarantine);
+        host.Enforcement.DamagedListOf = thesis;
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult during = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        host.Enforcement.DamagedListOf = null;
+        DigestResult after = (await host.SendAsync(new GetDigest(author, during.Cursor, 20))).Value;
+
+        // Assert
+        (during.Items.Count, during.SourcesLimited).ShouldBe((0, true));
+        after.Items.ShouldBeEmpty();
+    }
+
     public static TheoryData<Read, bool, bool> UnreadableHistories()
     {
         TheoryData<Read, bool, bool> cases = [];
@@ -367,6 +441,25 @@ public sealed class CritiqueOfWithheldWorkTests
         host.Enforcement.DamagedListOf = null;
         DigestResult repaired = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
         repaired.Items.ShouldHaveSingleItem().Node.Id.ShouldBe(onTheInstrument.ToString());
+    }
+
+    [Fact]
+    public async Task GivenACritiqueWhoseStoredRowCannotBeRead_WhenTheDigestIsRead_ThenTheCallFailsAndNothingIsPassedOver()
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, await WorkAsync(host, author, NodeType.Thesis), Quote);
+        host.Content.DamagedCritique = critique.Id;
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act and assert: no answer, so no cursor that has moved on.
+        await Should.ThrowAsync<InvalidDataException>(() => host.SendAsync(new GetDigest(author, null, 20)));
+
+        host.Content.DamagedCritique = null;
+        DigestResult repaired = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        repaired.Items.ShouldHaveSingleItem().Node.Id.ShouldBe(critique.ToString());
     }
 
     [Theory]
