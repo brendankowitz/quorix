@@ -821,16 +821,16 @@ public sealed class AttestTests
     }
 
     [Fact]
-    public async Task GivenACrashBetweenStoringTheVerdictAndClosingTheClaim_WhenTheJobRunsAgain_ThenTheClaimClosesAndIsScoredOnce()
+    public async Task GivenACrashBetweenStoringTheVerdictAndMarkingItsWalk_WhenTheJobRunsAgain_ThenTheClaimIsScoredOnce()
     {
         // Arrange
         using AttestationScenario s = await AttestationScenario.CreateAsync();
         (QxId agent, _) = await s.AttesterAsync();
         (QxId late, _) = await s.Host.SeedAgentAsync();
-        s.Host.Attestations.BeforeNextClose = () => throw new TimeoutException();
+        CrashAfterTheVerdict(s);
         await Should.ThrowAsync<TimeoutException>(() => s.ResolveAsync(Verdict.Supported, 71.25m));
 
-        // The verdict is stored, the claim is not closed and no scoring walk is owed.
+        // The claim is closed and its verdict stored, but no scoring walk is owed.
         ClaimResolution verdict = (await s.Host.Theses.GetResolutionsAsync(s.Thesis.Ref, Ct)).ShouldHaveSingleItem();
         AttestationCounts crashed = await s.CountsAsync();
         QxResult<AttestationRecorded> between = await s.AttestAsync(late);
@@ -843,8 +843,8 @@ public sealed class AttestTests
         await s.SweepAsync();
 
         // Assert
-        crashed.ShouldBe(new AttestationCounts(1, 0, 1, false));
-        between.Error!.Code.ShouldBe(QxErrorCodes.Conflict, "the stored verdict refuses new reports before the claim is closed");
+        crashed.ShouldBe(new AttestationCounts(1, 0, 1, true));
+        between.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
         unscored.ShouldBe(AttestationAccuracy.None);
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(1, 0, 1, true));
         (await s.Host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
@@ -852,6 +852,61 @@ public sealed class AttestTests
         (await s.Host.Theses.GetResolutionsAsync(s.Thesis.Ref, Ct)).ShouldHaveSingleItem().ShouldBe(verdict);
         s.Host.DueClaims.All.ShouldBeEmpty();
     }
+
+    [Fact]
+    public async Task GivenAVerdictIsStoredAndItsRunStopsDuringAnAttest_WhenTheReportArrivesAfterIt_ThenItIsRefused()
+    {
+        // Arrange: the report has passed the check for an official result when the verdict is stored.
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.Host.SeedAgentAsync();
+        s.Host.Attestations.BeforeNextAdd = async () =>
+        {
+            CrashAfterTheVerdict(s);
+            await Should.ThrowAsync<TimeoutException>(() => s.ResolveAsync(Verdict.Supported, 71.25m));
+        };
+
+        // Act
+        QxResult<AttestationRecorded> result = await s.AttestAsync(agent);
+
+        // Assert
+        (await s.Host.Theses.GetResolutionsAsync(s.Thesis.Ref, Ct)).ShouldHaveSingleItem();
+        result.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(0, 0, 0, true));
+        Leaves(s).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenACrashBetweenClosingTheClaimAndStoringTheVerdict_WhenItIsRecordedAgain_ThenTheEarlierReportIsScored()
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        s.Host.Theses.RecordingFault = _ => new TimeoutException();
+        await Should.ThrowAsync<TimeoutException>(() => s.ResolveAsync(Verdict.Supported, 71.25m));
+        s.Host.Theses.RecordingFault = null;
+        IReadOnlyList<ClaimResolution> crashed = await s.Host.Theses.GetResolutionsAsync(s.Thesis.Ref, Ct);
+
+        // Act
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await s.SweepAsync();
+
+        // Assert
+        crashed.ShouldBeEmpty();
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(1, 0, 1, true));
+        (await s.Host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
+    }
+
+    // Every close passes until the verdict is stored; the next one fails.
+    private static void CrashAfterTheVerdict(AttestationScenario s) =>
+        s.Host.Attestations.BeforeNextClose = async () =>
+        {
+            if ((await s.Host.Theses.GetResolutionsAsync(s.Thesis.Ref, Ct)).Count > 0)
+            {
+                throw new TimeoutException();
+            }
+
+            CrashAfterTheVerdict(s);
+        };
 
     [Fact]
     public async Task GivenAnOfficialResult_WhenAttestingCorrectingOrWithdrawing_ThenOnlyHistoryMayStillChange()

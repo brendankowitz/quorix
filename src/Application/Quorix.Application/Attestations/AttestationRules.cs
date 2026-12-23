@@ -67,7 +67,7 @@ public static class AttestationRules
     /// of two different moments may both be right, so then the stance alone decides. An amount or a price in another currency
     /// than the claim is counted in says nothing about its value, so a stance that agrees is then neither right nor wrong:
     /// such a report was taken while no source for the claim was known, or the instrument was quoted in another currency.
-    /// Fails when the report has lost the value or the unit that decides it, or the verdict its value or time.
+    /// Fails, whatever the stance, when a numeric report has lost its value or the unit its metric needs, or the verdict its value or time.
     /// </summary>
     /// <param name="report">The report.</param>
     /// <param name="claim">The claim.</param>
@@ -86,28 +86,33 @@ public static class AttestationRules
             return null;
         }
 
-        if ((report.Stance == AttestationStance.Confirm) != (official.Verdict == Verdict.Supported))
-        {
-            return false;
-        }
-
-        if (CountedIn(claim, quoteCurrency, DataSource.Find(official.Verification.Attribution)?.Currency) is { } currency
-            && (report.Unit ?? throw Lost("unit")) != currency)
-        {
-            return null;
-        }
-
+        bool agrees = (report.Stance == AttestationStance.Confirm) == (official.Verdict == Verdict.Supported);
         if (claim.Metric == ClaimMetrics.Text)
         {
-            return true;
+            return agrees;
         }
 
-        // Before the cases that do not compare it: a report that has lost it is damaged in each of them.
+        // What either has lost comes before any answer, also one that does not need it: a damaged row is never scored.
         MetricValue value = report.Value ?? throw Lost("value");
+        if (report.Unit is null && (claim.Metric == ClaimMetrics.Price || IsFundamentals(claim)))
+        {
+            throw Lost("unit");
+        }
+
         if (official is not { Observed: { } observed, Verification.ObservedAt: { } observedAt })
         {
             // A numeric verdict always rests on an observation, so this one has lost it.
             throw new InvalidDataException("The stored official result has lost its value or when it was observed.");
+        }
+
+        if (!agrees)
+        {
+            return false;
+        }
+
+        if (CountedIn(claim, quoteCurrency, DataSource.Find(official.Verification.Attribution)?.Currency) is { } currency && report.Unit != currency)
+        {
+            return null;
         }
 
         if (claim.Test == ClaimTest.Touch && report.ObservedAt != observedAt)

@@ -235,6 +235,17 @@ public sealed class AttestationRulesTests
     public void GivenAnOfficialResultThatLostItsValueOrItsTime_WhenScored_ThenItFailsInsteadOfMakingTheReportRight(ClaimTest test, int? official, int? officialTicksLater) =>
         Should.Throw<InvalidDataException>(() => IsRight("price", test, Verdict.Supported, AttestationStance.Confirm, official, 200, officialTicksLater));
 
+    [Theory]
+    [InlineData("price", null, 200, 200, 0, AttestationStance.Confirm)]
+    [InlineData("revenue", null, 200, 200, 0, AttestationStance.Confirm)]
+    [InlineData("price", null, 200, 200, 0, AttestationStance.Dispute)]
+    [InlineData("return", null, null, 200, 0, AttestationStance.Dispute)]
+    [InlineData("price", "USD", 200, null, 0, AttestationStance.Dispute)]
+    [InlineData("price", "USD", 200, 200, null, AttestationStance.Dispute)]
+    public void GivenADamagedReportOrResult_WhenItsStanceIsWrongOrTheCurrencyIsUnknown_ThenItStillFailsInsteadOfBeingScored(
+        string metric, string? unit, int? reported, int? official, int? officialTicksLater, AttestationStance stance) =>
+        Should.Throw<InvalidDataException>(() => IsRight(metric, ClaimTest.At, Verdict.Supported, stance, official, reported, officialTicksLater, unit));
+
     [Fact]
     public void GivenAnEvent_WhenScored_ThenItsReportNeedsNoValue() =>
         IsRight(ClaimMetrics.Text, ClaimTest.At, Verdict.Supported, AttestationStance.Confirm, 1, null).ShouldBe(true);
@@ -268,7 +279,7 @@ public sealed class AttestationRulesTests
 
     private static string Text(double value) => ((decimal)value).ToString(CultureInfo.InvariantCulture);
 
-    private static bool? IsRight(string metric, ClaimTest test, Verdict verdict, AttestationStance stance, decimal? official, decimal? reported, int? officialTicksLater = 0, string? unit = null, string source = "test", string quoteCurrency = "")
+    private static bool? IsRight(string metric, ClaimTest test, Verdict verdict, AttestationStance stance, decimal? official, decimal? reported, int? officialTicksLater = 0, string? unit = "USD", string source = "test", string quoteCurrency = "")
     {
         Claim claim = new(TestHost.NewId(), ClaimKind.Claim, metric, ComparisonOp.Gt, MetricValue.FromDecimal(1m), test, By, new Probability(5_000), null);
         AttestedReport report = new(stance, reported is { } value ? MetricValue.FromDecimal(value) : null, null, By, unit, null, AttestationSourceKind.Other, "source", By);
