@@ -85,7 +85,7 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
     [Fact]
     public async Task GivenDamagedContributionRows_WhenAnInstrumentIsListed_ThenTheyAreNamedAndTheRestAreRead()
     {
-        // Arrange: one good row, one with a key that is not a contribution's, one without its verdict, and three with a column of another type.
+        // Arrange: one good row, one with a key that is not a contribution's, two that spell the good row's key another way, one without its verdict, and three with a column of another type.
         InstrumentRef instrument = InstrumentRef.Create("NYSE", "D" + Samples.Unique(4).ToUpperInvariant());
         AzureTrackRecordStore store = new(fixture.Tables);
         InstrumentContribution good = new(Samples.NewId(), new VersionRef(Samples.NewId(), 1), Samples.NewId(), ClaimContribution.Full(Verdict.Supported, new Probability(7_000)));
@@ -95,6 +95,13 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
         string badKey = "m:not-a-contribution";
         await fixture.Tables.Aggregates.AddEntityAsync(new TableEntity(partition, noVerdict) { ["p"] = 5_000, ["w"] = 1_000 }, Ct);
         await fixture.Tables.Aggregates.AddEntityAsync(new TableEntity(partition, badKey) { ["v"] = 1, ["p"] = 5_000, ["w"] = 1_000 }, Ct);
+
+        string goodKey = $"m:{good.AgentId}:{good.Thesis.Id}:000001:{good.ClaimId}";
+        string[] otherSpellings = [goodKey.Replace(":000001:", ":0000001:", StringComparison.Ordinal), "m" + goodKey[1..].ToLowerInvariant()];
+        foreach (string key in otherSpellings)
+        {
+            await fixture.Tables.Aggregates.AddEntityAsync(new TableEntity(partition, key) { ["v"] = 1, ["p"] = 5_000, ["w"] = 1_000 }, Ct);
+        }
 
         List<string> wrongType = [];
         foreach (string column in (string[])["v", "p", "w"])
@@ -109,7 +116,7 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
 
         // Assert
         page.Items.ShouldBe([good]);
-        page.Damaged.ShouldBe([noVerdict, badKey, .. wrongType], ignoreOrder: true);
+        page.Damaged.ShouldBe([noVerdict, badKey, .. otherSpellings, .. wrongType], ignoreOrder: true);
     }
 
     private static PeerLeaderboard Board(DateTimeOffset at) => new(at, 0, 0, [], []);
