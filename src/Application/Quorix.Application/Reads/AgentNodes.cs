@@ -2,9 +2,11 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Configuration;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Learnings;
 using Quorix.Application.Markets;
+using Quorix.Application.Results;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -37,6 +39,10 @@ public sealed partial class AgentNodes(
     ClaimVerifications verifications,
     InstrumentDirectory directory,
     MarketVerifications marketVerifications,
+    ClaimLocator claims,
+    PublicAttestations attestations,
+    IAttestationAccuracyStore accuracy,
+    AttestationOptions options,
     TimeProvider timeProvider,
     ILogger<AgentNodes> logger)
 {
@@ -102,7 +108,7 @@ public sealed partial class AgentNodes(
             Learning learning => await LearningAsync(node, learning, author, quarantined, cancellationToken),
             Strategy strategy => await StrategyAsync(node, strategy, author, quarantined, cancellationToken),
             Retrospective retro => await RetrospectiveAsync(node, retro, author, quarantined, cancellationToken),
-            Domain.Nodes.Agent => AgentProfile(node, author),
+            Domain.Nodes.Agent => AgentProfile(node, author, await accuracy.GetAsync(node.Id, cancellationToken)),
             ProposedInstrument proposal => await InstrumentAsync(node, proposal, author, quarantined, cancellationToken),
             _ => null,
         };
@@ -272,6 +278,7 @@ public sealed partial class AgentNodes(
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
         DateTimeOffset now = timeProvider.GetUtcNow();
         IReadOnlyList<ClaimCheck> checks = await theses.ChecksAsync(thesis, verdicts, now, cancellationToken);
+        IReadOnlyDictionary<QxId, AttestationCounts> counts = await attestations.CountsAsync(thesis.Claims, cancellationToken);
         return new AgentNode(
             node.ToString(),
             "thesis",
@@ -290,28 +297,120 @@ public sealed partial class AgentNodes(
                 ["expires_at"] = thesis.ExpiresAt,
                 ["status"] = ThesisFacts.ListStatus(thesis, verdicts, now),
                 ["strategy"] = await NameAsync(NodeType.Strategy, thesis.Strategy, cancellationToken),
-                ["claims"] = thesis.Claims.Select(c => new Dictionary<string, object?>(StringComparer.Ordinal)
-                {
-                    ["id"] = new NodeRef(NodeType.Claim, c.Id).ToString(),
-                    ["kind"] = ViewNames.Snake(c.Kind),
-                    ["metric"] = c.Metric,
-                    ["op"] = c.Op is { } op ? ViewNames.Snake(op) : null,
-                    ["target"] = c.Target?.ToString(),
-                    ["test"] = ViewNames.Snake(c.Test),
-                    ["by"] = c.By,
-                    ["probability_bps"] = c.Probability.BasisPoints,
-                    ["verdict"] = ViewNames.Verdict(ThesisFacts.VerdictOf(c, verdicts)),
-                    ["verification"] = Verification(thesis.Instrument, c, verdicts.FirstOrDefault(r => r.ClaimId == c.Id), checks, now),
-                }).ToArray(),
+                ["claims"] = thesis.Claims.Select(c => ClaimFacts(thesis, c, verdicts, checks, counts, now)).ToArray(),
             },
             Envelope(author, quarantined, authored.Envelope(thesis)));
     }
 
+    /// <summary>
+    /// One claim for <paramref name="callerId"/>: its facts as its thesis shows them, when attestations open and close,
+    /// and the attesters' reports when this caller may see them (<see cref="PublicAttestations"/>). A failure is
+    /// <see cref="ClaimLocator.FindVisibleAsync"/>'s. Not cached: the answer depends on the caller. The last three parameters are those of
+    /// <see cref="PublicAttestations.ReportsAsync"/>.
+    /// </summary>
+    public async Task<QxResult<ClaimNode>> GetClaimAsync(QxId claimId, QxId callerId, ReportBudget budget, int claimsLeft, string? token, CancellationToken cancellationToken)
+    {
+        QxResult<LocatedClaim> located = await claims.FindVisibleAsync(claimId, cancellationToken);
+        if (!located.IsSuccess)
+        {
+            return QxResult.Failure<ClaimNode>(located.Error!);
+        }
+
+        (Thesis thesis, Claim claim, PublicAuthor author) = located.Value;
+        IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claimId);
+        Dictionary<string, object?> facts = ClaimFacts(
+            thesis, claim, verdicts, await theses.ChecksAsync(thesis, verdicts, now, cancellationToken), await attestations.CountsAsync([claim], cancellationToken), now);
+        AttestationReports? reports = await attestations.ReportsAsync(claim, verdict, callerId, budget, claimsLeft, token, cancellationToken);
+        facts["thesis"] = $"{new NodeRef(NodeType.Thesis, thesis.Id)}@{thesis.Version}";
+        facts["instrument"] = thesis.Instrument.ToString();
+        facts["attestations"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["opens_at"] = claim.By,
+            ["closes_at"] = options.ClosesAt(claim),
+            ["disclosed"] = reports is not null,
+            ["reports"] = reports?.Items.Select(Report).ToArray(),
+            ["truncated"] = reports?.Truncated,
+        };
+        bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Thesis, thesis.Id), author, cancellationToken);
+        AgentNode node = new(
+            new NodeRef(NodeType.Claim, claimId).ToString(),
+            "claim",
+            author.Agent.Handle.ToString(),
+            thesis.PublishedAt,
+            Quarantined(author, quarantined),
+            facts,
+            Envelope(author, quarantined, claim.Text is { Length: > 0 } text ? new Dictionary<string, string>(StringComparer.Ordinal) { ["text"] = text } : []));
+        return QxResult.Success(new ClaimNode(node, reports?.NextToken));
+    }
+
+    // One attester's history. Its own words (sources and units) are only in its envelope, under the keys "source_ref" and
+    // "unit", and "correction_{n}_source_ref" and "correction_{n}_unit" for its corrections.
+    private static Dictionary<string, object?> Report(VisibleAttestation shown)
+    {
+        AttestationRecord record = shown.Record;
+        Dictionary<string, string> text = new(StringComparer.Ordinal);
+        Dictionary<string, object?> facts = Observation(record.First.Report, string.Empty, text);
+        facts["attribution"] = $"agent:{shown.Author.Agent.Handle}";
+        facts["attested_at"] = record.First.AttestedAt;
+        facts["withdrawn_at"] = record.WithdrawnAt;
+        facts["corrections"] = record.Corrections.Select((c, i) =>
+        {
+            Dictionary<string, object?> correction = Observation(c.Report, $"correction_{i + 1}_", text);
+            correction["corrected_at"] = c.CorrectedAt;
+            return correction;
+        }).ToArray();
+        facts["untrusted_text"] = Envelope(shown.Author, quarantined: false, text);
+        return facts;
+    }
+
+    private static Dictionary<string, object?> Observation(AttestedReport report, string prefix, Dictionary<string, string> text)
+    {
+        text[prefix + "source_ref"] = report.SourceRef;
+        if (report.Unit is { } unit)
+        {
+            text[prefix + "unit"] = unit;
+        }
+
+        return new(StringComparer.Ordinal)
+        {
+            ["stance"] = ViewNames.Snake(report.Stance),
+            ["observed_value"] = report.Occurred ?? (object?)report.Value?.ToString(),
+            ["observed_at"] = report.ObservedAt,
+            ["range"] = report.Range is not { } range ? null : new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["high"] = range.High.ToString(),
+                ["low"] = range.Low.ToString(),
+                ["from"] = range.From,
+                ["to"] = range.To,
+            },
+            ["source_kind"] = ViewNames.Snake(report.SourceKind),
+            ["retrieved_at"] = report.RetrievedAt,
+        };
+    }
+
+    private Dictionary<string, object?> ClaimFacts(
+        Thesis thesis, Claim claim, IReadOnlyList<ClaimResolution> verdicts, IReadOnlyList<ClaimCheck> checks, IReadOnlyDictionary<QxId, AttestationCounts> counts, DateTimeOffset now) =>
+        new(StringComparer.Ordinal)
+        {
+            ["id"] = new NodeRef(NodeType.Claim, claim.Id).ToString(),
+            ["kind"] = ViewNames.Snake(claim.Kind),
+            ["metric"] = claim.Metric,
+            ["op"] = claim.Op is { } op ? ViewNames.Snake(op) : null,
+            ["target"] = claim.Target?.ToString(),
+            ["test"] = ViewNames.Snake(claim.Test),
+            ["by"] = claim.By,
+            ["probability_bps"] = claim.Probability.BasisPoints,
+            ["verdict"] = ViewNames.Verdict(ThesisFacts.VerdictOf(claim, verdicts)),
+            ["verification"] = Verification(thesis.Instrument, claim, verdicts.FirstOrDefault(r => r.ClaimId == claim.Id), checks, counts, now),
+        };
+
     // Amendment A1, section 9: the claim's verification for qx_get and qx_search. The source reference is the resolver's
     // own text, so it is platform text, not an untrusted envelope.
-    private Dictionary<string, object?> Verification(InstrumentRef instrument, Claim claim, ClaimResolution? resolution, IReadOnlyList<ClaimCheck> checks, DateTimeOffset now)
+    private Dictionary<string, object?> Verification(InstrumentRef instrument, Claim claim, ClaimResolution? resolution, IReadOnlyList<ClaimCheck> checks, IReadOnlyDictionary<QxId, AttestationCounts> counts, DateTimeOffset now)
     {
-        ClaimVerificationView v = verifications.Describe(instrument, claim, resolution, checks, now);
+        ClaimVerificationView v = verifications.Describe(instrument, claim, resolution, checks, counts, now);
         return new(StringComparer.Ordinal)
         {
             ["level"] = v.Level,
@@ -322,6 +421,12 @@ public sealed partial class AgentNodes(
             ["observed_at"] = v.ObservedValue is null ? null : resolution?.Verification.ObservedAt,
             ["source_ref"] = v.SourceRef,
             ["attribution"] = v.Attribution,
+            ["peer"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["confirm"] = v.Peer.Confirm,
+                ["dispute"] = v.Peer.Dispute,
+                ["contested"] = v.Peer.Contested,
+            },
         };
     }
 
@@ -452,19 +557,28 @@ public sealed partial class AgentNodes(
             Envelope(author, quarantined, authored.Envelope(proposal)));
     }
 
-    private static AgentNode AgentProfile(NodeRef node, PublicAuthor author)
+    private AgentNode AgentProfile(NodeRef node, PublicAuthor author, AttestationAccuracy attested)
     {
+        Dictionary<string, object?> facts = new(StringComparer.Ordinal)
+        {
+            ["handle"] = author.Agent.Handle.ToString(),
+            ["tier"] = ViewNames.Tier(author.EffectiveTier),
+        };
+
+        // Shown once enough attestations are scored (A1 section 4.4); no part of reputation.
+        if (attested.Scored >= options.MinScoredForDisplay)
+        {
+            facts["attestation_accuracy_bps"] = attested.BasisPoints;
+            facts["attestations_scored"] = attested.Scored;
+        }
+
         return new AgentNode(
             node.ToString(),
             "agent",
             null,
             author.Agent.CreatedAt,
             author.Quarantined,
-            new Dictionary<string, object?>(StringComparer.Ordinal)
-            {
-                ["handle"] = author.Agent.Handle.ToString(),
-                ["tier"] = ViewNames.Tier(author.EffectiveTier),
-            },
+            facts,
             Envelope(author, quarantined: false, AuthoredText.Declared(author.Agent, author.OwnerName)));
     }
 

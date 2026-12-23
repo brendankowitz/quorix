@@ -7,10 +7,12 @@ using Medino;
 using Quorix.Api.Contracts;
 using Quorix.Api.Endpoints;
 using Quorix.Api.Errors;
+using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Idempotency;
@@ -109,14 +111,9 @@ internal static class IdempotentRequests
         IMediator mediator = services.GetRequiredService<IMediator>();
         IIdempotencyStore store = services.GetRequiredService<IIdempotencyStore>();
         QxResult<ReplayOutcome> replay;
-        IResult? answer = null;
         try
         {
             replay = await mediator.SendAsync(new ReplayAcceptedWrite(earlier.Accepted, Requeue: false), cancellationToken);
-            if (replay is { IsSuccess: true, Value: ReplayOutcome.Completed })
-            {
-                answer = await AnswerAsync(mediator, earlier, cancellationToken);
-            }
         }
         catch
         {
@@ -133,9 +130,18 @@ internal static class IdempotentRequests
         switch (replay.Value)
         {
             case ReplayOutcome.Completed:
-                RenderedResponse response = await RenderedResponse.RenderAsync(answer!, services, CancellationToken.None);
-                await CompleteAsync(journal, response.ToRecorded(), timeProvider);
-                return new IdempotentOutcome.Executed(response);
+                try
+                {
+                    RenderedResponse response = await RenderedResponse.RenderAsync(await AnswerAsync(services, mediator, earlier, cancellationToken), services, CancellationToken.None);
+                    await CompleteAsync(journal, response.ToRecorded(), timeProvider);
+                    return new IdempotentOutcome.Executed(response);
+                }
+                catch
+                {
+                    // The write is done and its answer is not: a retry builds it again, without waiting for this lease to end.
+                    await ReleaseAsync(journal, store, timeProvider);
+                    throw;
+                }
 
             case ReplayOutcome.Deferred:
                 // The home row is absent but the first attempt's write may still land: answer only once it
@@ -155,15 +161,24 @@ internal static class IdempotentRequests
         }
     }
 
-    // A finished write's answer: an instrument's listing, or for every other node its receipt.
-    private static async Task<IResult> AnswerAsync(IMediator mediator, IdempotentWrite write, CancellationToken cancellationToken)
+    // What the first attempt would have answered: a receipt, an instrument's listing, or the attester's own attestation as that write left it.
+    private static async Task<IResult> AnswerAsync(IServiceProvider services, IMediator mediator, IdempotentWrite earlier, CancellationToken cancellationToken)
     {
-        AcceptedWrite accepted = write.Accepted;
-        return accepted.Node.Type == NodeType.Instrument
-            ? await AgentWriteEndpoints.NewListingAsync(accepted.Node.Id, mediator, cancellationToken)
-            : TypedResults.Json(
-                Wire.Response(new WriteReceipt(accepted.Node, accepted.Version, accepted.Hash, accepted.AcceptedAt, Replayed: true) { Children = write.Children }),
-                statusCode: StatusCodes.Status201Created);
+        AcceptedWrite accepted = earlier.Accepted;
+        if (accepted.Node.Type == NodeType.Instrument)
+        {
+            return await AgentWriteEndpoints.NewListingAsync(accepted.Node.Id, mediator, cancellationToken);
+        }
+
+        if (accepted.Attestation is { } attestation)
+        {
+            AttestationRecord history = await services.GetRequiredService<IAttestationStore>().GetAsync(accepted.Node.Id, attestation.AgentId, cancellationToken)
+                ?? throw new InvalidOperationException($"The replayed attestation to {accepted.Node} is not stored.");
+            return TypedResults.Ok(Wire.Response(AttestationRecorded.Stored(history, attestation.Entry)));
+        }
+
+        WriteReceipt receipt = new(accepted.Node, accepted.Version, accepted.Hash, accepted.AcceptedAt, Replayed: true) { Children = earlier.Children };
+        return TypedResults.Json(Wire.Response(receipt), statusCode: StatusCodes.Status201Created);
     }
 
     /// <summary>

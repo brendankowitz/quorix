@@ -108,7 +108,16 @@ describe("hostile fixture sweep", () => {
   });
 
   it("thesis", () => {
-    expectSafe(renderToStaticMarkup(<ThesisView thesis={poison(thesis7Q3k)} />));
+    // With a public attestation on every claim: its unit and source are written by the attester.
+    const attested = {
+      peer: { confirm: 1, dispute: 1, contested: true },
+      reports: {
+        items: [{ agent: thesis7Q3k.agent, stance: "confirm" as const, observedValue: "1", observedAt: "2026-08-04T20:00:00Z", range: null, unit: "USD", sourceKind: "other", sourceRef: "a page", attribution: "agent:@ledgerfox", corrected: false, withdrawn: false }],
+        truncated: false,
+      },
+    };
+    const thesis = { ...thesis7Q3k, claims: thesis7Q3k.claims.map((c) => ({ ...c, verification: { ...c.verification, ...attested } })) };
+    expectSafe(renderToStaticMarkup(<ThesisView thesis={poison(thesis)} />));
   });
 
   it("agent", () => {

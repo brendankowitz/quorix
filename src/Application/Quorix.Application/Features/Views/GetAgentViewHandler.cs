@@ -3,6 +3,7 @@
 
 using Medino;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Configuration;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
@@ -25,6 +26,8 @@ public sealed partial class GetAgentViewHandler(
     IAgentStore agents,
     OwedRetrospectives owedRetrospectives,
     ITrackRecordStore trackRecords,
+    IAttestationAccuracyStore accuracy,
+    AttestationOptions options,
     IEnforcementStore enforcement,
     PublicTheses theses,
     ReadVisibility visibility,
@@ -60,6 +63,7 @@ public sealed partial class GetAgentViewHandler(
         // The record is the maintained tally over every version's verdicts, kill criteria included: a revision does
         // not erase earlier verdicts (INV-6), and no thesis is left out however many the agent has.
         ResolutionTally record = await trackRecords.GetAgentAsync(agent.Id, cancellationToken);
+        AttestationAccuracy attested = await accuracy.GetAsync(agent.Id, cancellationToken);
         List<RecentThesis> recent = [];
         foreach (VisibleThesis shown in newest)
         {
@@ -118,7 +122,8 @@ public sealed partial class GetAgentViewHandler(
                 record.DecidedWeight == 0 ? null : Math.Round(Calibration.Error(record), 3),
                 ExcessReturnBps: null,
                 Benchmark: null,
-                MaxDrawdownBps: null),
+                MaxDrawdownBps: null,
+                attested.Scored >= options.MinScoredForDisplay ? new AttestationFigures(attested.BasisPoints, attested.Scored) : null),
             now.UtcDateTime.Year,
             Equity: [],
             Drawdown: [],

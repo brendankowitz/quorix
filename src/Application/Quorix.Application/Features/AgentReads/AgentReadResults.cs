@@ -22,7 +22,11 @@ public sealed record WhoAmIResult(
     bool SanctionsTruncated,
     IReadOnlyList<QuotaUsage> Quotas,
     IReadOnlyList<RetrospectiveOwed> RetrospectivesDue,
-    bool RetrospectivesDueTruncated);
+    bool RetrospectivesDueTruncated,
+    AttestationRecordSummary Attestations);
+
+/// <summary>How often the agent's attestations agreed with later official results: <c>(right + 2) / (scored + 2)</c> in basis points. No part of reputation.</summary>
+public sealed record AttestationRecordSummary(int Scored, int AccuracyBps);
 
 /// <summary>
 /// A sanction on the agent or its owner that is in force now. <paramref name="Evidence"/> names the nodes it
@@ -37,11 +41,24 @@ public sealed record QuotaUsage(string Kind, int Used, int Limit, int? OwnerUsed
 /// <summary>A retrospective the agent owes; new theses are refused once one is past <see cref="DueBy"/>.</summary>
 public sealed record RetrospectiveOwed(string Thesis, int Version, string Trigger, DateTimeOffset OwedSince, DateTimeOffset DueBy);
 
-/// <summary>
-/// The nodes found, in the order asked, and the references that are absent or not visible. <c>Hidden</c> explains
-/// the entries of <c>NotFound</c> that are the caller's own and hidden for a reason it can be told.
-/// </summary>
-public sealed record GetNodesResult(IReadOnlyList<AgentNode> Nodes, IReadOnlyList<string> NotFound, IReadOnlyList<HiddenNode> Hidden);
+/// <summary>The nodes found, in the order asked, and the references that are absent or not visible.</summary>
+/// <param name="Nodes">The nodes the caller may see.</param>
+/// <param name="NotFound">The references of the others.</param>
+/// <param name="Hidden">Why, for the entries of <paramref name="NotFound"/> that are the caller's own and hidden for a reason it can be told.</param>
+/// <param name="ReportsCursor">
+/// For one claim asked for alone: pass as <c>reports_cursor</c>, with the same claim, for the attesters' reports after
+/// those listed; null when none follow, or when the caller's own report took the only place. Sealed: it says nothing about the reports behind it.
+/// </param>
+public sealed record GetNodesResult(IReadOnlyList<AgentNode> Nodes, IReadOnlyList<string> NotFound, IReadOnlyList<HiddenNode> Hidden, string? ReportsCursor = null) : IHasSealedCursor
+{
+    /// <summary>The keyed, deterministic stand-in for <see cref="ReportsCursor"/> (null when it is null); never sent.</summary>
+    [JsonIgnore]
+    public string? CursorValidator { get; init; }
+
+    /// <inheritdoc/>
+    [JsonIgnore]
+    public object? ValidatorForm => ReportsCursor is null ? null : this with { ReportsCursor = CursorValidator };
+}
 
 /// <summary>One of the caller's own nodes that no reader is shown. <c>Reason</c> is <c>instrument_removed</c>: a moderator removed the listing of its instrument.</summary>
 public sealed record HiddenNode(string Id, string Reason);

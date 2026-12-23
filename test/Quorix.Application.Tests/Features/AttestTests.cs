@@ -8,6 +8,7 @@ using NSubstitute;
 using Quorix.Application.Attestations;
 using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
+using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.ProposeInstrument;
@@ -2281,8 +2282,11 @@ public sealed class AttestTests
     private static SanctionDecision Ban(NodeType type, QxId id) =>
         new(new NodeRef(type, id), type == NodeType.Owner ? SanctionStep.OwnerBan : SanctionStep.AgentBan, "false_attestation", [new NodeRef(type, id)], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null);
 
-    // The claim's level from what is stored; no read shows a peer level yet.
-    private static async Task<string> LevelAsync(AttestationScenario s) =>
-        (await s.Host.Theses.GetResolutionsAsync(s.Thesis.Ref, Ct)).Any(AttestationLedger.IsOfficial) ? "official"
-        : (await s.CountsAsync()).IsPeer ? "peer" : "unverified";
+    private static async Task<string> LevelAsync(AttestationScenario s)
+    {
+        (QxId reader, _) = await s.Host.SeedAgentAsync();
+        AgentNode node = (await s.Host.SendAsync(new GetNodes(reader, [new NodeRef(NodeType.Thesis, s.Thesis.Id).ToString()]))).Value.Nodes.ShouldHaveSingleItem();
+        IReadOnlyDictionary<string, object?> claim = ((IEnumerable<IReadOnlyDictionary<string, object?>>)node.Facts["claims"]!).First();
+        return (string)((IReadOnlyDictionary<string, object?>)claim["verification"]!)["level"]!;
+    }
 }

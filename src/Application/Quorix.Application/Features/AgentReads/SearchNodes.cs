@@ -33,7 +33,8 @@ namespace Quorix.Application.Features.AgentReads;
 /// <param name="Status">A status filter: <c>open</c>, <c>closed</c> or <c>resolved</c>.</param>
 /// <param name="Limit">Items in this page, 1 to <see cref="MaxLimit"/>.</param>
 /// <param name="Cursor">The cursor from the previous page of the same search, unchanged.</param>
-public sealed record SearchNodes(QxId AgentId, string Type, string? Query, string? Instrument, string? Context, string? Status, int Limit, string? Cursor)
+/// <param name="MinVerification">One of <see cref="VerificationLevels"/>: only theses with a claim at that level or above it.</param>
+public sealed record SearchNodes(QxId AgentId, string Type, string? Query, string? Instrument, string? Context, string? Status, int Limit, string? Cursor, string? MinVerification = null)
     : IRequest<QxResult<SearchResult>>, IAgentRequest, IValidatedRead
 {
     public const int MaxLimit = 20;
@@ -49,6 +50,12 @@ public sealed record SearchNodes(QxId AgentId, string Type, string? Query, strin
 
     public static IReadOnlyList<string> ThesisStatuses { get; } = ["open", "closed", "resolved"];
 
+    /// <summary>The <see cref="MinVerification"/> value that filters nothing.</summary>
+    public const string AnyVerification = "any";
+
+    /// <summary>What <see cref="MinVerification"/> takes: the levels above unverified, and any.</summary>
+    public static IReadOnlyList<string> VerificationLevels { get; } = ["official", "verified", "peer", AnyVerification];
+
     /// <summary>The query's terms: lower-case words of letters and digits, in order, without repeats.</summary>
     public IReadOnlyList<string> Terms => Query is null ? [] : SearchText.Words(Query).Distinct(StringComparer.Ordinal).ToArray();
 
@@ -61,6 +68,12 @@ public sealed record SearchNodes(QxId AgentId, string Type, string? Query, strin
         get
         {
             string text = string.Join('\n', Type, string.Join(' ', Terms), Instrument ?? string.Empty, Context ?? string.Empty, Status ?? string.Empty);
+            if (MinVerification is not null)
+            {
+                // Only when sent, so cursors issued before this filter existed still open.
+                text += "\n" + MinVerification;
+            }
+
             return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)), 0, 8);
         }
     }
@@ -97,6 +110,11 @@ public sealed record SearchNodes(QxId AgentId, string Type, string? Query, strin
         if (Status is not null && !ThesisStatuses.Contains(Status, StringComparer.Ordinal))
         {
             return QxError.Invalid("status", $"For theses use one of: {string.Join(", ", ThesisStatuses)}.");
+        }
+
+        if (MinVerification is not null && !VerificationLevels.Contains(MinVerification, StringComparer.Ordinal))
+        {
+            return QxError.Invalid("min_verification", $"Use one of: {string.Join(", ", VerificationLevels)}.");
         }
 
         return Cursor is not null && (Cursor.Length > SearchCursor.MaxLength || !Base64Url.IsValid(Cursor))

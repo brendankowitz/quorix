@@ -67,10 +67,10 @@ public interface IAttestationStore
     Task<AttestationRecord?> GetAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// A page of the claim's histories in agent ID order. The caller decides who may see them. A history that cannot be read
-    /// has its place in the page like any other, and the pages go on past it. So has one of which a row was lost, as far as
-    /// what is derived about its attester still shows it. A page can be empty and have a token. The token is for the server's own walks and
-    /// never handed to an agent.
+    /// A page of the claim's histories in agent ID order. A history that cannot be read has its place in the page like any
+    /// other, and the pages go on past it. So has one of which a row was lost, as far as what is derived about its attester
+    /// still shows it. A page can be empty and have a token. The caller decides who may see the histories, on every page: the
+    /// token, which encodes the last attester's ID, is handed only to a reader that may see the reports, and gives no right to them.
     /// </summary>
     Task<Page<StoredAttestation>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken);
 

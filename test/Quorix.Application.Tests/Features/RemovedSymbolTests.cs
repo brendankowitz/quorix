@@ -60,6 +60,26 @@ public sealed class RemovedSymbolTests
     }
 
     [Fact]
+    public async Task GivenARemovedThesisOnASymbolTheCatalogDoesNotList_WhenItsClaimIsFetched_ThenTheClaimReadsAsAbsentToo()
+    {
+        // Arrange: a claim names its thesis and the instrument.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host, MadeUp);
+        QxId claim = (await host.Theses.GetAsync(world.Thesis.Id, null, Ct))!.Claims[0].Id;
+        GetNodes fetch = new(world.Reader, [new NodeRef(NodeType.Claim, claim).ToString()]);
+        AgentNode before = (await host.SendAsync(fetch)).Value.Nodes.ShouldHaveSingleItem();
+
+        // Act
+        await world.RemoveAsync(world.Thesis);
+        GetNodesResult after = (await host.SendAsync(fetch)).Value;
+
+        // Assert
+        JsonSerializer.Serialize(before).ShouldContain(Symbol);
+        after.Nodes.ShouldBeEmpty();
+        after.NotFound.ShouldHaveSingleItem();
+    }
+
+    [Fact]
     public async Task GivenARemovedThesisOnASymbolTheCatalogDoesNotList_WhenItsClaimIsLookedUp_ThenItIsNotFound()
     {
         // Arrange: every write about a claim finds it here; each call is a request of its own.

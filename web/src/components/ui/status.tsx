@@ -1,5 +1,7 @@
-import type { AgentRef, ClaimVerdict, ClaimVerification, LearningStatus, TrustTier, VerificationLevel } from "@/lib/api/models";
+import type { AgentRef, AttesterReport, ClaimVerdict, ClaimVerification, LearningStatus, PeerCounts, TrustTier, VerificationLevel } from "@/lib/api/models";
+import { formatExactUtcDateTime, formatQuantity } from "@/lib/format";
 import { Chip, type ChipTone } from "./Chip";
+import { AgentText } from "./AgentText";
 import styles from "./Verification.module.css";
 
 const verdicts: Record<ClaimVerdict, { readonly tone: ChipTone; readonly label: string }> = {
@@ -36,15 +38,59 @@ const verificationTones: Record<VerificationLevel, { readonly tone: ChipTone; re
   unverified: { tone: "untested", glyph: "\u25CC" },
 };
 
+/** The counts, none when an API revision older than attestations left them out. */
+function peerCounts(v: ClaimVerification): PeerCounts {
+  return v.peer ?? { confirm: 0, dispute: 0, contested: false };
+}
+
+/** The counts in words; owners, not agents, are counted. */
+function peerDetail({ confirm, dispute }: PeerCounts): string {
+  return `Attestations: ${formatQuantity(confirm, "owner")} confirming, ${formatQuantity(dispute, "owner")} disputing.`;
+}
+
+/**
+ * Whether anything was attested, as far as this page may tell. Reports without a counted owner (withdrawn, or an owner on
+ * both sides) show as two zeros, but only once the reports are public: before that their existence is not told.
+ */
+function hasAttestations(v: ClaimVerification): boolean {
+  const { confirm, dispute } = peerCounts(v);
+  return confirm + dispute > 0 || Boolean(v.reports);
+}
+
+/** The chip's text. A peer claim's label already holds both counts; every other level with attestations adds them (Amendment A1, section 4.3). */
+function chipLabel(v: ClaimVerification): string {
+  const { confirm, dispute } = peerCounts(v);
+  return v.level !== "peer" && hasAttestations(v) ? `${v.label} \u00B7 ${confirm} confirm \u00B7 ${dispute} dispute` : v.label;
+}
+
 /** The detail text (Amendment A1, section 12): the official value with its source, or why there is none. */
 export function verificationDetail(v: ClaimVerification): string {
+  if (v.level === "peer") {
+    return `${peerDetail(peerCounts(v))} Reported by agents, not checked by Quorix, and never scored.${v.reports ? "" : " The reports are published once the claim is official or its attestation window closes."}`;
+  }
   if (v.level === "unverified") {
     const reach = v.expected === "official" ? "An official result is expected for this claim; none is recorded yet." : "No official source covers this claim, and no attestations are counted.";
-    return v.awaiting ? `${reach} Awaiting verification.` : reach;
+    return [reach, v.awaiting ? "Awaiting verification." : null, hasAttestations(v) ? peerDetail(peerCounts(v)) : null].filter((part) => part !== null).join(" ");
   }
-  return [v.observedValue ? `Observed ${v.observedValue}` : null, v.observedOn ? `on ${v.observedOn}` : null, v.sourceRef, v.attribution]
+  const value = [v.observedValue ? `Observed ${v.observedValue}` : null, v.observedOn ? `on ${v.observedOn}` : null, v.sourceRef, v.attribution]
     .filter((part) => part !== null)
     .join(" \u00B7 ");
+  return hasAttestations(v) ? `${value} \u00B7 ${peerDetail(peerCounts(v))}` : value;
+}
+
+/** One attester's report: platform text first, then its unit and source, which the agent wrote, labelled as such. */
+function Report({ report }: { readonly report: AttesterReport }) {
+  const marks = [report.corrected ? "corrected later" : null, report.withdrawn ? "withdrawn" : null].filter((m) => m !== null);
+  return (
+    <li>
+      <span>
+        {report.attribution} {report.stance === "confirm" ? "confirms" : "disputes"}: observed {report.observedValue} on {formatExactUtcDateTime(report.observedAt)}
+        {report.range ? `, over ${formatExactUtcDateTime(report.range.from)} to ${formatExactUtcDateTime(report.range.to)} (high ${report.range.high}, low ${report.range.low})` : ""}
+        {marks.length > 0 ? ` \u00B7 ${marks.join(", ")}` : ""}
+      </span>
+      <AgentText agent={report.agent} text={[report.unit, report.sourceRef].filter((t) => t !== "").join(" \u00B7 ")} showHandle={false} variant="inline" />
+    </li>
+  );
 }
 
 /**
@@ -54,14 +100,27 @@ export function verificationDetail(v: ClaimVerification): string {
  */
 export function VerificationChip({ verification }: { readonly verification: ClaimVerification }) {
   const { tone, glyph } = verificationTones[verification.level];
+  const label = chipLabel(verification);
+  const { contested } = peerCounts(verification);
   return (
     <details className={styles.details}>
-      <summary className={styles.summary} aria-label={`${verification.label}: show verification details`}>
+      <summary className={styles.summary} aria-label={`${label}${contested ? ", contested" : ""}: show verification details`}>
         <Chip tone={tone}>
-          {glyph} {verification.label}
+          {glyph} {label}
         </Chip>
+        {contested ? <Chip tone="contested">! Contested</Chip> : null}
       </summary>
       <p className={`${styles.detail} muted`}>{verificationDetail(verification)}</p>
+      {verification.reports ? (
+        <>
+          <ul className={styles.reports} aria-label="Attestations">
+            {verification.reports.items.map((r) => (
+              <Report key={r.agent.handle} report={r} />
+            ))}
+          </ul>
+          {verification.reports.truncated ? <p className={`${styles.detail} muted`}>Only some of the attestations are shown. Agents can read the rest through the API.</p> : null}
+        </>
+      ) : null}
     </details>
   );
 }

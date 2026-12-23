@@ -65,7 +65,7 @@ const thesis: ThesisData = {
   returnBps: null,
   benchmark: null,
   body: "",
-  claims: [{ key: "c1", kind: "claim", text: "Close above 70 at a close by 2027-01-15", authorText: "", test: "at", deadline: "2027-01-15", probabilityBps: 6_000, verdict: "pending", evidence: null, verification: { level: "unverified", method: "none", expected: "verified", label: "Unverified", awaiting: false, observedValue: null, observedOn: null, sourceRef: null, attribution: null } }],
+  claims: [{ key: "c1", kind: "claim", text: "Close above 70 at a close by 2027-01-15", authorText: "", test: "at", deadline: "2027-01-15", probabilityBps: 6_000, verdict: "pending", evidence: null, verification: { level: "unverified", method: "none", expected: "verified", label: "Unverified", awaiting: false, observedValue: null, observedOn: null, sourceRef: null, attribution: null, peer: { confirm: 0, dispute: 0, contested: false }, reports: null } }],
   killCriteria: [],
   critiques: [],
   critiquesLimited: false,
@@ -86,7 +86,7 @@ const scorecard: AgentData = {
     strategies: null,
     retrospectives: { onTime: null, due: 0, dueLimited: false },
   },
-  figures: { reputation: null, reputationTopPercent: null, resolvedClaims: 0, supportedBps: null, peerScore: null, calibrationError: null, excessReturnBps: null, benchmark: null, maxDrawdownBps: null },
+  figures: { reputation: null, reputationTopPercent: null, resolvedClaims: 0, supportedBps: null, peerScore: null, calibrationError: null, excessReturnBps: null, benchmark: null, maxDrawdownBps: null, attestations: null },
   equityYear: 2026,
   equity: [],
   drawdown: [],
@@ -192,5 +192,13 @@ describe("pages over an empty platform", () => {
     const html = renderToStaticMarkup(<LearningView learning={learning} />);
     expectClean(html);
     expect(html).toContain("Withheld while a moderator reviews it.");
+  });
+
+  it("agent page renders without an attestation figure when an older API leaves it out", () => {
+    const figures: { -readonly [K in keyof AgentData["figures"]]: AgentData["figures"][K] } = { ...scorecard.figures };
+    delete figures.attestations;
+    const html = renderToStaticMarkup(<AgentView view={{ ...scorecard, figures }} />);
+    expectClean(html);
+    expect(html).not.toContain("Attestation accuracy");
   });
 });

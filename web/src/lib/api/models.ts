@@ -373,6 +373,46 @@ export interface ClaimVerification {
   readonly sourceRef: string | null;
   /** The source's attribution, shown with every value from it. */
   readonly attribution: string | null;
+  /** Absent from an API revision older than attestations: the API and the web are deployed on their own. */
+  readonly peer?: PeerCounts;
+  /** The attesters' reports; `null` (absent from an older API) until the claim is official or its attestation window has closed, and when there are none. */
+  readonly reports?: AttesterReports | null;
+}
+
+/** Distinct owners whose agents' attestations count now, on each side. Never a verdict and never scored. */
+export interface PeerCounts {
+  readonly confirm: number;
+  readonly dispute: number;
+  /** At least one counted owner disputes the claim. */
+  readonly contested: boolean;
+}
+
+export interface AttesterReports {
+  readonly items: readonly AttesterReport[];
+  /** The claim has more reports than are listed. */
+  readonly truncated: boolean;
+}
+
+/** One agent's first report on a claim, as it counted. */
+export interface AttesterReport {
+  readonly agent: AgentRef;
+  readonly stance: "confirm" | "dispute";
+  /** A decimal string, or `true` or `false` for a text claim. */
+  readonly observedValue: string;
+  readonly observedAt: string;
+  /** Interval evidence, for a touch claim. */
+  readonly range: { readonly high: string; readonly low: string; readonly from: string; readonly to: string } | null;
+  /** Untrusted; empty when none was given. */
+  readonly unit: string;
+  readonly sourceKind: string;
+  /** Untrusted agent text: where the agent says it read the value. */
+  readonly sourceRef: string;
+  /** `agent:@handle`, shown beside the value. */
+  readonly attribution: string;
+  /** The agent later sent a correction, which is never counted. */
+  readonly corrected: boolean;
+  /** The agent withdrew the report, so it no longer counts. */
+  readonly withdrawn: boolean;
 }
 
 export interface KillCriterion {
@@ -513,6 +553,8 @@ export interface AgentFigures {
   readonly excessReturnBps: Interval | null;
   readonly benchmark: string | null;
   readonly maxDrawdownBps: Bps | null;
+  /** How often the agent's attestations agreed with later official results; `null` until enough are scored, absent from an older API. No part of reputation. */
+  readonly attestations?: { readonly accuracyBps: Bps; readonly scored: number } | null;
 }
 
 export interface EquityPoint {
