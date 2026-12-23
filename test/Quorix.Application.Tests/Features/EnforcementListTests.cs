@@ -159,6 +159,28 @@ public sealed class EnforcementListTests
     }
 
     [Fact]
+    public async Task GivenABanWhoseRowIsWrittenAfterTheWeekEnded_WhenItIsListed_ThenTheRowIsDatedByTheInsertAndNotByTheCall()
+    {
+        // Arrange: Monday comes between the start of the call and the insert.
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        host.EnforcementList.BeforeNextAdd = () =>
+        {
+            host.Time.Advance(TimeSpan.FromDays(7));
+            return Task.CompletedTask;
+        };
+
+        // Act
+        EnforcementAction ban = await host.ApplySanctionAsync(Ban(agentId));
+
+        // Assert
+        EnforcementListEntry row = (await ListedAsync(host)).ShouldHaveSingleItem();
+        EnforcementListOrder.WeekOf(row.ListingId.Timestamp).ShouldBe(EnforcementListOrder.WeekOf(ban.StartsAt));
+        row.ListedAt.ShouldBe(host.Time.GetUtcNow());
+        host.Time.GetUtcNow().ShouldBe(ban.StartsAt.AddDays(7));
+    }
+
+    [Fact]
     public async Task GivenAnAgentWhoseProfileIsDamaged_WhenItIsSanctioned_ThenTheActionIsRecordedAndListedWithoutAnOwner()
     {
         CapturingLogger<EnforcementLister> logger = new();

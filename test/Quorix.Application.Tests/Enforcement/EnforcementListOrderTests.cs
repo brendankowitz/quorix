@@ -39,7 +39,7 @@ public sealed class EnforcementListOrderTests
         for (int hour = 0; hour < 7 * 24; hour++)
         {
             DateTimeOffset at = Monday.AddHours(hour);
-            placed.Add(await order.ListingIdAsync(QxId.Create(at.ToUnixTimeMilliseconds(), 1, 0), at, Ct));
+            placed.Add((await order.PlaceAsync(QxId.Create(at.ToUnixTimeMilliseconds(), 1, 0), at, Ct)).ListingId);
         }
 
         // Assert: a listing in time order would have no descents; a shuffled one has about half.
@@ -53,12 +53,13 @@ public sealed class EnforcementListOrderTests
         InMemoryDatabase database = new();
         QxId action = TestHost.NewId();
 
-        QxId api = await Order(database).ListingIdAsync(action, Monday, Ct);
-        QxId worker = await Order(database).ListingIdAsync(action, Monday, Ct);
-        QxId otherKey = await Order(new InMemoryDatabase()).ListingIdAsync(action, Monday, Ct);
+        EnforcementListPlace api = await Order(database).PlaceAsync(action, Monday, Ct);
+        EnforcementListPlace worker = await Order(database).PlaceAsync(action, Monday, Ct);
+        EnforcementListPlace otherKey = await Order(new InMemoryDatabase()).PlaceAsync(action, Monday, Ct);
 
         worker.ShouldBe(api);
-        otherKey.ShouldNotBe(api);
+        otherKey.ListingId.ShouldNotBe(api.ListingId);
+        otherKey.Tiebreak.ShouldNotBe(api.Tiebreak);
     }
 
     [Fact]
@@ -67,9 +68,9 @@ public sealed class EnforcementListOrderTests
         InMemoryDatabase database = new();
         CapturingLogger<EnforcementListOrder> logger = new();
         EnforcementListOrder creator = new(new InMemoryHashKeyStore(database), logger);
-        await creator.ListingIdAsync(TestHost.NewId(), Monday, Ct);
-        await creator.ListingIdAsync(TestHost.NewId(), Monday, Ct);
-        await new EnforcementListOrder(new InMemoryHashKeyStore(database), logger).ListingIdAsync(TestHost.NewId(), Monday, Ct);
+        await creator.PlaceAsync(TestHost.NewId(), Monday, Ct);
+        await creator.PlaceAsync(TestHost.NewId(), Monday, Ct);
+        await new EnforcementListOrder(new InMemoryHashKeyStore(database), logger).PlaceAsync(TestHost.NewId(), Monday, Ct);
 
         (LogLevel level, EventId eventId, _) = logger.Entries.ShouldHaveSingleItem();
         (level, eventId.Id).ShouldBe((LogLevel.Warning, 3123));

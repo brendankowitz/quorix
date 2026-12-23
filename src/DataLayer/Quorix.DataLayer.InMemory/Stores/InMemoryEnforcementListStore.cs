@@ -15,7 +15,9 @@ public sealed class InMemoryEnforcementListStore(InMemoryDatabase database) : IE
         ArgumentNullException.ThrowIfNull(entry);
         lock (_db.Gate)
         {
-            return Task.FromResult(_db.EnforcementList.TryAdd(OrderKeys.EnforcementList(entry.ListingId, entry.ActionId), entry) ? WriteOutcome.Created : WriteOutcome.AlreadyExists);
+            return Task.FromResult(_db.EnforcementList.TryAdd(
+                OrderKeys.EnforcementList(entry.ListingId, entry.Tiebreak),
+                entry with { ListedAt = entry.ListedAt ?? _db.Clock.GetUtcNow() }) ? WriteOutcome.Created : WriteOutcome.AlreadyExists);
         }
     }
 
@@ -28,7 +30,7 @@ public sealed class InMemoryEnforcementListStore(InMemoryDatabase database) : IE
                 $"enforcement-list:{first}:{end}",
                 _db.EnforcementList
                     .Where(r => string.CompareOrdinal(r.Key, first) >= 0 && string.CompareOrdinal(r.Key, end) < 0)
-                    .Select(r => (r.Key, new StoredEnforcementListEntry(r.Value.ListingId, r.Value))),
+                    .Select(r => (r.Key, new StoredEnforcementListEntry(r.Key, r.Value.ListingId, r.Value))),
                 limit,
                 continuationToken));
         }
