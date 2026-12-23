@@ -37,4 +37,12 @@ public sealed class InMemoryReportStore(InMemoryDatabase database) : IReportStor
                 continuationToken));
         }
     }
+
+    public Task<Page<ContentReport>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(Paging.Read("reports:all", _db.Reports.Values.Select(r => (r.Id.ToString(), r)), limit, continuationToken));
+        }
+    }
 }

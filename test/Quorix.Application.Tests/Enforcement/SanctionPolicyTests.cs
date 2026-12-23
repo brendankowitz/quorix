@@ -22,7 +22,7 @@ public sealed class SanctionPolicyTests
     {
         // INV-19: automation never bans and never suspends for longer than 72 hours.
         Gen<TimeSpan?> durations = Gen.Frequency((1, Gen.Const((TimeSpan?)null)), (9, Gen.Int[0, 24 * 40].Select(h => (TimeSpan?)TimeSpan.FromHours(h))));
-        Gen.Select(Gen.Int[1, 7], durations).Sample(
+        Gen.Select(Gen.Int[1, 8], durations).Sample(
             (step, duration) =>
             {
                 SanctionStep s = (SanctionStep)step;
@@ -47,6 +47,45 @@ public sealed class SanctionPolicyTests
 
         // Assert
         valid.ShouldBe(accepted);
+    }
+
+    [Theory]
+    [InlineData(DecisionMaker.Human, 1, null, NodeType.Thesis, true)]
+    [InlineData(DecisionMaker.Human, 1, null, NodeType.Learning, true)]
+    [InlineData(DecisionMaker.Human, 0, null, NodeType.Thesis, false)]
+    [InlineData(DecisionMaker.Human, 1, 24, NodeType.Thesis, false)]
+    [InlineData(DecisionMaker.Human, 1, null, NodeType.Agent, false)]
+    [InlineData(DecisionMaker.Human, 1, null, NodeType.Owner, false)]
+    [InlineData(DecisionMaker.Automated, 0, null, NodeType.Thesis, false)]
+    [InlineData(DecisionMaker.Automated, 1, null, NodeType.Thesis, false)]
+    public void GivenAContentRemoval_WhenValidated_ThenItNeedsOneHumanNoEndAndAContentSubject(DecisionMaker by, int reviewers, int? hours, NodeType subjectType, bool accepted)
+    {
+        // Arrange
+        NodeRef subject = new(subjectType, TestHost.NewId());
+        ImmutableArray<QxId> ids = [.. Enumerable.Range(0, reviewers).Select(_ => TestHost.NewId())];
+        SanctionDecision decision = new(subject, SanctionStep.ContentRemoval, "test_reason", [subject], by, ids, hours is { } h ? TimeSpan.FromHours(h) : null);
+
+        // Act
+        bool valid = SanctionPolicy.Validate(decision).Count == 0;
+
+        // Assert
+        valid.ShouldBe(accepted);
+    }
+
+    [Fact]
+    public void GivenAStepOutsideTheEnum_WhenValidated_ThenItIsRefused()
+    {
+        SanctionPolicy.Validate(Decision((SanctionStep)9, DecisionMaker.Human, [TestHost.NewId()], null)).ShouldContain(e => e.Path == "step");
+    }
+
+    [Fact]
+    public void GivenTheSanctionSteps_WhenTheirStoredNumbersAreRead_ThenNoneHasMovedAndRemovalIsEight()
+    {
+        // The numbers are stored in every enforcement row: a renumbering would change what old rows mean.
+        Enum.GetValues<SanctionStep>().Select(s => ((int)s, s.ToString())).ShouldBe(
+        [
+            (1, "Notice"), (2, "ContentQuarantine"), (3, "WeightRemoved"), (4, "RateRestriction"), (5, "Suspension"), (6, "AgentBan"), (7, "OwnerBan"), (8, "ContentRemoval"),
+        ]);
     }
 
     [Fact]
@@ -544,7 +583,7 @@ public sealed class SanctionPolicyTests
         NodeRef subject = step switch
         {
             SanctionStep.OwnerBan => Owner,
-            SanctionStep.ContentQuarantine => Content,
+            SanctionStep.ContentQuarantine or SanctionStep.ContentRemoval => Content,
             _ => Subject,
         };
         return new(subject, step, "test_reason", [subject], by, reviewers, duration);
