@@ -38,45 +38,57 @@ public sealed partial class RebuildStrategyListHandler(
         ArgumentNullException.ThrowIfNull(request);
         Versioned<string?>? saved = await checkpoints.GetAsync(Job, cancellationToken);
         string? token = saved?.Value;
+        VersionToken? version = saved?.Version;
         int examined = 0;
         int pages = 0;
-        try
+        do
         {
-            do
+            pages++;
+            Page<QxId> page = await strategies.ListStrategyIdsAsync(Math.Min(PageSize, MaxPerRun - examined), token, cancellationToken);
+            foreach (QxId id in page.Items)
             {
-                pages++;
-                Page<QxId> page = await strategies.ListStrategyIdsAsync(Math.Min(PageSize, MaxPerRun - examined), token, cancellationToken);
-                foreach (QxId id in page.Items)
+                examined++;
+                if (await AuthorAsync(id, cancellationToken) is { } author)
                 {
-                    examined++;
-                    try
-                    {
-                        // The author never changes, so the first version is enough, and it costs one read.
-                        Strategy first = await strategies.GetAsync(id, 1, cancellationToken)
-                            ?? throw new InvalidDataException("The strategy has no first version.");
-                        await list.TryAddAsync(id, first.AgentId, cancellationToken);
-                    }
-                    catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
-                    {
-                        LogStrategyFailed(logger, new NodeRef(NodeType.Strategy, id).ToString(), exception);
-                    }
+                    // Outside the skip: a failed list write stops the run, and the page is read again next time.
+                    await list.TryAddAsync(id, author, cancellationToken);
                 }
-
-                token = page.ContinuationToken;
             }
-            while (token is not null && examined < MaxPerRun && pages < MaxPagesPerRun);
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Keep what the run got through: the page it stopped on is read again next time.
-            await JobFailures.TrySaveProgressAsync(checkpoints, Job, token, saved?.Version, cancellationToken);
-            throw;
-        }
 
-        ConditionalWriteResult result = await checkpoints.SaveAsync(Job, token, saved?.Version, cancellationToken);
-        return QxResult.Success(new JobRun(examined, token is null && result.Status == ConditionalWriteStatus.Updated));
+            // Saved after each page, so a run that is stopped repeats at most one.
+            token = page.ContinuationToken;
+            ConditionalWriteResult result = await checkpoints.SaveAsync(Job, token, version, cancellationToken);
+            if (result.Status != ConditionalWriteStatus.Updated)
+            {
+                // Another run holds the position now.
+                return QxResult.Success(new JobRun(examined, false));
+            }
+
+            version = result.Version;
+        }
+        while (token is not null && examined < MaxPerRun && pages < MaxPagesPerRun);
+
+        return QxResult.Success(new JobRun(examined, token is null));
     }
 
-    [LoggerMessage(EventId = 3110, Level = LogLevel.Error, Message = "Strategies list rebuild: strategy {Strategy} failed on its own data; skipped, the rebuild goes on.")]
-    private static partial void LogStrategyFailed(ILogger logger, string strategy, Exception exception);
+    // Null, and logged, when the strategy cannot be read because of its own data. The log has the exception's type
+    // only: its message can hold what an agent wrote.
+    private async Task<QxId?> AuthorAsync(QxId id, CancellationToken cancellationToken)
+    {
+        try
+        {
+            // The author never changes, so the first version is enough, and it costs one read.
+            Strategy first = await strategies.GetAsync(id, 1, cancellationToken)
+                ?? throw new InvalidDataException("The strategy has no first version.");
+            return first.AgentId;
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            LogStrategyFailed(logger, new NodeRef(NodeType.Strategy, id).ToString(), exception.GetType().Name);
+            return null;
+        }
+    }
+
+    [LoggerMessage(EventId = 3110, Level = LogLevel.Error, Message = "Strategies list rebuild: strategy {Strategy} failed on its own data ({Failure}); skipped, the rebuild goes on.")]
+    private static partial void LogStrategyFailed(ILogger logger, string strategy, string failure);
 }
