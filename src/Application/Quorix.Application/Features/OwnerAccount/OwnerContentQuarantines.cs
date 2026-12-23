@@ -69,7 +69,11 @@ public sealed partial class OwnerContentQuarantines(
             AgentScan? next = null;
             foreach (AgentScan scan in scans)
             {
-                await EnsureAsync(scan);
+                if (!await EnsureAsync(scan))
+                {
+                    return BudgetSpent();
+                }
+
                 if (scan.Current is not { } pointer)
                 {
                     continue;
@@ -106,7 +110,11 @@ public sealed partial class OwnerContentQuarantines(
         // Stopped by the page size, the pointer limit or the subject limit: an older page is offered only when a pointer remains.
         foreach (AgentScan scan in scans)
         {
-            await EnsureAsync(scan);
+            if (!await EnsureAsync(scan))
+            {
+                return BudgetSpent();
+            }
+
             if (scan.Current is not null)
             {
                 return new OwnerContentQuarantinePage(shown, examined, itemsMissing);
@@ -115,18 +123,24 @@ public sealed partial class OwnerContentQuarantines(
 
         return new OwnerContentQuarantinePage(shown, null, itemsMissing);
 
-        // A scan that fails on its own data, or finds the page budget used up, ends there.
-        async Task EnsureAsync(AgentScan scan)
+        // Every pointer not examined yet is older than the last one examined, whichever agent's it is, because each was
+        // chosen with the next pointer of every agent at hand. So the next page goes on from there and loses none. When
+        // the whole budget went by without one, going on would only repeat that, so the list ends and says so.
+        OwnerContentQuarantinePage BudgetSpent() => new(shown, examined, itemsMissing || examined is null);
+
+        // False when the page budget is used up. A scan that fails on its own data ends there; the others go on.
+        async Task<bool> EnsureAsync(AgentScan scan)
         {
             try
             {
-                await scan.EnsureAsync(quarantines, budget, notBefore, after, cancellationToken);
+                return await scan.EnsureAsync(quarantines, budget, notBefore, after, cancellationToken);
             }
             catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
             {
                 itemsMissing = true;
                 scan.Stop();
                 LogScanFailed(logger, new NodeRef(NodeType.Agent, scan.Agent.Id).ToString(), exception);
+                return true;
             }
         }
     }
@@ -187,15 +201,7 @@ public sealed partial class OwnerContentQuarantines(
     {
         private int _used;
 
-        public void Take()
-        {
-            if (_used >= MaxPages)
-            {
-                throw new InvalidOperationException("Reading the content quarantines used the storage-page budget.");
-            }
-
-            _used++;
-        }
+        public bool TryTake() => _used++ < MaxPages;
     }
 
     private sealed class AgentScan(Agent agent)
@@ -218,27 +224,30 @@ public sealed partial class OwnerContentQuarantines(
             _token = null;
         }
 
-        public async Task EnsureAsync(IContentQuarantineStore store, PageBudget budget, DateTimeOffset notBefore, ContentQuarantineCursor? before, CancellationToken cancellationToken)
+        /// <summary>Reads on until a pointer is at hand or none is left; false when the budget ran out first.</summary>
+        public async Task<bool> EnsureAsync(IContentQuarantineStore store, PageBudget budget, DateTimeOffset notBefore, ContentQuarantineCursor? before, CancellationToken cancellationToken)
         {
             while (Current is null)
             {
                 if (_started && _token is null)
                 {
-                    return;
+                    return true;
                 }
 
-                budget.Take();
+                if (!budget.TryTake())
+                {
+                    return false;
+                }
+
                 Page<ContentQuarantinePointer> page = await store.ListSinceAsync(Agent.Id, notBefore, PointerPageSize, _token, cancellationToken, before);
                 _started = true;
                 _items.Clear();
                 _items.AddRange(page.Items);
                 _index = 0;
                 _token = page.ContinuationToken;
-                if (_items.Count > 0 || _token is null)
-                {
-                    return;
-                }
             }
+
+            return true;
         }
     }
 }

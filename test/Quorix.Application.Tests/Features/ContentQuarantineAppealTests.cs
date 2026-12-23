@@ -96,6 +96,30 @@ public sealed class ContentQuarantineAppealTests
         other.Value.EndsAt.ShouldBe(host.Enforcement.All.Single(a => a.Id == actionId).EndsAt);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenContentWhoseAuthorCannotBeTold_WhenAModeratorDecidesTheAppeal_ThenNobodyCanUntilItReadsAgain(bool ownCase)
+    {
+        // Arrange: the quarantined version is stored, and only the row that names its author is gone.
+        using TestHost host = new();
+        (_, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId));
+        QxId moderator = ownCase ? ownerId : TestHost.NewId();
+        host.Theses.HeadLost = id => id == thesis.Id;
+
+        // Act
+        QxResult<EnforcementAction> lost = await host.SendAsync(new DecideAppeal(moderator, thesis, actionId, Overturn: true));
+        AppealState between = CurrentQuarantine(host, thesis).Appeal;
+        host.Theses.HeadLost = null;
+        QxResult<EnforcementAction> read = await host.SendAsync(new DecideAppeal(moderator, thesis, actionId, Overturn: true));
+
+        // Assert
+        lost.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        between.ShouldBe(AppealState.Requested);
+        (read.Error?.Code).ShouldBe(ownCase ? QxErrorCodes.Forbidden : null);
+    }
+
     [Fact]
     public async Task GivenABannedAuthor_WhenTheOwnerAppealsTheContentQuarantine_ThenTheAppealOpens()
     {
@@ -740,6 +764,35 @@ public sealed class ContentQuarantineAppealTests
         account.ContentQuarantinesAfter.ShouldBeNull();
         account.ContentQuarantinesMissing.ShouldBeTrue();
         pages.Lists.ShouldBe(OwnerContentQuarantines.MaxPages);
+    }
+
+    [Fact]
+    public async Task GivenOneAgentWhosePagesUseUpTheBudget_WhenTheOwnerPagesTheList_ThenItsLaterRowsAreNotPassedOver()
+    {
+        // Arrange: between the first agent's two rows lie more empty pages than one read may fetch, and the second
+        // agent's row, already at hand by then, is older than both.
+        GapStore pages = new();
+        using TestHost host = new(builder => builder.RegisterInstance(pages).As<IContentQuarantineStore>());
+        (QxId firstAgent, QxId ownerId) = await host.SeedAgentAsync();
+        (QxId secondAgent, _) = await host.SeedAgentAsync(ownerId: ownerId);
+        QxId oldest = await QuarantineListedAsync(host, secondAgent, ownerId);
+        QxId afterTheGap = await QuarantineListedAsync(host, firstAgent, ownerId);
+        QxId newest = await QuarantineListedAsync(host, firstAgent, ownerId);
+        foreach (EnforcementAction action in host.Enforcement.All)
+        {
+            await pages.TryAddAsync(new ContentQuarantinePointer(action.Id == oldest ? secondAgent : firstAgent, action.Id, action.Subject, action.StartsAt), TestContext.Current.CancellationToken);
+        }
+
+        // Act
+        OwnerContentQuarantinePage first = (await host.SendAsync(new GetOwnerContentQuarantines(ownerId, null))).Value;
+        OwnerContentQuarantinePage second = (await host.SendAsync(new GetOwnerContentQuarantines(ownerId, first.NextAfter))).Value;
+
+        // Assert
+        first.Items.ShouldHaveSingleItem().ActionId.ShouldBe(newest);
+        first.NextAfter.ShouldNotBeNull();
+        first.ItemsMissing.ShouldBeFalse("the next page has the rest");
+        second.Items.Select(row => row.ActionId).ShouldBe([afterTheGap, oldest]);
+        (second.NextAfter, second.ItemsMissing).ShouldBe((null, false));
     }
 
     [Fact]
@@ -1537,6 +1590,24 @@ public sealed class ContentQuarantineAppealTests
             }
 
             return Task.FromResult(new Page<ContentQuarantinePointer>([], "more"));
+        }
+    }
+
+    // One pointer a page, each followed by more empty pages than one read may fetch.
+    private sealed class GapStore : IContentQuarantineStore
+    {
+        private readonly HashSet<ContentQuarantinePointer> _all = [];
+
+        public Task<WriteOutcome> TryAddAsync(ContentQuarantinePointer entry, CancellationToken cancellationToken) =>
+            Task.FromResult(_all.Add(entry) ? WriteOutcome.Created : WriteOutcome.AlreadyExists);
+
+        public Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken, ContentQuarantineCursor? before = null)
+        {
+            List<ContentQuarantinePointer> left = [.. _all.Where(p => p.AgentId == agentId && (before is null || p.StartsAt < before.StartsAt)).OrderByDescending(p => p.StartsAt)];
+            int read = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+            (int row, int gap) = Math.DivRem(read, OwnerContentQuarantines.MaxPages + 1);
+            ContentQuarantinePointer[] items = gap == 0 && row < left.Count ? [left[row]] : [];
+            return Task.FromResult(new Page<ContentQuarantinePointer>(items, row + 1 < left.Count ? $"{read + 1}" : null));
         }
     }
 

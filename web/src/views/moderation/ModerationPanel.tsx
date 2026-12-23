@@ -367,6 +367,8 @@ function AppealForm({
             disabled={busy || subject.trim() === "" || actionId.trim() === ""}
             onClick={() => {
               setShowProblem(null);
+              // The answer may be that this session may no longer read it.
+              setShown(null);
               const asked = ++request.current;
               const askedSubject = subject.trim();
               const askedAction = actionId.trim();
@@ -378,7 +380,6 @@ function AppealForm({
               },
               (error: unknown) => {
                 if (showStillCurrent(asked, request.current)) {
-                  setShown(null);
                   setShowProblem(describeFailure(error));
                   onShowRefused(error);
                 }

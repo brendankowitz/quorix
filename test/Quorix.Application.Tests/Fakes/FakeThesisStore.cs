@@ -81,6 +81,9 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>When set and true for a thesis, reading it fails as a malformed stored thesis would.</summary>
     public Func<QxId, bool>? FailReadingThesis { get; set; }
 
+    /// <summary>The theses whose row for the latest version is gone while their versions are still stored.</summary>
+    public Func<QxId, bool>? HeadLost { get; set; }
+
     public Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {
         if (FailReadingThesis?.Invoke(thesisId) == true)
@@ -89,6 +92,11 @@ internal sealed class FakeThesisStore : IThesisStore
         }
 
         Interlocked.Increment(ref _homeReads);
+        if (version is null && HeadLost?.Invoke(thesisId) == true)
+        {
+            return Task.FromResult<Thesis?>(null);
+        }
+
         if (version is not null)
         {
             Interlocked.Increment(ref _versionReads);

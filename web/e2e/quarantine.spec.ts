@@ -748,3 +748,33 @@ test("a Show refused for the moderator's own agent says why once the page is bac
   await expect(page.locator('p[role="alert"]')).toHaveText("You cannot decide this appeal.");
   await expect(page.getByLabel(/Subject/)).toHaveValue("th_own");
 });
+
+test("a second Show takes the earlier text off the page before it is answered", async ({ page }) => {
+  const second = gate();
+  let shows = 0;
+  await mockApi(page, async (route, url) => {
+    if (url.pathname === "/v1/moderation/network-sanctions") {
+      await answer(route, 200, []);
+      return true;
+    }
+    if (url.pathname === "/v1/moderation/appeals/content") {
+      if (++shows === 2) {
+        await second.opened;
+      }
+      await answer(route, 200, shownContent);
+      return true;
+    }
+    return false;
+  });
+
+  await page.goto(`${site}/moderation`);
+  await page.getByLabel(/Subject/).fill("th_show");
+  await page.getByLabel(/Action ID/).fill("ea_show");
+  await page.getByRole("button", { name: "Show the quarantined text" }).click();
+  await expect(page.locator("[data-quarantined-text]")).toHaveCount(1);
+  await page.getByRole("button", { name: "Show the quarantined text" }).click();
+  await expect(page.locator("[data-quarantined-text]")).toHaveCount(0);
+  expect(shows).toBe(2);
+  second.open();
+  await expect(page.locator("[data-quarantined-text]")).toHaveCount(1);
+});

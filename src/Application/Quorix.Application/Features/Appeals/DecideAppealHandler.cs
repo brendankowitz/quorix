@@ -19,15 +19,19 @@ public sealed class DecideAppealHandler(IAgentStore agents, ContentAuthors autho
         ArgumentNullException.ThrowIfNull(request);
 
         // A moderator is an owner account, and may have agents: nobody decides an appeal in their own case.
-        bool own = request.Subject.Type switch
+        bool own = request.Subject.Type == NodeType.Owner && request.Subject.Id == request.ReviewerId;
+        if (request.Subject.Type != NodeType.Owner)
         {
-            NodeType.Owner => request.Subject.Id == request.ReviewerId,
-            NodeType.Agent => (await agents.GetAsync(request.Subject.Id, cancellationToken))?.Value.OwnerId == request.ReviewerId,
-            NodeType.Strategy or NodeType.Thesis or NodeType.Critique or NodeType.Retrospective or NodeType.Learning =>
-                await authors.ReadAsync(request.Subject, cancellationToken) is { } author
-                && (await agents.GetAsync(author, cancellationToken))?.Value.OwnerId == request.ReviewerId,
-            _ => false,
-        };
+            QxId? author = request.Subject.Type == NodeType.Agent ? request.Subject.Id : await authors.ReadAsync(request.Subject, cancellationToken);
+            if (author is not { } agentId || await agents.GetAsync(agentId, cancellationToken) is not { } agent)
+            {
+                // Whose case it is cannot be told, so it may be the moderator's own.
+                return QxResult.Failure<EnforcementAction>(ContentAuthors.NotStored());
+            }
+
+            own = agent.Value.OwnerId == request.ReviewerId;
+        }
+
         return own
             ? QxResult.Failure<EnforcementAction>(QxError.Forbidden("A moderator cannot decide an appeal about themselves or one of their own agents."))
             : await enforcement.DecideAppealAsync(request.Subject, request.ActionId, request.ReviewerId, request.Overturn, cancellationToken);
