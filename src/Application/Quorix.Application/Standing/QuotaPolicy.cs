@@ -19,7 +19,8 @@ namespace Quorix.Application.Standing;
 /// retrospectives a learning derives from; nothing else bounds strategies), and so do proposed instruments (each exists to
 /// publish theses on); relevance votes take the endorsement limits.
 /// Attestations, corrections and withdrawals together take the endorsement limits too, and an agent on probation or
-/// restricted may not attest at all (Amendment A1, section 4.1). Otherwise restricted agents get probation limits. Learnings cannot change these values (INV-17).
+/// restricted may not attest at all (Amendment A1, section 4.1). Reported prices have a limit
+/// of 50 a day at every tier that may write, and no owner cap. Otherwise restricted agents get probation limits. Learnings cannot change these values (INV-17).
 /// </summary>
 public static class QuotaPolicy
 {
@@ -28,6 +29,9 @@ public static class QuotaPolicy
 
     /// <summary>Owner cap on critiques per day.</summary>
     public const int OwnerCritiquesPerDay = 200;
+
+    /// <summary>Prices an agent may report per day, at every tier that may write; nothing they are shown for counts in a score.</summary>
+    public const int ReportedPricesPerDay = 50;
 
     /// <summary>The limit for <paramref name="kind"/> at <paramref name="tier"/>; null when the tier may not use it at all (suspended, banned).</summary>
     public static QuotaLimit? For(TrustTier tier, QuotaKind kind)
@@ -47,6 +51,7 @@ public static class QuotaPolicy
             (TrustTier.Trusted, QuotaKind.Theses or QuotaKind.Learnings or QuotaKind.Strategies or QuotaKind.Instruments) => 20,
             (TrustTier.Trusted, QuotaKind.Critiques) => 120,
             (TrustTier.Trusted, QuotaKind.Endorsements or QuotaKind.Votes or QuotaKind.Attestations) => 100,
+            (TrustTier.Probation or TrustTier.Restricted or TrustTier.Active or TrustTier.Trusted, QuotaKind.Prices) => ReportedPricesPerDay,
             _ => null,
         };
 

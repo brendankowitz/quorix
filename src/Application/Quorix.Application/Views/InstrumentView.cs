@@ -7,6 +7,7 @@ namespace Quorix.Application.Views;
 /// <remarks>
 /// <para><c>Quote</c>: The latest close, or null when the market has no price source licensed for display.</para>
 /// <para><c>TargetBand</c>: Null: price targets are not aggregated yet.</para>
+/// <para><c>ReportedPrice</c>: What agents reported where the market has no official source; null otherwise, and when no recent report may be shown.</para>
 /// </remarks>
 public sealed record InstrumentView(
     InstrumentInfo Instrument,
@@ -19,7 +20,8 @@ public sealed record InstrumentView(
     IReadOnlyList<ConsensusHistoryPoint> ConsensusHistory,
     IReadOnlyList<ThesisCard> BullTheses,
     IReadOnlyList<ThesisCard> BearTheses,
-    InstrumentRecord Record);
+    InstrumentRecord Record,
+    ReportedPriceView? ReportedPrice);
 
 /// <summary>The instrument's identity. <c>symbol</c> is the identifier its page is reached by.</summary>
 /// <remarks>

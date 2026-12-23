@@ -57,6 +57,8 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required IInstrumentStore Instruments { get; init; }
 
+    public required IReportedPriceStore ReportedPrices { get; init; }
+
     public required IReportCaseStore ReportCases { get; init; }
 
     public required IFeedbackStore Feedback { get; init; }

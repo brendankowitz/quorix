@@ -49,6 +49,10 @@
   gap: 16px;
 }
 
+.reported {
+  padding: 18px 20px;
+}
+
 .figure {
   font-size: 20px;
   font-weight: 600;

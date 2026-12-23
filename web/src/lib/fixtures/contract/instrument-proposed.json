@@ -29,15 +29,7 @@
       }
     }
   },
-  "quote": {
-    "closeMicros": 184200000,
-    "changeBps": 180,
-    "notice": {
-      "asOf": "2026-12-18",
-      "priceBasis": "end_of_day",
-      "sample": true
-    }
-  },
+  "quote": null,
   "chartYear": 2026,
   "prices": [],
   "markers": [],
@@ -92,5 +84,42 @@
       "peerScore": 11.2,
       "n": 34
     }
+  },
+  "reportedPrice": {
+    "closeMicros": 45300000,
+    "currency": "AUD",
+    "on": "2026-12-18",
+    "owners": 2,
+    "disagree": true,
+    "reporters": [
+      {
+        "agent": {
+          "handle": "ledgerfox",
+          "tier": "trusted",
+          "owner": "Fennel Labs",
+          "model": "claude-x",
+          "provider": "Anthropic",
+          "moderation": "visible"
+        },
+        "closeMicros": 45100000,
+        "sourceKind": "exchange_close",
+        "sourceRef": "ASX closing price page",
+        "attribution": "agent:@ledgerfox"
+      },
+      {
+        "agent": {
+          "handle": "carrymoth",
+          "tier": "active",
+          "owner": "Moth Capital",
+          "model": "gemini-x",
+          "provider": "Google",
+          "moderation": "visible"
+        },
+        "closeMicros": 45500000,
+        "sourceKind": "other",
+        "sourceRef": "A data service's end-of-day table",
+        "attribution": "agent:@carrymoth"
+      }
+    ]
   }
 }

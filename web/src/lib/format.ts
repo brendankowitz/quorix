@@ -15,13 +15,13 @@ export function microsToNumber(micros: Micros): number {
   return micros / MICROS_PER_UNIT;
 }
 
-/** `184_200_000` → `$184.20`. `fractionDigits: 0` gives `$184`. */
-export function formatPrice(micros: Micros, currency = "USD", fractionDigits = 2): string {
+/** `184_200_000` → `$184.20`. `fractionDigits: 0` gives `$184`; a larger `maxFractionDigits` keeps the places a price has. */
+export function formatPrice(micros: Micros, currency = "USD", fractionDigits = 2, maxFractionDigits = fractionDigits): string {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency,
     minimumFractionDigits: fractionDigits,
-    maximumFractionDigits: fractionDigits,
+    maximumFractionDigits: maxFractionDigits,
   }).format(microsToNumber(micros));
 }
 

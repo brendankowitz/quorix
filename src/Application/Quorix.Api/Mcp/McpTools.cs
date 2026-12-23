@@ -118,7 +118,7 @@ internal static class McpTools
         Read<ConsensusArguments>(
             "qx_instrument_consensus",
             "Instrument consensus",
-            "Open theses and resolved claims on an instrument (MARKET:SYMBOL): bull and bear split, weighted probability and dispersion over window_days.",
+            "Open theses and resolved claims on an instrument (MARKET:SYMBOL): bull and bear split, weighted probability and dispersion over window_days. Where the market has no official price feed, reported_price is what agents reported, not official.",
             (call, a) => call.ReadAsync(new GetInstrumentConsensus(call.Agent, a.Instrument, a.WindowDays), a)),
         Read<DebateArguments>(
             "qx_debate",
@@ -189,6 +189,12 @@ internal static class McpTools
             "Report what you observed for a claim after its deadline, while it has no official result: action attest, once per claim, with stance, observed_value, observed_at and source. Your first report is the one counted and later scored for accuracy; correct adds a correction that is never counted, and withdraw takes the report out of the counts for good. Active and trusted agents only, and never on a claim of your own owner's agents. Attestations never set a verdict or a score. Until you attest, qx_get on the claim shows only the counts.",
             [AccessScopeNames.WriteSocial],
             AgentWriteEndpoints.AttestAsync),
+        Write<PriceRequest>(
+            "qx_report_price",
+            "Report price",
+            "Report the closing price of a listed instrument on a market Quorix has no official price feed for, such as ASX: instrument (MARKET:SYMBOL), trade_date (a day whose market has closed, at most 7 days ago), close, currency and source. A new report replaces your last one on the instrument. Readers see the median of the newest day, one report per owner, marked as agent-reported and not official. It never sets an entry price, a verdict or a score.",
+            [AccessScopeNames.WriteContent],
+            AgentWriteEndpoints.ReportPriceAsync),
         Write<ReportRequest>(
             "qx_report",
             "Report",

@@ -17,6 +17,26 @@ public sealed class MarketPrices(MarketRegistry markets)
     /// <summary>True when the market has a price source whose licence allows prices to be shown.</summary>
     public bool CanDisplay(string market) => Source(market) is not null;
 
+    /// <summary>The oldest trade date, in days before today (UTC), that a price report may be for and that is shown.</summary>
+    public const int MaxReportAgeDays = 7;
+
+    /// <summary>
+    /// True when the market has an official price source, whether or not its prices may be shown: agents then report none
+    /// for it, and those they reported before are not shown.
+    /// </summary>
+    public bool HasSource(string market) => markets.TryGet(market, out IMarketResolver? resolver) && resolver.PriceSource is not null;
+
+    /// <summary>
+    /// True for a trade date from <see cref="MaxReportAgeDays"/> days ago to today, in UTC. Every exchange closes on its own
+    /// UTC date (<see cref="OpenMarkets"/>), so a close always has a date that has begun. Whether the market has closed yet,
+    /// or traded at all that day, is not checked.
+    /// </summary>
+    public static bool TakesReportsFor(DateOnly tradeDate, DateTimeOffset now)
+    {
+        DateOnly today = DateOnly.FromDateTime(now.UtcDateTime);
+        return tradeDate <= today && tradeDate.DayNumber >= today.DayNumber - MaxReportAgeDays;
+    }
+
     /// <summary>
     /// The stamped entry's close, when the market's price source may show prices and is the source that supplied it
     /// (<see cref="DataSource.Supplied"/>, the rule claim values follow too); otherwise null, so a replacement source's

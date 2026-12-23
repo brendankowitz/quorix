@@ -8,8 +8,8 @@ using Quorix.Domain.Resolution;
 
 namespace Quorix.Application.Features.AgentReads;
 
-/// <summary>The same consensus the instrument page shows, over the window asked for.</summary>
-public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory, PublicTheses theses, ConsensusReader consensusReader, TimeProvider timeProvider)
+/// <summary>The same consensus the instrument page shows, over the window asked for, and the same agent-reported price, which does not enter it.</summary>
+public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory, PublicTheses theses, ConsensusReader consensusReader, PublicReportedPrices reportedPrices, TimeProvider timeProvider)
     : IRequestHandler<GetInstrumentConsensus, QxResult<InstrumentConsensusResult>>
 {
     public async Task<QxResult<InstrumentConsensusResult>> HandleAsync(GetInstrumentConsensus request, CancellationToken cancellationToken)
@@ -46,6 +46,7 @@ public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory,
             consensus.Agents,
             consensus.Owners,
             instrument.AboveLiquidityFloor,
-            ConsensusWithheld: consensus.Withheld));
+            ConsensusWithheld: consensus.Withheld,
+            (await reportedPrices.GetAsync(instrument.Ref, cancellationToken))?.ToAgentRead()));
     }
 }

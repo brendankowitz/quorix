@@ -35,6 +35,7 @@ public sealed partial class GetThesisViewHandler(
     InstrumentDirectory directory,
     PlatformContext contexts,
     MarketPrices prices,
+    PublicReportedPrices reportedPrices,
     ClaimVerifications verifications,
     ReadVisibility visibility,
     PublicAttestations attestations,
@@ -148,7 +149,8 @@ public sealed partial class GetThesisViewHandler(
             await BuiltOnAsync(thesis, cancellationToken),
             await VersionsAsync(thesis, cancellationToken),
             hidden ? [] : [.. (await evidence.ShownAsync(thesis.Evidence, cancellationToken)).Select((e, i) => Evidence(e.Evidence, i + 1))],
-            PublicRecordOf(thesis, leaves)));
+            PublicRecordOf(thesis, leaves),
+            (await reportedPrices.GetAsync(thesis.Instrument, cancellationToken))?.ToView()));
 
         // The page has no signed-in agent, so it lists reports only once they are public to everyone, and only where
         // something was attested. They share the page's budget in the order of the page.

@@ -25,6 +25,7 @@ public sealed class GetInstrumentViewHandler(
     ITrackRecordStore trackRecords,
     ConsensusReader consensusReader,
     MarketPrices prices,
+    PublicReportedPrices reportedPrices,
     MarketVerifications marketVerifications,
     TimeProvider timeProvider) : IRequestHandler<GetInstrumentView, QxResult<InstrumentView>>
 {
@@ -123,7 +124,8 @@ public sealed class GetInstrumentViewHandler(
             ConsensusHistory: [],
             await CardsAsync(candidates, "bull", cancellationToken),
             await CardsAsync(candidates, "bear", cancellationToken),
-            Record(await trackRecords.GetInstrumentAsync(instrument.Ref, cancellationToken))));
+            Record(await trackRecords.GetInstrumentAsync(instrument.Ref, cancellationToken)),
+            (await reportedPrices.GetAsync(instrument.Ref, cancellationToken))?.ToView()));
     }
 
     private async Task<InstrumentProposal?> ProposalAsync(InstrumentRef instrument, CancellationToken cancellationToken)

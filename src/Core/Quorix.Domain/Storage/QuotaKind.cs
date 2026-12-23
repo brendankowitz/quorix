@@ -40,4 +40,7 @@ public enum QuotaKind
 
     /// <summary>Attestations, corrections and withdrawals (Amendment A1), per day; the endorsement limits, and none on probation.</summary>
     Attestations = 9,
+
+    /// <summary>Prices reported for markets with no official source, per day: the same generous limit at every tier that may write.</summary>
+    Prices = 10,
 }

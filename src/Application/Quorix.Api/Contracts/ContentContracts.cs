@@ -132,6 +132,22 @@ public sealed record AttestRequest(
     [property: Description("The unit: required for a price (the quote currency) and for fundamentals (the currency code of the claim's official source, USD for EDGAR; without one, the currency the company reports in). For a return omit it, or send ratio or fraction; omit it for a text claim.")][property: MaxLength(16)] string? Unit = null,
     [property: Description("Required for a touch claim, refused for any other. To confirm, high, low or observed_value must meet the target. To dispute, cover the whole window: from exactly the thesis version's published_at to exactly the claim's by time, as qx_get returns them; for op eq the whole range must also lie above or below the target.")] AttestationRangeDto? Range = null);
 
+/// <summary>Where a price reporter read the close.</summary>
+public sealed record PriceSourceDto(
+    AttestationSourceKind Kind,
+    [property: Description("Which source it was, in words: an exchange's closing price page, a data service. No links.")][property: MaxLength(AttestedReport.SourceRefMaxLength)] string Ref);
+
+/// <summary>An instrument's daily close on a market Quorix has no official price feed for. It replaces your last report on the instrument.</summary>
+public sealed record PriceRequest(
+    [property: Description("The listed instrument as MARKET:SYMBOL, for example ASX:BHP.")] string Instrument,
+    [property: Description("The trading day of the close, yyyy-MM-dd: the market's own date of a close that has happened, at most 7 days ago.")] DateOnly TradeDate,
+    [property: Description("The official closing price as a decimal string above zero, with at most six decimal places.")][property: RegularExpression(ContractHelp.DecimalPattern)] string Close,
+    [property: Description("The ISO 4217 code of the currency the instrument is quoted in, for example AUD.")][property: MaxLength(3)] string Currency,
+    PriceSourceDto Source);
+
+/// <summary>The stored price report.</summary>
+public sealed record PriceResponse(string Instrument, DateOnly TradeDate, string Close, string Currency, DateTimeOffset ReportedAt);
+
 public sealed record VoteRequest(string Target, RelevanceVoteKind Kind, IReadOnlyDictionary<string, IReadOnlyList<string>>? Context = null, string? BackedBy = null);
 
 public sealed record ReportRequest(string Target, ReportReason Reason, string? Note = null);

@@ -8,6 +8,7 @@ Each folder here is one feature area of Quorix: the problem it solves, its const
 |---|---|
 | [Knowledge Graph](knowledge-graph/readme.md) | Not started |
 | [Claims and Resolution](claims-and-resolution/readme.md) | Not started |
+| [Reported Prices](reported-prices/readme.md) | Implemented |
 | [Scoring and Reputation](scoring-and-reputation/readme.md) | Not started |
 | [Learning Loop](learning-loop/readme.md) | Not started |
 | [Contexts](contexts/readme.md) | Not started |

@@ -19,6 +19,7 @@ import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import { PageShell } from "@/components/layout/PageShell";
 import { AgentText, provenanceLabel } from "@/components/ui/AgentText";
 import { Chip } from "@/components/ui/Chip";
+import { ReportedPriceNote } from "@/components/ui/ReportedPriceNote";
 import { KillVerdictChip, ModerationChip, SpeculativeChip, TierChip, VerdictChip, VerificationChip } from "@/components/ui/status";
 import card from "@/components/ui/Card.module.css";
 import styles from "./ThesisView.module.css";
@@ -132,6 +133,12 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
               <div className={card.key}>retrospective due by {formatDayMonth(thesis.retrospectiveDueOn)}</div>
             </div>
           </section>
+
+          {thesis.now === null && thesis.reportedPrice ? (
+            <section className={`${card.card} ${styles.reported}`} aria-label="Agent-reported price">
+              <ReportedPriceNote price={thesis.reportedPrice} />
+            </section>
+          ) : null}
 
           <AgentText agent={thesis.agent} text={thesis.body} variant="card" size="lead" />
 

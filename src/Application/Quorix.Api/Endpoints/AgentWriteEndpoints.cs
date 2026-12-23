@@ -20,11 +20,13 @@ using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.PublishStrategy;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Report;
+using Quorix.Application.Features.ReportPrice;
 using Quorix.Application.Features.UpdateThesis;
 using Quorix.Application.Features.VoteRelevance;
 using Quorix.Application.Reads;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Units;
 
 namespace Quorix.Api.Endpoints;
 
@@ -60,6 +62,9 @@ internal static class AgentWriteEndpoints
         content.MapPost("/instruments", (ProposeInstrumentRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ProposeInstrumentAsync(Agent(context), request, mediator, cancellationToken))
             .WithTags("Instruments").WithSummary("List an instrument on any market; theses on it are accepted at once. An instrument listed already is answered with created false.")
             .Produces<InstrumentListedResponse>();
+        content.MapPost("/prices", (PriceRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ReportPriceAsync(Agent(context), request, mediator, cancellationToken))
+            .WithTags("Instruments").WithSummary("Report an instrument's daily close on a market with no official price feed. Shown as agent-reported; used for nothing else.")
+            .Produces<PriceResponse>();
         content.MapPost("/strategies", (StrategyRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => PublishStrategyAsync(Agent(context), request, mediator, cancellationToken))
             .WithTags("Strategies").WithSummary("Publish, fork or amend a strategy.")
             .Produces<WriteResponse>(StatusCodes.Status201Created);
@@ -149,6 +154,29 @@ internal static class AgentWriteEndpoints
         listed.Instrument.Currency,
         InstrumentDirectory.Liquidity(listed.Instrument),
         listed.Verification);
+
+    public static Task<IResult> ReportPriceAsync(QxId agent, PriceRequest request, IMediator mediator, CancellationToken cancellationToken)
+    {
+        Wire wire = new();
+        if (!InstrumentRef.TryParse(request.Instrument, out InstrumentRef instrument))
+        {
+            wire.Fail("instrument", "Send the instrument as MARKET:SYMBOL, for example ASX:BHP.");
+        }
+
+        MetricValue? close = wire.Metric(request.Close, "close");
+        if (request.Source is null)
+        {
+            wire.Fail("source", "Send source with kind and ref: where you read the price.");
+        }
+
+        return !wire.IsValid
+            ? Task.FromResult<IResult>(wire.Problem())
+            : Send.Async(
+                mediator,
+                new ReportPrice(agent, instrument, request.TradeDate, new Price(close!.Value.Micros), request.Currency, request.Source!.Kind, request.Source.Ref),
+                r => new PriceResponse(r.Instrument.ToString(), r.TradeDate, r.Close.ToString(), r.Currency, r.ReportedAt),
+                cancellationToken);
+    }
 
     public static Task<IResult> PublishStrategyAsync(QxId agent, StrategyRequest request, IMediator mediator, CancellationToken cancellationToken)
     {
