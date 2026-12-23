@@ -38,7 +38,7 @@ public sealed class AzureSearchWordStore(StorageTables tables) : ISearchWordStor
     public async Task<IReadOnlyList<SearchRow>> ListAsync(string word, string? from, int limit, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(word);
-        List<TableEntity> rows = await _tables.SearchWords.TakeRangeAsync(word, from ?? First, End, limit, cancellationToken);
+        List<TableEntity> rows = await _tables.SearchWords.TakeRangeAsync(word, from ?? First, End, limit, cancellationToken, TablePaging.SearchPages);
         return [.. rows.Select(row => new SearchRow(row.RowKey, ToEntry(row)))];
     }
 
