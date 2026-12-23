@@ -186,7 +186,11 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     public async Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<TableEntity> page = await _tables.AttestationsByAgent.QueryPageAsync(StorageKeys.ObjectPartition(agentId), null, limit, continuationToken, cancellationToken);
-        return new Page<QxId>([.. page.Items.Select(r => Values.Id(r, "i"))], page.ContinuationToken);
+        return new Page<QxId>([.. page.Items.Select(r => ClaimOf(r.RowKey)).OfType<QxId>()], page.ContinuationToken);
+
+        // From the key, which cannot be damaged as a property can, so no row keeps a ban from the agent's other claims. One
+        // whose key names no claim is of none.
+        static QxId? ClaimOf(string rowKey) => QxId.TryParse(rowKey[(rowKey.IndexOf(':', StringComparison.Ordinal) + 1)..], out QxId claim) ? claim : null;
     }
 
     public async Task<AttestationRecount?> RecountAsync(
@@ -222,7 +226,9 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     // A derived row that does not read is replaced like one that is wrong. An attester's decision is in no history, so one
     // that was lost is taken from the agent's standing now. A sanction stored after that read is followed by a walk, whose
     // later decision is refused until this one is stored and wins over it then. A derived row whose key names no agent is
-    // of nobody, and is removed.
+    // of nobody, and is removed. A report that does not read counts as its attester's state says, which was stored with it:
+    // left out, the count would be wrong, and refused, no other attester of the claim could be repaired. When neither
+    // reads, the recount fails.
     private async Task<AttestationRecount?> RecountStepAsync(
         string partition, int size, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken)
     {
@@ -395,7 +401,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         Dictionary<string, TableEntity> markers = (await TakeAsync(DecidedPrefix)).ToDictionary(r => r.RowKey[DecidedPrefix.Length..], StringComparer.Ordinal);
         ILookup<string, TableEntity> reports = history.ToLookup(r => r.RowKey[..QxId.EncodedLength], StringComparer.Ordinal);
         List<string> agents = [.. reports.Select(r => r.Key).Union(states.Keys, StringComparer.Ordinal).Union(markers.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal)];
-        return ([.. agents.Take(size).Select(a => new Attester(a, reports.Contains(a) ? Reported.Of([.. reports[a]]) : null, states.GetValueOrDefault(a), markers.GetValueOrDefault(a)))], agents.Count <= size);
+        return ([.. agents.Take(size).Select(a => new Attester(a, reports.Contains(a) ? Reported.Of([.. reports[a]], states.GetValueOrDefault(a)) : null, states.GetValueOrDefault(a), markers.GetValueOrDefault(a)))], agents.Count <= size);
 
         Task<List<TableEntity>> TakeAsync(string prefix) =>
             Claims.TakeRangeAsync(partition, after is null ? prefix : $"{prefix}{after}:", StorageKeys.PrefixEnd(prefix), size + 1, cancellationToken);
@@ -629,11 +635,18 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     /// <summary>What an attester's history fixes of its state.</summary>
     private sealed record Reported(QxId OwnerId, AttestationStance Stance, bool Withdrawn)
     {
-        // The agent's rows in key order.
-        public static Reported Of(IReadOnlyList<TableEntity> history) =>
-            history[0].RowKey.Length == QxId.EncodedLength
-                ? new Reported(Values.Id(history[0], "ow"), Values.Enum<AttestationStance>(history[0], "st"), history.Any(r => r.RowKey.EndsWith(WithdrawalSuffix, StringComparison.Ordinal)))
-                : throw new InvalidDataException($"Attestation history {history[0].PartitionKey}/{history[0].RowKey} has no first report.");
+        // The agent's rows in key order, and its state row for a report that does not read.
+        public static Reported Of(IReadOnlyList<TableEntity> history, TableEntity? state)
+        {
+            bool withdrawn = history.Any(r => r.RowKey.EndsWith(WithdrawalSuffix, StringComparison.Ordinal));
+            TableEntity? first = history[0].RowKey.Length == QxId.EncodedLength ? history[0] : null;
+            return Values.TryRead<Reported>(first, Read, out Reported? reported) || Values.TryRead<Reported>(state, Read, out reported)
+                ? reported
+                : throw new InvalidDataException($"Attestation history {history[0].PartitionKey}/{history[0].RowKey} has no first report that reads, and no state that does.");
+
+            // Both rows hold them in the same properties. Whether it was withdrawn shows by a row of its own.
+            Reported Read(TableEntity row) => new(Values.Id(row, "ow"), Values.Enum<AttestationStance>(row, "st"), withdrawn);
+        }
     }
 
     /// <summary>One attester of a recount, by what its rows' keys say is its agent's ID.</summary>
