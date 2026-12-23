@@ -30,7 +30,6 @@ public sealed partial class GetStrategyViewHandler(
     PublicStrategies strategies,
     IStrategyStore strategyStore,
     ILearningStore learnings,
-    IContentStore content,
     IThesisStore theses,
     IEdgeStore edges,
     NodeReader reader,
@@ -44,7 +43,10 @@ public sealed partial class GetStrategyViewHandler(
     /// <summary>The most versions listed, newest first.</summary>
     public const int MaxVersions = 20;
 
-    /// <summary>The most different reasons looked up for the whole page, the newest versions' first.</summary>
+    /// <summary>
+    /// The most different reasons looked up for the whole page, the newest versions' first. A critique that a reason
+    /// answers is looked up too, and counts as one; it counts once when it is a reason itself.
+    /// </summary>
     public const int MaxReasons = 20;
 
     /// <summary>The most theses the scorecard counts, oldest first, as the graph lists them.</summary>
@@ -65,6 +67,7 @@ public sealed partial class GetStrategyViewHandler(
     private readonly HashSet<QxId> _agents = [];
     private NodeRef _page;
     private PublicAuthor? _pageAuthor;
+    private int _reasonsRead;
 
     public async Task<QxResult<StrategyView>> HandleAsync(GetStrategyView request, CancellationToken cancellationToken)
     {
@@ -79,6 +82,7 @@ public sealed partial class GetStrategyViewHandler(
         _page = node;
         _pageAuthor = shown.Author;
         _agents.Clear();
+        _reasonsRead = 0;
         _agents.Add(latest.AgentId);
         Strategy? first = null;
         StrategyOrigin? origin = null;
@@ -139,11 +143,8 @@ public sealed partial class GetStrategyViewHandler(
             {
                 if (!looked.TryGetValue(named, out Reason reason))
                 {
-                    reason = looked.Count == MaxReasons ? Reason.LeftOut : await ReasonAsync(named, cancellationToken);
-                    if (looked.Count < MaxReasons)
-                    {
-                        looked.Add(named, reason);
-                    }
+                    reason = IsLookedUp(named) || MayReadReason() ? await ReasonAsync(named, cancellationToken) : Reason.LeftOut;
+                    looked.Add(named, reason);
                 }
 
                 limited |= reason.Limited;
@@ -191,7 +192,7 @@ public sealed partial class GetStrategyViewHandler(
 
     private async Task<Reason> CritiqueReasonAsync(NodeRef named, CancellationToken cancellationToken)
     {
-        Critique critique = await content.GetCritiqueAsync(named.Id, cancellationToken) ?? throw new InvalidDataException("The critique is missing.");
+        Critique critique = await critiqueTargets.GetAsync(named.Id, cancellationToken);
         if (!MayRead(critique.AgentId))
         {
             return Reason.LeftOut;
@@ -205,11 +206,17 @@ public sealed partial class GetStrategyViewHandler(
         bool withheld = await critiqueTargets.IsWithheldAsync(named, author, cancellationToken);
         CritiqueTarget? target = null;
         await TryAsync(critique.Target.ToString(), async () => target = await TargetAsync(critique.Target, cancellationToken));
-        withheld |= target == CritiqueTarget.Withheld;
-        return target switch
+        CritiqueTarget? parents = null;
+        if (target is not (null or CritiqueTarget.Hidden))
         {
-            null => Reason.LeftOut,
-            CritiqueTarget.Hidden => Reason.Hidden,
+            await TryAsync($"the critique {named} answers", async () => parents = await critiqueTargets.OfParentsAsync(critique, cancellationToken, MayReadReason, MayRead));
+        }
+
+        withheld |= target == CritiqueTarget.Withheld || parents == CritiqueTarget.Withheld;
+        return (target, parents) switch
+        {
+            (CritiqueTarget.Hidden, _) or (_, CritiqueTarget.Hidden) => Reason.Hidden,
+            (null, _) or (_, null) => Reason.LeftOut,
             _ => new Reason(
                 new StrategyReason(
                     "critique",
@@ -384,6 +391,12 @@ public sealed partial class GetStrategyViewHandler(
 
         return (read, page.ContinuationToken is not null || read.Count < page.Items.Count);
     }
+
+    // A critique already looked up as the one another reason answers has been counted, also when it could not be read.
+    private bool IsLookedUp(NodeRef named) => named.Type == NodeType.Critique && critiqueTargets.IsLookedUp(named.Id);
+
+    // Counts one reason, or one critique a reason answers, against the page's limit.
+    private bool MayReadReason() => _reasonsRead++ < MaxReasons;
 
     // True when the agent is already read or the page may still read another one.
     private bool MayRead(QxId agentId)

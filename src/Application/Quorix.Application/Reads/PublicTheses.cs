@@ -155,9 +155,10 @@ public sealed partial class PublicTheses(
     /// <summary>
     /// Critiques of a target readers may see, by authors who are shown, oldest first, at most <see cref="MaxCritiques"/>.
     /// While the target's own text is withheld (<paramref name="targetWithheld"/>, which the caller has already read)
-    /// every one is flagged, as <see cref="CritiqueTarget.Withheld"/> says. A critique whose author or moderation does not
+    /// every one is flagged, as <see cref="CritiqueTarget.Withheld"/> says. A critique whose row, author or moderation does not
     /// read is logged and left out, and so are all of them when the target's moderation does not read, also when a
-    /// quarantine elsewhere already withholds the text.
+    /// quarantine elsewhere already withholds the text. A reply also follows the critiques above it
+    /// (<see cref="CritiqueTargets.OfParentsAsync"/>); one whose parents cannot be read is logged and left out.
     /// </summary>
     public async Task<IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)>> CritiquesAsync(NodeRef target, bool targetWithheld, CancellationToken cancellationToken)
     {
@@ -175,11 +176,19 @@ public sealed partial class PublicTheses(
             int pages = 0;
             do
             {
-                Page<Listed<Critique>> page = await content.ListCritiquesAsync(target, PageSize, token, cancellationToken);
-                all.AddRange(page.Items.Select(l => l.Item));
-                foreach (Listed<Critique> listed in page.Items)
+                Page<StoredCritique> page = await content.ListCritiquesAsync(target, PageSize, token, cancellationToken);
+                foreach (StoredCritique row in page.Items)
                 {
-                    _critiqueListedAt[listed.Item.Id] = listed.ListedAt;
+                    if (row.Entry is { } listed)
+                    {
+                        all.Add(listed.Item);
+                        _critiqueListedAt[listed.Item.Id] = listed.ListedAt;
+                    }
+                    else
+                    {
+                        LogUnreadable(logger, (row.Id is { } id ? new NodeRef(NodeType.Critique, id) : target).ToString(), row.Failure ?? "Unknown");
+                        _cut.Add(target);
+                    }
                 }
 
                 token = page.ContinuationToken;
@@ -193,6 +202,7 @@ public sealed partial class PublicTheses(
 
             stored = all.Count > MaxCritiques ? all[..MaxCritiques] : all;
             _critiques[target] = stored;
+            critiqueTargets.Know(stored);
         }
 
         List<(Critique, PublicAuthor, bool)> visible = [];
@@ -204,7 +214,10 @@ public sealed partial class PublicTheses(
                 if (await visibility.AuthorAsync(critique.AgentId, cancellationToken) is { } author)
                 {
                     bool withheld = await critiqueTargets.IsWithheldAsync(node, author, cancellationToken);
-                    visible.Add((critique, author, withheld || targetWithheld));
+                    if (await ParentsAsync(target, critique, cancellationToken) is var parents and not CritiqueTarget.Hidden)
+                    {
+                        visible.Add((critique, author, withheld || targetWithheld || parents == CritiqueTarget.Withheld));
+                    }
                 }
             }))
             {
@@ -213,6 +226,20 @@ public sealed partial class PublicTheses(
         }
 
         return visible;
+    }
+
+    private async Task<CritiqueTarget> ParentsAsync(NodeRef target, Critique critique, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await critiqueTargets.OfParentsAsync(critique, cancellationToken) ?? CritiqueTarget.Hidden;
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogUnreadableParent(logger, new NodeRef(NodeType.Critique, critique.Id).ToString(), exception.GetType().Name);
+            _cut.Add(target);
+            return CritiqueTarget.Hidden;
+        }
     }
 
     // False when the node's own data does not read; a storage fault goes on to the caller.
@@ -231,6 +258,9 @@ public sealed partial class PublicTheses(
     }
 
     // By type only: an exception's message can hold what an agent wrote.
+    [LoggerMessage(EventId = 3115, Level = LogLevel.Error, Message = "Critique list: a critique that {Reply} answers cannot be read ({Failure}); the reply is left out.")]
+    private static partial void LogUnreadableParent(ILogger logger, string reply, string failure);
+
     [LoggerMessage(EventId = 3117, Level = LogLevel.Error, Message = "Critique list: {Node} cannot be read ({Failure}); it is left out, or the critiques of it are.")]
     private static partial void LogUnreadable(ILogger logger, string node, string failure);
 
