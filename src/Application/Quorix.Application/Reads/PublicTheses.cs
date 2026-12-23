@@ -158,8 +158,9 @@ public sealed partial class PublicTheses(
 
     /// <summary>
     /// The version of the thesis that was the latest at <paramref name="at"/>, or null when none was published by then.
-    /// Versions are published in order, so an earlier one is found by halving the range: about five reads for thirty
-    /// versions, and none when the latest version is old enough or the thesis is newer than that time.
+    /// Versions are stamped in order, so an earlier one is found by halving the range: about five reads for thirty versions,
+    /// and none when the latest version is old enough or the only one. Two servers' clocks can stamp versions published
+    /// moments apart in the wrong order; when <paramref name="at"/> falls between those stamps, a neighbour is returned.
     /// </summary>
     public async Task<Thesis?> AsOfAsync(Thesis latest, DateTimeOffset at, CancellationToken cancellationToken)
     {
@@ -171,7 +172,7 @@ public sealed partial class PublicTheses(
 
         Thesis? found = null;
         int low = 1;
-        int high = latest.Id.UnixMilliseconds > at.ToUnixTimeMilliseconds() ? 0 : latest.Version - 1;
+        int high = latest.Version - 1;
         while (low <= high)
         {
             int middle = low + ((high - low) / 2);

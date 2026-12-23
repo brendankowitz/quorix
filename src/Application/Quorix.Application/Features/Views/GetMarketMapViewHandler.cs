@@ -101,13 +101,13 @@ public sealed partial class GetMarketMapViewHandler(
             await LearningsAsync(request.Market, cancellationToken)));
     }
 
-    // The bull share a window ago; null when nothing counted then, or when a version of that time does not read.
-    private async Task<int?> BullBpsBeforeAsync(InstrumentRef instrument, IReadOnlyList<VisibleThesis> listed, DateTimeOffset now, CancellationToken cancellationToken)
+    // The consensus a window ago; null when nothing counted then, or when a version of that time does not read.
+    private async Task<ConsensusSnapshot?> BeforeAsync(InstrumentRef instrument, IReadOnlyList<VisibleThesis> listed, DateTimeOffset now, CancellationToken cancellationToken)
     {
         try
         {
             return await consensusReader.AsOfAsync(instrument, listed, now.AddDays(-ShiftWindowDays), ConsensusMath.DefaultWindowDays, cancellationToken) is { Counted: > 0 } then
-                ? then.BullBps
+                ? then
                 : null;
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
@@ -165,9 +165,9 @@ public sealed partial class GetMarketMapViewHandler(
             HasPage: true,
             consensus.Withheld);
         ConsensusShift? shift = any
-            && await BullBpsBeforeAsync(instrument.Ref, listed, now, cancellationToken) is { } before
-            && Math.Abs(consensus.BullBps - before) >= MinShiftBps
-                ? new ConsensusShift(symbol, market.Label, consensus.BullBps - before, consensus.BullBps)
+            && await BeforeAsync(instrument.Ref, listed, now, cancellationToken) is { } before
+            && Math.Abs(consensus.BullBps - before.BullBps) >= MinShiftBps
+                ? new ConsensusShift(symbol, market.Label, consensus.BullBps - before.BullBps, consensus.BullBps, consensus.DispersionBps, consensus.Counted, before.Counted)
                 : null;
         return (tile, shift, resolved);
     }

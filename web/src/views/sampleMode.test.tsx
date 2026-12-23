@@ -158,3 +158,12 @@ describe("links in sample mode", () => {
     expect(hrefs(renderToStaticMarkup(<SiteHeader />))).toContain("/search");
   });
 });
+
+describe("biggest consensus shifts", () => {
+  it("shows each shift with its sample now and then, and its dispersion", () => {
+    const shifts = [{ symbol: "KO", marketLabel: "US", changeBps: -5_000, bullBps: 5_000, dispersionBps: 620, counted: 2, countedBefore: 1 }];
+    const html = renderToStaticMarkup(<HomeView view={{ ...emptyLiveMap, shifts }} />);
+    expect(html).toContain("50 pts to 50% bull");
+    expect(html).toMatch(/n 2, was 1 · dispersion [^<]*6\.2/);
+  });
+});

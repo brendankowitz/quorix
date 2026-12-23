@@ -281,9 +281,32 @@ public sealed class ViewTests
         // Assert
         first.Shifts.ShouldBeEmpty("nothing counted a week before");
         early.Shifts.ShouldBeEmpty();
-        week.Shifts.ShouldHaveSingleItem().ShouldBe(new ConsensusShift("KO", "US", -5_000, 5_000));
+        week.Shifts.ShouldHaveSingleItem().ShouldBe(new ConsensusShift("KO", "US", -5_000, 5_000, week.Tiles.Single().DispersionBps!.Value, 2, 2));
         later.Shifts.ShouldBeEmpty("the same consensus as a week before");
         (await host.Theses.GetAsync(turning.Id, null, ct))!.Version.ShouldBe(7);
+    }
+
+    [Fact]
+    public async Task GivenAnIdMintedAfterTheFirstVersionWasStamped_WhenTheVersionOfThatTimeIsRead_ThenItIsFound()
+    {
+        // Arrange: a handler reads the clock before it asks for an ID, so an ID can be later than the first version.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (_, NodeRef node) = await PublishAsync(host);
+        Thesis stored = (await host.Theses.GetAsync(node.Id, null, ct))!;
+        Thesis first = stored with { Id = QxId.Create(stored.PublishedAt.ToUnixTimeMilliseconds() + 5, 1, 1) };
+        await host.Theses.PublishAsync(first, ContentHash.Of("{}"u8), ct);
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        Thesis latest = first.Revise(t => t with { Claims = [.. t.Claims.Select(c => c with { Id = TestHost.NewId() })] }, host.Time.GetUtcNow());
+        await host.Theses.PublishAsync(latest, ContentHash.Of("{}"u8), ct);
+
+        // Act
+        Thesis? then = await host.Root.Resolve<PublicTheses>().AsOfAsync(latest, first.PublishedAt, ct);
+        Thesis? before = await host.Root.Resolve<PublicTheses>().AsOfAsync(latest, first.PublishedAt.AddMilliseconds(-1), ct);
+
+        // Assert
+        then.ShouldNotBeNull().Version.ShouldBe(1);
+        before.ShouldBeNull();
     }
 
     [Fact]
@@ -304,7 +327,7 @@ public sealed class ViewTests
         MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
 
         // Assert
-        map.Shifts.ShouldHaveSingleItem().ShouldBe(new ConsensusShift("KO", "US", 5_000, 10_000));
+        map.Shifts.ShouldHaveSingleItem().ShouldBe(new ConsensusShift("KO", "US", 5_000, 10_000, map.Tiles.Single().DispersionBps!.Value, 1, 2));
     }
 
     [Fact]

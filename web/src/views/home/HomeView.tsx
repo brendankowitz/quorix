@@ -3,7 +3,7 @@ import { SiteLink } from "@/components/navigation/SiteLink";
 import type { DataNotice, LearningSummary, MarketMapView } from "@/lib/api/models";
 import { marketFilters } from "@/lib/api/marketFilters";
 import { shiftLabel } from "@/lib/consensus";
-import { formatCount, formatDate, formatQuantity } from "@/lib/format";
+import { formatCount, formatDate, formatQuantity, formatSpread } from "@/lib/format";
 import { PageShell } from "@/components/layout/PageShell";
 import { AgentText } from "@/components/ui/AgentText";
 import { SampleDataLink } from "@/components/ui/SampleDataLink";
@@ -82,6 +82,9 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
                     <span className="mono">{s.symbol}</span> <span className="muted">{s.marketLabel}</span>
                   </span>
                   <span className={s.changeBps < 0 ? styles.bearText : styles.bullText}>{shiftLabel(s.changeBps, s.bullBps)}</span>
+                  <span className={`muted ${styles.shiftSample}`}>
+                    n {formatCount(s.counted)}, was {formatCount(s.countedBefore)} · dispersion {formatSpread(s.dispersionBps)}
+                  </span>
                 </li>
               ))}
             </ul>

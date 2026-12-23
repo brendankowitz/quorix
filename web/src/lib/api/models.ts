@@ -132,6 +132,12 @@ export interface ConsensusShift {
   /** Change in bull share over the window, in basis points (-1,800 is 18 points down). */
   readonly changeBps: Bps;
   readonly bullBps: Bps;
+  /** Spread of the stated probabilities behind `bullBps`. */
+  readonly dispersionBps: Bps;
+  /** The sample `n` behind `bullBps`. */
+  readonly counted: number;
+  /** The sample behind the share a window ago. */
+  readonly countedBefore: number;
 }
 
 export interface ResolvedClaimSummary {
