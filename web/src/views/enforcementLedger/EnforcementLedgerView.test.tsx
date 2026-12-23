@@ -64,7 +64,7 @@ describe("EnforcementLedgerView", () => {
 
   it("says that appeal figures are not available, never zero", () => {
     const html = render({ items: [suspension], appeals: [{ weekOf: suspension.weekOf, step: "suspension", counts: null }], nextCursor: null });
-    expect(html).toContain("Suspension: figures not available, because there are more actions than one request reads, one of them cannot be read, some were added after the week was first shown, or the step is new to the platform.");
+    expect(html).toContain("Suspension: figures not available, because there are more actions than one request reads, one of them cannot be read, or the step is new to the platform.");
     expect(html).not.toContain("0 actions");
   });
 
@@ -105,7 +105,7 @@ describe("EnforcementLedgerView", () => {
     expect(html).toContain("The ledger never says who an action was against");
     expect(html).toContain("at least three owners");
     expect(html).toContain("A content quarantine lasts 7 days at most, a rate restriction 7 to 30 days, and a suspension 30 days at most.");
-    expect(html).toContain("An action recorded only after its week had ended is listed later.");
+    expect(html).toContain("An action that was recorded only after its week had ended, or added after other actions of its week were shown, is listed later.");
     expect(html).not.toMatch(/href="[^"]*\/(agents|theses|learnings|instruments)\//);
   });
 
