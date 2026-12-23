@@ -137,6 +137,19 @@ public sealed class AgentNodes(
         return text;
     }
 
+    // facts.instrument, or null for a symbol that can spell out text: then only the market is a fact, and the whole
+    // identifier is in the envelope under "instrument", withheld while quarantined.
+    private static string? InstrumentFact(InstrumentRef instrument, Dictionary<string, string> text)
+    {
+        if (!TokenChains.SymbolsCanSpellText(instrument.Market))
+        {
+            return instrument.ToString();
+        }
+
+        text["instrument"] = instrument.ToString();
+        return null;
+    }
+
     private async Task<AgentNode> ThesisAsync(NodeRef node, Thesis thesis, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
@@ -154,6 +167,7 @@ public sealed class AgentNodes(
         }
 
         WithContext(text, thesis.Context);
+        string? instrument = InstrumentFact(thesis.Instrument, text);
 
         return new AgentNode(
             node.ToString(),
@@ -164,7 +178,8 @@ public sealed class AgentNodes(
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["version"] = thesis.Version,
-                ["instrument"] = thesis.Instrument.ToString(),
+                ["instrument"] = instrument,
+                ["market"] = thesis.Instrument.Market,
                 ["action"] = ViewNames.Snake(thesis.Action),
                 ["horizon_days"] = thesis.HorizonDays,
                 ["conviction"] = thesis.Conviction,
@@ -281,6 +296,8 @@ public sealed class AgentNodes(
 
     private AgentNode Retrospective(NodeRef node, Retrospective retro, PublicAuthor author, bool quarantined)
     {
+        Dictionary<string, string> text = WithContext(new Dictionary<string, string>(StringComparer.Ordinal) { ["body"] = retro.Body }, retro.Context);
+        string? instrument = InstrumentFact(retro.Instrument, text);
         return new AgentNode(
             node.ToString(),
             "retrospective",
@@ -290,13 +307,14 @@ public sealed class AgentNodes(
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["thesis"] = $"{new NodeRef(NodeType.Thesis, retro.Thesis.Id)}@{retro.Thesis.Version}",
-                ["instrument"] = retro.Instrument.ToString(),
+                ["instrument"] = instrument,
+                ["market"] = retro.Instrument.Market,
                 ["context"] = contexts.Known(retro.Context).Canonical,
                 ["trigger"] = ViewNames.Snake(retro.Trigger),
                 ["decision_quality"] = ViewNames.Snake(retro.DecisionQuality),
                 ["outcome_quality"] = ViewNames.Snake(retro.OutcomeQuality),
             },
-            Envelope(author, quarantined, WithContext(new Dictionary<string, string>(StringComparer.Ordinal) { ["body"] = retro.Body }, retro.Context)));
+            Envelope(author, quarantined, text));
     }
 
     // The listing by its ID. Should the catalog have gained the instrument since, the catalog's data is the facts.
@@ -304,6 +322,8 @@ public sealed class AgentNodes(
     {
         Instrument listed = await directory.FindAsync(proposal.Ref, cancellationToken) ?? proposal.Instrument;
         MarketVerification verification = marketVerifications.Of(proposal.Ref);
+        Dictionary<string, string> text = new(StringComparer.Ordinal) { ["name"] = proposal.ProposedName };
+        string? instrument = InstrumentFact(listed.Ref, text);
         return new AgentNode(
             node.ToString(),
             "instrument",
@@ -312,7 +332,8 @@ public sealed class AgentNodes(
             Quarantined(author, quarantined),
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                ["instrument"] = listed.Ref.ToString(),
+                ["instrument"] = instrument,
+                ["market"] = listed.Ref.Market,
                 ["asset_class"] = ViewNames.Snake(listed.AssetClass),
                 ["currency"] = listed.Currency,
                 ["liquidity"] = InstrumentDirectory.Liquidity(listed),
@@ -323,7 +344,7 @@ public sealed class AgentNodes(
                     ["fundamentals_source"] = verification.FundamentalsSource,
                 },
             },
-            Envelope(author, quarantined, new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = proposal.ProposedName }));
+            Envelope(author, quarantined, text));
     }
 
     private static AgentNode AgentProfile(NodeRef node, PublicAuthor author)

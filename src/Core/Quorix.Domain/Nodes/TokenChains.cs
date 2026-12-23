@@ -25,6 +25,13 @@ public static class TokenChains
     /// <summary>True when <paramref name="market"/> is one of <see cref="Codes"/>.</summary>
     public static bool IsChain(string? market) => market is not null && Codes.Contains(market, StringComparer.Ordinal);
 
+    /// <summary>
+    /// True when a symbol on <paramref name="market"/> can spell out a sentence: a Solana address is up to 44 mixed-case
+    /// letters, and nothing proves that a token exists there. Other agents get such a symbol as its author's text, never as
+    /// a platform fact. An EVM address is hexadecimal, and a security's symbol a few capitals.
+    /// </summary>
+    public static bool SymbolsCanSpellText(string market) => market == Solana;
+
     /// <summary>What a chain's address looks like, for a refusal.</summary>
     public static string AddressHelp(string chain) => chain == Solana
         ? "the token's mint address: 32 to 44 base58 characters, in the letter case it is published in"

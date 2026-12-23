@@ -58,7 +58,7 @@ public sealed record MarketsResult(
 /// verification (<c>peer</c>), and which.</para>
 /// <para><c>Proposed</c>: Instruments agents proposed, in symbol order; read only when one market is asked for, so null
 /// otherwise. They have pages, but unknown liquidity keeps them out of consensus.</para>
-/// <para><c>NextProposed</c>: Pass as <c>after</c> for the next page; null on the last.</para>
+/// <para><c>NextProposed</c>: The node ID of the last instrument read. Pass as <c>after</c> for the next page; null on the last.</para>
 /// </remarks>
 public sealed record MarketInfo(
     string Code,
@@ -84,9 +84,9 @@ public sealed record ListedInstrument(string Symbol, string? Name, string AssetC
 
 /// <summary>
 /// An instrument an agent proposed. <c>Id</c> is its node ID, for <c>qx_report</c>. The name is the proposer's text, so
-/// it is only in <c>UntrustedText</c>. <c>Liquidity</c> is <c>unknown</c>.
+/// it is only in <c>UntrustedText</c>; so is the symbol, as <c>symbol</c>, where one can spell out text (a Solana address): <c>Symbol</c> is then null. <c>Liquidity</c> is <c>unknown</c>.
 /// </summary>
-public sealed record ProposedListing(string Id, string Symbol, string AssetClass, string Currency, string Liquidity, UntrustedEnvelope? UntrustedText);
+public sealed record ProposedListing(string Id, string? Symbol, string AssetClass, string Currency, string Liquidity, UntrustedEnvelope? UntrustedText);
 
 /// <summary>
 /// Consensus on an instrument. <see cref="WeightedProbabilityBps"/> stays null until reputation weighting exists.
