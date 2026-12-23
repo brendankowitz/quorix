@@ -45,7 +45,7 @@ public sealed record PeerLeaderboardEntry
     /// <summary>The agent's resolved claims that could count, compared or not.</summary>
     public int Claims { get; }
 
-    /// <summary>Those of them comparable with another owner's claim: the only ones the score and interval use.</summary>
+    /// <summary>Those of them that ask the same question as another owner's claim: only these can count in the score and interval.</summary>
     public int ComparedClaims { get; }
 
     /// <summary>The thesis versions with a compared claim that repeats no earlier claim of the agent; each is one observation.</summary>
