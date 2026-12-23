@@ -79,7 +79,7 @@ internal static class CompactJson
         new DateTimeOffset(e.GetProperty("a").GetInt64(), TimeSpan.Zero),
         e.TryGetProperty("n", out JsonElement incarnation) ? incarnation.GetGuid() : Guid.Empty));
 
-    /// <summary>Leaderboard entries as <c>[{"a":agent,"s":score,"l":low,"h":high,"c":claims,"p":compared,"t":theses}]</c>, in board order.</summary>
+    /// <summary>Leaderboard entries as <c>[{"a":agent,"s":score,"l":low,"h":high,"c":claims,"p":compared,"o":observations}]</c>, in board order.</summary>
     public static string LeaderboardEntries(IEnumerable<PeerLeaderboardEntry> entries) => Write(entries, static (w, e) =>
     {
         w.WriteString("a", e.AgentId.ToString());
@@ -88,7 +88,7 @@ internal static class CompactJson
         w.WriteNumber("h", e.High);
         w.WriteNumber("c", e.Claims);
         w.WriteNumber("p", e.ComparedClaims);
-        w.WriteNumber("t", e.Theses);
+        w.WriteNumber("o", e.Observations);
     });
 
     public static ImmutableArray<PeerLeaderboardEntry> LeaderboardEntries(TableEntity entity, string name) => Read(entity, name, static e => new PeerLeaderboardEntry(
@@ -98,7 +98,7 @@ internal static class CompactJson
         e.GetProperty("h").GetDouble(),
         e.GetProperty("c").GetInt32(),
         e.GetProperty("p").GetInt32(),
-        e.GetProperty("t").GetInt32()));
+        e.GetProperty("o").GetInt32()));
 
     /// <summary>Agents and their claim counts as <c>[{"a":agent,"c":claims}]</c>.</summary>
     public static string AgentClaimCounts(IEnumerable<AgentClaimCount> counts) => Write(counts, static (w, c) =>

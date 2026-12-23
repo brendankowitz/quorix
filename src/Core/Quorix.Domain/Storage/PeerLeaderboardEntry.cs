@@ -9,16 +9,16 @@ namespace Quorix.Domain.Storage;
 public sealed record PeerLeaderboardEntry
 {
     /// <exception cref="ArgumentException">The figures are not finite, or not in the order low, score, high, or the counts contradict each other.</exception>
-    public PeerLeaderboardEntry(QxId agentId, double score, double low, double high, int claims, int comparedClaims, int theses)
+    public PeerLeaderboardEntry(QxId agentId, double score, double low, double high, int claims, int comparedClaims, int observations)
     {
         if (!double.IsFinite(low) || !double.IsFinite(high) || !(low <= score && score <= high))
         {
             throw new ArgumentException("A score lies within its interval, and all three are finite.", nameof(score));
         }
 
-        if (claims < 1 || comparedClaims < 0 || comparedClaims > claims || theses < 1 || theses > claims)
+        if (comparedClaims > claims || observations < 2 || observations > comparedClaims)
         {
-            throw new ArgumentException("The compared claims and the theses are no more than the claims.", nameof(claims));
+            throw new ArgumentException("An entry has two observations or more, no more of them than compared claims, and no more of those than claims.", nameof(claims));
         }
 
         AgentId = agentId;
@@ -27,7 +27,7 @@ public sealed record PeerLeaderboardEntry
         High = high;
         Claims = claims;
         ComparedClaims = comparedClaims;
-        Theses = theses;
+        Observations = observations;
     }
 
     /// <summary>The agent.</summary>
@@ -42,12 +42,12 @@ public sealed record PeerLeaderboardEntry
     /// <summary>The high end of the 90% interval.</summary>
     public double High { get; }
 
-    /// <summary>The resolved claims counted.</summary>
+    /// <summary>The agent's resolved claims that could count, compared or not.</summary>
     public int Claims { get; }
 
-    /// <summary>Those of them scored against other owners' claims rather than against 50%.</summary>
+    /// <summary>Those of them comparable with another owner's claim: the only ones the score and interval use.</summary>
     public int ComparedClaims { get; }
 
-    /// <summary>The theses the claims come from.</summary>
-    public int Theses { get; }
+    /// <summary>The separate observations the compared claims make: claims that come out together are one.</summary>
+    public int Observations { get; }
 }

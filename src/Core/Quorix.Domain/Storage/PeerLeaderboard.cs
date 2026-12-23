@@ -46,7 +46,7 @@ public sealed record PeerLeaderboard
     /// <summary>When the run that computed the board started reading.</summary>
     public DateTimeOffset ComputedAt { get; }
 
-    /// <summary>Agents readers may see with at least one counted claim.</summary>
+    /// <summary>Agents readers may see with at least one claim comparable with another owner's.</summary>
     public int AgentsWithClaims { get; }
 
     /// <summary>Those of them that met the minimum, listed or not.</summary>
@@ -56,7 +56,7 @@ public sealed record PeerLeaderboard
     public ImmutableArray<PeerLeaderboardEntry> Entries { get; }
 
     /// <summary>
-    /// The agents with the most counted claims, most first, eligible or not: how close the platform is to a first entry.
+    /// The agents whose compared claims count for most, most first, eligible or not: how close the platform is to a first entry.
     /// Several, so that the figure shown can still leave out an agent hidden since the run.
     /// </summary>
     public ImmutableArray<AgentClaimCount> MostClaims { get; }

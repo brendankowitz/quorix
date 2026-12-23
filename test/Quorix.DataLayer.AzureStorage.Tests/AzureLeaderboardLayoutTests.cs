@@ -44,8 +44,8 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
 
     [Theory]
     [InlineData("e", "not json")]
-    [InlineData("e", """[{"a":"nope","s":1,"l":0,"h":2,"c":30,"p":0,"t":2}]""")]
-    [InlineData("e", """[{"a":"0000000000001","s":5,"l":0,"h":2,"c":30,"p":0,"t":2}]""")]
+    [InlineData("e", """[{"a":"nope","s":1,"l":0,"h":2,"c":30,"p":30,"o":2}]""")]
+    [InlineData("e", """[{"a":"0000000000001","s":5,"l":0,"h":2,"c":30,"p":30,"o":2}]""")]
     [InlineData("m", """[{"c":3}]""")]
     [InlineData("a", -1)]
     [InlineData("g", "text")]

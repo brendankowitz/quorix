@@ -16,14 +16,12 @@ public sealed class PeerLeaderboardTests
     [InlineData(double.NaN, 2, 8, 30, 10, 4)]
     [InlineData(5, double.NegativeInfinity, 8, 30, 10, 4)]
     [InlineData(5, 2, double.PositiveInfinity, 30, 10, 4)]
-    [InlineData(5, 2, 8, 0, 0, 0)]
     [InlineData(5, 2, 8, 30, 31, 4)]
-    [InlineData(5, 2, 8, 30, -1, 4)]
-    [InlineData(5, 2, 8, 30, 10, 31)]
-    [InlineData(5, 2, 8, 30, 10, 0)]
+    [InlineData(5, 2, 8, 30, 10, 11)]
+    [InlineData(5, 2, 8, 30, 10, 1)]
     public void GivenFiguresThatContradictEachOther_WhenAnEntryIsMade_ThenItIsRefused(
-        double score, double low, double high, int claims, int compared, int theses) =>
-        Should.Throw<ArgumentException>(() => new PeerLeaderboardEntry(new QxId(1), score, low, high, claims, compared, theses));
+        double score, double low, double high, int claims, int compared, int observations) =>
+        Should.Throw<ArgumentException>(() => new PeerLeaderboardEntry(new QxId(1), score, low, high, claims, compared, observations));
 
     [Theory]
     [InlineData(61, 0, 100, 100)]
