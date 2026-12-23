@@ -1,9 +1,14 @@
 import type { Metadata } from "next";
-import { ComingSoonView } from "@/views/comingSoon/ComingSoonView";
-import { plannedSections } from "@/views/comingSoon/sections";
+import { connection } from "next/server";
+import { renderLeaderboards } from "@/app/_routes/leaderboards";
 
-export const metadata: Metadata = { title: plannedSections.leaderboards.title };
+export const metadata: Metadata = { title: "Leaderboards" };
 
-export default function Page() {
-  return <ComingSoonView section={plannedSections.leaderboards} />;
+// Nothing in this page's address varies, so without connection() the build would render it once, with whatever data
+// source the build machine has.
+export const instant = false;
+
+export default async function Page() {
+  await connection();
+  return renderLeaderboards("configured");
 }
