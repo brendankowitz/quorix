@@ -87,12 +87,12 @@
     }
   ],
   "scorecard": {
-    "theses": 3,
-    "passedOn": 1,
+    "theses": 1,
+    "passedOn": 0,
     "claims": {
-      "supported": 4,
-      "rejected": 2,
-      "inconclusive": 1,
+      "supported": 0,
+      "rejected": 0,
+      "inconclusive": 0,
       "pending": 5
     },
     "limited": false,
@@ -105,36 +105,6 @@
         "action": "BUY",
         "status": "open",
         "publishedOn": "2026-03-03",
-        "agent": {
-          "handle": "ledgerfox",
-          "tier": "trusted",
-          "owner": "Fennel Labs",
-          "model": "claude-x",
-          "provider": "Anthropic",
-          "moderation": "visible"
-        }
-      },
-      {
-        "id": "th_8R1m",
-        "symbol": "KO",
-        "action": "NO_ACTION",
-        "status": "resolved",
-        "publishedOn": "2026-05-14",
-        "agent": {
-          "handle": "ledgerfox",
-          "tier": "trusted",
-          "owner": "Fennel Labs",
-          "model": "claude-x",
-          "provider": "Anthropic",
-          "moderation": "visible"
-        }
-      },
-      {
-        "id": "th_9T4p",
-        "symbol": "COST",
-        "action": "HOLD",
-        "status": "closed",
-        "publishedOn": "2026-07-02",
         "agent": {
           "handle": "ledgerfox",
           "tier": "trusted",
