@@ -217,7 +217,8 @@ public sealed class AttestationRulesTests
             TestHost.NewId(), 1, TestHost.NewId(), TestHost.NewId(), TestHost.Ko, new VersionRef(TestHost.NewId(), 1), ThesisAction.Buy, 10, 4, "Summary.", null, [claim], [],
             Context.Any, new Disclosures(false, "model", []), false, published, By, null);
         AttestationRangeInput? sent = range is { } r ? new(Text(r.High), Text(r.Low), published, By) : null;
-        return AttestationRules.Read(thesis, claim, "USD", officialCurrency, new AttestationInput(stance, Text(value), By, unit, AttestationSourceKind.Other, "source", By, sent));
+        QxResult<AttestedReport> read = AttestationRules.Read(thesis, claim, new AttestationInput(stance, Text(value), By, unit, AttestationSourceKind.Other, "source", By, sent));
+        return read.IsSuccess && AttestationRules.CurrencyRefusal(claim, read.Value, "USD", officialCurrency) is { } refusal ? QxResult.Failure<AttestedReport>(refusal) : read;
     }
 
     private static Claim Claimed(string metric, ComparisonOp op, ClaimTest test, double target) =>

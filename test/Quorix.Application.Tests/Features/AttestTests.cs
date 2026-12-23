@@ -3,6 +3,7 @@
 
 using Autofac;
 using Microsoft.Extensions.Logging;
+using Medino;
 using NSubstitute;
 using Quorix.Application.Attestations;
 using Quorix.Application.Content;
@@ -12,6 +13,8 @@ using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.RecomputeVisibility;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Markets;
+using Quorix.Application.Configuration;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Tests.Fakes;
@@ -155,6 +158,54 @@ public sealed class AttestTests
         }
 
         (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(accepted && unit == "USD" ? new AttestationAccuracy(1, 1) : AttestationAccuracy.None);
+    }
+
+    [Theory]
+    [InlineData(FundamentalsMetrics.Revenue)]
+    [InlineData(ClaimMetrics.Price)]
+    public async Task GivenAReportInACurrencyThatWasRight_WhenTheConfiguredOneChanges_ThenARepeatIsStillAnsweredAndOnlyANewEntryIsRefused(string metric)
+    {
+        // Arrange: no source and a market quoted in euros, then a source that counts in dollars and a market that does too.
+        static MarketRegistry Markets(bool covered) => new([new UsEquityResolver(UsEquityResolver.Nyse, null, new UsdFundamentals(covered))]);
+        static MarketCatalog Catalog(string currency) => new()
+        {
+            Markets = [new Market("NYSE", "New York Stock Exchange", ResolutionMode.DailyClose, currency, "America/New_York", "test", null, 0)],
+            Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, currency, 1)],
+        };
+        TestHost host = new(b =>
+        {
+            b.RegisterInstance(Catalog("EUR"));
+            b.RegisterInstance(Markets(false));
+            b.RegisterInstance(new MarketClaimDeadlines(Markets(false))).As<IClaimDeadlines>();
+        });
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: TestHost.MetricClaim(host.Today.AddDays(10)) with { Metric = metric });
+        AttestationInput first = s.Confirming("5000") with { Unit = "EUR" };
+        AttestationInput corrected = first with { ObservedValue = "5001" };
+        (QxId reported, _) = await s.AttesterAsync(first);
+        (QxId corrector, _) = await s.AttesterAsync(first);
+        (await s.SendAsync(corrector, AttestAction.Correct, corrected)).IsSuccess.ShouldBeTrue();
+        (QxId late, _) = await host.SeedAgentAsync();
+        IRequestHandler<Attest, QxResult<AttestationRecorded>> changed = host.Root.Resolve<IRequestHandler<Attest, QxResult<AttestationRecorded>>>(
+            new TypedParameter(typeof(MarketRegistry), Markets(true)), new TypedParameter(typeof(InstrumentDirectory), new InstrumentDirectory(Catalog("USD"))));
+        Task<QxResult<AttestationRecorded>> SendAsync(QxId agent, AttestAction action, AttestationInput report) => changed.HandleAsync(new Attest(agent, s.Claim.Id, action, report), Ct);
+
+        // Act
+        QxResult<AttestationRecorded>[] repeats =
+        [
+            await SendAsync(reported, AttestAction.Attest, first),
+            await SendAsync(reported, AttestAction.Correct, first),
+            await SendAsync(corrector, AttestAction.Correct, corrected),
+        ];
+        QxResult<AttestationRecorded> different = await SendAsync(reported, AttestAction.Attest, corrected);
+        QxResult<AttestationRecorded>[] added = [await SendAsync(late, AttestAction.Attest, first), await SendAsync(reported, AttestAction.Correct, corrected)];
+        QxResult<AttestationRecorded> inDollars = await SendAsync(late, AttestAction.Attest, first with { Unit = "USD" });
+
+        // Assert
+        repeats.ShouldAllBe(r => r.IsSuccess && !r.Value.Created);
+        different.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        added.ShouldAllBe(r => !r.IsSuccess && r.Error!.Details.Single().Path == "unit" && r.Error.Details.Single().Message.Contains("USD"));
+        inDollars.IsSuccess.ShouldBeTrue();
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(3, 0, 3, false));
     }
 
     private sealed class UsdFundamentals(bool enabled) : IFundamentalsSource

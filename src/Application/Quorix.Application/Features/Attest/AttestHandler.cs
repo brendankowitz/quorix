@@ -66,16 +66,15 @@ public sealed class AttestHandler(
             return await WithdrawAsync(request, stored, cancellationToken);
         }
 
-        InstrumentRef instrument = found.Thesis.Instrument;
-        DataSource? official = markets.TryGet(instrument.Market, out IMarketResolver? market) ? market.OfficialSourceFor(instrument, found.Claim) : null;
-        QxResult<AttestedReport> report = AttestationRules.Read(found.Thesis, found.Claim, directory.QuoteCurrency(instrument), official?.Currency, request.Report!);
+        // Only what the claim and the report themselves fix, so what was stored once always reads again and its repeat is answered.
+        QxResult<AttestedReport> report = AttestationRules.Read(found.Thesis, found.Claim, request.Report!);
         if (!report.IsSuccess)
         {
             return Fail(report.Error!);
         }
 
         return request.Action == AttestAction.Correct
-            ? await CorrectAsync(request, stored, report.Value, cancellationToken)
+            ? await CorrectAsync(request, found, stored, report.Value, cancellationToken)
             : await AttestAsync(request, ownerId, found, stored, report.Value, cancellationToken);
     }
 
@@ -86,6 +85,11 @@ public sealed class AttestHandler(
         if (stored is not null)
         {
             return Repeated(request, stored, report);
+        }
+
+        if (CurrencyRefusal(found, report) is { } refusal)
+        {
+            return Fail(refusal);
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -130,7 +134,8 @@ public sealed class AttestHandler(
         };
     }
 
-    private async Task<QxResult<AttestationRecorded>> CorrectAsync(Attest request, AttestationRecord? stored, AttestedReport report, CancellationToken cancellationToken)
+    private async Task<QxResult<AttestationRecorded>> CorrectAsync(
+        Attest request, LocatedClaim found, AttestationRecord? stored, AttestedReport report, CancellationToken cancellationToken)
     {
         if (stored is null)
         {
@@ -140,6 +145,11 @@ public sealed class AttestHandler(
         if (AnsweredBy(request, stored, report) is { } settled)
         {
             return settled;
+        }
+
+        if (CurrencyRefusal(found, report) is { } refusal)
+        {
+            return Fail(refusal);
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -161,6 +171,14 @@ public sealed class AttestHandler(
         return await attestations.GetAsync(request.ClaimId, request.AgentId, cancellationToken) is { } latest && AnsweredBy(request, latest, report) is { } answer
             ? answer
             : Fail(Contended);
+    }
+
+    // By the sources and the catalog as configured now, so only for an entry that is about to be stored.
+    private QxError? CurrencyRefusal(LocatedClaim found, AttestedReport report)
+    {
+        InstrumentRef instrument = found.Thesis.Instrument;
+        DataSource? official = markets.TryGet(instrument.Market, out IMarketResolver? market) ? market.OfficialSourceFor(instrument, found.Claim) : null;
+        return AttestationRules.CurrencyRefusal(found.Claim, report, directory.QuoteCurrency(instrument), official?.Currency);
     }
 
     // The answer to a correction that is already on file or that the history no longer takes; null when it can be stored.
