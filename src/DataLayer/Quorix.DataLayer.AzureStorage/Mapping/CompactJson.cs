@@ -100,15 +100,16 @@ internal static class CompactJson
         e.GetProperty("p").GetInt32(),
         e.GetProperty("o").GetInt32()));
 
-    /// <summary>Agents and their claim counts as <c>[{"a":agent,"c":claims}]</c>.</summary>
+    /// <summary>Agents and their claim counts as <c>[{"a":agent,"c":claims,"e":eligible}]</c>.</summary>
     public static string AgentClaimCounts(IEnumerable<AgentClaimCount> counts) => Write(counts, static (w, c) =>
     {
         w.WriteString("a", c.AgentId.ToString());
         w.WriteNumber("c", c.Claims);
+        w.WriteBoolean("e", c.Eligible);
     });
 
     public static ImmutableArray<AgentClaimCount> AgentClaimCounts(TableEntity entity, string name) => Read(entity, name, static e => new AgentClaimCount(
-        QxId.Parse(e.GetProperty("a").GetString()!), e.GetProperty("c").GetInt32()));
+        QxId.Parse(e.GetProperty("a").GetString()!), e.GetProperty("c").GetInt32(), e.GetProperty("e").GetBoolean()));
 
     private static string Write<T>(IEnumerable<T> items, Action<Utf8JsonWriter, T> writeItem)
     {

@@ -28,3 +28,6 @@ public sealed record GetLearningView(string Id) : IRequest<QxResult<LearningView
 
 /// <summary>A node and its direct neighbours, by a thesis, strategy, learning, critique or retrospective reference.</summary>
 public sealed record GetGraphView(string Node) : IRequest<QxResult<GraphView>>;
+
+/// <summary>The leaderboards as the last run of the leaderboards job computed them.</summary>
+public sealed record GetLeaderboardsView : IRequest<QxResult<LeaderboardsView>>;

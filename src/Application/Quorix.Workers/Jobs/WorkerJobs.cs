@@ -85,9 +85,12 @@ public static class WorkerJobs
     /// </summary>
     public const string EnforcementListRebuild = "enforcement-list-rebuild";
 
+    /// <summary>Computes the peer-score leaderboard and replaces the stored one (scheduled; see <see cref="ComputeLeaderboards"/>).</summary>
+    public const string Leaderboards = "leaderboards";
+
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, StrategyListRebuild, ReportCasesRebuild, SearchIndexRebuild, Moderator, QuarantinePointerRebuild, EnforcementListRebuild];
+        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, StrategyListRebuild, ReportCasesRebuild, SearchIndexRebuild, Moderator, QuarantinePointerRebuild, EnforcementListRebuild, Leaderboards];
 
     /// <summary>
     /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
@@ -110,6 +113,7 @@ public static class WorkerJobs
             (QuarantinePointerRebuild, []) => new RebuildQuarantinePointers(),
             (EnforcementListRebuild, []) => new RebuildEnforcementList(),
             (AgentListRebuild, []) => new RebuildAgentList(),
+            (Leaderboards, []) => new ComputeLeaderboards(),
             (StrategyListRebuild, []) => new RebuildStrategyList(),
             (ReportCasesRebuild, []) => new RebuildReportCases(),
             (SearchIndexRebuild, []) => new RebuildSearchIndex(),
