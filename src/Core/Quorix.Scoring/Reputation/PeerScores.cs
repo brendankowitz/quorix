@@ -19,9 +19,10 @@ namespace Quorix.Scoring.Reputation;
 /// <para>
 /// The claims of one thesis version are one observation. A claim that is comparable with an earlier claim of the agent's
 /// other versions is a repeat: it has no part in the score, its interval or the number of observations. Which claims
-/// are repeats is settled when they are published, so nothing an agent publishes after it has seen a result, or half of
+/// are repeats is settled among the claims given when they are published, so nothing an agent publishes after it has seen a result, or half of
 /// one, can change what that result counts for. An earlier claim keeps its place when nobody else's is comparable with
-/// it, so that hiding another agent never turns a repeat into a claim that counts.
+/// it, so that hiding another agent never turns a repeat into a claim that counts. One that is not given holds no place:
+/// a later claim counts until an earlier one that is still open resolves, and when the earlier one is inconclusive.
 /// An agent's score is the mean of its observations, each the mean of its claims' weighted scores. The mean is over the
 /// number of claims, not over their weight, because a record of trivial claims only would then get its full scores back.
 /// </para>
@@ -55,6 +56,10 @@ public static class PeerScores
     /// a claim without weight does not count at all. The result does not depend on the order of the claims. The work
     /// grows with the square of the claims that share instrument, metric and time, so the caller bounds those.
     /// </summary>
+    /// <param name="claims">
+    /// Resolved claims whose deadline has passed. The caller leaves out the others, also when they are decided already: a
+    /// claim that can come true early is known sooner when it does, so the ones known at any time are mostly right.
+    /// </param>
     public static IReadOnlyList<AgentPeerScore> Compute(IEnumerable<PeerClaim> claims)
     {
         ArgumentNullException.ThrowIfNull(claims);
