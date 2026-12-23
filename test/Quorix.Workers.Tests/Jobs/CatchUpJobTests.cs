@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Autofac;
 using Quorix.Application.Features.Jobs;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -16,40 +17,61 @@ public sealed class CatchUpJobTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task GivenANewDeployment_WhenTheJobRunsEveryHour_ThenEachRebuildRunsOnceAfterTheOldWorkersAreGone()
+    public async Task GivenAConfirmedRollout_WhenTheJobRuns_ThenEachRebuildPassesAtOnceAndFinishesOnceTheOldJobsAreGone()
+    {
+        // Arrange
+        using WorkerHost host = new(job: true);
+        await ConfirmAsync(host);
+
+        // Act
+        await RunAsync(host);
+        string?[] first = await StatesAsync(host);
+        host.Time.Advance(CatchUpJob.Settling - TimeSpan.FromSeconds(1));
+        await RunAsync(host);
+        string?[] early = await StatesAsync(host);
+        host.Time.Advance(TimeSpan.FromSeconds(1));
+        await RunAsync(host);
+        int done = Count(host, Done);
+        host.Time.Advance(TimeSpan.FromHours(1));
+        await ConfirmAsync(host);
+        await RunAsync(host);
+
+        // Assert
+        first.ShouldAllBe(s => s!.StartsWith("1 Waiting "));
+        early.ShouldBe(first);
+        (done, Count(host, Done)).ShouldBe((CatchUpJob.Rebuilds.Count, CatchUpJob.Rebuilds.Count));
+    }
+
+    [Fact]
+    public async Task GivenARolloutNobodyConfirmed_WhenTheJobRunsForDays_ThenNothingStartsAndItSaysSo()
     {
         // Arrange
         using WorkerHost host = new(job: true);
 
         // Act
-        int first = await RunAsync(host);
-        host.Time.Advance(CatchUpJob.Settling - TimeSpan.FromSeconds(1));
-        int early = await RunAsync(host);
-        int before = Count(host, Done);
-        host.Time.Advance(TimeSpan.FromSeconds(1));
-        int due = await RunAsync(host);
-        int after = Count(host, Done);
-        host.Time.Advance(TimeSpan.FromHours(1));
-        int later = await RunAsync(host);
+        await RunAsync(host);
+        host.Time.Advance(TimeSpan.FromDays(2));
+        int code = await RunAsync(host);
 
         // Assert
-        (first, early, due, later).ShouldBe((JobRunner.Succeeded, JobRunner.Succeeded, JobRunner.Succeeded, JobRunner.Succeeded));
-        (before, after, Count(host, Done)).ShouldBe((0, CatchUpJob.Rebuilds.Count, CatchUpJob.Rebuilds.Count));
+        code.ShouldBe(JobRunner.Succeeded);
+        (await StatesAsync(host)).ShouldAllBe(s => s == null);
+        Count(host, 4031).ShouldBe(2 * CatchUpJob.Rebuilds.Count);
     }
 
     [Theory]
     [InlineData("0 Done 2026-01-01T00:00:00.0000000+00:00", true)]
     [InlineData("not a state", true)]
     [InlineData("2 Done 2026-01-01T00:00:00.0000000+00:00", false)]
-    [InlineData("2 Begun 2026-01-01T00:00:00.0000000+00:00", false)]
-    public async Task GivenAStateOfAnotherRevision_WhenTheJobRuns_ThenOnlyAnEarlierOrUnreadableOneIsDueAgain(string state, bool due)
+    [InlineData("2 Second 2026-01-01T00:00:00.0000000+00:00", false)]
+    public async Task GivenAStateOfAnotherRevision_WhenTheRolloutIsConfirmed_ThenOnlyAnEarlierOrUnreadableOneIsDueAgain(string state, bool due)
     {
         // Arrange
         using WorkerHost host = new(job: true);
         await SetAsync(host, CatchUpJob.StateRow(WorkerJobs.SearchIndexRebuild), state);
 
         // Act
-        await RunAsync(host);
+        await ConfirmAsync(host);
         host.Time.Advance(CatchUpJob.Settling);
         await RunAsync(host);
 
@@ -62,8 +84,8 @@ public sealed class CatchUpJobTests
     {
         // Arrange: a position its store never returned makes the list of actions refuse to go on.
         using WorkerHost host = new(job: true);
-        await RunAsync(host);
-        await SetAsync(host, CatchUpJob.StateRow(WorkerJobs.EnforcementListRebuild), $"1 Begun {host.Time.GetUtcNow():O}");
+        await ConfirmAsync(host);
+        await SetAsync(host, CatchUpJob.StateRow(WorkerJobs.EnforcementListRebuild), $"1 Second {host.Time.GetUtcNow():O}");
         await SetAsync(host, RebuildEnforcementListHandler.Job, "no such place");
         host.Time.Advance(CatchUpJob.Settling);
 
@@ -79,24 +101,77 @@ public sealed class CatchUpJobTests
     }
 
     [Fact]
+    public async Task GivenARebuildThatUsesUpEveryRunAndFails_WhenTheJobRunsAgain_ThenTheOthersGetTheirTurn()
+    {
+        // Arrange: reading the first rebuild's position takes longer than a whole run, and then fails.
+        Action? step = null;
+        using WorkerHost host = new(job: true, configure: b => b.RegisterDecorator<IJobCheckpointStore>((_, _, inner) => new SlowCheckpoints(inner, () => step?.Invoke())));
+        await ConfirmAsync(host);
+        host.Time.Advance(CatchUpJob.Settling);
+        step = () =>
+        {
+            host.Time.Advance(CatchUpJob.Budget);
+            throw new InvalidOperationException("The storage is slow.");
+        };
+
+        // Act
+        await RunAsync(host);
+        int first = Count(host, Done);
+        await RunAsync(host);
+
+        // Assert
+        (first, Count(host, Done)).ShouldBe((0, CatchUpJob.Rebuilds.Count - 1));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAStepUnderWayThatReadNoPosition_WhenAPassStarts_ThenThatStepCanNoLongerSaveItsPlace(bool everSaved)
+    {
+        // Arrange: a step an operator started has read that there is no position, and saves its own when the pass is about to start.
+        Action? step = null;
+        using WorkerHost host = new(job: true, configure: b => b.RegisterDecorator<IJobCheckpointStore>((_, _, inner) => new SlowCheckpoints(inner, () => step?.Invoke())));
+        if (everSaved)
+        {
+            await SetAsync(host, RebuildEnforcementListHandler.Job, null);
+        }
+
+        IJobCheckpointStore checkpoints = host.Resolve<IJobCheckpointStore>();
+        VersionToken? read = (await checkpoints.GetAsync(RebuildEnforcementListHandler.Job, Ct))?.Version;
+        await ConfirmAsync(host);
+        List<ConditionalWriteStatus> late = [];
+        step = () =>
+        {
+            step = null;
+            late.Add(checkpoints.SaveAsync(RebuildEnforcementListHandler.Job, "behind the pass", read, Ct).GetAwaiter().GetResult().Status);
+        };
+
+        // Act
+        await RunAsync(host);
+
+        // Assert
+        late.ShouldHaveSingleItem().ShouldNotBe(ConditionalWriteStatus.Updated);
+        (await StatesAsync(host)).ShouldAllBe(s => s!.StartsWith("1 Waiting "));
+    }
+
+    [Fact]
     public async Task GivenAPassAnOperatorLeftUnfinished_WhenItsCatchUpStarts_ThenItStartsFromTheBeginning()
     {
         // Arrange: gone on from there, this position would fail.
         using WorkerHost host = new(job: true);
         await SetAsync(host, RebuildEnforcementListHandler.Job, "no such place");
-        await RunAsync(host);
-        host.Time.Advance(CatchUpJob.Settling);
+        await ConfirmAsync(host);
 
         // Act
         int code = await RunAsync(host);
 
         // Assert
         code.ShouldBe(JobRunner.Succeeded);
-        Count(host, Done).ShouldBe(CatchUpJob.Rebuilds.Count);
+        (await StatesAsync(host)).ShouldAllBe(s => s!.StartsWith("1 Waiting "));
     }
 
     [Fact]
-    public async Task GivenMoreThanOneStepOfActions_WhenTheirCatchUpRuns_ThenOneRunListsThemAll()
+    public async Task GivenMoreThanOneStepOfActions_WhenTheirCatchUpRuns_ThenTheFirstRunListsThemAll()
     {
         // Arrange
         using WorkerHost host = new(job: true);
@@ -108,14 +183,14 @@ public sealed class CatchUpJobTests
             await actions.AppendAsync(new EnforcementAction(Id(Actions + i), agent, SanctionStep.Notice, "spam", [], DecisionMaker.Automated, [], host.Time.GetUtcNow(), null, AppealState.None, null), Ct);
         }
 
-        await RunAsync(host);
-        host.Time.Advance(CatchUpJob.Settling);
+        await ConfirmAsync(host);
 
         // Act
         await RunAsync(host);
 
         // Assert
-        host.Logs.Entries.ShouldContain(e => e.EventId == Done && e.Message.Contains(WorkerJobs.EnforcementListRebuild) && e.Message.Contains($"processed {Actions}"));
+        (await StatesAsync(host)).ShouldAllBe(s => s!.StartsWith("1 Waiting "));
+        host.Logs.Entries.ShouldContain(e => e.EventId == 4020 && e.Message.Contains($"processed {Actions}"));
 
         static QxId Id(int number) => QxId.Parse($"01J9Z3K4M{number:D4}", System.Globalization.CultureInfo.InvariantCulture);
     }
@@ -133,7 +208,48 @@ public sealed class CatchUpJobTests
         CatchUpJob.Rebuilds.ShouldNotContain(r => r.Job == WorkerJobs.AggregatesRebuild);
     }
 
+    // Runs `step` when a step of the first rebuild reads its position: after the job noted that it tries that rebuild.
+    private sealed class SlowCheckpoints(IJobCheckpointStore inner, Action step) : IJobCheckpointStore
+    {
+        public async Task<Versioned<string?>?> GetAsync(string job, CancellationToken cancellationToken)
+        {
+            if (job == RebuildEnforcementListHandler.Job
+                && (await inner.GetAsync(CatchUpJob.LastRow, cancellationToken))?.Value == WorkerJobs.EnforcementListRebuild)
+            {
+                step();
+            }
+
+            return await inner.GetAsync(job, cancellationToken);
+        }
+
+        public Task<ConditionalWriteResult> SaveAsync(string job, string? position, VersionToken? expected, CancellationToken cancellationToken) =>
+            inner.SaveAsync(job, position, expected, cancellationToken);
+
+        public Task<VersionToken> RecordObligationAsync(string job, JobObligation obligation, CancellationToken cancellationToken) =>
+            inner.RecordObligationAsync(job, obligation, cancellationToken);
+
+        public Task<Page<Versioned<JobObligation>>> ListObligationsAsync(string job, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+            inner.ListObligationsAsync(job, limit, continuationToken, cancellationToken);
+
+        public Task<bool> SettleObligationAsync(string job, string key, VersionToken expected, CancellationToken cancellationToken) =>
+            inner.SettleObligationAsync(job, key, expected, cancellationToken);
+    }
+
     private static Task<int> RunAsync(WorkerHost host) => host.Resolve<JobRunner>().RunAsync(WorkerJobs.CatchUp, [], Ct);
+
+    private static async Task ConfirmAsync(WorkerHost host) =>
+        (await host.Resolve<JobRunner>().RunAsync(WorkerJobs.CatchUp, [WorkerJobs.CatchUpConfirm], Ct)).ShouldBe(JobRunner.Succeeded);
+
+    private static async Task<string?[]> StatesAsync(WorkerHost host)
+    {
+        List<string?> states = [];
+        foreach (CatchUpJob.Rebuild rebuild in CatchUpJob.Rebuilds)
+        {
+            states.Add((await host.Resolve<IJobCheckpointStore>().GetAsync(CatchUpJob.StateRow(rebuild.Job), Ct))?.Value);
+        }
+
+        return [.. states];
+    }
 
     private static int Count(WorkerHost host, int eventId) => host.Logs.Entries.Count(e => e.EventId == eventId);
 

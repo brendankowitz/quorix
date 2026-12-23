@@ -91,6 +91,9 @@ public static class WorkerJobs
     /// <summary>Runs every rebuild a deployment needs once, until each is finished (scheduled; see <see cref="CatchUpJob"/>).</summary>
     public const string CatchUp = "catch-up";
 
+    /// <summary>The one argument <see cref="CatchUp"/> takes: the deploy workflow confirms the rollout with it (<see cref="CatchUpJob.ConfirmAsync"/>).</summary>
+    public const string CatchUpConfirm = "confirm";
+
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
         [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, StrategyListRebuild, ReportCasesRebuild, SearchIndexRebuild, Moderator, QuarantinePointerRebuild, EnforcementListRebuild, Leaderboards, CatchUp];

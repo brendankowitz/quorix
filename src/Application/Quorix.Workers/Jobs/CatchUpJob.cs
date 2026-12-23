@@ -14,17 +14,22 @@ namespace Quorix.Workers.Jobs;
 /// on a schedule, and does nothing but read one row per rebuild when all of them are done.
 /// </summary>
 /// <remarks>
-/// A rebuild is due when its <see cref="Rebuild.Revision"/> is above the last one finished. It starts
-/// <see cref="Settling"/> after the first run that found it due: until then workers of the version before may still
-/// store items without the new rows, behind a pass that already went by them. Then it starts from the beginning, also
-/// when an operator left a pass unfinished, and runs a bounded step at a time until it is finished or this run's
-/// <see cref="Budget"/> is used; the next run goes on. A step that fails is logged and tried again by the next run, and does not hold back the
-/// other rebuilds. Two runs that overlap are as safe as the rebuilds themselves.
+/// A rebuild is due when its <see cref="Rebuild.Revision"/> is above the last one finished, and starts only after the
+/// deployment confirmed (<see cref="ConfirmAsync"/>) that the API and the workers of the version before are gone: a
+/// rollout that stalled leaves it waiting. It then makes two passes, each from the beginning. The first starts at once and
+/// lists what was stored before the deployment. The second starts <see cref="Settling"/> after the confirmation, when no
+/// job of the version before can still store an item without the new rows, and only it finishes the revision.
+/// A pass goes on in bounded steps until it is finished or this run's <see cref="Budget"/> is used; the next run goes on,
+/// starting with the rebuild after the one tried last, so one that is slow or keeps failing never holds back the others.
+/// Two runs that overlap are as safe as the rebuilds themselves.
 /// </remarks>
 public sealed partial class CatchUpJob(IJobCheckpointStore checkpoints, ScopedMessageDispatcher dispatcher, TimeProvider timeProvider, ILogger<CatchUpJob> logger)
 {
-    /// <summary>How long after a rebuild is first found due it starts.</summary>
-    public static readonly TimeSpan Settling = TimeSpan.FromMinutes(30);
+    /// <summary>
+    /// How long after the confirmed rollout the second pass starts: longer than a job of the version before can run, with
+    /// its replica timeout of 30 minutes and its one retry.
+    /// </summary>
+    public static readonly TimeSpan Settling = TimeSpan.FromMinutes(65);
 
     /// <summary>How long a run starts new steps for; the job's replica timeout leaves the last one time to end.</summary>
     public static readonly TimeSpan Budget = TimeSpan.FromMinutes(15);
@@ -48,6 +53,30 @@ public sealed partial class CatchUpJob(IJobCheckpointStore checkpoints, ScopedMe
     /// <summary>The name of the row that keeps how far a rebuild's catch-up is.</summary>
     public static string StateRow(string job) => $"{WorkerJobs.CatchUp}-{job}";
 
+    /// <summary>The row that keeps the rebuild tried last.</summary>
+    public const string LastRow = $"{WorkerJobs.CatchUp}-last";
+
+    /// <summary>
+    /// Records that the API and the workers of this version replaced the ones before, which makes every rebuild of a new
+    /// revision due. The deploy workflow calls it, after it checked that. Safe to repeat.
+    /// </summary>
+    /// <returns>False when a rebuild's state changed at the same time; the call has to be repeated then.</returns>
+    public async Task<bool> ConfirmAsync(CancellationToken cancellationToken)
+    {
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        bool confirmed = true;
+        foreach (Rebuild rebuild in Rebuilds)
+        {
+            Versioned<string?>? saved = await checkpoints.GetAsync(StateRow(rebuild.Job), cancellationToken);
+            if (State.Parse(saved?.Value) is not { } state || state.Revision < rebuild.Revision)
+            {
+                confirmed &= await SaveAsync(rebuild, Phase.Confirmed, now, saved?.Version, cancellationToken) is not null;
+            }
+        }
+
+        return confirmed;
+    }
+
     /// <summary>Runs what is due.</summary>
     /// <returns>What was processed and whether nothing is due any more, and whether every step that ran succeeded.</returns>
     public async Task<(JobRun Run, bool Succeeded)> RunAsync(CancellationToken cancellationToken)
@@ -56,7 +85,9 @@ public sealed partial class CatchUpJob(IJobCheckpointStore checkpoints, ScopedMe
         int processed = 0;
         bool finished = true;
         bool succeeded = true;
-        foreach (Rebuild rebuild in Rebuilds)
+        string? last = (await checkpoints.GetAsync(LastRow, cancellationToken))?.Value;
+        int first = Rebuilds.ToList().FindIndex(r => r.Job == last) + 1;
+        foreach (Rebuild rebuild in Rebuilds.Skip(first).Concat(Rebuilds.Take(first)))
         {
             try
             {
@@ -77,46 +108,55 @@ public sealed partial class CatchUpJob(IJobCheckpointStore checkpoints, ScopedMe
 
     private async Task<(int Processed, bool Finished, bool Failed)> RunAsync(Rebuild rebuild, DateTimeOffset started, CancellationToken cancellationToken)
     {
-        string row = StateRow(rebuild.Job);
-        Versioned<string?>? saved = await checkpoints.GetAsync(row, cancellationToken);
+        Versioned<string?>? saved = await checkpoints.GetAsync(StateRow(rebuild.Job), cancellationToken);
         State? state = State.Parse(saved?.Value);
-        if (state is not null && (state.Revision > rebuild.Revision || (state.Revision == rebuild.Revision && state.Phase == Phase.Done)))
+        if (state is null || state.Revision < rebuild.Revision)
+        {
+            LogUnconfirmed(logger, rebuild.Job, rebuild.Revision);
+            return (0, false, false);
+        }
+
+        if (state.Revision > rebuild.Revision || state.Phase == Phase.Done)
         {
             return (0, true, false);
         }
 
-        VersionToken? version = saved?.Version;
-        if (state is null || state.Revision < rebuild.Revision)
+        // Out of time: what follows would only start a pass that another run has to go on with.
+        if (timeProvider.GetUtcNow() - started >= Budget)
         {
-            // A save that loses to another run changes nothing: that run found the rebuild due as well.
-            await checkpoints.SaveAsync(row, new State(rebuild.Revision, Phase.Due, started).ToString(), version, cancellationToken);
             return (0, false, false);
         }
 
-        if (state.Phase == Phase.Due)
+        VersionToken? version = saved!.Version;
+        Phase phase = state.Phase;
+        if (phase != Phase.Second && started - state.Since >= Settling)
         {
-            if (started - state.Since < Settling)
-            {
-                return (0, false, false);
-            }
-
-            // Forget first, then note it: a run that stops in between forgets again. One of the two is lost when another
-            // run is under way; then the next run looks again.
-            Versioned<string?>? position = await checkpoints.GetAsync(rebuild.PositionRow, cancellationToken);
-            if (position?.Value is not null
-                && (await checkpoints.SaveAsync(rebuild.PositionRow, null, position.Version, cancellationToken)).Status != ConditionalWriteStatus.Updated)
-            {
-                return (0, false, false);
-            }
-
-            ConditionalWriteResult begun = await checkpoints.SaveAsync(row, new State(rebuild.Revision, Phase.Begun, started).ToString(), version, cancellationToken);
-            if (begun.Status != ConditionalWriteStatus.Updated)
-            {
-                return (0, false, false);
-            }
-
-            version = begun.Version;
+            phase = Phase.Second;
         }
+        else if (phase == Phase.Confirmed)
+        {
+            phase = Phase.First;
+        }
+        else if (phase == Phase.Waiting)
+        {
+            return (0, false, false);
+        }
+
+        if (phase != state.Phase)
+        {
+            // Forget the position first, then note the pass: a run that stops in between forgets again. It is written also
+            // when there is none, so that a step already under way, which read it before, can no longer save its own and
+            // have this pass skip what it went by. A write that is lost to another run leaves the pass to the next run.
+            VersionToken? position = (await checkpoints.GetAsync(rebuild.PositionRow, cancellationToken))?.Version;
+            if ((await checkpoints.SaveAsync(rebuild.PositionRow, null, position, cancellationToken)).Status != ConditionalWriteStatus.Updated
+                || (version = await SaveAsync(rebuild, phase, state.Since, version, cancellationToken)) is null)
+            {
+                return (0, false, false);
+            }
+        }
+
+        // Noted before the first step, so that a run the platform stops during it counts too. Losing it to another run is fine.
+        await checkpoints.SaveAsync(LastRow, rebuild.Job, (await checkpoints.GetAsync(LastRow, cancellationToken))?.Version, cancellationToken);
 
         int processed = 0;
         while (timeProvider.GetUtcNow() - started < Budget)
@@ -132,13 +172,29 @@ public sealed partial class CatchUpJob(IJobCheckpointStore checkpoints, ScopedMe
             processed += step.Value.Processed;
             if (step.Value.Finished)
             {
-                await checkpoints.SaveAsync(row, new State(rebuild.Revision, Phase.Done, timeProvider.GetUtcNow()).ToString(), version, cancellationToken);
-                LogDone(logger, rebuild.Job, rebuild.Revision, processed);
-                return (processed, true, false);
+                bool done = phase == Phase.Second;
+                if (await SaveAsync(rebuild, done ? Phase.Done : Phase.Waiting, state.Since, version, cancellationToken) is null)
+                {
+                    return (processed, false, false);
+                }
+
+                if (done)
+                {
+                    LogDone(logger, rebuild.Job, rebuild.Revision, processed);
+                }
+
+                return (processed, done, false);
             }
         }
 
         return (processed, false, false);
+    }
+
+    // The new version, or null when another run changed the row since it was read.
+    private async Task<VersionToken?> SaveAsync(Rebuild rebuild, Phase phase, DateTimeOffset confirmed, VersionToken? expected, CancellationToken cancellationToken)
+    {
+        ConditionalWriteResult result = await checkpoints.SaveAsync(StateRow(rebuild.Job), new State(rebuild.Revision, phase, confirmed).ToString(), expected, cancellationToken);
+        return result.Status == ConditionalWriteStatus.Updated ? result.Version : null;
     }
 
     /// <summary>One rebuild.</summary>
@@ -149,14 +205,24 @@ public sealed partial class CatchUpJob(IJobCheckpointStore checkpoints, ScopedMe
 
     private enum Phase
     {
-        Due,
-        Begun,
+        /// <summary>The rollout is confirmed; no pass has started.</summary>
+        Confirmed,
+
+        /// <summary>The first pass is under way.</summary>
+        First,
+
+        /// <summary>The first pass is finished; the second waits for its time.</summary>
+        Waiting,
+
+        /// <summary>The second pass is under way.</summary>
+        Second,
         Done,
     }
 
+    // Since: when the rollout was confirmed.
     private sealed record State(int Revision, Phase Phase, DateTimeOffset Since)
     {
-        // One that does not read counts as none, so the rebuild runs again, which is always safe.
+        // One that does not read counts as none, so the next deployment has the rebuild run again, which is always safe.
         public static State? Parse(string? text) =>
             text?.Split(' ') is [var revision, var phase, var since]
             && int.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out int number)
@@ -176,4 +242,7 @@ public sealed partial class CatchUpJob(IJobCheckpointStore checkpoints, ScopedMe
 
     [LoggerMessage(EventId = 4026, Level = LogLevel.Error, Message = "Catch-up: {Job} was refused with {Code}; the next run tries again.")]
     private static partial void LogRefused(ILogger logger, string job, string code);
+
+    [LoggerMessage(EventId = 4031, Level = LogLevel.Warning, Message = "Catch-up: {Job} (revision {Revision}) waits for a deployment to confirm its rollout.")]
+    private static partial void LogUnconfirmed(ILogger logger, string job, int revision);
 }

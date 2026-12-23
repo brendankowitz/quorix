@@ -47,7 +47,7 @@ jobs:
     # Manual runs deploy main only; the production environment also allows only main.
     if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment:
       name: production
       url: https://quorix.markets
@@ -220,3 +220,55 @@ jobs:
           }
           check "https://${{ steps.deploy.outputs.api }}/health"
           check "https://${{ steps.deploy.outputs.web }}/"
+
+      # The rebuilds a new version needs (the catch-up job) must not go by items that the version before still writes, so
+      # they wait for this confirmation. In single revision mode the platform deactivates the old revision only once the
+      # new one is ready. A rollout that stalls confirms nothing and fails here; the next deployment confirms it.
+      - name: Confirm the rollout to the catch-up job
+        if: steps.tip.outputs.current == 'true'
+        env:
+          API_IMAGE: ${{ steps.images.outputs.api }}
+          WORKERS_IMAGE: ${{ steps.images.outputs.workers }}
+          JOB_NAME: quorix-catch-up
+        run: |
+          set -euo pipefail
+          rolled_out() {
+            for attempt in $(seq 1 30); do
+              active=$(az containerapp revision list --resource-group "$RESOURCE_GROUP" --name "$1" \
+                --query "[?properties.active].[properties.provisioningState, properties.template.containers[0].image]" --output json)
+              if jq --exit-status --arg image "$2" '. == [["Provisioned", $image]]' <<< "$active" > /dev/null; then
+                echo "$1 runs only the new revision"
+                return 0
+              fi
+              echo "$1 is not rolled out yet (check $attempt of 30); waiting 10s"
+              sleep 10
+            done
+            echo "::error::$1 did not end with the new revision as its only active one within 5 minutes. The catch-up job was not told, so the rebuilds this version needs wait; look at the app's revisions, then run this workflow again."
+            return 1
+          }
+          rolled_out quorix-api "$API_IMAGE"
+          rolled_out quorix-workers "$WORKERS_IMAGE"
+
+          # Starting a job with other arguments replaces its whole template, so the deployed one is read back.
+          template="$RUNNER_TEMP/catch-up-template.yaml"
+          az containerapp job show --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --query properties.template --output json \
+            | jq '.containers[0].args = ["job", "catch-up", "confirm"]' > "$template"
+          execution=$(az containerapp job start --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --yaml "$template" --query name --output tsv)
+          rm -f "$template"
+          for _ in $(seq 1 60); do
+            status=$(az containerapp job execution show --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" \
+              --job-execution-name "$execution" --query properties.status --output tsv)
+            case "$status" in
+              Succeeded)
+                # Start the first pass now, not at the next full schedule; nobody waits for it.
+                az containerapp job start --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --query name --output tsv
+                exit 0
+                ;;
+              Failed|Stopped|Degraded)
+                break
+                ;;
+            esac
+            sleep 5
+          done
+          echo "::error::Execution $execution of $JOB_NAME did not confirm the rollout (last status: ${status:-none}); the rebuilds this version needs wait. Read event 4022 or 4032 in Log Analytics, then run this workflow again."
+          exit 1

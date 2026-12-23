@@ -143,7 +143,8 @@ var scheduledJobs = [
   }
   {
     // Runs each rebuild a deployment needs once (a list or index that did not exist when older items were stored), so no
-    // operator has to start it. It starts no new step after 15 minutes; when nothing is due it reads seven rows and ends.
+    // operator has to start it. It waits until the deploy workflow confirmed the rollout. It starts no new step after 15
+    // minutes; when nothing is due it reads eight rows and ends.
     name: 'catch-up'
     cron: '27 * * * *'
     timeoutSeconds: 1800
