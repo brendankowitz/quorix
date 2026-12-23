@@ -26,7 +26,7 @@ namespace Quorix.Application.Features.Views;
 /// <item>Whatever happened this week (a row that arrived late, an appeal decision) waits until the week has closed, so
 /// watching the page does not date it.</item>
 /// <item>An action's details show only when at least <see cref="MinOwners"/> different owners had an action of that
-/// step that week. Bans are exempt: the agent's page already says so in public.</item>
+/// step that week. Bans are exempt: the spec keeps agents pseudonymous only below a ban.</item>
 /// </list>
 /// The listing row only points at an action. What is shown comes from the recorded history, so a row whose action was
 /// never recorded shows nothing, and counts for nobody.
@@ -169,7 +169,7 @@ public sealed partial class GetEnforcementViewHandler(
             }
             catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
             {
-                LogHistoryUnreadable(logger, subject.ToString(), exception);
+                LogHistoryUnreadable(logger, subject.ToString(), exception.GetType().Name);
             }
 
             _histories.Add(subject, history);
@@ -258,6 +258,6 @@ public sealed partial class GetEnforcementViewHandler(
     [LoggerMessage(EventId = 3124, Level = LogLevel.Error, Message = "Enforcement ledger: the row with listing ID {ListingId} cannot be read; it is left out.")]
     private static partial void LogRowUnreadable(ILogger logger, string listingId);
 
-    [LoggerMessage(EventId = 3125, Level = LogLevel.Error, Message = "Enforcement ledger: the enforcement history of {Subject} cannot be read; its actions are left out.")]
-    private static partial void LogHistoryUnreadable(ILogger logger, string subject, Exception exception);
+    [LoggerMessage(EventId = 3125, Level = LogLevel.Error, Message = "Enforcement ledger: the enforcement history of {Subject} cannot be read ({Failure}); its actions are left out.")]
+    private static partial void LogHistoryUnreadable(ILogger logger, string subject, string failure);
 }

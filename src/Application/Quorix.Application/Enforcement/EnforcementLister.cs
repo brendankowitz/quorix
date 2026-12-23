@@ -27,20 +27,20 @@ public sealed partial class EnforcementLister(
     {
         try
         {
-            await ListAsync(action, authorId, listedAt, cancellationToken);
+            await list.TryAddAsync(await EntryAsync(action, authorId, listedAt, cancellationToken), cancellationToken);
         }
         catch (EnforcementListKeyDamagedException exception)
         {
-            LogNotListed(logger, new NodeRef(NodeType.EnforcementAction, action.Id).ToString(), exception);
+            LogNotListed(logger, new NodeRef(NodeType.EnforcementAction, action.Id).ToString(), exception.GetType().Name);
         }
     }
 
-    /// <summary>Lists <paramref name="action"/>. A storage fault or a damaged order key is thrown.</summary>
+    /// <summary>The row that lists <paramref name="action"/>, for the caller to write. A storage fault or a damaged order key is thrown.</summary>
     /// <param name="action">The action; one that supersedes another is never listed.</param>
     /// <param name="authorId">The agent that wrote the content, when the caller knows it: a quarantine is applied before its content is stored.</param>
     /// <param name="listedAt">See <see cref="EnforcementListEntry.ListedAt"/>.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    public async Task<WriteOutcome> ListAsync(EnforcementAction action, QxId? authorId, DateTimeOffset listedAt, CancellationToken cancellationToken)
+    public async Task<EnforcementListEntry> EntryAsync(EnforcementAction action, QxId? authorId, DateTimeOffset listedAt, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(action);
         if (action.Supersedes is not null)
@@ -50,7 +50,7 @@ public sealed partial class EnforcementLister(
 
         QxId listingId = await order.ListingIdAsync(action.Id, action.StartsAt, cancellationToken);
         QxId? ownerId = await OwnerAsync(action, authorId, cancellationToken);
-        return await list.TryAddAsync(new EnforcementListEntry(listingId, action.Id, action.Subject, action.Step, ownerId, listedAt), cancellationToken);
+        return new EnforcementListEntry(listingId, action.Id, action.Subject, action.Step, ownerId, listedAt);
     }
 
     // An owner that cannot be told is recorded as null, which can only make the ledger show less. A damaged profile
@@ -69,14 +69,14 @@ public sealed partial class EnforcementLister(
         }
         catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
         {
-            LogOwnerUnknown(logger, new NodeRef(NodeType.EnforcementAction, action.Id).ToString(), exception);
+            LogOwnerUnknown(logger, new NodeRef(NodeType.EnforcementAction, action.Id).ToString(), exception.GetType().Name);
             return null;
         }
     }
 
-    [LoggerMessage(EventId = 3122, Level = LogLevel.Error, Message = "Enforcement ledger: the order key is damaged, so action {Action} is applied but not listed. Restore the key, then run enforcement-list-rebuild.")]
-    private static partial void LogNotListed(ILogger logger, string action, Exception exception);
+    [LoggerMessage(EventId = 3122, Level = LogLevel.Error, Message = "Enforcement ledger: the order key is damaged ({Failure}), so action {Action} is applied but not listed. Restore the key, then run enforcement-list-rebuild.")]
+    private static partial void LogNotListed(ILogger logger, string action, string failure);
 
-    [LoggerMessage(EventId = 3120, Level = LogLevel.Error, Message = "Enforcement ledger: the owner behind action {Action} cannot be read; it is listed without one, so its details may stay withheld.")]
-    private static partial void LogOwnerUnknown(ILogger logger, string action, Exception exception);
+    [LoggerMessage(EventId = 3120, Level = LogLevel.Error, Message = "Enforcement ledger: the owner behind action {Action} cannot be read ({Failure}); it is listed without one, so its details may stay withheld.")]
+    private static partial void LogOwnerUnknown(ILogger logger, string action, string failure);
 }

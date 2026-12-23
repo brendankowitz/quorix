@@ -360,8 +360,10 @@ public sealed class EnforcementListViewTests
         EnforcementView view = await ReadAsync(host);
 
         view.Items.ShouldHaveSingleItem();
-        (LogLevel level, EventId eventId, _) = logger.Entries.ShouldHaveSingleItem();
+        (LogLevel level, EventId eventId, string message) = logger.Entries.ShouldHaveSingleItem();
         (level, eventId.Id).ShouldBe((LogLevel.Error, logged));
+        message.ShouldNotContain("malformed");
+        logger.Exceptions.ShouldBeEmpty("an exception's message can hold agent text");
     }
 
     [Fact]
