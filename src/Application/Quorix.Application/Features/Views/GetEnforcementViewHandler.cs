@@ -269,9 +269,10 @@ public sealed partial class GetEnforcementViewHandler(
         public async Task<IReadOnlyList<EnforcementAppeals>> AppealsAsync()
         {
             List<EnforcementAppeals> appeals = [];
-            foreach ((DateTimeOffset week, SanctionStep step) in _shown.Distinct())
+            foreach ((DateTimeOffset week, SanctionStep step) in _shown.DistinctBy(s => (s.Week, NameOf(s.Step))))
             {
-                appeals.Add(new EnforcementAppeals(Day(week), NameOf(step), await CountAppealsAsync(week, step)));
+                // Steps this build does not know share one name, so a count of one of them would be read as one of all.
+                appeals.Add(new EnforcementAppeals(Day(week), NameOf(step), Enum.IsDefined(step) ? await CountAppealsAsync(week, step) : null));
             }
 
             return appeals;

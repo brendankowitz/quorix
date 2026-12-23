@@ -151,6 +151,24 @@ public sealed class EnforcementListViewTests
     }
 
     [Fact]
+    public async Task GivenTwoStepsThisBuildDoesNotKnow_WhenAppealsAreCounted_ThenTheirSharedNameHasOneEntryWithoutCounts()
+    {
+        using TestHost host = new();
+        for (int i = 0; i < GetEnforcementViewHandler.MinOwners; i++)
+        {
+            await RecordAsync(host, (SanctionStep)98, null);
+            await RecordAsync(host, (SanctionStep)99, null);
+        }
+
+        NextWeek(host);
+
+        EnforcementView view = await ReadAsync(host);
+
+        view.Items.Count(i => i.Step == "other").ShouldBe(6);
+        view.Appeals.ShouldBe([new EnforcementAppeals(FirstWeek, "other", null)]);
+    }
+
+    [Fact]
     public async Task GivenAnAppealDecidedThisWeek_WhenTheLedgerIsRead_ThenItShowsOnlyOnceThatWeekHasClosed()
     {
         // Arrange: automated actions; a person decides the appeal of one.

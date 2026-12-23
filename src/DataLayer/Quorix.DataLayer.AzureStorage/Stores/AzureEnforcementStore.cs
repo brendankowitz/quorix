@@ -89,11 +89,12 @@ public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementSt
 
     // The service dates the insert itself, so a call that runs past the end of a week cannot date its row before it. A row
     // with neither property was written by an earlier build, which replaced rows on every replay: its service time tells
-    // nothing, so it counts from when it was decided.
+    // nothing, so it counts from when it was decided: an original's start (its ID can be minted after it), a successor's ID (it keeps the original's start).
     private static RecordedEnforcementAction ToRecorded(TableEntity row)
     {
         EnforcementAction action = GraphEntities.ToEnforcement(row);
-        return new RecordedEnforcementAction(action, row.ContainsKey("lt") || row.ContainsKey(InsertedOnce) ? Values.ListedAt(row) : action.Id.Timestamp);
+        DateTimeOffset decided = action.Supersedes is null ? action.StartsAt : action.Id.Timestamp;
+        return new RecordedEnforcementAction(action, row.ContainsKey("lt") || row.ContainsKey(InsertedOnce) ? Values.ListedAt(row) : decided);
     }
 
     private async Task ListOnceAsync(TableEntity listed, CancellationToken cancellationToken)
