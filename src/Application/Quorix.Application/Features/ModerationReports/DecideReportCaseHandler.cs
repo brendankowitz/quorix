@@ -43,6 +43,13 @@ public sealed class DecideReportCaseHandler(
     /// </summary>
     public const int MaxHistoryForNotice = 900;
 
+    /// <summary>
+    /// From this many actions, a decision that was recorded earlier no longer adds its notice either. Many decisions on
+    /// one author can be recorded below <see cref="MaxHistoryForNotice"/> and stop before their notices, so the room is
+    /// checked again when a notice is written. The gap keeps a decision made under the first limit from meeting this one.
+    /// </summary>
+    public const int MaxHistoryToFinishNotice = 950;
+
     public async Task<QxResult<ReportDecision>> HandleAsync(DecideReportCase request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -105,6 +112,12 @@ public sealed class DecideReportCaseHandler(
         foreach (SanctionDecision sanction in Sanctions(recorded))
         {
             QxId actionId = sanction.Step == SanctionStep.ContentRemoval ? recorded.RemovalId!.Value : recorded.NoticeId!.Value;
+            if (sanction.Step == SanctionStep.Notice && await IsFullForAsync(sanction.Subject, actionId, cancellationToken))
+            {
+                // Never closed as if the agent had been warned. A removal of the same decision is already in force.
+                return QxResult.Failure<ReportDecision>(QxError.Conflict("This decision is recorded, but the agent's enforcement history is full, so its notice cannot be added and the case stays open. A removal it includes is in force. Ban the agent if needed; an operator must review its history."));
+            }
+
             FixedSanction fixedAs = new(actionId, recorded.DecidedAt, recorded.RulesVersion)
             {
                 // The version the moderator judged, so an appeal shows that text.
@@ -129,6 +142,25 @@ public sealed class DecideReportCaseHandler(
         return IsSame(request, recorded)
             ? QxResult.Success(recorded)
             : QxResult.Failure<ReportDecision>(QxError.Conflict("This case was already decided differently, and that decision stands. Read the queue again."));
+    }
+
+    // Whether the notice is still missing from a history that has no room for it.
+    private async Task<bool> IsFullForAsync(NodeRef agent, QxId noticeId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(agent, cancellationToken);
+            return history.Count >= MaxHistoryToFinishNotice && history.All(a => a.Id != noticeId);
+        }
+        catch (EnforcementHistoryTooLongException)
+        {
+            return true;
+        }
+        catch (Exception exception) when (ReportCaseReader.IsRecordFailure(exception, cancellationToken))
+        {
+            // It cannot be counted and is refused by every read already, so the recorded decision is finished.
+            return false;
+        }
     }
 
     // The same decision: about the same reports and wording too. A dismissal is about no version and has no reason.
