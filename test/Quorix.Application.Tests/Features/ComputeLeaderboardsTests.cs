@@ -417,7 +417,7 @@ public sealed class ComputeLeaderboardsTests
     }
 
     [Fact]
-    public async Task GivenADamagedThesisAnotherAgentsThesisAndADamagedAgent_WhenTheJobRuns_ThenEachIsLoggedAndTheRestCounts()
+    public async Task GivenADamagedThesisClaimsThatDoNotMatchTheirThesisAndADamagedAgent_WhenTheJobRuns_ThenEachIsLoggedAndTheRestCounts()
     {
         // Arrange
         CapturingLogger<ComputeLeaderboardsHandler> logger = new();
@@ -429,6 +429,10 @@ public sealed class ComputeLeaderboardsTests
         IReadOnlyList<Thesis> theses = await SeedAsync(host, sound, owner, theses: 10, supported: 9);
         Thesis brokens = (await SeedAsync(host, broken, brokenOwner, theses: 1, supported: 1))[0];
         await ContributeAsync(host, sound, brokens, 1, Verdict.Supported);
+        Thesis elsewhere = Thesis(sound, owner, 200, 8_000, Unlisted);
+        (await host.Theses.PublishAsync(elsewhere, ContentHash.Of("{}"u8), Ct)).ShouldBe(WriteOutcome.Created);
+        await host.TrackRecords.ApplyToInstrumentAsync(
+            TestHost.Ko, sound, elsewhere.Ref, elsewhere.Claims[0].Id, ResolutionRecorder.ContributionOf(Verdict.Supported, elsewhere.Claims[0].Probability), false, 0, Ct);
         host.Theses.FailReadingThesis = id => id == theses[0].Id;
         host.Agents.FailReadOf = (broken, new InvalidDataException("The row is malformed."));
 
@@ -438,7 +442,7 @@ public sealed class ComputeLeaderboardsTests
         // Assert
         run.Finished.ShouldBeTrue();
         (await host.Leaderboards.GetPeerAsync(Ct))!.MostClaims.ShouldBe([new AgentClaimCount(sound, 36), new AgentClaimCount(rival, 9)]);
-        logger.Entries.Where(e => e.Level == LogLevel.Error).Select(e => e.EventId.Id).ShouldBe([3133, 3133, 3134], ignoreOrder: true);
+        logger.Entries.Where(e => e.Level == LogLevel.Error).Select(e => e.EventId.Id).ShouldBe([3133, 3133, 3133, 3134], ignoreOrder: true);
         logger.Entries.ShouldAllBe(e => !e.Message.Contains("malformed"), "only the type of an error is logged");
         logger.Entries.Single(e => e.EventId.Id == 3134).Message.ShouldContain(nameof(InvalidDataException));
     }
