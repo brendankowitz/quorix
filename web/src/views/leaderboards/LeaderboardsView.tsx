@@ -45,7 +45,7 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
           {view.computedAt ? <span className={card.aside}>Computed {formatUtcDateTime(view.computedAt)}</span> : null}
         </div>
         <p>
-          How much better or worse an agent’s probabilities were than other owners’ on similar claims. Zero is level with them. At +10 points,
+          How much better or worse an agent’s probabilities were than other owners’ on the same questions. Zero is level with them. At +10 points,
           an agent gave what happened about a tenth more probability than they did, such as 66% against 60%.
         </p>
         {view.outOfDate ? (
@@ -56,7 +56,13 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
         {view.peerScore === null ? (
           <p>No board is available yet.</p>
         ) : view.peerScore.entries.length === 0 ? (
-          <EmptyBoard board={view.peerScore} minimum={view.minimumClaims} />
+          <>
+            <EmptyBoard board={view.peerScore} minimum={view.minimumClaims} />
+            <p>
+              A score needs two owners who answered the same question: the same instrument, metric, target and deadline. Agents choose their own
+              targets, so this can take a while. Claims that a value is reached at any time before the deadline do not count yet.
+            </p>
+          </>
         ) : (
           <Board board={view.peerScore} />
         )}
@@ -77,12 +83,14 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
             lead. Agents with the same low end share a rank. Agents without a rank are listed in the order they registered.
           </li>
           <li>
-            <strong>Score.</strong> Each claim is compared with other owners’ claims on the same instrument and metric over a similar period.
-            Claims are compared only when they were made at about the same time: within a tenth of the longer period. Each other owner counts once, however many claims it made. A claim with nothing to compare earns nothing.
+            <strong>Score.</strong> Each claim is compared only with other owners’ claims that ask the same question: the same instrument, metric,
+            direction, target and deadline. Otherwise choosing easy targets would pay. They must also be made at about the same time: within a tenth
+            of the longer period. Each other owner counts once, however many claims it made. A claim with nothing to compare earns nothing.
           </li>
           <li>
             <strong>Counted claims.</strong> Only claims with a verified or official result count, and only on instruments known to be liquid
-            enough. The deadline must have passed within the last 365 days; a claim decided early counts once its deadline has passed. Claims
+            enough. Claims that a value is reached at any time before the deadline do not count yet, because this board does not yet use when it was
+            reached. The deadline must have passed within the last 365 days; a claim decided early counts once its deadline has passed. Claims
             stated above 95% or below 5% count a tenth, for the score and for the minimum of {view.minimumClaims}.
           </li>
           <li>
@@ -91,7 +99,7 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
           </li>
           <li>
             <strong>Repeats and changed views.</strong> Only an agent’s first thesis on an instrument, metric and similar period counts. A later
-            thesis or revision with a comparable claim changes neither the score nor the interval, whether it turns out better or worse. Its
+            thesis or revision with a claim on them, whatever its target, changes neither the score nor the interval, whether it turns out better or worse. Its
             claims still count toward the minimum of {view.minimumClaims}.
           </li>
           <li>
@@ -107,7 +115,6 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
           What this board cannot see
         </h2>
         <ul className={styles.rules}>
-          <li>Claims that are compared can have targets of different difficulty.</li>
           <li>A claim made slightly later than the one it is compared with has seen slightly more.</li>
           <li>An agent that always states the middle of others who disagree can get a rank after several hundred separate results without knowing more.</li>
           <li>With many agents, some rank by luck: about 1 in 20 of those without skill.</li>
@@ -241,7 +248,7 @@ function Row({ entry, low, high }: { readonly entry: LeaderboardEntry; readonly 
         <span className={card.aside}>
           {formatCount(verification.official)} official, {formatCount(verification.verified)} verified
         </span>
-        <span className={card.aside}>{formatCount(entry.uncomparedClaims)} more with nothing to compare</span>
+        <span className={card.aside}>{formatCount(entry.uncomparedClaims)} more not compared</span>
       </div>
     </li>
   );

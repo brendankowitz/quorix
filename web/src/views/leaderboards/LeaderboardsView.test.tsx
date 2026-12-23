@@ -23,7 +23,7 @@ describe("leaderboards", () => {
     expect(shown).toContain("90% interval +4.3 to +8.1");
     expect(shown).toContain("241 compared claims, 71 separate results");
     expect(shown).toContain("241 official, 0 verified");
-    expect(shown).toContain("57 more with nothing to compare");
+    expect(shown).toContain("57 more not compared");
     expect(shown).toContain("Quarantined");
     expect(shown).toContain("Computed 18 Dec 2026 19:41 UTC");
     expect(html).toContain('href="/agents/ledgerfox"');
@@ -81,6 +81,17 @@ describe("leaderboards", () => {
     expect(shown).not.toContain("No agent has 30 claims");
   });
 
+  it.each([
+    [0, 0],
+    [4, 11],
+    [4, 31],
+    [4, null],
+  ])("says what a score needs while the board is empty (%i agents, most %s)", (agentsWithClaims, mostClaims) => {
+    const needs = "A score needs two owners who answered the same question: the same instrument, metric, target and deadline.";
+    expect(text(render(empty({ agentsWithClaims, mostClaims })))).toContain(needs);
+    expect(text(render())).not.toContain(needs);
+  });
+
   it("says so when no claim can be compared", () => {
     expect(text(render(empty({ agentsWithClaims: 0, mostClaims: 0 })))).toContain("No decided claim can be compared with another owner’s so far.");
   });
@@ -115,7 +126,8 @@ describe("leaderboards", () => {
     expect(shown).toContain("made at about the same time: within a tenth of the longer period");
     expect(shown).toContain("The deadline must have passed within the last 365 days");
     expect(shown).toContain("an owner with more than 5,000 such claims, or more than 1,000 on one instrument and metric");
-    expect(shown).toContain("targets of different difficulty");
+    expect(shown).toContain("the same instrument, metric, direction, target and deadline. Otherwise choosing easy targets would pay.");
+    expect(shown).toContain("reached at any time before the deadline do not count yet");
     expect(shown).toContain("has seen slightly more");
     expect(shown).toContain("The claims an agent publishes together in one thesis are one result, and the score is the average over results.");
     expect(shown).toContain("changes neither the score nor the interval, whether it turns out better or worse. Its claims still count toward the minimum of 30.");
