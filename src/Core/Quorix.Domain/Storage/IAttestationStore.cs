@@ -81,7 +81,8 @@ public interface IAttestationStore
     /// so one that is stored is kept, and one that was lost is taken from <paramref name="standing"/>: it comes back at the
     /// attester's current generation, in the write that restores it, so no older decision can win after it. The store
     /// keeps where the recount is, so any caller goes on with it by calling again. Until it is finished the counts read as
-    /// they were before it and the claim refuses every change but a closure.
+    /// they were before it and the claim refuses every change but a closure
+    /// (<see cref="DamagedAttestationsException"/>), and every decision, as whether one changes anything is not sure yet.
     /// </summary>
     /// <param name="claimId">The claim.</param>
     /// <param name="limit">The most attesters, or tallies to remove or check, of this step; a store may do fewer.</param>

@@ -1178,7 +1178,8 @@ public sealed class AttestTests
     [InlineData(5, 3)]
     public async Task GivenMoreAttestersThanOneRunMayRead_WhenTheRebuildRunsUntilItIsFinished_ThenNoRunPassesItsBoundsAndTheResultIsThatOfOneRun(int maxItems, int maxPages)
     {
-        // Arrange: one claim has an official result and one does not; an agent of the second reports between two runs.
+        // Arrange: one claim has an official result and one does not; an agent of the second reports between two runs,
+        // again after the next one while a recount of that claim is under way.
         TestHost host = new(b => b.RegisterInstance(new RebuildLimits(maxItems, maxPages, 1_000)));
         using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: [TestHost.MetricClaim(host.Today.AddDays(10)), TestHost.MetricClaim(host.Today.AddDays(10))]);
         QxId open = s.Thesis.Claims[1].Id;
@@ -1198,7 +1199,7 @@ public sealed class AttestTests
 
         // Act
         int runs = 0;
-        bool finished = false;
+        (bool finished, bool reported) = (false, false);
         List<(int Pages, int Largest)> read = [];
         while (!finished)
         {
@@ -1208,16 +1209,26 @@ public sealed class AttestTests
             finished = result.Value.Finished;
             read.Add((host.Attestations.PageLimits.Count, host.Attestations.PageLimits.DefaultIfEmpty().Max()));
             (++runs).ShouldBeLessThan(200);
-            if (runs == 4)
+            if (runs >= 4 && !finished && !reported)
             {
                 await host.Maintenance.SetPublishingPausedAsync(false, Ct);
-                (await host.SendAsync(new Attest(late, open, AttestAction.Attest, s.Confirming()))).IsSuccess.ShouldBeTrue();
+                try
+                {
+                    (await host.SendAsync(new Attest(late, open, AttestAction.Attest, s.Confirming()))).IsSuccess.ShouldBeTrue();
+                    reported = true;
+                }
+                catch (DamagedAttestationsException)
+                {
+                    (await host.Attestations.GetAsync(open, late, Ct)).ShouldBeNull();
+                }
+
                 await host.Maintenance.SetPublishingPausedAsync(true, Ct);
             }
         }
 
         // Assert: every page is one of the run's, and none asks for more than the items the run may still do.
         runs.ShouldBeGreaterThan(4);
+        reported.ShouldBeTrue("the report was stored before the rebuild finished");
         read.ShouldAllBe(r => r.Pages < maxPages && r.Largest <= maxItems);
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(3, 3, 7, true));
         (await host.Attestations.GetCountsAsync(open, Ct)).ShouldBe(new AttestationCounts(5, 2, 8, false));
