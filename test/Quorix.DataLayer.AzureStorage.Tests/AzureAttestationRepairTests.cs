@@ -1138,6 +1138,51 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenEndlessHistoryRowsThatNameNoAgent_WhenTheClaimIsRecountedOrWritten_ThenEachStopsAfterABoundedNumberOfReads()
+    {
+        // Arrange
+        QxId claim = Samples.NewId();
+        foreach (int[] batch in Enumerable.Range(0, 1_500).Chunk(100))
+        {
+            await fixture.Tables.Attestations.SubmitTransactionAsync(
+                batch.Select(i => new TableTransactionAction(TableTransactionActionType.Add, new TableEntity(claim.ToString(), $"0{i:D4}"))), Ct);
+        }
+
+        RequestProbe probe = new();
+        AzureAttestationStore store = new(probe.Tables(fixture));
+        Attestation report = (await ReportedAsync(new AzureAttestationStore(fixture.Tables))) with { ClaimId = claim };
+
+        // Act and assert
+        await Should.ThrowAsync<DamagedAttestationsException>(() => store.RecountAsync(claim, NeverAsked, Ct, 1));
+        probe.Requests.Count.ShouldBeLessThan(20);
+        await Should.ThrowAsync<DamagedAttestationsException>(() => store.TryAddAsync(report, true, 0, Ct));
+        probe.Transactions.ShouldBe(0, "nothing was written");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAClaimNobodyReportedOn_WhenItIsRecounted_ThenOnlyAClosureLeavesARow(bool closed)
+    {
+        // Arrange
+        AzureAttestationStore store = new(fixture.Tables);
+        QxId claim = Samples.NewId();
+        if (closed)
+        {
+            await store.CloseAsync(claim, Ct);
+            await LoseAsync(claim, "~n");
+        }
+
+        // Act
+        bool recounted = await store.RecountAsync(claim, NeverAsked, Ct);
+
+        // Assert
+        recounted.ShouldBeTrue();
+        (await store.GetCountsAsync(claim, Ct)).ShouldBe(AttestationCounts.None with { Closed = closed });
+        (await RowsAsync(claim)).Select(r => r.RowKey).ShouldBe(closed ? ["closed", "~n"] : []);
+    }
+
+    [Fact]
     public async Task GivenACorrectionLostBeforeAnother_WhenTheHistoryIsRead_ThenItIsNotTakenForAWholeOne()
     {
         // Arrange
