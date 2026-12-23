@@ -64,10 +64,11 @@ public static class AttestationRules
     /// Whether a first report agreed with the official verdict; null when the verdict decides nothing. A numeric report
     /// also needs its value within the metric's tolerance of the official one where both are of the same moment: always
     /// for a claim tested at its deadline, and for a touch claim when it was observed when the official value was. Values
-    /// of two different moments may both be right, so then the stance alone decides. An amount or a price in another currency
+    /// of two different moments may both be right, so then the stance decides, but the range of a touch report says what
+    /// every value between its two times was: an official one from that time must lie in it, with the same tolerance. An amount or a price in another currency
     /// than the claim is counted in says nothing about its value, so a stance that agrees is then neither right nor wrong:
     /// such a report was taken while no source for the claim was known, or the instrument was quoted in another currency.
-    /// Fails, whatever the stance, when a numeric report has lost its value or the unit its metric needs, or the verdict its value or time.
+    /// Fails, whatever the stance, when a numeric report has lost its value, its range or the unit its metric needs, or the verdict its value or time.
     /// </summary>
     /// <param name="report">The report.</param>
     /// <param name="claim">The claim.</param>
@@ -99,6 +100,8 @@ public static class AttestationRules
             throw Lost("unit");
         }
 
+        AttestedRange? range = claim.Test == ClaimTest.Touch ? report.Range ?? throw Lost("range") : null;
+
         if (official is not { Observed: { } observed, Verification.ObservedAt: { } observedAt })
         {
             // A numeric verdict always rests on an observation, so this one has lost it.
@@ -115,16 +118,18 @@ public static class AttestationRules
             return null;
         }
 
-        if (claim.Test == ClaimTest.Touch && report.ObservedAt != observedAt)
-        {
-            return true;
-        }
-
-        decimal size = Math.Abs(observed.ToDecimal());
+        decimal actual = observed.ToDecimal();
+        decimal size = Math.Abs(actual);
         decimal tolerance = IsFundamentals(claim)
             ? Math.Max(size * options.FundamentalsTolerance, FundamentalsMetrics.IsPerShare(claim.Metric) ? options.FundamentalsMinPerShare : options.FundamentalsMinUnits)
             : (size * options.PriceTolerance) + (claim.Metric is ClaimMetrics.Return or ClaimMetrics.ExcessReturn ? ReturnStep : 0m);
-        return Math.Abs(value.ToDecimal() - observed.ToDecimal()) <= tolerance;
+        if (range is not null && observedAt >= range.From && observedAt <= range.To
+            && (actual < range.Low.ToDecimal() - tolerance || actual > range.High.ToDecimal() + tolerance))
+        {
+            return false;
+        }
+
+        return (range is not null && report.ObservedAt != observedAt) || Math.Abs(value.ToDecimal() - actual) <= tolerance;
 
         // Every such report was stored with it. Without it, the report earns nothing and its score stays owed.
         static InvalidDataException Lost(string part) => new($"The stored report has lost its {part}.");

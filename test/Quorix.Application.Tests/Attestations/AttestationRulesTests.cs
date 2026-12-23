@@ -57,7 +57,7 @@ public sealed class AttestationRulesTests
     [InlineData(1, 150, true)]
     [InlineData(-1, 150, true)]
     public void GivenATouchClaim_WhenTheReportWasObservedWithTheOfficialValueOrAtAnotherTime_ThenOnlyTheFirstIsHeldToTheTolerance(int officialTicksLater, double reported, bool right) =>
-        IsRight("price", ClaimTest.Touch, Verdict.Rejected, AttestationStance.Dispute, 200, (decimal)reported, officialTicksLater).ShouldBe(right);
+        IsRight("price", ClaimTest.Touch, Verdict.Rejected, AttestationStance.Dispute, 200, (decimal)reported, officialTicksLater, range: Range(100, 300, By.AddDays(-1), By.AddDays(1))).ShouldBe(right);
 
     [Theory]
     [InlineData(Verdict.Pending)]
@@ -234,7 +234,40 @@ public sealed class AttestationRulesTests
     [InlineData("return", null)]
     public void GivenATouchReportOfAnotherMomentThatLostItsValue_WhenScored_ThenItFailsInsteadOfBeingRight(string metric, string? unit) =>
         Should.Throw<InvalidDataException>(() => IsRight(
-            metric, ClaimTest.Touch, Verdict.Supported, AttestationStance.Confirm, 200, null, officialTicksLater: 1, unit: unit, quoteCurrency: "USD"));
+            metric, ClaimTest.Touch, Verdict.Supported, AttestationStance.Confirm, 200, null, officialTicksLater: 1, unit: unit, quoteCurrency: "USD", range: Range(100, 300, By, By)));
+
+    [Theory]
+    [InlineData("price", Verdict.Rejected, AttestationStance.Dispute, 90, 60, 70, false)]
+    [InlineData("price", Verdict.Rejected, AttestationStance.Dispute, 50, 60, 70, false)]
+    [InlineData("price", Verdict.Rejected, AttestationStance.Dispute, 65, 60, 70, true)]
+    [InlineData("price", Verdict.Rejected, AttestationStance.Dispute, 70.35, 60, 70, true)]
+    [InlineData("price", Verdict.Rejected, AttestationStance.Dispute, 70.36, 60, 70, false)]
+    [InlineData("price", Verdict.Rejected, AttestationStance.Dispute, 59.71, 60, 70, true)]
+    [InlineData("price", Verdict.Rejected, AttestationStance.Dispute, 59.69, 60, 70, false)]
+    [InlineData("price", Verdict.Supported, AttestationStance.Confirm, 90, 60, 70, false)]
+    [InlineData("price", Verdict.Supported, AttestationStance.Confirm, 65, 60, 70, true)]
+    [InlineData("return", Verdict.Rejected, AttestationStance.Dispute, 0.000001, -0.1, 0, true)]
+    [InlineData("return", Verdict.Rejected, AttestationStance.Dispute, 0.000003, -0.1, 0, false)]
+    public void GivenATouchReportOfAnotherMoment_WhenTheOfficialValueIsFromTheTimeOfItsRange_ThenTheRangeMustHoldIt(
+        string metric, Verdict verdict, AttestationStance stance, double official, double low, double high, bool right) =>
+        IsRight(metric, ClaimTest.Touch, verdict, stance, (decimal)official, (decimal)high, officialTicksLater: -1, range: Range(low, high, By.AddDays(-1), By)).ShouldBe(right);
+
+    [Theory]
+    [InlineData(-2, -1, true)]
+    [InlineData(1, 2, true)]
+    [InlineData(-2, 0, false)]
+    [InlineData(0, 2, false)]
+    public void GivenATouchReportThatTheOfficialValueContradicts_WhenItsRangeIsOfAnotherTime_ThenItsStanceAloneDecides(int fromTicks, int toTicks, bool right)
+    {
+        // The official value is from five ticks before the report, and the range starts and ends that many ticks from it.
+        AttestedRange range = Range(60, 70, By.AddTicks(fromTicks - 5), By.AddTicks(toTicks - 5));
+        IsRight("price", ClaimTest.Touch, Verdict.Rejected, AttestationStance.Dispute, 90, 65, officialTicksLater: -5, range: range).ShouldBe(right);
+    }
+
+    [Fact]
+    public void GivenATouchReportThatLostItsRange_WhenScored_ThenItFailsInsteadOfBeingRight() =>
+        Should.Throw<InvalidDataException>(() => IsRight("price", ClaimTest.Touch, Verdict.Supported, AttestationStance.Confirm, 200, 200, officialTicksLater: 1))
+            .Message.ShouldContain("range");
 
     [Theory]
     [InlineData(ClaimTest.At, null, 0)]
@@ -242,7 +275,7 @@ public sealed class AttestationRulesTests
     [InlineData(ClaimTest.Touch, null, 1)]
     [InlineData(ClaimTest.Touch, 200, null)]
     public void GivenAnOfficialResultThatLostItsValueOrItsTime_WhenScored_ThenItFailsInsteadOfMakingTheReportRight(ClaimTest test, int? official, int? officialTicksLater) =>
-        Should.Throw<InvalidDataException>(() => IsRight("price", test, Verdict.Supported, AttestationStance.Confirm, official, 200, officialTicksLater));
+        Should.Throw<InvalidDataException>(() => IsRight("price", test, Verdict.Supported, AttestationStance.Confirm, official, 200, officialTicksLater, range: Range(100, 300, By, By))).Message.ShouldContain("official");
 
     [Theory]
     [InlineData("price", null, 200, 200, 0, AttestationStance.Confirm)]
@@ -283,15 +316,18 @@ public sealed class AttestationRulesTests
         return read.IsSuccess && AttestationRules.CurrencyRefusal(claim, read.Value, "USD", officialCurrency) is { } refusal ? QxResult.Failure<AttestedReport>(refusal) : read;
     }
 
+    private static AttestedRange Range(double low, double high, DateTimeOffset from, DateTimeOffset to) =>
+        new(MetricValue.FromDecimal((decimal)high), MetricValue.FromDecimal((decimal)low), from, to);
+
     private static Claim Claimed(string metric, ComparisonOp op, ClaimTest test, double target) =>
         new(TestHost.NewId(), ClaimKind.Claim, metric, op, MetricValue.FromDecimal((decimal)target), test, By, new Probability(5_000), null);
 
     private static string Text(double value) => ((decimal)value).ToString(CultureInfo.InvariantCulture);
 
-    private static bool? IsRight(string metric, ClaimTest test, Verdict verdict, AttestationStance stance, decimal? official, decimal? reported, int? officialTicksLater = 0, string? unit = "USD", string source = "test", string quoteCurrency = "")
+    private static bool? IsRight(string metric, ClaimTest test, Verdict verdict, AttestationStance stance, decimal? official, decimal? reported, int? officialTicksLater = 0, string? unit = "USD", string source = "test", string quoteCurrency = "", AttestedRange? range = null)
     {
         Claim claim = new(TestHost.NewId(), ClaimKind.Claim, metric, ComparisonOp.Gt, MetricValue.FromDecimal(1m), test, By, new Probability(5_000), null);
-        AttestedReport report = new(stance, reported is { } value ? MetricValue.FromDecimal(value) : null, null, By, unit, null, AttestationSourceKind.Other, "source", By);
+        AttestedReport report = new(stance, reported is { } value ? MetricValue.FromDecimal(value) : null, null, By, unit, range, AttestationSourceKind.Other, "source", By);
         ClaimResolution resolution = new(claim.Id, new VersionRef(TestHost.NewId(), 1), verdict, By, null, official is { } observed ? MetricValue.FromDecimal(observed) : null, ClaimVerification.ByResolver(source, "reference", officialTicksLater is { } later ? By.AddTicks(later) : null));
         return AttestationRules.IsRight(report, claim, resolution, quoteCurrency, AttestationOptions.Default);
     }
