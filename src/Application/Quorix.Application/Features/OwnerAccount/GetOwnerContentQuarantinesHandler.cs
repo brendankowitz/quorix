@@ -3,7 +3,6 @@
 
 using Medino;
 using Quorix.Application.Results;
-using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 
@@ -24,7 +23,6 @@ public sealed class GetOwnerContentQuarantinesHandler(
         }
 
         IReadOnlyList<Agent> mine = await OwnerAgents.ReadAllAsync(owners, agents, request.OwnerId, cancellationToken);
-        (List<ContentQuarantineListing> rows, QxId? next) = await content.ReadAsync(mine, request.After, cancellationToken);
-        return QxResult.Success(new OwnerContentQuarantinePage(rows, next));
+        return QxResult.Success(await content.ReadAsync(mine, request.After, cancellationToken));
     }
 }

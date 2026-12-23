@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Autofac;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Appeals;
 using Quorix.Application.Features.Views;
@@ -14,6 +15,7 @@ using Quorix.Application.Features.ReviewTrustTier;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Content;
+using Quorix.Application.Tests.Fakes;
 using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -725,15 +727,18 @@ public sealed class ContentQuarantineAppealTests
     }
 
     [Fact]
-    public async Task GivenEmptyStoragePages_WhenTheOwnerReadsTheAccount_ThenTheReadStopsAtThePageBudget()
+    public async Task GivenEmptyStoragePages_WhenTheOwnerReadsTheAccount_ThenTheReadStopsAtThePageBudgetAndSaysTheListIsIncomplete()
     {
         EmptyPageStore pages = new();
         using TestHost host = new(builder => builder.RegisterInstance(pages).As<IContentQuarantineStore>());
         (_, QxId ownerId) = await host.SeedAgentAsync();
 
-        InvalidOperationException error = await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(new GetOwnerAccount(ownerId)));
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
 
-        error.Message.ShouldContain("storage-page budget");
+        account.Owner.Id.ShouldBe(ownerId);
+        account.ContentQuarantines.ShouldBeEmpty();
+        account.ContentQuarantinesAfter.ShouldBeNull();
+        account.ContentQuarantinesMissing.ShouldBeTrue();
         pages.Lists.ShouldBe(OwnerContentQuarantines.MaxPages);
     }
 
@@ -1243,6 +1248,121 @@ public sealed class ContentQuarantineAppealTests
         // Assert: the list and the moderator read agree.
         read.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
         account.ContentQuarantines.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(2, "held", null, null, true)]
+    [InlineData(2, "held", null, "held", true)]
+    [InlineData(null, null, 2, "held", true)]
+    [InlineData(2, "held", 1, null, false)]
+    [InlineData(2, "held", null, "other", false)]
+    public async Task GivenARecordedQuarantine_WhenARetryOmitsTheVersionOrHash_ThenOnlyAConflictingValueIsRefused(int? recordedVersion, string? recordedHash, int? sentVersion, string? sentHash, bool accepted)
+    {
+        // Arrange: a worker from before these fields existed can drop them from a message it queues again.
+        using TestHost host = new();
+        (_, NodeRef thesis) = await PublishAsync(host, NodeType.Thesis);
+        AcceptedQuarantine recorded = new(TestHost.NewId(), "classifier_uncertain_nonpublic", TestHost.RulesVersion) { SubjectVersion = recordedVersion, SubjectHash = Named(recordedHash) };
+        DateTimeOffset now = host.Time.GetUtcNow();
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        EnforcementService enforcement = scope.Resolve<EnforcementService>();
+        EnforcementAction first = (await WriteCommitter.ApplyQuarantineAsync(enforcement, host.ContentQuarantines, thesis, recorded, now, TestContext.Current.CancellationToken)).Value;
+
+        // Act
+        QxResult<EnforcementAction> retry = await WriteCommitter.ApplyQuarantineAsync(
+            enforcement, host.ContentQuarantines, thesis, recorded with { SubjectVersion = sentVersion, SubjectHash = Named(sentHash) }, now, TestContext.Current.CancellationToken);
+
+        // Assert
+        host.Enforcement.All.ShouldHaveSingleItem().ShouldBe(first);
+        if (accepted)
+        {
+            retry.Value.ShouldBe(first);
+        }
+        else
+        {
+            retry.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.DataIntegrity);
+        }
+
+        static ContentHash? Named(string? name) => name is null ? null : ContentHash.Of(System.Text.Encoding.UTF8.GetBytes(name));
+    }
+
+    [Fact]
+    public async Task GivenOneSubjectWhoseHistoryIsTooLong_WhenTheOwnerReadsTheAccount_ThenOnlyThatRowIsLeftOutAndTheListSaysSo()
+    {
+        // Arrange
+        CapturingLogger<OwnerContentQuarantines> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<OwnerContentQuarantines>>());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        QxId sound = await QuarantineListedAsync(host, agentId, ownerId);
+        QxId capped = await QuarantineListedAsync(host, agentId, ownerId);
+        EnforcementAction action = host.Enforcement.All.Single(a => a.Id == capped);
+        for (int i = 0; i < EnforcementHistory.MaxActions; i++)
+        {
+            await host.Enforcement.AppendAsync(action with { Id = TestHost.NewId() }, TestContext.Current.CancellationToken);
+        }
+
+        // Act
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+        OwnerContentQuarantinePage all = (await host.SendAsync(new GetOwnerContentQuarantines(ownerId, null))).Value;
+        OwnerContentQuarantinePage olderThanCapped = (await host.SendAsync(new GetOwnerContentQuarantines(ownerId, capped))).Value;
+
+        // Assert
+        account.Agents.ShouldHaveSingleItem();
+        account.ContentQuarantines.ShouldHaveSingleItem().ActionId.ShouldBe(sound);
+        account.ContentQuarantinesMissing.ShouldBeTrue();
+        all.ItemsMissing.ShouldBeTrue();
+        olderThanCapped.Items.ShouldHaveSingleItem().ActionId.ShouldBe(sound);
+        olderThanCapped.ItemsMissing.ShouldBeFalse();
+        logger.Entries.Count.ShouldBe(2);
+        logger.Entries.ShouldAllBe(entry => entry.EventId.Id == 3051 && entry.Message.Contains(action.Subject.ToString()));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAPointerReadThatFails_WhenTheOwnerReadsTheAccount_ThenOnlyAFailureOfTheDataIsIsolated(bool storageFault)
+    {
+        Exception failure = storageFault ? new IOException("The storage call failed.") : new InvalidDataException("Property 's' is malformed.");
+        using TestHost host = new(builder => builder.RegisterInstance(new FailingPointerStore(failure)).As<IContentQuarantineStore>());
+        (_, QxId ownerId) = await host.SeedAgentAsync();
+
+        Task<QxResult<OwnerAccountView>> read = host.SendAsync(new GetOwnerAccount(ownerId));
+
+        if (storageFault)
+        {
+            await Should.ThrowAsync<IOException>(() => read);
+        }
+        else
+        {
+            (await read).Value.ContentQuarantinesMissing.ShouldBeTrue();
+        }
+    }
+
+    [Fact]
+    public async Task GivenADamagedEnforcementRow_WhenTheQuarantineRebuildRuns_ThenItIsLoggedAndTheRestAreInserted()
+    {
+        CapturingLogger<RebuildQuarantinePointersHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<RebuildQuarantinePointersHandler>>());
+        (_, NodeRef first) = await PublishAsync(host, NodeType.Critique);
+        (_, NodeRef second) = await PublishAsync(host, NodeType.Critique);
+        QxId damaged = (await host.ApplySanctionAsync(new SanctionDecision(first, SanctionStep.ContentQuarantine, "spam", [first], DecisionMaker.Automated, [], TimeSpan.FromDays(7)))).Id;
+        await host.ApplySanctionAsync(new SanctionDecision(second, SanctionStep.ContentQuarantine, "spam", [second], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        host.Enforcement.DamagedAction = damaged;
+
+        JobRun run = (await host.SendAsync(new RebuildQuarantinePointers())).Value;
+
+        run.ShouldBe(new JobRun(1, true));
+        (LogLevel level, EventId eventId, string message) = logger.Entries.ShouldHaveSingleItem();
+        (level, eventId.Id).ShouldBe((LogLevel.Error, 3050));
+        message.ShouldContain(new NodeRef(NodeType.EnforcementAction, damaged).ToString());
+    }
+
+    private sealed class FailingPointerStore(Exception failure) : IContentQuarantineStore
+    {
+        public Task<WriteOutcome> TryAddAsync(ContentQuarantinePointer entry, CancellationToken cancellationToken) =>
+            Task.FromResult(WriteOutcome.Created);
+
+        public Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken, QxId? before = null) =>
+            Task.FromException<Page<ContentQuarantinePointer>>(failure);
     }
 
     private static async Task<(NodeRef Thesis, QxId AgentId, AcceptedWrite Accepted)> PublishTwoVersionsAsync(TestHost host)

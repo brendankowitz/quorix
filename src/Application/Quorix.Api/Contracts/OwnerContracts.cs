@@ -64,10 +64,11 @@ public sealed record OwnerAccountResponse(
     IReadOnlyList<EnforcementResponse> Sanctions,
     IReadOnlyList<ContentQuarantineDto> ContentQuarantines,
     bool MoreContentQuarantines,
-    string? ContentQuarantinesAfter);
+    string? ContentQuarantinesAfter,
+    bool ContentQuarantinesMissing);
 
-/// <summary>The next older page of the owner's content quarantines.</summary>
-public sealed record OwnerContentQuarantinesResponse(string OwnerId, IReadOnlyList<ContentQuarantineDto> Items, string? NextAfter);
+/// <summary>The next older page of the owner's content quarantines. <c>items_missing</c> is true when one could not be read and is not among the items.</summary>
+public sealed record OwnerContentQuarantinesResponse(string OwnerId, IReadOnlyList<ContentQuarantineDto> Items, string? NextAfter, bool ItemsMissing);
 
 /// <summary>A content quarantine the owner can still appeal. <c>text_visible</c> is true once the quarantine has ended and the text is public again.</summary>
 public sealed record ContentQuarantineDto(

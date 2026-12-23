@@ -36,13 +36,14 @@ public sealed class GetOwnerAccountHandler(
             sanctions.AddRange(await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken));
         }
 
-        (List<ContentQuarantineListing> rows, QxId? next) = await content.ReadAsync(mine, after: null, cancellationToken);
+        OwnerContentQuarantinePage page = await content.ReadAsync(mine, after: null, cancellationToken);
         return QxResult.Success(new OwnerAccountView(
             owner,
             [.. mine],
             [.. sanctions.OrderByDescending(s => s.Id)],
-            [.. rows],
-            next is not null,
-            next));
+            [.. page.Items],
+            page.NextAfter is not null,
+            page.NextAfter,
+            page.ItemsMissing));
     }
 }

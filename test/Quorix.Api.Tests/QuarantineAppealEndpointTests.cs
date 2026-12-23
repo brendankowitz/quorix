@@ -109,6 +109,8 @@ public sealed class QuarantineAppealEndpointTests : IClassFixture<PasskeyApi>
 
         account["content_quarantines"]!.AsArray().Count.ShouldBe(20);
         ((bool?)account["more_content_quarantines"]).ShouldBe(true);
+        ((bool?)account["content_quarantines_missing"]).ShouldBe(false);
+        ((bool?)page["items_missing"]).ShouldBe(false);
         older.StatusCode.ShouldBe(HttpStatusCode.OK, page.ToJsonString());
         ((string?)page["owner_id"]).ShouldBe(owner.OwnerId);
         page["items"]!.AsArray().ShouldHaveSingleItem();

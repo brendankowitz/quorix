@@ -150,7 +150,8 @@ internal static class OwnerAccountEndpoints
                 q.Appeal.ToString(),
                 q.TextVisible))],
             view.MoreContentQuarantines,
-            view.ContentQuarantinesAfter is { } after ? new NodeRef(NodeType.EnforcementAction, after).ToString() : null));
+            view.ContentQuarantinesAfter is { } after ? new NodeRef(NodeType.EnforcementAction, after).ToString() : null,
+            view.ContentQuarantinesMissing));
     }
 
     private static async Task<IResult> ContentQuarantinesAsync(string? after, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
@@ -183,7 +184,8 @@ internal static class OwnerAccountEndpoints
                 q.EndsAt,
                 q.Appeal.ToString(),
                 q.TextVisible))],
-            page.Value.NextAfter is { } next ? new NodeRef(NodeType.EnforcementAction, next).ToString() : null));
+            page.Value.NextAfter is { } next ? new NodeRef(NodeType.EnforcementAction, next).ToString() : null,
+            page.Value.ItemsMissing));
     }
 
     private static async Task<IResult> SignOutEverywhereAsync(OwnerSessions sessions, HttpContext context, CancellationToken cancellationToken)

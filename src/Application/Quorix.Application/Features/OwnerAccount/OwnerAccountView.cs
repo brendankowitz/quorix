@@ -14,10 +14,12 @@ namespace Quorix.Application.Features.OwnerAccount;
 /// <param name="ContentQuarantines">Content quarantines from the last 30 days, including ones already appealed, newest first, at most <see cref="GetOwnerAccountHandler.MaxContentQuarantines"/>.</param>
 /// <param name="MoreContentQuarantines">True when further content quarantines in that window were left off the list.</param>
 /// <param name="ContentQuarantinesAfter">The last action ID of this page when a further page remains; otherwise null.</param>
+/// <param name="ContentQuarantinesMissing">True when a content quarantine could not be read and is not on the list.</param>
 public sealed record OwnerAccountView(
     Owner Owner,
     ImmutableArray<Agent> Agents,
     ImmutableArray<EnforcementAction> Sanctions,
     ImmutableArray<ContentQuarantineListing> ContentQuarantines,
     bool MoreContentQuarantines,
-    QxId? ContentQuarantinesAfter);
+    QxId? ContentQuarantinesAfter,
+    bool ContentQuarantinesMissing);
