@@ -67,7 +67,7 @@ public sealed partial class GetStrategyViewHandler(
 
     private readonly HashSet<QxId> _agents = [];
     private NodeRef _page;
-    private bool _pageWithheld;
+    private PublicAuthor? _pageAuthor;
     private int _reasonsRead;
 
     public async Task<QxResult<StrategyView>> HandleAsync(GetStrategyView request, CancellationToken cancellationToken)
@@ -81,7 +81,7 @@ public sealed partial class GetStrategyViewHandler(
 
         Strategy latest = shown.Strategy;
         _page = node;
-        _pageWithheld = shown.Withheld;
+        _pageAuthor = shown.Author;
         _agents.Clear();
         _reasonsRead = 0;
         _agents.Add(latest.AgentId);
@@ -205,7 +205,7 @@ public sealed partial class GetStrategyViewHandler(
             return Reason.Hidden;
         }
 
-        bool withheld = await visibility.IsWithheldAsync(named, author, cancellationToken);
+        bool withheld = await critiqueTargets.IsWithheldAsync(named, author, cancellationToken);
         CritiqueTarget? target = null;
         await TryAsync(critique.Target.ToString(), async () => target = await TargetAsync(critique.Target, cancellationToken));
         CritiqueTarget? parents = null;
@@ -236,7 +236,7 @@ public sealed partial class GetStrategyViewHandler(
     {
         if (target == _page)
         {
-            return _pageWithheld ? CritiqueTarget.Withheld : CritiqueTarget.Shown;
+            return await critiqueTargets.IsWithheldAsync(target, _pageAuthor!, cancellationToken) ? CritiqueTarget.Withheld : CritiqueTarget.Shown;
         }
 
         if (target.Type is not (NodeType.Strategy or NodeType.Thesis or NodeType.Learning))

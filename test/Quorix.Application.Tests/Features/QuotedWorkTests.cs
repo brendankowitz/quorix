@@ -272,6 +272,7 @@ public sealed class QuotedWorkTests
         digest.ShouldNotContain(orphan.ToString());
         digest.ShouldContain(thread.Reply.ToString());
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3115);
+        (await host.SendAsync(new GetThesisView(thread.Thesis.ToString()))).Value.CritiquesLimited.ShouldBeTrue();
         logger.Exceptions.ShouldBeEmpty();
     }
 
