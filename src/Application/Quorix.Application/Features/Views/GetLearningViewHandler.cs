@@ -171,7 +171,7 @@ public sealed class GetLearningViewHandler(
             .. shown.Select(e => new RetrospectiveExcerpt(
                 new NodeRef(NodeType.Retrospective, e.Retrospective.Id).ToString(),
                 ViewNames.Agent(e.Author, e.Quarantined),
-                directory.Find(e.Retrospective.Instrument) is null ? e.Retrospective.Instrument.ToString() : directory.PageSymbol(e.Retrospective.Instrument),
+                directory.PageSymbol(e.Retrospective.Instrument),
                 e.Body,
                 ThesisFacts.Date(e.Retrospective.PublishedAt))),
         ]);

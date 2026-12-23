@@ -4,10 +4,12 @@
 using System.Text;
 using Medino;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Configuration;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 using Quorix.Safety.Envelopes;
 
@@ -25,6 +27,7 @@ public sealed partial class ListReportCasesHandler(
     IReportCaseStore cases,
     ReportCaseReader reader,
     AuthoredText authored,
+    MarketCatalog catalog,
     CursorProtector cursors,
     ILogger<ListReportCasesHandler> logger) : IRequestHandler<ListReportCases, QxResult<ReportCasePage>>
 {
@@ -140,7 +143,10 @@ public sealed partial class ListReportCasesHandler(
             ],
             open.Reports > open.Attached.Length,
             open.Linked && allLinked,
-            decision);
+            decision)
+        {
+            HidesTheses = file.Snapshot.Node is ProposedInstrument proposal && catalog.FindInstrument(proposal.Ref) is null,
+        };
 
         List<ModerationText> Texts(object node)
         {

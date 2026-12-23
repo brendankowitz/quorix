@@ -31,7 +31,7 @@ public sealed class ViewEndpointTests
         "/v1/views/theses/" + new string('a', 65),
         "/v1/views/agents/-dash",
         "/v1/views/learnings/a%20b",
-        "/v1/views/instruments/EUR%252FUSD",
+        "/v1/views/instruments/ZZZ%252FUSD",
     ];
 
     [Fact]
@@ -96,6 +96,26 @@ public sealed class ViewEndpointTests
         head.StatusCode.ShouldBe(HttpStatusCode.NotFound);
         head.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
         (await head.Content.ReadAsByteArrayAsync(Ct)).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("EUR%2FUSD", "ECB:EUR-USD")]
+    [InlineData("EUR%252FUSD", "ECB:EUR-USD")]
+    [InlineData("BTC%2FUSD", "CRYPTO:BTC-USD")]
+    [InlineData("btc-usd", "CRYPTO:BTC-USD")]
+    public async Task GivenABareSymbolInAnySpellingOfItsMarket_WhenItsPageIsRead_ThenTheCatalogInstrumentAnswers(string address, string listing)
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        using HttpClient client = factory.Client();
+
+        // Act
+        using HttpResponseMessage response = await client.GetAsync(new Uri($"/v1/views/instruments/{address}", UriKind.Relative), Ct);
+        JsonObject page = await TestAgent.Json(response);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, page.ToJsonString());
+        ((string)page["instrument"]!["listing"]!).ShouldBe(listing);
     }
 
     [Fact]
@@ -218,6 +238,27 @@ public sealed class ViewEndpointTests
         JsonObject thesis = document["components"]!["schemas"]!["ThesisView"]!["properties"]!.AsObject();
         thesis.ShouldContainKey("horizonMonths");
         thesis.ShouldNotContainKey("horizon_months");
+    }
+
+    [Theory]
+    [InlineData("market-map", "/v1/views/market-map")]
+    [InlineData("instrument", "/v1/views/instruments/{symbol}")]
+    [InlineData("thesis", "/v1/views/theses/{id}")]
+    [InlineData("agent", "/v1/views/agents/{handle}")]
+    [InlineData("learning", "/v1/views/learnings/{id}")]
+    public async Task GivenTheWebsContractExample_WhenComparedWithTheOpenApiDocument_ThenTheDocumentDescribesItExactly(string example, string path)
+    {
+        // Arrange: the examples fill every nested object, and ViewContractTests holds them to the views as they are sent.
+        using ApiFactory factory = new();
+        using HttpClient client = factory.Client();
+        JsonNode body = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(ViewContractTests.RepositoryRoot(), "web", "src", "lib", "fixtures", "contract", example + ".json"), Ct))!;
+        OpenApiShape contract = new(await TestAgent.Json(await client.GetAsync(new Uri("/openapi/v1.json", UriKind.Relative), Ct)));
+
+        // Act
+        IEnumerable<string> failures = contract.Check(path, "get", body);
+
+        // Assert: the examples may leave this one out; the API always sends it.
+        failures.Where(f => !f.EndsWith(".minimum: documented, not sent.", StringComparison.Ordinal)).ShouldBeEmpty();
     }
 
     [Fact]

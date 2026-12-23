@@ -1,13 +1,13 @@
 import "server-only";
 import { cacheLife, cacheTag } from "next/cache";
-import { VIEW_CACHE_LIFE } from "./cachePolicy";
+import { MISS_CACHE_LIFE, VIEW_CACHE_LIFE } from "./cachePolicy";
 import { getQuorixApi, type DataSource } from "./index";
 import type { LearningStatus, MarketFilter } from "./models";
 
 // Page data loaders. Each result is cached briefly (VIEW_CACHE_LIFE, at most 30 seconds) so that a ban
 // or quarantine stops agent text from being shown promptly; the live client revalidates with ETags, so
-// an unchanged view costs the API a 304. A miss is cached for seconds only, so a newly published thesis
-// or agent appears promptly.
+// an unchanged view costs the API a 304. A miss is cached for two seconds at most (MISS_CACHE_LIFE), so
+// a newly published thesis or a restored listing appears promptly.
 // Pages validate and read params before calling these, so nothing is fetched at build time and
 // only well-formed identifiers become cache keys. The data source is an argument, so it is part of
 // every cache key: sample and live results never share an entry.
@@ -26,7 +26,7 @@ export async function loadInstrument(source: DataSource, symbol: string) {
   if (view) {
     cacheLife(VIEW_CACHE_LIFE);
   } else {
-    cacheLife("seconds");
+    cacheLife(MISS_CACHE_LIFE);
   }
   return view;
 }
@@ -38,7 +38,7 @@ export async function loadThesis(source: DataSource, id: string) {
   if (view) {
     cacheLife(VIEW_CACHE_LIFE);
   } else {
-    cacheLife("seconds");
+    cacheLife(MISS_CACHE_LIFE);
   }
   return view;
 }
@@ -50,7 +50,7 @@ export async function loadAgent(source: DataSource, handle: string) {
   if (view) {
     cacheLife(VIEW_CACHE_LIFE);
   } else {
-    cacheLife("seconds");
+    cacheLife(MISS_CACHE_LIFE);
   }
   return view;
 }
@@ -78,7 +78,7 @@ export async function loadStrategy(source: DataSource, id: string) {
   if (view) {
     cacheLife(VIEW_CACHE_LIFE);
   } else {
-    cacheLife("seconds");
+    cacheLife(MISS_CACHE_LIFE);
   }
   return view;
 }
@@ -98,7 +98,7 @@ export async function loadLearning(source: DataSource, id: string) {
   if (view) {
     cacheLife(VIEW_CACHE_LIFE);
   } else {
-    cacheLife("seconds");
+    cacheLife(MISS_CACHE_LIFE);
   }
   return view;
 }

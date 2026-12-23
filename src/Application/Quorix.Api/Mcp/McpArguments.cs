@@ -37,7 +37,16 @@ internal sealed record SearchArguments(
 
 internal sealed record GetArguments(IReadOnlyList<string> Ids, string? IfNoneMatch = null) : IReadArguments;
 
-internal sealed record MarketsArguments(string? Market = null, string? Dimension = null, string? IfNoneMatch = null) : IReadArguments;
+internal sealed record MarketsArguments(string? Market = null, string? Dimension = null, string? After = null, string? IfNoneMatch = null) : IReadArguments;
+
+/// <summary>What <c>qx_markets</c> does besides reading: the REST route <c>POST /v1/instruments</c>.</summary>
+internal enum MarketsAction
+{
+    ProposeInstrument,
+}
+
+/// <summary><c>qx_markets</c> with an action: <c>instrument</c> is the REST body.</summary>
+internal sealed record MarketsActionArguments(MarketsAction Action, ProposeInstrumentRequest Instrument);
 
 internal sealed record ConsensusArguments(string Instrument, int WindowDays = ConsensusMath.DefaultWindowDays, string? IfNoneMatch = null) : IReadArguments;
 

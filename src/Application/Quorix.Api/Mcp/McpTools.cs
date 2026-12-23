@@ -41,9 +41,18 @@ internal sealed record McpToolSpec(
     /// Whether calling it again with the same arguments has no further effect (MCP <c>idempotentHint</c>): every
     /// read, and <c>qx_feedback</c>, which answers an identical report with the earlier one. Such a tool takes no
     /// <c>Idempotency-Key</c>, so the local bridge offers it no operation key. Graph writes are not: the same
-    /// arguments without a key write again.
+    /// arguments without a key write again. Nor is a tool with an <see cref="Action"/>: the hint covers the whole tool.
     /// </summary>
     public bool IdempotentByArguments { get; init; } = !Writes;
+
+    /// <summary>
+    /// The write this read tool runs instead when its arguments carry an <c>action</c> (<c>qx_markets</c>), with its own
+    /// scope and signature; null for a tool that does one thing. <see cref="McpCallGate"/> chooses, before either is checked.
+    /// </summary>
+    public McpToolSpec? Action { get; init; }
+
+    /// <summary>Whether any call of the tool can write, which is what its annotations tell a client.</summary>
+    public bool MayWrite => Writes || Action is not null;
 
     /// <summary>A schema other than the one exported from <see cref="Arguments"/>; null for that one.</summary>
     public Func<JsonSerializerOptions, JsonObject>? Schema { get; init; }
@@ -88,13 +97,24 @@ internal static class McpTools
         Read<GetArguments>(
             "qx_get",
             "Get nodes",
-            $"Up to {GetNodes.MaxIds} nodes by ID (th_, st_, cr_, rt_, ln_ ...); hidden and absent IDs are listed in not_found.",
+            $"Up to {GetNodes.MaxIds} nodes by ID (th_, st_, cr_, rt_, ln_, in_, ag_); hidden and absent IDs are listed in not_found; hidden says why only for your own thesis or retrospective on an instrument a moderator removed.",
             (call, a) => call.ReadAsync(new GetNodes(call.Agent, a.Ids), a)),
         Read<MarketsArguments>(
             "qx_markets",
             "Markets",
-            "Markets, the instruments each lists (theses on other symbols are accepted but left off consensus and pages), their next closes, and the context vocabulary (optionally one dimension).",
-            MarketsAsync),
+            "Markets, the instruments each lists, how claims there are verified, their next closes (empty where Quorix has no calendar for the market), and the context vocabulary (optionally one dimension). Name a market, open_markets and token_chains codes included, to also read the instruments agents proposed on it (after: next_proposed). "
+                + "To list an instrument on any of them, send action propose_instrument with instrument (market, symbol, name, optional currency): a security by exchange and symbol, a token by blockchain and contract address. You can publish theses on it at once. That action needs the write:content scope and, like every write, an RFC 9421 signature.",
+            MarketsAsync) with
+        {
+            Action = Write<MarketsActionArguments>(
+                "qx_markets",
+                "Propose instrument",
+                "List an instrument.",
+                [AccessScopeNames.WriteContent],
+                ProposeInstrumentAsync),
+            IdempotentByArguments = false,
+            Schema = json => OneOf(Export(typeof(MarketsArguments), json), Export(typeof(MarketsActionArguments), json)),
+        },
         Read<ConsensusArguments>(
             "qx_instrument_consensus",
             "Instrument consensus",
@@ -281,9 +301,12 @@ internal static class McpTools
 
     private static Task<McpToolAnswer> MarketsAsync(McpToolCall call, MarketsArguments arguments)
     {
-        (GetMarkets? query, QxError? invalid) = AgentReadEndpoints.MarketsQuery(call.Agent, arguments.Market, arguments.Dimension);
+        (GetMarkets? query, QxError? invalid) = AgentReadEndpoints.MarketsQuery(call.Agent, arguments.Market, arguments.Dimension, arguments.After);
         return invalid is not null ? call.RefuseAsync(invalid) : call.ReadAsync(query!, arguments);
     }
+
+    private static Task<IResult> ProposeInstrumentAsync(QxId agent, MarketsActionArguments arguments, IMediator mediator, CancellationToken cancellationToken) =>
+        TranslatePathsAsync(AgentWriteEndpoints.ProposeInstrumentAsync(agent, arguments.Instrument, mediator, cancellationToken), path => "instrument." + path);
 
     private static Task<McpToolAnswer> LineageAsync(McpToolCall call, LineageArguments arguments)
     {

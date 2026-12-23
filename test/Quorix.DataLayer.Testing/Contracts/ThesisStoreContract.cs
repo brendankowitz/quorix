@@ -208,11 +208,15 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         listed.Select(t => t.Id).ShouldBe(theses.Select(t => t.Id).Reverse());
     }
 
-    [Fact]
-    public async Task GivenThesesOnAnInstrumentWithASlashInItsSymbol_WhenListedByInstrument_ThenOnlyThoseComeBackNewestFirst()
+    [Theory]
+    [InlineData("FX", "/USD")]
+    [InlineData("NSE", "&M-AUTO")]
+    [InlineData("NYSE", ".B")]
+    public async Task GivenThesesOnAnInstrumentWithASeparatorInItsSymbol_WhenListedByInstrument_ThenOnlyThoseComeBackNewestFirst(string market, string ending)
     {
         // Arrange
-        InstrumentRef instrument = InstrumentRef.Create(Samples.NewMarket(), "BTC/USD");
+        InstrumentRef instrument = InstrumentRef.Create(market, "Q" + Samples.Unique(8).ToUpperInvariant() + ending);
+        instrument.Symbol.ShouldEndWith(ending);
         Thesis older = Samples.Thesis(instrument: instrument);
         Thesis newer = Samples.Thesis(instrument: instrument);
         await Store.PublishAsync(older, Samples.Hash("a"), Ct);
