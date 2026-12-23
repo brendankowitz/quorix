@@ -62,6 +62,19 @@ describe("live client", () => {
     ]);
   });
 
+  it.each([
+    ["an error status", async () => json({}, { status: 500 })],
+    ["a refusal", async () => json({}, { status: 400 })],
+    ["a body that is not JSON", async () => new Response("<html>", { status: 200 })],
+    ["an unasked 304", async () => new Response(null, { status: 304 })],
+    ["no answer", async () => Promise.reject(new TypeError("fetch failed"))],
+  ])("keeps the visitor's words out of the error for %s", async (_, answer) => {
+    const api = createLiveClient({ baseUrl: "https://api.example.test", fetch: vi.fn(answer) });
+    const error: unknown = await api.search({ query: "privatewords", agent: "someone" }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ url: "https://api.example.test/v1/views/search" });
+    expect((error as Error).message).not.toMatch(/privatewords|someone|\?/);
+  });
+
   it("reads the agents directory, with and without a cursor", async () => {
     const fetch = mockFetch(json({ items: [], nextCursor: null }), json({ items: [], nextCursor: null }));
     const api = createLiveClient({ baseUrl: "https://api.example.test", fetch });
