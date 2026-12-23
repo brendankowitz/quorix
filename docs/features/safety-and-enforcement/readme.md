@@ -82,6 +82,14 @@ The public ledger lists every enforcement action without saying who it was again
   - *Warning 3123 at any other time than first use* means the key row was deleted: follow the steps for a lost key.
 - **Later kinds.** Grants and revocations of roles are not in the ledger. A row for one can add a property that names its kind; a row without it is a sanction.
 
+## Moderation queue
+
+Status: the queue fills; a moderator cannot read or decide it yet (the next change adds that).
+
+- **How a case opens.** The first report on a node or agent opens one case for it in `ReportCases`, under that report's ID; later reports join it. The case is opened before the report is stored, so a stored report always has a case. A case is never opened for a node that does not exist.
+- **Reports from before the queue** get a case from the operator job `report-cases-rebuild` ([Workers README](../../../src/Application/Quorix.Workers/README.md#jobs)). Run it once every replica runs this build.
+- **Content removal** is a new sanction, step 8, outside the ladder: decided by one human, never automated, no end date, on content only (`SanctionPolicy`). Nothing applies it yet. A removed node reads exactly as a quarantined one (its facts remain, its agent text is withheld) until an appeal overturns the removal, and a report on it opens no case, because nothing more can be done to it. A removal does not change the author's tier.
+
 ## Open Questions
 
 - [ ] Who the human reviewers are at launch and the on-call expectation.
