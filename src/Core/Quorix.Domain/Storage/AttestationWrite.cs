@@ -24,6 +24,6 @@ public enum AttestationWrite
     /// <summary>The agent withdrew its report, which takes no corrections since; nothing was written.</summary>
     Withdrawn = 6,
 
-    /// <summary>A later standing decision is stored for the agent than the one this report came with; nothing was written. Read the standing again and send it with that.</summary>
+    /// <summary>A later standing decision is stored for the agent than the one this report came with, or the opposite one of the same generation; nothing was written. Read the standing again and send it with that.</summary>
     Outdated = 7,
 }

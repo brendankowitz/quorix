@@ -41,7 +41,7 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
                 return Task.FromResult(AttestationWrite.Closed);
             }
 
-            if (_db.AttesterStates.GetValueOrDefault(key)?.Generation > generation)
+            if (_db.AttesterStates.GetValueOrDefault(key)?.Overrules(counted, generation) == true)
             {
                 return Task.FromResult(AttestationWrite.Outdated);
             }

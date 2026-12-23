@@ -26,6 +26,13 @@ public sealed record AttesterState(QxId? OwnerId, AttestationStance? Stance, boo
     public AttesterState Decide(bool counted, long generation) =>
         generation > Generation ? this with { Counted = counted, Generation = generation } : this;
 
+    /// <summary>
+    /// Whether this decision stands against another one: it is later, or it is the opposite one of the same generation.
+    /// Two owners of one agent can have standings of the same generation that differ.
+    /// </summary>
+    public bool Overrules(bool counted, long generation) =>
+        Generation > generation || (Generation == generation && Counted != counted);
+
     /// <summary>The side an owner counts on with these numbers of agents on each side; null when it has none in force or they disagree.</summary>
     public static AttestationStance? SideOf(int confirming, int disputing) => (confirming, disputing) switch
     {
