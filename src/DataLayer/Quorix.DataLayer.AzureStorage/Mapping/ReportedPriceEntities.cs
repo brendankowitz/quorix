@@ -46,15 +46,15 @@ internal static class ReportedPriceEntities
                 : throw Values.Malformed(e, "c, sk or key");
     }
 
-    /// <summary>The row that names the agent's one report row (<c>r</c>) and its trade date (<c>d</c>).</summary>
+    /// <summary>The row that names the agent's one report row (<c>r</c>).</summary>
     public static TableEntity Reporter(ReportedPrice r) =>
         new(StorageKeys.InstrumentPartition(r.Instrument), StorageKeys.PriceReporterRow(r.AgentId))
         {
             ["r"] = StorageKeys.ReportedPriceRow(r.TradeDate, r.ReportedAt, r.AgentId),
-            ["d"] = r.TradeDate.DayNumber,
         };
 
-    public static (string Row, DateOnly TradeDate) ToReporter(TableEntity e) => (Values.String(e, "r"), Date(e));
+    public static string ToReporter(TableEntity e) =>
+        Values.String(e, "r") is var row && StorageKeys.IsReportedPriceRowOf(row, e.RowKey) ? row : throw Values.Malformed(e, "r");
 
     private static DateOnly Date(TableEntity e) =>
         Values.Int(e, "d") is >= 0 and var day && day <= DateOnly.MaxValue.DayNumber ? DateOnly.FromDayNumber(day) : throw Values.Malformed(e, "d");

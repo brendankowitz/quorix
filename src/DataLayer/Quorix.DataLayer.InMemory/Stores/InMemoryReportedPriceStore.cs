@@ -16,7 +16,8 @@ public sealed class InMemoryReportedPriceStore(InMemoryDatabase database) : IRep
         ArgumentNullException.ThrowIfNull(report);
         lock (_db.Gate)
         {
-            if (_db.ReportedPrices.TryGetValue((report.Instrument, report.AgentId), out ReportedPrice? last) && last.TradeDate > report.TradeDate)
+            if (_db.ReportedPrices.TryGetValue((report.Instrument, report.AgentId), out ReportedPrice? last)
+                && (last.TradeDate, last.ReportedAt).CompareTo((report.TradeDate, report.ReportedAt)) > 0)
             {
                 return Task.FromResult(false);
             }

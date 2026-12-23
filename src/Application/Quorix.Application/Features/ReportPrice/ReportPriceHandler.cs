@@ -40,7 +40,7 @@ public sealed class ReportPriceHandler(
             request.Instrument, request.TradeDate, request.Close, currency, request.SourceKind, request.SourceRef, request.AgentId, ownerId, now);
         return await reports.TryPutAsync(report, cancellationToken)
             ? QxResult.Success(report)
-            : QxResult.Failure<ReportedPrice>(QxError.Conflict("You already reported a close for a later trade date on this instrument; only your latest is kept."));
+            : QxResult.Failure<ReportedPrice>(QxError.Conflict("You already reported a close for a later trade date on this instrument, or a newer one for this date; only your latest is kept."));
     }
 
     private async Task<QxError?> RefusalAsync(ReportPrice request, string currency, DateTimeOffset now, CancellationToken cancellationToken)

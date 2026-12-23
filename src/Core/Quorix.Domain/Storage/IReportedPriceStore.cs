@@ -14,7 +14,7 @@ public interface IReportedPriceStore
 {
     /// <summary>
     /// Stores <paramref name="report"/> in place of the agent's last one on the instrument. False, with nothing changed,
-    /// when that one is for a later trade date. A stored report that cannot be read is replaced.
+    /// when that one is for a later trade date, or for the same date and reported later. A stored report that cannot be read is replaced.
     /// </summary>
     Task<bool> TryPutAsync(ReportedPrice report, CancellationToken cancellationToken);
 

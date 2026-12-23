@@ -35,16 +35,18 @@ public sealed class AzureReportedPriceStore(StorageTables tables) : IReportedPri
             else
             {
                 actions.Add(new(TableTransactionActionType.UpdateReplace, reporter, stored.ETag));
-                if (Values.TryRead(stored, ReportedPriceEntities.ToReporter, out (string Row, DateOnly TradeDate) last))
+                foreach (TableEntity last in await LastAsync(stored, cancellationToken))
                 {
-                    if (last.TradeDate > report.TradeDate)
+                    // One agent's keys differ in trade date and time only, and the newest sorts first.
+                    int order = string.CompareOrdinal(last.RowKey, row.RowKey);
+                    if (order < 0)
                     {
                         return false;
                     }
 
-                    if (last.Row != row.RowKey && await _tables.ReportedPrices.GetAsync(row.PartitionKey, last.Row, cancellationToken) is { } replaced)
+                    if (order > 0)
                     {
-                        actions.Add(new(TableTransactionActionType.Delete, replaced, replaced.ETag));
+                        actions.Add(new(TableTransactionActionType.Delete, last, last.ETag));
                     }
                 }
             }
@@ -56,6 +58,19 @@ public sealed class AzureReportedPriceStore(StorageTables tables) : IReportedPri
         }
 
         throw new InvalidOperationException($"A price report on {report.Instrument} lost {MaxAttempts} races in a row.");
+    }
+
+    // The agent's stored report. When its own row does not name one, every row of the agent is looked up by its key.
+    private async Task<IReadOnlyList<TableEntity>> LastAsync(TableEntity reporter, CancellationToken cancellationToken)
+    {
+        if (Values.TryRead<string>(reporter, ReportedPriceEntities.ToReporter, out string? row))
+        {
+            return await _tables.ReportedPrices.GetAsync(reporter.PartitionKey, row, cancellationToken) is { } last ? [last] : [];
+        }
+
+        List<TableEntity> all = await _tables.ReportedPrices.QueryRangeAsync(
+            reporter.PartitionKey, StorageKeys.ReportedPricePrefix, StorageKeys.PrefixEnd(StorageKeys.ReportedPricePrefix), cancellationToken);
+        return [.. all.Where(r => StorageKeys.IsReportedPriceRowOf(r.RowKey, reporter.RowKey))];
     }
 
     public async Task<IReadOnlyList<StoredReportedPrice>> ListNewestAsync(InstrumentRef instrument, int limit, CancellationToken cancellationToken)

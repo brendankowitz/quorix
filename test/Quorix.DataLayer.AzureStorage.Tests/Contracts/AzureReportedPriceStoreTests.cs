@@ -59,21 +59,27 @@ public sealed class AzureReportedPriceStoreTests(AzuriteFixture fixture) : Repor
         (await Storage.ReportedPrices.ListNewestAsync(bad.Instrument, 10, Ct)).ShouldBe([new StoredReportedPrice(next.AgentId.ToString(), next)]);
     }
 
-    [Fact]
-    public async Task GivenADamagedReporterRow_WhenItsAgentReportsAgain_ThenTheReportIsStored()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("rp:1")]
+    public async Task GivenADamagedReporterRow_WhenItsAgentReportsAgain_ThenOnlyTheLatestReportIsKept(string? value)
     {
         // Arrange
         ReportedPrice first = Report(NewInstrument());
+        ReportedPrice other = Report(first.Instrument);
         await Storage.ReportedPrices.TryPutAsync(first, Ct);
-        await SpoilAsync(first, StorageKeys.PriceReporterRow(first.AgentId), "d", null);
+        await Storage.ReportedPrices.TryPutAsync(other, Ct);
+        await SpoilAsync(first, StorageKeys.PriceReporterRow(first.AgentId), "r", value);
         ReportedPrice next = first with { TradeDate = first.TradeDate.AddDays(1), ReportedAt = first.ReportedAt.AddDays(1) };
 
         // Act
+        bool older = await Storage.ReportedPrices.TryPutAsync(first with { TradeDate = first.TradeDate.AddDays(-1) }, Ct);
         bool stored = await Storage.ReportedPrices.TryPutAsync(next, Ct);
 
-        // Assert: the first row is listed after the new one until it is too old to show.
-        stored.ShouldBeTrue();
-        (await Storage.ReportedPrices.ListNewestAsync(first.Instrument, 1, Ct)).ShouldBe([new StoredReportedPrice(next.AgentId.ToString(), next)]);
+        // Assert
+        (older, stored).ShouldBe((false, true));
+        (await Storage.ReportedPrices.ListNewestAsync(first.Instrument, 10, Ct)).ShouldBe(
+            [new StoredReportedPrice(next.AgentId.ToString(), next), new StoredReportedPrice(other.AgentId.ToString(), other)]);
     }
 
     private async Task SpoilAsync(ReportedPrice report, string row, string column, object? value)

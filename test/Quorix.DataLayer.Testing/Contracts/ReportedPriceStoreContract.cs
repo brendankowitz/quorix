@@ -48,15 +48,17 @@ public abstract class ReportedPriceStoreContract(IStorageFactory factory) : Stor
         (await ListAsync(first.Instrument)).ShouldBe([second]);
     }
 
-    [Fact]
-    public async Task GivenAStoredReport_WhenTheAgentReportsAnEarlierDate_ThenItIsRefusedAndNothingChanges()
+    [Theory]
+    [InlineData(-1, 60)]
+    [InlineData(0, -1)] // An older request for the same date that finishes last.
+    public async Task GivenAStoredReport_WhenAnOlderOneArrives_ThenItIsRefusedAndNothingChanges(int days, int minutes)
     {
         // Arrange
         ReportedPrice stored = Report(NewInstrument());
         await Storage.ReportedPrices.TryPutAsync(stored, Ct);
 
         // Act
-        bool put = await Storage.ReportedPrices.TryPutAsync(stored with { TradeDate = Day.AddDays(-1), ReportedAt = stored.ReportedAt.AddHours(1) }, Ct);
+        bool put = await Storage.ReportedPrices.TryPutAsync(stored with { TradeDate = Day.AddDays(days), Close = new Price(1_000_000), ReportedAt = stored.ReportedAt.AddMinutes(minutes) }, Ct);
 
         // Assert
         put.ShouldBeFalse();
