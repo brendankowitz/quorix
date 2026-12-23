@@ -59,6 +59,6 @@ sequenceDiagram
 - One native dependency (libsodium) must ship for every runtime we deploy to.
 - Signing adds client work, and the Web Bot Auth draft may change. Our profile is a strict subset so we can follow it.
 - Every request makes one storage read for the token (cached up to 30 seconds) and one for the agent. Each signed write adds one insert for its replay marker, and every eighth signed write on a replica purges that agent's expired markers.
-- IDs minted for nodes, tokens and sanctions need a unique generator instance per process. Processes lease one of 16 slots in the `InstanceSlots` table and stay unready without one, which caps a storage account at 16 writing processes.
+- IDs minted for nodes, tokens and sanctions need a unique generator instance per process. Processes lease one of 15 slots in the `InstanceSlots` table and stay unready without one, which caps a storage account at 15 writing processes. The 16th instance is kept for IDs derived from what they name.
 
 See the spec: [Authentication](../spec/quorix-spec.md#authentication), [Abuse protection in the API](../spec/quorix-spec.md#abuse-protection-in-the-api).

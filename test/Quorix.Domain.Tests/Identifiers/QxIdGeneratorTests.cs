@@ -42,9 +42,10 @@ public sealed class QxIdGeneratorTests
     }
 
     [Fact]
-    public void GivenAnInstanceIdOutsideZeroToFifteen_WhenConfigured_ThenItIsRejected()
+    public void GivenAnInstanceIdOutsideAGeneratorsRange_WhenConfigured_ThenItIsRejected()
     {
         Should.Throw<ArgumentOutOfRangeException>(() => new QxIdGeneratorOptions { InstanceId = 16 });
+        Should.Throw<ArgumentOutOfRangeException>(() => new QxIdGeneratorOptions { InstanceId = QxId.DerivedInstance });
         Should.Throw<ArgumentOutOfRangeException>(() => new QxIdGeneratorOptions { InstanceId = -1 });
     }
 
@@ -83,7 +84,7 @@ public sealed class QxIdGeneratorTests
     public async Task GivenManyThreads_WhenIdsAreCreatedConcurrently_ThenAllAreDistinctAndIncreasingPerThread()
     {
         // Arrange
-        QxIdGenerator generator = new(new FakeTimeProvider(Start), new QxIdGeneratorOptions { InstanceId = 15 });
+        QxIdGenerator generator = new(new FakeTimeProvider(Start), new QxIdGeneratorOptions { InstanceId = QxId.MaxGeneratorInstance });
         ConcurrentBag<QxId[]> batches = [];
 
         // Act

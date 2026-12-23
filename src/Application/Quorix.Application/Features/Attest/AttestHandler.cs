@@ -91,7 +91,7 @@ public sealed class AttestHandler(
             return Repeated(request, stored, report);
         }
 
-        if (await CurrencyRefusalAsync(found, report, cancellationToken) is { } refusal)
+        if (await CurrencyRefusalAsync(markets, directory, found.Thesis.Instrument, found.Claim, report, cancellationToken) is { } refusal)
         {
             return Fail(refusal);
         }
@@ -164,7 +164,7 @@ public sealed class AttestHandler(
             return settled;
         }
 
-        if (await CurrencyRefusalAsync(found, report, cancellationToken) is { } refusal)
+        if (await CurrencyRefusalAsync(markets, directory, found.Thesis.Instrument, found.Claim, report, cancellationToken) is { } refusal)
         {
             return Fail(refusal);
         }
@@ -195,12 +195,15 @@ public sealed class AttestHandler(
             : Fail(Contended);
     }
 
-    // By the sources and the catalog as configured now, so only for an entry that is about to be stored.
-    private async Task<QxError?> CurrencyRefusalAsync(LocatedClaim found, AttestedReport report, CancellationToken cancellationToken)
+    /// <summary>
+    /// <see cref="AttestationRules.CurrencyRefusal"/> by the sources and the catalog as configured now, so only for an entry
+    /// that is about to be stored: an attester's here, and a trusted verifier's.
+    /// </summary>
+    internal static async Task<QxError?> CurrencyRefusalAsync(
+        MarketRegistry markets, InstrumentDirectory directory, InstrumentRef instrument, Claim claim, AttestedReport report, CancellationToken cancellationToken)
     {
-        InstrumentRef instrument = found.Thesis.Instrument;
-        DataSource? official = markets.TryGet(instrument.Market, out IMarketResolver? market) ? market.OfficialSourceFor(instrument, found.Claim) : null;
-        return AttestationRules.CurrencyRefusal(found.Claim, report, await directory.QuoteCurrencyAsync(instrument, cancellationToken), official?.Currency);
+        DataSource? official = markets.TryGet(instrument.Market, out IMarketResolver? market) ? market.OfficialSourceFor(instrument, claim) : null;
+        return AttestationRules.CurrencyRefusal(claim, report, await directory.QuoteCurrencyAsync(instrument, cancellationToken), official?.Currency);
     }
 
     // The answer to a correction that is already on file or that the history no longer takes; null when it can be stored.

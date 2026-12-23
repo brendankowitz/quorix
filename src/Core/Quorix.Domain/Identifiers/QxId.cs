@@ -14,7 +14,7 @@ namespace Quorix.Domain.Identifiers;
 /// <para>Bit layout, most significant first:</para>
 /// <list type="bullet">
 /// <item><description>48 bits: milliseconds since the Unix epoch.</description></item>
-/// <item><description>4 bits: the generating instance (0-15), so two instances never produce the same ID in the same millisecond.</description></item>
+/// <item><description>4 bits: the generating instance (0-14; 15 marks a derived ID), so two instances never produce the same ID in the same millisecond.</description></item>
 /// <item><description>12 bits: a per-instance sequence within the millisecond (0-4,095).</description></item>
 /// </list>
 /// <para>
@@ -40,6 +40,15 @@ public readonly struct QxId :
     /// <summary>The largest instance number.</summary>
     public const int MaxInstance = (1 << InstanceBits) - 1;
 
+    /// <summary>The largest instance number a generator may have: one is kept for <see cref="DerivedInstance"/>.</summary>
+    public const int MaxGeneratorInstance = MaxInstance - 1;
+
+    /// <summary>
+    /// The instance of IDs computed from what they name instead of generated, so that a repeat computes the same one. No
+    /// generator has it, so such an ID is never one a generator produces.
+    /// </summary>
+    public const int DerivedInstance = MaxInstance;
+
     /// <summary>The largest sequence number within one millisecond and instance.</summary>
     public const int MaxSequence = (1 << SequenceBits) - 1;
 
@@ -62,7 +71,7 @@ public readonly struct QxId :
     /// <summary>The creation time encoded in the ID.</summary>
     public DateTimeOffset Timestamp => DateTimeOffset.FromUnixTimeMilliseconds(UnixMilliseconds);
 
-    /// <summary>The instance that generated the ID (0-15).</summary>
+    /// <summary>The instance that generated the ID (0-14), or <see cref="DerivedInstance"/>.</summary>
     public int Instance => (int)((_value >> SequenceBits) & MaxInstance);
 
     /// <summary>The sequence part, which orders IDs created by one instance in the same millisecond (0-4,095).</summary>

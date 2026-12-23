@@ -1,7 +1,6 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
-using System.Globalization;
 using Quorix.Application.Features.Moderators;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
@@ -32,47 +31,12 @@ public static class ModeratorJob
     public static SetModerator? Parse(IReadOnlyList<string> arguments)
     {
         ArgumentNullException.ThrowIfNull(arguments);
-        if (arguments.Count != 8)
-        {
-            return null;
-        }
-
-        Dictionary<string, string> values = new(StringComparer.Ordinal);
-        for (int i = 0; i < arguments.Count; i += 2)
-        {
-            if (arguments[i] is not (OwnerFlag or ActionFlag or OperatorFlag or OrderFlag) || !values.TryAdd(arguments[i], arguments[i + 1]))
-            {
-                return null;
-            }
-        }
-
-        return TryParseOwner(values[OwnerFlag], out QxId ownerId)
+        return OperatorArguments.Read(arguments, OwnerFlag, ActionFlag, OperatorFlag, OrderFlag) is { } values
+            && OperatorArguments.TryParseSubject(values[OwnerFlag], NodeType.Owner, out QxId ownerId)
             && values[ActionFlag] is Assign or Revoke
             && AgentClaimRedemption.IsValidOperatorName(values[OperatorFlag])
-            && TryParseOrder(values[OrderFlag], out long order)
+            && OperatorArguments.TryParseOrder(values[OrderFlag], out long order)
                 ? new SetModerator(ownerId, values[ActionFlag] == Assign, values[OperatorFlag], order)
                 : null;
-    }
-
-    // Digits only (no sign, space or separator), at most 18, so it is positive and fits.
-    private static bool TryParseOrder(string value, out long order)
-    {
-        order = 0;
-        return value.Length is > 0 and <= 18
-            && value.All(char.IsAsciiDigit)
-            && long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out order)
-            && order > 0;
-    }
-
-    // The account page shows the ow_ reference; the bare ID names the owner too.
-    private static bool TryParseOwner(string value, out QxId ownerId)
-    {
-        if (NodeRef.TryParse(value, out NodeRef node))
-        {
-            ownerId = node.Id;
-            return node.Type == NodeType.Owner;
-        }
-
-        return QxId.TryParse(value, out ownerId);
     }
 }

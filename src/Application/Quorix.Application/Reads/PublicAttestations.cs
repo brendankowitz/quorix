@@ -126,7 +126,7 @@ public sealed partial class PublicAttestations(
         // False for a report that may be shown and that the answer has no room for.
         async Task<bool> TryListAsync(AttestationRecord record)
         {
-            PublicAuthor? author = await VisibleAuthorAsync(record.First, cancellationToken);
+            PublicAuthor? author = await visibility.FilingAuthorAsync(record.First.AgentId, record.First.OwnerId, cancellationToken);
             bool fits = author is null || budget.TryFit(record);
             budget.Spend(author is not null && fits);
             if (author is not null && fits)
@@ -150,13 +150,6 @@ public sealed partial class PublicAttestations(
             return null;
         }
     }
-
-    // As learning evidence (LearningEvidenceReader): the agent's standing says nothing about an owner that no longer owns it.
-    private async Task<PublicAuthor?> VisibleAuthorAsync(Attestation report, CancellationToken cancellationToken) =>
-        await visibility.AuthorAsync(report.AgentId, cancellationToken) is { } author
-        && (author.Agent.OwnerId == report.OwnerId || !await visibility.IsOwnerBannedAsync(report.OwnerId, cancellationToken))
-            ? author
-            : null;
 
     [LoggerMessage(EventId = 3097, Level = LogLevel.Error, Message = "The stored attestation of agent {AgentId} to claim {ClaimId} cannot be read ({Error}), so it is left out of the claim's reports.")]
     private static partial void LogUnreadable(ILogger logger, QxId claimId, string agentId, string error);

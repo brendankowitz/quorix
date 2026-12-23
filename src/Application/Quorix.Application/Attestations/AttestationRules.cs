@@ -25,7 +25,7 @@ public static class AttestationRules
     /// </summary>
     /// <param name="thesis">The thesis version that asserts the claim.</param>
     /// <param name="claim">The claim.</param>
-    /// <param name="input">The report, its shape already validated (<see cref="Attest.Validate"/>).</param>
+    /// <param name="input">The report, its shape already validated (<see cref="AttestationInput.Validate"/>).</param>
     public static QxResult<AttestedReport> Read(Thesis thesis, Claim claim, AttestationInput input)
     {
         ArgumentNullException.ThrowIfNull(thesis);
@@ -131,10 +131,7 @@ public static class AttestationRules
         }
 
         decimal actual = observed.ToDecimal();
-        decimal size = Math.Abs(actual);
-        decimal tolerance = IsFundamentals(claim)
-            ? Math.Max(size * options.FundamentalsTolerance, FundamentalsMetrics.IsPerShare(claim.Metric) ? options.FundamentalsMinPerShare : options.FundamentalsMinUnits)
-            : (size * options.PriceTolerance) + (claim.Metric is ClaimMetrics.Return or ClaimMetrics.ExcessReturn ? ReturnStep : 0m);
+        decimal tolerance = Tolerance(claim, actual, options);
         if (range is not null && observedAt >= range.From && observedAt <= range.To
             && (actual < range.Low.ToDecimal() - tolerance || actual > range.High.ToDecimal() + tolerance))
         {
@@ -147,6 +144,17 @@ public static class AttestationRules
         static InvalidDataException Lost(string part) => new($"The stored report has lost its {part}.");
     }
 
+    /// <summary>How far from <paramref name="reference"/> a value of the claim's metric may be and still agree with it.</summary>
+    public static decimal Tolerance(Claim claim, decimal reference, AttestationOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        ArgumentNullException.ThrowIfNull(options);
+        decimal size = Math.Abs(reference);
+        return IsFundamentals(claim)
+            ? Math.Max(size * options.FundamentalsTolerance, FundamentalsMetrics.IsPerShare(claim.Metric) ? options.FundamentalsMinPerShare : options.FundamentalsMinUnits)
+            : (size * options.PriceTolerance) + (claim.Metric is ClaimMetrics.Return or ClaimMetrics.ExcessReturn ? ReturnStep : 0m);
+    }
+
     // One step of a return as it is stored. The official one is cut off there and a report may have been rounded, so near zero
     // an accurate report can be this far off, which the relative tolerance alone would not allow. Other metrics are stored exactly.
     private static readonly decimal ReturnStep = new MetricValue(1).ToDecimal();
@@ -157,6 +165,13 @@ public static class AttestationRules
         claim.Metric == ClaimMetrics.Price ? (quoteCurrency.Length > 0 ? quoteCurrency : null)
         : IsFundamentals(claim) ? officialCurrency
         : null;
+
+    /// <summary>True for a claim whose values are prices or amounts of money, so a report on it always names their currency.</summary>
+    public static bool HasCurrency(Claim claim)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        return claim.Metric == ClaimMetrics.Price || IsFundamentals(claim);
+    }
 
     private static bool IsFundamentals(Claim claim) => FundamentalsMetrics.All.Contains(claim.Metric, StringComparer.Ordinal);
 

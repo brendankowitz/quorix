@@ -18,7 +18,7 @@ public sealed record ApiOptions
     public Uri? PublicBaseUrl { get; init; }
 
     /// <summary>
-    /// A fixed ID generator instance (0-15), for a single process such as a test or a tool. When unset,
+    /// A fixed ID generator instance (0-14), for a single process such as a test or a tool. When unset,
     /// a process with storage leases a free slot from the <c>InstanceSlots</c> table and stays unready
     /// (<c>/ready</c> unhealthy) until it holds one; a process without storage holds none, so requests
     /// that would mint an ID get 503. Two running processes must never share a fixed value.
