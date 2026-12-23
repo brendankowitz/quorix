@@ -282,6 +282,27 @@ public sealed class PeerScoresTests
         Leaderboard.IsRanked(score.Interval.Low).ShouldBeFalse();
     }
 
+    // A known limit: a copy is a choice made before the result is known, so it weighs like any other claim of its observation.
+    [Theory]
+    [InlineData(0, 9, false)]
+    [InlineData(9, 0, true)] // takes picking the right side of all thirty in advance
+    [InlineData(9, 9, false)]
+    public void GivenObservationsWithARightAndAWrongClaim_WhenOneSideIsRepeated_ThenItWeighsMoreInsideThemAndAddsNoObservation(int copiesOfRight, int copiesOfWrong, bool ranked)
+    {
+        // Arrange: thirty windows, 80% against 50% on both claims of each.
+        PeerClaim[] claims = [.. Enumerable.Range(0, 30).SelectMany(i => Enumerable.Range(0, 2 + copiesOfRight + copiesOfWrong).Select(n =>
+            Claim(1, (i * 100) + n, (i * 100) + n, 8_000, n <= copiesOfRight, start: i * 40)))];
+
+        // Act
+        AgentPeerScore score = Of(1, Compared(claims));
+
+        // Assert
+        double right = (1.0 + copiesOfRight) / (2 + copiesOfRight + copiesOfWrong);
+        score.Observations.ShouldBe(30);
+        score.Interval!.Score.ShouldBe(100 * ((right * Math.Log(1.6)) + ((1 - right) * Math.Log(0.4))), 1e-6);
+        Leaderboard.IsRanked(score.Interval.Low).ShouldBe(ranked);
+    }
+
     [Fact]
     public void GivenAnAgentInTheMiddleOfOthersWhoDisagree_WhenEveryBetEarnsALittle_ThenItIsNotCertainAndHasNoRank()
     {
