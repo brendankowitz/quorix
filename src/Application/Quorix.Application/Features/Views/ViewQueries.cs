@@ -25,3 +25,6 @@ public sealed record GetAgentView(string Handle) : IRequest<QxResult<AgentView>>
 
 /// <summary>A learning page by its <c>ln_</c> reference.</summary>
 public sealed record GetLearningView(string Id) : IRequest<QxResult<LearningView>>;
+
+/// <summary>A node and its direct neighbours, by a thesis, strategy, learning, critique or retrospective reference.</summary>
+public sealed record GetGraphView(string Node) : IRequest<QxResult<GraphView>>;

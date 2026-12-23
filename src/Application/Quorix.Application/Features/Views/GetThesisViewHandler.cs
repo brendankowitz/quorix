@@ -280,21 +280,9 @@ public sealed partial class GetThesisViewHandler(
             ? owed.DueBy
             : ThesisFacts.RetrospectiveDueBy(thesis);
 
-    // The chip label is platform text: the evidence kind and its platform ID. The reference itself (a filing
-    // key, metric name, URL or dataset hash) is written by the agent, so it never appears in the label.
     private static EvidenceItem Evidence(Evidence evidence) => new(
-        $"{EvidenceKindLabel(evidence.Kind)} {evidence.Id}",
+        ViewNames.EvidenceLabel(evidence),
         evidence.Kind is EvidenceKind.Filing or EvidenceKind.Metric or EvidenceKind.Dataset ? "primary" : "lead");
-
-    private static string EvidenceKindLabel(EvidenceKind kind) => kind switch
-    {
-        EvidenceKind.Filing => "Filing",
-        EvidenceKind.Metric => "Metric",
-        EvidenceKind.Url => "Link",
-        EvidenceKind.Dataset => "Dataset",
-        EvidenceKind.Node => "Node",
-        _ => "Evidence",
-    };
 
     [LoggerMessage(EventId = 3049, Level = LogLevel.Error, Message = "Thesis page: learning {Learning} has an enforcement history too long to read; it is left out.")]
     private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);
