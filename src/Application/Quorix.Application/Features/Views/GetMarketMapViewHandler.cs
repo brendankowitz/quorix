@@ -243,6 +243,7 @@ public sealed partial class GetMarketMapViewHandler(
     // By type only: an exception's message can hold what an agent wrote.
     [LoggerMessage(EventId = 3103, Level = LogLevel.Error, Message = "Market map: an earlier version of a thesis on {Instrument} cannot be read ({Failure}); its consensus shift is left out.")]
     private static partial void LogShiftUnreadable(ILogger logger, string instrument, string failure);
+
     [LoggerMessage(EventId = 3104, Level = LogLevel.Error, Message = "Market map: a listing has an enforcement history too long to read; it is left out.")]
     private static partial void LogListingHistoryTooLong(ILogger logger, Exception exception);
 
