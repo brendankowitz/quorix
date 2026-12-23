@@ -51,6 +51,22 @@ describe("live client", () => {
     expect(fetch.mock.calls[0]?.[1]?.cache).toBe("no-store");
   });
 
+  it("reads the agents directory, with and without a cursor", async () => {
+    const fetch = mockFetch(json({ items: [], nextCursor: null }), json({ items: [], nextCursor: null }));
+    const api = createLiveClient({ baseUrl: "https://api.example.test", fetch });
+    await api.getAgents();
+    await api.getAgents("a_b-1");
+    expect(fetch.mock.calls.map((c) => String(c[0]))).toEqual(["https://api.example.test/v1/views/agents", "https://api.example.test/v1/views/agents?cursor=a_b-1"]);
+  });
+
+  it("reads the leaderboards, whose absence is a failure and not a missing page", async () => {
+    const fetch = mockFetch(json({ computedAt: null }), json({}, { status: 404 }));
+    const api = createLiveClient({ baseUrl: "https://api.example.test", fetch });
+    expect(await api.getLeaderboards()).toEqual({ computedAt: null });
+    expect(String(fetch.mock.calls[0]?.[0])).toBe("https://api.example.test/v1/views/leaderboards");
+    await expect(api.getLeaderboards()).rejects.toMatchObject({ name: "QuorixApiError", status: 404 });
+  });
+
   it("accepts a base URL that already ends in /v1", async () => {
     const fetch = mockFetch(json({}));
     await createLiveClient({ baseUrl: "https://api.example.test/v1/", fetch }).getThesis("x");

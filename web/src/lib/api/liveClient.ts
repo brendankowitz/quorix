@@ -1,6 +1,6 @@
 import type { QuorixApi } from "./client";
 import { QuorixApiError } from "./errors";
-import type { AgentView, InstrumentView, LeaderboardsView, LearningStatus, LearningView, LearningsView, MarketFilter, MarketMapView, ThesisView } from "./models";
+import type { AgentsView, AgentView, InstrumentView, LeaderboardsView, LearningStatus, LearningView, LearningsView, MarketFilter, MarketMapView, ThesisView } from "./models";
 
 export interface LiveClientOptions {
   /** API origin without the `/v1` suffix, for example `https://api.quorix.example`. */
@@ -102,6 +102,7 @@ export function createLiveClient(options: LiveClientOptions): QuorixApi {
     getInstrument: (symbol: string) => getJson<InstrumentView>(`/views/instruments/${segment(symbol)}`, true),
     getThesis: (id: string) => getJson<ThesisView>(`/views/theses/${segment(id)}`, true),
     getAgent: (handle: string) => getJson<AgentView>(`/views/agents/${segment(handle)}`, true),
+    getAgents: (cursor?: string) => getJson<AgentsView>(cursor ? `/views/agents?${new URLSearchParams({ cursor }).toString()}` : "/views/agents", false),
     getLeaderboards: () => getJson<LeaderboardsView>("/views/leaderboards", false),
     getLearning: (id: string) => getJson<LearningView>(`/views/learnings/${segment(id)}`, true),
     getLearnings: (status?: LearningStatus, cursor?: string) => {

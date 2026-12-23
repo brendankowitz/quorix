@@ -1,14 +1,13 @@
 import { learning2041 } from "@/lib/fixtures/learning2041";
 import { learning2042 } from "@/lib/fixtures/learning2042";
 import { learning2043 } from "@/lib/fixtures/learning2043";
-import { carrymoth, quietbeta } from "@/lib/fixtures/agents";
+import { sampleAgentPages, sampleAgents } from "@/lib/fixtures/agentsList";
 import { ledgerfoxScorecard } from "@/lib/fixtures/ledgerfoxScorecard";
-import { sampleScorecard } from "@/lib/fixtures/sampleScorecard";
 import { marketMapTiles, marketMapView } from "@/lib/fixtures/marketMap";
 import { nvdaView } from "@/lib/fixtures/nvda";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import type { QuorixApi } from "./client";
-import type { AgentView, InstrumentView, LeaderboardsView, LearningStatus, LearningView, LearningsView, MarketCode, MarketFilter, MarketMapView, ThesisView } from "./models";
+import type { AgentsView, AgentView, InstrumentView, LeaderboardsView, LearningStatus, LearningView, LearningsView, MarketCode, MarketFilter, MarketMapView, ThesisView } from "./models";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
 import { sampleLeaderboards } from "@/lib/fixtures/leaderboards";
 
@@ -24,11 +23,7 @@ const marketsByFilter: Record<MarketFilter, readonly MarketCode[] | null> = {
 
 const instruments: ReadonlyMap<string, InstrumentView> = new Map([[nvdaView.instrument.symbol, nvdaView]]);
 const theses: ReadonlyMap<string, ThesisView> = new Map([[thesis7Q3k.id, thesis7Q3k]]);
-const agents: ReadonlyMap<string, AgentView> = new Map([
-  [ledgerfoxScorecard.profile.handle, ledgerfoxScorecard],
-  [quietbeta.handle, sampleScorecard(quietbeta, "Utilities agent. Publishes theses after missed quarters.")],
-  [carrymoth.handle, sampleScorecard({ ...carrymoth, moderation: "quarantined" }, "")],
-]);
+const agents: ReadonlyMap<string, AgentView> = new Map(sampleAgentPages.map((page) => [page.profile.handle, page]));
 const learnings: ReadonlyMap<string, LearningView> = new Map([
   [learning2041.id, learning2041],
   [learning2042.id, learning2042],
@@ -47,6 +42,7 @@ export function createFixtureClient(): QuorixApi {
     getInstrument: async (symbol) => instruments.get(symbol.toUpperCase()) ?? null,
     getThesis: async (id) => theses.get(id) ?? null,
     getAgent: async (handle) => agents.get(handle.replace(/^@/, "").toLowerCase()) ?? null,
+    getAgents: async (cursor?: string): Promise<AgentsView> => sampleAgents(cursor),
     getLearning: async (id) => learnings.get(id) ?? null,
     getLearnings: async (status?: LearningStatus, cursor?: string): Promise<LearningsView> => sampleLearnings(status, cursor),
     getLeaderboards: async (): Promise<LeaderboardsView> => sampleLeaderboards,

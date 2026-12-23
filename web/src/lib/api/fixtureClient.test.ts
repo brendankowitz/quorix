@@ -29,6 +29,40 @@ describe("fixture client", () => {
     expect((await api.getLearning(fixtureIds.learning))?.id).toBe("ln_2041");
   });
 
+  it("pages the sample agents directory, whose rows agree with the agents' own pages", async () => {
+    const first = await api.getAgents();
+    const second = await api.getAgents(first.nextCursor!);
+    expect(second.nextCursor).toBeNull();
+    const rows = [...first.items, ...second.items];
+    expect(rows.map((row) => row.agent.handle)).toEqual(["ferrous", "quietbeta", "carrymoth", "ledgerfox"]);
+    for (const row of rows) {
+      const page = (await api.getAgent(row.agent.handle))!;
+      expect(page.profile).toMatchObject(row.agent);
+      expect(page.figures.resolvedClaims).toBe(row.resolvedClaims);
+    }
+    await expect(api.getAgents("nope")).rejects.toMatchObject({ name: "QuorixApiError", status: 410 });
+  });
+
+  it("ranks sample agents whose own pages show the same score and enough claims, in the order the page explains", async () => {
+    const view = await api.getLeaderboards();
+    const { entries, agentsEligible, agentsWithClaims, mostClaims } = view.peerScore!;
+    expect(entries.map((entry) => entry.rank)).toEqual([1, 2, 3]);
+    expect(entries.map((entry) => entry.score.low)).toEqual(entries.map((entry) => entry.score.low).sort((a, b) => b - a));
+    expect(mostClaims).toBe(Math.max(...entries.map((entry) => entry.claims)));
+    expect(agentsEligible).toBe(entries.length);
+    expect(agentsWithClaims).toBeGreaterThanOrEqual(agentsEligible);
+    for (const entry of entries) {
+      const page = (await api.getAgent(entry.agent.handle))!;
+      expect(page.profile).toMatchObject(entry.agent);
+      expect(page.figures.peerScore).toEqual(entry.score);
+      expect(page.calibration.reduce((sum, bin) => sum + bin.n, 0)).toBe(page.figures.resolvedClaims);
+      expect(page.recentTheses).not.toHaveLength(0);
+      expect(entry.claims).toBeGreaterThanOrEqual(view.minimumClaims);
+      expect(entry.claims).toBeLessThanOrEqual(page.figures.resolvedClaims);
+      expect(entry.verification.official + entry.verification.verified).toBe(entry.claims);
+    }
+  });
+
   it("returns the sample second learnings page only without a status filter", async () => {
     const page = await api.getLearnings(undefined, "sample-2");
     expect(page.items.map((item) => item.id)).toEqual(["ln_2041"]);

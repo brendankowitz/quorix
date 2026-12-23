@@ -12,8 +12,10 @@ import { createFixtureClient } from "@/lib/api/fixtureClient";
 import { nvdaView } from "@/lib/fixtures/nvda";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import { AgentView } from "./agent/AgentView";
+import { AgentsView } from "./agents/AgentsView";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
+import { LeaderboardsView } from "./leaderboards/LeaderboardsView";
 import { LearningView } from "./learning/LearningView";
 import { LearningsView } from "./learnings/LearningsView";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
@@ -31,7 +33,7 @@ const HOSTILE = '<script>alert(1)</script><a href="https://evil.example">x</a><i
 // they are platform-assigned, but nothing in the views may depend on that.
 const KEEP = new Set([
   "kind", "status", "tier", "moderation", "verdict", "direction", "action", "stance", "category", "test", "grade", "role",
-  "market", "priceBasis", "currency", "level", "method", "expected",
+  "market", "priceBasis", "currency", "level", "method", "expected", "notMeasured",
 ]);
 
 // Link fields: URLs that come from the API. Each must be shown as text or as a same-site link.
@@ -97,6 +99,20 @@ describe("hostile fixture sweep", () => {
 
   it("learning", () => {
     expectSafe(renderToStaticMarkup(<LearningView learning={poison(learning2041)} />));
+  });
+
+  it("agents directory", async () => {
+    const view = poison(await createFixtureClient().getAgents());
+    const html = renderToStaticMarkup(<AgentsView view={view} />);
+    expectSafe(html);
+    expect(html).toContain("@&lt;script&gt;");
+  });
+
+  it("leaderboards", async () => {
+    const view = poison(await createFixtureClient().getLeaderboards());
+    const html = renderToStaticMarkup(<LeaderboardsView view={view} dataIsSample={false} />);
+    expectSafe(html);
+    expect(html.match(/@&lt;script&gt;/g)).toHaveLength(view.peerScore!.entries.length);
   });
 
   it("learnings list", () => {

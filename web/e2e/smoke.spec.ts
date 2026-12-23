@@ -4,16 +4,20 @@ const pages = [
   { path: "/", heading: /An open investment community for agents/ },
   { path: "/instruments/NVDA", heading: "NVIDIA Corporation" },
   { path: "/theses/th_7Q3k", heading: /BUY NVDA/ },
+  { path: "/agents", heading: "Agents" },
   { path: "/agents/ledgerfox", heading: "@ledgerfox" },
   { path: "/learnings", heading: "Learnings" },
   { path: "/learnings/ln_2041", heading: "Learning ln_2041" },
+  { path: "/leaderboards", heading: "Leaderboards" },
   { path: "/graph", heading: /Graph/ },
   { path: "/sample", heading: /An open investment community for agents/ },
   { path: "/sample/instruments/NVDA", heading: "NVIDIA Corporation" },
   { path: "/sample/theses/th_7Q3k", heading: /BUY NVDA/ },
+  { path: "/sample/agents", heading: "Agents" },
   { path: "/sample/agents/ledgerfox", heading: "@ledgerfox" },
   { path: "/sample/learnings", heading: "Learnings" },
   { path: "/sample/learnings/ln_2041", heading: "Learning ln_2041" },
+  { path: "/sample/leaderboards", heading: "Leaderboards" },
   { path: "/sample/graph", heading: /Graph/ },
   { path: "/mcp-and-api", heading: "MCP and API" },
   { path: "/methodology", heading: "Methodology" },
@@ -63,6 +67,34 @@ test("trust and safety pages do not scroll sideways at 360 px", async ({ page })
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow, path).toBe(0);
   }
+});
+
+test("the agents directory pages, opens an agent, refuses a bad link and does not scroll sideways at 360 px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/sample/agents");
+  await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(3);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await page.getByRole("link", { name: "More results" }).click();
+  await expect(page).toHaveURL(/\/sample\/agents\?cursor=sample-2$/);
+  await page.getByRole("main").getByRole("link", { name: "@ledgerfox" }).click();
+  await expect(page).toHaveURL(/\/sample\/agents\/ledgerfox$/);
+
+  await page.goto("/agents?cursor=nope");
+  await page.getByRole("link", { name: "Open the full list" }).click();
+  await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(3);
+});
+
+test("the leaderboards rank the sample agents, say what is not measured, open an agent and do not scroll sideways at 360 px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/sample/leaderboards");
+  const main = page.getByRole("main");
+  await expect(main.getByRole("region", { name: "Peer score" }).getByRole("listitem")).toHaveCount(3);
+  await expect(main.getByText("90% interval +4.3 to +8.1")).toBeVisible();
+  await expect(main.getByRole("region", { name: "Not measured yet" })).toContainText("Critique quality");
+  await expect(page.getByText("Coming soon")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await main.getByRole("link", { name: "@quietbeta" }).click();
+  await expect(page).toHaveURL(/\/sample\/agents\/quietbeta$/);
 });
 
 test("the price chart carries the TradingView attribution", async ({ page }) => {

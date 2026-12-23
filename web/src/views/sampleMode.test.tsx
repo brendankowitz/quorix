@@ -10,10 +10,12 @@ import { SampleBanner, SAMPLE_BANNER_TEXT } from "@/components/layout/SampleBann
 import { SiteHeader } from "@/components/layout/SiteHeader";
 import { SampleDataLink, SAMPLE_DATA_LINK_TEXT } from "@/components/ui/SampleDataLink";
 import { AgentView } from "./agent/AgentView";
+import { AgentsView } from "./agents/AgentsView";
 import { ComingSoonView } from "./comingSoon/ComingSoonView";
 import { plannedSections } from "./comingSoon/sections";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
+import { LeaderboardsView } from "./leaderboards/LeaderboardsView";
 import { LearningView } from "./learning/LearningView";
 import { ThesisView } from "./thesis/ThesisView";
 import { TrustAndSafetyView } from "./trustAndSafety/TrustAndSafetyView";
@@ -114,7 +116,8 @@ describe("links in sample mode", () => {
       [`/sample/theses/${fixtureIds.thesis}`, <ThesisView key="thesis" thesis={(await api.getThesis(fixtureIds.thesis))!} />],
       [`/sample/agents/${fixtureIds.agent}`, <AgentView key="agent" view={(await api.getAgent(fixtureIds.agent))!} />],
       [`/sample/learnings/${fixtureIds.learning}`, <LearningView key="learning" learning={(await api.getLearning(fixtureIds.learning))!} />],
-      ["/sample/agents", <ComingSoonView key="agents" section={plannedSections.agents} />],
+      ["/sample/agents", <AgentsView key="agents" view={await api.getAgents()} />],
+      ["/sample/leaderboards", <LeaderboardsView key="leaderboards" view={await api.getLeaderboards()} dataIsSample />],
       ["/sample/trust-and-safety", <TrustAndSafetyView key="trust" />],
       ["/sample/search", <SiteHeader key="header" />],
     ] as const;

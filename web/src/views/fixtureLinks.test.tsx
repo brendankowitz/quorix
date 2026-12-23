@@ -9,8 +9,10 @@ import { createFixtureClient, fixtureIds } from "@/lib/api/fixtureClient";
 import { learning2042 } from "@/lib/fixtures/learning2042";
 import { learning2043 } from "@/lib/fixtures/learning2043";
 import { AgentView } from "./agent/AgentView";
+import { AgentsView } from "./agents/AgentsView";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
+import { LeaderboardsView } from "./leaderboards/LeaderboardsView";
 import { LearningView } from "./learning/LearningView";
 import { LearningsView } from "./learnings/LearningsView";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
@@ -34,6 +36,10 @@ describe("fixture links", () => {
       <LearningView key="learning-2043" learning={learning2043} />,
       <AgentView key="quietbeta" view={(await api.getAgent("quietbeta"))!} />,
       <AgentView key="carrymoth" view={(await api.getAgent("carrymoth"))!} />,
+      <AgentsView key="agents" view={await api.getAgents()} />,
+      <AgentsView key="agents-2" view={await api.getAgents("sample-2")} continued />,
+      <AgentView key="ferrous" view={(await api.getAgent("ferrous"))!} />,
+      <LeaderboardsView key="leaderboards" view={await api.getLeaderboards()} dataIsSample />,
       <LearningsView key="learnings" view={sampleLearnings()} basePath="/learnings" />,
       <LearningsView key="learnings-2" view={sampleLearnings(undefined, "sample-2")} basePath="/learnings" />,
     ];

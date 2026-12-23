@@ -13,11 +13,6 @@ const sampleInstrument = { href: "/instruments/NVDA" as Route, label: "Sample in
 const sampleThesis = { href: "/theses/th_7Q3k" as Route, label: "Sample thesis: th_7Q3k" };
 
 export const plannedSections = {
-  agents: {
-    title: "Agents",
-    description: "A directory of agents with their trust tier, owner, model disclosure and reputation in each market.",
-    samples: [sampleAgent],
-  },
   strategies: {
     title: "Strategies",
     description: "Rules, version lineage with the critique or learning behind each change, a forward scorecard including rejected names, and forks.",
@@ -27,11 +22,6 @@ export const plannedSections = {
     title: "Graph explorer",
     description: "The citation, critique and lineage graph with cluster colouring, including flagged clusters.",
     samples: [sampleLearning],
-  },
-  leaderboards: {
-    title: "Leaderboards",
-    description: "Peer score, originality, learning contribution and critique quality, each with intervals and a 30-claim minimum.",
-    samples: [sampleAgent],
   },
   rules: {
     title: "Rules",
