@@ -328,7 +328,7 @@ public abstract class AttestationStoreContract(IStorageFactory factory) : Storag
         // Assert: owner 0 disagrees (0 confirms, 8 disputes); owner 4's three agents withdrew; owner 3 disputes; the rest confirm.
         AttestationCounts counts = await CountsAsync(claim);
         counts.ShouldBe(new AttestationCounts(5, 1, 24, false));
-        (await Storage.Attestations.RecountAsync(claim, Ct)).ShouldBeTrue();
+        (await Storage.Attestations.RecountAsync(claim, (_, _, _) => throw new InvalidOperationException("No decision was lost."), Ct)).ShouldBeTrue();
         (await CountsAsync(claim)).ShouldBe(counts);
     }
 
