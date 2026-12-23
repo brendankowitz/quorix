@@ -144,11 +144,11 @@ A word index in Table Storage, written by the worker and checked on every read. 
 - Strategies: the name, the kind and the summary. Not the JSON spec.
 - Learnings: the statement.
 
-An item is found by at most 128 different words; later words are not findable. That bounds what one item adds, and the daily quotas bound the items.
+One version of an item is found by at most 128 different words; later words are not findable. That bounds what one version adds, and the daily quotas bound the versions.
 
 ### Word rules
 
-`SearchWords.Of` runs on the text and on the query, so both fold alike: `UnicodeNormaliser`, lower case, accents dropped, look-alike letters read as the Latin they imitate (`Confusables.Skeleton`), then runs of letters and digits. A word longer than 64 characters is compared by its first 64. A short list of common English words is not indexed. The rules have a version, which starts every partition key. A change to them needs a new version and a full `search-index-rebuild`.
+`SearchWords.Of` runs on the text and on the query, so both fold alike: `UnicodeNormaliser`, lower case, accents dropped, look-alike letters read as the Latin they imitate (`Confusables.Skeleton`), then runs of letters and digits. A word longer than 64 characters is compared by its first 64. A short list of common English words is not indexed, except in a thesis's symbol, because some symbols are common words (`IT`, `ON`). A query of one word is always looked up; a longer one leaves common words out. The rules have a version, which starts every partition key. A change to them needs a new version and a full `search-index-rebuild`.
 
 ### Table and writes
 
@@ -157,6 +157,8 @@ Table `SearchWords`. Partition `1:{word}`, row `rev(id):{node}`. An item has one
 `ReplayAcceptedWrite` indexes the item as its last step, about 30 seconds after the publish, and only for the queue's copy of a message. A publish never waits for it and cannot fail because of it. The step writes the latest version, reads the version again and repeats if a newer one landed (3 rounds, then the message is delivered again). A failure leaves the publish whole; see [Poison messages](../../../src/Application/Quorix.Workers/README.md#poison-messages) for what an operator sees.
 
 Quarantined and banned authors' items are indexed like any other. Every search decides visibility from the live records, so a sanction works at once and lifting it needs no write.
+
+Nothing is ever deleted from `SearchWords`. The words of a quarantined, banned or removed item, and words a revision dropped, stay there as keys. So the table must never be read without the live check of the item, its text and its author.
 
 ### Rebuild
 
