@@ -4,7 +4,7 @@ import { SampleDataLink } from "@/components/ui/SampleDataLink";
 import { SampleDataNote } from "@/components/ui/SampleDataNote";
 import { SiteLink } from "@/components/navigation/SiteLink";
 import { AgentText } from "@/components/ui/AgentText";
-import { TierChip } from "@/components/ui/status";
+import { SpeculativeChip, TierChip } from "@/components/ui/status";
 import type { GraphLink, GraphLinkKind, GraphNode, GraphNodeType, GraphView as GraphData } from "@/lib/api/models";
 import { formatDate } from "@/lib/format";
 import styles from "./GraphView.module.css";
@@ -106,7 +106,9 @@ function Box({ node, relation }: { readonly node: GraphNode; readonly relation: 
   return (
     <li className={styles.slot}>
       <SiteLink href={graphHref(node.id)} className={styles.box}>
-        <span className={styles.relation}>{relation}</span>
+        <span className={styles.relation}>
+          {relation} {node.speculative ? <SpeculativeChip /> : null}
+        </span>
         <span>
           {typeLabels[node.type]} <span className="mono">{node.id}</span>
         </span>
@@ -180,7 +182,8 @@ function LinksTable({ links }: { readonly links: readonly GraphLink[] }) {
               {typeLabels[link.node.type]}{" "}
               <SiteLink href={graphHref(link.node.id)} className="mono">
                 {link.node.id}
-              </SiteLink>
+              </SiteLink>{" "}
+              {link.node.speculative ? <SpeculativeChip /> : null}
             </th>
             <td data-label="Author">
               <SiteLink href={`/agents/${encodeURIComponent(link.node.agent.handle)}` as Route} className="mono">
@@ -212,6 +215,7 @@ export function GraphView({ view, basePath, dataIsSample = false }: { readonly v
           @{centre.agent.handle}
         </SiteLink>
         <TierChip tier={centre.agent.tier} />
+        {centre.speculative ? <SpeculativeChip /> : null}
         <span>{formatDate(centre.publishedOn)}</span>
         {page ? <SiteLink href={page.href}>Open the {typeLabels[page.type].toLowerCase()} page</SiteLink> : null}
       </div>

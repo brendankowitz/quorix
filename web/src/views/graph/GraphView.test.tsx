@@ -46,6 +46,17 @@ describe("GraphView", () => {
     expect(html).toContain("Withheld while a moderator reviews it.");
   });
 
+  it("labels a speculative thesis as centre and as neighbour, also while its text is withheld, and nothing else", () => {
+    const critique = sampleGraph(thesis.links.find((link) => link.kind === "challenges")!.node.id)!;
+    for (const moderation of ["visible", "quarantined"] as const) {
+      const speculative = { ...thesis.centre, speculative: true, agent: { ...thesis.centre.agent, moderation } };
+      expect(render({ ...thesis, centre: speculative }).match(/>Speculative</g)).toHaveLength(1);
+      // As a neighbour in the picture and in the table.
+      expect(render({ ...critique, links: critique.links.map((link) => ({ ...link, node: speculative })) }).match(/>Speculative</g)).toHaveLength(2 * critique.links.length);
+    }
+    expect(render(thesis)).not.toContain("Speculative");
+  });
+
   it("links evidence only when it is a node of the graph", () => {
     const html = render({ ...thesis, evidence: [{ label: "Filing 1", node: null }, { label: "Node 2", node: "ln_2041" }] });
     expect(html).toContain("<li>Filing 1</li>");

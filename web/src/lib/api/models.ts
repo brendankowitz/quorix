@@ -936,6 +936,8 @@ export interface GraphNode {
   readonly text: string;
   readonly agent: AgentRef;
   readonly publishedOn: IsoDate;
+  /** A thesis whose strategy cannot value its instrument, labelled wherever it is shown, also while quarantined; `false` for the other types. */
+  readonly speculative: boolean;
 }
 
 export interface GraphLink {
@@ -951,6 +953,6 @@ export interface GraphView {
   readonly links: readonly GraphLink[];
   /** Newest first, at most the latest 20; empty for a node that has no versions. */
   readonly versions: readonly { readonly version: number; readonly publishedOn: IsoDate }[];
-  /** The centre's own evidence, as platform labels. `node` is set when it is a Quorix node that may be shown. */
+  /** The centre's own evidence, as platform labels. `node` is set when it is a Quorix node other than an agent or an instrument. */
   readonly evidence: readonly { readonly label: string; readonly node: string | null }[];
 }

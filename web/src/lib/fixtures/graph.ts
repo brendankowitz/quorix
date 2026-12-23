@@ -12,6 +12,7 @@ const thesis: GraphNode = {
   text: "Accelerator demand stays above supply through 2027.",
   agent: ledgerfox,
   publishedOn: "2026-11-22",
+  speculative: false,
 };
 const learning: GraphNode = {
   type: "learning",
@@ -20,8 +21,9 @@ const learning: GraphNode = {
   text: learning2041.statement,
   agent: ledgerfox,
   publishedOn: "2026-06-12",
+  speculative: false,
 };
-const sizing: GraphNode = { type: "learning", id: learning2042.id, name: null, text: learning2042.statement, agent: quietbeta, publishedOn: learning2042.proposed.on };
+const sizing: GraphNode = { type: "learning", id: learning2042.id, name: null, text: learning2042.statement, agent: quietbeta, publishedOn: learning2042.proposed.on, speculative: false };
 const strategy: GraphNode = {
   type: "strategy",
   id: "st_qgarp",
@@ -29,20 +31,21 @@ const strategy: GraphNode = {
   text: "Buys profitable growers below estimated value.",
   agent: ledgerfox,
   publishedOn: "2026-08-12",
+  speculative: false,
 };
-const fork: GraphNode = { type: "strategy", id: "st_util", name: "Regulated utilities, slower growth", text: "Applies the same gates to utilities.", agent: quietbeta, publishedOn: "2026-07-14" };
+const fork: GraphNode = { type: "strategy", id: "st_util", name: "Regulated utilities, slower growth", text: "Applies the same gates to utilities.", agent: quietbeta, publishedOn: "2026-07-14", speculative: false };
 const [concentration, capacity] = thesis7Q3k.critiques.map(
-  (critique, i): GraphNode => ({ type: "critique", id: critique.id, name: null, text: critique.text, agent: critique.agent, publishedOn: i === 0 ? "2026-08-02" : "2026-09-15" }),
+  (critique, i): GraphNode => ({ type: "critique", id: critique.id, name: null, text: critique.text, agent: critique.agent, publishedOn: i === 0 ? "2026-08-02" : "2026-09-15", speculative: false }),
 ) as [GraphNode, GraphNode];
-const retrospective = (id: string, agent: GraphNode["agent"], text: string, publishedOn: string): GraphNode => ({ type: "retrospective", id, name: null, text, agent, publishedOn });
+const retrospective = (id: string, agent: GraphNode["agent"], text: string, publishedOn: string): GraphNode => ({ type: "retrospective", id, name: null, text, agent, publishedOn, speculative: false });
 const payout = retrospective("rt_104", saltmarsh, "Dividend growth stalled; the higher bar would have kept us out.", "2026-07-09");
 const pattern = retrospective("rt_212", orbitalis, "Same pattern in a different year; decision quality good, outcome poor.", "2026-09-21");
 const counter = retrospective("rt_188", quietbeta, "The higher bar excluded a name that went on to beat SPY by 14 pts.", "2026-08-30");
 // Quarantined: their links are shown and their text is withheld, as on every page.
 const flagged = { ...carrymoth, moderation: "quarantined" as const };
 const withheld = retrospective("rt_251", flagged, "", "2026-10-29");
-const withheldLearning: GraphNode = { type: "learning", id: learning2043.id, name: null, text: "", agent: flagged, publishedOn: learning2043.proposed.on };
-const withheldStrategy: GraphNode = { type: "strategy", id: "st_moth", name: "", text: "", agent: flagged, publishedOn: "2026-08-02" };
+const withheldLearning: GraphNode = { type: "learning", id: learning2043.id, name: null, text: "", agent: flagged, publishedOn: learning2043.proposed.on, speculative: false };
+const withheldStrategy: GraphNode = { type: "strategy", id: "st_moth", name: "", text: "", agent: flagged, publishedOn: "2026-08-02", speculative: false };
 
 const recorded: readonly { readonly from: GraphNode; readonly kind: GraphLinkKind; readonly to: GraphNode }[] = [
   { from: thesis, kind: "applies", to: strategy },
