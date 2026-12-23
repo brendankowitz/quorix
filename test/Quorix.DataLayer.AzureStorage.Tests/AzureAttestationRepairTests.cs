@@ -139,6 +139,8 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("withdraw", "owner wrong")]
     [InlineData("withdraw", "tally over the reports")]
     [InlineData("withdraw", "tally past any count")]
+    [InlineData("withdraw", "tally leaving no report for the other owner")]
+    [InlineData("withdraw", "tally on no side")]
     [InlineData("withdraw", "owners over the reports")]
     [InlineData("withdraw", "counts of no report")]
     [InlineData("withdraw", "owner unreadable")]
@@ -460,6 +462,34 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         (await store.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(2, 1));
     }
 
+    [Theory]
+    [InlineData("no", true)]
+    [InlineData(null, true)]
+    [InlineData("no", false)]
+    public async Task GivenAScoreThatDoesNotRead_WhenAnotherClaimIsScored_ThenALostTotalIsNotAddedUpWithoutIt(object? wrong, bool repeated)
+    {
+        // Arrange
+        AzureAttestationAccuracyStore store = new(fixture.Tables);
+        (QxId agent, QxId claim, QxId unreadable) = (Samples.NewId(), Samples.NewId(), Samples.NewId());
+        await store.ApplyAsync(agent, claim, true, Ct);
+        await store.ApplyAsync(agent, unreadable, true, Ct);
+        await SpoilAsync(fixture.Tables.Aggregates, $"aa:{agent}", $"c:{unreadable}", "r", wrong);
+        await fixture.Tables.Aggregates.DeleteEntityAsync($"aa:{agent}", "t", ETag.All, Ct);
+
+        // Act
+        InvalidDataException refusal = await Should.ThrowAsync<InvalidDataException>(() => store.ApplyAsync(agent, repeated ? claim : Samples.NewId(), true, Ct));
+        bool stored = (await fixture.Tables.Aggregates.GetEntityIfExistsAsync<TableEntity>($"aa:{agent}", "t", cancellationToken: Ct)).HasValue;
+
+        // Its own claim's score repairs both.
+        await store.ApplyAsync(agent, unreadable, true, Ct);
+
+        // Assert
+        refusal.Message.ShouldContain(unreadable.ToString());
+        refusal.Message.ShouldContain("aggregates-rebuild");
+        stored.ShouldBeFalse("a total without that score would read as whole");
+        (await store.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(2, 2));
+    }
+
     [Fact]
     public async Task GivenABanDecidedDuringARecount_WhenTheRecountEnds_ThenTheReportDoesNotCount()
     {
@@ -609,6 +639,8 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
             "owner unreadable" => (state, "ow", "no owner"),
             "decision unreadable" => (state, "g", null),
             "tally over the reports" => (tally, "c", 4),
+            "tally leaving no report for the other owner" => (tally, "c", 3),
+            "tally on no side" => (tally, "c", 1),
             "tally past any count" => (tally, "c", int.MaxValue),
             "counts past any count" => ("~n", "pc", int.MaxValue),
             "counts below zero" => ("~n", "pd", -1),
@@ -620,6 +652,12 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
             _ => throw new ArgumentOutOfRangeException(nameof(damage), damage, null),
         };
         await SpoilAsync(table, partition, spoiled, column, value);
+        if (damage == "tally on no side")
+        {
+            // Two of the three reports, one each way, with two other owners counted: one report too few.
+            await SpoilAsync(table, partition, spoiled, "d", 1);
+        }
+
         if (value is int.MaxValue)
         {
             // With one on the other side too, their sum does not fit an int.
