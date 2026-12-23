@@ -156,8 +156,10 @@ internal static class ThesisEntities
             ["vo"] = r.Verification.ObservedAt is { } observedAt ? Values.Ticks(observedAt) : null,
         }.Pruned();
 
+    /// <summary>The verdict of a row whose key ends with its claim, as every key of one does.</summary>
+    /// <exception cref="InvalidDataException">The row does not read, or names another claim than its key.</exception>
     public static ClaimResolution ToResolution(TableEntity e, VersionRef thesis) => new(
-        Values.Id(e, "c"),
+        Values.Id(e, "c") is var claimId && e.RowKey.EndsWith($":{claimId}", StringComparison.Ordinal) ? claimId : throw Values.Malformed(e, "c"),
         thesis,
         Values.Enum<Verdict>(e, "vd"),
         Values.Time(e, "at"),

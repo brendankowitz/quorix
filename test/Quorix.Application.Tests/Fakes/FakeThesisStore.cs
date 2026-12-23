@@ -601,12 +601,15 @@ internal sealed class FakeThesisStore : IThesisStore
             : Task.FromResult(found);
     }
 
+    /// <summary>The claim whose stored verdict is lost, for reads of that claim alone.</summary>
+    public QxId? LostResolution { get; set; }
+
     /// <summary>The claim whose stored verdict does not read; those of the version's other claims do, one by one.</summary>
     public QxId? DamagedResolution { get; set; }
 
     public Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken)
     {
-        ClaimResolution? found = Resolutions(thesis).FirstOrDefault(r => r.ClaimId == claimId);
+        ClaimResolution? found = claimId == LostResolution ? null : Resolutions(thesis).FirstOrDefault(r => r.ClaimId == claimId);
         return found is not null && claimId == DamagedResolution
             ? throw new InvalidDataException($"The verdict row of claim {claimId} does not read.")
             : Task.FromResult(found);
