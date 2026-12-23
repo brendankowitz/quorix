@@ -581,6 +581,8 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("~n", "ud", -1)]
     [InlineData("~n", "un", null)]
     [InlineData("~n", "un", 0)]
+    [InlineData("~n", "us", null)]
+    [InlineData("~n", "us", 7L)]
     [InlineData("~o", "c", "none")]
     public async Task GivenARecountWhosePlaceOrTallyWasDamagedBetweenSteps_WhenItGoesOn_ThenItStartsOverAndTheCountsAreRight(string row, string column, object? value)
     {
@@ -603,6 +605,37 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         recounted.ShouldBeTrue();
         (await store.GetCountsAsync(first.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 3, false));
         await ShouldTallyAsync(first, 3);
+    }
+
+    [Theory]
+    [InlineData(0, 3)]
+    [InlineData(1, 2)]
+    [InlineData(3, 0)]
+    public async Task GivenTalliesWhoseErrorsCancelOutAfterTheyWereCounted_WhenTheRecountGoesOn_ThenItStartsOverAndEveryOwnerCounts(int two, int one)
+    {
+        // Arrange: two agents of one owner and one of another confirm, all counted, and no tally is checked yet.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation first = await ReportedAsync(store);
+        Attestation other = first with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() };
+        await AlsoReportedAsync(store, first with { AgentId = Samples.NewId() });
+        await AlsoReportedAsync(store, other);
+        while ((await CountsRowAsync(first.ClaimId)).GetInt32("un") != 3)
+        {
+            (await store.RecountAsync(first.ClaimId, 1, NeverAsked, Ct)).ShouldNotBeNull().Reports.ShouldBeNull("the recount is under way");
+        }
+
+        (await CountsRowAsync(first.ClaimId)).ContainsKey("uo").ShouldBeFalse();
+        await SpoilAsync(fixture.Tables.Attestations, first.ClaimId.ToString(), $"~o:{first.OwnerId}", "c", two);
+        await SpoilAsync(fixture.Tables.Attestations, first.ClaimId.ToString(), $"~o:{other.OwnerId}", "c", one);
+
+        // Act
+        bool recounted = await store.RecountAsync(first.ClaimId, NeverAsked, Ct, limit: 1);
+
+        // Assert
+        recounted.ShouldBeTrue();
+        (await store.GetCountsAsync(first.ClaimId, Ct)).ShouldBe(new AttestationCounts(2, 0, 3, false));
+        await ShouldTallyAsync(first, 2);
+        await ShouldTallyAsync(other, 1);
     }
 
     [Theory]
