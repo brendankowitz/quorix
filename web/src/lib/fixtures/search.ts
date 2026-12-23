@@ -83,6 +83,7 @@ export const searchContexts: readonly SearchContextGroup[] = [
 
 const ignored = new Set(["a", "an", "and", "by", "for", "in", "of", "on", "or", "the", "to", "with"]);
 const wordsOf = (...texts: readonly string[]) => new Set(texts.flatMap((text) => searchWords(text.toLowerCase())));
+const uncommonWordsOf = (...texts: readonly string[]) => [...wordsOf(...texts)].filter((word) => !ignored.has(word));
 
 /** The sample search: the same rules as the API's (whole words, all of them, newest first) over the sample pages. */
 export function sampleSearch(request: SearchRequest): SearchView {
@@ -90,18 +91,19 @@ export function sampleSearch(request: SearchRequest): SearchView {
     throw new QuorixApiError("The Quorix API answered 410 for /views/search.", 410, "/views/search");
   }
   const asked = [...new Set(searchWords(request.query.toLowerCase()))];
-  const words = asked.filter((word) => !ignored.has(word));
+  // A common word alone is searched all the same: it can be a symbol, whose words always count.
+  const words = asked.length === 1 ? asked : asked.filter((word) => !ignored.has(word));
   const wants = (type: string) => request.type === undefined || request.type === type;
   const everyWordIn = (have: ReadonlySet<string>) => words.length > 0 && words.every((word) => have.has(word));
 
   const items = entries.flatMap(({ item, market, contexts, claims }) => {
-    const shown = wordsOf(item.text, item.name ?? "", item.instrument?.symbol ?? "");
+    const shown = new Set([...wordsOf(item.instrument?.symbol ?? ""), ...uncommonWordsOf(item.text, item.name ?? "")]);
     const matches =
       wants(item.type) &&
       (!request.market || request.market === market) &&
       (!request.context || contexts.includes(request.context)) &&
       (!request.agent || request.agent === item.agent.handle) &&
-      everyWordIn(new Set([...shown, ...wordsOf(...claims)]));
+      everyWordIn(new Set([...shown, ...uncommonWordsOf(...claims)]));
     return matches ? [{ ...item, matchedInClaims: !everyWordIn(shown) }] : [];
   });
 
@@ -110,7 +112,7 @@ export function sampleSearch(request: SearchRequest): SearchView {
   const handle = request.query.replace(/^@/, "").toLowerCase();
   return {
     query: request.query,
-    ignoredWords: asked.filter((word) => ignored.has(word)),
+    ignoredWords: asked.filter((word) => !words.includes(word)),
     type: request.type ?? null,
     market: request.market ?? null,
     context: request.context ?? null,

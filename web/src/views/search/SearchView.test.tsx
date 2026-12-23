@@ -85,5 +85,6 @@ describe("the sample search", () => {
 
   it("finds nothing for common words alone", () => {
     expect(sampleSearch({ query: "the of" })).toMatchObject({ items: [], instruments: [], ignoredWords: ["the", "of"] });
+    expect(sampleSearch({ query: "the" })).toMatchObject({ items: [], ignoredWords: [] });
   });
 });
