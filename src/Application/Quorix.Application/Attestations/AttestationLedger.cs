@@ -10,6 +10,7 @@ using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
+using Quorix.Markets;
 
 namespace Quorix.Application.Attestations;
 
@@ -130,9 +131,42 @@ public sealed partial class AttestationLedger(
     /// and whether every one is settled: an attester whose own score fails, or whose history does not read, is logged and does
     /// not stop the others, but is still owed its score. So is one whose report names a thesis version that does not hold the
     /// claim, and a page on which no report gives the claim is not settled. While the claim has no
-    /// official verdict nothing is scored, no page follows, and it is not settled.
+    /// official verdict nothing is scored, no page follows, and it is not settled. Nor is the last page when the walk met
+    /// fewer reports than the claim, which takes no more, was stored with: the others were lost.
     /// </summary>
-    public async Task<(int Read, string? Next, bool Settled)> ScoreAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    /// <param name="claimId">The claim.</param>
+    /// <param name="limit">The most attesters to read.</param>
+    /// <param name="continuationToken">Where the walk resumes; null for the first page.</param>
+    /// <param name="readBefore">How many the walk's earlier pages read.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public async Task<(int Read, string? Next, bool Settled)> ScoreAsync(QxId claimId, int limit, string? continuationToken, int readBefore, CancellationToken cancellationToken)
+    {
+        (int read, string? next, bool settled) = await ScorePageAsync(claimId, limit, continuationToken, cancellationToken);
+        return (read, next, settled && (next is not null || await AllReadAsync(claimId, readBefore + read, cancellationToken)));
+    }
+
+    // Whether a walk that met the given number of reports met every one stored. The aggregates rebuild corrects the number.
+    private async Task<bool> AllReadAsync(QxId claimId, int read, CancellationToken cancellationToken)
+    {
+        try
+        {
+            int stored = (await attestations.GetCountsAsync(claimId, cancellationToken)).Reports;
+            if (read >= stored)
+            {
+                return true;
+            }
+
+            LogReportsLost(logger, claimId, stored, read);
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            LogCountsUnreadable(logger, claimId, exception.GetType().Name);
+        }
+
+        return false;
+    }
+
+    private async Task<(int Read, string? Next, bool Settled)> ScorePageAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<StoredAttestation> page = await attestations.ListAsync(claimId, limit, continuationToken, cancellationToken);
         List<AttestationRecord> records = Readable(claimId, page);
@@ -280,15 +314,15 @@ public sealed partial class AttestationLedger(
         return records;
     }
 
-    // The first report only, withdrawn or not: a correction never changes the score. By the tolerances and the quote currency as they are now,
-    // which are the platform's rules and not stored with the verdict: after a change of one, the aggregates rebuild scores
+    // The first report only, withdrawn or not: a correction never changes the score. By the tolerances as they are now, which
+    // are the platform's rules and not stored with the verdict: after a change of one, the aggregates rebuild scores
     // every claim again, so all agents are measured alike, and until then older scores keep the old rule. False when this attester's own data
     // fails; a storage fault, which the next attester would meet too, is thrown.
     private async Task<bool> ScoreOneAsync(AttestationRecord record, Claim claim, ClaimResolution verdict, InstrumentRef instrument, CancellationToken cancellationToken)
     {
         try
         {
-            if (AttestationRules.IsRight(record.First.Report, claim, verdict, await directory.QuoteCurrencyAsync(instrument, cancellationToken), options) is { } right)
+            if (AttestationRules.IsRight(record.First.Report, claim, verdict, await PriceCurrencyAsync(verdict, instrument, cancellationToken), options) is { } right)
             {
                 await accuracy.ApplyAsync(record.First.AgentId, claim.Id, right, cancellationToken);
             }
@@ -301,6 +335,19 @@ public sealed partial class AttestationLedger(
             return false;
         }
     }
+
+    // The currency of the price the verdict rests on. The ECB's is the pair's own, whatever the catalog or a listing says now.
+    // It is the only official source of prices; a new one whose currency is not fixed by the instrument must store it with the verdict.
+    private async Task<string> PriceCurrencyAsync(ClaimResolution verdict, InstrumentRef instrument, CancellationToken cancellationToken) =>
+        DataSource.EcbFx.Supplied(verdict.Verification.Attribution) && EcbFxResolver.QuoteCurrency(instrument) is { } currency
+            ? currency
+            : await directory.QuoteCurrencyAsync(instrument, cancellationToken);
+
+    [LoggerMessage(EventId = 3106, Level = LogLevel.Error, Message = "Claim {ClaimId} was stored with {Stored} attestations but the walk that scores them found {Read}: the others were lost. The walk stays owed and runs again: put their rows back, or run the aggregates rebuild, which corrects the number.")]
+    private static partial void LogReportsLost(ILogger logger, QxId claimId, int stored, int read);
+
+    [LoggerMessage(EventId = 3107, Level = LogLevel.Error, Message = "How many attestations claim {ClaimId} has cannot be read ({Error}), so whether each was scored is not known. The walk stays owed and runs again: run the aggregates rebuild, which corrects the number.")]
+    private static partial void LogCountsUnreadable(ILogger logger, QxId claimId, string error);
 
     [LoggerMessage(EventId = 3091, Level = LogLevel.Warning, Message = "Claim {ClaimId} is closed to attestations, but the walk that scores them could not be queued; the outbox sweep queues it again.")]
     private static partial void LogScoringNotQueued(ILogger logger, QxId claimId, Exception exception);

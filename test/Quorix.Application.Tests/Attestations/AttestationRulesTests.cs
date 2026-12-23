@@ -326,6 +326,19 @@ public sealed class AttestationRulesTests
         return read.IsSuccess && AttestationRules.CurrencyRefusal(claim, read.Value, "USD", officialCurrency) is { } refusal ? QxResult.Failure<AttestedReport>(refusal) : read;
     }
 
+    [Theory]
+    [InlineData(ClaimMetrics.Return, long.MaxValue, AttestationStance.Confirm, null)]
+    [InlineData(ClaimMetrics.ExcessReturn, long.MaxValue, AttestationStance.Confirm, null)]
+    [InlineData(ClaimMetrics.ExcessReturn, long.MinValue, AttestationStance.Confirm, null)]
+    [InlineData(ClaimMetrics.Return, long.MaxValue, AttestationStance.Dispute, false)]
+    [InlineData(ClaimMetrics.Return, long.MaxValue - 1, AttestationStance.Confirm, true)]
+    public void GivenAnOfficialReturnBeyondWhatIsStored_WhenAReportEqualsItsStandIn_ThenItIsNotRight(string metric, long micros, AttestationStance stance, bool? right)
+    {
+        decimal official = new MetricValue(micros).ToDecimal();
+
+        IsRight(metric, ClaimTest.At, Verdict.Supported, stance, official, official, unit: null).ShouldBe(right);
+    }
+
     private static AttestedRange Range(double low, double high, DateTimeOffset from, DateTimeOffset to) =>
         new(MetricValue.FromDecimal((decimal)high), MetricValue.FromDecimal((decimal)low), from, to);
 

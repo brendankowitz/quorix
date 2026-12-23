@@ -83,7 +83,9 @@ public sealed partial class RecomputeVisibilityHandler(
     // Starts an agent step's token that is still in the theses once the walk passed over one it could not reconcile.
     private const string UnsettledThesesToken = "theses-unsettled:";
 
-    // Starts a claim step's token once the walk passed over an attester it could not score, for the same reason.
+    // Start a claim step's token, followed by how many reports the walk has read and the store's own token: the second once
+    // the walk passed over an attester it could not score, for the same reason.
+    private const string ScoredToken = "scored:";
     private const string UnscoredToken = "unscored:";
 
     public async Task<QxResult<VisibilityStep>> HandleAsync(RecomputeVisibility request, CancellationToken cancellationToken)
@@ -199,14 +201,20 @@ public sealed partial class RecomputeVisibilityHandler(
     private async Task<VisibilityStep> ClaimStepAsync(VisibilityWork work, CancellationToken cancellationToken)
     {
         bool unscored = work.ContinuationToken?.StartsWith(UnscoredToken, StringComparison.Ordinal) == true;
-        string? token = unscored ? work.ContinuationToken![UnscoredToken.Length..] : work.ContinuationToken;
-        (int read, string? next, bool settled) = await ledger.ScoreAsync(work.Mark.Subject.Id, AttestationPageSize, token, cancellationToken);
+        (int before, string? token) = (0, null);
+        if (work.ContinuationToken is { } resumed)
+        {
+            string[] parts = resumed.Split(':', 3);
+            (before, token) = (int.Parse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture), parts[2]);
+        }
+
+        (int read, string? next, bool settled) = await ledger.ScoreAsync(work.Mark.Subject.Id, AttestationPageSize, token, before, cancellationToken);
         unscored |= !settled;
 
         // The last step leaves the mark of a walk that passed someone over to the outbox sweep, which walks again later.
         return next is null && unscored
             ? new VisibilityStep(read, 0, false)
-            : await FinishAsync(work, next is not null && unscored ? UnscoredToken + next : next, read, 0, cancellationToken);
+            : await FinishAsync(work, next is null ? null : string.Create(CultureInfo.InvariantCulture, $"{(unscored ? UnscoredToken : ScoredToken)}{before + read}:{next}"), read, 0, cancellationToken);
     }
 
     private async Task<VisibilityStep> ThesisStepAsync(VisibilityWork work, CancellationToken cancellationToken)

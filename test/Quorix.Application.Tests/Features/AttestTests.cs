@@ -362,7 +362,7 @@ public sealed class AttestTests
         await s.ResolveAsync(Verdict.Supported, 71.25m);
 
         // Act: the walk after the change; then the walk before it, whose score the rebuild after it replaces.
-        (_, _, bool settled) = await changed.ScoreAsync(s.Claim.Id, 25, null, Ct);
+        (_, _, bool settled) = await changed.ScoreAsync(s.Claim.Id, 25, null, 0, Ct);
         AttestationAccuracy walked = await host.AttestationAccuracy.GetAsync(agent, Ct);
         await s.SweepAsync();
         AttestationAccuracy before = await host.AttestationAccuracy.GetAsync(agent, Ct);
@@ -1970,6 +1970,87 @@ public sealed class AttestTests
         logger.Entries.Last(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled");
     }
 
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(RecomputeVisibilityHandler.AttestationPageSize + 5, 1)]
+    [InlineData(1, 0)]
+    [InlineData(RecomputeVisibilityHandler.AttestationPageSize + 5, 0)]
+    public async Task GivenReportsLostWithoutATrace_WhenTheClaimIsScored_ThenTheWalkStaysOwedUntilTheyAreBack(int attesters, int lost)
+    {
+        // Arrange
+        CapturingLogger<AttestationLedger> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AttestationLedger>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        List<QxId> agents = [];
+        for (int i = 0; i < attesters; i++)
+        {
+            agents.Add((await s.AttesterAsync()).Agent);
+        }
+
+        host.Attestations.Lost.UnionWith(agents.Take(lost));
+
+        // Act
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await s.SweepAsync();
+        int scored = attesters - (await UnscoredAsync(host, agents)).Count;
+        bool owed = await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct) is not null;
+        host.Attestations.Lost.Clear();
+        host.Time.Advance(TimeSpan.FromDays(1));
+        await s.SweepAsync();
+
+        // Assert
+        scored.ShouldBe(attesters - lost);
+        owed.ShouldBe(lost > 0);
+        logger.Entries.Any(e => e.EventId.Id == 3106 && e.Message.Contains(s.Claim.Id.ToString(), StringComparison.Ordinal)).ShouldBe(lost > 0);
+        (await UnscoredAsync(host, agents)).ShouldBeEmpty();
+        (await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenANumberOfReportsThatDoesNotRead_WhenTheClaimIsScored_ThenEachReportIsScoredAndTheWalkStaysOwed()
+    {
+        // Arrange
+        CapturingLogger<AttestationLedger> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AttestationLedger>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        (QxId agent, _) = await s.AttesterAsync();
+        host.Attestations.CountsUnreadable = s.Claim.Id;
+
+        // Act
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await s.SweepAsync();
+
+        // Assert
+        (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
+        (await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldNotBeNull();
+        logger.Entries.ShouldContain(e => e.EventId.Id == 3107);
+    }
+
+    [Theory]
+    [InlineData("USD", 1)]
+    [InlineData("CHF", 0)]
+    public async Task GivenAnEcbPairListedInAnotherCurrency_WhenItsPriceIsOfficial_ThenReportsAreComparedInThePairsOwn(string unit, int scored)
+    {
+        // Arrange: the catalog says francs, but the official rate of the pair is in dollars.
+        InstrumentRef pair = InstrumentRef.Create("ECB", "EUR-USD");
+        TestHost host = new(b => b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(pair, AssetClass.Fx, "CHF", 1)] }));
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        (QxId agent, _) = await host.SeedAgentAsync();
+        AttestationRecord stored = new(new Attestation(s.Claim.Id, s.Thesis.Ref, agent, TestHost.NewId(), Reported(s, unit), s.Claim.By, "salt"), [], null);
+        ClaimResolution verdict = s.Resolution(Verdict.Supported, 71.25m) with { Verification = ClaimVerification.ByResolver(DataSource.EcbFx.Id, "rate", s.Claim.By) };
+        await host.Attestations.TryAddAsync(stored.First, true, 1, Ct);
+
+        // Act
+        (_, _, bool settled) = await host.Root.Resolve<AttestationLedger>().RebuildAsync(s.Thesis with { Instrument = pair }, s.Claim, verdict, false, 25, null, Ct);
+
+        // Assert
+        settled.ShouldBeTrue();
+        (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(scored, scored));
+
+        static AttestedReport Reported(AttestationScenario s, string unit) =>
+            new(AttestationStance.Confirm, MetricValue.FromDecimal(71.25m), null, s.Claim.By, unit, null, AttestationSourceKind.Other, "source", s.Claim.By);
+    }
+
     [Fact]
     public async Task GivenAVerdictThatDoesNotRead_WhenScoredOrRebuilt_ThenOnlyItsClaimIsLeftOut()
     {
@@ -1983,7 +2064,7 @@ public sealed class AttestTests
         await s.ResolveAsync(Verdict.Supported, 71.25m);
         await host.RecordResolutionAsync(s.Resolution(Verdict.Supported, 71.25m) with { ClaimId = healthy.Id }, Ct);
         host.Theses.DamagedResolution = s.Claim.Id;
-        (int Read, string? Next, bool Settled) scored = await host.Root.Resolve<AttestationLedger>().ScoreAsync(healthy.Id, 10, null, Ct);
+        (int Read, string? Next, bool Settled) scored = await host.Root.Resolve<AttestationLedger>().ScoreAsync(healthy.Id, 10, null, 0, Ct);
         Claim later = s.Claim with { Id = TestHost.NewId() };
         Thesis second = s.Thesis with { Version = 2, Claims = [later] };
         await host.Theses.PublishAsync(second, ContentHash.Of("{}"u8), Ct);

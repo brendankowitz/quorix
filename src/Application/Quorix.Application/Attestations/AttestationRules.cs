@@ -68,13 +68,14 @@ public static class AttestationRules
     /// every value between its two times was: an official one from that time must lie in it, with the same tolerance. An amount or a price in another currency
     /// than the claim is counted in says nothing about its value, so a stance that agrees is then neither right nor wrong:
     /// such a report was taken while no source for the claim was known, or the instrument was quoted in another currency.
+    /// The same goes for an official return beyond what can be stored, which is kept as the largest or smallest value there is.
     /// Fails, whatever the stance, when a numeric report has lost its value, its range or the unit its metric needs, or the verdict its value or time,
     /// and when an event report has lost its answer or the answer contradicts its stance.
     /// </summary>
     /// <param name="report">The report.</param>
     /// <param name="claim">The claim.</param>
     /// <param name="official">The official verdict.</param>
-    /// <param name="quoteCurrency">The instrument's quote currency as configured now, or empty when unknown.</param>
+    /// <param name="quoteCurrency">The currency of a price's official value, or empty when unknown.</param>
     /// <param name="options">The tolerances.</param>
     public static bool? IsRight(AttestedReport report, Claim claim, ClaimResolution official, string quoteCurrency, AttestationOptions options)
     {
@@ -116,6 +117,12 @@ public static class AttestationRules
         if (!agrees)
         {
             return false;
+        }
+
+        // The resolver shows a return past either end of what is stored as that end, so a value there is not the official one.
+        if (claim.Metric is ClaimMetrics.Return or ClaimMetrics.ExcessReturn && observed.Micros is long.MaxValue or long.MinValue)
+        {
+            return null;
         }
 
         if (CountedIn(claim, quoteCurrency, DataSource.Find(official.Verification.Attribution)?.Currency) is { } currency && report.Unit != currency)

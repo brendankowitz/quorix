@@ -161,7 +161,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     private async Task<AttestationRecord?> HistoryAsync(string partition, QxId agentId, CancellationToken cancellationToken)
     {
         string agent = agentId.ToString();
-        List<TableEntity> read = await Claims.TakeRangeAsync(partition, agent, StorageKeys.PrefixEnd(agent), RowsPerRecord + 1, cancellationToken);
+        List<TableEntity> read = await TakeAsync(partition, agent, StorageKeys.PrefixEnd(agent), RowsPerRecord + 1, cancellationToken);
         if (read.Count > RowsPerRecord)
         {
             throw new InvalidDataException($"Attestation history {partition}/{agent} has rows too many.");
@@ -269,7 +269,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         bool closed = await Claims.GetAsync(partition, ClosedRow, cancellationToken) is not null;
         bool begun = IsUnfinished(countsRow);
         Recounted? at = begun && Values.TryRead(countsRow, Recounted.Of, out Recounted? reached) ? reached : null;
-        List<TableEntity> old = at is null ? await Claims.TakeRangeAsync(partition, OwnerPrefix, StorageKeys.PrefixEnd(OwnerPrefix), size + 1, cancellationToken) : [];
+        List<TableEntity> old = at is null ? await TakeAsync(partition, OwnerPrefix, StorageKeys.PrefixEnd(OwnerPrefix), size + 1, cancellationToken) : [];
         if (begun && old.Count > 0)
         {
             List<TableEntity> removed = [.. old.Take(size)];
@@ -378,7 +378,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         async Task<AttestationRecount?> CheckTalliesAsync(Recounted from)
         {
             string first = from.Owner is { } owner ? $"{OwnerRow(owner)}:" : OwnerPrefix;
-            List<TableEntity> rows = await Claims.TakeRangeAsync(partition, first, StorageKeys.PrefixEnd(OwnerPrefix), size + 1, cancellationToken);
+            List<TableEntity> rows = await TakeAsync(partition, first, StorageKeys.PrefixEnd(OwnerPrefix), size + 1, cancellationToken);
             Recounted to = from;
             foreach (TableEntity row in rows.Take(size))
             {
@@ -456,6 +456,11 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         }
     }
 
+    // Every range read goes through here: a full one is so many pages, and the service may cut it short a few times. One that
+    // needs more is a storage fault, never a part taken for the whole, so no step reads on without an end.
+    private Task<List<TableEntity>> TakeAsync(string partition, string from, string before, int max, CancellationToken cancellationToken) =>
+        Claims.TakeRangeAsync(partition, from, before, max, cancellationToken, ((max - 1) / 1_000) + TablePaging.SearchPages);
+
     // The histories from a row key on, whole and in key order, by the agent in their keys: as many as the read holds, which
     // has room for the given number of them; and the row key from which nothing was read yet, null at the end. A history has
     // at most RowsPerRecord rows, but one that is damaged can have more. So the last one of a full read may be cut, and is
@@ -464,7 +469,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     private async Task<(Dictionary<string, List<TableEntity>> Histories, string? Next)> HistoriesAsync(string partition, string from, int count, CancellationToken cancellationToken)
     {
         int max = (count * RowsPerRecord) + 1;
-        List<TableEntity> rows = await Claims.TakeRangeAsync(partition, from, ClosedRow, max, cancellationToken);
+        List<TableEntity> rows = await TakeAsync(partition, from, ClosedRow, max, cancellationToken);
         Dictionary<string, List<TableEntity>> histories = rows.GroupBy(r => AgentKey(r.RowKey), StringComparer.Ordinal).ToDictionary(h => h.Key, h => h.ToList(), StringComparer.Ordinal);
         if (rows.Count < max)
         {
@@ -488,7 +493,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
     // The states or the markers after an agent, by the agent in their keys. One more than asked, so more behind them shows.
     private async Task<Dictionary<string, TableEntity>> DerivedAsync(string partition, string prefix, string? after, int count, CancellationToken cancellationToken) =>
-        (await Claims.TakeRangeAsync(partition, after is null ? prefix : $"{prefix}{after} ", StorageKeys.PrefixEnd(prefix), count + 1, cancellationToken))
+        (await TakeAsync(partition, after is null ? prefix : $"{prefix}{after} ", StorageKeys.PrefixEnd(prefix), count + 1, cancellationToken))
             .ToDictionary(r => r.RowKey[prefix.Length..], StringComparer.Ordinal);
 
     // In key order, without those whose history was not read yet: what their other rows say cannot be judged without it.
@@ -525,7 +530,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         const int Rows = 100;
         for (int page = 0; page < MaxPagesOfNobody; page++)
         {
-            List<TableEntity> rows = await Claims.TakeRangeAsync(partition, from, to, Rows, cancellationToken);
+            List<TableEntity> rows = await TakeAsync(partition, from, to, Rows, cancellationToken);
             if (rows.Any(wanted))
             {
                 return true;
