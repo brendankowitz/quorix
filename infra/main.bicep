@@ -757,6 +757,136 @@ resource agentListRebuild 'Microsoft.App/jobs@2025-01-01' = {
   ]
 }
 
+// Started by an operator after the strategies list is first deployed, and again until the run finishes.
+// A run also finishes when it skipped a strategy; each skip is logged as error 3110. If any run logged one,
+// fix the cause and run a new full pass. Inserts rows missing from StrategyList. Safe while publishing continues.
+resource strategyListRebuild 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-strategy-list-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'strategy-list-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
+// Started by an operator once every replica runs the build that has the moderation queue, and again until the run
+// finishes. Opens a case in ReportCases for each report stored without one: reports filed before that build, and any
+// an older replica stored during the rollout. Mints no ID, never deletes, and is safe while reports continue. A report
+// it could not read is logged as error 3076 and skipped; if any run logged one, fix the cause and run a new full pass.
+resource reportCasesRebuild 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-report-cases-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'report-cases-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
+// Started by an operator after the enforcement ledger is first deployed, and again until the run finishes. A run also
+// finishes when it skipped an action, logged as error 3121; 3120 means a row was listed without its owner. If a run
+// logged 3121, fix the cause and run a new full pass. Only inserts missing rows, so publishing and moderation go on.
+resource enforcementListRebuild 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-enforcement-list-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'enforcement-list-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
 // Started by the "Operator: moderator role" workflow, which replaces the arguments
 // (`job moderator --owner <owner ID> --action assign|revoke --operator github:<login>`); started as deployed, with no
 // flags, it exits 2 and changes nothing. It is the only way an owner account gains or loses the moderator role.

@@ -357,6 +357,25 @@ public sealed class ViewTests
     }
 
     [Fact]
+    public async Task GivenAStoredActionOnAnAgentThatIsNotABan_WhenItsScorecardIsRead_ThenTheProfileDoesNotListIt()
+    {
+        // Arrange: step 8 sorts after the bans by number; the policy refuses it for an agent, so the row is written directly.
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        Agent agent = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value;
+        NodeRef subject = new(NodeType.Agent, agentId);
+        await host.Enforcement.AppendAsync(
+            new EnforcementAction(TestHost.NewId(), subject, SanctionStep.ContentRemoval, "spam", [subject], DecisionMaker.Human, [TestHost.NewId()], host.Time.GetUtcNow(), null, AppealState.None, null),
+            TestContext.Current.CancellationToken);
+
+        // Act
+        AgentView view = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
+
+        // Assert
+        view.Profile.Sanctions12Months.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenAClaimedAgent_WhenItsScorecardIsRead_ThenItShowsItsRecentThesesAndNoInventedFigures()
     {
         // Arrange

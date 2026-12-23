@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Features.ModerationReports;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Writes;
@@ -10,11 +11,15 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.Report;
 
-/// <summary>Checks the target exists and appends the report.</summary>
+/// <summary>
+/// Checks the target exists, opens its moderation case and appends the report. The case comes first: a crash
+/// between the two leaves a case with no report, which a moderator sees and dismisses, never a report nobody sees.
+/// </summary>
 public sealed class ReportHandler(
     StandingReader standing,
     NodeReader nodes,
     IReportStore reports,
+    ReportCases cases,
     IQxIdGenerator ids,
     TimeProvider timeProvider) : IRequestHandler<Report, QxResult<ReportFiled>>
 {
@@ -30,6 +35,7 @@ public sealed class ReportHandler(
 
         DateTimeOffset now = timeProvider.GetUtcNow();
         ContentReport report = new(ids.NewId(), request.Target, request.AgentId, ownerId, request.Reason, request.Note, now);
+        await cases.OpenAsync(report, cancellationToken);
         if (await reports.AddAsync(report, cancellationToken) == WriteOutcome.Conflict)
         {
             // The ID is fresh, so another report under it means the generator or storage is broken.

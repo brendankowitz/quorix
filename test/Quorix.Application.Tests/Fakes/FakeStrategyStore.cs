@@ -27,12 +27,47 @@ internal sealed class FakeStrategyStore : IStrategyStore
         }
     }
 
-    public Task<Strategy?> GetAsync(QxId strategyId, int? version, CancellationToken cancellationToken)
+    /// <summary>How many empty pages <see cref="ListStrategyIdsAsync"/> still returns before the stored IDs.</summary>
+    public int EmptyIdPages { get; set; }
+
+    /// <summary>ID pages answered so far.</summary>
+    public int IdPageReads { get; private set; }
+
+    /// <summary>When set, reading this strategy throws the exception.</summary>
+    public (QxId Strategy, Exception Failure)? FailReadOf { get; set; }
+
+    /// <summary>When set, a read that finds this version throws the exception.</summary>
+    public (VersionRef Version, Exception Failure)? FailReadOfVersion { get; set; }
+
+    public Task<Page<QxId>> ListStrategyIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
+            IdPageReads++;
+            if (EmptyIdPages > 0)
+            {
+                EmptyIdPages--;
+
+                // "!" sorts before every ID, so it resumes from the start.
+                return Task.FromResult(new Page<QxId>([], continuationToken ?? "!"));
+            }
+
+            return Task.FromResult(FakePaging.Read(_versions.Keys.Select(v => v.Id).Distinct().Select(id => (id.ToString(), id)), limit, continuationToken));
+        }
+    }
+
+    public Task<Strategy?> GetAsync(QxId strategyId, int? version, CancellationToken cancellationToken)
+    {
+        if (FailReadOf is { } fail && fail.Strategy == strategyId)
+        {
+            throw fail.Failure;
+        }
+
+        lock (_gate)
+        {
             IEnumerable<Strategy> versions = _versions.Values.Select(v => v.Strategy).Where(s => s.Id == strategyId);
-            return Task.FromResult(version is { } v ? versions.FirstOrDefault(s => s.Version == v) : versions.MaxBy(s => s.Version));
+            Strategy? found = version is { } v ? versions.FirstOrDefault(s => s.Version == v) : versions.MaxBy(s => s.Version);
+            return FailReadOfVersion is { } bad && found?.Ref == bad.Version ? throw bad.Failure : Task.FromResult(found);
         }
     }
 
