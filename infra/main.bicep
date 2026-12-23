@@ -136,7 +136,7 @@ var scheduledJobs = [
   {
     // Computes the leaderboards every six hours, between two resolve-claims runs. It saves once, at the end, so a run
     // stopped by the timeout changes nothing. At its bound of 50,000 claims the scoring alone took half a minute on one
-    // full core; the timeout leaves room for a quarter of a core and for reading as many theses and agents.
+    // full core; the timeout leaves room for a quarter of a core and for reading the theses and agents.
     name: 'leaderboards'
     cron: '41 */6 * * *'
     timeoutSeconds: 1800
@@ -749,6 +749,93 @@ resource agentListRebuild 'Microsoft.App/jobs@2025-01-01' = {
           args: [
             'job'
             'agent-list-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
+// Started by an operator after the strategies list is first deployed, and again until the run finishes.
+// A run also finishes when it skipped a strategy; each skip is logged as error 3110. If any run logged one,
+// fix the cause and run a new full pass. Inserts rows missing from StrategyList. Safe while publishing continues.
+resource strategyListRebuild 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-strategy-list-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'strategy-list-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
+// Started by an operator once every replica runs the build that has the moderation queue, and again until the run
+// finishes. Opens a case in ReportCases for each report stored without one: reports filed before that build, and any
+// an older replica stored during the rollout. Mints no ID, never deletes, and is safe while reports continue. A report
+// it could not read is logged as error 3076 and skipped; if any run logged one, fix the cause and run a new full pass.
+resource reportCasesRebuild 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-report-cases-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'report-cases-rebuild'
           ]
           resources: {
             cpu: cpu

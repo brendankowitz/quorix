@@ -189,12 +189,19 @@ internal sealed class FakeReportStore : IReportStore
     private readonly Lock _gate = new();
     private readonly List<ContentReport> _reports = [];
 
+    /// <summary>Reports whose filing stopped before they were listed under their target; adding one again lists it.</summary>
+    public HashSet<QxId> Unlisted { get; } = [];
+
+    /// <summary>Reports whose stored row cannot be read by the scan.</summary>
+    public HashSet<QxId> Unreadable { get; } = [];
+
     public IReadOnlyList<ContentReport> All { get { lock (_gate) { return [.. _reports]; } } }
 
     public Task<WriteOutcome> AddAsync(ContentReport report, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
+            Unlisted.Remove(report.Id);
             if (_reports.FirstOrDefault(r => r.Id == report.Id) is { } stored)
             {
                 return Task.FromResult(stored == report ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict);
@@ -206,5 +213,14 @@ internal sealed class FakeReportStore : IReportStore
     }
 
     public Task<Page<ContentReport>> ListAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<ContentReport>([.. All.Where(r => r.Target == target).Reverse()], null));
+        Task.FromResult(new Page<ContentReport>([.. All.Where(r => r.Target == target && !Unlisted.Contains(r.Id)).Reverse()], null));
+
+    public Task<Page<StoredContentReport>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        // The token is the number of reports already returned, so a rebuild can be followed across runs.
+        int skip = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+        IReadOnlyList<ContentReport> all = All;
+        int next = Math.Min(all.Count, skip + limit);
+        return Task.FromResult(new Page<StoredContentReport>([.. all.Skip(skip).Take(limit).Select(r => new StoredContentReport(r.Id.ToString(), Unreadable.Contains(r.Id) ? null : r))], next < all.Count ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
+    }
 }
