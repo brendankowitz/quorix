@@ -24,6 +24,10 @@ public sealed class AzureEnforcementListStore(StorageTables tables) : IEnforceme
     // the action. Rows are never written again, so an owner under the old name is not read and counts for nobody.
     private const string Owner = "ow";
 
+    // Not "lt": the first build's rebuild wrote there the time of the action, so a row it added to a week already shown would
+    // not count as late. Without this one, which only a caller that names a time sets, it is the service time of the insert.
+    private const string Listed = "la";
+
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
 
     public async Task<WriteOutcome> TryAddAsync(EnforcementListEntry entry, CancellationToken cancellationToken)
@@ -36,8 +40,7 @@ public sealed class AzureEnforcementListStore(StorageTables tables) : IEnforceme
             ["st"] = (int)entry.Step,
             [Owner] = entry.OwnerId?.ToString(),
 
-            // Rows rebuilt by an earlier build have it. Without it the service Timestamp of the insert is the time (Values.ListedAt).
-            ["lt"] = entry.ListedAt is { } listedAt ? Values.Ticks(listedAt) : null,
+            [Listed] = entry.ListedAt is { } listedAt ? Values.Ticks(listedAt) : null,
         }.Pruned();
         return await _tables.EnforcementList.TryAddAsync(row, cancellationToken) is null ? WriteOutcome.AlreadyExists : WriteOutcome.Created;
     }
@@ -50,10 +53,10 @@ public sealed class AzureEnforcementListStore(StorageTables tables) : IEnforceme
         return new Page<StoredEnforcementListEntry>([.. page.Items.Select(Read)], page.ContinuationToken);
     }
 
-    // The place comes from the key, and the time from the service when "lt" is damaged, so both hold for a damaged row too.
+    // The place comes from the key, and the time from the service when the stored one is damaged, so both hold for a damaged row too.
     private static StoredEnforcementListEntry Read(TableEntity row)
     {
-        DateTimeOffset? listedAt = Values.TryRead(row, Values.ListedAt, out DateTimeOffset time) ? time : row.Timestamp;
+        DateTimeOffset? listedAt = Values.TryRead(row, ListedAt, out DateTimeOffset time) ? time : row.Timestamp;
         if (row.RowKey.Length != (2 * HexLength) + 1 || row.RowKey[HexLength] != ':'
             || !TryHex(row.RowKey.AsSpan(0, HexLength), out ulong reversed) || !TryHex(row.RowKey.AsSpan(HexLength + 1), out ulong tiebreak))
         {
@@ -64,13 +67,16 @@ public sealed class AzureEnforcementListStore(StorageTables tables) : IEnforceme
         try
         {
             return new(row.RowKey, place, new EnforcementListEntry(
-                place.ListingId, place.Tiebreak, Values.Id(row, "i"), Values.Node(row, "sj"), Values.Enum<SanctionStep>(row, "st"), Values.OptionalId(row, Owner), Values.ListedAt(row)), listedAt);
+                place.ListingId, place.Tiebreak, Values.Id(row, "i"), Values.Node(row, "sj"), Values.Enum<SanctionStep>(row, "st"), Values.OptionalId(row, Owner), ListedAt(row)), listedAt);
         }
         catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException or FormatException or ArgumentException)
         {
             return new(row.RowKey, place, null, listedAt);
         }
     }
+
+    private static DateTimeOffset ListedAt(TableEntity row) =>
+        Values.OptionalTime(row, Listed) ?? row.Timestamp ?? throw new InvalidOperationException($"The table service returned row {row.RowKey} without a Timestamp.");
 
     private static bool TryHex(ReadOnlySpan<char> digits, out ulong value) =>
         ulong.TryParse(digits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out value);

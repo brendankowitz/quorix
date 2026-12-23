@@ -416,7 +416,7 @@ public sealed partial class GetEnforcementViewHandler(
         private async Task<IReadOnlyList<RecordedEnforcementAction>?> ReadHistoryAsync(NodeRef subject)
         {
             List<RecordedEnforcementAction> history = [];
-            HashSet<QxId> stored = [];
+            Dictionary<QxId, RecordedEnforcementAction> stored = [];
             string? token = null;
             do
             {
@@ -427,7 +427,11 @@ public sealed partial class GetEnforcementViewHandler(
 
                 _historyPages++;
                 Page<RecordedEnforcementAction> page = await enforcement.ListRecordedAsync(subject, EnforcementHistory.PageSize, token, cancellationToken);
-                stored.UnionWith(page.Items.Select(r => r.Action.Id));
+                foreach (RecordedEnforcementAction recorded in page.Items)
+                {
+                    stored[recorded.Action.Id] = recorded;
+                }
+
                 history.AddRange(page.Items.Where(IsSettled));
                 if (history.Count > EnforcementHistory.MaxActions)
                 {
@@ -444,14 +448,42 @@ public sealed partial class GetEnforcementViewHandler(
                 throw new InvalidDataException($"The enforcement history of {subject} holds an action against another subject.");
             }
 
-            // Without the link it follows, a decision would be lost and its action counted as not appealed. Known only now that
-            // the history is whole; a link recorded this week is there, though it does not count yet.
-            if (history.Any(r => r.Action.Supersedes is { } earlier && !stored.Contains(earlier)))
+            // Otherwise a decision would be lost, or counted for another action. Known only now that the history is whole.
+            HashSet<QxId> superseded = [];
+            if (!history.All(r => LeadsToAnOriginal(r.Action, stored) && (r.Action.Supersedes is not { } earlier || superseded.Add(earlier))))
             {
-                throw new InvalidDataException($"The enforcement history of {subject} lacks an action that another supersedes.");
+                throw new InvalidDataException($"The enforcement history of {subject} holds a link that does not follow its action.");
             }
 
             return history;
+        }
+
+        // Every link keeps the step and the start of the action it supersedes. A link recorded this week is stored, though it
+        // does not count yet, so what it follows is not looked at before the week closes.
+        private bool LeadsToAnOriginal(EnforcementAction link, Dictionary<QxId, RecordedEnforcementAction> stored)
+        {
+            EnforcementAction current = link;
+            for (int i = 0; i < stored.Count; i++)
+            {
+                if (current.Supersedes is not { } earlier)
+                {
+                    return true;
+                }
+
+                if (!stored.TryGetValue(earlier, out RecordedEnforcementAction? previous) || previous.Action.Step != link.Step || previous.Action.StartsAt != link.StartsAt)
+                {
+                    return false;
+                }
+
+                if (!IsSettled(previous))
+                {
+                    return true;
+                }
+
+                current = previous.Action;
+            }
+
+            return false;
         }
 
         private async Task<bool> EnoughOwnersAsync(DateTimeOffset week, SanctionStep step)

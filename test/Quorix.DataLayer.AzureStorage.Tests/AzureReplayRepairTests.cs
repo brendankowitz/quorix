@@ -199,6 +199,70 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenARowTheFirstBuildAddedLate_WhenTheLedgerIsRead_ThenItIsWithheldAndChangesNoCount()
+    {
+        // Arrange: four actions recorded last week. Three were listed then, for three owners. The rebuild of the first build
+        // lists the fourth only now, and dates its row back to the action.
+        StorageTables tables = new(fixture.Clients.Tables, "L" + Samples.Unique(10));
+        TableClient[] used = [tables.Enforcement, tables.EnforcementList];
+        await Task.WhenAll(used.Select(t => t.CreateIfNotExistsAsync(Ct)));
+        try
+        {
+            AzureEnforcementStore enforcement = new(tables);
+            AzureEnforcementListStore list = new(tables);
+            DateTimeOffset thisWeek = EnforcementListOrder.WeekOf(DateTimeOffset.UtcNow);
+            DateTimeOffset start = thisWeek.AddDays(-2);
+            for (int i = 0; i <= GetEnforcementViewHandler.MinOwners; i++)
+            {
+                EnforcementAction action = Samples.Enforcement(new NodeRef(NodeType.Agent, Samples.NewId())) with { Step = SanctionStep.Suspension, StartsAt = start, EndsAt = start.AddDays(3) };
+                await enforcement.AppendAsync(action, Ct);
+                TableEntity recorded = await tables.Enforcement.GetEntityAsync<TableEntity>(StorageKeys.NodePartition(action.Subject), StorageKeys.EnforcementRow(action.Id), cancellationToken: Ct);
+                recorded["lt"] = start.UtcTicks;
+                await tables.Enforcement.UpdateEntityAsync(recorded, recorded.ETag, TableUpdateMode.Replace, Ct);
+
+                EnforcementListEntry entry = new(QxId.Create(start, 1, i), 0, action.Id, action.Subject, action.Step, Samples.NewId(), start);
+                if (i < GetEnforcementViewHandler.MinOwners)
+                {
+                    await list.TryAddAsync(entry, Ct);
+                    continue;
+                }
+
+                await tables.EnforcementList.AddEntityAsync(
+                    new TableEntity(AzureEnforcementListStore.Partition, OrderKeys.EnforcementList(entry.ListingId, entry.Tiebreak))
+                    {
+                        ["i"] = entry.ActionId.ToString(),
+                        ["sj"] = entry.Subject.ToString(),
+                        ["st"] = (int)entry.Step,
+                        ["o"] = entry.OwnerId.ToString(),
+                        ["lt"] = start.UtcTicks,
+                    },
+                    Ct);
+            }
+
+            // Act
+            EnforcementView now = await ReadAsync(thisWeek.AddDays(6));
+            EnforcementView later = await ReadAsync(thisWeek.AddDays(7) + GetEnforcementViewHandler.SettleTime);
+
+            // Assert
+            now.Items.Select(i => (i.Withheld, i.Step)).ShouldBe(Enumerable.Repeat<(bool, string?)>((false, "suspension"), 3));
+            later.Items.Select(i => (i.Withheld, i.Step)).ShouldBe([(true, null), .. now.Items.Select(i => (i.Withheld, i.Step))], ignoreOrder: true);
+            now.Appeals.ShouldHaveSingleItem().Counts.ShouldBe(new EnforcementAppealCounts(3, 0, 0, 0, 0));
+            later.Appeals.ShouldBe(now.Appeals);
+
+            async Task<EnforcementView> ReadAsync(DateTimeOffset at)
+            {
+                CursorProtector cursors = new(RandomNumberGenerator.GetBytes(CursorProtector.KeyLength), RandomNumberGenerator.GetBytes(CursorProtector.KeyLength));
+                return (await new GetEnforcementViewHandler(list, enforcement, cursors, new FakeTimeProvider(at), NullLogger<GetEnforcementViewHandler>.Instance)
+                    .HandleAsync(new GetEnforcementView(null), Ct)).Value;
+            }
+        }
+        finally
+        {
+            await Task.WhenAll(used.Select(t => t.DeleteAsync(CancellationToken.None)));
+        }
+    }
+
+    [Fact]
     public async Task GivenAProposalStoppedAtEachRow_WhenItsMessageIsReplayed_ThenItIsFinishedOnlyOnceListedAndOnlyTheListingIsLogged()
     {
         // Arrange: the store writes the pointer row, then the listing; sub-millisecond ticks must survive storage.

@@ -14,9 +14,9 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
 {
     [Theory]
     [InlineData("sj", "damaged")]
-    [InlineData("lt", "damaged")]
-    [InlineData("lt", -1L)]
-    [InlineData("lt", long.MaxValue)]
+    [InlineData("la", "damaged")]
+    [InlineData("la", -1L)]
+    [InlineData("la", long.MaxValue)]
     public async Task GivenADamagedRow_WhenThePageIsListed_ThenItComesBackInPlaceWithItsTimeAndWithoutAnEntry(string property, object value)
     {
         // Arrange: tables of its own, so the damaged row is in no other test's listing.
@@ -44,7 +44,7 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             // Assert
             DateTimeOffset? stored = (await tables.EnforcementList.GetEntityAsync<TableEntity>(AzureEnforcementListStore.Partition, page.Items[0].Row, cancellationToken: Ct)).Value.Timestamp;
             page.Items.Select(r => (r.Place?.ListingId, r.Entry, r.ListedAt)).ShouldBe(
-                [(damaged.ListingId, null, property == "lt" ? stored : damaged.ListedAt), (sound.ListingId, sound, sound.ListedAt)]);
+                [(damaged.ListingId, null, property == "la" ? stored : damaged.ListedAt), (sound.ListingId, sound, sound.ListedAt)]);
         }
         finally
         {
@@ -53,7 +53,7 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
     }
 
     [Fact]
-    public async Task GivenARowOfTheFirstBuild_WhenThePageIsListed_ThenItsOwnerIsNotRead()
+    public async Task GivenARowOfTheFirstBuild_WhenThePageIsListed_ThenNeitherItsOwnerNorItsTimeIsRead()
     {
         // Arrange: that build stored the owner under "o" as of its rebuild, and dated the row back to the action.
         StorageTables tables = new(fixture.Clients.Tables, "E" + Samples.Unique(10));
@@ -80,7 +80,8 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             TableEntity written = await tables.EnforcementList.GetEntityAsync<TableEntity>(AzureEnforcementListStore.Partition, OrderKeys.EnforcementList(current.ListingId, current.Tiebreak), cancellationToken: Ct);
 
             // Assert
-            page.Items.Select(r => r.Entry).ShouldBe([earlier with { OwnerId = null, ListedAt = Monday.AddHours(2) }, current]);
+            DateTimeOffset? inserted = (await tables.EnforcementList.GetEntityAsync<TableEntity>(AzureEnforcementListStore.Partition, page.Items[0].Row, cancellationToken: Ct)).Value.Timestamp;
+            page.Items.Select(r => r.Entry).ShouldBe([earlier with { OwnerId = null, ListedAt = inserted }, current]);
             written.ContainsKey("o").ShouldBeFalse();
         }
         finally
