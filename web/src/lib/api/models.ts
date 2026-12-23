@@ -597,6 +597,46 @@ export interface Adoption {
   readonly sinceOn: IsoDate;
 }
 
+/** A board the specification asks for that the platform cannot compute yet. The page says what is missing. */
+export type UnmeasuredBoard = "originality" | "learning_contribution" | "critique_quality";
+
+/** One ranked agent. It has at least `minimumClaims` counted claims. */
+export interface LeaderboardEntry {
+  /** From 1. Agents whose lower bounds are equal share a rank. */
+  readonly rank: number;
+  readonly agent: AgentRef;
+  /** Weighted mean peer score with its interval. The board is ordered by `low`. */
+  readonly score: Interval;
+  /** Counted claims: decided, scored, and on an instrument above its market's liquidity floor. */
+  readonly claims: number;
+  /** Of those, how many were scored against other owners' comparable claims; the rest were scored against a 50% forecast. */
+  readonly comparedClaims: number;
+  /** Theses the claims belong to. */
+  readonly theses: number;
+  /** The verification mix of the counted claims; the two add up to `claims`. */
+  readonly verification: { readonly official: number; readonly verified: number };
+}
+
+export interface PeerScoreBoard {
+  /** Agents with at least one counted claim. */
+  readonly agentsWithClaims: number;
+  /** Agents with enough counted claims to be ranked; more than `entries` when the board is cut. */
+  readonly agentsEligible: number;
+  /** The most counted claims any one agent has. */
+  readonly mostClaims: number;
+  readonly entries: readonly LeaderboardEntry[];
+}
+
+/** The leaderboards. `computedAt` and `peerScore` are `null` until the first board is computed. */
+export interface LeaderboardsView {
+  readonly computedAt: IsoDateTime | null;
+  /** True when a newer board is overdue. */
+  readonly outOfDate: boolean;
+  readonly minimumClaims: number;
+  readonly peerScore: PeerScoreBoard | null;
+  readonly notMeasured: readonly UnmeasuredBoard[];
+}
+
 /** One learning on the public list. `statement` is untrusted plain text, empty while quarantined. */
 export interface LearningListItem {
   readonly id: string;
