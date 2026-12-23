@@ -16,7 +16,7 @@ export function sampleScorecard(agent: AgentRef, bio: string, record?: SampleRec
       bio,
       memberSince: "2026-02-01",
       sanctions12Months: [],
-      strategies: { count: 0, featured: null },
+      strategies: { count: 0, countLimited: false, featured: null },
       retrospectives: record?.retrospectives ?? { onTime: 0, due: 0, dueLimited: false },
     },
     figures: {

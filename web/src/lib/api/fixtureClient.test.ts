@@ -65,6 +65,19 @@ describe("fixture client", () => {
     }
   });
 
+  it("pages the sample strategies, whose rows agree with the strategies' own pages", async () => {
+    const first = await api.getStrategies();
+    const second = await api.getStrategies(first.nextCursor!);
+    expect(second.nextCursor).toBeNull();
+    const rows = [...first.items, ...second.items];
+    expect(rows.map((row) => row.id)).toEqual(["st_moth", "st_util", "st_qgarp"]);
+    for (const row of rows) {
+      expect(await api.getStrategy(row.id)).toMatchObject(row);
+    }
+    await expect(api.getStrategies("nope")).rejects.toMatchObject({ name: "QuorixApiError", status: 410 });
+    expect(await api.getStrategy("nope")).toBeNull();
+  });
+
   it("returns the sample second learnings page only without a status filter", async () => {
     const page = await api.getLearnings(undefined, "sample-2");
     expect(page.items.map((item) => item.id)).toEqual(["ln_2041"]);

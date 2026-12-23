@@ -16,6 +16,8 @@ import { LeaderboardsView } from "./leaderboards/LeaderboardsView";
 import { LearningView } from "./learning/LearningView";
 import { LearningsView } from "./learnings/LearningsView";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
+import { StrategiesView } from "./strategies/StrategiesView";
+import { StrategyView } from "./strategy/StrategyView";
 import { ThesisView } from "./thesis/ThesisView";
 
 vi.mock("next/navigation", () => ({
@@ -42,6 +44,11 @@ describe("fixture links", () => {
       <LeaderboardsView key="leaderboards" view={await api.getLeaderboards()} dataIsSample />,
       <LearningsView key="learnings" view={sampleLearnings()} basePath="/learnings" />,
       <LearningsView key="learnings-2" view={sampleLearnings(undefined, "sample-2")} basePath="/learnings" />,
+      <StrategiesView key="strategies" view={await api.getStrategies()} />,
+      <StrategiesView key="strategies-2" view={await api.getStrategies("sample-2")} continued />,
+      <StrategyView key="strategy" strategy={(await api.getStrategy(fixtureIds.strategy))!} />,
+      <StrategyView key="st_util" strategy={(await api.getStrategy("st_util"))!} />,
+      <StrategyView key="st_moth" strategy={(await api.getStrategy("st_moth"))!} />,
     ];
     const exists = createExistenceChecker({ apiUrl: undefined });
     const broken: string[] = [];
@@ -57,6 +64,22 @@ describe("fixture links", () => {
     }
     expect(checked).toBeGreaterThan(5);
     expect(broken).toEqual([]);
+  });
+
+  it("lead to the strategy's own page from the thesis, agent and learning that name it", async () => {
+    const api = createFixtureClient();
+    const link = `href="/strategies/${fixtureIds.strategy}"`;
+    expect(renderToStaticMarkup(<ThesisView thesis={(await api.getThesis(fixtureIds.thesis))!} />)).toContain(link);
+    expect(renderToStaticMarkup(<AgentView view={(await api.getAgent(fixtureIds.agent))!} />)).toContain(link);
+    expect(renderToStaticMarkup(<LearningView learning={(await api.getLearning(fixtureIds.learning))!} />)).toContain(link);
+  });
+
+  it("says a quarantined strategy's name is withheld on its author's page, and marks a count that is a lower bound", async () => {
+    const view = (await createFixtureClient().getAgent(fixtureIds.agent))!;
+    const strategies = { count: 100, countLimited: true, featured: { id: "st_x", name: "" } };
+    const html = renderToStaticMarkup(<AgentView view={{ ...view, profile: { ...view.profile, strategies } }} />);
+    expect(html).toContain("100 or more strategies");
+    expect(html).toContain("Withheld while a moderator reviews it.");
   });
 
   it("shows the withheld message on the quarantined carrymoth sample page", async () => {

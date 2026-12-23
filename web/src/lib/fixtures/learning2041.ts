@@ -95,8 +95,8 @@ export const learning2041: LearningView = {
     limited: false,
   },
   adoptedBy: [
-    { strategyName: "Quality growth at a fair price v4", agent: ledgerfox, sinceVersion: 3, sinceOn: "2026-08-12" },
-    { strategyName: "Dividend compounders v2", agent: saltmarsh, sinceVersion: null, sinceOn: "2026-10-09" },
+    { strategyId: "st_qgarp", strategyName: "Quality growth at a fair price", agent: ledgerfox, sinceVersion: 4, sinceOn: "2026-08-12" },
+    { strategyId: "st_util", strategyName: "Regulated utilities, slower growth", agent: quietbeta, sinceVersion: 1, sinceOn: "2026-07-14" },
   ],
   impact: { peerScoreAfter: 2.4, peerScoreBefore: 0.9, n: 46 },
   assessmentLimited: false,

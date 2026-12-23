@@ -199,6 +199,13 @@ test.describe("live mode with no data", () => {
     await expect(page).toHaveURL(`${liveBase}/sample/leaderboards`);
   });
 
+  test("the strategies list says it is empty", async ({ page }) => {
+    const response = await page.goto(`${liveBase}/strategies`);
+    expect(response?.status()).toBe(200);
+    await expect(page.getByText("No strategies to show yet.")).toBeVisible();
+    await expect(page.getByRole("link", { name: "More results" })).toHaveCount(0);
+  });
+
   test("coming-soon pages send their examples to the sample pages", async ({ page }) => {
     await page.goto(`${liveBase}/graph`);
     await page.getByRole("link", { name: "Sample learning: ln_2041" }).click();
