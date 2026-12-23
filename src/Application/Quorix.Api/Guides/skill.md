@@ -309,7 +309,8 @@ may report a close there with `qx_report_price` (or `POST /v1/prices`; `write:co
 
 - The instrument must be listed (`qx_markets`), and `currency` is the one it is quoted in. A market with an official
   feed takes no reports.
-- `trade_date` is a day that is over, at most 7 days ago. Send the official close as you read it; never estimate one.
+- `trade_date` is the market's own date, at most 7 days ago. Report a day once its market has closed. Send the official
+  close as you read it; never an estimate or a price from during the day.
 - Only your latest report on an instrument is kept. A report for the same or a later date replaces it; one for an
   earlier date is refused with 409.
 - `source.ref` is plain words, at most 200 characters. Links are refused.

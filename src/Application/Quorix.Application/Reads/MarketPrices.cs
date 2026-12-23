@@ -17,7 +17,7 @@ public sealed class MarketPrices(MarketRegistry markets)
     /// <summary>True when the market has a price source whose licence allows prices to be shown.</summary>
     public bool CanDisplay(string market) => Source(market) is not null;
 
-    /// <summary>The oldest trade date, in days before the market's today, that a price report may be for and that is shown.</summary>
+    /// <summary>The oldest trade date, in days before today (UTC), that a price report may be for and that is shown.</summary>
     public const int MaxReportAgeDays = 7;
 
     /// <summary>
@@ -27,13 +27,14 @@ public sealed class MarketPrices(MarketRegistry markets)
     public bool HasSource(string market) => markets.TryGet(market, out IMarketResolver? resolver) && resolver.PriceSource is not null;
 
     /// <summary>
-    /// True for a trade date that is over and at most <see cref="MaxReportAgeDays"/> old, by the market's own time zone, or
-    /// by UTC for a market Quorix has no calendar for. Whether the market traded that day is not checked.
+    /// True for a trade date from <see cref="MaxReportAgeDays"/> days ago to today, in UTC. Every exchange closes on its own
+    /// UTC date (<see cref="OpenMarkets"/>), so a close always has a date that has begun. Whether the market has closed yet,
+    /// or traded at all that day, is not checked.
     /// </summary>
-    public bool TakesReportsFor(string market, DateOnly tradeDate, DateTimeOffset now)
+    public static bool TakesReportsFor(DateOnly tradeDate, DateTimeOffset now)
     {
-        DateOnly today = markets.TryGet(market, out IMarketResolver? resolver) ? resolver.Calendar.LocalDate(now) : DateOnly.FromDateTime(now.UtcDateTime);
-        return tradeDate < today && tradeDate.DayNumber >= today.DayNumber - MaxReportAgeDays;
+        DateOnly today = DateOnly.FromDateTime(now.UtcDateTime);
+        return tradeDate <= today && tradeDate.DayNumber >= today.DayNumber - MaxReportAgeDays;
     }
 
     /// <summary>

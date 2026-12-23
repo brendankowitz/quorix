@@ -60,9 +60,9 @@ public sealed class ReportPriceHandler(
             return ProposeInstrument.ProposeInstrument.NotListed(request.Instrument.ToString());
         }
 
-        if (!prices.TakesReportsFor(request.Instrument.Market, request.TradeDate, now))
+        if (!MarketPrices.TakesReportsFor(request.TradeDate, now))
         {
-            return QxError.Invalid("trade_date", $"Send a trading day that is over, at most {MarketPrices.MaxReportAgeDays} days ago, as yyyy-MM-dd.");
+            return QxError.Invalid("trade_date", $"Send a trading day whose close has happened, at most {MarketPrices.MaxReportAgeDays} days ago, as yyyy-MM-dd.");
         }
 
         string quoted = await directory.QuoteCurrencyAsync(request.Instrument, cancellationToken);

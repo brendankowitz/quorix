@@ -54,7 +54,7 @@ public sealed partial class PublicReportedPrices(
 
             (DateOnly on, string currency) = shown.Count > 0 ? (shown[0].Report.TradeDate, shown[0].Report.Currency) : (report.TradeDate, quoted.Length > 0 ? quoted : report.Currency);
             if (report.TradeDate == on && report.Currency == currency
-                && prices.TakesReportsFor(instrument.Market, on, now)
+                && MarketPrices.TakesReportsFor(on, now)
                 && await AuthorAsync(report, cancellationToken) is { } author
                 && owners.Add(author.Agent.OwnerId ?? report.OwnerId))
             {

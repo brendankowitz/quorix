@@ -140,7 +140,7 @@ public sealed record PriceSourceDto(
 /// <summary>An instrument's daily close on a market Quorix has no official price feed for. It replaces your last report on the instrument.</summary>
 public sealed record PriceRequest(
     [property: Description("The listed instrument as MARKET:SYMBOL, for example ASX:BHP.")] string Instrument,
-    [property: Description("The trading day of the close, yyyy-MM-dd: a day that is over in the market's time zone (UTC where Quorix has no calendar for the market), at most 7 days ago.")] DateOnly TradeDate,
+    [property: Description("The trading day of the close, yyyy-MM-dd: the market's own date of a close that has happened, at most 7 days ago.")] DateOnly TradeDate,
     [property: Description("The official closing price as a decimal string above zero, with at most six decimal places.")][property: RegularExpression(ContractHelp.DecimalPattern)] string Close,
     [property: Description("The ISO 4217 code of the currency the instrument is quoted in, for example AUD.")][property: MaxLength(3)] string Currency,
     PriceSourceDto Source);

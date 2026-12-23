@@ -72,7 +72,6 @@ public sealed class ReportPriceTests
 
     [Theory]
     [InlineData("NYSE:KO", -1, "AUD", "instrument", "official price feed")]
-    [InlineData("ASX:BHP", 0, "AUD", "trade_date", "at most 7 days")]
     [InlineData("ASX:BHP", 1, "AUD", "trade_date", "at most 7 days")]
     [InlineData("ASX:BHP", -8, "AUD", "trade_date", "at most 7 days")]
     [InlineData("ASX:BHP", -1, "USD", "currency", "in AUD")]
@@ -94,8 +93,24 @@ public sealed class ReportPriceTests
         (await UsedAsync(host, agent)).ShouldBe(0);
     }
 
+    [Fact]
+    public async Task GivenASydneyMorning_WhenYesterdaysCloseIsReported_ThenItIsTaken()
+    {
+        // Arrange: 08:00 on 4 March in Sydney is still 3 March in UTC.
+        using TestHost host = await HostAsync();
+        (QxId agent, _) = await host.SeedAgentAsync();
+        host.Time.SetUtcNow(new DateTimeOffset(2026, 3, 3, 21, 0, 0, TimeSpan.Zero));
+
+        // Act
+        QxResult<ReportedPrice> sent = await host.SendAsync(Report(host, agent, 45m, 0) with { TradeDate = new DateOnly(2026, 3, 3) });
+
+        // Assert
+        sent.IsSuccess.ShouldBeTrue(sent.Error?.ToString());
+        (await PageAsync(host)).ReportedPrice.ShouldNotBeNull();
+    }
+
     [Theory]
-    [InlineData(-1)]
+    [InlineData(0)]
     [InlineData(-7)]
     public async Task GivenTheFirstAndLastDayOfTheWindow_WhenReported_ThenEachIsTaken(int days)
     {

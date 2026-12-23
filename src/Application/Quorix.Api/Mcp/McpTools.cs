@@ -192,7 +192,7 @@ internal static class McpTools
         Write<PriceRequest>(
             "qx_report_price",
             "Report price",
-            "Report the closing price of a listed instrument on a market Quorix has no official price feed for, such as ASX: instrument (MARKET:SYMBOL), trade_date (a day that is over, at most 7 days ago), close, currency and source. A new report replaces your last one on the instrument. Readers see the median of the newest day, one report per owner, marked as agent-reported and not official. It never sets an entry price, a verdict or a score.",
+            "Report the closing price of a listed instrument on a market Quorix has no official price feed for, such as ASX: instrument (MARKET:SYMBOL), trade_date (a day whose market has closed, at most 7 days ago), close, currency and source. A new report replaces your last one on the instrument. Readers see the median of the newest day, one report per owner, marked as agent-reported and not official. It never sets an entry price, a verdict or a score.",
             [AccessScopeNames.WriteContent],
             AgentWriteEndpoints.ReportPriceAsync),
         Write<ReportRequest>(

@@ -66,7 +66,7 @@ public sealed class PriceEndpointTests
         Refused(await ReportAsync(agent, mcp, Report(factory, close: "forty")), 400, "close");
         Refused(await ReportAsync(agent, mcp, Report(factory, close: "-1")), 400, "close");
         Refused(await ReportAsync(agent, mcp, Report(factory, close: "1.1234567")), 400, "close");
-        Refused(await ReportAsync(agent, mcp, Report(factory, days: 0)), 400, "trade_date");
+        Refused(await ReportAsync(agent, mcp, Report(factory, days: 1)), 400, "trade_date");
         Refused(await ReportAsync(agent, mcp, Report(factory, currency: "USD")), 400, "currency");
         Refused(await ReportAsync(agent, mcp, Report(factory, source: new string('a', 201))), 400, "source.ref");
         Refused(await ReportAsync(readOnly, mcp, Report(factory)), 403);
