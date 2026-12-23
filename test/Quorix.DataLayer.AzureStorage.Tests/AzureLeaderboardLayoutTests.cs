@@ -131,6 +131,27 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
         }
     }
 
+    [Theory]
+    [InlineData(1, 1, false)] // one agent in both lists
+    [InlineData(2, 2, false)]
+    [InlineData(2, 1, true)] // two agents, one in each list
+    public async Task GivenListsThatNameMoreAgentsThanTheTotal_WhenRead_ThenTheBoardIsADataFault(int mostClaims, int withClaims, bool damaged)
+    {
+        // Arrange
+        await PlantAsync(row => (row["a"], row["g"], row["e"], row["m"]) = (
+            withClaims, 1, """[{"a":"0000000000001","s":1,"l":0,"h":2,"c":30,"p":30,"o":2}]""", $$"""[{"a":"000000000000{{mostClaims}}","c":30}]"""));
+
+        // Act / Assert
+        if (damaged)
+        {
+            await Should.ThrowAsync<InvalidDataException>(() => Store.GetPeerAsync(Ct));
+        }
+        else
+        {
+            (await Store.GetPeerAsync(Ct)).ShouldNotBeNull().AgentsWithClaims.ShouldBe(withClaims);
+        }
+    }
+
     [Fact]
     public async Task GivenEqualEntriesOutOfIdOrder_WhenRead_ThenTheBoardIsADataFault()
     {

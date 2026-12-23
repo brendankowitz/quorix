@@ -70,7 +70,6 @@ public static class PeerScores
     // Compared claims start no further apart than the longer window divided by this.
     private const int StartShare = 10;
 
-
     /// <summary>
     /// Every agent in <paramref name="claims"/> with its score, in agent ID order. A claim given twice counts once, and
     /// a claim without weight does not count at all. The result does not depend on the order of the claims. The work
@@ -148,7 +147,10 @@ public static class PeerScores
             for (int j = FirstAtOrAfter(starts, claim.Window.Start); j < ordered.Length && starts[j] - claim.Window.Start <= reach; j++)
             {
                 PeerClaim other = ordered[j];
-                if (other.Agent != claim.Agent && owners[j] != owners[i])
+
+                // One question has one answer: opposite outcomes mean that a source corrected a close between two verdicts,
+                // which says nothing about who forecast better.
+                if (other.Agent != claim.Agent && owners[j] != owners[i] && other.Outcome == claim.Outcome)
                 {
                     if (counts[owners[j]]++ == 0)
                     {
