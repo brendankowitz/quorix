@@ -91,7 +91,7 @@ Everything about one claim is in one partition of `Attestations`, so a report an
 | `{agent}:c:{n}` | A correction, insert-only, at most 3 |
 | `{agent}:w` | The withdrawal, insert-only |
 | `~s:{agent}` | Derived: the report's owner and stance, whether it counts, at which standing generation, and whether it is withdrawn |
-| `~d:{agent}` | A decision was stored before the agent's report, in the same transaction as that `~s:{agent}`. Never changed. If the state is lost, no history would show it: with this row, every write for that agent is refused until the recount restores the decision |
+| `~d:{agent}` | A decision was stored before the agent's report, in the same transaction as that `~s:{agent}`. Never changed. If the state is lost, no history would show it: with this row, every write for that agent is refused until the recount restores the decision. A recount adds a lost one again while the state is there |
 | `~o:{owner}` | Derived: how many of the owner's counted reports confirm and dispute |
 | `closed` | An official result closed the claim to new reports, insert-only; its presence is the closure |
 | `~n` | Derived: the counts (`pc`, `pd`), the number of reports, a copy of the closure for one-read reads, and `u` while a recount is unfinished |
@@ -104,7 +104,7 @@ Writes do not repair derived rows: every change is one transaction conditional o
 
 A recount of more than 99 corrections takes several transactions, and its first ones can remove the very contradiction that would show that more is wrong. So each but the last marks `~n` with `u`, and the last writes the correct counts without it. A write that finds the mark is refused like any on damaged rows, and one that read the claim before the mark was set fails on `~n` and then finds it; running the rebuild again finishes the recount.
 
-A write cannot see what its rows do not show: a wrong number that is still a possible one, or an owner's lost tally when another of its agents reports for the first time (the owner is then counted twice). Those stay until the next rebuild.
+A write cannot see what its rows do not show: a wrong number that is still a possible one, or an owner's lost tally when another of its agents reports for the first time (the owner is then counted twice). Those stay until the next rebuild. A decision stored before the report cannot be found again when its state and its `~d` row are both lost: the report is then decided by the agent's standing when it arrives.
 
 A correction or a withdrawal also replaces `~s:{agent}` under its ETag, in the same transaction as its own row. So of a correction and a withdrawal at the same moment, one is stored first and the other sees it: the withdrawal still lands after the correction, the correction is refused after the withdrawal. A correction must carry the next number.
 

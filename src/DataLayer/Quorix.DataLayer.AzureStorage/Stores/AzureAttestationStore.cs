@@ -201,7 +201,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         Dictionary<string, TableEntity> stateRows = (await Claims.QueryPrefixAsync(partition, StatePrefix, cancellationToken)).ToDictionary(r => r.RowKey, StringComparer.Ordinal);
         Dictionary<string, Reported> reports = await ReportedAsync(partition, cancellationToken);
         Dictionary<string, AttesterState> states = new(StringComparer.Ordinal);
-        IEnumerable<string> decidedFirst = (await Claims.QueryPrefixAsync(partition, DecidedPrefix, cancellationToken)).Select(r => StatePrefix + r.RowKey[DecidedPrefix.Length..]);
+        HashSet<string> decidedFirst = (await Claims.QueryPrefixAsync(partition, DecidedPrefix, cancellationToken)).Select(r => StatePrefix + r.RowKey[DecidedPrefix.Length..]).ToHashSet(StringComparer.Ordinal);
         foreach (string key in stateRows.Keys.Union(reports.Keys, StringComparer.Ordinal).Union(decidedFirst, StringComparer.Ordinal))
         {
             Reported? report = reports.GetValueOrDefault(key);
@@ -223,6 +223,9 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             closed);
         List<TableTransactionAction> fixes =
         [
+            // A state without a report is a decision stored first: without its marker, nothing would show that it was lost.
+            .. states.Keys.Where(key => !reports.ContainsKey(key) && !decidedFirst.Contains(key))
+                .Select(key => new TableTransactionAction(TableTransactionActionType.Add, new TableEntity(partition, DecidedPrefix + key[StatePrefix.Length..]))),
             .. states.Where(s => !Values.TryRead(stateRows.GetValueOrDefault(s.Key), ToState, out AttesterState? state) || state != s.Value)
                 .Select(s => Save(ToRow(partition, s.Key, s.Value), stateRows.GetValueOrDefault(s.Key))),
             .. expected.Where(o => !Values.TryRead(ownerRows.GetValueOrDefault(o.Key), OwnerTally.Of, out OwnerTally tally) || tally != o.Value)
