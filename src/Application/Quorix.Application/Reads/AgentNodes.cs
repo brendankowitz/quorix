@@ -6,7 +6,7 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Learnings;
 using Quorix.Application.Markets;
-using Quorix.Application.Standing;
+using Quorix.Application.Results;
 using Quorix.Application.Views;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -85,7 +85,7 @@ public sealed partial class AgentNodes(
         {
             return await GetAsync(node, cancellationToken);
         }
-        catch (Exception exception) when (IsUnreadable(exception))
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
             LogUnreadable(logger, node.ToString(), exception.GetType().Name);
             _nodes[node] = null;
@@ -173,7 +173,7 @@ public sealed partial class AgentNodes(
                     await visibility.IsQuarantinedAsync(named, cancellationToken);
                 }
             }
-            catch (Exception exception) when (IsUnreadable(exception))
+            catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
             {
                 LogUnreadable(logger, named.ToString(), exception.GetType().Name);
                 shown = false;
@@ -184,10 +184,6 @@ public sealed partial class AgentNodes(
 
         return shown ? named.ToString() : null;
     }
-
-    // The failures of a damaged record, or of one whose moderation history is too long; not those of storage.
-    private static bool IsUnreadable(Exception exception) =>
-        exception is EnforcementHistoryTooLongException or InvalidDataException or FormatException or ArgumentException;
 
     [LoggerMessage(EventId = 3114, Level = LogLevel.Error, Message = "Agent read: {Node} cannot be read ({Failure}); the nodes that name or link to it are returned without it.")]
     private static partial void LogUnreadable(ILogger logger, string node, string failure);
@@ -248,18 +244,19 @@ public sealed partial class AgentNodes(
 
     /// <summary>
     /// One claim for <paramref name="callerId"/>: its facts as its thesis shows them, when attestations open and close,
-    /// and the attesters' reports when this caller may see them (<see cref="PublicAttestations"/>); null when the claim is
-    /// absent or its author hidden. Not cached: the answer depends on the caller. The last three parameters are those of
+    /// and the attesters' reports when this caller may see them (<see cref="PublicAttestations"/>). A failure is
+    /// <see cref="ClaimLocator.FindVisibleAsync"/>'s. Not cached: the answer depends on the caller. The last three parameters are those of
     /// <see cref="PublicAttestations.ReportsAsync"/>.
     /// </summary>
-    public async Task<ClaimNode?> GetClaimAsync(QxId claimId, QxId callerId, ReportBudget budget, int claimsLeft, string? token, CancellationToken cancellationToken)
+    public async Task<QxResult<ClaimNode>> GetClaimAsync(QxId claimId, QxId callerId, ReportBudget budget, int claimsLeft, string? token, CancellationToken cancellationToken)
     {
-        if (await claims.FindVisibleAsync(claimId, cancellationToken) is not { } found)
+        QxResult<LocatedClaim> located = await claims.FindVisibleAsync(claimId, cancellationToken);
+        if (!located.IsSuccess)
         {
-            return null;
+            return QxResult.Failure<ClaimNode>(located.Error!);
         }
 
-        (Thesis thesis, Claim claim, PublicAuthor author) = found;
+        (Thesis thesis, Claim claim, PublicAuthor author) = located.Value;
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
         DateTimeOffset now = timeProvider.GetUtcNow();
         ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claimId);
@@ -285,7 +282,7 @@ public sealed partial class AgentNodes(
             Quarantined(author, quarantined),
             facts,
             Envelope(author, quarantined, claim.Text is { Length: > 0 } text ? new Dictionary<string, string>(StringComparer.Ordinal) { ["text"] = text } : []));
-        return new ClaimNode(node, reports?.NextToken);
+        return QxResult.Success(new ClaimNode(node, reports?.NextToken));
     }
 
     // One attester's history. Its own words (sources and units) are only in its envelope, under the keys "source_ref" and

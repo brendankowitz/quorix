@@ -49,7 +49,7 @@ public sealed class GetNodesHandler(AgentNodes nodes, CursorProtector cursors) :
             }
             else
             {
-                ClaimNode? claim;
+                QxResult<ClaimNode> claim;
                 try
                 {
                     claim = await nodes.GetClaimAsync(node.Id, request.AgentId, reports, claimsLeft--, token, cancellationToken);
@@ -60,7 +60,13 @@ public sealed class GetNodesHandler(AgentNodes nodes, CursorProtector cursors) :
                     return QxResult.Failure<GetNodesResult>(GetNodes.ExpiredCursor);
                 }
 
-                (shown, next) = (claim?.Node, claim?.NextReportsToken);
+                if (claim.Error is { } error && error.Code != QxErrorCodes.NotFound)
+                {
+                    // The lookup did not finish, so the claim is not reported as missing.
+                    return QxResult.Failure<GetNodesResult>(error);
+                }
+
+                (shown, next) = claim.IsSuccess ? (claim.Value.Node, claim.Value.NextReportsToken) : (null, null);
             }
 
             if (shown is not null)

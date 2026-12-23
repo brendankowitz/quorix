@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Collections.Immutable;
 using System.Text.Json;
 using Medino;
 using Microsoft.Extensions.Logging;
@@ -20,8 +21,9 @@ namespace Quorix.Application.Features.Jobs;
 /// <summary>
 /// Runs <see cref="RebuildAggregates"/> as a resumable state machine. The saved position (<see cref="Position"/>) names
 /// the phase (clear, theses, learnings), the outer list's page (its token and size, and how many of its items are done)
-/// and, for an item a run stopped inside, the step within it (a thesis's next version; a learning's next retrospective,
-/// edge page or context page). Every storage list page, empty ones and the clearing's included, is charged to the page
+/// and, for an item a run stopped inside, the step within it (a thesis's version, and in it the claim and the page of its
+/// attesters; a learning's next retrospective, edge page or context page). Every storage list page, empty ones, the
+/// clearing's and the steps of a claim's recount included, is charged to the page
 /// bound, and every unit of item work to the item bound; the bounds are checked before each page, before each unit
 /// and at each phase change, and a run that stops saves where the next one starts.
 /// </summary>
@@ -47,7 +49,7 @@ public sealed partial class RebuildAggregatesHandler(
 
     /// <summary>
     /// The most units of item work one run does before it saves its position and stops: one per thesis version, per
-    /// linked retrospective's decision and per context state refreshed.
+    /// attester recounted, per attester listed, per linked retrospective's decision and per context state refreshed.
     /// </summary>
     public const int MaxItemsPerRun = 2_000;
 
@@ -72,6 +74,13 @@ public sealed partial class RebuildAggregatesHandler(
     private const int NoLookup = 0;
     private const int SupportLookup = 1;
     private const int ContradictLookup = 2;
+
+    // The steps of a thesis's version, in order: its verdicts, then for each claim the repair of what is derived about its
+    // attestations and its attesters' pages, the last of them without decisions where the repair failed.
+    private const int VerdictsStep = 0;
+    private const int RecountStep = 1;
+    private const int AttestersStep = 2;
+    private const int UndecidedStep = 3;
 
     // The steps of a learning, in order.
     private const int ProposedStep = 0;
@@ -248,23 +257,30 @@ public sealed partial class RebuildAggregatesHandler(
 
         for (int v = Math.Max(at.Index, 1); v <= latest.Version; v++)
         {
-            if (!run.CanWork)
+            at = at with { Index = v };
+            if (at.Step == VerdictsStep)
             {
-                await SaveAsync(run, at with { Index = v }, cancellationToken);
-                return null;
+                if (!run.CanWork)
+                {
+                    await SaveAsync(run, at, cancellationToken);
+                    return null;
+                }
+
+                await WorkAsync(run, cancellationToken);
             }
 
-            await WorkAsync(run, cancellationToken);
             IReadOnlyList<ClaimResolution> verdicts = await theses.GetResolutionsAsync(new VersionRef(thesisId, v), cancellationToken);
-            if (at.InnerSkip == 0 && at.Inner is null)
+            if (at.Step == VerdictsStep)
             {
                 foreach (ClaimResolution verdict in verdicts)
                 {
                     await recorder.ApplyCountsAsync(verdict, cancellationToken);
                 }
+
+                at = at with { Step = RecountStep, InnerSkip = 0, Inner = null };
             }
 
-            if (await RebuildAttestationsAsync(run, at with { Index = v }, verdicts, cancellationToken) is not { } next)
+            if (await RebuildAttestationsAsync(run, at, verdicts, cancellationToken) is not { } next)
             {
                 return null;
             }
@@ -283,60 +299,69 @@ public sealed partial class RebuildAggregatesHandler(
         return at;
     }
 
-    // The attestations to the claims of version at.Index, claim by claim (at.InnerSkip of them done) and a page of attesters
-    // at a time (at.Inner). The position with both reset when the version is done, or null when the run stopped inside it
-    // (saved). Only claims past their deadline have any. Each attester is one item of the run's work, charged after its
-    // page, so claims without attestations are not charged and every run finishes at least one page.
+    // The attestations to the claims of version at.Index, claim by claim (at.InnerSkip of them done): each claim's derived
+    // rows are repaired, step by step, and then its attesters are gone through a page at a time (at.Inner). The position
+    // at the next version's start when the version is done, or null when the run stopped inside it (saved). Only claims past
+    // their deadline have any. Every step and page is charged as a page, and every attester in it as an item, so each holds
+    // no more than the run may still do.
     private async Task<Position?> RebuildAttestationsAsync(Run run, Position at, IReadOnlyList<ClaimResolution> verdicts, CancellationToken cancellationToken)
     {
         QxId thesisId = QxId.Parse(at.Item!, null);
-        if (await theses.GetAsync(thesisId, at.Index, cancellationToken) is not { } version)
-        {
-            return at with { InnerSkip = 0, Inner = null };
-        }
-
-        bool charged = false;
+        ImmutableArray<Claim> claims = (await theses.GetAsync(thesisId, at.Index, cancellationToken))?.Claims ?? [];
         DateTimeOffset now = timeProvider.GetUtcNow();
-        for (int c = at.InnerSkip; c < version.Claims.Length; c++)
+        while (at.InnerSkip < claims.Length)
         {
-            Claim claim = version.Claims[c];
+            Claim claim = claims[at.InnerSkip];
             ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
-            string? token = c == at.InnerSkip ? at.Inner : null;
-            while (claim.By <= now || verdict is not null)
+            Position nextClaim = at with { Step = RecountStep, InnerSkip = at.InnerSkip + 1, Inner = null };
+            if (claim.By > now && verdict is null)
             {
-                if (charged && !run.CanWork)
-                {
-                    await SaveAsync(run, at with { InnerSkip = c, Inner = token }, cancellationToken);
-                    return null;
-                }
+                at = nextClaim;
+                continue;
+            }
 
-                int read;
-                try
-                {
-                    (read, token) = await attestations.RebuildAsync(claim, verdict, PageSize, token, cancellationToken);
-                }
-                catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
-                {
-                    // Contained to this claim: the thesis's other claims and versions, and their track records, go on.
-                    LogAttestationsFailed(logger, claim.Id, thesisId, exception);
-                    at = at with { Bad = true };
-                    break;
-                }
+            if (!run.CanReadPage)
+            {
+                await SaveAsync(run, at, cancellationToken);
+                return null;
+            }
 
-                if (read > 0)
+            await PageAsync(run, cancellationToken);
+            int limit = Math.Min(PageSize, run.ItemsLeft);
+            int read = 0;
+            try
+            {
+                if (at.Step == RecountStep)
                 {
-                    charged = true;
-                    await WorkAsync(run, cancellationToken, read);
+                    (read, int? reports) = await attestations.RecountAsync(claim.Id, verdict, limit, cancellationToken);
+                    at = reports switch
+                    {
+                        null => at,
+                        0 => nextClaim,
+                        _ => at with { Step = AttestersStep },
+                    };
                 }
+                else
+                {
+                    (read, string? token) = await attestations.RebuildAsync(claim, verdict, at.Step == AttestersStep, limit, at.Inner, cancellationToken);
+                    at = token is null ? nextClaim : at with { Inner = token };
+                }
+            }
+            catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+            {
+                // Contained to this claim: its attesters are still listed and scored, only not decided, and the thesis's
+                // other claims and versions, and their track records, go on.
+                LogAttestationsFailed(logger, claim.Id, thesisId, exception);
+                at = (at.Step == UndecidedStep ? nextClaim : at with { Step = UndecidedStep }) with { Bad = true };
+            }
 
-                if (token is null)
-                {
-                    break;
-                }
+            if (read > 0)
+            {
+                await WorkAsync(run, cancellationToken, read);
             }
         }
 
-        return at with { InnerSkip = 0, Inner = null };
+        return at with { Step = VerdictsStep, InnerSkip = 0, Inner = null };
     }
 
     // The learning's linked retrospectives (those it was proposed from, then its supporting and contradicting edges, a
@@ -563,7 +588,7 @@ public sealed partial class RebuildAggregatesHandler(
     /// <summary>
     /// Where a rebuild is: <see cref="Phase"/>; the outer list page by its token (<see cref="Outer"/>, null for the
     /// first) and size (<see cref="Size"/>, 0 until read), and how many of its items are done (<see cref="Skip"/>); the
-    /// item in progress (<see cref="Item"/>) and its step: <see cref="Step"/> (a learning's), <see cref="Index"/> (a
+    /// item in progress (<see cref="Item"/>) and its step: <see cref="Step"/>, <see cref="Index"/> (a
     /// thesis's next version, or the next retrospective it was proposed from), <see cref="Inner"/> (the token of its edge
     /// or context list), and whether a link of it conflicted so far (<see cref="Bad"/>). In a thesis's version, <see cref="InnerSkip"/> and
     /// <see cref="Inner"/> place the claim and the page of attesters in progress. In a learning's context step,

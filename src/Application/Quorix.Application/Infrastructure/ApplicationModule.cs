@@ -124,6 +124,7 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<WriteCommitter>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<NoWriteJournal>().As<IWriteJournal>().InstancePerLifetimeScope().PreserveExistingDefaults();
         builder.RegisterType<Projector>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<Search.SearchIndexer>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ContentAuthors>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<OwnerContentQuarantines>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<Visibility.ListingReconciler>().AsSelf().InstancePerLifetimeScope();
@@ -137,6 +138,7 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<PublicTheses>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ClaimLocator>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PublicAttestations>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<PublicStrategies>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<OwedRetrospectives>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ConsensusReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<LearningEvidenceReader>().AsSelf().InstancePerLifetimeScope();

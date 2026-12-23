@@ -68,6 +68,27 @@ public sealed class AttestationReadBoundTests
         JsonSerializer.Serialize(result, JsonSerializerOptions.Web).Length.ShouldBeLessThanOrEqualTo(MaxTokens * CharactersPerToken);
     }
 
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(1_000, false)]
+    public async Task GivenEmptyPagesBeforeAClaimsThesis_WhenItIsRead_ThenItIsShownOrTheAnswerIsToTryAgainAndNeverMissing(int emptyPages, bool found)
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId caller, _) = await s.Host.SeedAgentAsync();
+        s.Host.Edges.EmptyIncomingPages = emptyPages;
+
+        // Act
+        QxResult<GetNodesResult> read = await s.Host.SendAsync(new GetNodes(caller, [new NodeRef(NodeType.Claim, s.Claim.Id).ToString()]));
+
+        // Assert
+        (read.IsSuccess, read.Error?.Code).ShouldBe((found, found ? null : QxErrorCodes.Conflict));
+        if (found)
+        {
+            (read.Value.Nodes.Count, read.Value.NotFound.Count).ShouldBe((1, 0));
+        }
+    }
+
     [Fact]
     public async Task GivenMoreClaimsThanReportsAskedFor_WhenRead_ThenTheFirstClaimsListOneAndEveryClaimHasItsCounts()
     {

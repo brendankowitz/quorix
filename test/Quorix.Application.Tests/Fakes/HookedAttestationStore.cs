@@ -10,6 +10,8 @@ namespace Quorix.Application.Tests.Fakes;
 /// <summary>An attestation store that runs a hook once around the write of a first report or before a close, to place a race or a crash there.</summary>
 internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttestationStore
 {
+    private const string EmptyPageToken = "after-the-empty-page";
+
     /// <summary>Runs once just before the next first report is stored.</summary>
     public Func<Task>? BeforeNextAdd { get; set; }
 
@@ -22,11 +24,17 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>Runs once just before the next correction is stored.</summary>
     public Func<Task>? BeforeNextCorrection { get; set; }
 
+    /// <summary>Runs once just before the next withdrawal is stored.</summary>
+    public Func<Task>? BeforeNextWithdrawal { get; set; }
+
     /// <summary>Makes the next first report a call whose answer was lost: it is stored, and the repeated call finds it there.</summary>
     public bool LoseNextAnswer { get; set; }
 
     /// <summary>Loses the row that lists the next claim under its agent.</summary>
     public bool LoseNextListing { get; set; }
+
+    /// <summary>A claim whose histories list starts with an empty page that carries a token, as a store may answer.</summary>
+    public QxId? EmptyFirstPageOf { get; set; }
 
     /// <summary>A claim whose counts cannot be corrected, as when other writes to it kept winning.</summary>
     public QxId? NeverRecounted { get; set; }
@@ -79,10 +87,12 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
         return await inner.TryCorrectAsync(claimId, agentId, number, correction, cancellationToken);
     }
 
-    public Task<AttestationWrite> TryWithdrawAsync(QxId claimId, QxId agentId, DateTimeOffset at, string salt, CancellationToken cancellationToken)
+    public async Task<AttestationWrite> TryWithdrawAsync(QxId claimId, QxId agentId, DateTimeOffset at, string salt, CancellationToken cancellationToken)
     {
         ThrowIfDamaged(claimId);
-        return inner.TryWithdrawAsync(claimId, agentId, at, salt, cancellationToken);
+        (Func<Task>? before, BeforeNextWithdrawal) = (BeforeNextWithdrawal, null);
+        await (before?.Invoke() ?? Task.CompletedTask);
+        return await inner.TryWithdrawAsync(claimId, agentId, at, salt, cancellationToken);
     }
 
     public Task<AttesterState?> DecideAsync(QxId claimId, QxId agentId, bool counted, long generation, CancellationToken cancellationToken)
@@ -102,17 +112,26 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
 
     public Task<AttestationRecord?> GetAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken) => inner.GetAsync(claimId, agentId, cancellationToken);
 
-    public Task<Page<AttestationRecord>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        inner.ListAsync(claimId, limit, continuationToken, cancellationToken);
+    /// <summary>The most items each page of a claim's histories and each step of a recount could hold, in the order they were asked for.</summary>
+    public List<int> PageLimits { get; } = [];
+
+    public Task<Page<AttestationRecord>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        PageLimits.Add(limit);
+        return claimId == EmptyFirstPageOf && continuationToken is null
+            ? Task.FromResult(new Page<AttestationRecord>([], EmptyPageToken))
+            : inner.ListAsync(claimId, limit, continuationToken == EmptyPageToken ? null : continuationToken, cancellationToken);
+    }
 
     public Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         inner.ListByAgentAsync(agentId, limit, continuationToken, cancellationToken);
 
-    public async Task<bool> RecountAsync(QxId claimId, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken)
+    public async Task<AttestationRecount?> RecountAsync(QxId claimId, int limit, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken)
     {
+        PageLimits.Add(limit);
         if (claimId == NeverRecounted)
         {
-            return false;
+            return null;
         }
 
         if (LostDecisionOf is { } lost)
@@ -122,7 +141,7 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
         }
 
         Damaged = Damaged == claimId ? null : Damaged;
-        return await inner.RecountAsync(claimId, standing, cancellationToken);
+        return await inner.RecountAsync(claimId, limit, standing, cancellationToken);
     }
 
     private void ThrowIfDamaged(QxId claimId)

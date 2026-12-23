@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Configuration;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
@@ -15,14 +16,16 @@ namespace Quorix.Application.Attestations;
 /// decided claim takes no more, and each attester's accuracy. Every method is safe to repeat; the visibility walk, the
 /// resolution job and the aggregates rebuild call them.
 /// </summary>
-public sealed class AttestationLedger(
+public sealed partial class AttestationLedger(
     IAttestationStore attestations,
     IAttestationAccuracyStore accuracy,
     IThesisStore theses,
     IVisibilityOutbox outbox,
+    IVisibilityQueue queue,
     StandingReader standing,
     AttestationOptions options,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    ILogger<AttestationLedger> logger)
 {
     private const int MaxRounds = 3;
 
@@ -50,15 +53,24 @@ public sealed class AttestationLedger(
     }
 
     /// <summary>
-    /// Closes the claim of an official verdict to new reports and, when it has any, marks a walk that scores them
-    /// (<see cref="ScoreAsync"/>). A report stored before the close is scored by that walk, and one after it is refused.
+    /// Closes the claim of an official verdict to new reports and, when it has any, marks and queues a walk that scores
+    /// them (<see cref="ScoreAsync"/>). A report stored before the close is scored by that walk, and one after it is
+    /// refused. The mark is what is owed: a walk that could not be queued is logged and left to the outbox sweep.
     /// </summary>
     public async Task CloseAsync(ClaimResolution verdict, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(verdict);
         if (IsOfficial(verdict) && await attestations.CloseAsync(verdict.ClaimId, cancellationToken))
         {
-            await outbox.MarkAsync(new NodeRef(NodeType.Claim, verdict.ClaimId), null, true, timeProvider.GetUtcNow(), cancellationToken);
+            VisibilityMark mark = await outbox.MarkAsync(new NodeRef(NodeType.Claim, verdict.ClaimId), null, true, timeProvider.GetUtcNow(), cancellationToken);
+            try
+            {
+                await queue.EnqueueAsync(new VisibilityWork(mark, true, null), null, cancellationToken);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                LogScoringNotQueued(logger, verdict.ClaimId, exception);
+            }
         }
     }
 
@@ -71,7 +83,8 @@ public sealed class AttestationLedger(
         Page<AttestationRecord> page = await attestations.ListAsync(claimId, limit, continuationToken, cancellationToken);
         if (page.Items.Count == 0)
         {
-            return (0, null);
+            // A page can be empty with more behind it.
+            return (0, page.ContinuationToken);
         }
 
         VersionRef thesis = page.Items[0].First.Thesis;
@@ -91,20 +104,32 @@ public sealed class AttestationLedger(
     }
 
     /// <summary>
-    /// The aggregates rebuild's step for one page of a claim's attesters: lists the claim under each again, scores each for an
-    /// official <paramref name="verdict"/>, and decides each from its standing now. The first page repairs what is derived
-    /// about the whole claim before its decisions, which are refused on damaged rows; it does so for a claim without reports
-    /// too, where damage would refuse the first one. Returns the number read and the next page's token.
+    /// One step of the aggregates rebuild's repair of what is derived about the whole claim, which the decisions of its
+    /// attesters (<see cref="RebuildAsync"/>) need first: they are refused on damaged rows. A claim without reports is
+    /// repaired too, where damage would refuse the first one. For an official <paramref name="verdict"/> it also closes the
+    /// claim. Call it until it gives the claim's number of reports; the store keeps where it is.
     /// </summary>
-    public async Task<(int Read, string? Next)> RebuildAsync(Claim claim, ClaimResolution? verdict, int limit, string? continuationToken, CancellationToken cancellationToken)
+    /// <exception cref="InvalidOperationException">Other writes to the claim kept winning; run it again.</exception>
+    public async Task<AttestationRecount> RecountAsync(QxId claimId, ClaimResolution? verdict, int limit, CancellationToken cancellationToken)
+    {
+        if (verdict is not null && IsOfficial(verdict))
+        {
+            await attestations.CloseAsync(claimId, cancellationToken);
+        }
+
+        return await attestations.RecountAsync(claimId, limit, standing.CountedAsync, cancellationToken)
+            ?? throw new InvalidOperationException($"The attestations of claim {claimId} kept changing while they were recounted.");
+    }
+
+    /// <summary>
+    /// The aggregates rebuild's step for one page of a claim's attesters: lists the claim under each again, scores each for an
+    /// official <paramref name="verdict"/>, and, unless the claim could not be repaired (<paramref name="decide"/> is false),
+    /// decides each from its standing now. Returns the number read and the next page's token.
+    /// </summary>
+    public async Task<(int Read, string? Next)> RebuildAsync(Claim claim, ClaimResolution? verdict, bool decide, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claim);
         bool official = verdict is not null && IsOfficial(verdict);
-        if (official && continuationToken is null)
-        {
-            await attestations.CloseAsync(claim.Id, cancellationToken);
-        }
-
         Page<AttestationRecord> page = await attestations.ListAsync(claim.Id, limit, continuationToken, cancellationToken);
         foreach (AttestationRecord record in page.Items)
         {
@@ -116,12 +141,7 @@ public sealed class AttestationLedger(
             }
         }
 
-        if (continuationToken is null && !await attestations.RecountAsync(claim.Id, standing.CountedAsync, cancellationToken))
-        {
-            throw new InvalidOperationException($"The attestations of claim {claim.Id} kept changing while they were recounted.");
-        }
-
-        foreach (AttestationRecord record in page.Items)
+        foreach (AttestationRecord record in decide ? page.Items : [])
         {
             await DecideAsync(claim.Id, record.First.AgentId, cancellationToken);
         }
@@ -144,4 +164,7 @@ public sealed class AttestationLedger(
             await accuracy.ApplyAsync(record.First.AgentId, claim.Id, right, cancellationToken);
         }
     }
+
+    [LoggerMessage(EventId = 3091, Level = LogLevel.Warning, Message = "Claim {ClaimId} is closed to attestations, but the walk that scores them could not be queued; the outbox sweep queues it again.")]
+    private static partial void LogScoringNotQueued(ILogger logger, QxId claimId, Exception exception);
 }

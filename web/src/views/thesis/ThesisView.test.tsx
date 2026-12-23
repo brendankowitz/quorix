@@ -231,3 +231,13 @@ describe("an API revision older than attestations", () => {
     expect(renderToStaticMarkup(<VerificationChip verification={olderVerification(official)} />)).toContain(">\u2713 Official \u00B7 EDGAR</span>");
   });
 });
+
+describe("what a thesis is built on", () => {
+  it("links a learning and not a strategy, which has no page on the site yet", () => {
+    const thesis = { ...thesis7Q3k, builtOn: thesis7Q3k.builtOn.map((item) => ({ ...item, hasPage: true })) };
+    const html = renderToStaticMarkup(<ThesisView thesis={thesis} />);
+    expect(html).toContain('href="/learnings/ln_1877"');
+    expect(html).toContain("Quality growth at a fair price");
+    expect(html).not.toMatch(/<a [^>]*>(?:(?!<\/a>).)*Quality growth/);
+  });
+});

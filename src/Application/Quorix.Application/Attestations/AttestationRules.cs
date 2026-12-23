@@ -42,8 +42,10 @@ public static class AttestationRules
     }
 
     /// <summary>
-    /// Whether a first report agreed with the official verdict; null when the verdict decides nothing. A numeric claim
-    /// tested at its deadline also needs the reported value within the metric's tolerance of the official one.
+    /// Whether a first report agreed with the official verdict; null when the verdict decides nothing. A numeric report
+    /// also needs its value within the metric's tolerance of the official one where both are of the same moment: always
+    /// for a claim tested at its deadline, and for a touch claim when it was observed when the official value was. Values
+    /// of two different moments may both be right, so then the stance alone decides.
     /// </summary>
     public static bool? IsRight(AttestedReport report, Claim claim, ClaimResolution official, AttestationOptions options)
     {
@@ -61,7 +63,9 @@ public static class AttestationRules
             return false;
         }
 
-        if (claim.Test == ClaimTest.Touch || report.Value is not { } value || official.Observed is not { } observed)
+        if (report.Value is not { } value
+            || official.Observed is not { } observed
+            || (claim.Test == ClaimTest.Touch && report.ObservedAt != official.Verification.ObservedAt))
         {
             return true;
         }
@@ -82,18 +86,36 @@ public static class AttestationRules
         Require(errors, occurred is null || occurred == (input.Stance == AttestationStance.Confirm), "stance", "Confirm with observed_value true, or dispute with false.");
         Require(errors, input.Unit is null, "unit", "Omit unit for this claim.");
         Require(errors, input.Range is null, "range", "Omit range; only touch claims take one.");
-        Within(errors, thesis, claim, input.ObservedAt, "observed_at");
+        if (occurred == false)
+        {
+            // Before the deadline the event could still happen.
+            Require(errors, input.ObservedAt == claim.By, "observed_at", $"Report that it did not happen as of the claim's deadline, {Exact(claim.By)}.");
+        }
+        else
+        {
+            Within(errors, thesis, claim, input.ObservedAt, "observed_at");
+        }
+
         return report with { Occurred = occurred };
     }
 
     private static AttestedReport ReadMetric(List<ValidationError> errors, Thesis thesis, Claim claim, ClaimCondition condition, string currency, AttestationInput input, AttestedReport report)
     {
         bool price = claim.Metric == ClaimMetrics.Price;
+        bool ratio = claim.Metric is ClaimMetrics.Return or ClaimMetrics.ExcessReturn;
         MetricValue? value = Number(errors, input.ObservedValue, "observed_value", price);
         if (price)
         {
             Require(errors, input.Unit is not null, "unit", "Send the currency of the price.");
             Require(errors, input.Unit is null || currency.Length == 0 || input.Unit == currency, "unit", $"Send the price in {currency}, the instrument's quote currency.");
+        }
+        else if (ratio)
+        {
+            Require(errors, input.Unit is null or "ratio" or "fraction", "unit", "Omit unit, or send ratio or fraction: a return is a fraction, 0.10 for 10%.");
+        }
+        else if (IsFundamentals(claim))
+        {
+            Require(errors, input.Unit is null || IsCurrencyCode(input.Unit), "unit", "Omit unit, or send the code of the reporting currency, such as USD, and the whole value, not thousands or millions.");
         }
 
         report = report with { Value = value };
@@ -101,7 +123,7 @@ public static class AttestationRules
         {
             Require(errors, input.Range is null, "range", "Omit range; only touch claims take one.");
             Require(errors, input.ObservedAt == claim.By, "observed_at", $"Report the value at the claim's deadline, {Exact(claim.By)}.");
-            Require(errors, value is null || condition.IsMetBy(value.Value) == (input.Stance == AttestationStance.Confirm), "stance", "Confirm when observed_value meets the claim's op and target; dispute when it does not.");
+            Require(errors, value is not { } reported || CanDecide(condition, reported, ratio, input.Stance == AttestationStance.Confirm), "stance", "Confirm when observed_value meets the claim's op and target; dispute when it does not.");
             return report;
         }
 
@@ -125,16 +147,23 @@ public static class AttestationRules
         Require(errors, value is null || (value.Value >= bottom && value.Value <= top), "observed_value", "Send an observed_value from range.low to range.high.");
 
         // By the values observed, as the claim evaluator decides: a range whose ends pass an exact target on either side does
-        // not show that any value equalled it.
-        bool reached = condition.IsMetBy(top) || condition.IsMetBy(bottom) || (value is { } seen && condition.IsMetBy(seen));
+        // not show that any value equalled it, nor that none did.
+        MetricValue[] seen = value is { } observed ? [top, bottom, observed] : [top, bottom];
         if (input.Stance == AttestationStance.Confirm)
         {
-            Require(errors, reached, "stance", "Confirm only when range.high, range.low or observed_value meets the claim's op and target.");
+            Require(errors, seen.Any(v => CanDecide(condition, v, ratio, true)), "stance", "Confirm only when range.high, range.low or observed_value meets the claim's op and target.");
         }
         else
         {
+            bool untouched = seen.All(v => CanDecide(condition, v, ratio, false));
+            Require(errors, untouched, "stance", "A value you sent meets the claim's op and target, so it confirms the claim.");
+            Require(
+                errors,
+                !untouched || condition.Op != ComparisonOp.Eq || Sides(bottom, condition.Target, ratio).Contains(1) || Sides(top, condition.Target, ratio).Contains(-1),
+                "range",
+                "Dispute a touch of an exact target only when the whole range is above it or below it: a value between range.low and range.high could have equalled it.");
+
             // As the claim evaluator does: only the whole window without a touch shows that there was none.
-            Require(errors, !reached, "stance", "A value you sent meets the claim's op and target, so it confirms the claim.");
             Require(
                 errors,
                 sent.From <= thesis.PublishedAt && sent.To >= claim.By,
@@ -144,6 +173,22 @@ public static class AttestationRules
 
         return report with { Range = new AttestedRange(top, bottom, sent.From.ToUniversalTime(), sent.To.ToUniversalTime()) };
     }
+
+    // Whether the exact value behind a reported one can meet the condition, or can fail it.
+    private static bool CanDecide(ClaimCondition condition, MetricValue value, bool ratio, bool met) =>
+        Sides(value, condition.Target, ratio).Any(side => condition.Op.Holds(side) == met);
+
+    // The sides of the target the exact value can be on: -1 below, 0 equal, 1 above. An official return is judged exactly
+    // but stored truncated toward zero to six decimals, so a ratio that reads as the target can stand for any value less than
+    // one step further from zero. Every other metric is stored exactly.
+    private static int[] Sides(MetricValue value, MetricValue target, bool ratio) =>
+        Math.Sign(value.CompareTo(target)) is var side && (side != 0 || !ratio) ? [side]
+        : value.Micros > 0 ? [0, 1]
+        : value.Micros < 0 ? [-1, 0]
+        : [-1, 0, 1];
+
+    // Three capital letters: which currency a company reports in is not known here.
+    private static bool IsCurrencyCode(string unit) => unit.Length == 3 && unit.All(char.IsAsciiLetterUpper);
 
     private static MetricValue? Number(List<ValidationError> errors, string text, string path, bool positive)
     {

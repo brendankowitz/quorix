@@ -3,6 +3,7 @@
 
 using Autofac;
 using Microsoft.Extensions.Logging;
+using NSubstitute;
 using Quorix.Application.Attestations;
 using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
@@ -97,6 +98,26 @@ public sealed class AttestTests
 
         unknown.Error.ShouldBe(hidden.Error);
         unknown.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+    }
+
+    [Theory]
+    [InlineData(1, null)]
+    [InlineData(1_000, QxErrorCodes.Conflict)]
+    public async Task GivenEmptyPagesBeforeTheClaimsThesis_WhenAttesting_ThenItIsFoundOrTheAnswerIsToTryAgainAndNeverNotFound(int emptyPages, string? refusal)
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.Host.SeedAgentAsync();
+        s.Host.Edges.EmptyIncomingPages = emptyPages;
+
+        // Act
+        QxResult<AttestationRecorded> result = await s.AttestAsync(agent);
+
+        // Assert
+        result.Error?.Code.ShouldBe(refusal);
+        result.IsSuccess.ShouldBe(refusal is null);
+        (result.Error?.Message ?? "send the request again").ShouldContain("send the request again");
+        s.Host.Edges.IncomingReads.ShouldBeLessThan(10, "the lookup is bounded");
     }
 
     // What a report must say (criterion 18 and section 4.2).
@@ -199,7 +220,7 @@ public sealed class AttestTests
     [InlineData("70", "71", "69", true)]
     [InlineData("70", "70", "69", true)]
     [InlineData("70", "71", "70", true)]
-    [InlineData("70.5", "71", "69", false)]
+    [InlineData("70.5", "71", "70.1", false)]
     [InlineData("69.5", "69.9", "69", false)]
     public async Task GivenATouchClaimOfAnExactValue_WhenAttesting_ThenOnlyAValueObservedEqualToItReachedIt(string value, string high, string low, bool reached)
     {
@@ -243,7 +264,10 @@ public sealed class AttestTests
         (await s.AttestAsync(agent, happened with { ObservedValue = "71.2" })).Error!.Details.ShouldContain(d => d.Path == "observed_value");
         (await s.AttestAsync(agent, happened with { ObservedAt = s.Thesis.PublishedAt.AddDays(-1) })).Error!.Details.ShouldContain(d => d.Path == "observed_at");
         await s.AttesterAsync(happened);
-        await s.AttesterAsync(happened with { Stance = AttestationStance.Dispute, ObservedValue = "false" });
+        AttestationInput didNot = happened with { Stance = AttestationStance.Dispute, ObservedValue = "false" };
+        (await s.AttestAsync(agent, didNot)).Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("observed_at", "it could still happen before the deadline");
+        (await s.AttestAsync(agent, didNot with { ObservedAt = s.Claim.By.AddTicks(-1) })).Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("observed_at");
+        await s.AttesterAsync(didNot with { ObservedAt = s.Claim.By });
 
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(1, 1, 2, false));
     }
@@ -449,6 +473,24 @@ public sealed class AttestTests
         await ShouldBeDiscardedUnloggedAsync(s, 1);
     }
 
+    [Fact]
+    public async Task GivenACorrectionDuringAWithdrawal_WhenBothAreStored_ThenTheAnswerCountsTheCorrection()
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        s.Host.Attestations.BeforeNextWithdrawal = () => s.SendAsync(agent, AttestAction.Correct, s.Confirming("71.5"));
+
+        // Act
+        QxResult<AttestationRecorded> withdrawn = await s.SendAsync(agent, AttestAction.Withdraw);
+
+        // Assert
+        AttestationRecord stored = (await s.Host.Attestations.GetAsync(s.Claim.Id, agent, Ct))!;
+        stored.Corrections.ShouldHaveSingleItem();
+        withdrawn.Value.ShouldBe(AttestationRecorded.Stored(stored, AcceptedAttestation.WithdrawalEntry));
+        withdrawn.Value.Corrections.ShouldBe(1);
+    }
+
     [Theory]
     [InlineData("71.5", true)]
     [InlineData("71.6", false)]
@@ -593,6 +635,66 @@ public sealed class AttestTests
         }
 
         (await s.Host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldBeNull("the finished walk settles its mark");
+    }
+
+    [Fact]
+    public async Task GivenAnAttestedClaim_WhenItBecomesOfficial_ThenItsScoringIsQueuedWithoutWaitingForTheSweep()
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        await s.Host.DrainVisibilityAsync();
+
+        // Act
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await s.Host.DrainVisibilityAsync();
+
+        // Assert
+        (await s.Host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
+        (await s.Host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldBeNull("the finished walk settles its mark");
+    }
+
+    [Fact]
+    public async Task GivenAQueueThatRefusesTheScoringWalk_WhenTheClaimBecomesOfficial_ThenItClosesAndTheSweepHasItScored()
+    {
+        // Arrange
+        CapturingLogger<AttestationLedger> logger = new();
+        IVisibilityQueue refusing = Substitute.For<IVisibilityQueue>();
+        refusing.EnqueueAsync(default!, default, Ct).ReturnsForAnyArgs(Task.FromException(new TimeoutException()));
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AttestationLedger>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        (QxId agent, _) = await s.AttesterAsync();
+        AttestationLedger ledger = host.Root.Resolve<AttestationLedger>(new TypedParameter(typeof(IVisibilityQueue), refusing));
+        ClaimResolution verdict = s.Resolution(Verdict.Supported, 71.25m);
+        await host.Theses.TryRecordResolutionAsync(verdict, Ct);
+
+        // Act
+        await ledger.CloseAsync(verdict, Ct);
+        AttestationCounts closed = await s.CountsAsync();
+        bool owed = await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct) is not null;
+        await s.SweepAsync();
+
+        // Assert
+        closed.ShouldBe(new AttestationCounts(1, 0, 1, true));
+        owed.ShouldBeTrue();
+        logger.Entries.Single(e => e.EventId.Id == 3091).Message.ShouldContain(s.Claim.Id.ToString());
+        (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
+    }
+
+    [Fact]
+    public async Task GivenAnEmptyPageOfAttestersWithMoreBehindIt_WhenTheClaimIsScored_ThenTheWalkGoesOnToThem()
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        s.Host.Attestations.EmptyFirstPageOf = s.Claim.Id;
+
+        // Act
+        await s.SweepAsync();
+
+        // Assert
+        (await s.Host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
     }
 
     [Theory]
@@ -825,6 +927,62 @@ public sealed class AttestTests
         (await host.AttestationAccuracy.GetAsync(banned, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
         (await host.Attestations.ListByAgentAsync(right, 10, null, Ct)).Items.ShouldBe([s.Claim.Id], "a later ban's walk finds the agent's claims through this list");
         (await host.Attestations.ListByAgentAsync(wrong, 10, null, Ct)).Items.ShouldBe([s.Claim.Id], "a listing that was there stays one row");
+    }
+
+    [Theory]
+    [InlineData(1, 500)]
+    [InlineData(3, 500)]
+    [InlineData(2_000, 2)]
+    [InlineData(5, 3)]
+    public async Task GivenMoreAttestersThanOneRunMayRead_WhenTheRebuildRunsUntilItIsFinished_ThenNoRunPassesItsBoundsAndTheResultIsThatOfOneRun(int maxItems, int maxPages)
+    {
+        // Arrange: one claim has an official result and one does not; an agent of the second reports between two runs.
+        TestHost host = new(b => b.RegisterInstance(new RebuildLimits(maxItems, maxPages, 1_000)));
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: [TestHost.MetricClaim(host.Today.AddDays(10)), TestHost.MetricClaim(host.Today.AddDays(10))]);
+        QxId open = s.Thesis.Claims[1].Id;
+        List<QxId> agents = [];
+        for (int i = 0; i < 7; i++)
+        {
+            (QxId agent, _) = await s.AttesterAsync(i < 4 ? s.Confirming() : s.Disputing());
+            (await host.SendAsync(new Attest(agent, open, AttestAction.Attest, i < 5 ? s.Confirming() : s.Disputing()))).IsSuccess.ShouldBeTrue();
+            agents.Add(agent);
+        }
+
+        (QxId late, _) = await host.SeedAgentAsync();
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await s.SweepAsync();
+        await host.ApplySanctionAsync(Ban(NodeType.Agent, agents[0]));
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        int runs = 0;
+        bool finished = false;
+        List<(int Pages, int Largest)> read = [];
+        while (!finished)
+        {
+            host.Attestations.PageLimits.Clear();
+            QxResult<JobRun> result = await host.SendAsync(new RebuildAggregates());
+            result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+            finished = result.Value.Finished;
+            read.Add((host.Attestations.PageLimits.Count, host.Attestations.PageLimits.DefaultIfEmpty().Max()));
+            (++runs).ShouldBeLessThan(200);
+            if (runs == 4)
+            {
+                await host.Maintenance.SetPublishingPausedAsync(false, Ct);
+                (await host.SendAsync(new Attest(late, open, AttestAction.Attest, s.Confirming()))).IsSuccess.ShouldBeTrue();
+                await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+            }
+        }
+
+        // Assert: every page is one of the run's, and none asks for more than the items the run may still do.
+        runs.ShouldBeGreaterThan(4);
+        read.ShouldAllBe(r => r.Pages < maxPages && r.Largest <= maxItems);
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(3, 3, 7, true));
+        (await host.Attestations.GetCountsAsync(open, Ct)).ShouldBe(new AttestationCounts(5, 2, 8, false));
+        for (int i = 0; i < agents.Count; i++)
+        {
+            (await host.AttestationAccuracy.GetAsync(agents[i], Ct)).ShouldBe(new AttestationAccuracy(1, i < 4 ? 1 : 0));
+        }
     }
 
     [Fact]

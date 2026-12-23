@@ -326,10 +326,10 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("nothing", 1)]
     [InlineData("a withdrawal read before", 1)]
     [InlineData("a report", 1)]
-    [InlineData("a closure", 2)]
-    public async Task GivenARecountOfSeveralBatches_WhenAnotherWriteComesBetween_ThenItReadsTheClaimAgainOnlyAfterAClosure(string between, int scans)
+    [InlineData("a closure", 1)]
+    public async Task GivenARecountOfSeveralSteps_WhenAnotherWriteComesBetween_ThenTheAttestersAreReadOnce(string between, int scans)
     {
-        // Arrange: 250 tallies of owners that have no report take three batches; one report counts and one does not. A
+        // Arrange: 250 tallies of owners that have no report take several steps to remove; one report counts and one does not. A
         // write between two batches is refused, also one that read the claim before the first and moves no total; a
         // closure never is.
         AzureAttestationStore store = new(fixture.Tables);
@@ -385,7 +385,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("report", 2, 2)]
     public async Task GivenARecountStoppedAfterItsFirstBatch_WhenTheClaimIsWritten_ThenItIsRefusedUntilTheRecountIsRunAgain(string change, int confirming, int reports)
     {
-        // Arrange: the first of three batches restored the lost state, so no row but the counts shows that the rest is wrong.
+        // Arrange: only the first step, the mark, is stored; the rows are still wrong.
         AzureAttestationStore store = new(fixture.Tables);
         Attestation report = await ReportedAsync(store);
         await AddFalseTalliesAsync(report.ClaimId);
@@ -395,11 +395,11 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         // Act
         AttestationCounts stopped = await store.GetCountsAsync(report.ClaimId, Ct);
         await Should.ThrowAsync<DamagedAttestationsException>(() => ChangeAsync(store, report, change));
-        bool recounted = await store.RecountAsync(report.ClaimId, NeverAsked, Ct);
+        bool recounted = await store.RecountAsync(report.ClaimId, Counting, Ct);
         await ChangeAsync(store, report, change);
 
         // Assert
-        stopped.ShouldBe(new AttestationCounts(1, 0, 1, false), "the counts stay as they were until the last batch");
+        stopped.ShouldBe(new AttestationCounts(1, 0, 1, false), "the counts stay as they were until the last step");
         recounted.ShouldBeTrue();
         (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(confirming, 0, reports, false));
         (await RowsAsync(report.ClaimId, "~o:")).Sum(r => r.GetInt32("c")).ShouldBe(confirming);
@@ -449,6 +449,128 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         // Assert
         recounted.ShouldBeTrue();
         TableOperations.SameContent(await CountsRowAsync(report.ClaimId), counts).ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(7)]
+    [InlineData(50)]
+    public async Task GivenADamagedClaim_WhenItIsRecountedInStepsOfAnySize_ThenEveryRowIsThatOfTheSoundClaimAndNoCountIsShownBefore(int limit)
+    {
+        // Arrange: 30 agents of 9 owners, more than one step holds; some disagree, some withdrew, one is banned, and one was
+        // decided before any report. Then every kind of derived row is lost, wrong or false.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation first = await ReportedAsync(store);
+        QxId[] owners = [first.OwnerId, .. Enumerable.Range(1, 8).Select(_ => Samples.NewId())];
+        List<Attestation> reports = [first];
+        for (int i = 1; i < 30; i++)
+        {
+            Attestation report = first with { AgentId = Samples.NewId(), OwnerId = owners[i % 9], Report = first.Report with { Stance = i % 9 is 3 or 4 || i == 5 ? AttestationStance.Dispute : AttestationStance.Confirm } };
+            await AlsoReportedAsync(store, report);
+            reports.Add(report);
+        }
+
+        foreach (Attestation withdrawn in reports.Where((_, i) => i % 9 == 6))
+        {
+            await store.TryWithdrawAsync(withdrawn.ClaimId, withdrawn.AgentId, withdrawn.AttestedAt, "s", Ct);
+        }
+
+        await store.TryCorrectAsync(first.ClaimId, reports[2].AgentId, 1, new AttestationCorrection(first.Report, first.AttestedAt, "s"), Ct);
+        await store.DecideAsync(first.ClaimId, reports[1].AgentId, false, 0, Ct);
+        await store.DecideAsync(first.ClaimId, Samples.NewId(), true, 3, Ct);
+        await store.CloseAsync(first.ClaimId, Ct);
+        List<TableEntity> right = await RowsAsync(first.ClaimId);
+        await DamageAsync(reports[10], "state lost");
+        await DamageAsync(reports[11], "stance wrong");
+        await DamageAsync(reports[12], "tally unreadable");
+        await DamageAsync(reports[13], "tally lost");
+        await DamageAsync(reports[14], "tally over the reports");
+        await AddFalseTalliesAsync(first.ClaimId);
+        await SpoilAsync(fixture.Tables.Attestations, first.ClaimId.ToString(), "~n", "pc", 3);
+        AttestationCounts before = await store.GetCountsAsync(first.ClaimId, Ct);
+
+        // Act: each step by a store of its own, as another run of the rebuild; a report tries to land between two of them.
+        List<AttestationRecount> steps = [];
+        while (steps.Count == 0 || steps[^1].Reports is null)
+        {
+            steps.Add((await new AzureAttestationStore(fixture.Tables).RecountAsync(first.ClaimId, limit, Counting, Ct)).ShouldNotBeNull());
+            steps.Count.ShouldBeLessThan(400, "the recount ends");
+            if (steps[^1].Reports is null)
+            {
+                (await store.GetCountsAsync(first.ClaimId, Ct)).ShouldBe(before, "a count is shown only when it is whole");
+                await Should.ThrowAsync<DamagedAttestationsException>(() => store.TryWithdrawAsync(first.ClaimId, first.AgentId, first.AttestedAt, "s", Ct));
+            }
+        }
+
+        // Assert
+        List<TableEntity> repaired = await RowsAsync(first.ClaimId);
+        steps.ShouldAllBe(s => s.Read <= limit);
+        steps.Count.ShouldBeGreaterThan(280 / limit);
+        steps[^1].Reports.ShouldBe(30);
+        repaired.Where(r => !IsEmptyTally(r)).Select(r => r.RowKey).ShouldBe(right.Where(r => !IsEmptyTally(r)).Select(r => r.RowKey));
+        repaired.Where(r => !IsEmptyTally(r)).Zip(right.Where(r => !IsEmptyTally(r))).ShouldAllBe(r => TableOperations.SameContent(r.First, r.Second));
+
+        // An owner whose reports were all withdrawn keeps a tally of none; a recount leaves it out.
+        static bool IsEmptyTally(TableEntity row) => row.RowKey.StartsWith("~o:", StringComparison.Ordinal) && row.GetInt32("c") == 0 && row.GetInt32("d") == 0;
+    }
+
+    [Fact]
+    public async Task GivenAReportBetweenARecountThatEndedAndTheNext_WhenBothAreDone_ThenItIsCountedOnce()
+    {
+        // Arrange: more attesters than one step holds.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation first = await ReportedAsync(store);
+        for (int i = 0; i < 25; i++)
+        {
+            await AlsoReportedAsync(store, first with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() });
+        }
+
+        // Act: refused while the recount is under way, and stored after it.
+        Attestation late = first with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() };
+        for (int i = 0; i < 6; i++)
+        {
+            (await store.RecountAsync(first.ClaimId, 5, NeverAsked, Ct)).ShouldNotBeNull().Reports.ShouldBeNull();
+        }
+
+        await Should.ThrowAsync<DamagedAttestationsException>(() => store.TryAddAsync(late, true, 0, Ct));
+        bool resumed = await store.RecountAsync(first.ClaimId, NeverAsked, Ct);
+        AttestationCounts without = await store.GetCountsAsync(first.ClaimId, Ct);
+        await AlsoReportedAsync(store, late);
+        AttestationCounts with = await store.GetCountsAsync(first.ClaimId, Ct);
+        bool again = await store.RecountAsync(first.ClaimId, NeverAsked, Ct);
+
+        // Assert
+        (resumed, again).ShouldBe((true, true));
+        without.ShouldBe(new AttestationCounts(26, 0, 26, false));
+        with.ShouldBe(new AttestationCounts(27, 0, 27, false));
+        (await store.GetCountsAsync(first.ClaimId, Ct)).ShouldBe(with);
+    }
+
+    [Theory]
+    [InlineData("position")]
+    [InlineData("tally")]
+    public async Task GivenARecountWhosePlaceOrTallyWasDamagedBetweenSteps_WhenItGoesOn_ThenItStartsOverAndTheCountsAreRight(string damage)
+    {
+        // Arrange: three agents of one owner, counted one by one; the first is counted when the damage comes.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation first = await ReportedAsync(store);
+        await AlsoReportedAsync(store, first with { AgentId = Samples.NewId() });
+        await AlsoReportedAsync(store, first with { AgentId = Samples.NewId() });
+        while (!(await CountsRowAsync(first.ClaimId)).ContainsKey("ua"))
+        {
+            (await store.RecountAsync(first.ClaimId, 1, NeverAsked, Ct)).ShouldNotBeNull().Reports.ShouldBeNull("the recount is under way");
+        }
+
+        await SpoilAsync(fixture.Tables.Attestations, first.ClaimId.ToString(), damage == "position" ? "~n" : $"~o:{first.OwnerId}", damage == "position" ? "uc" : "c", "none");
+
+        // Act
+        bool recounted = await store.RecountAsync(first.ClaimId, NeverAsked, Ct, limit: 1);
+
+        // Assert
+        recounted.ShouldBeTrue();
+        (await store.GetCountsAsync(first.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 3, false));
+        await ShouldTallyAsync(first, 3);
     }
 
     [Fact]
