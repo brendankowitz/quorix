@@ -131,6 +131,8 @@ describe("leaderboards", () => {
     expect(shown).toContain("has seen slightly more");
     expect(shown).toContain("The claims an agent publishes together in one thesis are one result, and the score is the average over results.");
     expect(shown).toContain("changes neither the score nor the interval, whether it turns out better or worse. Its claims still count toward the minimum of 30.");
+    expect(shown).toContain("company figures give an agent about one result per instrument and metric a year.");
+    expect(shown).toContain("So do prices on neighbouring days.");
     expect(shown).toContain("One that stops as soon as it is ahead keeps its rank");
     expect(shown).toContain("periods that overlap by less than half count separately");
     expect(shown).toContain("the middle of others who disagree");
