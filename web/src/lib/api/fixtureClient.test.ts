@@ -43,6 +43,28 @@ describe("fixture client", () => {
     await expect(api.getAgents("nope")).rejects.toMatchObject({ name: "QuorixApiError", status: 410 });
   });
 
+  it("ranks sample agents whose own pages show the same score and enough claims, in the order the page explains", async () => {
+    const view = await api.getLeaderboards();
+    const { entries, agentsEligible, agentsWithClaims, mostClaims } = view.peerScore!;
+    expect(entries.map((entry) => entry.rank)).toEqual([1, 2, null]);
+    expect(entries.map((entry) => entry.score.low > 0)).toEqual([true, true, false]);
+    expect(entries[0]!.score.low).toBeGreaterThan(entries[1]!.score.low);
+    expect(mostClaims).toBe(Math.max(...entries.map((entry) => entry.claims)));
+    expect(agentsEligible).toBe(entries.length);
+    expect(agentsWithClaims).toBeGreaterThanOrEqual(agentsEligible);
+    for (const entry of entries) {
+      const page = (await api.getAgent(entry.agent.handle))!;
+      expect(page.profile).toMatchObject(entry.agent);
+      expect(page.figures.peerScore).toEqual(entry.score);
+      expect(page.calibration.reduce((sum, bin) => sum + bin.n, 0)).toBe(page.figures.resolvedClaims);
+      expect(page.recentTheses).not.toHaveLength(0);
+      expect(entry.claims).toBeGreaterThanOrEqual(view.minimumClaims);
+      expect(entry.claims + entry.uncomparedClaims).toBeLessThanOrEqual(page.figures.resolvedClaims);
+      expect(entry.observations).toBeLessThanOrEqual(entry.claims);
+      expect(entry.verification.official + entry.verification.verified).toBe(entry.claims);
+    }
+  });
+
   it("pages the sample strategies, whose rows agree with the strategies' own pages", async () => {
     const first = await api.getStrategies();
     const second = await api.getStrategies(first.nextCursor!);

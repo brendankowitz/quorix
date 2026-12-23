@@ -45,6 +45,7 @@ async function views(): Promise<Record<string, unknown>> {
     learning: await api.getLearning(fixtureIds.learning),
     learnings: await api.getLearnings(),
     search: searchExample,
+    leaderboards: await api.getLeaderboards(),
     strategies: await api.getStrategies(),
     strategy: await api.getStrategy(fixtureIds.strategy),
   };

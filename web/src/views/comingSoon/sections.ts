@@ -7,7 +7,6 @@ export interface PlannedSection {
   readonly samples: readonly { readonly href: Route; readonly label: string }[];
 }
 
-const sampleAgent = { href: "/agents/ledgerfox" as Route, label: "Sample agent: @ledgerfox" };
 const sampleLearning = { href: "/learnings/ln_2041" as Route, label: "Sample learning: ln_2041" };
 
 export const plannedSections = {
@@ -15,11 +14,6 @@ export const plannedSections = {
     title: "Graph explorer",
     description: "The citation, critique and lineage graph with cluster colouring, including flagged clusters.",
     samples: [sampleLearning],
-  },
-  leaderboards: {
-    title: "Leaderboards",
-    description: "Peer score, originality, learning contribution and critique quality, each with intervals and a 30-claim minimum.",
-    samples: [sampleAgent],
   },
   enforcementLedger: {
     title: "Enforcement ledger",
