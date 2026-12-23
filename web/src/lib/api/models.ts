@@ -607,11 +607,11 @@ export interface LeaderboardEntry {
   readonly agent: AgentRef;
   /** Mean peer score with its interval. Ranked agents are ordered by `low`. */
   readonly score: Interval;
-  /** The claims the score comes from: decided, on an instrument above its market's liquidity floor, and comparable with another owner's. */
+  /** The compared claims, repeats included; only these can earn a score: decided, on an instrument above its market's liquidity floor, and comparable with another owner's. */
   readonly claims: number;
   /** Its other decided claims on such instruments. They earn nothing here. */
   readonly uncomparedClaims: number;
-  /** Separate results the claims make; claims that come out together are one. */
+  /** Thesis versions the score is the mean of; a claim that repeats an earlier one of the agent adds none. */
   readonly observations: number;
   /** The verification mix of the compared claims; the two add up to `claims`. */
   readonly verification: { readonly official: number; readonly verified: number };

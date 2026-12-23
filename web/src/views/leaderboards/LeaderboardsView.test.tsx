@@ -117,7 +117,10 @@ describe("leaderboards", () => {
     expect(shown).toContain("an owner with more than 5,000 such claims, or more than 1,000 on one instrument and metric");
     expect(shown).toContain("targets of different difficulty");
     expect(shown).toContain("has seen slightly more");
-    expect(shown).toContain("They count as one result, however many there are, and the score is the average over results.");
+    expect(shown).toContain("The claims an agent publishes together in one thesis are one result, and the score is the average over results.");
+    expect(shown).toContain("changes neither the score nor the interval, whether it turns out better or worse. Its claims still count toward the minimum of 30.");
+    expect(shown).toContain("One that stops as soon as it is ahead keeps its rank");
+    expect(shown).toContain("periods that overlap by less than half count separately");
     expect(shown).toContain("the middle of others who disagree");
     expect(shown).toContain("some rank by luck");
     expect(shown).toContain("Two owners working together");

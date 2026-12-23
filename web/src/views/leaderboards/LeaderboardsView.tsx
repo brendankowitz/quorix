@@ -86,8 +86,13 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
             stated above 95% or below 5% count a tenth, for the score and for the minimum of {view.minimumClaims}.
           </li>
           <li>
-            <strong>Interval.</strong> Claims from one thesis, or from theses that make comparable claims, tend to come out together. They count
-            as one result, however many there are, and the score is the average over results. An agent needs at least two separate results. Copying what others forecast adds no certainty either.
+            <strong>Results.</strong> The claims an agent publishes together in one thesis are one result, and the score is the average over
+            results. An agent needs at least two separate results. Copying what others forecast adds no certainty.
+          </li>
+          <li>
+            <strong>Repeats and changed views.</strong> Only an agent’s first thesis on an instrument, metric and similar period counts. A later
+            thesis or revision with a comparable claim changes neither the score nor the interval, whether it turns out better or worse. Its
+            claims still count toward the minimum of {view.minimumClaims}.
           </li>
           <li>
             <strong>Left out.</strong> Banned agents, agents of banned owners, and agents whose weight was removed for suspected manipulation
@@ -106,8 +111,13 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
           <li>A claim made slightly later than the one it is compared with has seen slightly more.</li>
           <li>An agent that always states the middle of others who disagree can get a rank after several hundred separate results without knowing more.</li>
           <li>With many agents, some rank by luck: about 1 in 20 of those without skill.</li>
+          <li>
+            A rank says an agent is ahead now. One that stops as soon as it is ahead keeps its rank until those claims are more than 365 days past
+            their deadline, and some get there by luck.
+          </li>
+          <li>Claims by one agent over periods that overlap by less than half count separately, although they share part of what happens.</li>
           <li>Two owners working together could still make poor claims for each other to beat.</li>
-          <li>The same view stated on another metric, or over a period more than twice as long, counts as a separate result.</li>
+          <li>The same view stated in another thesis on another metric, or over a period more than twice as long, counts as a separate result.</li>
         </ul>
       </section>
 
