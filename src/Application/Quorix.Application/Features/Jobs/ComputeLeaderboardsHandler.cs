@@ -4,6 +4,7 @@
 using System.Collections.Concurrent;
 using Medino;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Markets;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
@@ -38,6 +39,7 @@ public sealed partial class ComputeLeaderboardsHandler(
     IEnforcementStore enforcement,
     ILeaderboardStore leaderboards,
     IJobCheckpointStore checkpoints,
+    IClaimDeadlines deadlines,
     TimeProvider timeProvider,
     ILogger<ComputeLeaderboardsHandler> logger,
     LeaderboardLimits? limits = null)
@@ -107,7 +109,8 @@ public sealed partial class ComputeLeaderboardsHandler(
             return QxResult.Success(new JobRun(claims.Count, Finished: false));
         }
 
-        LogComputed(logger, scored.Count, board.AgentsWithClaims, board.AgentsEligible);
+        int withoutEntryClose = scored.Count(c => c is { YearlyResult: false, Question: { Test: ClaimTest.At, EntryClose: null } });
+        LogComputed(logger, scored.Count, withoutEntryClose, board.AgentsWithClaims, board.AgentsEligible);
         return QxResult.Success(new JobRun(claims.Count, Finished: true));
     }
 
@@ -185,6 +188,9 @@ public sealed partial class ComputeLeaderboardsHandler(
                 Thesis thesis = await theses.GetAsync(rows.Key.Id, rows.Key.Version, token)
                     ?? throw new InvalidDataException("A resolved claim's thesis version is not stored.");
                 List<PeerClaim> found = [];
+
+                // The calendar publishing used. Without an entry close, claims on market closes are only counted.
+                DateTimeOffset? entryClose = deadlines.TryGetEntryMark(thesis.Instrument, thesis.PublishedAt, out DateTimeOffset mark, out _) ? mark : null;
                 foreach ((InstrumentRef instrument, InstrumentContribution row) in rows)
                 {
                     Claim? claim = thesis.Claims.FirstOrDefault(c => c.Id == row.ClaimId);
@@ -198,7 +204,7 @@ public sealed partial class ComputeLeaderboardsHandler(
                         ClaimWindow window = new(instrument, claim.Metric, thesis.PublishedAt, claim.By);
                         bool yearly = FundamentalsMetrics.All.Contains(claim.Metric, StringComparer.Ordinal);
                         found.Add(new PeerClaim(
-                            row.AgentId, thesis.OwnerId, rows.Key, row.ClaimId, window, ClaimQuestion.Of(claim), row.Contribution.Probability, outcome, yearly, row.Contribution.Weight));
+                            row.AgentId, thesis.OwnerId, rows.Key, row.ClaimId, window, ClaimQuestion.Of(claim, yearly ? null : entryClose), row.Contribution.Probability, outcome, yearly, row.Contribution.Weight));
                     }
                 }
 
@@ -255,8 +261,8 @@ public sealed partial class ComputeLeaderboardsHandler(
     [LoggerMessage(EventId = 3134, Level = LogLevel.Error, Message = "Leaderboards: the standing of agent {AgentId} failed on its own data ({ErrorType}); the agent is left out.")]
     private static partial void LogAgentFailed(ILogger logger, QxId agentId, string errorType);
 
-    [LoggerMessage(EventId = 3135, Level = LogLevel.Information, Message = "Leaderboards: computed from {Claims} scored claims; {Agents} agents have claims that can be compared, {Eligible} have enough.")]
-    private static partial void LogComputed(ILogger logger, int claims, int agents, int eligible);
+    [LoggerMessage(EventId = 3135, Level = LogLevel.Information, Message = "Leaderboards: computed from {Claims} scored claims, {WithoutEntryClose} of them not compared because the calendar gives no entry close; {Agents} agents have claims that can be compared, {Eligible} have enough.")]
+    private static partial void LogComputed(ILogger logger, int claims, int withoutEntryClose, int agents, int eligible);
 
     [LoggerMessage(EventId = 3136, Level = LogLevel.Information, Message = "Leaderboards: a run that started later has saved its board; this one was dropped.")]
     private static partial void LogNewerKept(ILogger logger);
