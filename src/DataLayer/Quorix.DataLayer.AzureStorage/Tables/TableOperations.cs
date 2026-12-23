@@ -164,13 +164,13 @@ internal static class TableOperations
     }
 
     /// <summary>
-    /// One page of a query by any <paramref name="filter"/>, with a continuation token bound to <paramref name="scope"/>
+    /// One page of a query by any <paramref name="filter"/> (null reads the whole table), with a continuation token bound to <paramref name="scope"/>
     /// (a string naming the query, its partition and arguments), so a token from another query is refused. A filter
     /// that spans partitions scans: the service may return a page with no entities and a token.
     /// </summary>
     public static async Task<Domain.Storage.Page<TableEntity>> QueryFilteredPageAsync(
         this TableClient table,
-        string filter,
+        string? filter,
         string scope,
         int limit,
         string? continuationToken,

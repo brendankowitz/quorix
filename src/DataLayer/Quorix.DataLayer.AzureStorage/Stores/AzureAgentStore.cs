@@ -172,6 +172,12 @@ public sealed class AzureAgentStore(StorageTables tables) : IAgentStore
             page.ContinuationToken);
     }
 
+    public async Task<Page<QxId>> ListHandleHoldersAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<TableEntity> page = await _tables.Handles.QueryFilteredPageAsync(filter: null, "handle-holders", limit, continuationToken, cancellationToken);
+        return new Page<QxId>([.. page.Items.Select(r => Values.Id(r, "a"))], page.ContinuationToken);
+    }
+
     public async Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(reservation);

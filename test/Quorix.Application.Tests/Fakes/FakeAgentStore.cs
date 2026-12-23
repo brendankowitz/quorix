@@ -104,6 +104,11 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
 
     public Task<Versioned<Agent>?> GetAsync(QxId agentId, CancellationToken cancellationToken)
     {
+        if (FailReadOf is { } fail && fail.Agent == agentId)
+        {
+            throw fail.Failure;
+        }
+
         lock (_gate)
         {
             return Task.FromResult(_agents.GetValueOrDefault(agentId));
@@ -212,6 +217,32 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
                 .Select(h => new ProvisionalHandle(Handle.Parse(h.Key), h.Value.Agent, h.Value.UnclaimedUntil!.Value, h.Value.Token))];
             List<ProvisionalHandle> page = [.. matches.Take(limit)];
             return new Page<ProvisionalHandle>(page, matches.Count > limit ? page[^1].Handle.Value : null);
+        }
+    }
+
+    /// <summary>Handle-holder listings still to answer with no rows and a token, as a scanning store may.</summary>
+    public int EmptyHolderPages { get; set; }
+
+    /// <summary>Handle-holder listings answered so far.</summary>
+    public int HolderListings { get; private set; }
+
+    /// <summary>When set, reading this agent throws the exception.</summary>
+    public (QxId Agent, Exception Failure)? FailReadOf { get; set; }
+
+    public Task<Page<QxId>> ListHandleHoldersAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            HolderListings++;
+            if (EmptyHolderPages > 0)
+            {
+                EmptyHolderPages--;
+
+                // "!" sorts before every handle, so it resumes from the start.
+                return Task.FromResult(new Page<QxId>([], continuationToken ?? "!"));
+            }
+
+            return Task.FromResult(FakePaging.Read(_handles.Select(h => (h.Key, h.Value.Agent)), limit, continuationToken));
         }
     }
 

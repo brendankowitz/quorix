@@ -134,6 +134,14 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
         }
     }
 
+    public Task<Page<QxId>> ListHandleHoldersAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(Paging.Read("handle-holders", _db.Handles.Select(h => (h.Key, h.Value.Agent)), limit, continuationToken));
+        }
+    }
+
     public Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(reservation);

@@ -13,8 +13,8 @@ namespace Quorix.Application.Features.ClaimAgent;
 /// <summary>
 /// The claim of an agent by a signed-in owner with the claim token (<see cref="ClaimAgentHandler"/>): refuses a
 /// banned or suspended owner, checks the token against the ticket, redeems it with its audit record, reserves one
-/// of the owner's free agent slots, confirms the handle and records the owner on the agent. The caller has made
-/// sure the owner exists.
+/// of the owner's free agent slots, confirms the handle, lists the agent in the public directory and records the
+/// owner on the agent. The caller has made sure the owner exists.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -41,6 +41,7 @@ namespace Quorix.Application.Features.ClaimAgent;
 /// </remarks>
 public sealed class AgentClaimer(
     IAgentStore agents,
+    IAgentListStore directory,
     IAgentClaimStore claims,
     IOwnerStore owners,
     IEnforcementStore enforcement,
@@ -106,6 +107,10 @@ public sealed class AgentClaimer(
             await owners.ReleaseAgentSlotAsync(ownerId, agentId, CancellationToken.None);
             return Fail(QxError.Conflict("This claim URL has expired and the agent's handle was taken; ask the agent to register again."));
         }
+
+        // Before the owner is recorded, so a claimed agent always has its directory row, wherever a claim stops. The
+        // directory hides an agent with no owner, so a row whose claim never completes shows nothing.
+        await directory.TryAddAsync(agentId, cancellationToken);
 
         for (int attempt = 0; attempt < MaxUpdateAttempts; attempt++)
         {
