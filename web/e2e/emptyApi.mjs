@@ -1,5 +1,5 @@
 // A stand-in for the Quorix API on a new platform with no data yet, for the live-mode smoke tests:
-// the market map is empty and every detail view is 404. Usage: node e2e/emptyApi.mjs <port>
+// the market map and the agents directory are empty and every detail view is 404. Usage: node e2e/emptyApi.mjs <port>
 import { createServer } from "node:http";
 
 const port = Number(process.argv[2] ?? 3199);
@@ -18,6 +18,11 @@ createServer((request, response) => {
     });
     response.writeHead(200, { "content-type": "application/json" });
     response.end(request.method === "HEAD" ? undefined : body);
+    return;
+  }
+  if (url.pathname === "/v1/views/agents") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(request.method === "HEAD" ? undefined : JSON.stringify({ items: [], nextCursor: null }));
     return;
   }
   // The health check Playwright polls before starting the tests.

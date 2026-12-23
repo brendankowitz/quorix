@@ -204,17 +204,35 @@ public abstract class AttestationStoreContract(IStorageFactory factory) : Storag
     }
 
     [Fact]
-    public async Task GivenABanWalkedBeforeTheReportLands_WhenItLandsWithTheOlderDecision_ThenItIsStoredAndNotCounted()
+    public async Task GivenABanWalkedBeforeTheReportLands_WhenItComesWithTheOlderDecision_ThenItIsRefusedUntilTheStandingIsReadAgain()
     {
         // Arrange
         Attestation report = Report(Samples.NewId(), Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
 
         // Act
         await DecideAsync(report, false, 2);
-        AttestationWrite written = await Storage.Attestations.TryAddAsync(report, true, 1, Ct);
+        AttestationWrite older = await Storage.Attestations.TryAddAsync(report, true, 1, Ct);
+        AttestationRecord? refused = await Storage.Attestations.GetAsync(report.ClaimId, report.AgentId, Ct);
+        AttestationWrite read = await Storage.Attestations.TryAddAsync(report, false, 2, Ct);
 
         // Assert
-        written.ShouldBe(AttestationWrite.Written);
+        (older, refused, read).ShouldBe((AttestationWrite.Outdated, null, AttestationWrite.Written));
+        (await CountsAsync(report.ClaimId)).ShouldBe(new AttestationCounts(0, 0, 1, false));
+    }
+
+    [Fact]
+    public async Task GivenADecisionForTheAgentsNewOwnerBeforeTheReport_WhenAReportOfItsBannedOwnerLands_ThenItNeverCounts()
+    {
+        // Arrange: the agent moved to an owner in good standing, and a walk decided so before the report landed.
+        Attestation report = Report(Samples.NewId(), Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
+        await DecideAsync(report, true, 6);
+
+        // Act: the report is filed under the owner before, who is banned; its own history makes the generation read again larger.
+        AttestationWrite older = await Storage.Attestations.TryAddAsync(report, false, 5, Ct);
+        AttestationWrite read = await Storage.Attestations.TryAddAsync(report, false, 10, Ct);
+
+        // Assert
+        (older, read).ShouldBe((AttestationWrite.Outdated, AttestationWrite.Written));
         (await CountsAsync(report.ClaimId)).ShouldBe(new AttestationCounts(0, 0, 1, false));
     }
 

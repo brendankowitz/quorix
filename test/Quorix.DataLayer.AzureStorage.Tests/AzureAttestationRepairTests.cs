@@ -102,6 +102,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         // Assert: closing repairs nothing; the recount does, and the closure survives it.
         (any, again).ShouldBe((true, true), "the caller scores the reports only when there are any");
         (await store.TryAddAsync(report with { AgentId = Samples.NewId() }, true, 0, Ct)).ShouldBe(AttestationWrite.Closed);
+        await Should.ThrowAsync<DamagedAttestationsException>(() => store.DecideAsync(report.ClaimId, Samples.NewId(), true, 1, Ct));
         await Should.ThrowAsync<DamagedAttestationsException>(() => store.TryWithdrawAsync(report.ClaimId, report.AgentId, report.AttestedAt, "s", Ct));
         (await store.RecountAsync(report.ClaimId, NeverAsked, Ct)).ShouldBeTrue();
         (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 1, true));
@@ -161,7 +162,11 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("decide", "unfinished")]
     [InlineData("decide as before", "counts lost")]
     [InlineData("decide as before", "unfinished")]
+    [InlineData("decide another first", "counts lost")]
+    [InlineData("decide another first", "counts of no report")]
+    [InlineData("decide another first", "unfinished")]
     [InlineData("report", "counts lost")]
+    [InlineData("report", "counts of no report")]
     [InlineData("report", "counts unreadable")]
     [InlineData("report", "unfinished")]
     public async Task GivenADamagedDerivedRow_WhenTheClaimIsWritten_ThenNothingIsStoredUntilTheRebuildRepairedIt(string change, string damage, bool decisionLost = false)
@@ -237,11 +242,12 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         await Should.ThrowAsync<DamagedAttestationsException>(() => store.DecideAsync(late.ClaimId, late.AgentId, true, 1, Ct));
         await Should.ThrowAsync<DamagedAttestationsException>(() => store.TryAddAsync(late, true, 1, Ct));
         bool recounted = await store.RecountAsync(late.ClaimId, (_, _, _) => Task.FromResult((false, 2L)), Ct);
-        AttestationWrite written = await store.TryAddAsync(late, true, 1, Ct);
+        AttestationWrite older = await store.TryAddAsync(late, true, 1, Ct);
+        AttestationWrite written = await store.TryAddAsync(late, false, 2, Ct);
 
         // Assert
         recounted.ShouldBeTrue();
-        written.ShouldBe(AttestationWrite.Written);
+        (older, written).ShouldBe((AttestationWrite.Outdated, AttestationWrite.Written));
         (await store.GetCountsAsync(late.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 2, false));
     }
 
@@ -635,6 +641,11 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         else if (change == "report")
         {
             await AlsoReportedAsync(store, report with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() });
+        }
+        else if (change == "decide another first")
+        {
+            // A decision for an agent that has not reported.
+            (await store.DecideAsync(report.ClaimId, Samples.NewId(), true, 1, Ct)).ShouldNotBeNull();
         }
         else
         {

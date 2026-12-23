@@ -85,7 +85,7 @@ The write, the rules and the jobs are in place. No route or tool reaches them an
 
 ### How it is stored
 
-Everything about one claim is in one partition of `Attestations`, so a report and its effect on the counts are one transaction conditional on the counts row. Nothing can crash between them. The `AttestationsByAgent` row is written before the agent's standing is read, so a ban's walk, which starts after the ban is stored, always finds the claim. The walk records its decision even when the report has not landed yet, and the report then takes that newer decision.
+Everything about one claim is in one partition of `Attestations`, so a report and its effect on the counts are one transaction conditional on the counts row. Nothing can crash between them. The `AttestationsByAgent` row is written before the agent's standing is read, so a ban's walk, which starts after the ban is stored, always finds the claim. The walk records its decision even when the report has not landed yet, and a report that comes with an older one is refused: the standing is read again, for the owner the report is filed under. A report never takes over a decision made before it, which may have been made for another owner of the agent.
 
 | Row in `Attestations` (partition: claim ID) | Holds |
 | --- | --- |
