@@ -20,7 +20,7 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, ReadVisibility vi
     /// <summary>The page group of an instrument the web has no market group for.</summary>
     public const string OtherGroup = "OTHER";
 
-    private static readonly HashSet<string> UsEquityVenues = new(["US", "NYSE", "NASDAQ", "AMEX", "ARCA", "BATS", "CBOE"], StringComparer.Ordinal);
+    private static readonly HashSet<string> UsEquityVenues = new(["US", "NYSE", "NASDAQ", "AMEX", "ARCA", "BATS", "CBOE", "OTC"], StringComparer.Ordinal);
 
     /// <summary>Catalog instruments, in catalog order.</summary>
     public IReadOnlyList<Instrument> Instruments => catalog.Instruments;
