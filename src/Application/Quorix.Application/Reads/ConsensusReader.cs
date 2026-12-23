@@ -24,19 +24,19 @@ public sealed class ConsensusReader(PublicTheses theses, IDirectionStore directi
 
     /// <summary>The consensus over <paramref name="inputs"/>, the listed theses on <paramref name="instrument"/>.</summary>
     public async Task<ConsensusSnapshot> ComputeAsync(
-        InstrumentRef instrument, IReadOnlyList<ConsensusInput> inputs, bool aboveLiquidityFloor, DateTimeOffset now, int windowDays, CancellationToken cancellationToken)
+        InstrumentRef instrument, IReadOnlyList<ConsensusInput> inputs, DateTimeOffset now, int windowDays, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         ConcurrentDictionary<QxId, bool> bothSides = new();
         if (!theses.IsCut(instrument))
         {
-            return ConsensusMath.Compute(inputs, aboveLiquidityFloor, now, windowDays, new HashSet<QxId>());
+            return ConsensusMath.Compute(inputs, now, windowDays, new HashSet<QxId>());
         }
 
         // Owners the listing already shows on both sides are excluded without a lookup; ConsensusMath finds them itself.
         QxId[] lookups =
         [
-            .. ConsensusMath.CandidateOwners(inputs, aboveLiquidityFloor, now, windowDays)
+            .. ConsensusMath.CandidateOwners(inputs, now, windowDays)
                 .Where(owner => ListedSides(inputs, owner).Count < 2),
         ];
         await Parallel.ForEachAsync(
@@ -64,7 +64,7 @@ public sealed class ConsensusReader(PublicTheses theses, IDirectionStore directi
                 }
             });
 
-        return ConsensusMath.Compute(inputs, aboveLiquidityFloor, now, windowDays, bothSides.Keys.ToHashSet());
+        return ConsensusMath.Compute(inputs, now, windowDays, bothSides.Keys.ToHashSet());
     }
 
     private static HashSet<Direction> ListedSides(IReadOnlyList<ConsensusInput> inputs, QxId owner) =>

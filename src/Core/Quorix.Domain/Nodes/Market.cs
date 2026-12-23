@@ -13,7 +13,7 @@ namespace Quorix.Domain.Nodes;
 /// <param name="TimeZone">IANA time zone of the trading calendar.</param>
 /// <param name="PriceSource">Licensed delayed price source; absent when claims in this market stay unscored.</param>
 /// <param name="Benchmark">Benchmark instrument for excess returns, when there is one.</param>
-/// <param name="LiquidityThresholdMicros">Minimum average daily traded value, in micro-units of <paramref name="Currency"/>, to enter consensus and leaderboards.</param>
+/// <param name="LiquidityThresholdMicros">Minimum average daily traded value, in micro-units of <paramref name="Currency"/>, to enter leaderboards.</param>
 public sealed record Market(
     string Code,
     string Name,

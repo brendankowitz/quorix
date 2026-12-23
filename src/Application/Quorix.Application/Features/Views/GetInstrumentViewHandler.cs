@@ -59,7 +59,7 @@ public sealed class GetInstrumentViewHandler(
             inputs.Add(new ConsensusInput(shown.Thesis, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
         }
 
-        ConsensusSnapshot consensus = await consensusReader.ComputeAsync(instrument.Ref, inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays, cancellationToken);
+        ConsensusSnapshot consensus = await consensusReader.ComputeAsync(instrument.Ref, inputs, now, ConsensusMath.DefaultWindowDays, cancellationToken);
 
         List<ThesisMarker> markers = [];
         List<CardCandidate> candidates = [];

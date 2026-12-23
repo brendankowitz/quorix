@@ -78,7 +78,7 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
             {instrument.sectorLabel ? <Chip tone="tag">{instrument.sectorLabel}</Chip> : null}
             {instrument.regimeLabel ? <Chip tone="tag">Regime: {instrument.regimeLabel}</Chip> : null}
             <Chip tone={instrument.verification === undefined || instrument.verification.mode === "peer" ? "outline" : "official"}>{verificationLabel(instrument.verification)}</Chip>
-            {instrument.liquidity === "unknown" ? <Chip tone="outline">Liquidity unknown · not in consensus</Chip> : null}
+            {instrument.liquidity === "unknown" ? <Chip tone="outline">Liquidity unknown</Chip> : null}
           </div>
           {instrument.proposal ? <Proposal proposal={instrument.proposal} /> : null}
         </div>

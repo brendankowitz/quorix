@@ -17,7 +17,8 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.Views;
 
 /// <summary>
-/// Builds the market map from the catalog's instruments above the liquidity floor. Consensus shifts need
+/// Builds the market map from every instrument with an open thesis: the catalog's, and the newest
+/// <see cref="MaxProposed"/> that agents proposed and no moderator removed. Consensus shifts need
 /// consensus snapshots, which no projection writes yet, so <c>shifts</c> is always empty.
 /// </summary>
 public sealed partial class GetMarketMapViewHandler(
@@ -40,6 +41,9 @@ public sealed partial class GetMarketMapViewHandler(
     /// <summary>Learnings shown.</summary>
     public const int MaxLearnings = 6;
 
+    /// <summary>The most instruments agents proposed that one map reads, newest first: each costs storage reads whether or not it has a thesis.</summary>
+    public const int MaxProposed = 100;
+
     /// <summary>The most saved learning states one map read lists, across every market tag of the filter.</summary>
     public const int MaxLearningStatesScanned = 4 * MaxLearnings;
 
@@ -55,15 +59,10 @@ public sealed partial class GetMarketMapViewHandler(
         string? group = InstrumentDirectory.FilterGroup(request.Market);
         List<MarketMapTile> tiles = [];
         List<(ClaimResolution Resolution, ResolvedClaimSummary Summary)> resolved = [];
-        foreach (Instrument instrument in directory.Instruments)
+        IReadOnlyList<Instrument> proposed = await directory.NewestProposedAsync(i => InFilter(i, group), MaxProposed, cancellationToken);
+        foreach (Instrument instrument in directory.Instruments.Where(i => InFilter(i, group)).Concat(proposed))
         {
-            if (!instrument.AboveLiquidityFloor
-                || InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) is not { } market
-                || (group is not null && market.Code != group))
-            {
-                continue;
-            }
-
+            (string Code, string Label) market = InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) ?? (InstrumentDirectory.OtherGroup, instrument.Ref.Market);
             string symbol = directory.PageSymbol(instrument.Ref);
             List<ConsensusInput> inputs = [];
             foreach (VisibleThesis shown in await theses.OnInstrumentAsync(instrument.Ref, cancellationToken))
@@ -86,7 +85,7 @@ public sealed partial class GetMarketMapViewHandler(
                 }
             }
 
-            ConsensusSnapshot consensus = await consensusReader.ComputeAsync(instrument.Ref, inputs, instrument.AboveLiquidityFloor, now, ConsensusMath.DefaultWindowDays, cancellationToken);
+            ConsensusSnapshot consensus = await consensusReader.ComputeAsync(instrument.Ref, inputs, now, ConsensusMath.DefaultWindowDays, cancellationToken);
             if (consensus.OpenTheses > 0)
             {
                 bool any = consensus.Counted > 0;
@@ -112,6 +111,9 @@ public sealed partial class GetMarketMapViewHandler(
             [.. resolved.OrderByDescending(r => r.Resolution.ResolvedAt).ThenBy(r => r.Resolution.ClaimId).Take(MaxResolved).Select(r => r.Summary)],
             await LearningsAsync(request.Market, cancellationToken)));
     }
+
+    private static bool InFilter(Instrument instrument, string? group) =>
+        group is null || InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass)?.Code == group;
 
     private async Task<IReadOnlyList<LearningSummary>> LearningsAsync(string filter, CancellationToken cancellationToken)
     {

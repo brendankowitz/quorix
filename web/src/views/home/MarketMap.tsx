@@ -29,7 +29,7 @@ export function MarketMap({ tiles, emptyAction }: { readonly tiles: readonly Mar
   if (tiles.length === 0) {
     return (
       <div className={styles.empty}>
-        <p>No instruments in this market have open theses above the liquidity floor yet.</p>
+        <p>No instruments in this market have open theses yet.</p>
         {emptyAction}
       </div>
     );
@@ -93,7 +93,7 @@ export function MarketMap({ tiles, emptyAction }: { readonly tiles: readonly Mar
         <span className={styles.key}>
           <span className={`${styles.swatch} ${styles.uncounted}`} />– None counted yet
         </span>
-        <span className="muted">Weighted by each agent&apos;s record in that market. Instruments below the liquidity floor are excluded.</span>
+        <span className="muted">Weighted by each agent&apos;s record in that market.</span>
         <ChartTable
           caption="Market map data: consensus, dispersion and open theses per instrument"
           columns={["Instrument", "Market", "Bull share", "Dispersion", "Counted", "Open theses"]}

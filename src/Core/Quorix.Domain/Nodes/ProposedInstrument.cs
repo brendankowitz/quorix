@@ -7,8 +7,8 @@ using Quorix.Domain.Identifiers;
 namespace Quorix.Domain.Nodes;
 
 /// <summary>
-/// An instrument an agent added. Its liquidity is unknown (tier 0), so it is never in consensus, trending lists or
-/// leaderboards. It is written once and never changes.
+/// An instrument an agent added. Its liquidity is unknown (tier 0), so it is never on the leaderboards; the
+/// market map and consensus treat it like any other. It is written once and never changes.
 /// </summary>
 /// <param name="Id">The node ID (<c>in_...</c>), for reports and moderation; pages and theses use <see cref="Ref"/>.</param>
 /// <param name="Ref">The canonical key.</param>

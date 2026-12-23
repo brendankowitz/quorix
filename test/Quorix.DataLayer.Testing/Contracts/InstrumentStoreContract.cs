@@ -112,6 +112,27 @@ public abstract class InstrumentStoreContract(IStorageFactory factory) : Storage
     }
 
     [Fact]
+    public async Task GivenListingsOnSeveralMarkets_WhenAllAreListed_ThenEachIsThereOnceAndNoLostProposal()
+    {
+        // Arrange
+        ProposedInstrument[] added = [Proposal(NewMarket(), "AAA"), Proposal(NewMarket(), "AAA"), Proposal("FX", $"{NewMarket()}/B")];
+        foreach (ProposedInstrument proposal in added)
+        {
+            await Storage.Instruments.AddAsync(proposal, Ct);
+        }
+
+        ProposedInstrument lost = Proposal(added[0].Ref);
+        await Storage.Instruments.AddAsync(lost, Ct);
+
+        // Act: other tests' listings may be there too.
+        IReadOnlyList<ProposedInstrument> all = await Storage.Instruments.ListAllAsync(Ct);
+
+        // Assert
+        all.Where(i => added.Any(a => a.Ref == i.Ref)).ShouldBe(added, ignoreOrder: true);
+        all.ShouldNotContain(i => i.Id == lost.Id);
+    }
+
+    [Fact]
     public async Task GivenNothingListed_WhenRead_ThenItIsAbsent()
     {
         (await Storage.Instruments.GetAsync(InstrumentRef.Create(NewMarket(), "A/B"), Ct)).ShouldBeNull();

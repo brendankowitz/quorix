@@ -207,7 +207,7 @@ export interface Instrument {
   readonly regimeLabel: string | null;
   /** Always sent today; absent only from an API revision older than this page, as the two are deployed separately. */
   readonly verification?: InstrumentVerification;
-  /** `unknown` for an instrument an agent added: shown, but never in consensus. */
+  /** `unknown` for an instrument an agent added: shown and counted, but never on the leaderboards. */
   readonly liquidity: "official" | "unknown";
   /** `null` for an instrument Quorix lists itself. */
   readonly proposal: InstrumentProposal | null;

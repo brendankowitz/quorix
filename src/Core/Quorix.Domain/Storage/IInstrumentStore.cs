@@ -30,4 +30,7 @@ public interface IInstrumentStore
 
     /// <summary>Up to <paramref name="limit"/> listings on a market in ordinal symbol order, starting after <paramref name="afterSymbol"/> when given.</summary>
     Task<IReadOnlyList<ProposedInstrument>> ListAsync(string market, string? afterSymbol, int limit, CancellationToken cancellationToken);
+
+    /// <summary>Every listing on every market, in no particular order. It reads them all, so cache what is made of it.</summary>
+    Task<IReadOnlyList<ProposedInstrument>> ListAllAsync(CancellationToken cancellationToken);
 }
