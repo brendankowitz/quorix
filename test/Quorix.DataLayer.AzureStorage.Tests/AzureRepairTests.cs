@@ -667,7 +667,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         await fixture.Tables.EdgesIn.AddEntityAsync(GraphEntities.EdgeIn(sound with { From = new NodeRef(NodeType.Learning, Samples.NewId()) }), Ct);
 
         // Act
-        List<Edge?> listed = await Equivalence.ReadAllAsync(t => ((IEdgeStore)store).ListIncomingRowsAsync(target, EdgeType.Forks, 2, t, Ct));
+        List<Edge?> listed = await Equivalence.ReadAllAsync(t => store.ListIncomingRowsAsync(target, EdgeType.Forks, 2, t, Ct));
 
         // Assert
         listed.Count.ShouldBe(7);
