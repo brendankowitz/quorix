@@ -52,7 +52,7 @@ public sealed record PeerLeaderboard
             throw new ArgumentException("A board names the agents with the most claims first.", nameof(mostClaims));
         }
 
-        if (agentsEligible < entries.Length || agentsWithClaims < agentsEligible || agentsWithClaims < mostClaims.Length)
+        if (agentsEligible < entries.Length || agentsWithClaims < agentsEligible || agentsWithClaims < entries.Select(e => e.AgentId).Union(mostClaims.Select(c => c.AgentId)).Count())
         {
             throw new ArgumentException("The totals count every agent listed.", nameof(agentsEligible));
         }

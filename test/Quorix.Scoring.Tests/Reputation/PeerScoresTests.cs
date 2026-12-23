@@ -90,7 +90,7 @@ public sealed class PeerScoresTests
         PeerClaim[] record =
         [
             Claim(1, 11, 1, 8_000, true, start: 0, days: 20), Claim(1, 12, 2, 7_000, false, start: 20, days: 20),
-            Claim(2, 21, 3, 6_000, true, start: 2, days: 18), Claim(2, 22, 4, 6_000, true, start: 22, days: 18),
+            Claim(2, 21, 3, 6_000, true, start: 2, days: 18), Claim(2, 22, 4, 6_000, false, start: 22, days: 18),
         ];
 
         // Act
@@ -207,19 +207,33 @@ public sealed class PeerScoresTests
         }
     }
 
-    // Returns measured from two closes can come out differently, which says nothing about who forecast better.
+    // Returns measured from two closes can come out differently, and so can one question when a source corrects the close of
+    // the deadline between two verdicts. Neither says anything about who forecast better.
     [Theory]
-    [InlineData("return")]
-    [InlineData("excess_return")]
-    public void GivenIdenticalForecastsFromDifferentClosesWithOppositeOutcomes_WhenScored_ThenNeitherEarnsAnything(string metric)
+    [InlineData("return", 1)]
+    [InlineData("excess_return", 1)]
+    [InlineData("price", 0)]
+    [InlineData("return", 0)]
+    [InlineData("revenue", 0)]
+    public void GivenIdenticalForecastsWithOppositeOutcomes_WhenScored_ThenNeitherEarnsAnything(string metric, int daysBetweenEntryCloses)
     {
         PeerClaim[] claims = [.. Enumerable.Range(0, 30).SelectMany(i => new[]
         {
-            Claim(1, 100 + i, 100 + i, 9_000, true, start: i * 40, metric: metric, entry: i * 40),
-            Claim(2, 200 + i, 200 + i, 9_000, false, start: i * 40, metric: metric, entry: (i * 40) + 1),
+            Claim(1, 100 + i, 100 + i, 9_000, true, start: i * 400, metric: metric, yearly: metric == "revenue", entry: i * 400),
+            Claim(2, 200 + i, 200 + i, 9_000, false, start: i * 400, metric: metric, yearly: metric == "revenue", entry: (i * 400) + daysBetweenEntryCloses),
         })];
 
         PeerScores.Compute(claims).ShouldAllBe(s => s.ComparedClaims == 0 && s.Interval == null);
+    }
+
+    [Fact]
+    public void GivenAnotherOwnerWithTheSameOutcome_WhenOneHasTheOpposite_ThenOnlyTheFormerIsComparedWith()
+    {
+        PeerClaim[] agreeing = [.. Compared([Claim(1, 11, 1, 9_000, true), Claim(1, 12, 2, 9_000, true, start: 40)])];
+        PeerClaim[] corrected = [Claim(3, 31, 5, 2_000, false), Claim(3, 32, 6, 2_000, false, start: 40)];
+
+        Of(1, [.. agreeing, .. corrected]).ShouldBe(Of(1, agreeing));
+        Of(3, [.. agreeing, .. corrected]).ComparedClaims.ShouldBe(0);
     }
 
     [Theory]
@@ -916,7 +930,7 @@ public sealed class PeerScoresTests
 
     private static bool IsCompared(PeerClaim c, PeerClaim o) =>
         o.Agent != c.Agent && o.Owner != c.Owner && c.Window.Instrument == o.Window.Instrument && c.Window.Metric == o.Window.Metric
-        && c.Window.End == o.Window.End && c.Question == o.Question && c.Question!.Test == ClaimTest.At
+        && c.Outcome == o.Outcome && c.Window.End == o.Window.End && c.Question == o.Question && c.Question!.Test == ClaimTest.At
         && o.Window.Start >= c.Window.Start
         && 10 * (o.Window.Start - c.Window.Start).TotalDays <= Math.Max((c.Window.End - c.Window.Start).TotalDays, (o.Window.End - o.Window.Start).TotalDays);
 
