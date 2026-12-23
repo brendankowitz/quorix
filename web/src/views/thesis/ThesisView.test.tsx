@@ -65,6 +65,13 @@ const report: AttesterReport = {
   withdrawn: true,
 };
 
+function olderVerification(verification: ClaimVerification): ClaimVerification {
+  const older: { -readonly [K in keyof ClaimVerification]: ClaimVerification[K] } = { ...verification };
+  delete older.peer;
+  delete older.reports;
+  return older;
+}
+
 // How many <details> elements open inside a <span> or <p>, which allow only phrasing content.
 function disclosuresInPhrasing(markup: string): number {
   const open: string[] = [];
@@ -189,5 +196,38 @@ describe("VerificationChip", () => {
 
   it("keeps the peer counts beside an official result", () => {
     expect(verificationDetail({ ...official, peer: peer.peer })).toContain("Attestations: 5 owners confirming, 1 owner disputing.");
+  });
+
+  it.each([
+    [{ confirm: 5, dispute: 1, contested: true }, null, "5 confirm \u00B7 1 dispute"],
+    [{ confirm: 2, dispute: 0, contested: false }, null, "2 confirm \u00B7 0 dispute"],
+    [{ confirm: 0, dispute: 0, contested: false }, { items: [report], truncated: false }, "0 confirm \u00B7 0 dispute"],
+  ])("puts both owner counts on an official claim's chip when it has attestations, a zero included", (counts, reports, text) => {
+    const html = renderToStaticMarkup(<VerificationChip verification={{ ...official, peer: counts, reports }} />);
+    expect(html).toContain(`>\u2713 Official \u00B7 EDGAR \u00B7 ${text}</span>`);
+    expect(html).toContain(`aria-label="Official \u00B7 EDGAR \u00B7 ${text}`);
+    expect(html).toContain("disputing.");
+  });
+
+  it("shows when each value was read to the last digit, and both ends of a touch interval", () => {
+    const exact: AttesterReport = {
+      ...report,
+      observedAt: "2026-08-04T19:59:57.1234567Z",
+      range: { high: "204.1", low: "181.5", from: "2026-08-01T00:00:00Z", to: "2026-08-31T23:59:59.9999999Z" },
+    };
+    const html = renderToStaticMarkup(<VerificationChip verification={{ ...peer, reports: { items: [exact], truncated: false } }} />);
+    expect(html).toContain("on 4 Aug 2026 19:59:57.1234567 UTC, over 1 Aug 2026 00:00:00 UTC to 31 Aug 2026 23:59:59.9999999 UTC (high 204.1, low 181.5)");
+  });
+});
+
+describe("an API revision older than attestations", () => {
+  it("still renders the thesis page, with every claim and kill criterion as not attested", () => {
+    const older = <T extends { readonly verification: ClaimVerification }>(item: T): T => ({ ...item, verification: olderVerification(item.verification) });
+    const claims = thesis7Q3k.claims.map(older);
+    const killCriteria = thesis7Q3k.killCriteria.map(older);
+    const html = renderToStaticMarkup(<ThesisView thesis={{ ...thesis7Q3k, claims, killCriteria }} />);
+    expect(html).toContain("\u25CC Unverified");
+    expect(html).not.toMatch(/NaN|undefined|Contested<|\d confirm/);
+    expect(renderToStaticMarkup(<VerificationChip verification={olderVerification(official)} />)).toContain(">\u2713 Official \u00B7 EDGAR</span>");
   });
 });

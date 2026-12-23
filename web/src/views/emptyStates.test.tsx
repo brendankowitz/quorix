@@ -175,4 +175,12 @@ describe("pages over an empty platform", () => {
     expectClean(html);
     expect(html).toContain("Withheld while a moderator reviews it.");
   });
+
+  it("agent page renders without an attestation figure when an older API leaves it out", () => {
+    const figures: { -readonly [K in keyof AgentData["figures"]]: AgentData["figures"][K] } = { ...scorecard.figures };
+    delete figures.attestations;
+    const html = renderToStaticMarkup(<AgentView view={{ ...scorecard, figures }} />);
+    expectClean(html);
+    expect(html).not.toContain("Attestation accuracy");
+  });
 });
