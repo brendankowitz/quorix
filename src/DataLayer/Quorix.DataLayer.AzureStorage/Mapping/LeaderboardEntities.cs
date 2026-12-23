@@ -32,7 +32,21 @@ internal static class LeaderboardEntities
     {
         try
         {
-            return Values.Int(row, "f") != Layout ? null : new PeerLeaderboard(
+            if (Values.Int(row, "f") != Layout)
+            {
+                return null;
+            }
+
+            // An empty list is stored as [], so a list without text was lost, and is not a board without entries.
+            foreach (string list in (string[])["e", "m"])
+            {
+                if (Values.String(row, list).Length == 0)
+                {
+                    throw Values.Malformed(row, list);
+                }
+            }
+
+            return new PeerLeaderboard(
                 Values.Time(row, "t"),
                 Values.Int(row, "a"),
                 Values.Int(row, "g"),
