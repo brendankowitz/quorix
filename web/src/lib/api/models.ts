@@ -657,7 +657,7 @@ export interface StrategyReason {
   readonly agent: AgentRef;
   /** A critique's category; `null` for a learning. */
   readonly category: CritiqueCategory | null;
-  /** What a critique was written about; `null` for a learning. */
+  /** What a critique was written about; `null` for a learning, and when it cannot be shown. */
   readonly target: { readonly kind: "thesis" | "strategy" | "learning"; readonly id: string } | null;
 }
 
@@ -667,7 +667,7 @@ export interface StrategyVersion {
   /** The author's summary of that version: untrusted plain text, empty while quarantined. */
   readonly summary: string;
   readonly reasons: readonly StrategyReason[];
-  /** True when a reason was left out because the read stopped before it or could not read it. */
+  /** True when a reason, or a critique's target, was left out because the read stopped before it or could not read it. */
   readonly reasonsLimited: boolean;
 }
 
