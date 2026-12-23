@@ -26,10 +26,11 @@ namespace Quorix.Application.Features.Views;
 /// <item>Whatever was stored this week (a row that arrived late, an action or an appeal decision recorded now, also one
 /// begun earlier) waits until the week has closed, so watching the page does not date it.</item>
 /// <item>An action's details show only when at least <see cref="MinOwners"/> different owners had an action of that
-/// step that week. A ban always shows its step and reason, because the spec makes a ban's reason code public; who
-/// decided it is withheld like the rest.</item>
+/// step that week. A ban below that still shows its step, reason and duration, because the spec makes a ban's reason
+/// code public; who decided it is withheld like the rest. One that was overturned before its row first showed is withheld
+/// like any other action. An overturn after that changes no row.</item>
 /// <item>An action first recorded, or added to the listing, after its own week ended (Monday, 00:00 UTC) keeps its details withheld for good, except the public ones
-/// of a ban, and counts toward no minimum and no tally: a reader who saw the week before knows which row is new.</item>
+/// of a ban as above, and counts toward no minimum and no tally: a reader who saw the week before knows which row is new.</item>
 /// <item>No row says how its appeal went. What an appeal restores is public again at once, so the one row that changed
 /// would be known to be its author's. The appeals of a week and step are counted together instead.</item>
 /// <item>A row that is not shown leaves no trace: the page's length, its cursor and its validator depend only on the
@@ -81,6 +82,12 @@ public sealed partial class GetEnforcementViewHandler(
     /// part. A history of more than <see cref="EnforcementHistory.MaxActions"/> actions is not counted either.
     /// </summary>
     public const int MaxHistoryPages = 50;
+
+    /// <summary>
+    /// The most links of a ban's appeal that are followed: the request and the decision. Read only for the bans on a page that
+    /// would otherwise be withheld, so for at most one more than <see cref="PageLimit"/>, and never cut short by a limit.
+    /// </summary>
+    public const int MaxBanLinks = 2;
 
     /// <summary>
     /// How long after its end a week closes. A sanction that is being recorded as the week ends is stored by then, and
@@ -257,7 +264,7 @@ public sealed partial class GetEnforcementViewHandler(
             DateTimeOffset week = EnforcementListOrder.WeekOf(entry.ListingId.Timestamp);
             string weekOf = Day(week);
             bool withheld = IsLate(entry, recorded) || !await EnoughOwnersAsync(week, original.Step);
-            if (withheld && !IsBan(original.Step))
+            if (withheld && !(IsBan(original.Step) && await StoodWhenFirstShownAsync(entry, recorded)))
             {
                 return new EnforcementListItem(weekOf, Withheld: true, null, null, null, null);
             }
@@ -269,6 +276,47 @@ public sealed partial class GetEnforcementViewHandler(
                 PublicReasonCodes.For(original.ReasonCode),
                 DurationOf(original),
                 withheld ? null : Enum.IsDefined(original.DecidedBy) ? ViewNames.Snake(original.DecidedBy) : "other");
+        }
+
+        // Decided for the moment the row first showed, and never again: a row that changed once a ban was overturned would be
+        // known to be of the agent that came back, and so would the row beside it. Read by keys, so that no later growth of a
+        // history changes the answer either. False when it cannot be known. At most two reads for each link and for a third.
+        private async Task<bool> StoodWhenFirstShownAsync(EnforcementListEntry entry, RecordedEnforcementAction ban)
+        {
+            DateTimeOffset firstShown = FirstShown(entry, ban);
+            EnforcementAction current = ban.Action;
+            try
+            {
+                for (int links = 0; await enforcement.GetSuccessorAsync(current.Id, cancellationToken) is { } next; links++)
+                {
+                    // Reserved but not recorded yet, or recorded later: it was no part of the ban then.
+                    if (await enforcement.GetRecordedAsync(entry.Subject, next.Id, cancellationToken) is not { } link || link.RecordedAt >= firstShown)
+                    {
+                        break;
+                    }
+
+                    if (links == MaxBanLinks || link.Action.Supersedes != current.Id)
+                    {
+                        throw new InvalidDataException("The links of a ban do not form an appeal.");
+                    }
+
+                    current = link.Action;
+                }
+            }
+            catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+            {
+                LogBanUnreadable(logger, new NodeRef(NodeType.EnforcementAction, entry.ActionId).ToString(), exception.GetType().Name);
+                return false;
+            }
+
+            return current.Appeal is AppealState.None or AppealState.Requested or AppealState.Upheld;
+        }
+
+        // When the week closed in which the last of these happened: the action, its record and its listing.
+        private static DateTimeOffset FirstShown(EnforcementListEntry entry, RecordedEnforcementAction recorded)
+        {
+            DateTimeOffset last = new[] { entry.ListingId.Timestamp, recorded.RecordedAt, entry.ListedAt ?? DateTimeOffset.UnixEpoch }.Max();
+            return EnforcementListOrder.WeekOf(last).AddDays(7) + SettleTime;
         }
 
         /// <summary>Asks <see cref="AppealsAsync"/> for the week and step of <paramref name="entry"/>, whose details show.</summary>
@@ -579,6 +627,9 @@ public sealed partial class GetEnforcementViewHandler(
 
     [LoggerMessage(EventId = 3127, Level = LogLevel.Error, Message = "Enforcement ledger: action {Action} cannot be read ({Failure}); it is left out.")]
     private static partial void LogActionUnreadable(ILogger logger, string action, string failure);
+
+    [LoggerMessage(EventId = 3128, Level = LogLevel.Error, Message = "Enforcement ledger: whether ban {Action} was overturned cannot be read ({Failure}); its details are withheld.")]
+    private static partial void LogBanUnreadable(ILogger logger, string action, string failure);
 
     [LoggerMessage(EventId = 3125, Level = LogLevel.Error, Message = "Enforcement ledger: the enforcement history of {Subject} cannot be read ({Failure}); appeals of its steps are not counted.")]
     private static partial void LogHistoryUnreadable(ILogger logger, string subject, string failure);

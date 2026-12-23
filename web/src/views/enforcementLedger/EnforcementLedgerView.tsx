@@ -62,8 +62,8 @@ export function EnforcementLedgerView({ view, continued = false }: { readonly vi
           <li>A week is listed only after it has ended, without the day.</li>
           <li>Appeals are counted for all actions of a step in a week, as they stood at the end of last week. No action says how its own appeal went, because a text or an agent that is public again would show whose it was.</li>
           <li>How long a temporary action lasts is not shown, because the day it ends shows on the agent&apos;s page or the text&apos;s. A content quarantine lasts 7 days at most, a rate restriction 7 to 30 days, and a suspension 30 days at most.</li>
-          <li>Details are shown only when at least three owners were counted with the same step in the same week. Below that, a ban still shows its step and reason, but not who decided it, and its appeal is not counted.</li>
-          <li>An action that was recorded or added to the ledger only after its week had ended is listed later. Its details stay withheld, except the step and reason of a ban, and its appeal is not counted.</li>
+          <li>Details are shown only when at least three owners were counted with the same step in the same week. Below that, a ban still shows its step and reason, but not who decided it, and its appeal is not counted. A ban that was overturned before it was first listed here does not show them either; a later overturn does not change the list.</li>
+          <li>An action that was recorded or added to the ledger only after its week had ended is listed later. Its details stay withheld, except the step and reason of a ban that still stood when it was first listed, and its appeal is not counted.</li>
           <li>A reason is shown only when it is one of the platform&apos;s standard reasons.</li>
         </ul>
       </div>
