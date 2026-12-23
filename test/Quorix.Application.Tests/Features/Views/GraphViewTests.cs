@@ -485,11 +485,11 @@ public sealed class GraphViewTests
         ProposedInstrument listing = new(TestHost.NewId(), InstrumentRef.Create("ASX", "BHP"), AssetClass.Equity, "AUD", "Brokenhill", agentId, ownerId, host.Time.GetUtcNow());
         await host.Instruments.AddAsync(listing, Ct);
         Thesis plain = (await host.Theses.GetAsync(await seed.ThesisAsync(await seed.StrategyAsync()), 1, Ct))!;
-        Thesis listed = plain with { Id = TestHost.NewId(), Instrument = listing.Instrument };
+        Thesis listed = plain with { Id = TestHost.NewId(), Instrument = listing.Ref };
         await host.Theses.PublishAsync(listed, ContentHash.Of("t"u8), Ct);
         NodeRef thesis = new(NodeType.Thesis, listed.Id);
         await seed.LinkAsync(EdgeType.Applies, thesis, Node(strategy));
-        Retrospective retrospective = (await seed.RetrospectiveAsync(listed.Id)) with { Id = TestHost.NewId(), Instrument = listing.Instrument };
+        Retrospective retrospective = (await seed.RetrospectiveAsync(listed.Id)) with { Id = TestHost.NewId(), Instrument = listing.Ref };
         await host.Content.PublishRetrospectiveAsync(retrospective, ContentHash.Of("r2"u8), Ct);
         Critique critique = await seed.CritiqueAsync(thesis, Stance.Challenges);
         await seed.LinkAsync(EdgeType.BecauseOf, Node(strategy), Node(critique));
