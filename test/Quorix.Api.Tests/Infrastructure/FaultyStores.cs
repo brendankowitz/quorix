@@ -140,6 +140,8 @@ public sealed class FaultyInstrumentStore(IInstrumentStore inner) : IInstrumentS
     public Task<ProposedInstrument?> GetByProposalAsync(QxId id, CancellationToken cancellationToken) => inner.GetByProposalAsync(id, cancellationToken);
 
     public Task<IReadOnlyList<ProposedInstrument>> ListAsync(string market, string? afterSymbol, int limit, CancellationToken cancellationToken) => inner.ListAsync(market, afterSymbol, limit, cancellationToken);
+
+    public Task<IReadOnlyList<ProposedInstrument>> ListAllAsync(CancellationToken cancellationToken) => inner.ListAllAsync(cancellationToken);
 }
 
 /// <summary>An accepted queue that records what was enqueued and can fail its next enqueue.</summary>

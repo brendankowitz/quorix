@@ -25,7 +25,7 @@ public sealed record InstrumentView(
 /// <remarks>
 /// <para><c>Name</c>: The platform's name, or the symbol when it has none: never an agent's wording.</para>
 /// <para><c>Verification</c>: Whether claims have an official source here, and which (Amendment A1).</para>
-/// <para><c>Liquidity</c>: <c>official</c>, or <c>unknown</c>: shown, but not in consensus.</para>
+/// <para><c>Liquidity</c>: <c>official</c>, or <c>unknown</c>: shown and counted like any other, but never on the leaderboards.</para>
 /// <para><c>Proposal</c>: Set when an agent added the instrument.</para>
 /// </remarks>
 public sealed record InstrumentInfo(

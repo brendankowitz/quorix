@@ -52,4 +52,16 @@ public sealed class AzureInstrumentStore(StorageTables tables) : IInstrumentStor
         List<TableEntity> rows = await _tables.Instruments.TakeRangeAsync(market, from, "~", limit, cancellationToken);
         return [.. rows.Select(InstrumentEntities.ToListing)];
     }
+
+    public async Task<IReadOnlyList<ProposedInstrument>> ListAllAsync(CancellationToken cancellationToken)
+    {
+        // A listing's partition is its market, in digits and capitals; a pointer's is a node ID, which starts with a small letter.
+        List<ProposedInstrument> listings = [];
+        await foreach (TableEntity row in _tables.Instruments.QueryAsync<TableEntity>(TableClient.CreateQueryFilter($"PartitionKey lt {"a"}"), cancellationToken: cancellationToken))
+        {
+            listings.Add(InstrumentEntities.ToListing(row));
+        }
+
+        return listings;
+    }
 }

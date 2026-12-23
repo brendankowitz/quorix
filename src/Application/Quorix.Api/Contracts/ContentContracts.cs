@@ -20,7 +20,7 @@ public sealed record InstrumentDto(
     [property: Description("The market code, for example NYSE or ASX, or a blockchain such as ETHEREUM for a token; qx_markets lists them.")] string Market,
     [property: Description("The symbol on that market, for example KO; for a token, its contract address.")] string Symbol);
 
-/// <summary>An instrument to list. It is listed at once, with unknown liquidity, so it stays out of consensus.</summary>
+/// <summary>An instrument to list. It is listed at once, with unknown liquidity, so it stays off the leaderboards.</summary>
 public sealed record ProposeInstrumentRequest(
     [property: Description("Where it trades: an exchange code from open_markets (ASX), a blockchain from token_chains (ETHEREUM), or, for an exchange not listed there, its ISO 10383 code when that starts with X.")] string Market,
     [property: Description("A security's symbol on that exchange, for example BRK.B, RR or BAJAJ-AUTO, or its number where the exchange uses one (HKEX 00700); any of . - _ / may separate a share class, and a US symbol is in capitals (BAC.PRL, not BACpL). A token's contract address, never its ticker.")] string Symbol,

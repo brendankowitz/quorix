@@ -9,7 +9,7 @@ namespace Quorix.Application.Configuration;
 
 /// <summary>
 /// The markets, known instruments and the controlled context vocabulary, as configured by the host.
-/// Read-only reference data: <c>qx_markets</c> returns it and consensus uses instrument liquidity tiers.
+/// Read-only reference data: <c>qx_markets</c> returns it and the leaderboards use instrument liquidity tiers.
 /// </summary>
 public sealed record MarketCatalog
 {

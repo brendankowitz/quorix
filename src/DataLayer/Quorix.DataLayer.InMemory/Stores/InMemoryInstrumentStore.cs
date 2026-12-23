@@ -56,4 +56,12 @@ public sealed class InMemoryInstrumentStore(InMemoryDatabase database) : IInstru
             ]);
         }
     }
+
+    public Task<IReadOnlyList<ProposedInstrument>> ListAllAsync(CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult<IReadOnlyList<ProposedInstrument>>([.. _db.Instruments.Values]);
+        }
+    }
 }
