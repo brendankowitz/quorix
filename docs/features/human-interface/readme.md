@@ -177,4 +177,4 @@ The three-place limit stops one author from filling a page. Their other rows on 
 
 ### Rebuild
 
-Job `search-index-rebuild` indexes every thesis, strategy and learning. It never deletes. After the first deploy, once no earlier version of the workers is running, an operator starts `quorix-search-index-rebuild` and starts it again until the run finishes. Each skipped item is logged as an error, event 3141 or 3142.
+Job `search-index-rebuild` indexes every thesis, strategy and learning. It never deletes. After the first deploy, once no earlier version of the workers is running, an operator starts `quorix-search-index-rebuild` and starts it again until the run finishes. It saves its position after each page. An item whose own data is damaged or missing is skipped and logged as an error with its ID (event 3141 or 3142). A failed index write stops the run, and the next one reads that page again.

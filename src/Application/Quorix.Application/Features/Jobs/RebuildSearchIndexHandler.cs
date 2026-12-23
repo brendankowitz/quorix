@@ -12,7 +12,8 @@ namespace Quorix.Application.Features.Jobs;
 
 /// <summary>
 /// Pages every thesis, then every strategy, then every learning, and indexes each (<see cref="SearchIndexer"/>). The
-/// saved position is the part (0, 1 or 2) and the listing's own token.
+/// saved position is the part (0, 1 or 2) and the listing's own token. It is saved after each page, so a run that a
+/// fault stops, a failed index write included, leaves only its last page to be read again.
 /// </summary>
 public sealed partial class RebuildSearchIndexHandler(
     IThesisStore theses,
@@ -45,35 +46,33 @@ public sealed partial class RebuildSearchIndexHandler(
     {
         ArgumentNullException.ThrowIfNull(request);
         Versioned<string?>? saved = await checkpoints.GetAsync(Job, cancellationToken);
+        VersionToken? version = saved?.Version;
         (int part, string? token) = Parse(saved?.Value);
         int examined = 0;
         int pages = 0;
-        try
+        while (part < _parts.Length && examined < MaxPerRun && pages < MaxPagesPerRun)
         {
-            while (part < _parts.Length && examined < MaxPerRun && pages < MaxPagesPerRun)
+            pages++;
+            Page<QxId> page = await _parts[part].ListAsync(Math.Min(PageSize, MaxPerRun - examined), token, cancellationToken);
+            foreach (QxId id in page.Items)
             {
-                pages++;
-                Page<QxId> page = await _parts[part].ListAsync(Math.Min(PageSize, MaxPerRun - examined), token, cancellationToken);
-                foreach (QxId id in page.Items)
-                {
-                    examined++;
-                    await IndexAsync(new NodeRef(_parts[part].Type, id), cancellationToken);
-                }
-
-                token = page.ContinuationToken;
-                part += token is null ? 1 : 0;
+                examined++;
+                await IndexAsync(new NodeRef(_parts[part].Type, id), cancellationToken);
             }
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Keep what the run got through: the page it stopped on is read again next time.
-            await JobFailures.TrySaveProgressAsync(checkpoints, Job, Format(part, token), saved?.Version, cancellationToken);
-            throw;
+
+            token = page.ContinuationToken;
+            part += token is null ? 1 : 0;
+            ConditionalWriteResult result = await checkpoints.SaveAsync(Job, part < _parts.Length ? Format(part, token) : null, version, cancellationToken);
+            if (result.Status != ConditionalWriteStatus.Updated)
+            {
+                // Another run moved the position; it goes on from there.
+                return QxResult.Success(new JobRun(examined, false));
+            }
+
+            version = result.Version;
         }
 
-        string? position = part < _parts.Length ? Format(part, token) : null;
-        ConditionalWriteResult result = await checkpoints.SaveAsync(Job, position, saved?.Version, cancellationToken);
-        return QxResult.Success(new JobRun(examined, position is null && result.Status == ConditionalWriteStatus.Updated));
+        return QxResult.Success(new JobRun(examined, part == _parts.Length));
     }
 
     private async Task IndexAsync(NodeRef node, CancellationToken cancellationToken)
@@ -85,9 +84,9 @@ public sealed partial class RebuildSearchIndexHandler(
                 LogItemMissing(logger, node.ToString());
             }
         }
-        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        catch (SearchItemUnreadableException exception)
         {
-            LogItemFailed(logger, node.ToString(), exception);
+            LogItemFailed(logger, node.ToString(), exception.CauseType);
         }
     }
 
@@ -105,8 +104,8 @@ public sealed partial class RebuildSearchIndexHandler(
             : throw new InvalidOperationException("The saved position of the search index rebuild is not one it writes.");
     }
 
-    [LoggerMessage(EventId = 3141, Level = LogLevel.Error, Message = "Search index rebuild: {Node} failed on its own data; skipped, the rebuild goes on.")]
-    private static partial void LogItemFailed(ILogger logger, string node, Exception exception);
+    [LoggerMessage(EventId = 3141, Level = LogLevel.Error, Message = "Search index rebuild: {Node} cannot be read ({Failure}); skipped, the rebuild goes on.")]
+    private static partial void LogItemFailed(ILogger logger, string node, string failure);
 
     [LoggerMessage(EventId = 3142, Level = LogLevel.Error, Message = "Search index rebuild: {Node} is listed but its latest version is not stored; skipped, the rebuild goes on.")]
     private static partial void LogItemMissing(ILogger logger, string node);

@@ -266,7 +266,7 @@ public sealed partial class GetSearchViewHandler(
             }
             catch (EnforcementHistoryTooLongException exception)
             {
-                LogLeftOut(logger, new NodeRef(NodeType.Agent, agentId).ToString(), exception);
+                LogLeftOut(logger, new NodeRef(NodeType.Agent, agentId).ToString(), exception.GetType().Name);
             }
         }
 
@@ -353,7 +353,7 @@ public sealed partial class GetSearchViewHandler(
         }
         catch (EnforcementHistoryTooLongException exception)
         {
-            LogLeftOut(logger, new NodeRef(NodeType.Agent, entry.AgentId).ToString(), exception);
+            LogLeftOut(logger, new NodeRef(NodeType.Agent, entry.AgentId).ToString(), exception.GetType().Name);
             author = null;
         }
 
@@ -370,7 +370,7 @@ public sealed partial class GetSearchViewHandler(
         }
         catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
         {
-            LogLeftOut(logger, entry.Node.ToString(), exception);
+            LogLeftOut(logger, entry.Node.ToString(), exception.GetType().Name);
             return null;
         }
 
@@ -393,7 +393,7 @@ public sealed partial class GetSearchViewHandler(
         }
         catch (EnforcementHistoryTooLongException exception)
         {
-            LogLeftOut(logger, entry.Node.ToString(), exception);
+            LogLeftOut(logger, entry.Node.ToString(), exception.GetType().Name);
             return null;
         }
 
@@ -467,8 +467,9 @@ public sealed partial class GetSearchViewHandler(
     [LoggerMessage(EventId = 3143, Level = LogLevel.Error, Message = "Search: the index row {Row} is damaged; run the job that rebuilds it.")]
     private static partial void LogDamagedRow(ILogger logger, string row);
 
-    [LoggerMessage(EventId = 3144, Level = LogLevel.Error, Message = "Search: {Node} failed on its own data or has an enforcement history too long to read; it is left out.")]
-    private static partial void LogLeftOut(ILogger logger, string node, Exception exception);
+    // The kind of failure only: a message may hold the author's text.
+    [LoggerMessage(EventId = 3144, Level = LogLevel.Error, Message = "Search: {Node} cannot be read ({Failure}); it is left out.")]
+    private static partial void LogLeftOut(ILogger logger, string node, string failure);
 
     // Counts only: never the query or who asked.
     [LoggerMessage(EventId = 3145, Level = LogLevel.Information, Message = "Search: {Words} words, {Reads} list reads, {Examined} items examined, {Shown} shown; limit reached: {Limit}.")]

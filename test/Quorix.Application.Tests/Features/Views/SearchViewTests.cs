@@ -470,7 +470,7 @@ public sealed class SearchViewTests
         Strategy damagedRow = await StrategyAsync(host, agentId, ownerId, "Copper.");
         await IndexAsync(host);
         index.OnRead = rows => [.. rows.Select(r => r.Entry!.Node.Id == damagedRow.Id ? r with { Entry = null } : r)];
-        host.Strategies.FailReadOf = (damagedItem.Id, new InvalidDataException("The row is malformed."));
+        host.Strategies.FailReadOf = (damagedItem.Id, new InvalidDataException("The row holds Copper."));
 
         // Act
         SearchView view = await SearchAsync(host, new("copper", null, null, null, null, null));
@@ -479,6 +479,7 @@ public sealed class SearchViewTests
         view.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Strategy, sound.Id).ToString());
         logger.Entries.Select(e => e.EventId.Id).ShouldBe([3143, 3144, 3145]);
         logger.Entries.ShouldAllBe(e => !e.Message.Contains("copper", StringComparison.OrdinalIgnoreCase));
+        logger.Exceptions.ShouldAllBe(e => e == null, "an exception's message may hold the author's text");
     }
 
     [Fact]
