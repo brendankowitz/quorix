@@ -208,6 +208,38 @@ public sealed class AttestTests
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(3, 0, 3, false));
     }
 
+    [Theory]
+    [InlineData(AttestationStance.Confirm, 0)]
+    [InlineData(AttestationStance.Dispute, 1)]
+    public async Task GivenAPriceReportedInEuros_WhenTheInstrumentIsQuotedInDollarsAtTheResult_ThenOnlyAStanceThatDisagreesIsScored(AttestationStance stance, int scored)
+    {
+        // Arrange: the report was taken while the instrument was quoted in euros; the same number is then the official price in dollars.
+        static MarketCatalog Catalog(string currency) => new() { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, currency, 1)] };
+        TestHost host = new(b => b.RegisterInstance(Catalog("EUR")));
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        AttestationInput report = (stance == AttestationStance.Confirm ? s.Confirming() : s.Disputing()) with { Unit = "EUR" };
+        (QxId agent, _) = await s.AttesterAsync(report);
+        AttestationLedger changed = host.Root.Resolve<AttestationLedger>(new TypedParameter(typeof(InstrumentDirectory), new InstrumentDirectory(Catalog("USD"))));
+        IRequestHandler<RebuildAggregates, QxResult<JobRun>> rebuild =
+            host.Root.Resolve<IRequestHandler<RebuildAggregates, QxResult<JobRun>>>(new TypedParameter(typeof(AttestationLedger), changed));
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+
+        // Act: the walk after the change; then the walk before it, whose score the rebuild after it replaces.
+        (_, _, bool settled) = await changed.ScoreAsync(s.Claim.Id, 25, null, Ct);
+        AttestationAccuracy walked = await host.AttestationAccuracy.GetAsync(agent, Ct);
+        await s.SweepAsync();
+        AttestationAccuracy before = await host.AttestationAccuracy.GetAsync(agent, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        QxResult<JobRun> run = await rebuild.HandleAsync(new RebuildAggregates(), Ct);
+
+        // Assert
+        settled.ShouldBeTrue("a report that is neither right nor wrong is owed no score");
+        walked.ShouldBe(new AttestationAccuracy(scored, 0));
+        before.ShouldBe(new AttestationAccuracy(1, 1 - scored));
+        run.Value.Finished.ShouldBeTrue();
+        (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(scored, 0));
+    }
+
     private sealed class UsdFundamentals(bool enabled) : IFundamentalsSource
     {
         public DataSource Source => DataSource.SecEdgar;

@@ -4,6 +4,7 @@
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Configuration;
 using Quorix.Application.Features.Jobs;
+using Quorix.Application.Reads;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -24,6 +25,7 @@ public sealed partial class AttestationLedger(
     IVisibilityOutbox outbox,
     IVisibilityQueue queue,
     StandingReader standing,
+    InstrumentDirectory directory,
     AttestationOptions options,
     TimeProvider timeProvider,
     ILogger<AttestationLedger> logger)
@@ -93,15 +95,16 @@ public sealed partial class AttestationLedger(
 
         VersionRef thesis = records[0].First.Thesis;
         ClaimResolution? verdict = (await theses.GetResolutionsAsync(thesis, cancellationToken)).FirstOrDefault(r => r.ClaimId == claimId);
-        Claim? claim = (await theses.GetAsync(thesis.Id, thesis.Version, cancellationToken))?.Claims.FirstOrDefault(c => c.Id == claimId);
-        if (verdict is null || claim is null || !IsOfficial(verdict))
+        Thesis? version = await theses.GetAsync(thesis.Id, thesis.Version, cancellationToken);
+        Claim? claim = version?.Claims.FirstOrDefault(c => c.Id == claimId);
+        if (verdict is null || version is null || claim is null || !IsOfficial(verdict))
         {
             return (0, null, true);
         }
 
         foreach (AttestationRecord record in records)
         {
-            settled &= await ScoreOneAsync(record, claim, verdict, cancellationToken);
+            settled &= await ScoreOneAsync(record, claim, verdict, version.Instrument, cancellationToken);
         }
 
         return (page.Items.Count, page.ContinuationToken, settled);
@@ -126,13 +129,13 @@ public sealed partial class AttestationLedger(
     }
 
     /// <summary>
-    /// The aggregates rebuild's step for one page of a claim's attesters: lists the claim under each again, scores each for an
+    /// The aggregates rebuild's step for one page of the attesters of a claim on <paramref name="instrument"/>: lists the claim under each again, scores each for an
     /// official <paramref name="verdict"/>, and, unless the claim could not be repaired (<paramref name="decide"/> is false),
     /// decides each from its standing now. Returns the number read, the next page's token, and whether every one is settled:
     /// one attester's own failure, or a history that does not read, is logged and does not stop the others.
     /// </summary>
     /// <exception cref="DamagedAttestationsException">The claim's derived rows are damaged, so no attester of it can be decided.</exception>
-    public async Task<(int Read, string? Next, bool Settled)> RebuildAsync(Claim claim, ClaimResolution? verdict, bool decide, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<(int Read, string? Next, bool Settled)> RebuildAsync(Claim claim, InstrumentRef instrument, ClaimResolution? verdict, bool decide, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claim);
         bool official = verdict is not null && IsOfficial(verdict);
@@ -145,7 +148,7 @@ public sealed partial class AttestationLedger(
             await attestations.IndexAsync(record.First.AgentId, claim.Id, record.First.AttestedAt, cancellationToken);
             if (official)
             {
-                settled &= await ScoreOneAsync(record, claim, verdict!, cancellationToken);
+                settled &= await ScoreOneAsync(record, claim, verdict!, instrument, cancellationToken);
             }
         }
 
@@ -191,15 +194,15 @@ public sealed partial class AttestationLedger(
         return records;
     }
 
-    // The first report only, withdrawn or not: a correction never changes the score. By the tolerances as they are now,
+    // The first report only, withdrawn or not: a correction never changes the score. By the tolerances and the quote currency as they are now,
     // which are the platform's rules and not stored with the verdict: after a change of one, the aggregates rebuild scores
     // every claim again, so all agents are measured alike, and until then older scores keep the old rule. False when this attester's own data
     // fails; a storage fault, which the next attester would meet too, is thrown.
-    private async Task<bool> ScoreOneAsync(AttestationRecord record, Claim claim, ClaimResolution verdict, CancellationToken cancellationToken)
+    private async Task<bool> ScoreOneAsync(AttestationRecord record, Claim claim, ClaimResolution verdict, InstrumentRef instrument, CancellationToken cancellationToken)
     {
         try
         {
-            if (AttestationRules.IsRight(record.First.Report, claim, verdict, options) is { } right)
+            if (AttestationRules.IsRight(record.First.Report, claim, verdict, directory.QuoteCurrency(instrument), options) is { } right)
             {
                 await accuracy.ApplyAsync(record.First.AgentId, claim.Id, right, cancellationToken);
             }
