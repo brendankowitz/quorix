@@ -54,13 +54,18 @@ public sealed class AzureEdgeStore(StorageTables tables) : IEdgeStore
     public Task<Page<Edge?>> ListIncomingRowsAsync(NodeRef target, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         ListAsync(_tables.EdgesIn, target, type, limit, continuationToken, IncomingOrNull, cancellationToken);
 
-    // Null when a property is missing, malformed or out of range, or names another edge than the row's key does.
+    // Null when a property is missing, malformed or out of range, the edge is one no write allows (such as a source of the
+    // wrong type), or it is another edge than the row's key names.
     private static Edge? IncomingOrNull(TableEntity row)
     {
         try
         {
             Edge edge = GraphEntities.ToEdge(row);
-            return row.PartitionKey == StorageKeys.NodePartition(edge.To) && row.RowKey == StorageKeys.EdgeInRow(edge.Type, edge.From) ? edge : null;
+            return edge.Validate().Count == 0
+                && row.PartitionKey == StorageKeys.NodePartition(edge.To)
+                && row.RowKey == StorageKeys.EdgeInRow(edge.Type, edge.From)
+                ? edge
+                : null;
         }
         catch (Exception exception) when (exception is InvalidDataException or ArgumentException)
         {

@@ -54,4 +54,10 @@ public sealed class InMemoryEdgeStore(InMemoryDatabase database) : IEdgeStore
                 continuationToken));
         }
     }
+
+    public async Task<Page<Edge?>> ListIncomingRowsAsync(NodeRef target, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<Edge> page = await ListIncomingAsync(target, type, limit, continuationToken, cancellationToken);
+        return new Page<Edge?>([.. page.Items.Select(e => e.Validate().Count == 0 ? e : null)], page.ContinuationToken);
+    }
 }
