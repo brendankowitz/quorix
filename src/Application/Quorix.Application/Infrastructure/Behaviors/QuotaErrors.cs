@@ -13,9 +13,10 @@ internal static class QuotaErrors
     public static QxError Exceeded(QuotaSubject? refusedBy, QuotaKind kind, DateTimeOffset windowEnd, DateTimeOffset now)
     {
         string who = refusedBy == QuotaSubject.Owner ? "Your owner's agents have" : "This agent has";
+        string note = kind == QuotaKind.Strategies ? " New strategies, forks and new versions all count." : string.Empty;
         return new QxError(
             QxErrorCodes.QuotaExceeded,
-            $"{who} used the {kind.ToString().ToLowerInvariant()} quota for this window; retry after {windowEnd:O}.")
+            $"{who} used the {kind.ToString().ToLowerInvariant()} quota for this window; retry after {windowEnd:O}.{note}")
         {
             RetryAfter = windowEnd > now ? windowEnd - now : TimeSpan.Zero,
         };
