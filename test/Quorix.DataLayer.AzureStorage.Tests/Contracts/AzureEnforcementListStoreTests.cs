@@ -52,6 +52,43 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
         }
     }
 
+    [Fact]
+    public async Task GivenARowOfTheFirstBuild_WhenThePageIsListed_ThenItsOwnerIsNotRead()
+    {
+        // Arrange: that build stored the owner under "o" as of its rebuild, and dated the row back to the action.
+        StorageTables tables = new(fixture.Clients.Tables, "E" + Samples.Unique(10));
+        await tables.EnforcementList.CreateIfNotExistsAsync(Ct);
+        try
+        {
+            AzureEnforcementListStore store = new(tables);
+            EnforcementListEntry current = Entry(Monday.AddHours(1), Samples.NewId());
+            EnforcementListEntry earlier = Entry(Monday.AddHours(2), Samples.NewId());
+            await store.TryAddAsync(current, Ct);
+            await tables.EnforcementList.AddEntityAsync(
+                new TableEntity(AzureEnforcementListStore.Partition, OrderKeys.EnforcementList(earlier.ListingId, earlier.Tiebreak))
+                {
+                    ["i"] = earlier.ActionId.ToString(),
+                    ["sj"] = earlier.Subject.ToString(),
+                    ["st"] = (int)earlier.Step,
+                    ["o"] = earlier.OwnerId.ToString(),
+                    ["lt"] = Monday.AddHours(2).UtcTicks,
+                },
+                Ct);
+
+            // Act
+            Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
+            TableEntity written = await tables.EnforcementList.GetEntityAsync<TableEntity>(AzureEnforcementListStore.Partition, OrderKeys.EnforcementList(current.ListingId, current.Tiebreak), cancellationToken: Ct);
+
+            // Assert
+            page.Items.Select(r => r.Entry).ShouldBe([earlier with { OwnerId = null, ListedAt = Monday.AddHours(2) }, current]);
+            written.ContainsKey("o").ShouldBeFalse();
+        }
+        finally
+        {
+            await tables.EnforcementList.DeleteAsync(CancellationToken.None);
+        }
+    }
+
     [Theory]
     [InlineData("zzzz")]
     [InlineData("")]
