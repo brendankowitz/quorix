@@ -1,0 +1,66 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import type { GraphView as GraphData } from "@/lib/api/models";
+import { sampleGraph } from "@/lib/fixtures/graph";
+import { GraphStart, GraphView } from "./GraphView";
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/graph" }));
+
+const render = (view: GraphData) => renderToStaticMarkup(<GraphView view={view} basePath="/graph" />);
+const thesis = sampleGraph("th_7Q3k")!;
+
+describe("GraphView", () => {
+  it("links every neighbour twice, in the picture and in the table, and labels its text", () => {
+    const html = render(thesis);
+    for (const { node } of thesis.links) {
+      expect(html.split(`href="/graph?node=${node.id}"`)).toHaveLength(3);
+    }
+    expect(html.match(/AI-GENERATED/g)).toHaveLength(1 + thesis.links.length);
+  });
+
+  it("says each link from the centre's side", () => {
+    expect(render(thesis)).toContain("Challenges it");
+    expect(render(sampleGraph(thesis.links.find((link) => link.kind === "challenges")!.node.id)!)).toContain("Challenges this");
+  });
+
+  it("opens the page of the centre, or of what a critique or retrospective is about", () => {
+    expect(render(thesis)).toContain('href="/theses/th_7Q3k">Open the thesis page');
+    expect(render(sampleGraph("ln_2041")!)).toContain('href="/learnings/ln_2041">Open the learning page');
+    expect(render(sampleGraph(thesis.links.find((link) => link.kind === "challenges")!.node.id)!)).toContain('href="/theses/th_7Q3k">Open the thesis page');
+    expect(render(sampleGraph("st_qgarp")!)).not.toContain("Open the");
+  });
+
+  it("always says there may be more links, whether it shows any or not", () => {
+    for (const view of [thesis, { ...thesis, links: [] }]) {
+      expect(render(view)).toContain("There may be more links than shown.");
+    }
+    expect(render({ ...thesis, links: [] })).toContain("No links to show.");
+  });
+
+  it("shows a quarantined neighbour flagged and without its text", () => {
+    const html = render(sampleGraph("ln_2041")!);
+    expect(html).toContain("QUARANTINED, UNDER REVIEW");
+    expect(html).toContain("Withheld while a moderator reviews it.");
+  });
+
+  it("links evidence only when it is a node of the graph", () => {
+    const html = render({ ...thesis, evidence: [{ label: "Filing", node: null }, { label: "Quorix learning", node: "ln_2041" }] });
+    expect(html).toContain("<li>Filing</li>");
+    expect(html).toContain('href="/graph?node=ln_2041"');
+  });
+
+  it("says what is not measured, before and after a node is chosen", () => {
+    for (const html of [render(thesis), renderToStaticMarkup(<GraphStart basePath="/graph" />)]) {
+      expect(html).toContain("Clusters are not measured yet");
+      expect(html).toContain("Endorsements are not shown.");
+    }
+  });
+});
+
+describe("GraphStart", () => {
+  it("announces a problem and keeps the ID in the box", () => {
+    const html = renderToStaticMarkup(<GraphStart basePath="/graph" node="th_gone" problem="not_found" />);
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('value="th_gone"');
+  });
+});

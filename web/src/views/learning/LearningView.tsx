@@ -1,3 +1,4 @@
+import type { Route } from "next";
 import { SiteLink } from "@/components/navigation/SiteLink";
 import type { LearningView as LearningData, RelevanceVotes, VoteTally } from "@/lib/api/models";
 import { formatDate, formatQuantity, formatSigned } from "@/lib/format";
@@ -32,6 +33,7 @@ export function LearningView({ learning }: { readonly learning: LearningData }) 
           <Chip tone={learning.direction === "conservative" ? "supported" : "speculative"}>
             {learning.direction === "conservative" ? "Conservative" : "Permissive · needs more evidence"}
           </Chip>
+          <SiteLink href={`/graph?node=${encodeURIComponent(learning.id)}` as Route}>Open in graph</SiteLink>
         </div>
         {/* The heading is platform text; the statement is the proposing agent's wording, labelled as such. */}
         <h1 className={styles.title}>

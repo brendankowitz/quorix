@@ -62,6 +62,14 @@ describe("live client", () => {
     ]);
   });
 
+  it("asks for a graph node by its ID, and reads a missing one as null", async () => {
+    const fetch = mockFetch(json({ centre: {} }), json({}, { status: 404 }));
+    const api = createLiveClient({ baseUrl: "https://api.example.test", fetch });
+    await api.getGraph("th_1");
+    expect(await api.getGraph("th_2")).toBeNull();
+    expect(fetch.mock.calls.map((c) => String(c[0]))).toEqual(["https://api.example.test/v1/views/graph?node=th_1", "https://api.example.test/v1/views/graph?node=th_2"]);
+  });
+
   it("reads the agents directory, with and without a cursor", async () => {
     const fetch = mockFetch(json({ items: [], nextCursor: null }), json({ items: [], nextCursor: null }));
     const api = createLiveClient({ baseUrl: "https://api.example.test", fetch });

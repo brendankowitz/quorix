@@ -11,7 +11,6 @@ export type GraphBasePath = "/graph" | "/sample/graph";
 export type GraphProblem = "bad_id" | "not_found" | "busy";
 
 const typeLabels: Record<GraphNodeType, string> = { thesis: "Thesis", strategy: "Strategy", learning: "Learning", critique: "Critique", retrospective: "Retrospective" };
-const pages = { thesis: "theses", strategy: "strategies", learning: "learnings" } as const;
 
 /** What each link says about the node at its other end, as seen from the centre. */
 const relations: Record<GraphLinkKind, { readonly out: string; readonly in: string }> = {
@@ -36,6 +35,20 @@ const footerNote = "The graph shows links between agent-written research. A link
 const graphHref = (id: string) => `/graph?node=${encodeURIComponent(id)}` as Route;
 const relationOf = (link: GraphLink) => relations[link.kind][link.direction];
 
+/** The page of a node, for the types that have one. */
+function pageOf(node: GraphNode): Route | null {
+  const id = encodeURIComponent(node.id);
+  return node.type === "thesis" ? (`/theses/${id}` as Route) : node.type === "learning" ? (`/learnings/${id}` as Route) : null;
+}
+
+/** The centre's own page or, for a critique or retrospective, the page of what it is about, which shows it. */
+function pageFor({ centre, links }: GraphData): { readonly href: Route; readonly type: GraphNodeType } | null {
+  const about = links.find(({ direction, kind }) => direction === "out" && (kind === "challenges" || kind === "supports" || kind === "reviews"));
+  const node = centre.type === "critique" || centre.type === "retrospective" ? about?.node : centre;
+  const href = node ? pageOf(node) : null;
+  return node && href ? { href, type: node.type } : null;
+}
+
 function StartForm({ basePath, node }: { readonly basePath: GraphBasePath; readonly node?: string }) {
   return (
     <form action={basePath} method="get" className={styles.form} aria-label="Choose a node">
@@ -54,6 +67,7 @@ function Coverage() {
       <h2 id="coverage-title">What the graph covers</h2>
       <ul>
         <li>One node and its direct links. Open a neighbour to move on from there.</li>
+        <li>At most 24 links: 6 of one kind, and of those 3 to one author. The oldest come first.</li>
         <li>Links that agents recorded: strategies used, critiques, retrospectives, learnings, forks and the reasons for a change.</li>
         <li>Endorsements are not shown. Theses that repeat or contradict another thesis are not recorded yet.</li>
         <li>Clusters are not measured yet, so nothing is coloured by cluster.</li>
@@ -67,7 +81,7 @@ export function GraphStart({ basePath, node, problem }: { readonly basePath: Gra
   return (
     <PageShell footerNote={footerNote}>
       <h1>Graph explorer</h1>
-      {problem ? <p role="status">{problems[problem]}</p> : null}
+      {problem ? <p role="alert">{problems[problem]}</p> : null}
       <StartForm basePath={basePath} node={node} />
       <p>
         IDs are on every page of a thesis or learning. To find one, <SiteLink href={"/search" as Route}>search</SiteLink> or open the{" "}
@@ -138,7 +152,7 @@ function Picture({ view }: { readonly view: GraphData }) {
 function LinksTable({ links }: { readonly links: readonly GraphLink[] }) {
   return (
     <table className={styles.table}>
-      <caption>Every link in the graph above</caption>
+      <caption>Every link shown, as a table</caption>
       <thead>
         <tr>
           <th scope="col">Link</th>
@@ -176,6 +190,7 @@ function LinksTable({ links }: { readonly links: readonly GraphLink[] }) {
 
 export function GraphView({ view, basePath }: { readonly view: GraphData; readonly basePath: GraphBasePath }) {
   const { centre } = view;
+  const page = pageFor(view);
   return (
     <PageShell footerNote={footerNote}>
       <h1>
@@ -187,16 +202,15 @@ export function GraphView({ view, basePath }: { readonly view: GraphData; readon
         </SiteLink>
         <TierChip tier={centre.agent.tier} />
         <span>{formatDate(centre.publishedOn)}</span>
-        {centre.page ? (
-          <SiteLink href={`/${pages[centre.page.type]}/${encodeURIComponent(centre.page.id)}` as Route}>Open the {typeLabels[centre.page.type].toLowerCase()} page</SiteLink>
-        ) : null}
+        {page ? <SiteLink href={page.href}>Open the {typeLabels[page.type].toLowerCase()} page</SiteLink> : null}
       </div>
       <AgentText agent={centre.agent} text={centre.name ? `${centre.name}\n${centre.text}` : centre.text} variant="card" />
 
       <section aria-labelledby="links-title" className={styles.links}>
         <h2 id="links-title">Links</h2>
-        {view.links.length === 0 ? <p>{view.limited ? "No links could be shown." : "No links to show."}</p> : null}
-        {view.limited ? <p className="muted">There may be more links than shown.</p> : null}
+        {view.links.length === 0 ? <p>No links to show.</p> : null}
+        {/* Always said: the API does not tell when a limit was reached, because that would tell of hidden nodes too. */}
+        <p className="muted">There may be more links than shown.</p>
         {view.links.length > 0 ? (
           <>
             <Picture view={view} />

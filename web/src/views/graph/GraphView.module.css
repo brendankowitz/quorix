@@ -170,7 +170,9 @@ a.box:hover {
     flex: 1 1 100%;
   }
 
+  /* The table says everything the picture does, and reads better on a phone. */
   .picture {
+    order: 1;
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }

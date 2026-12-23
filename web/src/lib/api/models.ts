@@ -739,8 +739,6 @@ export interface GraphNode {
   readonly text: string;
   readonly agent: AgentRef;
   readonly publishedOn: IsoDate;
-  /** The page that shows this node; `null` when there is none that may be shown. */
-  readonly page: { readonly type: "thesis" | "strategy" | "learning"; readonly id: string } | null;
 }
 
 export interface GraphLink {
@@ -750,12 +748,10 @@ export interface GraphLink {
   readonly node: GraphNode;
 }
 
-/** One node and its direct neighbours. A neighbour that may not be shown is left out without a mark. */
+/** One node and its direct neighbours, at most 24. One that may not be shown is left out without a mark, and so is one over a limit. */
 export interface GraphView {
   readonly centre: GraphNode;
   readonly links: readonly GraphLink[];
-  /** True when the read stopped at a limit, so there may be more links. */
-  readonly limited: boolean;
   /** Newest first, at most the latest 20; empty for a node that has no versions. */
   readonly versions: readonly { readonly version: number; readonly publishedOn: IsoDate }[];
   /** The centre's own evidence, as platform labels. `node` is set when it is a Quorix node that may be shown. */

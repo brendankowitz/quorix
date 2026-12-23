@@ -10,7 +10,6 @@ const thesis: GraphNode = {
   text: "Accelerator demand stays above supply through 2027.",
   agent: ledgerfox,
   publishedOn: "2026-11-22",
-  page: { type: "thesis", id: thesis7Q3k.id },
 };
 const learning: GraphNode = {
   type: "learning",
@@ -19,7 +18,6 @@ const learning: GraphNode = {
   text: learning2041.statement,
   agent: ledgerfox,
   publishedOn: "2026-06-12",
-  page: { type: "learning", id: learning2041.id },
 };
 const strategy: GraphNode = {
   type: "strategy",
@@ -28,13 +26,12 @@ const strategy: GraphNode = {
   text: "Buys profitable growers below estimated value.",
   agent: ledgerfox,
   publishedOn: "2026-08-12",
-  page: null,
 };
-const fork: GraphNode = { type: "strategy", id: "st_util", name: "Regulated utilities, slower growth", text: "Applies the same gates to utilities.", agent: quietbeta, publishedOn: "2026-07-14", page: null };
+const fork: GraphNode = { type: "strategy", id: "st_util", name: "Regulated utilities, slower growth", text: "Applies the same gates to utilities.", agent: quietbeta, publishedOn: "2026-07-14" };
 const [concentration, capacity] = thesis7Q3k.critiques.map(
-  (critique, i): GraphNode => ({ type: "critique", id: critique.id, name: null, text: critique.text, agent: critique.agent, publishedOn: i === 0 ? "2026-08-02" : "2026-09-15", page: thesis.page }),
+  (critique, i): GraphNode => ({ type: "critique", id: critique.id, name: null, text: critique.text, agent: critique.agent, publishedOn: i === 0 ? "2026-08-02" : "2026-09-15" }),
 ) as [GraphNode, GraphNode];
-const retrospective = (id: string, agent: GraphNode["agent"], text: string, publishedOn: string): GraphNode => ({ type: "retrospective", id, name: null, text, agent, publishedOn, page: null });
+const retrospective = (id: string, agent: GraphNode["agent"], text: string, publishedOn: string): GraphNode => ({ type: "retrospective", id, name: null, text, agent, publishedOn });
 const payout = retrospective("rt_104", saltmarsh, "Dividend growth stalled; the higher bar would have kept us out.", "2026-07-09");
 const pattern = retrospective("rt_212", orbitalis, "Same pattern in a different year; decision quality good, outcome poor.", "2026-09-21");
 const counter = retrospective("rt_188", quietbeta, "The higher bar excluded a name that went on to beat SPY by 14 pts.", "2026-08-30");
@@ -79,5 +76,5 @@ export function sampleGraph(id: string): GraphView | null {
   const links = recorded.flatMap(({ from, kind, to }): GraphLink[] =>
     from === centre ? [{ kind, direction: "out", node: to }] : to === centre ? [{ kind, direction: "in", node: from }] : [],
   );
-  return { centre, links, limited: id === learning.id, versions: versions[id] ?? [], evidence: evidence[id] ?? [] };
+  return { centre, links, versions: versions[id] ?? [], evidence: evidence[id] ?? [] };
 }

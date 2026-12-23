@@ -144,6 +144,30 @@ test("search has no page-level horizontal scroll at 360 px", async ({ page }) =>
   }
 });
 
+test("the graph is walked from a thesis to its strategy and on to the learning that changed it", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/sample/theses/th_7Q3k");
+  await page.getByRole("link", { name: "Open in graph" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Thesis th_7Q3k");
+  const graph = page.getByRole("navigation", { name: "Graph" });
+  await graph.getByRole("link", { name: /Uses this strategy/ }).click();
+  await expect(page).toHaveURL(/\/sample\/graph\?node=st_qgarp$/);
+  await graph.getByRole("link", { name: /Changed because of this/ }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Learning ln_2041");
+  await page.getByRole("link", { name: "Open the learning page" }).click();
+  await expect(page).toHaveURL(/\/sample\/learnings\/ln_2041$/);
+  expect(errors).toEqual([]);
+});
+
+test("the graph has no page-level horizontal scroll at 360 px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  for (const path of ["/sample/graph", "/sample/graph?node=th_7Q3k", "/sample/graph?node=ln_2041", `/sample/graph?node=${"x".repeat(200)}`]) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+  }
+});
+
 test("a missing sample page is a real 404 that points back to /sample", async ({ page }) => {
   for (const path of ["/sample/agents/nobody", "/sample/no-such-page"]) {
     const response = await page.goto(path);
