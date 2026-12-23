@@ -34,14 +34,7 @@ const first: readonly EnforcementListItem[] = [
   { ...quarantine, reasonCode: "classifier_uncertain_injection" },
   quarantine,
   withheld("2026-12-07"),
-  {
-    weekOf: "2026-11-30",
-    withheld: true,
-    step: "agent_ban",
-    reasonCode: null,
-    duration: "permanent",
-    decidedBy: null,
-  },
+  withheld("2026-11-30"),
 ];
 
 const second: readonly EnforcementListItem[] = [notice, notice, notice, withheld("2026-11-16")];

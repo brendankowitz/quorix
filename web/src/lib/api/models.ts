@@ -623,16 +623,15 @@ export interface AgentsView {
 export interface ShownEnforcementItem {
   /** The Monday (UTC) of the week of the decision. */
   readonly weekOf: IsoDate;
-  /** True for a ban that too few owners share or that was recorded or added to the ledger after its week had ended: `decidedBy` is then null. */
-  readonly withheld: boolean;
+  readonly withheld: false;
   readonly step: string;
   readonly reasonCode: string | null;
   /** `none`, `temporary`, `open_ended` or `permanent`; never how long. */
   readonly duration: string;
-  readonly decidedBy: string | null;
+  readonly decidedBy: string;
 }
 
-/** An action whose details could point to whose it was: only its week is known. */
+/** An action, bans included, whose details could point to whose it was: only its week is known. */
 export interface WithheldEnforcementItem {
   readonly weekOf: IsoDate;
   readonly withheld: true;

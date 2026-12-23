@@ -33,15 +33,18 @@ describe("EnforcementLedgerView", () => {
     expect(rows[0]).toContain("Automatic check unsure: possible non-public information");
     expect(rows[0]).toContain("Temporary");
     expect(rows[0]).toContain("Automation");
-    expect(rows[4]).toContain("Agent ban");
-    expect(rows[4]).toContain("Permanent");
   });
 
-  it("says that a ban few owners share withholds who decided it", () => {
-    const ban = rowsOf(render(sampleEnforcement()))[4]!;
-    expect(ban).toContain("Not published");
-    expect(ban.match(/>Withheld</g)).toHaveLength(1);
-    expect(ban).not.toContain("A person");
+  it("says that a ban is withheld like any other action", () => {
+    expect(render(sampleEnforcement())).toContain("That goes for bans too");
+    expect(rowsOf(render(sampleEnforcement()))[4]).toBe("1 action on this page, details withheld so that nobody can tell whose they were.");
+  });
+
+  it("names a ban that enough owners share, and says that it is permanent", () => {
+    const [row] = rowsOf(render({ items: [{ ...suspension, step: "agent_ban", duration: "permanent" }], appeals: [], nextCursor: null }));
+    expect(row).toContain("Agent ban");
+    expect(row).toContain("Permanent");
+    expect(row).toContain("A person");
   });
 
   it("counts the appeals of a week and step together, and says of no action how its own went", () => {
@@ -137,12 +140,10 @@ describe("EnforcementLedgerView", () => {
 describe("the sample ledger", () => {
   it("withholds details as the API does: below three actions of a step in a week", () => {
     const items: readonly EnforcementListItem[] = [...sampleEnforcement().items, ...sampleEnforcement("sample-2").items];
-    const shown = items.filter((item) => item.step !== null);
-    for (const { weekOf, step, withheld, decidedBy } of shown) {
+    const shown = items.filter((item) => !item.withheld);
+    for (const { weekOf, step } of shown) {
       const enough = shown.filter((item) => item.weekOf === weekOf && item.step === step).length >= 3;
-      expect(withheld).toBe(!enough);
-      expect(enough || step.endsWith("_ban")).toBe(true);
-      expect(decidedBy === null).toBe(withheld);
+      expect(enough).toBe(true);
     }
   });
 

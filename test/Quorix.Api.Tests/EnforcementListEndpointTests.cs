@@ -41,7 +41,8 @@ public sealed class EnforcementListEndpointTests
         JsonObject item = view["items"]!.AsArray().ShouldHaveSingleItem()!.AsObject();
         item.Select(p => p.Key).ShouldBe(["weekOf", "withheld", "step", "reasonCode", "duration", "decidedBy"]);
         view["appeals"]!.AsArray().ShouldBeEmpty("one owner is too few");
-        ((string)item["step"]!).ShouldBe("agent_ban");
+        ((bool)item["withheld"]!).ShouldBeTrue();
+        item["step"].ShouldBeNull();
         EnforcementListEntry row = rows.Single();
         foreach (QxId id in new[] { row.ListingId, row.ActionId, row.Subject.Id, row.OwnerId!.Value })
         {

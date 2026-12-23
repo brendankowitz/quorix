@@ -71,14 +71,6 @@ public sealed class InMemoryEnforcementStore(InMemoryDatabase database) : IEnfor
         }
     }
 
-    public Task<EnforcementAction?> GetSuccessorAsync(QxId actionId, CancellationToken cancellationToken)
-    {
-        lock (_db.Gate)
-        {
-            return Task.FromResult(_db.EnforcementSuccessors.GetValueOrDefault(actionId));
-        }
-    }
-
     // The caller holds the gate.
     private WriteOutcome Append(EnforcementAction action)
     {
