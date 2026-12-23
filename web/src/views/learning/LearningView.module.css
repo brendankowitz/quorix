@@ -269,3 +269,7 @@
     font-size: 26px;
   }
 }
+
+.strategyId {
+  overflow-wrap: anywhere;
+}

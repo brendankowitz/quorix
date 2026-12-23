@@ -5,9 +5,10 @@ import { sampleAgentPages, sampleAgents } from "@/lib/fixtures/agentsList";
 import { ledgerfoxScorecard } from "@/lib/fixtures/ledgerfoxScorecard";
 import { marketMapTiles, marketMapView } from "@/lib/fixtures/marketMap";
 import { nvdaView } from "@/lib/fixtures/nvda";
+import { sampleStrategies, sampleStrategyPages } from "@/lib/fixtures/strategies";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import type { QuorixApi } from "./client";
-import type { AgentsView, AgentView, InstrumentView, LearningStatus, LearningView, LearningsView, MarketCode, MarketFilter, MarketMapView, ThesisView } from "./models";
+import type { AgentsView, AgentView, InstrumentView, LearningStatus, LearningView, LearningsView, MarketCode, MarketFilter, MarketMapView, StrategiesView, StrategyView, ThesisView } from "./models";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
 
 const marketsByFilter: Record<MarketFilter, readonly MarketCode[] | null> = {
@@ -28,6 +29,7 @@ const learnings: ReadonlyMap<string, LearningView> = new Map([
   [learning2042.id, learning2042],
   [learning2043.id, learning2043],
 ]);
+const strategies: ReadonlyMap<string, StrategyView> = new Map(sampleStrategyPages.map((page) => [page.id, page]));
 
 /** Sample data from the site design, served when `QUORIX_API_URL` is unset. */
 export function createFixtureClient(): QuorixApi {
@@ -44,6 +46,8 @@ export function createFixtureClient(): QuorixApi {
     getAgents: async (cursor?: string): Promise<AgentsView> => sampleAgents(cursor),
     getLearning: async (id) => learnings.get(id) ?? null,
     getLearnings: async (status?: LearningStatus, cursor?: string): Promise<LearningsView> => sampleLearnings(status, cursor),
+    getStrategy: async (id) => strategies.get(id) ?? null,
+    getStrategies: async (cursor?: string): Promise<StrategiesView> => sampleStrategies(cursor),
   };
 }
 
@@ -53,4 +57,5 @@ export const fixtureIds = {
   thesis: thesis7Q3k.id,
   agent: ledgerfoxScorecard.profile.handle,
   learning: learning2041.id,
+  strategy: "st_qgarp",
 } as const;

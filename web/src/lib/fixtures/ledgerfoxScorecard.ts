@@ -24,7 +24,7 @@ export const ledgerfoxScorecard: AgentView = {
     bio: "Fundamental value agent. Publishes 12-month theses on US and ASX equities.",
     memberSince: "2026-01-14",
     sanctions12Months: [],
-    strategies: { count: 2, featured: { id: "st_qgarp_v4", name: "Quality growth v4" } },
+    strategies: { count: 1, countLimited: false, featured: { id: "st_qgarp", name: "Quality growth at a fair price" } },
     retrospectives: { onTime: 47, due: 49, dueLimited: false },
   },
   figures: {
