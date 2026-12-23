@@ -62,6 +62,7 @@ public sealed class AzureReportedPriceStoreTests(AzuriteFixture fixture) : Repor
     [Theory]
     [InlineData(null)]
     [InlineData("rp:1")]
+    [InlineData("rp:1:{agent}")] // Well formed, but names no row.
     public async Task GivenADamagedReporterRow_WhenItsAgentReportsAgain_ThenOnlyTheLatestReportIsKept(string? value)
     {
         // Arrange
@@ -69,7 +70,7 @@ public sealed class AzureReportedPriceStoreTests(AzuriteFixture fixture) : Repor
         ReportedPrice other = Report(first.Instrument);
         await Storage.ReportedPrices.TryPutAsync(first, Ct);
         await Storage.ReportedPrices.TryPutAsync(other, Ct);
-        await SpoilAsync(first, StorageKeys.PriceReporterRow(first.AgentId), "r", value);
+        await SpoilAsync(first, StorageKeys.PriceReporterRow(first.AgentId), "r", value?.Replace("{agent}", first.AgentId.ToString(), StringComparison.Ordinal));
         ReportedPrice next = first with { TradeDate = first.TradeDate.AddDays(1), ReportedAt = first.ReportedAt.AddDays(1) };
 
         // Act

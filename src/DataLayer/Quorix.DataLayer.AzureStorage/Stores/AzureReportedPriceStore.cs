@@ -60,12 +60,13 @@ public sealed class AzureReportedPriceStore(StorageTables tables) : IReportedPri
         throw new InvalidOperationException($"A price report on {report.Instrument} lost {MaxAttempts} races in a row.");
     }
 
-    // The agent's stored report. When its own row does not name one, every row of the agent is looked up by its key.
+    // The agent's stored report. When its own row names none that exists, every row of the agent is looked up by its key.
     private async Task<IReadOnlyList<TableEntity>> LastAsync(TableEntity reporter, CancellationToken cancellationToken)
     {
-        if (Values.TryRead<string>(reporter, ReportedPriceEntities.ToReporter, out string? row))
+        if (Values.TryRead<string>(reporter, ReportedPriceEntities.ToReporter, out string? row)
+            && await _tables.ReportedPrices.GetAsync(reporter.PartitionKey, row, cancellationToken) is { } last)
         {
-            return await _tables.ReportedPrices.GetAsync(reporter.PartitionKey, row, cancellationToken) is { } last ? [last] : [];
+            return [last];
         }
 
         List<TableEntity> all = await _tables.ReportedPrices.QueryRangeAsync(
