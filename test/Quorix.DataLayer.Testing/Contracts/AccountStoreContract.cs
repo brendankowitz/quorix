@@ -49,6 +49,35 @@ public abstract class AccountStoreContract(IStorageFactory factory) : StorageCon
     }
 
     [Fact]
+    public async Task GivenHandlesWithACommonPrefix_WhenTheyAreListed_ThenClaimedOnesComeInOrderUpToTheLimitAndOthersAreAbsent()
+    {
+        // Arrange: the shared start is unique to this test; the last handle only shares the partition.
+        string start = Samples.NewHandle().Value[..12];
+        Dictionary<string, QxId> holders = new[] { start, start + "_b", start + "a", start + "9" }.ToDictionary(h => h, _ => Samples.NewId(), StringComparer.Ordinal);
+        foreach ((string handle, QxId agentId) in holders)
+        {
+            await ReserveAsync(Handle.Parse(handle), agentId);
+        }
+
+        await ReserveAsync(Handle.Parse(start[..11] + (start[11] == 'q' ? 'r' : 'q')), Samples.NewId());
+        string[] claimed = [start, start + "a", start + "_b"];
+        foreach (string handle in claimed)
+        {
+            (await Storage.Agents.ConfirmHandleAsync(Handle.Parse(handle), holders[handle], Ct)).ShouldBeTrue();
+        }
+
+        // Act
+        IReadOnlyList<HandleHolder> all = await Storage.Agents.ListClaimedHandlesAsync(start, 10, Ct);
+        IReadOnlyList<HandleHolder> two = await Storage.Agents.ListClaimedHandlesAsync(start, 2, Ct);
+
+        // Assert
+        all.ShouldBe([.. claimed.Order(StringComparer.Ordinal).Select(h => new HandleHolder(h, holders[h], Provisional: false))]);
+        two.ShouldBe(all.Take(2), "the reservation between them uses up no place");
+        (await Storage.Agents.ListClaimedHandlesAsync(start + "zz", 10, Ct)).ShouldBeEmpty();
+        await Should.ThrowAsync<ArgumentException>(() => Storage.Agents.ListClaimedHandlesAsync("a", 10, Ct));
+    }
+
+    [Fact]
     public async Task GivenUnreservedHandle_WhenAnAgentIsCreated_ThenItIsRefused()
     {
         // Arrange
