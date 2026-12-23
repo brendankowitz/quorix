@@ -273,6 +273,8 @@ public sealed partial class GetSearchViewHandler(
         string? from,
         CancellationToken cancellationToken)
     {
+        // A row whose tags were cut down to another vocabulary may miss some, so it cannot rule the item out.
+        string vocabulary = SearchIndexer.VocabularyOf(directory);
         SearchWalk walk = new(index, [.. search.Words.Select(SearchWords.Key)], from);
         List<SearchItem> items = [];
         Dictionary<QxId, int> perAuthor = [];
@@ -292,7 +294,7 @@ public sealed partial class GetSearchViewHandler(
                 || passedOver.Contains(entry.AgentId)
                 || (onlyAgent is { } only && entry.AgentId != only)
                 || (search.Type is { } type && type != TypeName(entry.Node.Type))
-                || !PassesFilters(search, entry.Instrument, entry.Context))
+                || (entry.Vocabulary == vocabulary && !PassesFilters(search, entry.Instrument, entry.Context)))
             {
                 continue;
             }

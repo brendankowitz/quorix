@@ -18,6 +18,17 @@ public sealed class SearchWordsTests
     [InlineData("d\u0456v\u0456dend", "dividend")]
     [InlineData("\u041D\u0435\u0444\u0442\u044C \u043D\u0435\u0444\u0442\u044C", null)]
     [InlineData("\U00010428\U00010400", null)]
+    [InlineData("\u0412\u0422\u0421 \u0432\u0442\u0441", "btc")]
+    [InlineData("\u039A\u039F \u03BA\u03BF", "ko")]
+    [InlineData("\u02B6", "r")]
+    [InlineData("Vi\u1EC7t Vie\u0323\u0302t VI\u1EC6T", "viet")]
+    [InlineData("\u0130 I\u0307", "i")]
+    [InlineData("\u0439 \u0438\u0306", "\u0438")]
+    [InlineData("\u1F00 \u03B1\u0313", "a")]
+    [InlineData("\u03C7\u03C1\u03C5\u03C3\u03CC\u03C2 \u03A7\u03A1\u03A5\u03A3\u039F\u03A3", "xpuooo")]
+    [InlineData("\u017Fale SALE", "sale")]
+    [InlineData("\u03D3 \u03D2\u0301 \u03D4 \u03D2\u0308", "y")]
+    [InlineData("\u03B1\u0345", "a")]
     [InlineData("... --- !", "")]
     public void GivenText_WhenItIsSplit_ThenCaseAccentsAndLookAlikesFold(string text, string? expected)
     {
@@ -32,6 +43,21 @@ public sealed class SearchWordsTests
             string.Join(' ', words).ShouldBe(expected);
         }
     }
+
+    [Fact]
+    public void GivenAnyLetter_WhenItsCaseChanges_ThenItsWordDoesNot() =>
+        Enumerable.Range(0, char.MaxValue + 1).Select(i => (char)i).Where(char.IsLetter)
+            .Where(c => !Folds(c, char.ToLowerInvariant(c)) || !Folds(c, char.ToUpperInvariant(c)))
+            .Select(c => $"U+{(int)c:X4}")
+            .ShouldBeEmpty();
+
+    [Theory]
+    [InlineData("IT", true)]
+    [InlineData("IT-IT", false)]
+    [InlineData("BRK.A", false)]
+    [InlineData("--", false)]
+    public void GivenText_WhenItsWordsAreCounted_ThenARepeatedWordCountsEachTime(string text, bool expected) =>
+        SearchWords.IsOneWord(text).ShouldBe(expected);
 
     [Fact]
     public void GivenAnyText_WhenItsWordsAreSplitAgain_ThenTheyStayTheSameAndFitAnIndexKey() =>
@@ -54,4 +80,6 @@ public sealed class SearchWordsTests
 
     [Fact]
     public void GivenAWord_WhenItsKeyIsBuilt_ThenItCarriesTheRulesVersion() => SearchWords.Key("dividend").ShouldBe("1:dividend");
+
+    private static bool Folds(char one, char other) => SearchWords.Of(one.ToString()).SequenceEqual(SearchWords.Of(other.ToString()));
 }

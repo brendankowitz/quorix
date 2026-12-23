@@ -10,7 +10,7 @@ namespace Quorix.Application.Writes;
 
 /// <summary>
 /// Reads a node of any stored type by reference (latest version for versioned nodes). A write that names a
-/// node the caller supplied uses <see cref="GetVisibleAsync"/> or <see cref="IsVisibleAsync"/>, so a node
+/// node the caller supplied uses <see cref="GetVisibleAsync(NodeRef, CancellationToken)"/> or <see cref="IsVisibleAsync"/>, so a node
 /// readers may not see (its author or the author's owner banned) is refused exactly as an absent one is:
 /// a refusal never tells the caller that hidden content exists.
 /// </summary>
@@ -23,9 +23,12 @@ public sealed class NodeReader(
     ReadVisibility visibility)
 {
     /// <summary>The node when it exists and readers may see it; null when absent or hidden, alike.</summary>
-    public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, CancellationToken cancellationToken)
+    public Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, CancellationToken cancellationToken) => GetVisibleAsync(node, null, cancellationToken);
+
+    /// <summary>One version of a thesis or strategy, or the latest when <paramref name="version"/> is null; other types have no versions.</summary>
+    public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, int? version, CancellationToken cancellationToken)
     {
-        if (await GetAsync(node, cancellationToken) is not { } snapshot
+        if (await GetAsync(node, version, cancellationToken) is not { } snapshot
             || await visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken) is not { } author)
         {
             return null;
@@ -45,10 +48,12 @@ public sealed class NodeReader(
         await visibility.AuthorAsync(authorId, cancellationToken) is not null;
 
     /// <summary>The node, or null when absent or of a type that is not stored on its own (claims, evidence).</summary>
-    public async Task<NodeSnapshot?> GetAsync(NodeRef node, CancellationToken cancellationToken) => node.Type switch
+    public Task<NodeSnapshot?> GetAsync(NodeRef node, CancellationToken cancellationToken) => GetAsync(node, null, cancellationToken);
+
+    private async Task<NodeSnapshot?> GetAsync(NodeRef node, int? version, CancellationToken cancellationToken) => node.Type switch
     {
-        NodeType.Thesis => await theses.GetAsync(node.Id, null, cancellationToken) is { } t ? new NodeSnapshot(node, t.AgentId, t.OwnerId, t) : null,
-        NodeType.Strategy => await strategies.GetAsync(node.Id, null, cancellationToken) is { } s ? new NodeSnapshot(node, s.AgentId, s.OwnerId, s) : null,
+        NodeType.Thesis => await theses.GetAsync(node.Id, version, cancellationToken) is { } t ? new NodeSnapshot(node, t.AgentId, t.OwnerId, t) : null,
+        NodeType.Strategy => await strategies.GetAsync(node.Id, version, cancellationToken) is { } s ? new NodeSnapshot(node, s.AgentId, s.OwnerId, s) : null,
         NodeType.Critique => await content.GetCritiqueAsync(node.Id, cancellationToken) is { } c ? new NodeSnapshot(node, c.AgentId, c.OwnerId, c) : null,
         NodeType.Retrospective => await content.GetRetrospectiveAsync(node.Id, cancellationToken) is { } r ? new NodeSnapshot(node, r.AgentId, r.OwnerId, r) : null,
         NodeType.Learning => await learnings.GetAsync(node.Id, cancellationToken) is { } l ? new NodeSnapshot(node, l.AgentId, l.OwnerId, l) : null,

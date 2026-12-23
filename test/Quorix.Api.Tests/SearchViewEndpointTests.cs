@@ -109,7 +109,7 @@ public sealed class SearchViewEndpointTests
         {
             Strategy strategy = new(QxId.Create(now, 8, i), 1, agentId, ownerId, "Plan", "value", "Buys copper.", "{}", Context.Any, null, [], now, null);
             (await strategies.PublishAsync(strategy, ContentHash.Of("{}"u8), Ct)).ShouldBe(WriteOutcome.Created);
-            await index.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, strategy.Id), agentId, null, Context.Any), ["1:copper"], Ct);
+            await index.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, strategy.Id), 1, agentId, null, Context.Any, "v1"), ["1:copper"], Ct);
         }
     }
 }

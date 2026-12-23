@@ -188,7 +188,7 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Learnings.PublishAsync(learning, Samples.Hash("l"), Ct);
         await storage.LearningList.TryAddAsync(LearningListEntry.From(learning), Ct);
         await storage.AgentList.TryAddAsync(agent.Id, Ct);
-        await storage.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Learning, learning.Id), learning.AgentId, null, Context.Any), ["1:dividend"], Ct);
+        await storage.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Learning, learning.Id), 1, learning.AgentId, null, Context.Any, "v1"), ["1:dividend"], Ct);
         await storage.StrategyList.TryAddAsync(strategy.Id, strategy.AgentId, Ct);
         await storage.EnforcementList.TryAddAsync(new EnforcementListEntry(Samples.NewId(), 1, Samples.NewId(), thesisRef, SanctionStep.ContentQuarantine, owner.Id, Samples.Now), Ct);
         await storage.Learnings.SaveStateAsync(Samples.State(learning.Id, context, LearningStatus.Hypothesis, 2), null, Ct);
@@ -254,6 +254,25 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Directions.ApplyAsync(new DirectionEntry(thesis.Instrument, thesis.Id, 1, owner.Id, MarketSide.Bull, thesis.ExpiresAt, false, false, 0), Ct);
         await storage.LearningEvidence.ApplyAsync(
             new EvidenceDecision(learning.Id, context.Hash, Samples.NewId(), EdgeType.DerivedFrom, owner.Id, thesis.Instrument, 8_105, Samples.Now, true, 0), Ct);
+
+        // The OwnerCredentials table: a passkey, a session and its generation.
+        OwnerPasskey passkey = new(owner.Id, Samples.Hash(Samples.Unique()), "sealed", 0, Samples.Now, Samples.Now, Guid.NewGuid());
+        await storage.OwnerCredentials.TryAddFirstPasskeyAsync(passkey, Ct);
+        await storage.OwnerCredentials.AddSessionAsync(
+            new OwnerSession(owner.Id, Samples.Hash(Samples.Unique()), passkey.CredentialHash, Samples.Now, Samples.Now.AddDays(1), passkey.Registration, Guid.Empty), Ct);
+        await storage.OwnerCredentials.AdvanceSessionGenerationAsync(owner.Id, Guid.NewGuid(), Ct);
+
+        // An attestation with every optional column, corrected, withdrawn and closed; the lists by claim and by agent.
+        AttestedReport observed = new(
+            AttestationStance.Dispute, new MetricValue(1), true, Samples.Now, "USD",
+            new AttestedRange(new MetricValue(2), new MetricValue(1), Samples.Now, Samples.Now), AttestationSourceKind.Other, "source", Samples.Now);
+        Attestation attestation = new(thesis.Claims[0].Id, thesis.Ref, agent.Id, owner.Id, observed, Samples.Now, "salt");
+        await storage.Attestations.IndexAsync(agent.Id, attestation.ClaimId, Samples.Now, Ct);
+        await storage.Attestations.TryAddAsync(attestation, true, 0, Ct);
+        await storage.Attestations.TryCorrectAsync(attestation.ClaimId, agent.Id, 1, new AttestationCorrection(observed, Samples.Now, "salt"), Ct);
+        await storage.Attestations.TryWithdrawAsync(attestation.ClaimId, agent.Id, Samples.Now, "salt", Ct);
+        await storage.Attestations.CloseAsync(attestation.ClaimId, Ct);
+        await storage.AttestationAccuracy.ApplyAsync(agent.Id, attestation.ClaimId, true, Ct);
 
         List<string> offenders = [];
         foreach (string name in TableNames.All)
