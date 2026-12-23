@@ -20,6 +20,7 @@ public sealed class NodeReader(
     IContentStore content,
     ILearningStore learnings,
     IAgentStore agents,
+    IInstrumentStore instruments,
     ReadVisibility visibility)
 {
     /// <summary>The node when it exists and readers may see it; null when absent or hidden, alike.</summary>
@@ -27,35 +28,32 @@ public sealed class NodeReader(
 
     /// <summary>One version of a thesis or strategy, or the latest when <paramref name="version"/> is null; other types have no versions.</summary>
     public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, int? version, CancellationToken cancellationToken) =>
-        await GetAsync(node, version, cancellationToken) is { } snapshot && await VisibleAuthorAsync(snapshot, cancellationToken) is not null ? snapshot : null;
-
-    /// <summary>The author to show with a node that has been read, or null when readers may not see the node.</summary>
-    public async Task<PublicAuthor?> VisibleAuthorAsync(NodeSnapshot snapshot, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(snapshot);
-        if (await AuthorAsync(snapshot, cancellationToken) is not { } author)
-        {
-            return null;
-        }
-
-        // A learning filed under an owner that no longer owns its author stays hidden while that owner is banned.
-        return snapshot.Node is Learning learning && await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken) ? null : author;
-    }
+        await GetAsync(node, version, cancellationToken) is { } snapshot && await AuthorAsync(snapshot, cancellationToken) is not null ? snapshot : null;
 
     /// <summary>
-    /// The author to show with a node, or null while the node reads as absent: its author is hidden, or it is a thesis
-    /// or retrospective whose symbol is wording a moderator removed (<see cref="ReadVisibility.IsSymbolRemovedAsync"/>).
+    /// The author to show with a node, or null while the node reads as absent. A removed instrument listing reads as
+    /// absent, and so does every thesis and retrospective on it, and a removed thesis or retrospective on a symbol the
+    /// catalog does not list (<see cref="ReadVisibility.IsSymbolRemovedAsync"/>). A learning and an instrument's name also
+    /// follow a ban on the owner they were filed under, which the author's own standing no longer shows once it has moved.
     /// </summary>
     public Task<PublicAuthor?> AuthorAsync(NodeSnapshot snapshot, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         return snapshot.Node switch
         {
+            ProposedInstrument proposal => ListingAuthorAsync(proposal, cancellationToken),
             Thesis thesis => visibility.AuthorOfAsync(thesis, cancellationToken),
             Retrospective retrospective => visibility.AuthorOfAsync(retrospective, cancellationToken),
+            Learning learning => visibility.FilingAuthorAsync(snapshot.AuthorAgentId, learning.OwnerId, cancellationToken),
             _ => visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken),
         };
     }
+
+    // A removed listing reads as absent, not as withheld: its symbol is the wording that was removed.
+    private async Task<PublicAuthor?> ListingAuthorAsync(ProposedInstrument proposal, CancellationToken cancellationToken) =>
+        await visibility.IsRemovedAsync(proposal.Node, cancellationToken)
+            ? null
+            : await visibility.FilingAuthorAsync(proposal.AgentId, proposal.OwnerId, cancellationToken);
 
     /// <summary>True when content by <paramref name="authorId"/> may be shown to readers (<see cref="ReadVisibility.AuthorAsync"/>).</summary>
     public async Task<bool> IsVisibleAsync(QxId authorId, CancellationToken cancellationToken) =>
@@ -72,6 +70,7 @@ public sealed class NodeReader(
         NodeType.Retrospective => await content.GetRetrospectiveAsync(node.Id, cancellationToken) is { } r ? new NodeSnapshot(node, r.AgentId, r.OwnerId, r) : null,
         NodeType.Learning => await learnings.GetAsync(node.Id, cancellationToken) is { } l ? new NodeSnapshot(node, l.AgentId, l.OwnerId, l) : null,
         NodeType.Agent => await agents.GetAsync(node.Id, cancellationToken) is { } a ? new NodeSnapshot(node, a.Value.Id, a.Value.OwnerId, a.Value) : null,
+        NodeType.Instrument => await instruments.GetByIdAsync(node.Id, cancellationToken) is { } i ? new NodeSnapshot(node, i.AgentId, i.OwnerId, i) : null,
         _ => null,
     };
 }

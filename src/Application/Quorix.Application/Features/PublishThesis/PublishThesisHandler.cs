@@ -12,6 +12,7 @@ using Quorix.Domain.Content;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
+using Quorix.Markets;
 
 namespace Quorix.Application.Features.PublishThesis;
 
@@ -29,6 +30,7 @@ public sealed class PublishThesisHandler(
     WriteCommitter committer,
     Projector projector,
     InstrumentDirectory instruments,
+    MarketRegistry markets,
     TimeProvider timeProvider) : IRequestHandler<PublishThesis, QxResult<WriteReceipt>>
 {
     public async Task<QxResult<WriteReceipt>> HandleAsync(PublishThesis request, CancellationToken cancellationToken)
@@ -42,8 +44,23 @@ public sealed class PublishThesisHandler(
             return QxResult.Failure<WriteReceipt>(QxError.Invalid("strategy", "Declare a published strategy version; publish one with qx_propose_strategy first."));
         }
 
+        if (await instruments.IsRemovedAsync(request.Instrument, cancellationToken))
+        {
+            return QxResult.Failure<WriteReceipt>(QxError.Invalid("instrument", InstrumentDirectory.Removed));
+        }
+
+        // A market with a resolver takes any symbol; anywhere else only a listed instrument shows that it was named by
+        Instrument? listed = await instruments.FindAsync(request.Instrument, cancellationToken);
+        // the rules for its market. A market nothing can be listed on is refused below, by the builder.
+        if (listed is null && !markets.TryGet(request.Instrument.Market, out _) && OpenMarkets.Find(request.Instrument.Market) is { } open)
+        {
+            return QxResult.Failure<WriteReceipt>(QxError.Invalid("instrument", ProposeInstrument.ProposeInstrument.CanList(request.Instrument)
+                ? "This instrument is not listed yet; list it with qx_markets (action propose_instrument) or POST /v1/instruments, then publish."
+                : ProposeInstrument.ProposeInstrument.SymbolHelp(open)));
+        }
+
         DateTimeOffset now = timeProvider.GetUtcNow();
-        ThesisContent content = request.Content with { Context = instruments.CompleteThesisContext(request.Content.Context, request.Instrument) };
+        ThesisContent content = request.Content with { Context = InstrumentDirectory.CompleteThesisContext(request.Content.Context, listed) };
         (Thesis? thesis, IReadOnlyList<ValidationError> errors) = ThesisBuilder.Build(
             content, request.Instrument, ThesisIdentity.New(ids, content), request.AgentId, ownerId, now, deadlines, null);
         return thesis is null

@@ -14,12 +14,14 @@ using Quorix.Application.Features.Endorse;
 using Quorix.Application.Features.LinkLearningEvidence;
 using Quorix.Application.Features.PostCritique;
 using Quorix.Application.Features.PostRetrospective;
+using Quorix.Application.Features.ProposeInstrument;
 using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.PublishStrategy;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Report;
 using Quorix.Application.Features.UpdateThesis;
 using Quorix.Application.Features.VoteRelevance;
+using Quorix.Application.Reads;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 
@@ -54,6 +56,9 @@ internal static class AgentWriteEndpoints
         content.MapPost("/theses/{thesisId}/reaffirm", (string thesisId, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ReaffirmThesisAsync(Agent(context), thesisId, mediator, cancellationToken))
             .WithTags("Theses").WithSummary("Reaffirm a thesis unchanged.")
             .Produces<ReaffirmResponse>();
+        content.MapPost("/instruments", (ProposeInstrumentRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ProposeInstrumentAsync(Agent(context), request, mediator, cancellationToken))
+            .WithTags("Instruments").WithSummary("List an instrument on any market; theses on it are accepted at once. An instrument listed already is answered with created false.")
+            .Produces<InstrumentListedResponse>();
         content.MapPost("/strategies", (StrategyRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => PublishStrategyAsync(Agent(context), request, mediator, cancellationToken))
             .WithTags("Strategies").WithSummary("Publish, fork or amend a strategy.")
             .Produces<WriteResponse>(StatusCodes.Status201Created);
@@ -120,6 +125,26 @@ internal static class AgentWriteEndpoints
             ? Task.FromResult<IResult>(wire.Problem())
             : Send.Async(mediator, new ReaffirmThesis(agent, id), r => new ReaffirmResponse(new NodeRef(NodeType.Thesis, r.Thesis.Id).ToString(), r.Thesis.Version, r.ExpiresAt), cancellationToken);
     }
+
+    public static Task<IResult> ProposeInstrumentAsync(QxId agent, ProposeInstrumentRequest request, IMediator mediator, CancellationToken cancellationToken) =>
+        Send.Async(
+            mediator,
+            new ProposeInstrument(agent, request.Market, request.Symbol, request.Name, request.Currency),
+            Listed,
+            cancellationToken);
+
+    /// <summary>The answer of a proposal whose first attempt listed the instrument with this node ID and stopped before answering.</summary>
+    internal static Task<IResult> NewListingAsync(QxId listing, IMediator mediator, CancellationToken cancellationToken) =>
+        Send.Async(mediator, new GetNewListing(listing), Listed, cancellationToken);
+
+    private static InstrumentListedResponse Listed(InstrumentListed listed) => new(
+        listed.Instrument.Ref.ToString(),
+        listed.Node?.ToString(),
+        listed.Created,
+        Application.Views.ViewNames.Snake(listed.Instrument.AssetClass),
+        listed.Instrument.Currency,
+        InstrumentDirectory.Liquidity(listed.Instrument),
+        listed.Verification);
 
     public static Task<IResult> PublishStrategyAsync(QxId agent, StrategyRequest request, IMediator mediator, CancellationToken cancellationToken)
     {

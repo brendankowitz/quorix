@@ -37,6 +37,7 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureEnforcementListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureAgentListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureSearchWordStore>().AsImplementedInterfaces().SingleInstance();
+        builder.Register(c => new AzureLeaderboardStore(c.Resolve<StorageTables>())).AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureStrategyListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureLearningListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureContentStore>().AsImplementedInterfaces().SingleInstance();
@@ -49,6 +50,7 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureQuotaStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureAgentClaimStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureRulesAcknowledgementStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureInstrumentStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureReportStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureReportCaseStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureFeedbackStore>().AsImplementedInterfaces().SingleInstance();

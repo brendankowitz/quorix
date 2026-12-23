@@ -348,7 +348,7 @@ public sealed partial class GetStrategyViewHandler(
 
         tally.Items.Add(new StrategyThesis(
             node.ToString(),
-            directory.Find(latest.Instrument) is null ? latest.Instrument.ToString() : directory.PageSymbol(latest.Instrument),
+            directory.PageSymbol(latest.Instrument),
             ViewNames.Action(latest.Action),
             ThesisFacts.ListStatus(latest, current, now),
             ThesisFacts.Date(latest.PublishedAt),

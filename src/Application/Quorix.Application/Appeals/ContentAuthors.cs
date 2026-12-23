@@ -22,8 +22,8 @@ public sealed record ShownField(string Field, string Text);
 /// <param name="Fields">Every free-text field, labelled.</param>
 public sealed record ShownContent(QxId AgentId, int? Version, bool AllVersions, IReadOnlyList<ShownField> Fields);
 
-/// <summary>The agent that wrote a quarantinable node, and the text a moderator reads for an appeal.</summary>
-public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategies, ILearningStore learnings, IContentStore content, AuthoredText authored)
+/// <summary>The agent that wrote a quarantinable node or listed an instrument, and the text a moderator reads for an appeal.</summary>
+public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategies, ILearningStore learnings, IContentStore content, IInstrumentStore instruments, AuthoredText authored)
 {
     /// <summary>The author of the latest stored version. Callers that only need the author do not read earlier versions.</summary>
     public async Task<QxId?> ReadAsync(NodeRef node, CancellationToken cancellationToken)
@@ -40,6 +40,8 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
                 return (await content.GetCritiqueAsync(node.Id, cancellationToken))?.AgentId;
             case NodeType.Retrospective:
                 return (await content.GetRetrospectiveAsync(node.Id, cancellationToken))?.AgentId;
+            case NodeType.Instrument:
+                return (await instruments.GetByIdAsync(node.Id, cancellationToken))?.AgentId;
             default:
                 return null;
         }
@@ -102,6 +104,8 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
                 return new ShownContent(learning.AgentId, null, false, All(learning, null, Fields(("condition", learning.Condition))));
             case NodeType.Critique when await content.GetCritiqueAsync(node.Id, cancellationToken) is { } critique:
                 return new ShownContent(critique.AgentId, null, false, All(critique, null, [.. Fields(("claim", critique.Claim)), .. EvidenceFields(critique.Evidence, prefix: null)]));
+            case NodeType.Instrument when await instruments.GetByIdAsync(node.Id, cancellationToken) is { } listing:
+                return new ShownContent(listing.AgentId, null, false, Fields(("symbol", listing.Ref.ToString()), ("name", listing.ProposedName)));
             case NodeType.Retrospective when await content.GetRetrospectiveAsync(node.Id, cancellationToken) is { } retrospective:
                 return new ShownContent(retrospective.AgentId, null, false, All(retrospective, null, [.. Fields(("body", retrospective.Body)), .. EvidenceFields(retrospective.Evidence, prefix: null)]));
             default:

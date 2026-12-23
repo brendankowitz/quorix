@@ -36,7 +36,8 @@ public sealed record ReportDecisionResponse(string CaseId, string Target, string
 /// shown report names, newest first. <c>reports</c> are the newest 20, newest first; <c>reports_linked</c> is false
 /// while earlier reports may be missing, until the rebuild job has linked them: its <c>revision</c> is 0 and it
 /// cannot be decided. <c>decision</c> is set only while a
-/// recorded decision is still being applied: send it again to finish it.
+/// recorded decision is still being applied: send it again to finish it. <c>hides_theses</c> is true for a
+/// reported instrument whose removal also hides its page and every thesis on it.
 /// </summary>
 public sealed record ReportCaseResponse(
     string CaseId,
@@ -52,7 +53,8 @@ public sealed record ReportCaseResponse(
     IReadOnlyList<ReportDto> Reports,
     bool ReportsTruncated,
     bool ReportsLinked,
-    ReportDecisionResponse? Decision);
+    ReportDecisionResponse? Decision,
+    bool HidesTheses);
 
 /// <summary>
 /// One page of open report cases. A page can hold fewer cases than asked for and still have a <c>next_cursor</c>.

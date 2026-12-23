@@ -27,6 +27,8 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required ISearchWordStore SearchWords { get; init; }
 
+    public required ILeaderboardStore Leaderboards { get; init; }
+
     public required IStrategyListStore StrategyList { get; init; }
 
     public required IContentStore Content { get; init; }
@@ -52,6 +54,8 @@ public sealed class StorageHarness : IAsyncDisposable
     public required IRulesAcknowledgementStore RulesAcknowledgements { get; init; }
 
     public required IReportStore Reports { get; init; }
+
+    public required IInstrumentStore Instruments { get; init; }
 
     public required IReportCaseStore ReportCases { get; init; }
 

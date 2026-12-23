@@ -25,6 +25,7 @@ public sealed class ViewContractTests
     {
         { "market-map", typeof(MarketMapView) },
         { "instrument", typeof(InstrumentView) },
+        { "instrument-proposed", typeof(InstrumentView) },
         { "thesis", typeof(ThesisView) },
         { "agent", typeof(AgentView) },
         { "learning", typeof(LearningView) },

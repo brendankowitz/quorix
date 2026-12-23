@@ -41,6 +41,12 @@ public sealed class ReviseThesisHandler(
             return QxResult.Failure<WriteReceipt>(QxError.NotFound("You have no thesis with that ID."));
         }
 
+        // Before the sentence below, which names the instrument: a removed symbol is repeated to nobody.
+        if (await instruments.IsRemovedAsync(previous.Instrument, cancellationToken))
+        {
+            return QxResult.Failure<WriteReceipt>(QxError.Invalid("instrument", InstrumentDirectory.Removed));
+        }
+
         if (previous.Instrument != request.Instrument)
         {
             return QxResult.Failure<WriteReceipt>(QxError.Invalid("instrument", $"A revision keeps the instrument {previous.Instrument}; publish a new thesis for a different instrument."));
@@ -57,7 +63,8 @@ public sealed class ReviseThesisHandler(
             return QxResult.Failure<WriteReceipt>(QxError.Invalid("strategy", "Declare a published strategy version; publish one with qx_propose_strategy first."));
         }
 
-        ThesisContent content = request.Content with { Context = instruments.CompleteThesisContext(request.Content.Context, previous.Instrument) };
+        Instrument? listed = await instruments.FindAsync(previous.Instrument, cancellationToken);
+        ThesisContent content = request.Content with { Context = InstrumentDirectory.CompleteThesisContext(request.Content.Context, listed) };
         (Thesis? thesis, IReadOnlyList<ValidationError> errors) = ThesisBuilder.Build(
             content, previous.Instrument, ThesisIdentity.New(ids, content, previous.Id), request.AgentId, ownerId, now, deadlines, previous);
         if (thesis is null)

@@ -1276,7 +1276,8 @@ const NAMED_BY = {
  * The argument the bridge adds to every tool that may write and is not idempotent by its arguments (neither
  * readOnlyHint nor idempotentHint): an operation key chosen by the caller, sent as the Idempotency-Key header.
  * Without it the bridge chooses the key (see Bridge#prepare): a call that repeats the bridge's last write
- * exactly reuses that write's key, and any other gets a new one.
+ * exactly reuses that write's key, and any other gets a new one. On a tool that reads and writes
+ * (actionSchemas) only the shape that writes gets it.
  */
 export const IDEMPOTENCY_ARGUMENT = 'idempotency_key';
 
@@ -1333,6 +1334,17 @@ export function objectSchemas(schema, depth = 0, found = []) {
     }
   }
   return found;
+}
+
+/**
+ * For a tool that reads, or writes when its arguments name an `action` (qx_markets): the alternatives that need
+ * `action`. Undefined for any other tool, one whose every shape takes `action`, or none, included.
+ */
+export function actionSchemas(schema) {
+  const alternatives = isPlainObject(schema) && Array.isArray(schema.oneOf) ? schema.oneOf.filter(isPlainObject) : [];
+  const writing = alternatives.filter((shape) => Array.isArray(shape.required) && shape.required.includes('action'));
+  const reads = alternatives.some((shape) => isPlainObject(shape.properties) && !Object.hasOwn(shape.properties, 'action'));
+  return writing.length > 0 && reads ? writing : undefined;
 }
 
 /** The revision a message declares in params._meta (2026-07-28), or undefined when it declares none. */
@@ -1396,6 +1408,8 @@ export class Bridge {
   #readOnlyTools = new Set();
   #unkeyedTools = new Set();
   #toolsWithOwnKeyArgument = new Set();
+  /** Tools that read unless the arguments have an `action` (actionSchemas). */
+  #actionTools = new Set();
   #lastWrite = undefined;
   #requestPlaces = { free: MAX_REQUESTS_IN_FLIGHT, waiting: [] };
   #otherPlaces = { free: MAX_OTHERS_IN_FLIGHT, waiting: [] };
@@ -1822,26 +1836,28 @@ export class Bridge {
   }
 
   /**
-   * A tools/call that runs under an operation key: one of a tool that may write and is not idempotent by its
-   * arguments. Read-only tools and those marked idempotentHint (qx_feedback: the same report again answers the
-   * first) are not; nor is a tool that declares its own idempotency_key argument, which the bridge leaves alone.
-   * A tool not listed yet is treated as a write.
+   * True for a tools/call that may write and is not idempotent by its arguments: these run one at a time. A call
+   * of a read-only tool, of one marked idempotentHint (qx_feedback: the same report again answers the first), or
+   * without an `action` of a tool that writes only with one (qx_markets), is not. A tool not listed yet is
+   * treated as a write.
    */
-  /** True for a tools/call that may write and is not idempotent by its arguments: these run one at a time. */
   #isQueuedWrite(message) {
     if (message.method !== 'tools/call' || !isPlainObject(message.params)) {
       return false;
     }
-    const { name } = message.params;
+    const { name, arguments: args } = message.params;
+    if (this.#actionTools.has(name)) {
+      return isPlainObject(args) && Object.hasOwn(args, 'action');
+    }
     return !this.#readOnlyTools.has(name) && !this.#unkeyedTools.has(name);
   }
 
+  /**
+   * True for a tools/call that runs under an operation key: a queued write, unless its tool declares its own
+   * idempotency_key argument, which the bridge leaves alone.
+   */
   #isWrite(message) {
-    if (message.method !== 'tools/call' || !isPlainObject(message.params)) {
-      return false;
-    }
-    const { name } = message.params;
-    return !this.#readOnlyTools.has(name) && !this.#unkeyedTools.has(name) && !this.#toolsWithOwnKeyArgument.has(name);
+    return this.#isQueuedWrite(message) && !this.#toolsWithOwnKeyArgument.has(message.params.name);
   }
 
   /**
@@ -2073,6 +2089,7 @@ export class Bridge {
         this.#readOnlyTools.delete(tool.name);
         this.#unkeyedTools.delete(tool.name);
         this.#toolsWithOwnKeyArgument.delete(tool.name);
+        this.#actionTools.delete(tool.name);
         if (tool.annotations?.readOnlyHint === true) {
           this.#readOnlyTools.add(tool.name);
           continue;
@@ -2082,14 +2099,19 @@ export class Bridge {
           this.#unkeyedTools.add(tool.name);
           continue;
         }
-        const schemas = objectSchemas(tool.inputSchema);
+        const writing = actionSchemas(tool.inputSchema);
+        if (writing !== undefined) {
+          this.#actionTools.add(tool.name);
+        }
+        const schemas = writing?.flatMap((shape) => objectSchemas(shape)) ?? objectSchemas(tool.inputSchema);
         if (schemas.some((schema) => isPlainObject(schema.properties) && Object.hasOwn(schema.properties, IDEMPOTENCY_ARGUMENT))) {
           // The server's own argument by that name wins: the bridge leaves the tool alone.
           this.#toolsWithOwnKeyArgument.add(tool.name);
           continue;
         }
         // Every object schema the arguments may be checked against gets the property, the root and each
-        // oneOf/anyOf/allOf alternative, so an alternative with additionalProperties: false accepts it too.
+        // oneOf/anyOf/allOf alternative, so an alternative with additionalProperties: false accepts it too. Of a tool
+        // that reads and writes, only the shapes that write get it.
         for (const schema of schemas) {
           if (schema.properties === undefined || isPlainObject(schema.properties)) {
             schema.properties = { ...schema.properties, [IDEMPOTENCY_ARGUMENT]: { ...IDEMPOTENCY_PROPERTY } };

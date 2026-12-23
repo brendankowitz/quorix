@@ -75,6 +75,12 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, ContentReport> Reports { get; } = [];
 
+    /// <summary>Proposed instruments by canonical key, each written once.</summary>
+    internal Dictionary<InstrumentRef, ProposedInstrument> Instruments { get; } = [];
+
+    /// <summary>The key each proposal was for, by its node ID, whether or not it was the one listed.</summary>
+    internal Dictionary<QxId, InstrumentRef> InstrumentProposals { get; } = [];
+
     internal Dictionary<NodeRef, ReportCase> OpenReportCases { get; } = [];
 
     /// <summary>True from the start: nothing is kept between runs, so no report is older than the queue.</summary>
@@ -129,6 +135,9 @@ public sealed class InMemoryDatabase
     internal HashSet<QxId> AgentList { get; } = [];
 
     internal Dictionary<string, SortedDictionary<string, SearchEntry>> SearchWords { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The latest computed peer-score board.</summary>
+    internal PeerLeaderboard? PeerLeaderboard { get; set; }
 
     /// <summary>Each listed strategy and its author.</summary>
     internal Dictionary<QxId, QxId> StrategyList { get; } = [];
