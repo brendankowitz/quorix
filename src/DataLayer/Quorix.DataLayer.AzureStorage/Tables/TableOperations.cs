@@ -238,16 +238,19 @@ internal static class TableOperations
     /// so the caller reads again. Other faults propagate, a missing table (404 <c>TableNotFound</c>) or a table being
     /// deleted (409 <c>TableBeingDeleted</c>) included: those are outages, not lost races.
     /// </summary>
-    public static async Task<bool> TrySubmitAsync(this TableClient table, IReadOnlyList<TableTransactionAction> actions, CancellationToken cancellationToken)
+    public static async Task<bool> TrySubmitAsync(this TableClient table, IReadOnlyList<TableTransactionAction> actions, CancellationToken cancellationToken) =>
+        await table.SubmitOrLoseAsync(actions, cancellationToken) is not null;
+
+    /// <summary>As <see cref="TrySubmitAsync"/>, with the service's response to each action, in order (its new ETag); null for false.</summary>
+    public static async Task<IReadOnlyList<Response>?> SubmitOrLoseAsync(this TableClient table, IReadOnlyList<TableTransactionAction> actions, CancellationToken cancellationToken)
     {
         try
         {
-            await table.SubmitTransactionAsync(actions, cancellationToken);
-            return true;
+            return (await table.SubmitTransactionAsync(actions, cancellationToken)).Value;
         }
         catch (TableTransactionFailedException exception) when (IsLostRace(exception))
         {
-            return false;
+            return null;
         }
     }
 

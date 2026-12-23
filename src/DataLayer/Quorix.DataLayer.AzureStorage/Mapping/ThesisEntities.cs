@@ -63,7 +63,10 @@ internal static class ThesisEntities
 
     /// <summary>The rows that find each claim's version: a projection, the same whenever it is written again.</summary>
     public static IEnumerable<TableEntity> ClaimVersions(Thesis t) =>
-        t.Claims.Select(c => new TableEntity(StorageKeys.ObjectPartition(t.Id), StorageKeys.ClaimVersionRow(c.Id)) { ["v"] = t.Version });
+        t.Claims.Select(c => ClaimVersion(t.Ref, c.Id));
+
+    public static TableEntity ClaimVersion(VersionRef thesis, QxId claimId) =>
+        new(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ClaimVersionRow(claimId)) { ["v"] = thesis.Version };
 
     public static ContentHash VersionHash(TableEntity version) => Values.Hash(version, "h");
 

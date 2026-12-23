@@ -24,7 +24,8 @@ public interface IThesisStore
 
     /// <summary>
     /// The version of the thesis that asserts <paramref name="claimId"/>, or null when none does. A claim belongs to one
-    /// version. A keyed read, whatever the number of versions, once the version's projections are written.
+    /// version. A keyed read, whatever the number of versions, once the version's projections are written; until then the first
+    /// read that finds the claim looks through the versions. Pass a thesis known to assert the claim, by its edge.
     /// </summary>
     Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken);
 
