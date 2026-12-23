@@ -3,7 +3,12 @@ import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { SearchView as SearchData } from "@/lib/api/models";
-import { commonWords, sampleSearch, searchExample } from "@/lib/fixtures/search";
+import { learning2041 } from "@/lib/fixtures/learning2041";
+import { learning2042 } from "@/lib/fixtures/learning2042";
+import { nvdaView } from "@/lib/fixtures/nvda";
+import { commonWords, sampleSearch, searchContexts, searchExample } from "@/lib/fixtures/search";
+import { sampleStrategyPages } from "@/lib/fixtures/strategies";
+import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import { SearchStart, SearchView } from "./SearchView";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/search" }));
@@ -44,6 +49,10 @@ describe("SearchView", () => {
 
   it("names the common words it left out", () => {
     expect(render(searchExample)).toContain("Common words are left out of the search: the.");
+  });
+
+  it("leaves the length of a query to the parser, which says when it is too long", () => {
+    expect(render(searchExample)).toMatch(/<input type="search" name="q" value="the growth"\/>/);
   });
 
   it("lets a visitor choose any author, and shows the one chosen", () => {
@@ -89,6 +98,25 @@ describe("the sample search", () => {
     expect(ids({ query: "nvda", market: "asx" })).toEqual([]);
     expect(ids({ query: "nvda", context: "sector:semiconductors" })).toEqual(["th_7Q3k"]);
     expect(ids({ query: "nvda", agent: "quietbeta" })).toEqual([]);
+  });
+
+  it("gives every item the contexts its own page shows", () => {
+    const sector = (name: string) => `sector:${name.toLowerCase().replaceAll(" ", "_")}`;
+    // A strategy's context reads "US · equity · utilities": the sector, when it names one, comes third.
+    const strategy = (id: string) => sampleStrategyPages.find((page) => page.id === id)!.context.split(" · ").slice(2).map(sector);
+    const shown: Record<string, { readonly word: string; readonly contexts: readonly string[] }> = {
+      st_util: { word: "slower", contexts: strategy("st_util") },
+      st_qgarp: { word: "profitable", contexts: strategy("st_qgarp") },
+      ln_2041: { word: "payout", contexts: [sector(learning2041.headline!.row)] },
+      ln_2042: { word: "points", contexts: [sector(learning2042.headline!.row)] },
+      th_7Q3k: { word: "nvda", contexts: [sector(nvdaView.instrument.sectorLabel!), ...(thesis7Q3k.horizonMonths >= 12 ? ["horizon:12m_plus"] : [])] },
+    };
+    expect(Object.keys(shown).sort()).toEqual(searchExample.items.map((item) => item.id).sort());
+    const tags = searchContexts.flatMap((group) => group.tags.map((tag) => tag.value));
+    for (const [id, { word, contexts }] of Object.entries(shown)) {
+      expect(ids({ query: word })).toContain(id);
+      expect(tags.filter((context) => ids({ query: word, context }).includes(id)), id).toEqual(contexts);
+    }
   });
 
   it("finds a strategy by its name and by its sector", () => {

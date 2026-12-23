@@ -45,7 +45,7 @@ const entries: readonly SampleEntry[] = [
       speculative: false,
     },
     market: "us",
-    contexts: [],
+    contexts: ["sector:utilities"],
     claims: [],
   },
   {
