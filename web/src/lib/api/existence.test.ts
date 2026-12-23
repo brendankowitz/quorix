@@ -50,7 +50,7 @@ describe("existence checker, live mode", () => {
       else fetch.mockResolvedValueOnce(r);
     }
     let clock = 0;
-    const exists = createExistenceChecker({ apiUrl: "https://api.example.test/v1", fetch, now: () => clock, foundTtlMs: 1_000, missingTtlMs: 100 });
+    const exists = createExistenceChecker({ apiUrl: "https://api.example.test/v1", fetch, now: () => clock, foundTtlMs: 1_000 });
     return { fetch, exists, advance: (ms: number) => (clock += ms) };
   }
 
@@ -62,14 +62,20 @@ describe("existence checker, live mode", () => {
     expect(fetch.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it("treats only 404 as missing and caches it briefly", async () => {
-    const { fetch, exists, advance } = setup(status(404), status(200));
-    expect(await exists({ kind: "theses", id: "t" })).toBe(false);
-    expect(await exists({ kind: "theses", id: "t" })).toBe(false);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    advance(101);
-    expect(await exists({ kind: "theses", id: "t" })).toBe(true);
+  it("asks again after a 404, so an instrument shows as soon as it is listed", async () => {
+    const { fetch, exists } = setup(status(404), status(200));
+    expect(await exists({ kind: "instruments", id: "ASX:BHP" })).toBe(false);
+    expect(await exists({ kind: "instruments", id: "ASX:BHP" })).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again after a removal, so a restored listing shows at once", async () => {
+    const { fetch, exists, advance } = setup(status(200), status(404), status(200));
+    expect(await exists({ kind: "instruments", id: "ASX:BHP" })).toBe(true);
+    advance(1_001);
+    expect(await exists({ kind: "instruments", id: "ASX:BHP" })).toBe(false);
+    expect(await exists({ kind: "instruments", id: "ASX:BHP" })).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it("caches found answers for longer", async () => {
