@@ -64,7 +64,7 @@ describe("EnforcementLedgerView", () => {
 
   it("says that appeal figures are not available, never zero", () => {
     const html = render({ items: [suspension], appeals: [{ weekOf: suspension.weekOf, step: "suspension", counts: null }], nextCursor: null });
-    expect(html).toContain("Suspension: figures not available, because there are more actions than one request reads, one of them cannot be read, or some were added after the week was first shown.");
+    expect(html).toContain("Suspension: figures not available, because there are more actions than one request reads, one of them cannot be read, some were added after the week was first shown, or the step is new to the platform.");
     expect(html).not.toContain("0 actions");
   });
 

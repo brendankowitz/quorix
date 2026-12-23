@@ -148,7 +148,7 @@ function label(names: Readonly<Record<string, string>>, code: string): string {
 
 function appealText(counts: EnforcementAppealCounts | null): string {
   if (counts === null) {
-    return "figures not available, because there are more actions than one request reads, one of them cannot be read, or some were added after the week was first shown.";
+    return "figures not available, because there are more actions than one request reads, one of them cannot be read, some were added after the week was first shown, or the step is new to the platform.";
   }
   const total = appealStates.reduce((sum, [state]) => sum + counts[state], 0);
   const parts = appealStates.filter(([state]) => counts[state] > 0).map(([state, words]) => `${counts[state]} ${words}`);
