@@ -26,6 +26,7 @@ export function ReportQueue({ apiOrigin }: { readonly apiOrigin: string }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [damaged, setDamaged] = useState(0);
 
   const load = useCallback(
     async (from: string | null): Promise<void> => {
@@ -34,6 +35,7 @@ export function ReportQueue({ apiOrigin }: { readonly apiOrigin: string }) {
         // A case can move between pages while the queue changes; show each once.
         setCases((shown) => (from === null || shown === null ? page.cases : [...shown, ...page.cases.filter((next) => !shown.some((c) => c.case_id === next.case_id))]));
         setCursor(page.next_cursor);
+        setDamaged((count) => (from === null ? 0 : count) + (page.unreadable ?? 0));
       } catch (error) {
         setProblem(describeFailure(error));
         setCases((shown) => shown ?? []);
@@ -82,6 +84,12 @@ export function ReportQueue({ apiOrigin }: { readonly apiOrigin: string }) {
         </p>
       )}
       {cases === null ? <p className={styles.note}>Reading the queue.</p> : null}
+      {damaged === 0 ? null : (
+        <p className={styles.note} data-damaged-reports>
+          {damaged} {damaged === 1 ? "report" : "reports"} cannot be shown because {damaged === 1 ? "its" : "their"} record is damaged. Nobody can decide {damaged === 1 ? "it" : "them"} until an operator repairs
+          the record.
+        </p>
+      )}
       {cases !== null && cases.length === 0 ? <p className={styles.note}>Nothing is waiting.</p> : null}
       {cases === null || cases.length === 0 ? null : (
         <ul className={own.cases}>

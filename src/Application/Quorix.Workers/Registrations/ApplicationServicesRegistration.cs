@@ -28,6 +28,9 @@ public static class ApplicationServicesRegistration
         builder.RegisterModule<ApplicationModule>();
         builder.RegisterInstance(TimeProvider.System).As<TimeProvider>().IfNotRegistered(typeof(TimeProvider));
         builder.RegisterType<ScopedMessageDispatcher>().AsSelf().SingleInstance();
+        // The catalog the API serves: whether a thesis's instrument is one a moderator removed is read against it
+        // (a catalog instrument is never removed), by the jobs that read nodes as readers see them.
+        builder.RegisterInstance(DefaultMarketCatalog.Create()).IfNotRegistered(typeof(MarketCatalog));
 
         WorkerOptions workers = configuration.GetSection(WorkerOptions.SectionName).Get<WorkerOptions>() ?? new WorkerOptions();
         if (workers.InstanceId is { } instance)

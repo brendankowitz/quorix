@@ -64,6 +64,7 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
         using HttpResponseMessage queue = await moderator.SendAsync(HttpMethod.Get, Queue);
         string queueText = await queue.Content.ReadAsStringAsync(Ct);
         JsonObject reportCase = JsonNode.Parse(queueText)!["cases"]!.AsArray().Select(c => c!.AsObject()).Single(c => (string)c["target"]! == thesis);
+        ((int)JsonNode.Parse(queueText)!["unreadable"]!).ShouldBe(0);
         object remove = new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "remove", reason_code = "injection_payload" };
         using HttpResponseMessage unknownAction = await moderator.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "ban", reason_code = "spam" });
         using HttpResponseMessage removed = await moderator.SendAsync(HttpMethod.Post, Decision, remove);

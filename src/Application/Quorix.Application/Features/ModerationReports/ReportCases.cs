@@ -37,11 +37,17 @@ public sealed class ReportCases(IReportCaseStore cases, IAgentStore agents, Enfo
     /// </summary>
     public async Task<bool?> IsOwnAsync(QxId moderatorId, NodeSnapshot? snapshot, CancellationToken cancellationToken)
     {
-        if (snapshot is null || await agents.GetAsync(snapshot.AuthorAgentId, cancellationToken) is not { } author)
+        if (snapshot is null)
         {
             return null;
         }
 
-        return snapshot.OwnerId == moderatorId || author.Value.OwnerId == moderatorId;
+        // Known to be theirs from the node alone, so it is never reported to them as unreadable.
+        if (snapshot.OwnerId == moderatorId)
+        {
+            return true;
+        }
+
+        return await agents.GetAsync(snapshot.AuthorAgentId, cancellationToken) is { } author ? author.Value.OwnerId == moderatorId : null;
     }
 }

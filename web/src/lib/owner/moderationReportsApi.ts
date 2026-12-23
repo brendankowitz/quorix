@@ -49,6 +49,8 @@ export interface ReportCase {
 export interface ReportCasePage {
   readonly cases: readonly ReportCase[];
   readonly next_cursor: string | null;
+  /** Cases of this page shown to no moderator because their record cannot be read. An older API does not send it. */
+  readonly unreadable?: number;
 }
 
 export type ModerationReportsApi = ReturnType<typeof createModerationReportsApi>;

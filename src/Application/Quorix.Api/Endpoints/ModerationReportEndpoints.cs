@@ -25,7 +25,7 @@ internal static class ModerationReportEndpoints
         Send.Async(
             mediator,
             new ListReportCases(HumanCaller.Moderator(context), limit ?? ListReportCases.MaxLimit, cursor),
-            page => new ReportCasePageResponse([.. page.Cases.Select(Response)], page.NextCursor),
+            page => new ReportCasePageResponse([.. page.Cases.Select(Response)], page.NextCursor, page.Unreadable),
             cancellationToken);
 
     private static Task<IResult> DecideAsync(ReportDecisionRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)

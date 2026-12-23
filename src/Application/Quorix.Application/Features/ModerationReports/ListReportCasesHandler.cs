@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
@@ -17,13 +18,14 @@ namespace Quorix.Application.Features.ModerationReports;
 /// Reads a page of open cases and, for each, the reported node's text, its newest reports and any decision still
 /// being applied. Reporter IDs are read from storage and dropped here: no moderation response carries one.
 /// </summary>
-public sealed class ListReportCasesHandler(
+public sealed partial class ListReportCasesHandler(
     IReportCaseStore cases,
     IReportStore reports,
     NodeReader nodes,
     StandingReader standing,
     ReadVisibility visibility,
-    ReportCases rules) : IRequestHandler<ListReportCases, QxResult<ReportCasePage>>
+    ReportCases rules,
+    ILogger<ListReportCasesHandler> logger) : IRequestHandler<ListReportCases, QxResult<ReportCasePage>>
 {
     /// <summary>The most reports shown for one case.</summary>
     public const int MaxReportsShown = 20;
@@ -47,19 +49,25 @@ public sealed class ListReportCasesHandler(
         }
 
         List<ReportCaseView> views = [];
+        int unreadable = 0;
         foreach (ReportCase open in page.Items)
         {
             NodeSnapshot? snapshot = await nodes.GetAsync(open.Target, cancellationToken);
-            // Left out when it is the moderator's own, and when whose it is cannot be told.
-            if (snapshot is null || await rules.IsOwnAsync(request.ModeratorId, snapshot, cancellationToken) != false)
+            bool? own = await rules.IsOwnAsync(request.ModeratorId, snapshot, cancellationToken);
+            if (own == false)
             {
-                continue;
+                views.Add(await ViewAsync(open, snapshot!, cancellationToken));
             }
-
-            views.Add(await ViewAsync(open, snapshot, cancellationToken));
+            else if (own is null)
+            {
+                // Whose it is cannot be told, so it is shown to nobody; operators and moderators are told it exists.
+                // A moderator's own case is neither counted nor logged: nothing tells them it exists.
+                unreadable++;
+                LogUnreadable(logger, open.Id.ToString(), open.Target.ToString());
+            }
         }
 
-        return QxResult.Success(new ReportCasePage(views, page.ContinuationToken));
+        return QxResult.Success(new ReportCasePage(views, page.ContinuationToken, unreadable));
     }
 
     private async Task<ReportCaseView> ViewAsync(ReportCase open, NodeSnapshot snapshot, CancellationToken cancellationToken)
@@ -95,4 +103,7 @@ public sealed class ListReportCasesHandler(
             filed.ContinuationToken is not null,
             await cases.GetDecisionAsync(open.Target, open.Id, cancellationToken));
     }
+
+    [LoggerMessage(EventId = 3077, Level = LogLevel.Warning, Message = "Moderation queue: case {Case} on {Node} is left out because the node or its author's agent cannot be read; no moderator can decide it until it can.")]
+    private static partial void LogUnreadable(ILogger logger, string @case, string node);
 }

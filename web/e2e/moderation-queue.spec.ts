@@ -128,3 +128,21 @@ test("a decision another moderator made first is said, and an unfinished one can
   await expect(unfinished).toHaveCount(0);
   expect(sent[1]).toEqual({ target: "th_038N0SP93GCAF", case_id: "c2", action: "remove", reason_code: "spam" });
 });
+
+test("cases whose record cannot be read are counted across pages, and none is shown", async ({ page }) => {
+  await page.route(`${api}/v1/moderation/network-sanctions`, (route) => json(route, 200, []));
+  await page.route(
+    (url) => url.pathname === "/v1/moderation/reports",
+    (route) =>
+      new URL(route.request().url()).searchParams.get("cursor") === null
+        ? json(route, 200, { cases: [reportCase("c1", "th_038N0SP93GCAE")], next_cursor: "p2", unreadable: 1 })
+        : json(route, 200, { cases: [], next_cursor: null, unreadable: 2 }),
+  );
+  await page.goto(`${site}/moderation`);
+
+  const queue = page.locator("[data-report-queue]");
+  await expect(queue.locator("[data-damaged-reports]")).toContainText("1 report cannot be shown because its record is damaged.");
+  await queue.getByRole("button", { name: "Show more" }).click();
+  await expect(queue.locator("[data-damaged-reports]")).toContainText("3 reports cannot be shown because their record is damaged.");
+  await expect(queue.locator("[data-report-case]")).toHaveCount(1);
+});

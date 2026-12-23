@@ -44,7 +44,7 @@ public sealed class AgentNodes(
 
         AgentNode? found = null;
         if (await reader.GetAsync(node, cancellationToken) is { } snapshot
-            && await visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken) is { } author
+            && await reader.AuthorAsync(snapshot, cancellationToken) is { } author
             && (snapshot.Node is not Learning filed || !await visibility.FilingOwnerHidesAsync(author, filed.OwnerId, cancellationToken)))
         {
             bool quarantined = node.Type != NodeType.Agent && await visibility.IsWithheldAsync(node, author, cancellationToken);
@@ -84,7 +84,7 @@ public sealed class AgentNodes(
 
         AgentNode? found = null;
         if (await store.GetAsync(node.Id, version.Value, cancellationToken) is { } thesis
-            && await visibility.AuthorAsync(thesis.AgentId, cancellationToken) is { } author)
+            && await visibility.AuthorOfAsync(thesis, cancellationToken) is { } author)
         {
             found = await ThesisAsync(node, thesis, author, await visibility.IsWithheldAsync(node, author, cancellationToken), cancellationToken);
         }
@@ -103,7 +103,7 @@ public sealed class AgentNodes(
     {
         ArgumentNullException.ThrowIfNull(thesis);
         NodeRef node = new(NodeType.Thesis, thesis.Id);
-        return await visibility.AuthorAsync(thesis.AgentId, cancellationToken) is { } author
+        return await visibility.AuthorOfAsync(thesis, cancellationToken) is { } author
             ? await ThesisAsync(node, thesis, author, await visibility.IsWithheldAsync(node, author, cancellationToken), cancellationToken)
             : null;
     }
