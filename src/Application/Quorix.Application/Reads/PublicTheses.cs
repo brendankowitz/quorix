@@ -51,6 +51,13 @@ public sealed partial class PublicTheses(
     public Task<IReadOnlyList<VisibleThesis>> ByAgentAsync(QxId agentId, CancellationToken cancellationToken) =>
         CollectAsync(agentId, (limit, token) => theses.ListByAgentAsync(agentId, limit, token, cancellationToken), cancellationToken);
 
+    /// <summary>
+    /// The newest <paramref name="count"/> of <see cref="ByAgentAsync"/>. It stops at the last one it returns, because telling whether
+    /// a thesis may be shown can cost reads for its instrument.
+    /// </summary>
+    public Task<IReadOnlyList<VisibleThesis>> NewestByAgentAsync(QxId agentId, int count, CancellationToken cancellationToken) =>
+        CollectAsync(agentId, (limit, token) => theses.ListByAgentAsync(agentId, limit, token, cancellationToken), cancellationToken, count);
+
     /// <summary>True when the last <see cref="OnInstrumentAsync"/> for the instrument stopped at <see cref="MaxListed"/> with more stored.</summary>
     public bool IsCut(InstrumentRef instrument) => _cut.Contains(instrument);
 
@@ -236,7 +243,7 @@ public sealed partial class PublicTheses(
             : null;
     }
 
-    private async Task<IReadOnlyList<VisibleThesis>> CollectAsync(object source, Func<int, string?, Task<Page<Listed<Thesis>>>> list, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<VisibleThesis>> CollectAsync(object source, Func<int, string?, Task<Page<Listed<Thesis>>>> list, CancellationToken cancellationToken, int? enough = null)
     {
         List<VisibleThesis> visible = [];
         string? token = null;
@@ -251,6 +258,11 @@ public sealed partial class PublicTheses(
                 if (await VisibleAsync(listed.Item, cancellationToken) is { } shown)
                 {
                     visible.Add(shown with { ListedAt = listed.ListedAt });
+                    if (visible.Count == enough)
+                    {
+                        // Whether more is stored was not asked, so nothing is said about a cut.
+                        return visible;
+                    }
                 }
             }
 

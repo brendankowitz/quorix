@@ -17,6 +17,7 @@ using Quorix.Application.Features.UpdateThesis;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Markets;
 using Quorix.Application.Results;
+using Quorix.Application.Views;
 using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -403,6 +404,64 @@ public sealed class InstrumentRemovalTests
         afterPriorArt.ShouldBe(1);
         host.Enforcement.Lists[world.Instrument].ShouldBe(2, "one read for each request, however many theses it shaped");
         listings.Gets.ShouldBe(2, "and one read of the listing for each request");
+    }
+
+    [Fact]
+    public async Task GivenThesesOnManyProposedInstruments_WhenTheAgentPageIsRead_ThenOnlyTheListedOnesAreLookedUp()
+    {
+        // Arrange
+        CountingInstruments? listings = null;
+        TestHost? built = null;
+        using TestHost host = new(b =>
+        {
+            b.RegisterType<MarketClaimDeadlines>().As<IClaimDeadlines>();
+            b.RegisterInstance(new MarketCatalog());
+            b.Register(_ => listings = new CountingInstruments(built!.Instruments)).As<IInstrumentStore>().SingleInstance();
+        });
+        built = host;
+        World world = await World.CreateAsync(host);
+        Thesis stored = (await host.Theses.GetAsync(world.Thesis.Id, null, Ct))!;
+        ProposedInstrument proposal = (await host.Instruments.GetAsync(Bhp, Ct))!;
+        for (int i = 0; i < 25; i++)
+        {
+            InstrumentRef instrument = InstrumentRef.Create("ASX", $"X{i:00}");
+            await host.Instruments.AddAsync(proposal with { Id = TestHost.NewId(), Ref = instrument }, Ct);
+            await host.Theses.PublishAsync(stored with { Id = TestHost.NewId(), Instrument = instrument }, ContentHash.Of("{}"u8), Ct);
+        }
+
+        listings!.Gets = 0;
+
+        // Act
+        QxResult<AgentView> page = await host.SendAsync(new GetAgentView((await host.Agents.GetAsync(world.Author, Ct))!.Value.Handle.Value));
+
+        // Assert
+        page.Value.RecentTheses.Count.ShouldBe(GetAgentViewHandler.RecentTheses);
+        listings.Gets.ShouldBe(GetAgentViewHandler.RecentTheses, "a listing is read only for a thesis the page shows");
+    }
+
+    [Fact]
+    public async Task GivenAProposerMovedToAnotherOwner_WhenTheNewOwnerAppeals_ThenTheOwnerItWasFiledUnderCannotDecide()
+    {
+        // Arrange
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        QxId removal = (await world.RemoveAsync()).RemovalId!.Value;
+        (_, QxId newOwner) = await host.SeedAgentAsync();
+        Versioned<Agent> proposer = (await host.Agents.GetAsync(world.Proposer, Ct))!;
+        await host.Agents.UpdateAsync(proposer.Value with { OwnerId = newOwner }, proposer.Version, Ct);
+
+        // Act
+        QxResult<EnforcementAction> appealed = await host.SendAsync(new RequestAppeal(newOwner, world.Instrument, removal));
+        QxResult<EnforcementAction> former = await host.SendAsync(new DecideAppeal(world.ProposerOwner, world.Instrument, removal, Overturn: true));
+        QxResult<EnforcementAction> current = await host.SendAsync(new DecideAppeal(newOwner, world.Instrument, removal, Overturn: true));
+        QxResult<EnforcementAction> independent = await host.SendAsync(new DecideAppeal(TestHost.NewId(), world.Instrument, removal, Overturn: true));
+
+        // Assert
+        newOwner.ShouldNotBe(world.ProposerOwner);
+        appealed.IsSuccess.ShouldBeTrue(appealed.Error?.ToString());
+        former.Error!.Code.ShouldBe(QxErrorCodes.Forbidden, "the listing was filed under their account");
+        current.Error!.Code.ShouldBe(QxErrorCodes.Forbidden);
+        independent.IsSuccess.ShouldBeTrue(independent.Error?.ToString());
     }
 
     [Fact]

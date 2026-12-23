@@ -47,12 +47,6 @@ public sealed class ProposeInstrumentHandler(
 
         // Read first, so a repeat leaves no trace; the insert decides when two arrive at once.
         ProposedInstrument? winner = await visibility.ProposalAsync(proposed.Ref, cancellationToken);
-        if (winner is not null && await visibility.IsRemovedAsync(winner.Node, cancellationToken))
-        {
-            // Not the answer for an unlisted symbol, which invites this very call; and the listing is not returned.
-            return QxResult.Failure<InstrumentListed>(QxError.Conflict(InstrumentDirectory.Removed));
-        }
-
         if (winner is null)
         {
             if (await quota.ChargeAsync(request.AgentId, QuotaKind.Instruments, cancellationToken) is { } refusal)
@@ -74,7 +68,11 @@ public sealed class ProposeInstrumentHandler(
             }
         }
 
-        return QxResult.Success(new InstrumentListed(winner.Instrument, winner.Node, Created: false, verification));
+        // Asked of the listing that is returned, whether it was read first or won the insert.
+        return await visibility.IsRemovedAsync(winner.Node, cancellationToken)
+            // Not the answer for an unlisted symbol, which invites this very call; and the listing is not returned.
+            ? QxResult.Failure<InstrumentListed>(QxError.Conflict(InstrumentDirectory.Removed))
+            : QxResult.Success(new InstrumentListed(winner.Instrument, winner.Node, Created: false, verification));
 
         async Task<WriteOutcome> AddAsync(CancellationToken ct)
         {

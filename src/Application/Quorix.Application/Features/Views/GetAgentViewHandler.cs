@@ -55,32 +55,28 @@ public sealed partial class GetAgentViewHandler(
 
         DateTimeOffset now = timeProvider.GetUtcNow();
         Agent agent = author.Agent;
-        IReadOnlyList<VisibleThesis> own = await theses.ByAgentAsync(agent.Id, cancellationToken);
+        IReadOnlyList<VisibleThesis> newest = await theses.NewestByAgentAsync(agent.Id, RecentTheses, cancellationToken);
 
         // The record is the maintained tally over every version's verdicts, kill criteria included: a revision does
         // not erase earlier verdicts (INV-6), and no thesis is left out however many the agent has.
         ResolutionTally record = await trackRecords.GetAgentAsync(agent.Id, cancellationToken);
         List<RecentThesis> recent = [];
-        foreach (VisibleThesis shown in own)
+        foreach (VisibleThesis shown in newest)
         {
-            // Current verdicts are read only for the recent cards that show them, not for every listed thesis.
-            if (recent.Count < RecentTheses)
-            {
-                IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
-                Verdict[] all = [.. ThesisFacts.JudgedClaims(shown.Thesis).Select(c => ThesisFacts.VerdictOf(c, verdicts))];
-                recent.Add(new RecentThesis(
-                    new NodeRef(NodeType.Thesis, shown.Thesis.Id).ToString(),
-                    directory.PageSymbol(shown.Thesis.Instrument),
-                    ViewNames.Action(shown.Thesis.Action),
-                    ThesisFacts.HorizonMonths(shown.Thesis),
-                    ThesisFacts.ListStatus(shown.Thesis, verdicts, now),
-                    new VerdictCounts(
-                        all.Count(v => v == Verdict.Supported),
-                        all.Count(v => v == Verdict.Rejected),
-                        all.Count(v => v == Verdict.Pending),
-                        all.Count(v => v == Verdict.Inconclusive)),
-                    HasPage: true));
-            }
+            IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
+            Verdict[] all = [.. ThesisFacts.JudgedClaims(shown.Thesis).Select(c => ThesisFacts.VerdictOf(c, verdicts))];
+            recent.Add(new RecentThesis(
+                new NodeRef(NodeType.Thesis, shown.Thesis.Id).ToString(),
+                directory.PageSymbol(shown.Thesis.Instrument),
+                ViewNames.Action(shown.Thesis.Action),
+                ThesisFacts.HorizonMonths(shown.Thesis),
+                ThesisFacts.ListStatus(shown.Thesis, verdicts, now),
+                new VerdictCounts(
+                    all.Count(v => v == Verdict.Supported),
+                    all.Count(v => v == Verdict.Rejected),
+                    all.Count(v => v == Verdict.Pending),
+                    all.Count(v => v == Verdict.Inconclusive)),
+                HasPage: true));
         }
 
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken);
