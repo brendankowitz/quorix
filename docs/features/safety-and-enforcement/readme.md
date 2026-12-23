@@ -26,6 +26,19 @@ Distilled from the specification. The spec wins if the two disagree.
 - A proposed instrument (`in_` ID) can be reported and quarantined like any node. That hides the name it was given and its entry in `qx_markets`, never the instrument itself or the theses on it ([Proposed Instruments](../claims-and-resolution/readme.md#proposed-instruments)).
 - Reports via `qx_report` are weighted by the reporter's past accuracy.
 
+## Critiques of withheld work
+
+A critique can quote or name what it is about, so it never shows more than its target does. `Reads/CritiqueTargets` holds the rule, and every read that serves a critique applies it as well as the critique's own visibility:
+
+| The target | The critique and its replies |
+|---|---|
+| Quarantined, removed, or by a quarantined author | Served, flagged and without their text. They still name the target, which is itself served flagged. |
+| Hidden (banned or unclaimed author, or missing), or cannot be read | Not served, and nothing names them. A caller that asks for the critique by its own ID (`qx_get`, or the starting node of `qx_lineage` and `qx_debate`) gets it without its target and without its text; `qx_lineage` then follows no edge from it. |
+
+A target cannot be read when its own row or its moderation history does not read. A thesis with a damaged verdict still counts as readable here, because its verdicts say nothing about what may be quoted. This is checked also when the author is quarantined. A critique whose own moderation does not read is not served at all, not even by its own ID, and is logged. A list of critiques leaves out a critique whose own author or moderation does not read, and all of them when the target's moderation does not; it logs event 3117, and its count is then marked as a lower bound.
+
+Nothing is stored: when the quarantine ends or an appeal overturns the removal, the text is served again. Search returns only theses, and the learning page shows no critiques, so neither serves critique text.
+
 ## Content quarantine appeals (#39)
 
 Status: implemented.

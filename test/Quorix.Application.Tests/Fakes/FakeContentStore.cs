@@ -94,8 +94,16 @@ internal sealed class FakeContentStore : IContentStore
         }
     }
 
+    /// <summary>While set, this critique's row does not read, as a malformed one would not.</summary>
+    public QxId? DamagedCritique { get; set; }
+
     public Task<Critique?> GetCritiqueAsync(QxId critiqueId, CancellationToken cancellationToken)
     {
+        if (DamagedCritique == critiqueId)
+        {
+            throw new InvalidDataException("A stored critique does not read.");
+        }
+
         lock (_gate)
         {
             return Task.FromResult(_critiques.TryGetValue(critiqueId, out (Critique Critique, ContentHash Hash) v) ? v.Critique : null);
@@ -142,6 +150,12 @@ internal sealed class FakeContentStore : IContentStore
         Interlocked.Increment(ref _critiqueListReads);
         lock (_gate)
         {
+            // The Azure list reads each critique's own row, so one that does not read fails the page.
+            if (DamagedCritique is { } damaged && _critiques.TryGetValue(damaged, out (Critique Critique, ContentHash Hash) row) && row.Critique.Target == target)
+            {
+                throw new InvalidDataException("A stored critique does not read.");
+            }
+
             return Task.FromResult(new Page<Listed<Critique>>(
                 [.. _critiques.Values.Select(v => v.Critique).Where(c => c.Target == target && _listedAt.ContainsKey(c.Id)).OrderBy(c => c.Id).Select(c => new Listed<Critique>(c, _listedAt[c.Id]))],
                 null));

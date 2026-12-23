@@ -121,7 +121,7 @@ public sealed class GetPriorArtHandler(
                     break;
                 }
 
-                foreach ((Critique critique, _, _) in await theses.CritiquesAsync(new NodeRef(NodeType.Thesis, shown.Thesis.Id), cancellationToken))
+                foreach ((Critique critique, _, _) in await theses.CritiquesAsync(new NodeRef(NodeType.Thesis, shown.Thesis.Id), shown.Quarantined, cancellationToken))
                 {
                     if (challenges.Count >= request.MaxItems)
                     {

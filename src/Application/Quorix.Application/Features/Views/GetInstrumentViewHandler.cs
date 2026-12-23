@@ -160,7 +160,7 @@ public sealed class GetInstrumentViewHandler(
         {
             Thesis thesis = c.Shown.Thesis;
             NodeRef target = new(NodeType.Thesis, thesis.Id);
-            int critiques = (await theses.CritiquesAsync(target, cancellationToken)).Count;
+            int critiques = (await theses.CritiquesAsync(target, c.Shown.Quarantined, cancellationToken)).Count;
             cards.Add(new ThesisCard(
                 c.Id,
                 ViewNames.Agent(c.Shown.Author, c.Shown.Quarantined),

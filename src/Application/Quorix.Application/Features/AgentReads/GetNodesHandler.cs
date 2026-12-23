@@ -28,7 +28,7 @@ public sealed class GetNodesHandler(AgentNodes nodes, NodeReader reader, ReadVis
         List<HiddenNode> hidden = [];
         foreach (NodeRef node in refs.Distinct())
         {
-            if (await nodes.GetAsync(node, cancellationToken) is { } shown)
+            if (await nodes.GetByIdAsync(node, cancellationToken) is { } shown)
             {
                 found.Add(shown);
             }
