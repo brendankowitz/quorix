@@ -42,6 +42,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
     IContentStore content,
     ILearningStore learnings,
     IAttestationStore attestations,
+    AttestationLedger ledger,
     IInstrumentStore instruments,
     Projector projector,
     LearningStateService learningStates,
@@ -181,12 +182,17 @@ public sealed partial class ReplayAcceptedWriteHandler(
         };
     }
 
-    // An attestation is stored with its counts in one transaction and listed before it, so only the log append can be missing.
+    // An attestation is stored with its counts in one transaction and listed before it, so only two steps can be missing: the
+    // second decision on a first report, which the commit runs too, and the log append.
     private async Task<StoredNode?> LoadAttestationAsync(QxId claimId, AcceptedAttestation attestation, CancellationToken cancellationToken)
     {
         AttestationRecord? history = await attestations.GetAsync(claimId, attestation.AgentId, cancellationToken);
         return history is not null && AttestationEntries.StoredHash(history, attestation.Entry) is { } hash
-            ? new StoredNode(attestation.AgentId, hash, _ => Task.FromResult(WriteOutcome.AlreadyExists), _ => Task.CompletedTask)
+            ? new StoredNode(
+                attestation.AgentId,
+                hash,
+                _ => Task.FromResult(WriteOutcome.AlreadyExists),
+                ct => attestation.Entry == AcceptedAttestation.ReportEntry ? ledger.SettleAsync(claimId, attestation.AgentId, ct) : Task.CompletedTask)
             : null;
     }
 

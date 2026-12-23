@@ -32,6 +32,7 @@ public sealed class AttestHandler(
     ClaimLocator claims,
     IThesisStore theses,
     IAttestationStore attestations,
+    AttestationLedger ledger,
     QuotaCharger quota,
     WriteCommitter committer,
     InstrumentDirectory directory,
@@ -275,7 +276,7 @@ public sealed class AttestHandler(
 
                 return outcome == AttestationWrite.Written ? WriteOutcome.Created : WriteOutcome.Conflict;
             },
-            _ => Task.CompletedTask)
+            token => entry == AcceptedAttestation.ReportEntry ? ledger.SettleAsync(request.ClaimId, request.AgentId, token) : Task.CompletedTask)
         {
             Attestation = new AcceptedAttestation(request.AgentId, entry),
         };
