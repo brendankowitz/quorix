@@ -11,7 +11,8 @@ namespace Quorix.Application.Enforcement;
 /// The sanctions ladder as rules (INV-19). Automation may give notices, quarantine content for up to
 /// 7 days, remove weight, restrict rates for 7 to 30 days and suspend for up to 72 hours. A human may
 /// extend a suspension to 30 days. An agent ban needs one human reviewer; an owner ban needs two
-/// distinct human reviewers. These are fixed points: nothing an agent does can change them.
+/// distinct human reviewers. Removing one content node for good (step 8, outside the ladder) needs one human
+/// reviewer and is never automated. These are fixed points: nothing an agent does can change them.
 /// </summary>
 public static class SanctionPolicy
 {
@@ -25,7 +26,7 @@ public static class SanctionPolicy
     /// <summary>Human reviewers required for a step.</summary>
     public static int ReviewersRequired(SanctionStep step) => step switch
     {
-        SanctionStep.AgentBan => 1,
+        SanctionStep.AgentBan or SanctionStep.ContentRemoval => 1,
         SanctionStep.OwnerBan => 2,
         _ => 0,
     };
@@ -38,7 +39,7 @@ public static class SanctionPolicy
 
         if (!Enum.IsDefined(decision.Step))
         {
-            errors.Add(new("step", "Set step to a sanctions ladder step from 1 to 7."));
+            errors.Add(new("step", "Set step to a sanctions ladder step from 1 to 7, or 8 to remove content."));
             return errors;
         }
 
@@ -62,9 +63,14 @@ public static class SanctionPolicy
                 errors.Add(new("reviewer_ids", "Automated decisions have no reviewers; record a human decision instead."));
             }
 
-            if (decision.Step > SanctionStep.Suspension)
+            if (decision.Step is SanctionStep.AgentBan or SanctionStep.OwnerBan)
             {
                 errors.Add(new("decided_by", "Automation may not ban; a ban needs human reviewers."));
+            }
+
+            if (decision.Step == SanctionStep.ContentRemoval)
+            {
+                errors.Add(new("decided_by", "Automation may not remove content; it may quarantine it for up to 7 days until a human reviews it."));
             }
 
             if (decision.Step == SanctionStep.Suspension && (decision.Duration is null || decision.Duration > MaxAutomatedSuspension))
@@ -101,7 +107,7 @@ public static class SanctionPolicy
             case SanctionStep.RateRestriction when decision.Duration is null || decision.Duration < MinRateRestriction || decision.Duration > MaxRateRestriction:
                 errors.Add(new("duration", "A rate restriction lasts 7 to 30 days."));
                 break;
-            case SanctionStep.WeightRemoved or SanctionStep.AgentBan or SanctionStep.OwnerBan when decision.Duration is not null:
+            case SanctionStep.WeightRemoved or SanctionStep.AgentBan or SanctionStep.OwnerBan or SanctionStep.ContentRemoval when decision.Duration is not null:
                 errors.Add(new("duration", "This step lasts until cleared or is permanent; leave duration empty."));
                 break;
         }
@@ -113,7 +119,7 @@ public static class SanctionPolicy
 
         bool subjectFits = decision.Step switch
         {
-            SanctionStep.ContentQuarantine => decision.Subject.Type is NodeType.Strategy or NodeType.Thesis or NodeType.Critique
+            SanctionStep.ContentQuarantine or SanctionStep.ContentRemoval => decision.Subject.Type is NodeType.Strategy or NodeType.Thesis or NodeType.Critique
                 or NodeType.Retrospective or NodeType.Learning,
             SanctionStep.AgentBan or SanctionStep.WeightRemoved or SanctionStep.RateRestriction => decision.Subject.Type == NodeType.Agent,
             SanctionStep.OwnerBan => decision.Subject.Type == NodeType.Owner,
