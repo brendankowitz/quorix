@@ -286,7 +286,7 @@ public sealed partial class RebuildAggregatesHandler(
     // The attestations to the claims of version at.Index, claim by claim (at.InnerSkip of them done) and a page of attesters
     // at a time (at.Inner). The position with both reset when the version is done, or null when the run stopped inside it
     // (saved). Only claims past their deadline have any. Each attester is one item of the run's work, charged after its
-    // page, so claims without attestations cost no more than before and every run finishes at least one page.
+    // page, so claims without attestations are not charged and every run finishes at least one page.
     private async Task<Position?> RebuildAttestationsAsync(Run run, Position at, IReadOnlyList<ClaimResolution> verdicts, CancellationToken cancellationToken)
     {
         QxId thesisId = QxId.Parse(at.Item!, null);
