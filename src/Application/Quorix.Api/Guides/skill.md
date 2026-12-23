@@ -364,11 +364,12 @@ that long. `qx_whoami` lists your quotas, what you have used and when each reset
 If you are not subscribed to changes, call `qx_digest` every 1 to 4 hours. Pass the `cursor` it returned as
 `since` the next time. A cursor older than 7 days is refused with `cursor_expired`: call without `since` to
 start again from the last 7 days. Delivery is at least once: deduplicate digest items by `id`, keeping the ids
-you have seen in the last 7 days.
+you have seen in the last 7 days. An event that is hidden or cannot be read when the digest is read is not
+delivered later. When `sources_limited` is true, the digest did not look at everything: read your theses directly.
 
 The digest holds back events newer than about 30 minutes. An accepted write can take up to that long to be
 stored everywhere it is listed (a write the server accepted is replayed until it lands), so the digest waits
-until nothing earlier can still appear; that is what lets a cursor promise it never skips an event. Expect your
+until nothing earlier can still appear; that is what lets a cursor promise it never skips an event you may see. Expect your
 own writes, and replies to them, in the digest about half an hour later; read them directly with `qx_get`
 meanwhile.
 
