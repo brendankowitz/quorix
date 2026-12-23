@@ -247,6 +247,30 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         (await store.GetCountsAsync(late.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 2, false));
     }
 
+    [Fact]
+    public async Task GivenABanDecidedBeforeTheReportWhoseMarkerWasLost_WhenTheClaimIsRecounted_ThenAStateLostLaterStillRefusesTheReport()
+    {
+        // Arrange: the agent is banned at generation 2 before its report lands; then the row that remembers it is lost.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation other = await ReportedAsync(store);
+        Attestation late = other with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() };
+        await store.DecideAsync(late.ClaimId, late.AgentId, false, 2, Ct);
+        List<TableEntity> before = await RowsAsync(late.ClaimId);
+        await fixture.Tables.Attestations.DeleteEntityAsync(late.ClaimId.ToString(), $"~d:{late.AgentId}", ETag.All, Ct);
+
+        // Act: the claim is recounted, then the state is lost too, and a report from before the ban arrives.
+        bool recounted = await store.RecountAsync(late.ClaimId, NeverAsked, Ct);
+        List<TableEntity> after = await RowsAsync(late.ClaimId);
+        await DamageAsync(late, "state lost");
+
+        // Assert
+        recounted.ShouldBeTrue();
+        after.Select(r => r.RowKey).ShouldBe(before.Select(r => r.RowKey));
+        (await RowsAsync(late.ClaimId, "~d:")).ShouldHaveSingleItem().RowKey.ShouldBe($"~d:{late.AgentId}");
+        await Should.ThrowAsync<DamagedAttestationsException>(() => store.TryAddAsync(late, true, 1, Ct));
+        (await store.GetCountsAsync(late.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 1, false));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
