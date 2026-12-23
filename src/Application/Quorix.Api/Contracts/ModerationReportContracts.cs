@@ -34,7 +34,8 @@ public sealed record ReportDecisionResponse(string CaseId, string Target, string
 /// <c>withheld</c> is true while readers are not shown the node's text. <c>content</c> is the latest version's wording
 /// (<c>content_version</c>; null for an unversioned node) and <c>earlier_versions</c> that of each earlier version a
 /// shown report names, newest first. <c>reports</c> are the newest 20, newest first; <c>reports_linked</c> is false for
-/// a case an earlier build opened, until the rebuild job has linked its reports. <c>decision</c> is set only while a
+/// a case an earlier build opened, until the rebuild job has linked its reports: its <c>revision</c> is 0 and it
+/// cannot be decided. <c>decision</c> is set only while a
 /// recorded decision is still being applied: send it again to finish it. <c>also_hides</c> is set only for a reported instrument.
 /// </summary>
 public sealed record ReportCaseResponse(

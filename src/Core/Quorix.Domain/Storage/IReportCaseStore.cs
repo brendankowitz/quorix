@@ -48,6 +48,9 @@ public interface IReportCaseStore
     /// <exception cref="InvalidOperationException">The row kept changing; the case is still open and the decision can be sent again.</exception>
     Task CloseAsync(ReportDecision decision, CancellationToken cancellationToken);
 
-    /// <summary>Marks the open case of a target as linked (<see cref="ReportCase.Linked"/>). True when the row changed.</summary>
-    Task<bool> MarkLinkedAsync(NodeRef target, CancellationToken cancellationToken);
+    /// <summary>
+    /// Stores <paramref name="replacement"/> as its target's open case when that case is still <paramref name="read"/> (null:
+    /// when the target has none). One conditional write. False when it changed: nothing was written.
+    /// </summary>
+    Task<bool> TryReplaceOpenAsync(ReportCase? read, ReportCase replacement, CancellationToken cancellationToken);
 }

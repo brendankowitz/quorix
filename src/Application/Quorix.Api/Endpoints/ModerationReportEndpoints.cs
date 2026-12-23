@@ -63,7 +63,7 @@ internal static class ModerationReportEndpoints
         view.Case.Id.ToString(),
         view.Case.Target.ToString(),
         view.Case.OpenedAt,
-        view.Case.Reports,
+        view.ReportsLinked ? view.Case.Reports : 0,
         new ReportedAuthorDto(view.Author.Agent, view.Author.Handle, view.Author.Tier),
         view.Withheld,
         [.. view.Content.Select(Text)],

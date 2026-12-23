@@ -258,7 +258,7 @@ export function ReportCaseCard({
           </li>
         ))}
       </ul>
-      {reportCase.reports_linked ? null : <p className={own.meta}>Earlier reports on this item may be missing from this list until an operator has run the report case rebuild.</p>}
+      {reportCase.reports_linked ? null : <p className={own.meta}>Earlier reports on this item may be missing from this list, so it cannot be decided until an operator has run the report case rebuild.</p>}
 
       {hides === null ? null : (
         <p className={own.meta}>
@@ -279,7 +279,7 @@ export function ReportCaseCard({
             </button>
           </p>
         </>
-      ) : (
+      ) : !reportCase.reports_linked ? null : (
         <form className={styles.form} onSubmit={(event) => event.preventDefault()}>
           <label className={styles.field}>
             <span>Reason code, sent to the author (lower-case letters, digits and underscores, such as injection_payload)</span>

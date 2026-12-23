@@ -51,7 +51,7 @@ public sealed record CaseReading(CaseAccess Access, string? Failure, CaseFile? F
 /// </summary>
 /// <remarks>
 /// <para>Own: content filed under the moderator's account in the latest version, in version 1, in any version a
-/// report of the case names, or in the newest versions, up to <see cref="MaxVersionReads"/> version reads; or the
+/// report of the case names or a decision judged, or in the newest versions, up to <see cref="MaxVersionReads"/> version reads; or the
 /// moderator's account owns the author now. Ownership known to be the moderator's is answered first, so nothing
 /// (a count, a log line, a different refusal) tells them the case exists.</para>
 /// <para>Unreadable: the node, a version that was looked at, the author's agent row, an attached report's row or
@@ -67,14 +67,17 @@ public sealed class ReportCaseReader(
     IReportStore reports,
     ReadVisibility visibility)
 {
-    /// <summary>The most versions of one node that are read to tell whose it is, the latest included. Versions named by the case's reports are always read, so one more can be.</summary>
-    public const int MaxVersionReads = 20;
+    /// <summary>
+    /// The most versions of one node that are read to tell whose it is. Every version that must be checked always fits:
+    /// the latest, version 1, the one a recorded decision judged, and one for each report a case keeps.
+    /// </summary>
+    public const int MaxVersionReads = ReportCase.MaxAttached + 3;
 
     /// <summary>True when <paramref name="exception"/> is a failure of the stored record itself, not of storage or the request.</summary>
     public static bool IsRecordFailure(Exception exception, CancellationToken cancellationToken) => JobFailures.IsItemFailure(exception, cancellationToken);
 
-    /// <summary>Reads <paramref name="target"/> for <paramref name="moderatorId"/>; <paramref name="open"/> is its open case when its reports are wanted.</summary>
-    public async Task<CaseReading> ReadAsync(QxId moderatorId, NodeRef target, ReportCase? open, CancellationToken cancellationToken)
+    /// <summary>Reads <paramref name="target"/> for <paramref name="moderatorId"/>; <paramref name="open"/> is its open case when its reports are wanted, <paramref name="judged"/> the version a recorded decision is about.</summary>
+    public async Task<CaseReading> ReadAsync(QxId moderatorId, NodeRef target, ReportCase? open, int? judged, CancellationToken cancellationToken)
     {
         try
         {
@@ -114,19 +117,29 @@ public sealed class ReportCaseReader(
 
             int? latest = VersionOf(snapshot.Node);
             Dictionary<int, object> versions = [];
-            foreach (int version in VersionsToCheck(latest, attached))
+            foreach (int version in VersionsToCheck(latest, judged, attached))
             {
-                if (await VersionAsync(target, version, cancellationToken) is not { } earlier)
+                // One that fails must not hide that another is the moderator's own: all are looked at first.
+                (QxId? OwnerId, object Node)? earlier = null;
+                try
                 {
-                    return CaseReading.Unreadable("VersionNotStored");
+                    earlier = await VersionAsync(target, version, cancellationToken);
+                    failure ??= earlier is null ? "VersionNotStored" : null;
+                }
+                catch (Exception exception) when (IsRecordFailure(exception, cancellationToken))
+                {
+                    failure ??= exception.GetType().Name;
                 }
 
-                if (earlier.OwnerId == moderatorId)
+                if (earlier is { } read)
                 {
-                    return CaseReading.Own;
-                }
+                    if (read.OwnerId == moderatorId)
+                    {
+                        return CaseReading.Own;
+                    }
 
-                versions[version] = earlier.Node;
+                    versions[version] = read.Node;
+                }
             }
 
             if (failure is not null)
@@ -165,8 +178,9 @@ public sealed class ReportCaseReader(
         return [.. open.Attached.Select((a, index) => new AttachedRead(a, open.NumberOf(index), stored[index]))];
     }
 
-    // Earlier versions only: the latest is the snapshot. Named versions first (all of them), then version 1, then the newest.
-    private static List<int> VersionsToCheck(int? latest, IReadOnlyList<AttachedRead> attached)
+    // Earlier versions only: the latest is the snapshot. The judged one and version 1 first, then those the reports
+    // name, then the newest while there is room.
+    private static List<int> VersionsToCheck(int? latest, int? judged, IReadOnlyList<AttachedRead> attached)
     {
         List<int> order = [];
         if (latest is not { } last || last <= 1)
@@ -174,20 +188,11 @@ public sealed class ReportCaseReader(
             return order;
         }
 
-        order.AddRange(attached.Select(a => a.Report?.TargetVersion).OfType<int>().Where(v => v >= 1 && v < last).Distinct().OrderDescending());
-        foreach (int candidate in Enumerable.Range(1, 1).Concat(Enumerable.Range(1, last - 1).Reverse()))
-        {
-            if (order.Count >= MaxVersionReads - 1)
-            {
-                break;
-            }
-
-            if (!order.Contains(candidate))
-            {
-                order.Add(candidate);
-            }
-        }
-
+        IEnumerable<int> candidates = new[] { judged, 1 }
+            .Concat(attached.Select(a => a.Report?.TargetVersion).OrderDescending())
+            .OfType<int>()
+            .Concat(Enumerable.Range(1, last - 1).Reverse());
+        order.AddRange(candidates.Where(v => v >= 1 && v < last).Distinct().Take(MaxVersionReads - 1));
         return order;
     }
 

@@ -31,7 +31,7 @@ public sealed record ReportCase(QxId Id, NodeRef Target, DateTimeOffset OpenedAt
 
     /// <summary>
     /// False for a case an earlier build opened without linking its reports: reports stored before the first
-    /// attachment are not in <see cref="Attached"/> until the rebuild job has linked them.
+    /// attachment are not in <see cref="Attached"/> until the rebuild job has linked them. Nobody decides it until then.
     /// </summary>
     public bool Linked { get; init; } = true;
 
@@ -52,6 +52,22 @@ public sealed record ReportCase(QxId Id, NodeRef Target, DateTimeOffset OpenedAt
 
         ImmutableArray<AttachedReport> kept = Attached.Add(new AttachedReport(reportId, attachedAt));
         return this with { Reports = Reports + 1, Attached = kept.Length > MaxAttached ? kept.RemoveRange(0, kept.Length - MaxAttached) : kept };
+    }
+
+    /// <summary>
+    /// This case linked to every report stored for its target: the reports are counted, numbered in the order they came
+    /// and the newest kept. An attached report that is not stored (yet) stays attached. Only for a case that is not
+    /// linked: the numbers change, which is safe because no moderator can have read one.
+    /// </summary>
+    public ReportCase Link(IEnumerable<AttachedReport> stored)
+    {
+        if (Linked)
+        {
+            throw new InvalidOperationException("The case is linked already; its reports keep their numbers.");
+        }
+
+        AttachedReport[] all = [.. Attached.Concat(stored).DistinctBy(a => a.Id).OrderBy(a => a.AttachedAt).ThenBy(a => a.Id.ToString(), StringComparer.Ordinal)];
+        return this with { Reports = Math.Max(Reports, all.Length), Attached = [.. all.TakeLast(MaxAttached)], Linked = true };
     }
 
     /// <summary>

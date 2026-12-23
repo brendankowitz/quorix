@@ -133,18 +133,85 @@ public sealed class ReportCasesTests
         (await host.ReportCases.GetOpenAsync(thesis, Ct)).ShouldNotBeNull().Id.ShouldBe(late.Id);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenMoreReportsThanACaseKeeps_WhenTheRebuildRuns_ThenAllAreCountedBeforeAnyoneCanDecide(bool earlierBuildOpenedIt)
+    {
+        // Arrange: 560 reports, more than one run looks at.
+        using TestHost host = Host();
+        (_, QxId reporter, NodeRef thesis) = await SeedAsync(host);
+        List<ContentReport> filed = [];
+        for (int i = 0; i < 560; i++)
+        {
+            filed.Add(new ContentReport(TestHost.NewId(), thesis, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()));
+            await host.Reports.AddAsync(filed[^1], Ct);
+            host.Time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        if (earlierBuildOpenedIt)
+        {
+            host.ReportCases.OpenUnlinked(thesis, filed[0].Id, filed[0].FiledAt);
+        }
+
+        // Act
+        JobRun first = (await host.SendAsync(new RebuildReportCases())).Value;
+        ReportCase between = (await host.ReportCases.GetOpenAsync(thesis, Ct))!;
+        QxResult<ReportDecision> tooEarly = await host.SendAsync(new DecideReportCase(TestHost.NewId(), thesis, between.Id, between.Reports, ReportOutcome.Dismissed, null));
+        JobRun second = (await host.SendAsync(new RebuildReportCases())).Value;
+        ReportCase linked = (await host.ReportCases.GetOpenAsync(thesis, Ct))!;
+        await host.SendAsync(new RebuildReportCases());
+        await host.SendAsync(new RebuildReportCases());
+
+        // Assert
+        (first.Finished, between.Linked, second.Finished).ShouldBe((false, false, true));
+        tooEarly.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        (await host.ReportCases.GetDecisionAsync(thesis, between.Id, Ct)).ShouldBeNull();
+        (linked.Id, linked.Linked, linked.Reports).ShouldBe((between.Id, true, 560));
+        linked.Attached.Select(a => a.Id).ShouldBe(filed.TakeLast(ReportCase.MaxAttached).Select(r => r.Id));
+        (await host.ReportCases.GetOpenAsync(thesis, Ct)).ShouldBe(linked, "a rerun changes nothing");
+    }
+
+    [Fact]
+    public async Task GivenAReportAttachedWhileACaseIsLinked_WhenTheRebuildWrites_ThenThatReportIsKept()
+    {
+        // Arrange: the second write is the link; just before it, a new report is attached and not yet stored.
+        HookedCaseStore store = new();
+        using TestHost host = Host(store);
+        (_, QxId reporter, NodeRef thesis) = await SeedAsync(host);
+        ContentReport stored = new(TestHost.NewId(), thesis, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow());
+        await host.Reports.AddAsync(stored, Ct);
+        QxId late = TestHost.NewId();
+        int writes = 0;
+        store.OnOpen = async () =>
+        {
+            if (++writes == 2)
+            {
+                await store.Inner.AttachAsync(thesis, late, host.Time.GetUtcNow().AddMinutes(1), Ct);
+            }
+        };
+
+        // Act
+        await host.SendAsync(new RebuildReportCases());
+
+        // Assert
+        ReportCase open = (await host.ReportCases.GetOpenAsync(thesis, Ct))!;
+        (open.Linked, open.Reports, writes).ShouldBe((true, 2, 3));
+        open.Attached.Select(a => a.Id).ShouldBe([stored.Id, late]);
+    }
+
     [Fact]
     public async Task GivenAQueueWriteThatFailsOnTheSecondPage_WhenTheRebuildRuns_ThenItStopsThereAndTheNextRunFinishes()
     {
         // Arrange: 60 reports, a page is 50. The error is the kind an unreadable item throws, but it comes from the write.
         HookedCaseStore store = new();
         using TestHost host = Host(store);
-        // Three theses with 20 reports each: a case keeps the IDs of 20, and the job attaches nothing beyond them.
-        (QxId author, QxId reporter, NodeRef thesis) = await SeedAsync(host);
-        NodeRef[] theses = [thesis, await PublishAsync(host, author), await PublishAsync(host, author)];
+        // One report on each of 60 agents, so each one opens a case.
+        (_, QxId reporter, _) = await SeedAsync(host);
         for (int i = 0; i < 60; i++)
         {
-            await host.Reports.AddAsync(new ContentReport(TestHost.NewId(), theses[i % 3], reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
+            (QxId reported, _) = await host.SeedAgentAsync();
+            await host.Reports.AddAsync(new ContentReport(TestHost.NewId(), new NodeRef(NodeType.Agent, reported), reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
         }
 
         int writes = 0;
@@ -291,6 +358,10 @@ public sealed class ReportCasesTests
 
         public Task CloseAsync(ReportDecision decision, CancellationToken cancellationToken) => Inner.CloseAsync(decision, cancellationToken);
 
-        public Task<bool> MarkLinkedAsync(NodeRef target, CancellationToken cancellationToken) => Inner.MarkLinkedAsync(target, cancellationToken);
+        public async Task<bool> TryReplaceOpenAsync(ReportCase? read, ReportCase replacement, CancellationToken cancellationToken)
+        {
+            await OnOpen();
+            return await Inner.TryReplaceOpenAsync(read, replacement, cancellationToken);
+        }
     }
 }
