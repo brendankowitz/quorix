@@ -150,18 +150,37 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         return rows.Count == 0 ? null : ToRecord(rows);
     }
 
-    public async Task<Page<AttestationRecord>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<Page<StoredAttestation>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
 
         // Enough rows for limit whole histories and the start of the next, however many corrections each has.
         string partition = StorageKeys.ObjectPartition(claimId);
         string scope = $"{partition}\nhistories";
-        string from = continuationToken is null ? FirstAgent : $"{Claims.ReadToken(scope, continuationToken)}:~";
+        string from = continuationToken is null ? FirstAgent : After(Claims.ReadToken(scope, continuationToken));
         List<TableEntity> rows = await Claims.TakeRangeAsync(partition, from, ClosedRow, (limit * RowsPerRecord) + 1, cancellationToken);
-        List<List<TableEntity>> histories = [.. rows.GroupBy(r => r.RowKey[..QxId.EncodedLength], StringComparer.Ordinal).Select(g => g.ToList())];
-        List<AttestationRecord> page = [.. histories.Take(limit).Select(ToRecord)];
-        return new Page<AttestationRecord>(page, histories.Count > limit ? Claims.WriteToken(scope, page[^1].First.AgentId.ToString()) : null);
+        List<IGrouping<string, TableEntity>> histories = [.. rows.GroupBy(r => AgentKey(r.RowKey), StringComparer.Ordinal)];
+        List<StoredAttestation> page = [.. histories.Take(limit).Select(h => ReadOrReport(h.Key, [.. h]))];
+        return new Page<StoredAttestation>(page, histories.Count > limit ? Claims.WriteToken(scope, page[^1].Agent) : null);
+
+        // The agent's ID that starts the keys of its history. A key of no such form is of no agent, and stands for itself.
+        static string AgentKey(string rowKey) =>
+            rowKey.Length > QxId.EncodedLength && rowKey[QxId.EncodedLength] == ':' ? rowKey[..QxId.EncodedLength] : rowKey;
+
+        // Past every row of that history, and always past its first, so the pages come to an end whatever the keys are.
+        static string After(string agent) => agent.Length == QxId.EncodedLength ? StorageKeys.PrefixEnd($"{agent}:") : $"{agent} ";
+
+        static StoredAttestation ReadOrReport(string agent, List<TableEntity> history)
+        {
+            try
+            {
+                return new StoredAttestation(agent, ToRecord(history));
+            }
+            catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException or FormatException or ArgumentException)
+            {
+                return new StoredAttestation(agent, null, exception.GetType().Name);
+            }
+        }
     }
 
     public async Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken)

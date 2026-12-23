@@ -792,6 +792,70 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         (await store.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(2, 2));
     }
 
+    [Theory]
+    [InlineData("source of the report")]
+    [InlineData("source of a correction")]
+    [InlineData("type of a value")]
+    [InlineData("report lost")]
+    [InlineData("keys")]
+    public async Task GivenAHistoryThatDoesNotRead_WhenTheClaimIsListed_ThenItIsNamedInItsPlaceAndThePagesGoOnPastIt(string damage)
+    {
+        // Arrange: three attesters in ID order; the second's history is damaged, or is joined by rows whose keys name no agent.
+        AzureAttestationStore store = new(fixture.Tables);
+        QxId[] agents = [.. Enumerable.Range(0, 3).Select(_ => Samples.NewId()).Order()];
+        Attestation report = await ReportedAsync(store);
+        QxId claim = Samples.NewId();
+        foreach (QxId agent in agents)
+        {
+            await AlsoReportedAsync(store, report with { ClaimId = claim, AgentId = agent });
+            (await store.TryCorrectAsync(claim, agent, 1, new AttestationCorrection(report.Report, report.AttestedAt, "s"), Ct)).ShouldBe(AttestationWrite.Written);
+        }
+
+        TableClient table = fixture.Tables.Attestations;
+        string partition = claim.ToString();
+        string damaged = agents[1].ToString();
+        string[] unread = [damaged];
+        switch (damage)
+        {
+            case "source of the report":
+                await SpoilAsync(table, partition, damaged, "sr", null);
+                break;
+            case "source of a correction":
+                await SpoilAsync(table, partition, $"{damaged}:c:1", "sr", null);
+                break;
+            case "type of a value":
+                await SpoilAsync(table, partition, damaged, "ov", "one");
+                break;
+            case "report lost":
+                await table.DeleteEntityAsync(partition, damaged, ETag.All, Ct);
+                break;
+            default:
+                unread = ["0", $"{damaged}x"];
+                foreach (string key in unread)
+                {
+                    await table.AddEntityAsync(new TableEntity(partition, key), Ct);
+                }
+
+                break;
+        }
+
+        // Act: a page for each, and a bound on them.
+        List<StoredAttestation> read = [];
+        string? token = null;
+        do
+        {
+            (IReadOnlyList<StoredAttestation> page, token) = await store.ListAsync(claim, 1, token, Ct);
+            read.AddRange(page);
+        }
+        while (token is not null && read.Count < 10);
+
+        // Assert
+        token.ShouldBeNull();
+        read.Select(a => a.Agent).ShouldBe(damage == "keys" ? ["0", agents[0].ToString(), damaged, $"{damaged}x", agents[2].ToString()] : agents.Select(a => a.ToString()));
+        read.Where(a => a.Record is null).Select(a => a.Agent).ShouldBe(unread);
+        read.ShouldAllBe(a => a.Record == null ? a.Error!.EndsWith("Exception") : a.Error == null && a.Record.First.AgentId.ToString() == a.Agent && a.Record.Corrections.Length == 1);
+    }
+
     [Fact]
     public async Task GivenABanDecidedDuringARecount_WhenTheRecountEnds_ThenTheReportDoesNotCount()
     {

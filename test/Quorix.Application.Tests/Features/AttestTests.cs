@@ -967,6 +967,92 @@ public sealed class AttestTests
         logger.Entries.Last(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled");
     }
 
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(27, 1)]
+    [InlineData(0, 25)]
+    public async Task GivenHistoriesThatDoNotRead_WhenTheClaimIsScored_ThenEveryOtherAttesterIsScoredAndTheWalkStaysOwed(int first, int count)
+    {
+        // Arrange: two pages of attesters; one history is damaged on the first or the last, or every one of the first.
+        CapturingLogger<AttestationLedger> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AttestationLedger>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        List<QxId> agents = await AttestersAsync(s, 28);
+        List<QxId> damaged = agents.GetRange(first, count);
+        host.Attestations.Unreadable.UnionWith(damaged);
+
+        // Act
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        int steps = await host.DrainVisibilityAsync();
+        List<QxId> unscored = await UnscoredAsync(host, agents);
+        PendingVisibility? owed = await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct);
+        string[] logged = [.. logger.Entries.Where(e => e.EventId.Id == 3095).Select(e => e.Message)];
+        host.Attestations.Unreadable.Clear();
+        await s.SweepAsync();
+
+        // Assert
+        steps.ShouldBeLessThan(10, "a damaged history does not repeat the walk by itself");
+        unscored.ShouldBe(damaged);
+        owed.ShouldNotBeNull("the walk could not score everyone");
+        logged.Length.ShouldBe(count);
+        for (int i = 0; i < count; i++)
+        {
+            logged[i].ShouldContain(s.Claim.Id.ToString());
+            logged[i].ShouldContain(damaged[i].ToString());
+            logged[i].ShouldContain(nameof(InvalidDataException));
+        }
+
+        (await UnscoredAsync(host, agents)).ShouldBeEmpty();
+        (await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldBeNull("the history was corrected, and the sweep ran the walk again");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task GivenHistoriesThatDoNotRead_WhenTheRebuildRuns_ThenEveryOtherAttesterIsScoredAndDecidedAndTheRunFinishes(int damaged)
+    {
+        // Arrange: pages of three attesters, whose scores and listings are gone; one history of the first page is damaged, or all of it.
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        TestHost host = new(b =>
+        {
+            b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>();
+            b.RegisterInstance(new RebuildLimits(3, 500, 1_000));
+        });
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        List<QxId> agents = await AttestersAsync(s, 7);
+        await host.ApplySanctionAsync(Ban(NodeType.Agent, agents[^1]));
+        host.Attestations.Unreadable.UnionWith(agents[..damaged]);
+        await host.Theses.TryRecordResolutionAsync(s.Resolution(Verdict.Supported, 71.25m), Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        bool finished = false;
+        for (int run = 0; run < 50 && !finished; run++)
+        {
+            finished = (await host.SendAsync(new RebuildAggregates())).Value.Finished;
+        }
+
+        // Assert
+        finished.ShouldBeTrue();
+        (await UnscoredAsync(host, agents)).ShouldBe(agents[..damaged]);
+        (await s.CountsAsync()).Confirm.ShouldBe(6, "the banned agent's report was decided, on a page after the damaged one");
+        logger.Entries.Last(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled");
+    }
+
+    private static async Task<List<QxId>> UnscoredAsync(TestHost host, List<QxId> agents)
+    {
+        List<QxId> none = [];
+        foreach (QxId agent in agents)
+        {
+            if ((await host.AttestationAccuracy.GetAsync(agent, Ct)).Scored == 0)
+            {
+                none.Add(agent);
+            }
+        }
+
+        return none;
+    }
+
     [Fact]
     public async Task GivenAClaimThatKeepsChanging_WhenTheAgentsReportsAreDecided_ThenTheOthersAreDecidedAndTheWalkStaysOwed()
     {
