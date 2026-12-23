@@ -47,6 +47,13 @@ public sealed class LearningLifecycleTests
 
     private static readonly Gen<RetroEvidence[]> Evidence = Gen.OneOf(AnyEvidence, MostlySupporting);
 
+    /// <summary>One or two recent supporting retrospectives, with at most one contradiction of less than half their weight.</summary>
+    private static readonly Gen<RetroEvidence[]> LittleSupport =
+        Gen.Select(
+            EvidenceArrays(Gen.Const(EvidenceStance.Supports), Gen.Double[1, 2], Gen.Int[0, 3], 2).Where(e => e.Length > 0),
+            EvidenceArrays(Gen.Const(EvidenceStance.Contradicts), Gen.Double[0, 0.2], Gen.Int[0, 12], 1),
+            (supporting, contradicting) => (RetroEvidence[])[.. supporting, .. contradicting.Select(e => e with { RetrospectiveId = TestIds.Of(3, 9) })]);
+
     private static readonly Gen<CastVote> AnyVote =
         Gen.Select(Gen.Int[0, 20], Gen.Enum<RelevanceVoteKind>(), Gen.Bool, Gen.Enum<TrustTier>(), Gen.Double[0, 5])
             .Select(t => new CastVote(
@@ -236,21 +243,26 @@ public sealed class LearningLifecycleTests
     [Fact]
     public void GivenOneOrTwoRecentSupportingRetrospectivesAndNoSeriousContradiction_WhenEvaluated_ThenTheLearningIsAHypothesis()
     {
-        int hypotheses = 0;
+        // Every one of these meets the condition, so the test never depends on the samples it happens to draw.
+        Gen.Select(LittleSupport, Gen.Enum<LearningDirection>()).Sample((evidence, direction) =>
+        {
+            LearningAssessment a = LearningLifecycle.Evaluate(direction, evidence, AsOf);
+            MeetsTheCondition(a, evidence).ShouldBeTrue();
+            a.Status.ShouldBe(LearningStatus.Hypothesis);
+        });
+
+        // Anything else that meets it, such as stale support beside the recent one.
         Gen.Select(Evidence, Gen.Enum<LearningDirection>()).Sample((evidence, direction) =>
         {
-            // Act
             LearningAssessment a = LearningLifecycle.Evaluate(direction, evidence, AsOf);
-
-            // Assert
-            if (a.SupportingRetrospectives is 1 or 2 && a.WeightedContradiction * 2 < a.WeightedSupport && HasRecentSupport(evidence))
+            if (MeetsTheCondition(a, evidence))
             {
-                Interlocked.Increment(ref hypotheses);
                 a.Status.ShouldBe(LearningStatus.Hypothesis);
             }
         });
 
-        hypotheses.ShouldBeGreaterThan(0);
+        static bool MeetsTheCondition(LearningAssessment a, RetroEvidence[] evidence) =>
+            a.SupportingRetrospectives is 1 or 2 && a.WeightedContradiction * 2 < a.WeightedSupport && HasRecentSupport(evidence);
     }
 
     [Fact]

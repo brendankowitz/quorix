@@ -86,13 +86,13 @@ public sealed class InMemoryContentStore(InMemoryDatabase database) : IContentSt
         }
     }
 
-    public Task<Page<Listed<Critique>>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<StoredCritique>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
                 $"critiques:{target}",
-                _db.Critiques.Values.Select(c => c.Critique).Where(c => c.Target == target).Select(c => (c.Id.ToString(), new Listed<Critique>(c, _db.ListedAt[c.Id]))),
+                _db.Critiques.Values.Select(c => c.Critique).Where(c => c.Target == target).Select(c => (c.Id.ToString(), new StoredCritique(c.Id, new Listed<Critique>(c, _db.ListedAt[c.Id])))),
                 limit,
                 continuationToken));
         }
