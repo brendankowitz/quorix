@@ -71,10 +71,16 @@ public sealed partial class GetEnforcementViewHandler(
     public const int MaxWeekReads = 4;
 
     /// <summary>
-    /// The most histories one page reads only to count: first owners, and past it details are withheld; then, with what is
-    /// left, appeals, and past it their counts are null.
+    /// The most actions one page reads only to count, on top of <see cref="MaxScanned"/>: first owners, and past it details
+    /// are withheld; then, with what is left, to leave out of the appeals what counts for nothing without reading its history.
     /// </summary>
     public const int MaxCountingReads = 50;
+
+    /// <summary>
+    /// The most storage pages of histories one page reads, all of them to count appeals. Past it the counts are null, never a
+    /// part. A history of more than <see cref="EnforcementHistory.MaxActions"/> actions is not counted either.
+    /// </summary>
+    public const int MaxHistoryPages = 50;
 
     /// <summary>
     /// How long after its end a week closes. A sanction that is being recorded as the week ends is stored by then, and
@@ -212,7 +218,7 @@ public sealed partial class GetEnforcementViewHandler(
 
     private static bool IsBan(SanctionStep step) => step is SanctionStep.AgentBan or SanctionStep.OwnerBan;
 
-    /// <summary>One request's reads: a week, a subject's history and a count are each read once however many rows need them.</summary>
+    /// <summary>One request's reads: a week, an action, a subject's history and a count are each read once however many rows need them.</summary>
     private sealed class PageRead(
         IEnforcementListStore list,
         IEnforcementStore enforcement,
@@ -220,13 +226,16 @@ public sealed partial class GetEnforcementViewHandler(
         DateTimeOffset thisWeek,
         CancellationToken cancellationToken)
     {
+        private readonly Dictionary<(NodeRef Subject, QxId ActionId), RecordedEnforcementAction?> _originals = [];
         private readonly Dictionary<NodeRef, IReadOnlyList<RecordedEnforcementAction>?> _histories = [];
         private readonly Dictionary<DateTimeOffset, (IReadOnlyList<EnforcementListEntry> Rows, bool Complete)> _weeks = [];
         private readonly Dictionary<(DateTimeOffset Week, SanctionStep Step), bool> _enoughOwners = [];
         private readonly List<(DateTimeOffset Week, SanctionStep Step)> _shown = [];
         private readonly HashSet<string> _reported = [];
         private readonly HashSet<QxId> _mismatched = [];
+        private readonly HashSet<QxId> _unreadable = [];
         private int _countingReads;
+        private int _historyPages;
 
         /// <summary>Logs a damaged row, once however many reads of this request return it.</summary>
         public void ReportUnreadable(StoredEnforcementListEntry row)
@@ -290,13 +299,28 @@ public sealed partial class GetEnforcementViewHandler(
             EnforcementAppealCounts counts = new(0, 0, 0, 0, 0);
             foreach (EnforcementListEntry entry in rows.Where(r => r.Step == step))
             {
-                if (!MayCount(entry.Subject) || await HistoryAsync(entry.Subject) is not { } history)
+                // Looked up first, so that a row which counts for nothing takes no page of a history from those that do.
+                if (MayCount(entry))
+                {
+                    RecordedEnforcementAction? known = await OriginalAsync(entry);
+                    if (_unreadable.Contains(entry.ActionId))
+                    {
+                        return null;
+                    }
+
+                    if (known is null || IsLate(entry, known))
+                    {
+                        continue;
+                    }
+                }
+
+                if (await HistoryAsync(entry.Subject) is not { } history)
                 {
                     return null;
                 }
 
                 // A readable history without the action means that it was never recorded, so the ledger does not list it.
-                if (await OriginalAsync(entry) is { Action: { } original } recorded && !IsLate(entry, recorded))
+                if (history.FirstOrDefault(r => r.Action.Id == entry.ActionId) is { Action: { } original } recorded && OriginalOf(entry, recorded) is not null && !IsLate(entry, recorded))
                 {
                     if (WithAppealOf(counts, original, Settled(history, original)) is not { } more)
                     {
@@ -315,13 +339,39 @@ public sealed partial class GetEnforcementViewHandler(
             entry.ListedAt is { } listedAt && EnforcementListOrder.WeekOf(listedAt) <= EnforcementListOrder.WeekOf(entry.ListingId.Timestamp);
 
         // False once the reads made only to count are used up.
-        private bool MayCount(NodeRef subject) => _histories.ContainsKey(subject) || _countingReads++ < MaxCountingReads;
+        private bool MayCount(EnforcementListEntry entry) => _originals.ContainsKey((entry.Subject, entry.ActionId)) || _countingReads++ < MaxCountingReads;
+
+        // Read by its key, so how long the history of its subject is, or has become, changes nothing. Null when it was never
+        // recorded, waits for this week to end or cannot be read.
+        private async Task<RecordedEnforcementAction?> OriginalAsync(EnforcementListEntry entry)
+        {
+            if (!_originals.TryGetValue((entry.Subject, entry.ActionId), out RecordedEnforcementAction? recorded))
+            {
+                try
+                {
+                    recorded = await enforcement.GetRecordedAsync(entry.Subject, entry.ActionId, cancellationToken);
+                }
+                catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+                {
+                    _unreadable.Add(entry.ActionId);
+                    LogActionUnreadable(logger, new NodeRef(NodeType.EnforcementAction, entry.ActionId).ToString(), exception.GetType().Name);
+                }
+
+                _originals.Add((entry.Subject, entry.ActionId), recorded);
+            }
+
+            return recorded is not null && IsSettled(recorded) ? OriginalOf(entry, recorded) : null;
+        }
+
+        // Not what was recorded this week: the time in an action's ID can be older, when a failed call was completed now.
+        private bool IsSettled(RecordedEnforcementAction recorded) => recorded.RecordedAt < thisWeek;
 
         // Null also when the row and the action disagree: a damaged row must not show an action in another week, nor let
         // its owner count for a step the owner had no action of.
-        private async Task<RecordedEnforcementAction?> OriginalAsync(EnforcementListEntry entry)
+        private RecordedEnforcementAction? OriginalOf(EnforcementListEntry entry, RecordedEnforcementAction recorded)
         {
-            if ((await HistoryAsync(entry.Subject))?.FirstOrDefault(r => r.Action.Id == entry.ActionId && r.Action.Supersedes is null) is not { Action: { } original } recorded)
+            EnforcementAction original = recorded.Action;
+            if (original.Id != entry.ActionId || original.Supersedes is not null)
             {
                 return null;
             }
@@ -340,32 +390,55 @@ public sealed partial class GetEnforcementViewHandler(
         }
 
         // First recorded after its own week ended, so the week first showed without it, also when it was recorded in the
-        // ten minutes before that: HistoryAsync draws the same line, without SettleTime. Or listed after it, as by a
+        // ten minutes before that: IsSettled draws the same line, without SettleTime. Or listed after it, as by a
         // rebuild: a reader may know from its text whose the new row is. Decided by the row alone, never by the others of its
         // week: an edit outside the application moves the stored time of a row later, and that must not open another.
         private static bool IsLate(EnforcementListEntry entry, RecordedEnforcementAction original) =>
             !IsListedInItsWeek(entry) || EnforcementListOrder.WeekOf(original.RecordedAt) > EnforcementListOrder.WeekOf(original.Action.StartsAt);
 
-        // Without what was recorded this week: the time in an action's ID can be older, when a failed call was completed
-        // now. Null when the history cannot be read as one: every action of that subject is then left out.
+        // The settled part of a history, for its appeals only. Null when it cannot be read as one, or not within the pages left.
         private async Task<IReadOnlyList<RecordedEnforcementAction>?> HistoryAsync(NodeRef subject)
         {
-            if (_histories.TryGetValue(subject, out IReadOnlyList<RecordedEnforcementAction>? known))
+            if (!_histories.TryGetValue(subject, out IReadOnlyList<RecordedEnforcementAction>? history))
             {
-                return known;
+                try
+                {
+                    history = await ReadHistoryAsync(subject);
+                }
+                catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+                {
+                    LogHistoryUnreadable(logger, subject.ToString(), exception.GetType().Name);
+                }
+
+                _histories.Add(subject, history);
             }
 
-            IReadOnlyList<RecordedEnforcementAction>? history = null;
-            try
-            {
-                history = await EnforcementHistory.ReadRecordedBeforeAsync(enforcement, subject, thisWeek, cancellationToken);
-            }
-            catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
-            {
-                LogHistoryUnreadable(logger, subject.ToString(), exception.GetType().Name);
-            }
+            return history;
+        }
 
-            _histories.Add(subject, history);
+        private async Task<IReadOnlyList<RecordedEnforcementAction>?> ReadHistoryAsync(NodeRef subject)
+        {
+            List<RecordedEnforcementAction> history = [];
+            string? token = null;
+            do
+            {
+                if (_historyPages == MaxHistoryPages)
+                {
+                    return null;
+                }
+
+                _historyPages++;
+                Page<RecordedEnforcementAction> page = await enforcement.ListRecordedAsync(subject, EnforcementHistory.PageSize, token, cancellationToken);
+                history.AddRange(page.Items.Where(IsSettled));
+                if (history.Count > EnforcementHistory.MaxActions)
+                {
+                    throw new EnforcementHistoryTooLongException($"The enforcement history of {subject} exceeds {EnforcementHistory.MaxActions} actions.");
+                }
+
+                token = page.ContinuationToken;
+            }
+            while (token is not null);
+
             return history;
         }
 
@@ -391,7 +464,7 @@ public sealed partial class GetEnforcementViewHandler(
                     continue;
                 }
 
-                if (!MayCount(entry.Subject))
+                if (!MayCount(entry))
                 {
                     return false;
                 }
@@ -504,6 +577,9 @@ public sealed partial class GetEnforcementViewHandler(
     [LoggerMessage(EventId = 3126, Level = LogLevel.Error, Message = "Enforcement ledger: the row of action {Action} names another step or week than the action has; it is left out.")]
     private static partial void LogRowMismatched(ILogger logger, string action);
 
-    [LoggerMessage(EventId = 3125, Level = LogLevel.Error, Message = "Enforcement ledger: the enforcement history of {Subject} cannot be read ({Failure}); its actions are left out.")]
+    [LoggerMessage(EventId = 3127, Level = LogLevel.Error, Message = "Enforcement ledger: action {Action} cannot be read ({Failure}); it is left out.")]
+    private static partial void LogActionUnreadable(ILogger logger, string action, string failure);
+
+    [LoggerMessage(EventId = 3125, Level = LogLevel.Error, Message = "Enforcement ledger: the enforcement history of {Subject} cannot be read ({Failure}); appeals of its steps are not counted.")]
     private static partial void LogHistoryUnreadable(ILogger logger, string subject, string failure);
 }

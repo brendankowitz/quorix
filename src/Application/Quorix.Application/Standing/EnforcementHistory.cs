@@ -38,26 +38,10 @@ public static class EnforcementHistory
     /// The history holds more than <see cref="MaxActions"/> actions or spans more than <see cref="MaxPages"/>
     /// pages; no decision may be made on a partial read.
     /// </exception>
-    public static Task<IReadOnlyList<EnforcementAction>> ReadAllAsync(IEnforcementStore store, NodeRef subject, CancellationToken cancellationToken)
+    public static async Task<IReadOnlyList<EnforcementAction>> ReadAllAsync(IEnforcementStore store, NodeRef subject, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
-        return ReadAllAsync(token => store.ListAsync(subject, PageSize, token, cancellationToken), static _ => true, subject);
-    }
-
-    /// <summary>
-    /// Every action that was first recorded before <paramref name="before"/>, with that time, newest first. Later ones do not count
-    /// towards <see cref="MaxActions"/>, so they do not change the answer; only <see cref="MaxPages"/> pages of them do.
-    /// </summary>
-    /// <exception cref="EnforcementHistoryTooLongException">As for the read of every action.</exception>
-    public static Task<IReadOnlyList<RecordedEnforcementAction>> ReadRecordedBeforeAsync(IEnforcementStore store, NodeRef subject, DateTimeOffset before, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(store);
-        return ReadAllAsync(token => store.ListRecordedAsync(subject, PageSize, token, cancellationToken), r => r.RecordedAt < before, subject);
-    }
-
-    private static async Task<IReadOnlyList<T>> ReadAllAsync<T>(Func<string?, Task<Page<T>>> read, Func<T, bool> wanted, NodeRef subject)
-    {
-        List<T> all = [];
+        List<EnforcementAction> all = [];
         string? token = null;
         int pages = 0;
         do
@@ -67,8 +51,8 @@ public static class EnforcementHistory
                 throw TooLong(subject);
             }
 
-            Page<T> page = await read(token);
-            all.AddRange(page.Items.Where(wanted));
+            Page<EnforcementAction> page = await store.ListAsync(subject, PageSize, token, cancellationToken);
+            all.AddRange(page.Items);
             if (all.Count > MaxActions)
             {
                 throw TooLong(subject);

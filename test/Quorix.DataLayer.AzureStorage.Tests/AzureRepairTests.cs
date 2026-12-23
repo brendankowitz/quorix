@@ -386,17 +386,18 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         DateTimeOffset monday = new(2026, 12, 14, 0, 0, 0, TimeSpan.Zero);
         EnforcementAction action = Samples.Enforcement(subject) with
         {
-            Id = QxId.Create(monday.ToUnixTimeMilliseconds(), 1, 1),
+            Id = QxId.Create(monday.ToUnixTimeMilliseconds(), 1, successor ? 2 : 1),
             StartsAt = monday.AddMilliseconds(-1),
             Supersedes = successor ? Samples.NewId() : null,
         };
-        await storage.Enforcement.AppendAsync(action, Ct);
+        (await storage.Enforcement.AppendAsync(action, Ct)).ShouldBe(WriteOutcome.Created);
         await fixture.Tables.Enforcement.UpsertEntityAsync(GraphEntities.Enforcement(action, StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(action.Id)), TableUpdateMode.Replace, Ct);
 
         // Act
-        await storage.Enforcement.AppendAsync(action, Ct);
+        WriteOutcome replayed = await storage.Enforcement.AppendAsync(action, Ct);
 
         // Assert
+        replayed.ShouldBe(WriteOutcome.AlreadyExists);
         (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().RecordedAt.ShouldBe(successor ? monday : monday.AddMilliseconds(-1));
     }
 
@@ -864,6 +865,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
 
         (await storage.Enforcement.ListAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().ShouldBeEquivalentJson(action);
         await Should.ThrowAsync<InvalidDataException>(() => storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct));
+        await Should.ThrowAsync<InvalidDataException>(() => storage.Enforcement.GetRecordedAsync(subject, action.Id, Ct));
     }
 
     [Fact]
