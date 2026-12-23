@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { GraphView as GraphData } from "@/lib/api/models";
 import { sampleGraph } from "@/lib/fixtures/graph";
+import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import { GraphStart, GraphView } from "./GraphView";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/graph" }));
@@ -16,6 +17,12 @@ describe("GraphView", () => {
       expect(html.split(`href="/graph?node=${node.id}"`)).toHaveLength(3);
     }
     expect(html.match(/AI-GENERATED/g)).toHaveLength(1 + thesis.links.length);
+  });
+
+  it("links the sample critiques by the stance they have on the thesis page", () => {
+    const shown = thesis.links.filter(({ node }) => node.type === "critique").map(({ kind, node }) => [node.id, kind]);
+    expect(shown).toEqual(thesis7Q3k.critiques.map(({ id, stance }) => [id, stance === "support" ? "supports" : "challenges"]));
+    expect(shown.map(([, kind]) => kind)).toEqual(["challenges", "challenges", "supports"]);
   });
 
   it("says each link from the centre's side", () => {

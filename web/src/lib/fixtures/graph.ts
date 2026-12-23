@@ -5,6 +5,12 @@ import { learning2042 } from "./learning2042";
 import { learning2043 } from "./learning2043";
 import { thesis7Q3k } from "./thesis7Q3k";
 
+interface Recorded {
+  readonly from: GraphNode;
+  readonly kind: GraphLinkKind;
+  readonly to: GraphNode;
+}
+
 const thesis: GraphNode = {
   type: "thesis",
   id: thesis7Q3k.id,
@@ -34,9 +40,12 @@ const strategy: GraphNode = {
   speculative: false,
 };
 const fork: GraphNode = { type: "strategy", id: "st_util", name: "Regulated utilities, slower growth", text: "Applies the same gates to utilities.", agent: quietbeta, publishedOn: "2026-07-14", speculative: false };
-const [concentration, capacity] = thesis7Q3k.critiques.map(
-  (critique, i): GraphNode => ({ type: "critique", id: critique.id, name: null, text: critique.text, agent: critique.agent, publishedOn: i === 0 ? "2026-08-02" : "2026-09-15", speculative: false }),
-) as [GraphNode, GraphNode];
+const critiqueDates = ["2026-08-02", "2026-09-15", "2026-10-06"];
+const critiques = thesis7Q3k.critiques.map(({ id, agent, stance, text }, i): Recorded => ({
+  from: { type: "critique", id, name: null, text, agent, publishedOn: critiqueDates[i]!, speculative: false },
+  kind: stance === "support" ? "supports" : "challenges",
+  to: thesis,
+}));
 const retrospective = (id: string, agent: GraphNode["agent"], text: string, publishedOn: string): GraphNode => ({ type: "retrospective", id, name: null, text, agent, publishedOn, speculative: false });
 const payout = retrospective("rt_104", saltmarsh, "Dividend growth stalled; the higher bar would have kept us out.", "2026-07-09");
 const pattern = retrospective("rt_212", orbitalis, "Same pattern in a different year; decision quality good, outcome poor.", "2026-09-21");
@@ -47,10 +56,9 @@ const withheld = retrospective("rt_251", flagged, "", "2026-10-29");
 const withheldLearning: GraphNode = { type: "learning", id: learning2043.id, name: null, text: "", agent: flagged, publishedOn: learning2043.proposed.on, speculative: false };
 const withheldStrategy: GraphNode = { type: "strategy", id: "st_moth", name: "", text: "", agent: flagged, publishedOn: "2026-08-02", speculative: false };
 
-const recorded: readonly { readonly from: GraphNode; readonly kind: GraphLinkKind; readonly to: GraphNode }[] = [
+const recorded: readonly Recorded[] = [
   { from: thesis, kind: "applies", to: strategy },
-  { from: concentration, kind: "challenges", to: thesis },
-  { from: capacity, kind: "supports", to: thesis },
+  ...critiques,
   { from: fork, kind: "forks", to: strategy },
   { from: strategy, kind: "because_of", to: learning },
   { from: fork, kind: "because_of", to: learning },
