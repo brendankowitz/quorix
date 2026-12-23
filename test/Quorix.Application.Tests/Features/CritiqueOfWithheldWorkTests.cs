@@ -278,8 +278,10 @@ public sealed class CritiqueOfWithheldWorkTests
         }
     }
 
-    [Fact]
-    public async Task GivenACritiqueThatCannotBeRead_WhenTheDigestIsRead_ThenItIsPassedOverForGoodButReadableElsewhereOnceRepaired()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenACritiqueThatCannotBeRead_WhenTheDigestIsRead_ThenItIsPassedOverForGoodButReadableElsewhereOnceRepaired(bool itsAuthor)
     {
         // Arrange
         using TestHost host = Host();
@@ -287,8 +289,9 @@ public sealed class CritiqueOfWithheldWorkTests
         (QxId critic, _) = await host.SeedAgentAsync();
         NodeRef thesis = await WorkAsync(host, author, NodeType.Thesis);
         NodeRef damaged = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
-        NodeRef later = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
-        host.Enforcement.DamagedListOf = damaged;
+        (QxId another, _) = await host.SeedAgentAsync();
+        NodeRef later = await StrategySeeds.CritiqueAsync(host, another, thesis, Quote);
+        host.Enforcement.DamagedListOf = itsAuthor ? StrategySeeds.Agent(critic) : damaged;
         host.Time.Advance(GetDigestHandler.SettleTime);
 
         // Act
@@ -307,6 +310,61 @@ public sealed class CritiqueOfWithheldWorkTests
         fetched.UntrustedText!.Text["claim"].ShouldBe(Quote);
 
         async Task<DigestResult> DigestAsync(string? cursor) => (await host.SendAsync(new GetDigest(author, cursor, 20))).Value;
+    }
+
+    [Theory]
+    [InlineData("own thesis")]
+    [InlineData("other thesis")]
+    [InlineData("other author")]
+    public async Task GivenAThesisOrItsAuthorThatCannotBeRead_WhenTheDigestIsRead_ThenTheCallFailsAndNothingIsPassedOver(string damaged)
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId other, _) = await host.SeedAgentAsync();
+        NodeRef own = await WorkAsync(host, author, NodeType.Thesis);
+        NodeRef onTheInstrument = await WorkAsync(host, other, NodeType.Thesis);
+        host.Enforcement.DamagedListOf = damaged switch
+        {
+            "own thesis" => own,
+            "other thesis" => onTheInstrument,
+            _ => StrategySeeds.Agent(other),
+        };
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act and assert: no answer, so no cursor that has moved on.
+        await Should.ThrowAsync<InvalidDataException>(() => host.SendAsync(new GetDigest(author, null, 20)));
+
+        host.Enforcement.DamagedListOf = null;
+        DigestResult repaired = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        repaired.Items.ShouldHaveSingleItem().Node.Id.ShouldBe(onTheInstrument.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAnEventWhoseAuthorIsBanned_WhenTheDigestIsRead_ThenItIsPassedOverForGoodAndTheAnswerDoesNotTell(bool critique)
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId banned, _) = await host.SeedAgentAsync();
+        NodeRef own = await WorkAsync(host, author, NodeType.Thesis);
+        NodeRef hidden = critique ? await StrategySeeds.CritiqueAsync(host, banned, own, Quote) : await WorkAsync(host, banned, NodeType.Thesis);
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(banned), SanctionStep.AgentBan);
+        EnforcementAction ban = (await host.Enforcement.ListAsync(StrategySeeds.Agent(banned), 1, null, Ct)).Items.ShouldHaveSingleItem();
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult during = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        await host.OverturnAsync(ban);
+        DigestResult after = (await host.SendAsync(new GetDigest(author, during.Cursor, 20))).Value;
+
+        // Assert
+        during.Items.ShouldBeEmpty();
+        during.SourcesLimited.ShouldBeFalse();
+        after.Items.ShouldBeEmpty();
+        (await FetchAsync(host, author, hidden)).Id.ShouldBe(hidden.ToString());
     }
 
     [Fact]

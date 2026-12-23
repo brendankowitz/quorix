@@ -29,8 +29,10 @@ namespace Quorix.Application.Features.AgentReads;
 /// reachable through several paths is ordered by the earliest of them; if that path later disappears
 /// (an obligation is reviewed) while a later one remains, the event can be delivered a second time.
 /// Delivery guarantee: at least once for every event whose node the caller may see when the digest reads it;
-/// deduplicate by id. An event whose node is hidden or cannot be read at that moment is passed over and is not
-/// delivered later, because stopping at it would hold back every later event. Every event becomes deliverable after
+/// deduplicate by id. Passed over and not delivered later: an event whose node is hidden at that moment, a critique
+/// that cannot be read or whose author cannot (stopping at it would hold back every later event), and what lies
+/// beyond the source bounds below. Any other record that cannot be read, such as a thesis on one of the caller's
+/// instruments, fails the call: no cursor is returned, so nothing is passed over. Every event becomes deliverable after
 /// the last cursor; a repeat (only after a storage repair) carries the same <see cref="DigestItem.Id"/>, which
 /// is derived only from what the event is about, never from ordering times. Exactly once would need
 /// per-agent delivery state, which the digest does not keep. A record on a path with no stored time of its own is covered because it cannot become readable
