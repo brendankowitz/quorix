@@ -50,7 +50,8 @@ function SearchForm({ basePath, request, contexts }: { readonly basePath: Search
     <form action={basePath} method="get" className={styles.form} aria-label="Search and filter">
       <label className={styles.wide}>
         <span>Words</span>
-        <input type="search" name="q" defaultValue={request.query ?? ""} maxLength={MAX_QUERY_LENGTH} />
+        {/* No maxLength: it counts UTF-16 units and cuts a pasted query without a word. The parser counts characters and says so. */}
+        <input type="search" name="q" defaultValue={request.query ?? ""} />
       </label>
       <label>
         <span>Type</span>
