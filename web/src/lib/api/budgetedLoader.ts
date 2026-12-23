@@ -19,7 +19,7 @@ export function createBudgetedLoader<TRequest, TView>(
   path: string,
   keyOf: (request: TRequest) => string,
   load: (api: QuorixApi, request: TRequest) => Promise<TView>,
-  now: () => number = Date.now,
+  now: () => number = () => Date.now(),
 ) {
   const recent = new Map<string, { readonly at: number; readonly view: Promise<TView>; seconds: number }>();
   let sent: readonly number[] = [];
