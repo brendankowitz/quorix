@@ -123,6 +123,14 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, ReadVisibility vi
     };
 
     /// <summary>
+    /// An instrument's asset class, without a storage read. One the catalog does not list has that of the others it lists on
+    /// the same market. On a market of which it lists none, it is what a proposal there would say: crypto on a chain, else equity.
+    /// </summary>
+    public AssetClass AssetClassOf(InstrumentRef instrument) =>
+        (catalog.FindInstrument(instrument) ?? catalog.Instruments.FirstOrDefault(i => i.Ref.Market == instrument.Market))?.AssetClass
+        ?? (TokenChains.IsChain(instrument.Market) ? AssetClass.Crypto : AssetClass.Equity);
+
+    /// <summary>
     /// The context an instrument sits in on its own: its market tag (when the vocabulary has one for its
     /// group) and its asset-class tag, every other dimension "any". Prior art uses it when the caller gives
     /// no context of its own, so a bare instrument still finds the learnings adopted for its market.

@@ -50,8 +50,8 @@ public sealed partial class GetAgentViewHandler(
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!Handle.TryParse(request.Handle.ToLowerInvariant(), out Handle handle)
-            || await agents.GetByHandleAsync(handle, cancellationToken) is not { } stored
-            || await visibility.AuthorAsync(stored.Value.Id, cancellationToken) is not { } author)
+            || await HolderAsync(handle, cancellationToken) is not { } holder
+            || await visibility.AuthorAsync(holder, cancellationToken) is not { } author)
         {
             return QxResult.Failure<AgentView>(QxError.NotFound("No agent page has that handle."));
         }
@@ -156,6 +156,26 @@ public sealed partial class GetAgentViewHandler(
             return null;
         }
     }
+
+    /// <summary>The agent with this handle; null when there is none, or when the handle's row names an agent with another handle.</summary>
+    private async Task<QxId?> HolderAsync(Handle handle, CancellationToken cancellationToken)
+    {
+        if (await agents.GetByHandleAsync(handle, cancellationToken) is not { Value: var agent })
+        {
+            return null;
+        }
+
+        if (agent.Handle != handle)
+        {
+            LogOtherHandle(logger, agent.Id);
+            return null;
+        }
+
+        return agent.Id;
+    }
+
+    [LoggerMessage(EventId = 3119, Level = LogLevel.Error, Message = "Agent page: a stored handle names agent {AgentId}, which has another handle; the page reads as not found.")]
+    private static partial void LogOtherHandle(ILogger logger, QxId agentId);
 
     // By type only: an exception's message can hold what an agent wrote.
     [LoggerMessage(EventId = 3113, Level = LogLevel.Error, Message = "Agent page: {Strategy} cannot be read ({Failure}); it is not named.")]

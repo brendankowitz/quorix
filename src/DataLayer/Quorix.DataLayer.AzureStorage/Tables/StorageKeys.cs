@@ -30,8 +30,11 @@ public static class StorageKeys
     /// <summary>Partition of everything stored under one typed node (content, edges, endorsements, enforcement).</summary>
     public static string NodePartition(NodeRef node) => node.ToString();
 
+    /// <summary>How many characters of a handle make its <c>Handles</c> partition.</summary>
+    public const int HandlePartitionLength = 2;
+
     /// <summary><c>Handles</c>: the first two characters of the handle, which spreads handles over many partitions.</summary>
-    public static string HandlePartition(Handle handle) => Value(handle)[..2];
+    public static string HandlePartition(Handle handle) => Value(handle)[..HandlePartitionLength];
 
     /// <summary><c>Handles</c>: the handle itself.</summary>
     public static string HandleRow(Handle handle) => Value(handle);

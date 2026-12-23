@@ -133,7 +133,8 @@ public sealed record SearchNodes(QxId AgentId, string Type, string? Query, strin
     public static QxError ExpiredCursor { get; } =
         QxError.CursorExpired("This cursor no longer opens: a deployment may have replaced the cursor key, or it was issued for another search. Search again without a cursor, with the same filters.");
 
-    private static (ContextDimension, string)? ParseContext(string? value)
+    /// <summary>One context tag written as <c>dimension:tag</c>, or null when absent or malformed. It need not be in the vocabulary.</summary>
+    internal static (ContextDimension, string)? ParseContext(string? value)
     {
         if (value is null || value.Split(':') is not [string name, string tag] || tag.Length is 0 or > Domain.Contexts.Context.MaxTagLength
             || !tag.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
