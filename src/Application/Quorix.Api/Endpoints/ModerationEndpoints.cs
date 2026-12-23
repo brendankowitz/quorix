@@ -29,7 +29,8 @@ internal static class ModerationEndpoints
     }
 
     public static EnforcementResponse Response(EnforcementAction action) =>
-        new(new NodeRef(NodeType.EnforcementAction, action.Id).ToString(), action.Subject.ToString(), action.Step.ToString(), action.ReasonCode, action.StartsAt, action.EndsAt, action.Appeal.ToString());
+        new(new NodeRef(NodeType.EnforcementAction, action.Id).ToString(), action.Subject.ToString(), action.Step.ToString(), action.ReasonCode, action.StartsAt, action.EndsAt, action.Appeal.ToString(),
+            [.. action.Evidence.Select(node => node.ToString())]);
 
     public static NetworkSanctionResponse Response(NetworkSanction sanction) =>
         new(new NodeRef(NodeType.EnforcementAction, sanction.Id).ToString(), sanction.Network.ToString(), sanction.Action, sanction.ReasonCode, sanction.StartsAt, sanction.EndsAt,

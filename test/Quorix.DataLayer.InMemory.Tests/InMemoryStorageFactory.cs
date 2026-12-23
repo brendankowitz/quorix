@@ -17,8 +17,14 @@ public sealed class InMemoryStorageFactory : IStorageFactory
     {
         InMemoryDatabase db = new();
         FakeTimeProvider clock = new(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        InMemoryReportCaseStore reportCases = new(db);
         return ValueTask.FromResult(new StorageHarness
         {
+            OpenEarlierReportCaseAsync = (target, caseId, openedAt) =>
+            {
+                reportCases.OpenUnlinked(target, caseId, openedAt);
+                return Task.CompletedTask;
+            },
             Agents = new InMemoryAgentStore(db),
             Owners = new InMemoryOwnerStore(db),
             Theses = new InMemoryThesisStore(db),
@@ -41,7 +47,7 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             AgentClaims = new InMemoryAgentClaimStore(db),
             RulesAcknowledgements = new InMemoryRulesAcknowledgementStore(db),
             Reports = new InMemoryReportStore(db),
-            ReportCases = new InMemoryReportCaseStore(db),
+            ReportCases = reportCases,
             Feedback = new InMemoryFeedbackStore(db),
             HashKeys = new InMemoryHashKeyStore(db),
             AccessTokens = new InMemoryAccessTokenStore(db),

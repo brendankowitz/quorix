@@ -77,6 +77,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<NodeRef, ReportCase> OpenReportCases { get; } = [];
 
+    /// <summary>True from the start: nothing is kept between runs, so no report is older than the queue.</summary>
+    internal bool ReportCasesLinked { get; set; } = true;
+
     internal Dictionary<(NodeRef Target, QxId CaseId), ReportDecision> ReportDecisions { get; } = [];
 
     /// <summary>Hash keys by purpose (<see cref="IHashKeyStore"/>), each written once.</summary>

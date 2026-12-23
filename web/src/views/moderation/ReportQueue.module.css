@@ -1,0 +1,76 @@
+.cases {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.case {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--qx-border);
+  font-size: 14px;
+  min-width: 0;
+}
+
+.case:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.version {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.meta {
+  margin: 0;
+  color: var(--qx-text-soft);
+  overflow-wrap: anywhere;
+}
+
+.quote {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.label {
+  color: var(--qx-text-soft);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* Agent text: shown as written, wrapped, and scrolled when long so one node cannot push the controls off the page. */
+.text {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--qx-border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 14em;
+  overflow: auto;
+}
+
+.reports {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

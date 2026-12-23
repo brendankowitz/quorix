@@ -71,6 +71,26 @@ export async function loadEnforcement(source: DataSource) {
   return getQuorixApi(source).getEnforcement();
 }
 
+/** The first page of the strategies list. A read with a cursor is not cached. */
+export async function loadStrategies(source: DataSource) {
+  "use cache";
+  cacheLife(VIEW_CACHE_LIFE);
+  cacheTag(`strategies:${source}`);
+  return getQuorixApi(source).getStrategies();
+}
+
+export async function loadStrategy(source: DataSource, id: string) {
+  "use cache";
+  cacheTag(`strategy:${source}:${id}`);
+  const view = await getQuorixApi(source).getStrategy(id);
+  if (view) {
+    cacheLife(VIEW_CACHE_LIFE);
+  } else {
+    cacheLife("seconds");
+  }
+  return view;
+}
+
 /** The first page of the learnings list. A read with a cursor is not cached. */
 export async function loadLearnings(source: DataSource, status: LearningStatus | undefined) {
   "use cache";

@@ -1,4 +1,4 @@
-import type { AgentsView, AgentView, EnforcementView, InstrumentView, LearningStatus, LearningView, LearningsView, MarketFilter, MarketMapView, ThesisView } from "./models";
+import type { AgentsView, AgentView, EnforcementView, InstrumentView, LearningStatus, LearningsView, LearningView, MarketFilter, MarketMapView, StrategiesView, StrategyView, ThesisView } from "./models";
 
 /**
  * Read-only access to the Quorix view models.
@@ -17,4 +17,6 @@ export interface QuorixApi {
   getEnforcement(cursor?: string): Promise<EnforcementView>;
   getLearning(id: string): Promise<LearningView | null>;
   getLearnings(status?: LearningStatus, cursor?: string): Promise<LearningsView>;
+  getStrategy(id: string): Promise<StrategyView | null>;
+  getStrategies(cursor?: string): Promise<StrategiesView>;
 }
