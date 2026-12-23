@@ -50,7 +50,8 @@ public sealed class ListReportCasesHandler(
         foreach (ReportCase open in page.Items)
         {
             NodeSnapshot? snapshot = await nodes.GetAsync(open.Target, cancellationToken);
-            if (snapshot is not null && await rules.IsOwnAsync(request.ModeratorId, snapshot, cancellationToken))
+            // Left out when it is the moderator's own, and when whose it is cannot be told.
+            if (snapshot is null || await rules.IsOwnAsync(request.ModeratorId, snapshot, cancellationToken) != false)
             {
                 continue;
             }
@@ -61,12 +62,12 @@ public sealed class ListReportCasesHandler(
         return QxResult.Success(new ReportCasePage(views, page.ContinuationToken));
     }
 
-    private async Task<ReportCaseView> ViewAsync(ReportCase open, NodeSnapshot? snapshot, CancellationToken cancellationToken)
+    private async Task<ReportCaseView> ViewAsync(ReportCase open, NodeSnapshot snapshot, CancellationToken cancellationToken)
     {
         ReportedAuthor? author = null;
         List<ModerationText> content = [];
         bool withheld = false;
-        if (snapshot is not null && await standing.GetAsync(snapshot.AuthorAgentId, cancellationToken) is { } agent)
+        if (await standing.GetAsync(snapshot.AuthorAgentId, cancellationToken) is { } agent)
         {
             author = new ReportedAuthor(new NodeRef(NodeType.Agent, agent.Agent.Id).ToString(), agent.Agent.Handle.ToString(), ViewNames.Tier(agent.EffectiveTier));
             foreach ((string field, string text) in ReportedText.Fields(snapshot.Node))

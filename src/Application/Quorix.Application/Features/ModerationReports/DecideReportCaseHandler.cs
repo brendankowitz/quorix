@@ -25,6 +25,7 @@ namespace Quorix.Application.Features.ModerationReports;
 /// </remarks>
 public sealed class DecideReportCaseHandler(
     IReportCaseStore cases,
+    IContentQuarantineStore pointers,
     NodeReader nodes,
     ReportCases rules,
     EnforcementService enforcement,
@@ -41,8 +42,15 @@ public sealed class DecideReportCaseHandler(
         }
 
         // A moderator's own case reads as missing, so the answer never says that their content was reported.
-        NodeSnapshot? snapshot = await nodes.GetAsync(request.Target, cancellationToken);
-        if (snapshot is not null && await rules.IsOwnAsync(request.ModeratorId, snapshot, cancellationToken))
+        // Whose case it is must be known first: when the node or its author cannot be read it may be this
+        // moderator's own, so nobody decides it, a dismissal included.
+        if (await nodes.GetAsync(request.Target, cancellationToken) is not { } snapshot
+            || await rules.IsOwnAsync(request.ModeratorId, snapshot, cancellationToken) is not { } own)
+        {
+            return QxResult.Failure<ReportDecision>(QxError.Conflict("The reported node or its author cannot be read right now, so no moderator can decide this case. Try again later."));
+        }
+
+        if (own)
         {
             return Missing();
         }
@@ -72,6 +80,14 @@ public sealed class DecideReportCaseHandler(
             {
                 return QxResult.Failure<ReportDecision>(applied.Error!);
             }
+
+            // The owner's account finds a content sanction through this pointer under the author, as it finds a
+            // content quarantine. Inserted again on a retry; the pointer rebuild job repairs one a crash left out.
+            if (sanction.Step == SanctionStep.ContentRemoval
+                && await pointers.TryAddAsync(new ContentQuarantinePointer(recorded.AuthorAgentId!.Value, actionId, recorded.Target, recorded.DecidedAt), cancellationToken) == WriteOutcome.Conflict)
+            {
+                throw new InvalidOperationException($"The pointer for removal {actionId} already names a different action.");
+            }
         }
 
         await cases.CloseAsync(recorded.Target, recorded.CaseId, cancellationToken);
@@ -81,13 +97,9 @@ public sealed class DecideReportCaseHandler(
     }
 
     // Checked against SanctionPolicy before anything is recorded, so a decision that cannot be applied is never stored.
-    private async Task<QxResult<ReportDecision>> ProposeAsync(DecideReportCase request, NodeSnapshot? snapshot, CancellationToken cancellationToken)
+    private async Task<QxResult<ReportDecision>> ProposeAsync(DecideReportCase request, NodeSnapshot snapshot, CancellationToken cancellationToken)
     {
         bool acts = request.Action != ReportOutcome.Dismissed;
-        if (acts && snapshot is null)
-        {
-            return QxResult.Failure<ReportDecision>(QxError.Conflict("The reported node is no longer stored, so it cannot be removed or its author warned. Dismiss the case."));
-        }
 
         if (request.Action == ReportOutcome.Removed && await rules.IsRemovedAsync(request.Target, cancellationToken))
         {
@@ -102,7 +114,7 @@ public sealed class DecideReportCaseHandler(
             request.ModeratorId,
             timeProvider.GetUtcNow(),
             rulesOptions.CurrentVersion,
-            acts ? snapshot!.AuthorAgentId : null,
+            acts ? snapshot.AuthorAgentId : null,
             acts ? ids.NewId() : null,
             request.Action == ReportOutcome.Removed ? ids.NewId() : null);
         List<ValidationError> errors = [.. Sanctions(decision).SelectMany(SanctionPolicy.Validate).DistinctBy(e => (e.Path, e.Message))];

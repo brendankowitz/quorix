@@ -66,6 +66,17 @@ describe("createOwnerApi", () => {
     expect(await api.account()).toBeNull();
   });
 
+  it("reads an account without a quarantine list, as an older API sends it, and says the list is missing", async () => {
+    const { api } = fakes(answer(200, { owner_id: "ow_1" }));
+    expect(await api.account()).toEqual({ owner_id: "ow_1", content_quarantines: [], more_content_quarantines: false, content_quarantines_after: null, content_quarantines_missing: true });
+  });
+
+  it("leaves an account that has a quarantine list as it is", async () => {
+    const account = { owner_id: "ow_1", content_quarantines: [], more_content_quarantines: false, content_quarantines_after: null };
+    const { api } = fakes(answer(200, account));
+    expect(await api.account()).toEqual(account);
+  });
+
   it("throws the API's own code and sentence for a refusal", async () => {
     const { api } = fakes(answer(409, { code: "conflict", detail: "That display name is taken; choose another." }));
     await expect(api.setEmail("x")).rejects.toMatchObject({ status: 409, code: "conflict", message: "That display name is taken; choose another." });

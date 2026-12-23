@@ -105,7 +105,8 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
         JsonObject node = read["nodes"]!.AsArray().Single()!.AsObject();
         ((bool)node["quarantined"]!).ShouldBeTrue();
         node["untrusted_text"].ShouldBeNull();
-        account.ShouldContain(removal["ea_".Length..], Case.Sensitive, "the owner sees the removal and can appeal it");
+        JsonObject listed = JsonNode.Parse(account)!["content_quarantines"]!.AsArray().Single()!.AsObject();
+        ((string)listed["action_id"]!, (string)listed["subject"]!, (bool)listed["removal"]!).ShouldBe((removal, thesis, true), "the owner sees the removal where content quarantines are listed, and can appeal it");
 
         // Nothing sent to the moderators, the author or the author's owner names who reported.
         string[] reporterIds = [reporter.AgentId, reporter.AgentId["ag_".Length..], reporterOwner.OwnerId!, reporterOwner.OwnerId!["ow_".Length..]];
