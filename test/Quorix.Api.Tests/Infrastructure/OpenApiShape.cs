@@ -53,7 +53,7 @@ public sealed class OpenApiShape(JsonObject document)
             JsonValueKind.Array => "array",
             _ => "object",
         };
-        if (types.Length > 0 && !types.Contains(actual) && !(actual == "number" && types.Contains("integer")))
+        if (types.Length > 0 && !types.Contains(actual) && !(actual == "number" && types.Contains("integer") && json!.AsValue().TryGetValue(out long _)))
         {
             failures.Add($"{at}: {actual}, documented as {string.Join(" or ", types)}.");
             return;

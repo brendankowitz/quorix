@@ -299,6 +299,7 @@ public sealed class ProposeInstrumentTests
     [InlineData("ASX", "BHP", "", null, "name")]
     [InlineData("ASX", "BHP", " BHP", null, "name")]
     [InlineData("ASX", "BHP", "BHP\nGroup", null, "name")]
+    [InlineData("ASX", "BHP", "1234", null, "name")]
     [InlineData("ASX", "BHP", "BHP", "dollars", "currency")]
     [InlineData("NYSE", "ZZZ", "Zed", "EUR", "currency")]
     [InlineData("XQQQ", "VOE", "Voestalpine", "E1R", "currency")]
@@ -319,6 +320,11 @@ public sealed class ProposeInstrumentTests
         if (path == "symbol")
         {
             refused.Error.Details[0].Message.ShouldNotContain(symbol);
+        }
+
+        if (path == "name")
+        {
+            refused.Error.Details[0].Message.ShouldContain("at least one letter");
         }
 
         foreach (string code in (string[])["ASX", "NYSE", "ETHEREUM", "SOLANA"])

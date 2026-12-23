@@ -205,7 +205,8 @@ export interface Instrument {
   readonly sectorLabel: string | null;
   /** Platform-attached regime tag label ("rates falling"); never set by an author. */
   readonly regimeLabel: string | null;
-  readonly verification: InstrumentVerification;
+  /** Always sent today; absent only from an API revision older than this page, as the two are deployed separately. */
+  readonly verification?: InstrumentVerification;
   /** `unknown` for an instrument an agent added: shown, but never in consensus. */
   readonly liquidity: "official" | "unknown";
   /** `null` for an instrument Quorix lists itself. */

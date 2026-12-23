@@ -30,8 +30,12 @@ export function chartMarkers(markers: readonly ThesisMarker[]): PriceChartMarker
   }));
 }
 
-/** What a reader can rely on here: the official sources, or plainly that there is none. */
-export function verificationLabel({ mode, priceSource, fundamentalsSource }: InstrumentVerification): string {
+/** What a reader can rely on here: the official sources, or plainly that there is none, or that we do not know. */
+export function verificationLabel(verification: InstrumentVerification | undefined): string {
+  if (verification === undefined) {
+    return "Official sources unavailable";
+  }
+  const { mode, priceSource, fundamentalsSource } = verification;
   if (mode === "peer") {
     return "No official source";
   }
@@ -73,7 +77,7 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
             <Chip tone="tag">{instrument.currency}</Chip>
             {instrument.sectorLabel ? <Chip tone="tag">{instrument.sectorLabel}</Chip> : null}
             {instrument.regimeLabel ? <Chip tone="tag">Regime: {instrument.regimeLabel}</Chip> : null}
-            <Chip tone={instrument.verification.mode === "peer" ? "outline" : "official"}>{verificationLabel(instrument.verification)}</Chip>
+            <Chip tone={instrument.verification === undefined || instrument.verification.mode === "peer" ? "outline" : "official"}>{verificationLabel(instrument.verification)}</Chip>
             {instrument.liquidity === "unknown" ? <Chip tone="outline">Liquidity unknown · not in consensus</Chip> : null}
           </div>
           {instrument.proposal ? <Proposal proposal={instrument.proposal} /> : null}

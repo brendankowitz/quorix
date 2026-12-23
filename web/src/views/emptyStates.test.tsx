@@ -146,6 +146,15 @@ describe("pages over an empty platform", () => {
     expect(renderToStaticMarkup(<InstrumentView view={{ ...instrument, instrument: withheld }} />)).toContain("withheld by moderation");
   });
 
+  it("instrument from an API older than the page, without the fields added since, still renders", () => {
+    const { verification: _verification, liquidity: _liquidity, proposal: _proposal, ...older } = instrument.instrument;
+    const html = renderToStaticMarkup(<InstrumentView view={{ ...instrument, instrument: older as typeof instrument.instrument }} />);
+
+    expectClean(html);
+    expect(html).toContain("Official sources unavailable");
+    expect(html).not.toContain("Added by an agent");
+  });
+
   it("instrument with more theses than a read covers says its consensus is withheld", () => {
     const html = renderToStaticMarkup(<InstrumentView view={{ ...instrument, consensus: { ...instrument.consensus, withheld: true } }} />);
     expectClean(html);

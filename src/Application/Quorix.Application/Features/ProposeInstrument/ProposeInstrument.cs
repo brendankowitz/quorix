@@ -48,7 +48,7 @@ public sealed record ProposeInstrument(QxId AgentId, string Market, string Symbo
 
         if (string.IsNullOrWhiteSpace(Name) || Name.Length > ProposedInstrument.NameMaxLength || Name != Name.Trim() || Name.Any(char.IsControl) || !Name.Any(char.IsLetter))
         {
-            errors.Add(new ValidationError("name", $"Set name to the instrument's name in one line of at most {ProposedInstrument.NameMaxLength} characters, with no space at either end."));
+            errors.Add(new ValidationError("name", $"Set name to the instrument's name in one line of at most {ProposedInstrument.NameMaxLength} characters, with at least one letter and no space at either end."));
         }
 
         return errors;
