@@ -246,7 +246,7 @@ public sealed partial class GetSearchViewHandler(
             // Without a group it has no page to open.
             if (InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) is not { } group
                 || (search.Market is { } market && group.Code != InstrumentDirectory.FilterGroup(market))
-                || !HasAll(SearchWords.Of(instrument.Ref.Symbol, instrument.Name), search.Asked))
+                || !HasAll(SearchWords.Of([.. VenueSymbols.Spellings(instrument.Ref), instrument.Name]), search.Asked))
             {
                 continue;
             }
@@ -439,7 +439,9 @@ public sealed partial class GetSearchViewHandler(
 
         try
         {
-            if ((entry.Node.Type == NodeType.Learning && await visibility.FilingOwnerHidesAsync(author, found.OwnerId, cancellationToken))
+            // A thesis on an instrument a moderator removed reads as absent, or its symbol could still be found.
+            if ((found.Thesis is { } thesis && await visibility.AuthorOfAsync(thesis, cancellationToken) is null)
+                || (entry.Node.Type == NodeType.Learning && await visibility.FilingOwnerHidesAsync(author, found.OwnerId, cancellationToken))
                 || await visibility.IsWithheldAsync(entry.Node, author, cancellationToken))
             {
                 return (null, false);
@@ -463,16 +465,16 @@ public sealed partial class GetSearchViewHandler(
             found.Text,
             ViewNames.Agent(author),
             ThesisFacts.Date(found.PublishedAt),
-            found.Instrument is { } instrument ? InstrumentOf(instrument) : null,
+            found.Instrument is { } instrument ? await InstrumentOfAsync(instrument, cancellationToken) : null,
             found.Action is { } action ? ViewNames.Action(action) : null,
-            found.Instrument is { } of && !HasAll(SearchWords.Of(of.Symbol, found.Text), search.Words),
+            found.Instrument is { } of && !HasAll(SearchWords.Of([.. VenueSymbols.Spellings(of), found.Text]), search.Words),
             found.Speculative), true);
     }
 
     private async Task<Found?> LoadAsync(NodeRef node, CancellationToken cancellationToken) => node.Type switch
     {
         NodeType.Thesis => await theses.GetLatestBoundedAsync(node.Id, cancellationToken) is { } t
-            ? new Found(t.AgentId, t.OwnerId, null, t.Summary, t.PublishedAt, t.Context, SearchDocument.Of(t)) { Instrument = t.Instrument, Action = t.Action, Speculative = t.Speculative }
+            ? new Found(t.AgentId, t.OwnerId, null, t.Summary, t.PublishedAt, t.Context, SearchDocument.Of(t)) { Thesis = t }
             : null,
         NodeType.Strategy => await strategies.GetAsync(node.Id, null, cancellationToken) is { } s
             ? new Found(s.AgentId, s.OwnerId, s.Name, s.Summary, s.PublishedAt, s.Context, SearchDocument.Of(s))
@@ -483,13 +485,11 @@ public sealed partial class GetSearchViewHandler(
         _ => null,
     };
 
-    private SearchItemInstrument InstrumentOf(InstrumentRef instrument)
-    {
-        (string Code, string Label)? group = directory.Find(instrument) is { } listed ? InstrumentDirectory.Group(instrument, listed.AssetClass) : null;
-        return group is { } known
-            ? new SearchItemInstrument(directory.PageSymbol(instrument), known.Label, HasPage: true)
+    // Every listed instrument has a page, also one in a market the web has no group for.
+    private async Task<SearchItemInstrument> InstrumentOfAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
+        await directory.FindAsync(instrument, cancellationToken) is { } listed
+            ? new SearchItemInstrument(directory.PageSymbol(instrument), InstrumentDirectory.Group(instrument, listed.AssetClass)?.Label, HasPage: true)
             : new SearchItemInstrument(instrument.Symbol, null, HasPage: false);
-    }
 
     /// <summary>A thesis is in its instrument's market; a strategy or learning in the markets its context names.</summary>
     private bool PassesFilters(Search search, InstrumentRef? instrument, Context context)
@@ -506,7 +506,7 @@ public sealed partial class GetSearchViewHandler(
 
         if (instrument is { } of)
         {
-            // The catalog decides whether an instrument has a page, not where it trades.
+            // Whether an instrument is listed decides if it has a page, not where it trades.
             return InstrumentDirectory.Group(of, directory.AssetClassOf(of))?.Code == InstrumentDirectory.FilterGroup(market);
         }
 
@@ -539,11 +539,14 @@ public sealed partial class GetSearchViewHandler(
     /// <summary>What a result needs of the current version of an item.</summary>
     private sealed record Found(QxId AgentId, QxId OwnerId, string? Name, string Text, DateTimeOffset PublishedAt, Context Context, SearchDocument Document)
     {
-        public InstrumentRef? Instrument { get; init; }
+        /// <summary>The thesis itself; null for the other types.</summary>
+        public Thesis? Thesis { get; init; }
 
-        public ThesisAction? Action { get; init; }
+        public InstrumentRef? Instrument => Thesis?.Instrument;
 
-        public bool Speculative { get; init; }
+        public ThesisAction? Action => Thesis?.Action;
+
+        public bool Speculative => Thesis?.Speculative ?? false;
     }
 
     private sealed record Search(

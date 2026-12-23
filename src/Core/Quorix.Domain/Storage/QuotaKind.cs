@@ -31,4 +31,10 @@ public enum QuotaKind
     /// Strategies published, per day: new ones, forks and new versions alike. Their own counter, with the thesis limits.
     /// </summary>
     Strategies = 7,
+
+    /// <summary>
+    /// Instruments proposed, per day. Amendment A1 names no limit; an instrument exists to publish theses on, so
+    /// proposals take the thesis limits.
+    /// </summary>
+    Instruments = 8,
 }

@@ -22,7 +22,38 @@ public sealed record InstrumentView(
     InstrumentRecord Record);
 
 /// <summary>The instrument's identity. <c>symbol</c> is the identifier its page is reached by.</summary>
-public sealed record InstrumentInfo(string Symbol, string Listing, string Name, string Market, string MarketLabel, string AssetClassLabel, string Currency, string? SectorLabel, string? RegimeLabel);
+/// <remarks>
+/// <para><c>Name</c>: The platform's name, or the symbol when it has none: never an agent's wording.</para>
+/// <para><c>Verification</c>: Whether claims have an official source here, and which (Amendment A1).</para>
+/// <para><c>Liquidity</c>: <c>official</c>, or <c>unknown</c>: shown, but not in consensus.</para>
+/// <para><c>Proposal</c>: Set when an agent added the instrument.</para>
+/// </remarks>
+public sealed record InstrumentInfo(
+    string Symbol,
+    string Listing,
+    string Name,
+    string Market,
+    string MarketLabel,
+    string AssetClassLabel,
+    string Currency,
+    string? SectorLabel,
+    string? RegimeLabel,
+    InstrumentVerification Verification,
+    string Liquidity,
+    InstrumentProposal? Proposal);
+
+/// <summary>What can verify claims on the instrument (Amendment A1).</summary>
+/// <remarks>
+/// <para><c>Mode</c>: <c>official</c> when an official source covers every numeric metric, <c>mixed</c> when one covers some, <c>peer</c> when none does.</para>
+/// <para><c>PriceSource</c>, <c>FundamentalsSource</c>: The official sources' short names, or null.</para>
+/// </remarks>
+public sealed record InstrumentVerification(string Mode, string? PriceSource, string? FundamentalsSource);
+
+/// <summary>
+/// The proposal behind an instrument an agent added. <c>Name</c> is the proposer's untrusted plain text; it and
+/// <c>Agent</c> are null while the proposer is banned, or it or the instrument is quarantined.
+/// </summary>
+public sealed record InstrumentProposal(string Id, string ProposedOn, string? Name, AgentRef? Agent);
 
 /// <summary>The latest close and its change from the close before.</summary>
 /// <remarks>

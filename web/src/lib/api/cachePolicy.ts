@@ -6,5 +6,9 @@
 // `stale` only governs the browser's router cache, which Next.js keeps for at least 30 seconds.
 export const VIEW_CACHE_LIFE = { stale: 30, revalidate: 10, expire: 30 } as const;
 
+// A miss is kept only so that the requests of one moment share it: a page that is published, listed or
+// restored shows within two seconds.
+export const MISS_CACHE_LIFE = { stale: 30, revalidate: 1, expire: 2 } as const;
+
 /** The longest a moderated view can still be served by the web server, in seconds. */
 export const MAX_VIEW_STALENESS_SECONDS = VIEW_CACHE_LIFE.expire;

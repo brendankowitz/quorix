@@ -52,10 +52,37 @@ public sealed class MarketClaimDeadlinesTests
     }
 
     [Fact]
-    public void GivenAnUnknownMarket_WhenMapped_ThenItIsRefusedNamingTheSupportedMarkets()
+    public void GivenAnUnknownMarket_WhenMapped_ThenItIsRefusedPointingToTheListOfMarkets()
     {
-        Real().TryGetDeadline(InstrumentRef.Create("LSE", "VOD"), new DateOnly(2027, 1, 15), ClaimMetrics.Price, out _, out string? refusal).ShouldBeFalse();
-        refusal.ShouldContain("NYSE");
+        Real().TryGetDeadline(InstrumentRef.Create("MARS", "VOD"), new DateOnly(2027, 1, 15), ClaimMetrics.Price, out _, out string? refusal).ShouldBeFalse();
+        refusal.ShouldContain("qx_markets");
+    }
+
+    [Fact]
+    public void GivenAnOpenMarketWithNoCalendar_WhenMapped_ThenThePriceDeadlineIsTheEndOfTheUtcDayAndUnscoredMetricsAreRefused()
+    {
+        // Arrange
+        InstrumentRef bhp = InstrumentRef.Create("ASX", "BHP");
+
+        // Act
+        bool price = Real().TryGetDeadline(bhp, new DateOnly(2027, 1, 15), ClaimMetrics.Price, out DateTimeOffset deadline, out _);
+        bool excess = Real().TryCheckMetric(bhp, ClaimMetrics.ExcessReturn, out string? excessRefusal);
+        bool revenue = Real().TryCheckMetric(bhp, "revenue", out string? revenueRefusal);
+
+        // Assert
+        price.ShouldBeTrue();
+        deadline.ShouldBe(new DateTimeOffset(2027, 1, 16, 0, 0, 0, TimeSpan.Zero));
+        excess.ShouldBeFalse();
+        excessRefusal.ShouldNotBeNullOrWhiteSpace();
+        revenue.ShouldBeFalse();
+        revenueRefusal.ShouldNotBeNullOrWhiteSpace();
+    }
+
+    [Fact]
+    public void GivenAnIsoCodeOfAListedExchange_WhenMapped_ThenTheRefusalNamesTheCodeToUse()
+    {
+        Real().TryGetDeadline(InstrumentRef.Create("XASX", "BHP"), new DateOnly(2027, 1, 15), ClaimMetrics.Price, out _, out string? refusal).ShouldBeFalse();
+        refusal.ShouldContain("ASX");
     }
 
     [Fact]

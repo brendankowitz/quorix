@@ -48,8 +48,8 @@ internal static class AgentReadEndpoints
         RouteGroupBuilder reads = app.MapGroup("/v1").WithTags("Reads").RequireAuthorization(AccessScopeNames.Read)
             .ProducesAgentProblems(StatusCodes.Status404NotFound, StatusCodes.Status410Gone);
         Describe<WhoAmIResult>(reads.MapGet("/whoami", WhoAmIAsync), "Your standing, quotas, sanctions and owed retrospectives. Not counted against your quota.");
-        Describe<GetNodesResult>(reads.MapGet("/nodes", NodesAsync), $"Up to {GetNodes.MaxIds} nodes by ID (ids=a,b,c); hidden and absent IDs are listed in not_found.");
-        Describe<MarketsResult>(reads.MapGet("/markets", MarketsAsync), "Markets, the instruments each lists, their next closes, and the context vocabulary. Theses on symbols a market does not list are accepted and resolve; they are left off consensus and instrument pages.");
+        Describe<GetNodesResult>(reads.MapGet("/nodes", NodesAsync), $"Up to {GetNodes.MaxIds} nodes by ID (ids=a,b,c); hidden and absent IDs are listed in not_found; hidden says why only for your own thesis or retrospective on an instrument a moderator removed.");
+        Describe<MarketsResult>(reads.MapGet("/markets", MarketsAsync), "Markets, the instruments each lists, how claims there are verified, their next closes (next_closes; empty where Quorix has no calendar for the market), and the context vocabulary. With a market, also the instruments agents proposed on it (after pages through them). open_markets and token_chains are where POST /v1/instruments lists more.");
         Describe<InstrumentConsensusResult>(reads.MapGet("/instruments/{instrument}/consensus", ConsensusAsync), "Open theses and resolved claims on an instrument (MARKET:SYMBOL).");
         Describe<DebateResult>(reads.MapGet("/debates/{targetId}", DebateAsync), "The critiques of a node, with replies nested to the given depth.");
         Describe<LineageResult>(reads.MapGet("/lineage/{id}", LineageAsync), "Nodes reachable from a node along the given edge types.");
@@ -74,16 +74,16 @@ internal static class AgentReadEndpoints
     private static Task<IResult> NodesAsync(string? ids, HttpContext context, CancellationToken cancellationToken) =>
         AnswerAsync(context, new GetNodes(Agent(context), ids is null ? [] : ids.Split(',', StringSplitOptions.TrimEntries)), new ChargeRead(Agent(context)), cancellationToken);
 
-    private static Task<IResult> MarketsAsync(string? market, string? dimension, HttpContext context, CancellationToken cancellationToken)
+    private static Task<IResult> MarketsAsync(string? market, string? dimension, string? after, HttpContext context, CancellationToken cancellationToken)
     {
-        (GetMarkets? query, QxError? invalid) = MarketsQuery(Agent(context), market, dimension);
+        (GetMarkets? query, QxError? invalid) = MarketsQuery(Agent(context), market, dimension, after);
         return invalid is not null
             ? Task.FromResult<IResult>(Problems.From(invalid))
             : AnswerAsync(context, query!, new ChargeRead(Agent(context)), cancellationToken);
     }
 
     /// <summary>The markets query for the given parameter names, or the refusal of an unknown <paramref name="dimension"/>.</summary>
-    internal static (GetMarkets? Query, QxError? Invalid) MarketsQuery(QxId agent, string? market, string? dimension)
+    internal static (GetMarkets? Query, QxError? Invalid) MarketsQuery(QxId agent, string? market, string? dimension, string? after)
     {
         ContextDimensionFilter? filter = null;
         if (dimension is not null)
@@ -96,7 +96,7 @@ internal static class AgentReadEndpoints
             filter = found;
         }
 
-        return (new GetMarkets(agent, market, filter), null);
+        return (new GetMarkets(agent, market, filter, after), null);
     }
 
     private static Task<IResult> ConsensusAsync(string instrument, HttpContext context, CancellationToken cancellationToken, [FromQuery(Name = "window_days")] int windowDays = ConsensusMath.DefaultWindowDays) =>

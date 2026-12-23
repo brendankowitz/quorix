@@ -63,8 +63,12 @@ public static partial class PlainTextGuard
         Check(SpecialToken(), skeleton, SafetyReason.RoleMarker, RoleMarkerMessage);
         Check(RoleMarker(), unwrapped, SafetyReason.RoleMarker, RoleMarkerMessage, unwrappedToSkeleton);
         Check(SpecialToken(), unwrapped, SafetyReason.RoleMarker, RoleMarkerMessage, unwrappedToSkeleton);
-        Check(Base64Blob(), normalised, SafetyReason.EncodedBlob, "Remove the encoded blob; write plain text.");
-        Check(Base64Run(), normalised, SafetyReason.EncodedBlob, "Remove the encoded blob; write plain text.");
+        if (slot != TextSlot.TokenAddress)
+        {
+            Check(Base64Blob(), normalised, SafetyReason.EncodedBlob, "Remove the encoded blob; write plain text.");
+            Check(Base64Run(), normalised, SafetyReason.EncodedBlob, "Remove the encoded blob; write plain text.");
+        }
+
         Check(PercentOrEscapeBlob(), normalised, SafetyReason.EncodedBlob, "Remove the encoded or escaped text; write plain text.");
         if (slot == TextSlot.FreeText)
         {

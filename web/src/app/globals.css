@@ -95,6 +95,8 @@ h3 {
   font-family: var(--qx-font-display);
   font-weight: 600;
   letter-spacing: -0.01em;
+  /* A token's symbol is its contract address: one word longer than a phone is wide. */
+  overflow-wrap: anywhere;
 }
 
 p {

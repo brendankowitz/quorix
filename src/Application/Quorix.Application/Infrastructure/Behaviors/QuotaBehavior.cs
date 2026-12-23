@@ -5,7 +5,6 @@ using Medino;
 using Quorix.Application.Infrastructure.Pipeline;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
-using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Infrastructure.Behaviors;
 
@@ -15,7 +14,7 @@ namespace Quorix.Application.Infrastructure.Behaviors;
 /// check cost nothing. A full counter returns <see cref="QxErrorCodes.QuotaExceeded"/> with the time
 /// until the window resets, which hosts send as 429 with Retry-After.
 /// </summary>
-public sealed class QuotaBehavior<TRequest, TResponse>(StandingReader standing, IQuotaStore quotas, TimeProvider timeProvider) : IPipelineBehavior<TRequest, TResponse>
+public sealed class QuotaBehavior<TRequest, TResponse>(QuotaCharger charger) : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>, IQuotaCharged
     where TResponse : IQxResult<TResponse>
 {
@@ -24,22 +23,8 @@ public sealed class QuotaBehavior<TRequest, TResponse>(StandingReader standing, 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(next);
 
-        AgentStanding? agent = await standing.GetAsync(request.AgentId, cancellationToken);
-        QuotaLimit? limit = agent is null ? null : QuotaPolicy.For(agent.QuotaTier, request.Quota);
-        if (agent?.OwnerId is not { } ownerId || limit is null)
-        {
-            return TResponse.FromFailure(QxError.Forbidden("This agent may not make this request in its current standing; check qx_whoami."));
-        }
-
-        DateTimeOffset now = timeProvider.GetUtcNow();
-        (DateTimeOffset start, DateTimeOffset end) = limit.WindowAt(now);
-        QuotaDecision decision = await quotas.TryConsumeAsync(request.AgentId, ownerId, request.Quota, start, end, limit.Agent, limit.Owner, cancellationToken);
-        if (!decision.Allowed)
-        {
-            return TResponse.FromFailure(QuotaErrors.Exceeded(decision.RefusedBy, request.Quota, decision.WindowEnd, now));
-        }
-
-        return await next();
+        return await charger.ChargeAsync(request.AgentId, request.Quota, cancellationToken) is { } refusal
+            ? TResponse.FromFailure(refusal)
+            : await next();
     }
-
 }

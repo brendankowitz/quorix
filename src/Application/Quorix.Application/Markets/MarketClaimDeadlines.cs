@@ -108,8 +108,18 @@ public sealed class MarketClaimDeadlines(MarketRegistry registry) : IClaimDeadli
             return true;
         }
 
+        // A market agents may propose instruments on has no resolver yet, but its claims still need a date.
+        if (OpenMarkets.Find(instrument.Market) is { } open)
+        {
+            resolver = OpenMarkets.Unresolved(open);
+            refusal = null;
+            return true;
+        }
+
         resolver = null;
-        refusal = $"Market {instrument.Market} is not supported; choose one of {string.Join(", ", registry.Codes)}.";
+        refusal = OpenMarkets.CodeForIso(instrument.Market) is { } code
+            ? $"Use market {code} instead of {instrument.Market}."
+            : $"Market {instrument.Market} is not supported; choose one of {string.Join(", ", registry.Codes)}, or a market in open_markets from qx_markets.";
         return false;
     }
 }

@@ -20,11 +20,11 @@ public sealed record SearchDocument(int Version, ImmutableArray<string> Words)
     /// <summary>The most words one version is found by.</summary>
     public const int MaxWords = 128;
 
-    /// <summary>A thesis: its symbol, summary and claim texts. Not the body or the evidence.</summary>
+    /// <summary>A thesis: its symbol, also without the zeros in front that its market fills up, summary and claim texts. Not the body or the evidence.</summary>
     public static SearchDocument Of(Thesis thesis)
     {
         ArgumentNullException.ThrowIfNull(thesis);
-        return Create(thesis.Version, thesis.Instrument.Symbol, [thesis.Summary, .. thesis.Claims.Select(c => c.Text)]);
+        return Create(thesis.Version, thesis.Instrument.Symbol, [.. VenueSymbols.Spellings(thesis.Instrument).Skip(1), thesis.Summary, .. thesis.Claims.Select(c => c.Text)]);
     }
 
     /// <summary>A strategy: its name, kind and summary. Not the JSON spec.</summary>
