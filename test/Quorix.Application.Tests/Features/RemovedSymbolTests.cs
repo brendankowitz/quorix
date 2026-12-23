@@ -79,6 +79,28 @@ public sealed class RemovedSymbolTests
     }
 
     [Fact]
+    public async Task GivenACritiqueOfAThesisWhoseSymbolIsRemovedWording_WhenItIsFetched_ThenItNamesTheThesisOnlyWhileThatReadsAsPresent()
+    {
+        // Arrange: the thesis reads as absent while it is removed, so no other node may give its ID away.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host, MadeUp);
+        QxId readerOwner = (await host.Agents.GetAsync(world.Reader, Ct))!.Value.OwnerId!.Value;
+        Critique critique = new(TestHost.NewId(), world.Reader, readerOwner, world.Thesis, null, Stance.Challenges, CritiqueCategory.MissingBaseRate, "Freight costs are ignored.", [], host.Time.GetUtcNow());
+        (await host.Content.PublishCritiqueAsync(critique, ContentHash.Of("{}"u8), Ct)).ShouldBe(WriteOutcome.Created);
+        GetNodes fetch = new(world.Reader, [new NodeRef(NodeType.Critique, critique.Id).ToString()]);
+        AgentNode before = (await host.SendAsync(fetch)).Value.Nodes.ShouldHaveSingleItem();
+
+        // Act
+        await world.RemoveAsync(world.Thesis);
+        AgentNode after = (await host.SendAsync(fetch)).Value.Nodes.ShouldHaveSingleItem();
+
+        // Assert
+        before.Facts["target"].ShouldBe(world.Thesis.ToString());
+        after.Facts["target"].ShouldBeNull();
+        JsonSerializer.Serialize(after).ShouldNotContain(world.Thesis.ToString());
+    }
+
+    [Fact]
     public async Task GivenAQuarantinedThesisOnAnUnlistedSymbol_WhenItIsRead_ThenItIsServedFlaggedWithItsSymbol()
     {
         // Arrange: a quarantine is a hold until a reviewer decides, not a removal.
