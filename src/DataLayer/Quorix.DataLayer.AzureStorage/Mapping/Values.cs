@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Azure.Data.Tables;
 using Quorix.Domain.Contexts;
@@ -28,6 +29,29 @@ internal static class Values
         }
 
         return entity;
+    }
+
+    /// <summary>
+    /// Reads a derived row; false when it is absent, or a property it needs is missing or malformed. What is derived can
+    /// be computed again, so there that is damage to report or repair, not a fault that stops the reader.
+    /// </summary>
+    public static bool TryRead<T>(TableEntity? entity, Func<TableEntity, T> read, [MaybeNullWhen(false)] out T value)
+    {
+        value = default;
+        try
+        {
+            if (entity is not null)
+            {
+                value = read(entity);
+            }
+
+            return entity is not null;
+        }
+        catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException)
+        {
+            // InvalidOperationException is the SDK's answer to a property of another type.
+            return false;
+        }
     }
 
     /// <summary>The ID that is the entity's partition key.</summary>
@@ -71,6 +95,13 @@ internal static class Values
     public static long Long(TableEntity entity, string name) => OptionalLong(entity, name) ?? throw Missing(entity, name);
 
     public static int Int(TableEntity entity, string name) => OptionalInt(entity, name) ?? throw Missing(entity, name);
+
+    /// <summary>The most a <see cref="Count"/> can say: far above what a claim or an agent can gather, and the sum of twenty still fits an <see cref="int"/>.</summary>
+    public const int MaxCount = 100_000_000;
+
+    /// <summary>A stored count. One that nothing can have counted is malformed, so what adds or compares counts cannot overflow.</summary>
+    public static int Count(TableEntity entity, string name) =>
+        Int(entity, name) is >= 0 and <= MaxCount and int count ? count : throw Malformed(entity, name);
 
     public static bool Bool(TableEntity entity, string name) => OptionalBool(entity, name) ?? throw Missing(entity, name);
 

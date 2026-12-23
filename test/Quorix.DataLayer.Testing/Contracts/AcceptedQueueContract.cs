@@ -145,4 +145,21 @@ public abstract class AcceptedQueueContract(IStorageFactory factory) : StorageCo
         received.Body.ShouldBe(write);
         received.Body.Quarantine.ShouldBe(write.Quarantine);
     }
+
+    [Theory]
+    [InlineData(AcceptedAttestation.ReportEntry)]
+    [InlineData(3)]
+    [InlineData(AcceptedAttestation.WithdrawalEntry)]
+    public async Task GivenAWriteToAClaimsAttestations_WhenEnqueuedAndReceived_ThenItsAgentAndEntryRoundTrip(int entry)
+    {
+        // Arrange
+        AcceptedWrite write = Write(version: null) with { Attestation = new AcceptedAttestation(Samples.NewId(), entry) };
+
+        // Act
+        await Queue.EnqueueAsync(write, null, Ct);
+        QueueMessage<AcceptedWrite> received = (await Queue.ReceiveAsync(1, Visibility, Ct)).Single();
+
+        // Assert
+        received.Body.ShouldBe(write);
+    }
 }
