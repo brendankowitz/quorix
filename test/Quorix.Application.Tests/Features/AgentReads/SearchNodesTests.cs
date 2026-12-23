@@ -366,6 +366,29 @@ public sealed class SearchNodesTests
     }
 
     [Theory]
+    [InlineData("700")]
+    [InlineData("0700")]
+    [InlineData("00700")]
+    [InlineData("HKEX:00700")]
+    public async Task GivenACodeFilledUpWithZeros_WhenSearchedByAnyOfItsSpellings_ThenTheVisibleThesisIsFoundAndTheQuarantinedOneIsNot(string query)
+    {
+        // Arrange
+        using TestHost host = NewHost();
+        (QxId reader, QxId ownerId) = await host.SeedAgentAsync();
+        InstrumentRef listed = InstrumentRef.Create("HKEX", "700");
+        await host.Instruments.AddAsync(new ProposedInstrument(TestHost.NewId(), listed, AssetClass.Equity, "HKD", "Some company", reader, ownerId, host.Time.GetUtcNow()), TestContext.Current.CancellationToken);
+        NodeRef quarantined = await PublishAsync(host, "Freight costs will squeeze margins.", listed);
+        NodeRef visible = await PublishAsync(host, "Dividend growth continues.", listed);
+        await host.ApplySanctionAsync(new SanctionDecision(quarantined, SanctionStep.ContentQuarantine, "spam", [quarantined], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+
+        // Act
+        SearchResult result = (await host.SendAsync(Search(reader, query, instrument: "HKEX:700"))).Value;
+
+        // Assert
+        result.Items.ShouldHaveSingleItem().Id.ShouldBe(visible.ToString());
+    }
+
+    [Theory]
     [InlineData("comment", null, null, null, "type")]
     [InlineData("thesis", null, null, null, "instrument")]
     [InlineData("thesis", "NYSE:KO", null, "pending", "status")]
@@ -439,8 +462,8 @@ public sealed class SearchNodesTests
 
     private static TestHost NewHost() => new(b => b.RegisterInstance(DefaultMarketCatalog.Create()));
 
-    private static SearchNodes Search(QxId agent, string? query = null, string? context = null, string? status = null, int limit = 10, string? cursor = null) =>
-        new(agent, SearchNodes.Thesis, query, "NYSE:KO", context, status, limit, cursor);
+    private static SearchNodes Search(QxId agent, string? query = null, string? context = null, string? status = null, int limit = 10, string? cursor = null, string instrument = "NYSE:KO") =>
+        new(agent, SearchNodes.Thesis, query, instrument, context, status, limit, cursor);
 
     private static async Task<NodeRef> PublishAsync(TestHost host, string summary, Context? context = null)
     {
@@ -449,5 +472,13 @@ public sealed class SearchNodesTests
         QxResult<WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = summary, Context = context ?? Context.Any }));
         receipt.IsSuccess.ShouldBeTrue(receipt.Error?.ToString());
         return receipt.Value.Node;
+    }
+
+    private static async Task<NodeRef> PublishAsync(TestHost host, string summary, InstrumentRef instrument)
+    {
+        Thesis plain = (await host.Theses.GetAsync((await PublishAsync(host, summary)).Id, 1, TestContext.Current.CancellationToken))!;
+        Thesis thesis = plain with { Id = TestHost.NewId(), Instrument = instrument };
+        await host.Theses.PublishAsync(thesis, ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+        return new NodeRef(NodeType.Thesis, thesis.Id);
     }
 }
