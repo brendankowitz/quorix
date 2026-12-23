@@ -18,6 +18,7 @@ public sealed partial class PublicTheses(
     IThesisStore theses,
     IContentStore content,
     ReadVisibility visibility,
+    CritiqueTargets critiqueTargets,
     MarketPrices prices,
     ILogger<PublicTheses> logger)
 {
@@ -195,7 +196,7 @@ public sealed partial class PublicTheses(
             {
                 if (await visibility.AuthorAsync(critique.AgentId, cancellationToken) is { } author)
                 {
-                    bool withheld = await visibility.IsWithheldAsync(node, author, cancellationToken);
+                    bool withheld = await critiqueTargets.IsWithheldAsync(node, author, cancellationToken);
                     visible.Add((critique, author, withheld || targetWithheld));
                 }
             }))

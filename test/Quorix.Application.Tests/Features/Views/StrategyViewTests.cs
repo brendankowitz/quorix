@@ -318,10 +318,12 @@ public sealed class StrategyViewTests
         logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
     }
 
-    [Fact]
-    public async Task GivenAPageByAQuarantinedAuthorWhoseOwnHistoryIsTooLong_WhenAReasonIsACritiqueOfIt_ThenTheReasonIsLeftOutLoggedAndMarked()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAQuarantinedPageOrCritiqueWhoseOwnHistoryIsTooLong_WhenTheCritiqueIsAReason_ThenItIsLeftOutLoggedAndMarked(bool ofTheCritique)
     {
-        // Arrange: the author's quarantine alone would list the reason without its text.
+        // Arrange: a quarantine alone would list the reason without its text.
         CapturingLogger<GetStrategyViewHandler> logger = new();
         using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetStrategyViewHandler>>());
         (QxId author, _) = await host.SeedAgentAsync();
@@ -330,7 +332,8 @@ public sealed class StrategyViewTests
         NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, StrategySeeds.Node(first));
         Strategy second = await StrategySeeds.AmendAsync(host, first, null, critique);
         await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(author), SanctionStep.ContentQuarantine);
-        await StrategySeeds.SanctionAsync(host, StrategySeeds.Node(first), SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(critic), SanctionStep.ContentQuarantine);
+        await StrategySeeds.SanctionAsync(host, ofTheCritique ? critique : StrategySeeds.Node(first), SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
 
         // Act
         StrategyView view = await ReadAsync(host, second);

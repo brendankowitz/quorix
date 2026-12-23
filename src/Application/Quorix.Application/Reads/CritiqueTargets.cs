@@ -43,8 +43,19 @@ public sealed class CritiqueTargets(NodeReader reader, ReadVisibility visibility
             return CritiqueTarget.Hidden;
         }
 
-        // Read even when the author's quarantine already withholds the text, so a history that does not read is found.
-        bool quarantined = await visibility.IsQuarantinedAsync(target.Ref, cancellationToken);
-        return quarantined || author.Quarantined ? CritiqueTarget.Withheld : CritiqueTarget.Shown;
+        return await IsWithheldAsync(target.Ref, author, cancellationToken) ? CritiqueTarget.Withheld : CritiqueTarget.Shown;
+    }
+
+    /// <summary>
+    /// Whether the text of a critique, or of what one is about, is withheld. Unlike
+    /// <see cref="ReadVisibility.IsWithheldAsync"/>, it reads the node's own history even when its author's quarantine
+    /// already withholds the text, so a history that does not read always fails as damaged data. Every read of a
+    /// critique uses this one, and combines it with the target's state only afterwards.
+    /// </summary>
+    public async Task<bool> IsWithheldAsync(NodeRef node, PublicAuthor author, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(author);
+        bool quarantined = await visibility.IsQuarantinedAsync(node, cancellationToken);
+        return quarantined || author.Quarantined;
     }
 }

@@ -220,6 +220,64 @@ public sealed class CritiqueOfWithheldWorkTests
         logger.Entries.ShouldAllBe(e => e.Message.Contains(unreadable.ToString()));
     }
 
+    public static TheoryData<Read, bool, bool> UnreadableHistories()
+    {
+        TheoryData<Read, bool, bool> cases = [];
+        foreach (Read read in Enum.GetValues<Read>())
+        {
+            foreach (bool ofTheTarget in new[] { false, true })
+            {
+                cases.Add(read, ofTheTarget, false);
+                cases.Add(read, ofTheTarget, true);
+            }
+        }
+
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(UnreadableHistories))]
+    public async Task GivenAHistoryThatDoesNotRead_WhenACritiqueIsServed_ThenNoQuarantineElsewhereHidesThat(Read read, bool ofTheTarget, bool bothAuthorsQuarantined)
+    {
+        // Arrange: at least the author of the node with the unreadable history is quarantined.
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef thesis = await WorkAsync(host, author, NodeType.Thesis);
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        string before = await ReadAsync(host, read, author, thesis, critique);
+        if (ofTheTarget || bothAuthorsQuarantined)
+        {
+            await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(author), SanctionStep.ContentQuarantine);
+        }
+
+        if (!ofTheTarget || bothAuthorsQuarantined)
+        {
+            await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(critic), SanctionStep.ContentQuarantine);
+        }
+
+        await StrategySeeds.SanctionAsync(host, ofTheTarget ? thesis : critique, SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
+
+        // Act and assert
+        before.ShouldContain(critique.ToString());
+        if (read is Read.Get or Read.LineageFromTheCritique && !ofTheTarget)
+        {
+            (await host.SendAsync(new GetNodes(author, [critique.ToString()]))).Value.NotFound.ShouldBe([critique.ToString()]);
+            (await host.SendAsync(new GetLineage(author, critique.ToString(), LineageDirection.Both, [], 2))).IsSuccess.ShouldBeFalse();
+        }
+        else if (read is Read.Get or Read.LineageFromTheCritique)
+        {
+            string own = await ReadAsync(host, read, author, thesis, critique);
+            own.ShouldContain(critique.ToString());
+            own.ShouldNotContain(thesis.ToString());
+        }
+        else
+        {
+            (await ReadAsync(host, read, author, thesis, critique)).ShouldNotContain(critique.ToString());
+        }
+    }
+
     [Fact]
     public async Task GivenAStorageFault_WhenTheCritiquesOfAThesisAreListed_ThenThePageFails()
     {

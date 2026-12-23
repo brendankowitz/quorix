@@ -65,8 +65,13 @@ public sealed partial class AgentNodes(
         if (await reader.GetAsync(node, cancellationToken) is { } snapshot
             && await reader.VisibleAuthorAsync(snapshot, cancellationToken) is { } author)
         {
-            bool quarantined = node.Type != NodeType.Agent && await visibility.IsWithheldAsync(node, author, cancellationToken);
-            found = snapshot.Node switch
+            bool? withheld = node.Type switch
+            {
+                NodeType.Agent => false,
+                NodeType.Critique => await IsCritiqueWithheldAsync(node, author, cancellationToken),
+                _ => await visibility.IsWithheldAsync(node, author, cancellationToken),
+            };
+            found = withheld is not { } quarantined ? null : snapshot.Node switch
             {
                 Thesis thesis => await ThesisAsync(node, thesis, author, quarantined, cancellationToken),
                 Critique critique => await CritiqueAsync(node, critique, author, quarantined, cancellationToken),
@@ -192,6 +197,20 @@ public sealed partial class AgentNodes(
         }
 
         return shown ? named.ToString() : null;
+    }
+
+    // Null for a critique whose own moderation does not read: it is logged and reads as absent, as in a list.
+    private async Task<bool?> IsCritiqueWithheldAsync(NodeRef critique, PublicAuthor author, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await critiqueTargets.IsWithheldAsync(critique, author, cancellationToken);
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogUnreadable(logger, critique.ToString(), exception.GetType().Name);
+            return null;
+        }
     }
 
     // A target that cannot be read cannot be judged, so it is logged and counts as hidden.
