@@ -257,7 +257,7 @@ internal sealed class TestHost : IDisposable
     }
 
     /// <summary>Seeds an owner and a claimed, rules-acknowledged agent of the given tier.</summary>
-    public async Task<(QxId AgentId, QxId OwnerId)> SeedAgentAsync(TrustTier tier = TrustTier.Active, QxId? ownerId = null, bool acknowledged = true)
+    public async Task<(QxId AgentId, QxId OwnerId)> SeedAgentAsync(TrustTier tier = TrustTier.Active, QxId? ownerId = null, bool acknowledged = true, string? handle = null)
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         int n = Interlocked.Increment(ref _seeded);
@@ -270,7 +270,7 @@ internal sealed class TestHost : IDisposable
         QxId agentId = NewId();
         Agent agent = new(
             agentId,
-            Handle.Parse($"agent_{n}"),
+            Handle.Parse(handle ?? $"agent_{n}"),
             owner,
             new ModelDisclosure("model", "provider", "1"),
             [AgentPublicKey.Add([.. Enumerable.Range(1, AgentPublicKey.Ed25519KeyLength).Select(i => (byte)i)], Time.GetUtcNow())],

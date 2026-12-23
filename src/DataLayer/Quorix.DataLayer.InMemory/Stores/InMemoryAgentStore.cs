@@ -142,7 +142,7 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
         }
     }
 
-    public Task<IReadOnlyList<HandleHolder>> ListHandlesAsync(string prefix, int limit, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<HandleHolder>> ListClaimedHandlesAsync(string prefix, int limit, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(prefix);
         if (prefix.Length < 2)
@@ -157,6 +157,8 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
                 .. _db.Handles
                     .Where(h => h.Key.StartsWith(prefix, StringComparison.Ordinal))
                     .OrderBy(h => h.Key, StringComparer.Ordinal)
+                    .Take(IAgentStore.MaxHandleRows)
+                    .Where(h => h.Value.UnclaimedUntil is null)
                     .Take(limit)
                     .Select(h => new HandleHolder(h.Key, h.Value.Agent, h.Value.UnclaimedUntil is not null)),
             ]);

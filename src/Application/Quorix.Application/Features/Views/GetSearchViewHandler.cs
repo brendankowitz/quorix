@@ -39,7 +39,7 @@ public sealed partial class GetSearchViewHandler(
     /// <summary>The longest query, in characters.</summary>
     public const int MaxQueryLength = 200;
 
-    /// <summary>The most different words in a query.</summary>
+    /// <summary>The most different words looked up in items. A query with more finds no items, only agents or instruments.</summary>
     public const int MaxWords = 6;
 
     /// <summary>The most items one page returns.</summary>
@@ -73,7 +73,7 @@ public sealed partial class GetSearchViewHandler(
     /// </summary>
     public const int MaxHiddenAgents = 10;
 
-    /// <summary>Handles read for one search, unclaimed ones included. A handle equal to the query always comes first.</summary>
+    /// <summary>Claimed handles listed for one search. A handle equal to the query always comes first.</summary>
     public const int MaxHandles = 50;
 
     private const string AgentType = "agent";
@@ -153,9 +153,9 @@ public sealed partial class GetSearchViewHandler(
         }
 
         IReadOnlyList<string> asked = SearchWords.Of(query);
-        if (asked.Count is 0 or > MaxWords)
+        if (asked.Count == 0)
         {
-            return QxError.Invalid("q", $"Send 1 to {MaxWords} different words of letters or digits.");
+            return TooFewOrMany();
         }
 
         if (request.Type is not null && !Types.Contains(request.Type, StringComparer.Ordinal))
@@ -185,11 +185,29 @@ public sealed partial class GetSearchViewHandler(
             agent = parsed;
         }
 
+        // Over the limit no item is looked up, so the query is answered only when it can name an agent or an instrument.
+        bool searchesItems = asked.Count <= MaxWords;
+        if (!searchesItems && (context is not null || agent is not null || request.Type switch
+        {
+            InstrumentType => false,
+            AgentType or null => request.Market is not null || !HandlePrefix().IsMatch(HandleText(query)),
+            _ => true,
+        }))
+        {
+            return TooFewOrMany();
+        }
+
         // A common word alone is looked up all the same: it finds theses on the instrument it names (IT, ON).
-        string[] words = asked.Count == 1 ? [.. asked] : [.. asked.Where(w => !SearchWords.IsCommon(w))];
+        string[] words = !searchesItems ? [] : asked.Count == 1 ? [.. asked] : [.. asked.Where(w => !SearchWords.IsCommon(w))];
         search = new Search(query, asked, words, [.. asked.Except(words, StringComparer.Ordinal)], request.Type, request.Market, context, agent);
         return null;
+
+        static QxError TooFewOrMany() =>
+            QxError.Invalid("q", $"Send 1 to {MaxWords} different words of letters or digits. Only an agent's handle, or an instrument with type=instrument, can have more.");
     }
+
+    // A handle as it is stored, from one typed with or without its sign.
+    private static string HandleText(string query) => (query.StartsWith('@') ? query[1..] : query).ToLowerInvariant();
 
     private bool TryOpen(string cursor, Search search, out string? from)
     {
@@ -245,7 +263,7 @@ public sealed partial class GetSearchViewHandler(
 
     private async Task<IReadOnlyList<AgentRef>> AgentsAsync(Search search, CancellationToken cancellationToken)
     {
-        string prefix = (search.Query.StartsWith('@') ? search.Query[1..] : search.Query).ToLowerInvariant();
+        string prefix = HandleText(search.Query);
         if (!HandlePrefix().IsMatch(prefix))
         {
             return [];
@@ -253,7 +271,7 @@ public sealed partial class GetSearchViewHandler(
 
         List<AgentRef> found = [];
         int hidden = 0;
-        foreach (HandleHolder holder in (await agents.ListHandlesAsync(prefix, MaxHandles, cancellationToken)).Where(h => !h.Provisional))
+        foreach (HandleHolder holder in await agents.ListClaimedHandlesAsync(prefix, MaxHandles, cancellationToken))
         {
             if (found.Count == MaxAgents || hidden > MaxHiddenAgents)
             {
@@ -353,10 +371,10 @@ public sealed partial class GetSearchViewHandler(
 
     private async Task<QxId?> SearchableAsync(Handle handle, CancellationToken cancellationToken)
     {
-        QxId? agentId;
+        Agent? agent;
         try
         {
-            agentId = (await agents.GetByHandleAsync(handle, cancellationToken))?.Value.Id;
+            agent = (await agents.GetByHandleAsync(handle, cancellationToken))?.Value;
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
@@ -365,7 +383,14 @@ public sealed partial class GetSearchViewHandler(
             return null;
         }
 
-        return agentId is { } id && await AuthorAsync(id, cancellationToken) is not null ? id : null;
+        if (agent is not null && agent.Handle != handle)
+        {
+            // The handle's row names another agent, so whose it is is not known.
+            LogLeftOut(logger, new NodeRef(NodeType.Agent, agent.Id).ToString(), "another handle names it");
+            return null;
+        }
+
+        return agent is not null && await AuthorAsync(agent.Id, cancellationToken) is not null ? agent.Id : null;
     }
 
     /// <summary>The author, or null when nothing they wrote may be found: hidden, quarantined, or not readable well enough to tell (logged).</summary>

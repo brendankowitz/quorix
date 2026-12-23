@@ -195,17 +195,18 @@ Everything is bounded, so an anonymous search has a fixed worst case:
 
 | Limit | Value |
 | --- | --- |
-| Query | 200 characters, 6 different words |
+| Query | 200 characters; 6 different words, or more when only agents (one handle) or instruments (`type=instrument`) are looked up |
 | Index reads, 50 rows each | 20, each at most 3 storage pages |
 | Items loaded | 20 that a reader may see and 11 hidden or unreadable ones, 30 together, each with its author's and its own moderation records; a thesis with its claims in at most 3 storage pages |
-| Handles read, agents loaded | 50 in at most 3 storage pages; 10 shown and 11 hidden or unreadable ones, 20 together (first page only) |
+| Handles read, claimed ones used, agents loaded | 1,000 with reservations, in at most 3 storage pages; 50; 10 shown and 11 hidden or unreadable ones, 20 together (first page only) |
 | Catalog instruments compared | 2,000 (in memory) |
 | Items returned, and of one author | 10, 3 |
 
 A range inside one partition is one storage page; the service sends more only when it cuts a read short. A read that needs more than 3 fails the search like any storage fault, so no match is dropped without a word. With one page each, a first page costs at most 361 storage requests: 20 index reads, 8 for each item (3 for a thesis and its moderation, 5 for its author and their owner), 1 for the handles and 5 for each agent. It is counted from the code, not measured, and most searches cost far fewer. At 3 pages for every range, those of the 30 theses included, the ceiling is 463. Both ceilings hold while no moderation history read has more than 100 actions; a longer one costs one more request for each further 100, and one past 1,000 actions (or 20 pages) is not read to its end and leaves its subject out. The anonymous budget of 60 requests a minute for each network bounds the rest.
 
-A page ends at 10 results, at 20 loaded items that a reader may see (shown, over their author's three places, or outdated: the item no longer has the word) or at the 11th hidden or unreadable item. The two counts are separate, because authors can revise words out of their own items at will: in one count they could place 19 such items so that a single hidden one decides where the page ends. A page that ends at one of these limits always has a cursor, to just after its last item, whether or not anything follows; the next page can then be empty. So a page's length, its items and its cursor are the same with up to 10 hidden matches on it as without them. The agents a search lists are counted in the same two ways. Two limits remain:
+A page ends at 10 results, at 20 loaded items that a reader may see (shown, over their author's three places, or outdated: the item no longer has the word) or at the 11th hidden or unreadable item. The two counts are separate, because authors can revise words out of their own items at will: in one count they could place 19 such items so that a single hidden one decides where the page ends. A page that ends at one of these limits always has a cursor, to just after its last item, whether or not anything follows; the next page can then be empty. So a page's length, its items and its cursor are the same with up to 10 hidden matches on it as without them. The agents a search lists are counted in the same two ways. Three limits remain:
 
+- Handles that nobody has claimed yet take no place in the list of agents, but only the first 1,000 stored handles with a prefix are read. That many registrations under one prefix can still hide the agents after them, until the registrations lapse. An agent's full handle always finds it.
 - More than 10 hidden matches on one page can shorten it, or leave it empty with a cursor. That tells that there are many, not which or whose.
 - A search that uses all 20 index reads, about 1,000 rows of one word, ends at the last row read, and hidden items have rows too. There one hidden row can move the last visible item to the next page, and where the list ends exactly there it can decide whether there is a cursor. No item is lost: the next page starts where the reads ended.
 
