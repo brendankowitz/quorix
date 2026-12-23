@@ -212,8 +212,36 @@ internal sealed class FakeReportStore : IReportStore
         }
     }
 
-    public Task<Page<ContentReport>> ListAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(new Page<ContentReport>([.. All.Where(r => r.Target == target && !Unlisted.Contains(r.Id)).Reverse()], null));
+    /// <summary>Report IDs whose stored row fails when it is read by ID.</summary>
+    public HashSet<QxId> Damaged { get; } = [];
+
+    /// <summary>Thrown once by the next read by ID, as when storage itself fails.</summary>
+    public Exception? FailNextGet { get; set; }
+
+    public Task<ContentReport?> GetAsync(QxId reportId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (FailNextGet is { } failure)
+            {
+                FailNextGet = null;
+                return Task.FromException<ContentReport?>(failure);
+            }
+
+            return Damaged.Contains(reportId)
+                ? Task.FromException<ContentReport?>(new InvalidDataException("The report row cannot be read."))
+                : Task.FromResult(_reports.FirstOrDefault(r => r.Id == reportId));
+        }
+    }
+
+    public Task<Page<ContentReport>> ListAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        // Newest first, a page at a time as the real stores do; the token is how many were already returned.
+        int skip = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+        ContentReport[] listed = [.. All.Where(r => r.Target == target && !Unlisted.Contains(r.Id)).Reverse()];
+        string? next = skip + limit < listed.Length ? (skip + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+        return Task.FromResult(new Page<ContentReport>([.. listed.Skip(skip).Take(limit)], next));
+    }
 
     public Task<Page<StoredContentReport>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {

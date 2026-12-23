@@ -18,7 +18,11 @@ public sealed record UntrustedTextDto(string Field, string Text, string Provenan
 /// <summary>A moderator decides an open appeal.</summary>
 public sealed record AppealDecisionRequest(string Subject, string ActionId, bool Overturn);
 
-public sealed record EnforcementResponse(string ActionId, string Subject, string Step, string ReasonCode, DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string Appeal);
+/// <summary>
+/// A sanction. <c>evidence</c> names the nodes it concerns; the notice of a content removal names the removed node
+/// and then the removal (<c>ea_…</c>), which is listed as a sanction of its own and can be appealed.
+/// </summary>
+public sealed record EnforcementResponse(string ActionId, string Subject, string Step, string ReasonCode, DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string Appeal, IReadOnlyList<string> Evidence);
 
 /// <summary>Blocks or throttles a network (CIDR; IPv6 is widened to /64) for <c>duration_minutes</c>.</summary>
 public sealed record NetworkSanctionRequest(string Network, NetworkSanctionAction Action, string ReasonCode, int DurationMinutes);

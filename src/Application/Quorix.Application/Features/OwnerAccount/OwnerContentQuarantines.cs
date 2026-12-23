@@ -15,7 +15,8 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.OwnerAccount;
 
 /// <summary>
-/// One page of an owner's content quarantines, merged across its agents and newest first. The account page also
+/// One page of an owner's content quarantines, and of the removals a moderator made of its agents' content, merged
+/// across its agents and newest first. The account page also
 /// holds the owner's keys and passkeys, so a quarantine that fails on its own data (an enforcement history over its
 /// bound, a malformed row) is logged and left out, and the page says it is incomplete. A storage fault and
 /// cancellation still fail the read.
@@ -166,7 +167,7 @@ public sealed partial class OwnerContentQuarantines(
         IReadOnlyList<EnforcementAction> history = await read;
         if (ContentQuarantineLinks.Original(history, pointer.ActionId) is not { } original
             || ContentQuarantineLinks.Current(history, pointer.ActionId) is not { } current
-            || current.Step != SanctionStep.ContentQuarantine
+            || current.Step is not (SanctionStep.ContentQuarantine or SanctionStep.ContentRemoval)
             || ContentQuarantineLinks.WasWithdrawn(original, current)
             || now - current.StartsAt > SanctionPolicy.AppealWindow)
         {
@@ -180,7 +181,10 @@ public sealed partial class OwnerContentQuarantines(
             return null;
         }
 
-        PublicAuthor? visible = await visibility.AuthorAsync(agent.Id, cancellationToken);
+        // The author as public reads decide it: a thesis or retrospective also stays hidden while the removal of
+        // its thesis hides the symbol it repeats.
+        visibility.Remember(pointer.Subject, history);
+        PublicAuthor? visible = await nodes.AuthorAsync(node, cancellationToken);
         bool textVisible = visible is not null
             && (node.Node is not Learning filed || !await visibility.FilingOwnerHidesAsync(visible, filed.OwnerId, cancellationToken))
             && !visibility.IsWithheld(visible, history);
@@ -191,7 +195,10 @@ public sealed partial class OwnerContentQuarantines(
             current.StartsAt,
             current.EndsAt,
             current.Appeal,
-            textVisible);
+            textVisible)
+        {
+            Removal = current.Step == SanctionStep.ContentRemoval,
+        };
     }
 
     private static bool Newer(ContentQuarantinePointer left, ContentQuarantinePointer right) =>
