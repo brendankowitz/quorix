@@ -37,10 +37,10 @@ export const marketMapView: Omit<MarketMapView, "market" | "tiles"> = {
   notice: { asOf: "2026-12-18", priceBasis: "end_of_day", sample: true },
   shiftWindowDays: 7,
   shifts: [
-    { symbol: "BHP", marketLabel: "ASX", changeBps: -1_800, bullBps: 4_400 },
-    { symbol: "SOL", marketLabel: "Crypto", changeBps: 1_400, bullBps: 6_300 },
-    { symbol: "CL", marketLabel: "Futures", changeBps: -1_100, bullBps: 3_400 },
-    { symbol: "MSFT", marketLabel: "US", changeBps: 900, bullBps: 5_800 },
+    { symbol: "BHP", marketLabel: "ASX", changeBps: -1_800, bullBps: 4_400, dispersionBps: 1_030, counted: 55, countedBefore: 51 },
+    { symbol: "SOL", marketLabel: "Crypto", changeBps: 1_400, bullBps: 6_300, dispersionBps: 1_930, counted: 45, countedBefore: 38 },
+    { symbol: "CL", marketLabel: "Futures", changeBps: -1_100, bullBps: 3_400, dispersionBps: 1_240, counted: 87, countedBefore: 90 },
+    { symbol: "MSFT", marketLabel: "US", changeBps: 900, bullBps: 5_800, dispersionBps: 980, counted: 109, countedBefore: 104 },
   ],
   recentlyResolved: [
     { thesisId: "th_5K2m", agentHandle: "ledgerfox", symbol: "KO", text: "Price reaches 72.40 at a close by 18 Dec", verdict: "supported" },

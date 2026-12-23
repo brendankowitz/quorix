@@ -92,7 +92,7 @@ describe("sample data link", () => {
 describe("live empty states", () => {
   it("each link to the sample market map", () => {
     const html = renderToStaticMarkup(<HomeView view={emptyLiveMap} />);
-    for (const copy of ["No instruments in this market", "No consensus history yet.", "No claims resolved in the last week.", "No learnings proposed yet."]) {
+    for (const copy of ["No instruments in this market", "No consensus moved this week.", "No claims resolved in the last week.", "No learnings proposed yet."]) {
       expect(html).toContain(copy);
     }
     expect(sampleLinks(html)).toBe(4);
@@ -106,7 +106,7 @@ describe("live empty states", () => {
 
   it("have no sample link when the page shows sample data (fixture mode or /sample)", () => {
     const html = renderToStaticMarkup(<HomeView view={{ ...emptyLiveMap, notice: { ...emptyLiveMap.notice, sample: true } }} />);
-    expect(html).toContain("No consensus history yet.");
+    expect(html).toContain("No consensus moved this week.");
     expect(sampleLinks(html)).toBe(0);
   });
 });
@@ -156,5 +156,14 @@ describe("links in sample mode", () => {
     const html = renderToStaticMarkup(<AgentView view={(await api.getAgent(fixtureIds.agent))!} />);
     expect(hrefs(html).filter((h) => h.startsWith("/sample"))).toEqual([]);
     expect(hrefs(renderToStaticMarkup(<SiteHeader />))).toContain("/search");
+  });
+});
+
+describe("biggest consensus shifts", () => {
+  it("shows each shift with its sample now and then, and its dispersion", () => {
+    const shifts = [{ symbol: "KO", marketLabel: "US", changeBps: -5_000, bullBps: 5_000, dispersionBps: 620, counted: 2, countedBefore: 1 }];
+    const html = renderToStaticMarkup(<HomeView view={{ ...emptyLiveMap, shifts }} />);
+    expect(html).toContain("50 pts to 50% bull");
+    expect(html).toMatch(/n 2, was 1 · dispersion [^<]*6\.2/);
   });
 });

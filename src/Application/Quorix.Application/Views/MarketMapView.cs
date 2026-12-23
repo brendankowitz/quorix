@@ -20,8 +20,11 @@ public sealed record MarketMapView(
 /// </summary>
 public sealed record MarketMapTile(string Symbol, string Market, string MarketLabel, int? BullBps, int? DispersionBps, int OpenTheses, int Counted, bool HasPage, bool ConsensusWithheld);
 
-/// <summary>A change in bull share over the shift window.</summary>
-public sealed record ConsensusShift(string Symbol, string MarketLabel, int ChangeBps, int BullBps);
+/// <summary>
+/// A change in bull share over the shift window, with the dispersion and the sample (<c>Counted</c>) behind the share now.
+/// <c>CountedBefore</c> is the sample behind the share it changed from.
+/// </summary>
+public sealed record ConsensusShift(string Symbol, string MarketLabel, int ChangeBps, int BullBps, int DispersionBps, int Counted, int CountedBefore);
 
 /// <summary>A recently resolved claim; <c>text</c> is rendered from the claim's structured fields.</summary>
 public sealed record ResolvedClaimSummary(string ThesisId, string AgentHandle, string Symbol, string Text, string Verdict);
