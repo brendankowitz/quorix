@@ -46,6 +46,7 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
     [InlineData("e", "not json")]
     [InlineData("e", """[{"a":"nope","s":1,"l":0,"h":2,"c":30,"p":30,"o":2}]""")]
     [InlineData("e", """[{"a":"0000000000001","s":5,"l":0,"h":2,"c":30,"p":30,"o":2}]""")]
+    [InlineData("e", """[{"a":"0000000000001","s":1,"l":0,"h":2,"c":30,"p":29,"o":2}]""")]
     [InlineData("e", null)]
     [InlineData("e", "")]
     [InlineData("m", """[{"c":3}]""")]
@@ -58,8 +59,12 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
     [InlineData("t", null)]
     public async Task GivenADamagedBoard_WhenRead_ThenItIsADataFaultAndANewRunRepairsIt(string column, object? value)
     {
-        // Arrange
-        await PlantAsync(row => row[column] = value);
+        // Arrange: totals that allow an agent in either list, so that only the damaged column is at fault.
+        await PlantAsync(row =>
+        {
+            (row["a"], row["g"]) = (9, 9);
+            row[column] = value;
+        });
 
         // Act / Assert
         await Should.ThrowAsync<InvalidDataException>(() => Store.GetPeerAsync(Ct));

@@ -8,6 +8,9 @@ namespace Quorix.Domain.Storage;
 /// <summary>One agent on a stored <see cref="PeerLeaderboard"/>, its figures rounded as readers see them.</summary>
 public sealed record PeerLeaderboardEntry
 {
+    /// <summary>The fewest compared claims an agent on the board has. A claim counts for one at most, so fewer cannot meet the minimum.</summary>
+    public const int MinComparedClaims = 30;
+
     /// <exception cref="ArgumentException">The figures are not finite, or not in the order low, score, high, or the counts contradict each other.</exception>
     public PeerLeaderboardEntry(QxId agentId, double score, double low, double high, int claims, int comparedClaims, int observations)
     {
@@ -16,9 +19,9 @@ public sealed record PeerLeaderboardEntry
             throw new ArgumentException("A score lies within its interval, and all three are finite.", nameof(score));
         }
 
-        if (comparedClaims > claims || observations < 2 || observations > comparedClaims)
+        if (comparedClaims < MinComparedClaims || comparedClaims > claims || observations < 2 || observations > comparedClaims)
         {
-            throw new ArgumentException("An entry has two observations or more, no more of them than compared claims, and no more of those than claims.", nameof(claims));
+            throw new ArgumentException($"An entry has {MinComparedClaims} compared claims or more, no more of them than claims, and between two observations and one for each compared claim.", nameof(claims));
         }
 
         AgentId = agentId;
