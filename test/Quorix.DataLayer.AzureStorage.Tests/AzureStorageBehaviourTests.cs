@@ -189,6 +189,7 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.LearningList.TryAddAsync(LearningListEntry.From(learning), Ct);
         await storage.AgentList.TryAddAsync(agent.Id, Ct);
         await storage.StrategyList.TryAddAsync(strategy.Id, strategy.AgentId, Ct);
+        await storage.EnforcementList.TryAddAsync(new EnforcementListEntry(Samples.NewId(), 1, Samples.NewId(), thesisRef, SanctionStep.ContentQuarantine, owner.Id, Samples.Now), Ct);
         await storage.Learnings.SaveStateAsync(Samples.State(learning.Id, context, LearningStatus.Hypothesis, 2), null, Ct);
         await storage.Content.PublishCritiqueAsync(Samples.Critique(thesisRef), Samples.Hash("c"), Ct);
         await storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(new VersionRef(thesis.Id, 1), thesis.AgentId), Samples.Hash("r"), Ct);
@@ -209,6 +210,8 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Owners.BindOperatorOwnerAsync(OperatorOwnerLabel.TryParse($"Owner {Samples.Unique()}", out OperatorOwnerLabel? label) ? label : throw new InvalidOperationException(), owner.Id, Ct);
         await storage.RulesAcknowledgements.SetAsync(agent.Id, "2026-06", Samples.Now, Ct);
         await storage.Reports.AddAsync(new ContentReport(Samples.NewId(), thesisRef, agent.Id, owner.Id, ReportReason.Spam, "Repeated.", Samples.Now), Ct);
+        await storage.ReportCases.TryOpenAsync(new ReportCase(Samples.NewId(), thesisRef, Samples.Now), Ct);
+        await storage.ReportCases.DecideAsync(new ReportDecision(Samples.NewId(), thesisRef, ReportOutcome.Removed, "spam", owner.Id, Samples.Now, "2026-01", agent.Id, Samples.NewId(), Samples.NewId()), Ct);
         await storage.Edges.AddAsync(new Edge(EdgeType.Challenges, new NodeRef(NodeType.Critique, Samples.NewId()), thesisRef, Samples.Now, null), Ct);
         await storage.Votes.TryInsertAsync(Samples.Vote(thesisRef, context, agent.Id), Ct);
         await storage.Endorsements.TryAddAsync(Samples.Endorsement(thesisRef, agent.Id), Ct);

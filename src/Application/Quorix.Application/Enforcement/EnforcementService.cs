@@ -24,6 +24,9 @@ namespace Quorix.Application.Enforcement;
 /// other; after the effects, the walk is queued. A crash in between leaves the obligation for the outbox sweep,
 /// which first finishes the action's recorded effects (<see cref="FinishRecordedEffectsAsync"/>) and only then
 /// queues the walk; an obligation whose action never landed is dropped once it is old enough.
+/// <para>An original action is listed for the public ledger before it is recorded, so a recorded action is always
+/// listed, unless the listing's key is damaged. A stop in between leaves a row that shows nothing, because its action
+/// does not exist.</para>
 /// </remarks>
 public sealed class EnforcementService(
     IEnforcementStore enforcement,
@@ -32,6 +35,7 @@ public sealed class EnforcementService(
     IThesisStore theses,
     IStrategyStore strategies,
     ContentAuthors authors,
+    EnforcementLister lister,
     IQxIdGenerator ids,
     RulesOptions rules,
     IVisibilityOutbox visibility,
@@ -120,6 +124,7 @@ public sealed class EnforcementService(
             PriorAgentTiers = priorAgentTiers.ToImmutable(),
         };
 
+        await lister.ListForSanctionAsync(action, fixedAs?.AuthorId, cancellationToken);
         VisibilityMark? mark = await MarkVisibilityAsync(action.Step, action.Subject, action.Id, cancellationToken);
         if (await enforcement.AppendAsync(action, cancellationToken) == WriteOutcome.Conflict)
         {
@@ -184,6 +189,8 @@ public sealed class EnforcementService(
                 $"Enforcement action {recorded.Id} is already recorded for a different decision; operators must investigate."));
         }
 
+        // A version of the service without the ledger may have recorded it.
+        await lister.ListForSanctionAsync(recorded, fixedAs.AuthorId, cancellationToken);
         EnforcementAction current = ContentQuarantineLinks.Current(history, recorded.Id) ?? recorded;
         if (!StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Id == current.Id))
         {
@@ -295,7 +302,7 @@ public sealed class EnforcementService(
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
-        if (current.Step < SanctionStep.ContentQuarantine)
+        if (current.Step == SanctionStep.Notice)
         {
             return QxResult.Failure<EnforcementAction>(QxError.Conflict("Notices cannot be appealed; they carry no penalty."));
         }
