@@ -714,6 +714,49 @@ resource quarantinePointers 'Microsoft.App/jobs@2025-01-01' = {
   ]
 }
 
+// Started by an operator after the agents directory is first deployed, and again until the run finishes.
+// A run also finishes when it skipped an agent; each skip is logged as error 3073 or 3075. If any run logged one,
+// fix the cause and run a new full pass. Inserts claimed agents missing from AgentList. Safe while claims continue.
+resource agentListRebuild 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-agent-list-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'agent-list-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
 // Started by the "Operator: moderator role" workflow, which replaces the arguments
 // (`job moderator --owner <owner ID> --action assign|revoke --operator github:<login>`); started as deployed, with no
 // flags, it exits 2 and changes nothing. It is the only way an owner account gains or loses the moderator role.

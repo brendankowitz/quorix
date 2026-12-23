@@ -58,6 +58,7 @@ internal sealed class TestHost : IDisposable
         LearningEvidence = new InMemoryLearningEvidenceStore(jobs);
         ContentQuarantines = new InMemoryContentQuarantineStore(jobs);
         LearningList = new InMemoryLearningListStore(jobs);
+        AgentList = new InMemoryAgentListStore(jobs);
         Maintenance = new InMemoryMaintenanceStore(jobs);
         Feedback = new InMemoryFeedbackStore(jobs);
         OwnerCredentials = new InMemoryOwnerCredentialStore(jobs);
@@ -86,6 +87,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(Content).As<IContentStore>();
         builder.RegisterInstance(Learnings).As<ILearningStore>();
         builder.RegisterInstance(LearningList).As<ILearningListStore>();
+        builder.RegisterInstance(AgentList).As<IAgentListStore>();
         builder.RegisterInstance(Edges).As<IEdgeStore>();
         builder.RegisterInstance(Votes).As<IVoteStore>();
         builder.RegisterInstance(Endorsements).As<IEndorsementStore>();
@@ -143,6 +145,8 @@ internal sealed class TestHost : IDisposable
     public FakeLearningStore Learnings { get; } = new();
 
     public InMemoryLearningListStore LearningList { get; }
+
+    public InMemoryAgentListStore AgentList { get; }
 
     public FakeEdgeStore Edges { get; } = new();
 
