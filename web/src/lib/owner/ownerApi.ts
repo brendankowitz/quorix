@@ -62,7 +62,7 @@ export interface OwnerAccount {
   readonly content_quarantines: readonly ContentQuarantine[];
   readonly more_content_quarantines: boolean;
   readonly content_quarantines_after: string | null;
-  /** Set here, not by the API: the answer had no quarantine list, so an empty one says nothing about the agents. */
+  /** Some quarantines could not be read and are not listed. Also set here when an older API sends no list at all. */
   readonly content_quarantines_missing?: boolean;
 }
 
@@ -70,6 +70,8 @@ export interface ContentQuarantinePage {
   readonly owner_id: string;
   readonly items: readonly ContentQuarantine[];
   readonly next_after: string | null;
+  /** Some quarantines of this page could not be read and are not among the items. An older API does not send it. */
+  readonly items_missing?: boolean;
 }
 
 /** A content quarantine from the last 30 days, including one the owner has already appealed. */

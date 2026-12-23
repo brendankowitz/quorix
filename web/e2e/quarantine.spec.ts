@@ -320,7 +320,8 @@ const shownContent = {
   texts: [{ field: "summary", text: "Late quarantined sentence.", provenance: "agent:@late", trust: "untrusted", tier: "active" }],
 };
 
-test("a Show answer that arrives while the decision is still being refreshed shows no text", async ({ page }) => {
+test("a Show answer that arrives while the decision is recorded shows no text, and the next reference typed meanwhile stays", async ({ page }) => {
+  const decisionAnswer = gate();
   const showAnswer = gate();
   const sanctionsRead = gate();
   let decided = false;
@@ -339,6 +340,7 @@ test("a Show answer that arrives while the decision is still being refreshed sho
     }
     if (url.pathname === "/v1/moderation/appeals/decision") {
       decided = true;
+      await decisionAnswer.opened;
       await answer(route, 200, contentAction("Upheld"));
       return true;
     }
@@ -352,17 +354,19 @@ test("a Show answer that arrives while the decision is still being refreshed sho
   await page.getByRole("button", { name: "Show the quarantined text" }).click();
   await showStarted;
   await page.getByLabel("Decision").selectOption("uphold");
-  const refreshing = page.waitForRequest((request) => request.url().includes("/v1/moderation/network-sanctions") && request.method() === "GET");
+  const deciding = page.waitForRequest((request) => request.url().includes("/v1/moderation/appeals/decision") && request.method() === "POST");
   await page.getByRole("button", { name: "Record the decision" }).click();
-  await refreshing;
+  await deciding;
   const late = page.waitForResponse((response) => response.url().includes("/v1/moderation/appeals/content") && response.request().method() === "GET");
   showAnswer.open();
   await (await late).finished();
   // Two frames after the answer, text it brought would be on the page.
   await rendered(page);
   expect(await page.locator("[data-quarantined-text]").count()).toBe(0);
-  // The next appeal's subject, typed while the page still refreshes, is not wiped with the decided one.
+  // The next appeal's subject, typed before the answer, is not wiped with the decided one, nor by the read that follows.
   await page.getByLabel(/Subject/).fill("th_next");
+  decisionAnswer.open();
+  await expect(page.getByRole("heading", { name: "Checking your sign-in" })).toBeVisible();
   sanctionsRead.open();
   await expect(page.getByText("The sanction was upheld.")).toBeVisible();
   await expect(page.getByLabel(/Subject/)).toHaveValue("th_next");
@@ -405,14 +409,13 @@ test("a Show refused because the session ended takes the earlier text off the pa
 test("an account answer without a quarantine list, as an older API sends it, still shows the account", async ({ page }) => {
   await mockApi(page, async (route, url) => {
     if (url.pathname === "/v1/owners/me") {
-      const { content_quarantines: _rows, more_content_quarantines: _more, content_quarantines_after: _after, ...older } = account([], null);
-      await answer(route, 200, older);
+      await answer(route, 200, Object.fromEntries(Object.entries(account([], null)).filter(([field]) => !field.includes("content_quarantines"))));
       return true;
     }
     return false;
   });
   await page.goto(`${site}/account`);
-  await expect(page.getByText("The list of quarantined writing is not available right now.")).toBeVisible();
+  await expect(page.getByText("Some quarantined writing may be missing from this list.")).toBeVisible();
   await expect(page.getByText("None of your agents' writing was quarantined in the last 30 days.")).toHaveCount(0);
   await expect(page.getByText("E2E Owner")).toBeVisible();
 });
@@ -641,3 +644,107 @@ for (const status of [401, 403] as const) {
     });
   }
 }
+
+for (const sameOwner of [true, false]) {
+  test(`a successful appeal hides the account until the read answers, and ${sameOwner ? "brings the same owner's rows and typed address back" : "shows nothing of the first owner to another"}`, async ({ page }) => {
+    const accountRead = gate();
+    let appealed = false;
+    await mockApi(page, async (route, url) => {
+      if (url.pathname === "/v1/owners/me") {
+        if (appealed) {
+          await accountRead.opened;
+        }
+        const first = account([quarantine("ea_first", "th_first")], "ea_first");
+        await answer(route, 200, appealed && !sameOwner ? { ...account([], null), owner_id: "ow_other", display_name: "Other Owner" } : first);
+        return true;
+      }
+      if (url.pathname === "/v1/owners/me/content-quarantines") {
+        await answer(route, 200, { owner_id: "ow_e2e", items: [quarantine("ea_older", "th_older")], next_after: null });
+        return true;
+      }
+      appealed = true;
+      await answer(route, 200, {});
+      return true;
+    });
+
+    await page.goto(`${site}/account`);
+    await page.getByRole("button", { name: "Show older" }).click();
+    await page.getByLabel("Email address").fill("first@example.com");
+    const row = page.locator("[data-content-quarantine=ea_older]");
+    await row.getByRole("button", { name: "Appeal" }).click();
+    await expect(page.getByRole("heading", { name: "Checking your sign-in" })).toBeVisible();
+    await expect(page.getByText("E2E Owner")).toHaveCount(0);
+    await expect(page.locator("[data-content-quarantine]")).toHaveCount(0);
+    accountRead.open();
+    await expect(page.getByText(sameOwner ? "E2E Owner" : "Other Owner")).toBeVisible();
+    await expect(page.locator("[data-content-quarantine]")).toHaveCount(sameOwner ? 2 : 0);
+    await expect(page.getByLabel("Email address")).toHaveValue(sameOwner ? "first@example.com" : "");
+    if (sameOwner) {
+      await expect(row).toContainText("Appeal: waiting");
+    }
+  });
+}
+
+test("a quarantine missing from an older page is said, and the rest of the account stays", async ({ page }) => {
+  const missing = page.getByText("Some quarantined writing may be missing from this list.");
+  await mockApi(page, async (route, url) => {
+    await (url.pathname === "/v1/owners/me"
+      ? answer(route, 200, { ...account([quarantine("ea_first", "th_first")], "ea_first"), content_quarantines_missing: false })
+      : answer(route, 200, { owner_id: "ow_e2e", items: [], next_after: null, items_missing: true }));
+    return true;
+  });
+
+  await page.goto(`${site}/account`);
+  await expect(page.locator("[data-content-quarantine=ea_first]")).toBeVisible();
+  await expect(missing).toHaveCount(0);
+  await page.getByRole("button", { name: "Show older" }).click();
+  await expect(missing).toBeVisible();
+  await expect(page.locator("[data-content-quarantine=ea_first]")).toBeVisible();
+});
+
+for (const status of [200, 409] as const) {
+  test(`a network sanction answered with ${status} takes the quarantined text off the page until the read answers, and keeps what was typed`, async ({ page }) => {
+    const sanctionsRead = gate();
+    let acted = false;
+    await mockApi(page, async (route, url) => {
+      if (url.pathname === "/v1/moderation/appeals/content") {
+        await answer(route, 200, shownContent);
+      } else if (route.request().method() === "GET") {
+        if (acted) {
+          await sanctionsRead.opened;
+        }
+        await answer(route, 200, []);
+      } else {
+        acted = true;
+        await answer(route, status, status === 200 ? {} : { code: "conflict", detail: "That network already has a sanction." });
+      }
+      return true;
+    });
+
+    await openQuarantinedText(page);
+    await page.locator("input[name=network]").fill("192.0.2.0/24");
+    await page.locator("input[name=reason_code]").fill("spam");
+    await page.locator("form", { has: page.locator("input[name=network]") }).locator("button[type=submit]").click();
+    await expect(page.getByRole("heading", { name: "Checking your sign-in" })).toBeVisible();
+    await expect(page.getByText("Late quarantined sentence.")).toHaveCount(0);
+    sanctionsRead.open();
+    await expect(page.getByText(status === 200 ? "The sanction is in force." : "That network already has a sanction.")).toBeVisible();
+    await expect(page.getByLabel(/Subject/)).toHaveValue("th_show");
+    await expect(page.locator("input[name=network]")).toHaveValue(status === 200 ? "" : "192.0.2.0/24");
+    await expect(page.locator("[data-quarantined-text]")).toHaveCount(0);
+  });
+}
+
+test("a Show refused for the moderator's own agent says why once the page is back", async ({ page }) => {
+  await mockApi(page, async (route, url) => {
+    await (url.pathname === "/v1/moderation/appeals/content" ? answer(route, 403, { code: "forbidden", detail: "You cannot decide this appeal." }) : answer(route, 200, []));
+    return true;
+  });
+
+  await page.goto(`${site}/moderation`);
+  await page.getByLabel(/Subject/).fill("th_own");
+  await page.getByLabel(/Action ID/).fill("ea_own");
+  await page.getByRole("button", { name: "Show the quarantined text" }).click();
+  await expect(page.locator('p[role="alert"]')).toHaveText("You cannot decide this appeal.");
+  await expect(page.getByLabel(/Subject/)).toHaveValue("th_own");
+});

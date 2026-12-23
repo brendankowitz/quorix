@@ -82,7 +82,7 @@ describe("accountAfterRefresh", () => {
 
   it("keeps only the new owner's rows and cursor after loading older rows when the owner changed", () => {
     const answer = { ...account([other], "01other"), owner_id: "ow_2", display_name: "Other" };
-    const kept = olderPageForOwner("ow_1", [older], { owner_id: "ow_2", items: [other], next_after: "01more" });
+    const kept = olderPageForOwner(shown, { owner_id: "ow_2", items: [other], next_after: "01more" });
     const next = accountAfterRefresh(shown, answer, false);
 
     expect(kept).toBeNull();
@@ -93,9 +93,19 @@ describe("accountAfterRefresh", () => {
   });
 
   it("keeps an older page when the account is still the same owner", () => {
-    const kept = olderPageForOwner("ow_1", [older], { owner_id: "ow_1", items: [{ ...older, action_id: "01more" }], next_after: "01end" });
+    const kept = olderPageForOwner(shown, { owner_id: "ow_1", items: [{ ...older, action_id: "01more" }], next_after: "01end" });
 
     expect(kept?.older.map((row) => row.action_id)).toEqual(["01older", "01more"]);
     expect(kept?.olderAfter).toBe("01end");
+    expect(kept?.account.content_quarantines_missing).toBeUndefined();
+  });
+
+  it("keeps saying a row is missing from an older page after the first page was read again", () => {
+    const kept = olderPageForOwner(shown, { owner_id: "ow_1", items: [], next_after: null, items_missing: true });
+    expect(kept?.account.content_quarantines_missing).toBe(true);
+
+    const answer = { ...account([first], "01first"), content_quarantines_missing: false };
+    expect(accountAfterRefresh(kept!, answer, true).account.content_quarantines_missing).toBe(true);
+    expect(accountAfterRefresh(kept!, answer, false).account.content_quarantines_missing).toBe(false);
   });
 });
