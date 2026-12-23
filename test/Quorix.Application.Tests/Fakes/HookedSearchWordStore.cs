@@ -5,7 +5,7 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Fakes;
 
-/// <summary>A word index that runs <see cref="AfterSave"/> after each write, for races and faults.</summary>
+/// <summary>A word index that runs <see cref="AfterSave"/> after each write and <see cref="OnRead"/> on each read, for races, damage and faults.</summary>
 internal sealed class HookedSearchWordStore : ISearchWordStore
 {
     /// <summary>The store behind it; the host's own.</summary>
@@ -26,6 +26,15 @@ internal sealed class HookedSearchWordStore : ISearchWordStore
         }
     }
 
-    public Task<IReadOnlyList<SearchRow>> ListAsync(string word, string? from, int limit, CancellationToken cancellationToken) =>
-        Inner.ListAsync(word, from, limit, cancellationToken);
+    /// <summary>Changes the rows of each read.</summary>
+    public Func<IReadOnlyList<SearchRow>, IReadOnlyList<SearchRow>>? OnRead { get; set; }
+
+    public int Reads { get; private set; }
+
+    public async Task<IReadOnlyList<SearchRow>> ListAsync(string word, string? from, int limit, CancellationToken cancellationToken)
+    {
+        Reads++;
+        IReadOnlyList<SearchRow> rows = await Inner.ListAsync(word, from, limit, cancellationToken);
+        return OnRead?.Invoke(rows) ?? rows;
+    }
 }
