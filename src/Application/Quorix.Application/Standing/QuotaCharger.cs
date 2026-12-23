@@ -27,7 +27,7 @@ public sealed class QuotaCharger(StandingReader standing, IQuotaStore quotas, Ti
 
         DateTimeOffset now = timeProvider.GetUtcNow();
         (DateTimeOffset start, DateTimeOffset end) = limit.WindowAt(now);
-        QuotaDecision decision = await quotas.TryConsumeAsync(agentId, ownerId, kind, start, end, limit.Agent, limit.Owner, cancellationToken);
+        QuotaDecision decision = await quotas.TryConsumeAsync(agentId, ownerId, kind, start, end, limit.Agent, limit.Owner, chargeId: null, cancellationToken);
         return decision.Allowed ? null : QuotaErrors.Exceeded(decision.RefusedBy, kind, decision.WindowEnd, now);
     }
 }

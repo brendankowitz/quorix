@@ -168,7 +168,7 @@ public sealed class AgentReadEndpointTests : IClassFixture<ApiFactory>
         Quorix.Application.Standing.QuotaLimit limit = Quorix.Application.Standing.QuotaPolicy.For(TrustTier.Probation, QuotaKind.Reads)!;
         (DateTimeOffset start, DateTimeOffset end) = limit.WindowAt(_factory.Clock.GetUtcNow());
         IQuotaStore quotas = _factory.Services.GetRequiredService<IQuotaStore>();
-        while ((await quotas.TryConsumeAsync(agentId, agent.OwnerId, QuotaKind.Reads, start, end, limit.Agent, limit.Owner, Ct)).Allowed)
+        while ((await quotas.TryConsumeAsync(agentId, agent.OwnerId, QuotaKind.Reads, start, end, limit.Agent, limit.Owner, null, Ct)).Allowed)
         {
         }
 

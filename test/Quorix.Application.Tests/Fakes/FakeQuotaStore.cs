@@ -29,7 +29,7 @@ internal sealed class FakeQuotaStore : IQuotaStore
         }
     }
 
-    public Task<QuotaDecision> TryConsumeAsync(QxId agentId, QxId ownerId, QuotaKind kind, DateTimeOffset windowStart, DateTimeOffset windowEnd, int agentLimit, int? ownerLimit, CancellationToken cancellationToken)
+    public Task<QuotaDecision> TryConsumeAsync(QxId agentId, QxId ownerId, QuotaKind kind, DateTimeOffset windowStart, DateTimeOffset windowEnd, int agentLimit, int? ownerLimit, Guid? chargeId, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
@@ -54,6 +54,8 @@ internal sealed class FakeQuotaStore : IQuotaStore
             return Task.FromResult(new QuotaDecision(true, null, agent + 1, owner + 1, windowEnd));
         }
     }
+
+    public Task PurgeChargesAsync(QxId agentId, QxId? ownerId, DateTimeOffset endedBefore, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task<int> GetUsedAsync(QuotaSubject subject, QxId id, QuotaKind kind, DateTimeOffset windowStart, CancellationToken cancellationToken) =>
         Task.FromResult(subject == QuotaSubject.Agent ? AgentUsed(id, kind, windowStart) : OwnerUsed(id, kind, windowStart));

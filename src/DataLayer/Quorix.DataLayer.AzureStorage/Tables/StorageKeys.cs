@@ -40,6 +40,12 @@ public static class StorageKeys
     public static string QuotaRow(QuotaKind kind, DateTimeOffset windowStart) =>
         $"quota:{(int)kind}:{windowStart.UtcTicks.ToString("D19", CultureInfo.InvariantCulture)}";
 
+    /// <summary>Prefix of the receipts of charges in <c>Agents</c> and <c>Owners</c>.</summary>
+    public const string ChargePrefix = "charge:";
+
+    /// <summary><c>Agents</c>/<c>Owners</c>: that one charge took its unit of a kind, beside the counter it moved; no window in the key, so a repeat finds it in any.</summary>
+    public static string ChargeRow(QuotaKind kind, Guid chargeId) => $"{ChargePrefix}{(int)kind}:{chargeId:N}";
+
     /// <summary><c>Agents</c>: the agent's claim ticket.</summary>
     public const string ClaimTicketRow = "claim";
 

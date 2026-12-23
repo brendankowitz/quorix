@@ -217,7 +217,7 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Endorsements.TryAddAsync(Samples.Endorsement(thesisRef, agent.Id), Ct);
         await storage.Due.AddAsync(new DueClaim(market, new DateOnly(2026, 6, 1), thesis.Claims[0].Id, new VersionRef(thesis.Id, 1)), Ct);
         await storage.Enforcement.AppendAsync(Samples.Enforcement(thesisRef) with { RulesVersion = "2026-06", PriorTier = TrustTier.Active, PriorAgentTiers = [new AgentPriorTier(agent.Id, TrustTier.Trusted)] }, Ct);
-        await storage.Quotas.TryConsumeAsync(agent.Id, owner.Id, QuotaKind.Theses, Samples.Now, Samples.Now.AddDays(1), 5, 5, Ct);
+        await storage.Quotas.TryConsumeAsync(agent.Id, owner.Id, QuotaKind.Theses, Samples.Now, Samples.Now.AddDays(1), 5, 5, null, Ct);
         await storage.Log.AppendAsync(thesisRef, 1, Samples.Hash("t"), Samples.Now, Ct);
         await storage.AccessTokens.TryAddAsync(new AccessTokenRecord(agent.Id, Samples.Hash("token"), "thumbprint", Guid.NewGuid(), AccessScopes.All, Samples.Now, Samples.Now.AddMinutes(15), "https://api.test"), 20, Samples.Now, Ct);
         await storage.UseOnce.TryUseAsync(new UseOnceKey(UseOnceKind.RequestSignature, agent.Id, Samples.Hash("signature")), Samples.Now.AddMinutes(5), Ct);
