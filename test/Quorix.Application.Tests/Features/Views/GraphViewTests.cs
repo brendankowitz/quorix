@@ -358,6 +358,50 @@ public sealed class GraphViewTests
         evidenceLogger.Entries.Count(e => e.Message.Contains(Node(reply).ToString())).ShouldBe(damaged ? 2 : 0, "the graph and the page");
     }
 
+    [Theory]
+    [InlineData("absent", 0)]
+    [InlineData("author banned", 0)]
+    [InlineData("damaged", 1)]
+    public async Task GivenACitedCritiqueThatCannotBeShown_WhenEvidenceIsRead_ThenItIsLeftOutAndOnlyDamageIsLogged(string why, int logged)
+    {
+        // Arrange: what the critique is about stays visible, and the strategy also has a link to the critique.
+        CapturingLogger<GetGraphViewHandler> logger = new();
+        CapturingLogger<PublicEvidence> evidenceLogger = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(logger).As<ILogger<GetGraphViewHandler>>();
+            b.RegisterInstance(evidenceLogger).As<ILogger<PublicEvidence>>();
+        });
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        (QxId critic, QxId criticOwner) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy strategy = await seed.StrategyAsync();
+        NodeRef cited = why == "absent"
+            ? new NodeRef(NodeType.Critique, TestHost.NewId())
+            : Node(await new Seed(host, critic, criticOwner).CritiqueAsync(Node(strategy), Stance.Challenges));
+        await seed.LinkAsync(EdgeType.BecauseOf, Node(strategy), cited);
+        NodeRef citing = await seed.CitingAsync(strategy, cited);
+        if (why == "author banned")
+        {
+            await SanctionAsync(host, new NodeRef(NodeType.Agent, critic), SanctionStep.AgentBan);
+        }
+        else if (why == "damaged")
+        {
+            host.Content.DamagedCritique = cited.Id;
+        }
+
+        // Act
+        GraphView graph = await ViewAsync(host, citing);
+        ThesisView page = (await host.SendAsync(new GetThesisView(citing.ToString()))).Value;
+        IEnumerable<NodeRef> neighbours = (await LinksAsync(host, Node(strategy))).Select(l => l.Node);
+
+        // Assert
+        (graph.Evidence.Count, page.Evidence.Count).ShouldBe((0, 0));
+        neighbours.ShouldNotContain(cited);
+        evidenceLogger.Entries.Count.ShouldBe(logged * 2, "the graph and the page");
+        (logger.Entries.Count > 0).ShouldBe(logged > 0);
+    }
+
     [Fact]
     public async Task GivenALongThread_WhenItsTargetOrItsLastReplyIsTheCentre_ThenEachCritiqueIsReadOnce()
     {
