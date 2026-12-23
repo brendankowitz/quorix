@@ -93,6 +93,25 @@ public abstract class InstrumentStoreContract(IStorageFactory factory) : Storage
     }
 
     [Fact]
+    public async Task GivenSymbolsWithASlash_WhenListedFromAnySymbol_ThenTheOrderIsOrdinal()
+    {
+        // Arrange: only FX writes a slash; the prefix keeps other tests' listings apart.
+        string prefix = NewMarket();
+        string[] ordered = [$"{prefix}&B", $"{prefix}/B", $"{prefix}/B&C", $"{prefix}/B/C", $"{prefix}/B0", $"{prefix}0", $"{prefix}A"];
+        foreach (string symbol in ordered.Reverse())
+        {
+            await Storage.Instruments.AddAsync(Proposal("FX", symbol), Ct);
+        }
+
+        // Act and assert
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            string after = i == 0 ? prefix : ordered[i - 1];
+            (await Storage.Instruments.ListAsync("FX", after, ordered.Length - i, Ct)).Select(p => p.Ref.Symbol).ShouldBe(ordered[i..], after);
+        }
+    }
+
+    [Fact]
     public async Task GivenSolanaMintsThatDifferOnlyInLetterCase_WhenAdded_ThenTheyAreTwoInstruments()
     {
         // Arrange
