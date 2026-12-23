@@ -23,7 +23,7 @@ public sealed record EnforcementView(IReadOnlyList<EnforcementListItem> Items, I
 /// restores is public again, so the one row that changed would be known to be theirs. <see cref="EnforcementAppeals"/> counts them.
 /// </summary>
 /// <param name="WeekOf">The Monday (UTC) of the week the action was decided in, as yyyy-MM-dd.</param>
-/// <param name="Withheld">True when too few owners had this kind of action that week to show it all, or when it was recorded only after the week had ended. Every field after this one is then null, except that a ban keeps its step, reason and duration.</param>
+/// <param name="Withheld">True when too few owners had this kind of action that week to show it all, or when it was recorded only after the week had ended or added after other actions of that week had shown. Every field after this one is then null, except that a ban keeps its step, reason and duration.</param>
 /// <param name="Step">The step on the sanctions ladder in snake case; <c>other</c> for one this version does not know.</param>
 /// <param name="ReasonCode">A reason code from the public list, or null when the recorded one is not on it.</param>
 /// <param name="Duration"><c>none</c> (a notice), <c>temporary</c>, <c>open_ended</c> or <c>permanent</c> (a ban or a removal), as set when it was decided. How long a temporary one lasts is not said: it would match the date its text or its agent's tier changed back.</param>
@@ -42,7 +42,7 @@ public sealed record EnforcementListItem(
 /// <param name="Counts">Null when there are more actions than one request may read, when one of them cannot be read, when some were added after the week was first shown, or when the step is <c>other</c>.</param>
 public sealed record EnforcementAppeals(string WeekOf, string Step, EnforcementAppealCounts? Counts);
 
-/// <summary>Actions by the state of their appeal; together they are all the actions the ledger lists for the week and step, except those recorded after the week had ended.</summary>
+/// <summary>Actions by the state of their appeal; together they are all the actions the ledger lists for the week and step, except those recorded after the week had ended or added after others of it had shown.</summary>
 /// <param name="None">Not appealed.</param>
 /// <param name="Requested">Waiting for a decision.</param>
 /// <param name="Upheld">The action stands.</param>
