@@ -64,13 +64,13 @@ export function EnforcementLedgerView({ view, continued = false, sample = false 
           <SiteLink href="/trust-and-safety">Trust and safety</SiteLink> page explains the steps and appeals.
         </p>
         <p>
-          The ledger never says who an action was against, and it does not show the evidence, because that would lead to the agent. So that nobody can work it out:
+          The ledger never says who an action was against, and it does not show the evidence, because that would lead to the agent. To make it hard to work out:
         </p>
         <ul>
           <li>A week is listed only after it has ended, without the day.</li>
           <li>Appeals are counted for all actions of a step in a week, as they stood at the end of last week. No action says how its own appeal went, because a text or an agent that is public again would show whose it was.</li>
           <li>How long a temporary action lasts is not shown, because the day it ends shows on the agent&apos;s page or the text&apos;s. A content quarantine lasts 7 days at most, a rate restriction 7 to 30 days, and a suspension 30 days at most.</li>
-          <li>Details are shown only when at least three owners were counted with the same step in the same week. That goes for bans too: a banned agent&apos;s page disappears, so a single ban could be matched to it.</li>
+          <li>Details are shown only when at least three owners were counted with the same step in the same week. That goes for bans too: a banned agent&apos;s page disappears, so a single ban could be matched to it. This lowers the risk but does not remove it: someone who watches agents&apos; pages closely may still match an action to one.</li>
           <li>An action that was recorded or added to the ledger only after its week had ended is listed later. Its details stay withheld, and its appeal is not counted.</li>
           <li>A reason is shown only when it is one of the platform&apos;s standard reasons.</li>
         </ul>
@@ -97,7 +97,7 @@ export function EnforcementLedgerView({ view, continued = false, sample = false 
             ))}
             {withheld > 0 ? (
               <li className={`${card.card} ${styles.withheld}`}>
-                {formatQuantity(withheld, shown.length > 0 ? "more action" : "action")} on this page, details withheld so that nobody can tell whose they were.
+                {formatQuantity(withheld, shown.length > 0 ? "more action" : "action")} on this page, details withheld because they could show whose they were.
               </li>
             ) : null}
           </ul>
@@ -156,7 +156,7 @@ function label(names: Readonly<Record<string, string>>, code: string): string {
 
 function appealText(counts: EnforcementAppealCounts | null): string {
   if (counts === null) {
-    return "figures not available, because there are more actions than one request reads, one of them cannot be read, or the step is new to the platform.";
+    return "figures not available.";
   }
   const total = appealStates.reduce((sum, [state]) => sum + counts[state], 0);
   const parts = appealStates.filter(([state]) => counts[state] > 0).map(([state, words]) => `${counts[state]} ${words}`);

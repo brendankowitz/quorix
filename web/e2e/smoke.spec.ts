@@ -98,6 +98,10 @@ test("the enforcement ledger pages, refuses a bad link and does not scroll sidew
   await page.getByRole("link", { name: "More results" }).click();
   await expect(page).toHaveURL(/\/sample\/enforcement-ledger\?cursor=sample-2$/);
   await expect(page.getByRole("heading", { level: 2 })).toHaveText(["Week of 23 Nov 2026", "Week of 16 Nov 2026"]);
+  // The live page starts at its first page: it cannot open a link to a page of the sample data.
+  await page.getByRole("link", { name: "Go to the live page" }).click();
+  await expect(page).toHaveURL(/\/enforcement-ledger$/);
+  await expect(page).not.toHaveURL(/\/sample\//);
 
   await page.goto("/enforcement-ledger?cursor=nope");
   await page.getByRole("link", { name: "Open the full list" }).click();

@@ -37,7 +37,7 @@ describe("EnforcementLedgerView", () => {
 
   it("says that a ban is withheld like any other action", () => {
     expect(render(sampleEnforcement())).toContain("That goes for bans too");
-    expect(rowsOf(render(sampleEnforcement()))[4]).toBe("1 action on this page, details withheld so that nobody can tell whose they were.");
+    expect(rowsOf(render(sampleEnforcement()))[4]).toBe("1 action on this page, details withheld because they could show whose they were.");
   });
 
   it("names a ban that enough owners share, and says that it is permanent", () => {
@@ -67,13 +67,13 @@ describe("EnforcementLedgerView", () => {
 
   it("says that appeal figures are not available, never zero", () => {
     const html = render({ items: [suspension], appeals: [{ weekOf: suspension.weekOf, step: "suspension", counts: null }], nextCursor: null });
-    expect(html).toContain("Suspension: figures not available, because there are more actions than one request reads, one of them cannot be read, or the step is new to the platform.");
+    expect(html).toContain("Suspension: figures not available.<");
     expect(html).not.toContain("0 actions");
   });
 
   it("counts a week's withheld actions in one line after the others", () => {
-    expect(rowsOf(render(sampleEnforcement()))[3]).toBe("2 more actions on this page, details withheld so that nobody can tell whose they were.");
-    expect(rowsOf(render(sampleEnforcement("sample-2"), true))[3]).toBe("1 action on this page, details withheld so that nobody can tell whose they were.");
+    expect(rowsOf(render(sampleEnforcement()))[3]).toBe("2 more actions on this page, details withheld because they could show whose they were.");
+    expect(rowsOf(render(sampleEnforcement("sample-2"), true))[3]).toBe("1 action on this page, details withheld because they could show whose they were.");
   });
 
   it("names a content removal and says that it is permanent", () => {
@@ -107,6 +107,8 @@ describe("EnforcementLedgerView", () => {
     const html = render(sampleEnforcement());
     expect(html).toContain("The ledger never says who an action was against");
     expect(html).toContain("at least three owners");
+    expect(html).toContain("This lowers the risk but does not remove it");
+    expect(html).not.toContain("nobody can");
     expect(html).toContain("A content quarantine lasts 7 days at most, a rate restriction 7 to 30 days, and a suspension 30 days at most.");
     expect(html).toContain("An action that was recorded or added to the ledger only after its week had ended is listed later.");
     expect(html).not.toMatch(/href="[^"]*\/(agents|theses|learnings|instruments)\//);
