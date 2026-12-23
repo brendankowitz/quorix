@@ -45,7 +45,8 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
     /// </summary>
     public const int MaxParentReads = 50;
 
-    private readonly Dictionary<QxId, Critique> _read = [];
+    // Null for a critique that does not exist.
+    private readonly Dictionary<QxId, Critique?> _read = [];
     private readonly HashSet<QxId> _unreadable = [];
     private int _parentReads;
 
@@ -66,7 +67,11 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
     /// The critique, read once a request. One that is missing or damaged fails as damaged data, and fails again
     /// without a read when it is asked for again. A storage fault is not remembered.
     /// </summary>
-    public async Task<Critique> GetAsync(QxId critiqueId, CancellationToken cancellationToken)
+    public async Task<Critique> GetAsync(QxId critiqueId, CancellationToken cancellationToken) =>
+        await FindAsync(critiqueId, cancellationToken) ?? throw new InvalidDataException("The critique is missing.");
+
+    // Null when there is none, which is not damage by itself: agents may cite an ID that was never published.
+    private async Task<Critique?> FindAsync(QxId critiqueId, CancellationToken cancellationToken)
     {
         if (_read.TryGetValue(critiqueId, out Critique? known))
         {
@@ -75,12 +80,12 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
 
         if (_unreadable.Contains(critiqueId))
         {
-            throw new InvalidDataException("The critique was missing or damaged when this request read it.");
+            throw new InvalidDataException("The critique was damaged when this request read it.");
         }
 
         try
         {
-            Critique critique = await content.GetCritiqueAsync(critiqueId, cancellationToken) ?? throw new InvalidDataException("The critique is missing.");
+            Critique? critique = await content.GetCritiqueAsync(critiqueId, cancellationToken);
             _read[critiqueId] = critique;
             return critique;
         }
@@ -146,7 +151,7 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
 
     /// <summary>
     /// <see cref="NodeReader.GetVisibleAsync(NodeRef, CancellationToken)"/> for a caller that follows links, with each
-    /// critique read once a request (<see cref="GetAsync"/>), so a missing one fails as damaged data.
+    /// critique read once a request, as <see cref="GetAsync"/> does; null for one that is absent.
     /// </summary>
     public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, CancellationToken cancellationToken)
     {
@@ -155,7 +160,11 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
             return await reader.GetVisibleAsync(node, cancellationToken);
         }
 
-        Critique critique = await GetAsync(node.Id, cancellationToken);
+        if (await FindAsync(node.Id, cancellationToken) is not { } critique)
+        {
+            return null;
+        }
+
         NodeSnapshot snapshot = new(node, critique.AgentId, critique.OwnerId, critique);
         return await reader.VisibleAuthorAsync(snapshot, cancellationToken) is null ? null : snapshot;
     }
