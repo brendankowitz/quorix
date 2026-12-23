@@ -33,6 +33,11 @@ public sealed class InMemoryVerifierStore(InMemoryDatabase database) : IVerifier
     public Task<ConditionalWriteResult> SaveCaseAsync(VerifierCase verification, VersionToken? expected, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(verification);
+        if (!verification.Tasks.All(t => t.IsConsistent))
+        {
+            throw new ArgumentException("A task and its report do not agree.", nameof(verification));
+        }
+
         return SaveAsync(_db.VerifierCases, verification.ClaimId, verification, expected);
     }
 

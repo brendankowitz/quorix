@@ -45,7 +45,7 @@ public sealed class AzureVerifierRecordStore(StorageTables tables) : IVerifierRe
         List<VerifierMark> marks = [];
         await foreach (TableEntity row in _tables.Aggregates.QueryAsync<TableEntity>(TableOperations.PrefixFilter(Partition(agentId), prefix), maxPerPage: limit, cancellationToken: cancellationToken))
         {
-            marks.Add(new VerifierMark(agentId, Values.Id(row, "c"), Values.Time(row, "at"), row.GetBoolean("r")));
+            marks.Add(new VerifierMark(agentId, Values.Id(row, "c"), Values.Time(row, "at"), prefix == Scored ? Values.Bool(row, "r") : null));
             if (marks.Count == limit)
             {
                 break;

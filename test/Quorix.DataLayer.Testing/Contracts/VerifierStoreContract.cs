@@ -107,7 +107,7 @@ public abstract class VerifierStoreContract(IStorageFactory factory) : StorageCo
         // Arrange: every task with the longest reference, in characters that take the most room.
         AttestedReport longest = new(
             AttestationStance.Confirm, new MetricValue(long.MinValue), null, At, "USD", new AttestedRange(new MetricValue(long.MaxValue), new MetricValue(long.MinValue), At, At),
-            AttestationSourceKind.Other, string.Concat(Enumerable.Repeat("\U0001F600", AttestedReport.SourceRefMaxLength / 2)), At);
+            AttestationSourceKind.Other, string.Concat(Enumerable.Repeat("\U0001F600", AttestedReport.SourceRefMaxLength)), At);
         VerifierCase full = VerifierCase.Request(Samples.NewId(), new VersionRef(Samples.NewId(), 1), At) with
         {
             Tasks = [.. Enumerable.Range(0, VerifierCase.MaxTasks).Select(i => Task((i % 2) + 1, VerifierTaskState.Cancelled, longest))],
@@ -118,6 +118,29 @@ public abstract class VerifierStoreContract(IStorageFactory factory) : StorageCo
 
         // Assert
         (await Storage.Verifiers.GetCaseAsync(full.ClaimId, Ct)).ShouldNotBeNull().Value.Tasks.ShouldBe(full.Tasks);
+    }
+
+    [Theory]
+    [InlineData(VerifierTaskState.Reported, false, true, true)]
+    [InlineData(VerifierTaskState.Reported, true, false, true)]
+    [InlineData(VerifierTaskState.Reported, true, true, false)]
+    [InlineData(VerifierTaskState.Reported, false, false, false)]
+    [InlineData(VerifierTaskState.Cancelled, true, false, true)]
+    [InlineData(VerifierTaskState.Cancelled, true, true, false)]
+    [InlineData(VerifierTaskState.Open, true, true, true)]
+    [InlineData(VerifierTaskState.Missed, true, true, true)]
+    public async Task GivenATaskThatDoesNotAgreeWithItsReport_WhenSaved_ThenItIsRefusedAndNothingIsStored(VerifierTaskState state, bool report, bool time, bool salt)
+    {
+        // Arrange
+        VerifierTask whole = Task(1, state, new AttestedReport(AttestationStance.Dispute, null, false, At, null, null, AttestationSourceKind.Filing, "8-K", At));
+        VerifierCase stored = VerifierCase.Request(Samples.NewId(), new VersionRef(Samples.NewId(), 1), At) with
+        {
+            Tasks = [whole with { Report = report ? whole.Report : null, ReportedAt = time ? whole.ReportedAt : null, Salt = salt ? whole.Salt : null }],
+        };
+
+        // Act and assert
+        await Should.ThrowAsync<ArgumentException>(async () => await Storage.Verifiers.SaveCaseAsync(stored, null, Ct));
+        (await Storage.Verifiers.GetCaseAsync(stored.ClaimId, Ct)).ShouldBeNull();
     }
 
     [Fact]

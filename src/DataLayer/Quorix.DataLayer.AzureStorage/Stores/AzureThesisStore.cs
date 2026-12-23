@@ -315,13 +315,20 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         verdicts.GroupBy(v => (resolution(v).Thesis.Version, resolution(v).ClaimId))
             .Select(g => g.MaxBy(v => resolution(v).Verification.Level)!);
 
-    // The official verdict before the verifiers', as Effective picks.
+    // The official verdict before the verifiers', as Effective picks. The official one is looked up again after finding only
+    // the verifiers', because both may have been stored between the two reads.
     public async Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken)
     {
         string partition = StorageKeys.ObjectPartition(thesis.Id);
-        TableEntity? row = await _tables.Theses.GetAsync(partition, StorageKeys.VerdictRow(thesis.Version, claimId), cancellationToken)
-            ?? await _tables.Theses.GetAsync(partition, StorageKeys.VerifiedVerdictRow(thesis.Version, claimId), cancellationToken);
+        TableEntity? row = await OfficialAsync();
+        if (row is null && await _tables.Theses.GetAsync(partition, StorageKeys.VerifiedVerdictRow(thesis.Version, claimId), cancellationToken) is { } verified)
+        {
+            row = await OfficialAsync() ?? verified;
+        }
+
         return row is null ? null : ThesisEntities.ToResolution(row, thesis);
+
+        Task<TableEntity?> OfficialAsync() => _tables.Theses.GetAsync(partition, StorageKeys.VerdictRow(thesis.Version, claimId), cancellationToken);
     }
 
     public async Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken)

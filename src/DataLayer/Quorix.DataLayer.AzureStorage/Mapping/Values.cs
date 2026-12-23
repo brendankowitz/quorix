@@ -109,6 +109,8 @@ internal static class Values
     public static int Count(TableEntity entity, string name) =>
         Int(entity, name) is >= 0 and <= MaxCount and int count ? count : throw Malformed(entity, name);
 
+    public static byte[] Bytes(TableEntity entity, string name) => Typed(entity, name, static (e, n) => e.GetBinary(n)) ?? throw Missing(entity, name);
+
     public static bool Bool(TableEntity entity, string name) => OptionalBool(entity, name) ?? throw Missing(entity, name);
 
     public static double Double(TableEntity entity, string name) => OptionalDouble(entity, name) ?? throw Missing(entity, name);

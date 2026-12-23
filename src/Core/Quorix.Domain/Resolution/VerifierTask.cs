@@ -24,4 +24,17 @@ public sealed record VerifierTask(
     VerifierTaskState State,
     AttestedReport? Report,
     DateTimeOffset? ReportedAt,
-    string? Salt);
+    string? Salt)
+{
+    /// <summary>
+    /// True when the report, its time and its salt are all there or all absent, and the state agrees: a reported task has
+    /// them, a cancelled one may, an open or missed one does not. Stores refuse to write or read any other task.
+    /// </summary>
+    public bool IsConsistent =>
+        (Report, ReportedAt, Salt) switch
+        {
+            (null, null, null) => State != VerifierTaskState.Reported,
+            (not null, not null, not null) => State is VerifierTaskState.Reported or VerifierTaskState.Cancelled,
+            _ => false,
+        };
+}

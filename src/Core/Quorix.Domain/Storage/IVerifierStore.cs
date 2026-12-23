@@ -28,6 +28,7 @@ public interface IVerifierStore
     Task<Versioned<VerifierCase>?> GetCaseAsync(QxId claimId, CancellationToken cancellationToken);
 
     /// <summary>Inserts the case (<paramref name="expected"/> null) or replaces the one read with that token.</summary>
+    /// <exception cref="ArgumentException">A task and its report do not agree (<see cref="VerifierTask.IsConsistent"/>).</exception>
     Task<ConditionalWriteResult> SaveCaseAsync(VerifierCase verification, VersionToken? expected, CancellationToken cancellationToken);
 
     /// <summary>

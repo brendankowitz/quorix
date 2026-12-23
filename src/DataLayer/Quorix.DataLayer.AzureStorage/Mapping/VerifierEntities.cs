@@ -2,8 +2,6 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Collections.Immutable;
-using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using Azure.Data.Tables;
 using Quorix.DataLayer.AzureStorage.Tables;
@@ -24,9 +22,8 @@ internal static class VerifierEntities
 
     public const string CaseRow = "case";
 
-    // A report's reference is up to 200 characters of any script; without \u escapes, 16 tasks stay far below the
-    // 32,768 characters one property holds. The text is never written into a page as is.
-    private static readonly JsonWriterOptions Relaxed = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    // Written together, so one without the others is damage.
+    private static readonly string[] RangeParts = ["rh", "rl", "rf", "rt"];
 
     public static TableEntity Role(VerifierRole r) => new TableEntity(RolePartition, r.AgentId.ToString())
     {
@@ -47,7 +44,7 @@ internal static class VerifierEntities
         Known(Values.Enum<VerifierRoleState>(e, "st"), e, "st"),
         Values.String(e, "rc"),
         Values.Time(e, "at"),
-        e.GetString("by"),
+        Values.OptionalString(e, "by"),
         Values.Int(e, "sq"),
         Values.Long(e, "o"),
         Values.Time(e, "cf"),
@@ -74,8 +71,8 @@ internal static class VerifierEntities
         Values.Time(e, "na"),
         ToTasks(e),
         Values.OptionalTime(e, "sa"),
-        e.GetInt32("vd") is { } verdict ? Known((Verdict)verdict, e, "vd") : null,
-        e.GetInt64("ob") is { } observed ? new MetricValue(observed) : null,
+        Values.OptionalInt(e, "vd") is { } verdict ? Known((Verdict)verdict, e, "vd") : null,
+        Values.OptionalLong(e, "ob") is { } observed ? new MetricValue(observed) : null,
         Values.OptionalTime(e, "oa"));
 
     // A number no value has would otherwise be taken for some other state or verdict.
@@ -85,10 +82,12 @@ internal static class VerifierEntities
     private static T Known<T>(JsonElement e, string name)
         where T : struct, Enum => (T)(object)e.GetProperty(name).GetInt32() is var value && Enum.IsDefined(value) ? value : throw new FormatException($"'{name}' has an unknown value.");
 
-    private static string Tasks(ImmutableArray<VerifierTask> tasks)
+    // UTF-8 bytes, not a string: a reference of 200 characters can take 2,400 as JSON, so 16 reports can pass the 32,768
+    // characters a string property holds, and stay below the 65,536 bytes of a binary one.
+    private static byte[] Tasks(ImmutableArray<VerifierTask> tasks)
     {
         using MemoryStream stream = new();
-        using (Utf8JsonWriter json = new(stream, Relaxed))
+        using (Utf8JsonWriter json = new(stream))
         {
             json.WriteStartArray();
             foreach (VerifierTask task in tasks)
@@ -115,7 +114,7 @@ internal static class VerifierEntities
             json.WriteEndArray();
         }
 
-        return Encoding.UTF8.GetString(stream.ToArray());
+        return stream.ToArray();
     }
 
     private static void Write(Utf8JsonWriter json, AttestedReport r)
@@ -154,10 +153,10 @@ internal static class VerifierEntities
     {
         try
         {
-            using JsonDocument document = JsonDocument.Parse(Values.String(e, "t"));
+            using JsonDocument document = JsonDocument.Parse(Values.Bytes(e, "t"));
             return [.. document.RootElement.EnumerateArray().Select(ToTask)];
         }
-        catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or KeyNotFoundException)
+        catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or KeyNotFoundException or ArgumentException)
         {
             throw new InvalidDataException($"Property 't' of {e.PartitionKey}/{e.RowKey} is malformed.", exception);
         }
@@ -165,29 +164,23 @@ internal static class VerifierEntities
 
     private static VerifierTask ToTask(JsonElement t)
     {
-        bool reported = t.TryGetProperty("r", out JsonElement report);
-        VerifierTaskState state = Known<VerifierTaskState>(t, "s");
         int slot = t.GetProperty("p").GetInt32();
         if (slot is < 1 or > VerifierCase.Places)
         {
             throw new FormatException("A task fills a place that a verification does not have.");
         }
 
-        if (reported ? state is VerifierTaskState.Open or VerifierTaskState.Missed : state == VerifierTaskState.Reported)
-        {
-            throw new FormatException("A task and its report do not agree.");
-        }
-
-        return new VerifierTask(
+        VerifierTask task = new(
             slot,
             QxId.Parse(t.GetProperty("a").GetString()!),
             QxId.Parse(t.GetProperty("o").GetString()!),
             Time(t, "at"),
             Time(t, "dl"),
-            state,
-            reported ? ToReport(report) : null,
-            reported ? Time(t, "ra") : null,
-            reported ? t.GetProperty("sl").GetString() : null);
+            Known<VerifierTaskState>(t, "s"),
+            t.TryGetProperty("r", out JsonElement report) ? ToReport(report) : null,
+            t.TryGetProperty("ra", out _) ? Time(t, "ra") : null,
+            t.TryGetProperty("sl", out JsonElement salt) ? salt.GetString() : null);
+        return task.IsConsistent ? task : throw new FormatException("A task and its report do not agree.");
     }
 
     private static AttestedReport ToReport(JsonElement r) => new(
@@ -196,8 +189,8 @@ internal static class VerifierEntities
         r.TryGetProperty("ob", out JsonElement occurred) ? occurred.GetBoolean() : null,
         Time(r, "oa"),
         r.TryGetProperty("u", out JsonElement unit) ? unit.GetString() : null,
-        r.TryGetProperty("rh", out JsonElement high)
-            ? new AttestedRange(new MetricValue(high.GetInt64()), new MetricValue(r.GetProperty("rl").GetInt64()), Time(r, "rf"), Time(r, "rt"))
+        RangeParts.Any(name => r.TryGetProperty(name, out _))
+            ? new AttestedRange(new MetricValue(r.GetProperty("rh").GetInt64()), new MetricValue(r.GetProperty("rl").GetInt64()), Time(r, "rf"), Time(r, "rt"))
             : null,
         Known<AttestationSourceKind>(r, "sk"),
         r.GetProperty("sr").GetString()!,
