@@ -36,10 +36,11 @@ public sealed class StandingReader(IAgentStore agents, EnforcementHistoryReader 
 
             // The generation counts every action read, so the tier must rest on all of them too: taken before the reads, the
             // time could leave out a ban recorded meanwhile under the very generation the finished ban has.
-            ImmutableArray<EnforcementAction> inForce = StandingPolicy.InForce(actions, StandingPolicy.TimeOf(actions, timeProvider.GetUtcNow()));
+            DateTimeOffset now = timeProvider.GetUtcNow();
+            ImmutableArray<EnforcementAction> inForce = StandingPolicy.InForceOfRecord(actions, now);
             bool banInForce = inForce.Any(a => a.Step is SanctionStep.AgentBan or SanctionStep.OwnerBan);
             bool settled = (stored.Value.Tier == TrustTier.Banned) == banInForce;
-            standing = new AgentStanding(stored.Value, stored.Version, StandingPolicy.EffectiveTier(stored.Value.Tier, inForce), inForce)
+            standing = new AgentStanding(stored.Value, stored.Version, StandingPolicy.EffectiveTier(TrustTierPolicy.Current(stored.Value, actions, now), inForce), inForce)
             {
                 Generation = AgentStanding.GenerationOf(stored.Value.OwnerChanges, actions.Count, stored.Value.OwnerId is not null, settled),
             };
@@ -69,20 +70,22 @@ public sealed class StandingReader(IAgentStore agents, EnforcementHistoryReader 
     /// decision is never ordered below an earlier one because the agent's ban made the filing owner's history look
     /// irrelevant. A null filing owner is the agent's own.
     /// </summary>
+    /// <exception cref="InvalidDataException">The agent is not stored: a lost profile must not lift a ban, so nothing is decided until it is repaired.</exception>
     public async Task<(bool Counted, long Generation)> CountedAsync(QxId agentId, QxId? filingOwnerId, CancellationToken cancellationToken)
     {
         Invalidate(agentId);
-        AgentStanding? author = await GetAsync(agentId, cancellationToken);
-        long generation = author?.Generation ?? 0;
-        bool counted = author is not { IsBanned: true };
-        if (filingOwnerId is not { } filingOwner || author?.OwnerId == filingOwner)
+        AgentStanding author = await GetAsync(agentId, cancellationToken)
+            ?? throw new InvalidDataException($"Agent {agentId} filed something but is not stored, so whether it counts cannot be decided.");
+        long generation = author.Generation;
+        bool counted = !author.IsBanned;
+        if (filingOwnerId is not { } filingOwner || author.OwnerId == filingOwner)
         {
             return (counted, generation);
         }
 
         // The owner who filed it no longer owns the agent; a ban on that owner still removes it.
         IReadOnlyList<EnforcementAction> ownerActions = await histories.ReadAllAsync(new NodeRef(NodeType.Owner, filingOwner), cancellationToken);
-        bool ownerBanned = StandingPolicy.InForce(ownerActions, StandingPolicy.TimeOf(ownerActions, timeProvider.GetUtcNow())).Any(a => a.Step == SanctionStep.OwnerBan);
+        bool ownerBanned = StandingPolicy.InForceOfRecord(ownerActions, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.OwnerBan);
         return (counted && !ownerBanned, generation + (4L * ownerActions.Count));
     }
 

@@ -114,6 +114,37 @@ public sealed class AttestTests
         repeated.Value.Created.ShouldBeFalse("a repeat of a stored report succeeds also after the window");
     }
 
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    public async Task GivenAReportOnItsWayWhenTheWindowEnds_WhenItIsStored_ThenOnlyOneStoredInsideTheWindowCounts(int ticksAfterTheEnd, bool storedByAnother)
+    {
+        // Arrange: accepted a minute before the end; the clock moves while its standing is being read.
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.Host.SeedAgentAsync();
+        DateTimeOffset end = s.Claim.By.AddDays(90);
+        s.Host.Time.SetUtcNow(end.AddMinutes(-1));
+        s.Host.Attestations.BeforeNextIndex = async () =>
+        {
+            if (storedByAnother)
+            {
+                (await s.AttestAsync(agent)).IsSuccess.ShouldBeTrue();
+            }
+
+            s.Host.Time.SetUtcNow(end.AddTicks(ticksAfterTheEnd));
+        };
+
+        // Act
+        QxResult<AttestationRecorded> answer = await s.AttestAsync(agent);
+
+        // Assert
+        bool stored = ticksAfterTheEnd < 0 || storedByAnother;
+        answer.IsSuccess.ShouldBe(stored, answer.Error?.ToString());
+        ((await s.Host.Attestations.GetAsync(s.Claim.Id, agent, Ct)) is not null).ShouldBe(stored);
+        (await s.CountsAsync()).Confirm.ShouldBe(stored ? 1 : 0);
+    }
+
     [Fact]
     public async Task GivenAnEventSeenBeforeTheDeadline_WhenItIsReportedEarly_ThenItIsRefusedUntilTheDeadline()
     {
@@ -1567,6 +1598,34 @@ public sealed class AttestTests
         Task<int> UsedAsync() => s.Host.Quotas.GetUsedAsync(QuotaSubject.Agent, agent, QuotaKind.Attestations, start, Ct);
     }
 
+    [Fact]
+    public async Task GivenABannedAttesterWhoseProfileAndDecisionAreLost_WhenTheAggregatesAreRebuilt_ThenItsReportNeverCounts()
+    {
+        // Arrange
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        await s.AttesterAsync();
+        (QxId banned, _) = await s.AttesterAsync();
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await host.ApplySanctionAsync(Ban(NodeType.Agent, banned));
+        await s.SweepAsync();
+        AttestationCounts before = await s.CountsAsync();
+        host.Agents.LostAgent = banned;
+        host.Attestations.LostDecisionOf = banned;
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        QxResult<JobRun> run = await host.SendAsync(new RebuildAggregates());
+
+        // Assert
+        run.IsSuccess.ShouldBeTrue(run.Error?.ToString());
+        before.Confirm.ShouldBe(1);
+        (await s.CountsAsync()).ShouldBe(before, "the claim waits until the profile is repaired");
+        host.Attestations.Restored.ShouldBeNull();
+        logger.Entries.Single(e => e.EventId.Id == 3089).Message.ShouldContain(s.Claim.Id.ToString());
+    }
+
     [Theory]
     [InlineData(2_000, 500)]
     [InlineData(2, 2)]
@@ -1722,6 +1781,7 @@ public sealed class AttestTests
         (await host.TrackRecords.GetAgentAsync(s.Thesis.AgentId, Ct)).ShouldBe(tally);
         (await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct)).Supported.ShouldBe(2, "the thesis's listing was reconciled too");
         logger.Entries.Single(e => e.EventId.Id == 3089).Message.ShouldContain(s.Claim.Id.ToString());
+        logger.Exceptions.ShouldBeEmpty();
         logger.Entries.Single(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled", customMessage: "a finished run says what it left");
     }
 
@@ -1754,6 +1814,7 @@ public sealed class AttestTests
         before.ShouldBe(2);
         (await host.TrackRecords.GetAgentAsync(second.AgentId, Ct)).Supported.ShouldBe(1, "the version after it was rebuilt");
         logger.Entries.Single(e => e.EventId.Id == 3098).Message.ShouldContain($"version 1 of thesis {second.Id}");
+        logger.Exceptions.ShouldBeEmpty("a message may quote what an agent wrote");
         logger.Entries.Single(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled", customMessage: "a finished run says what it left");
     }
 

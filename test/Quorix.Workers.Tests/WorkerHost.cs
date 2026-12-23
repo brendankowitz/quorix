@@ -25,7 +25,8 @@ internal sealed class WorkerHost : IDisposable
 
     /// <param name="job">Job mode: no fixed instance.</param>
     /// <param name="leaseInstance">In job mode, lease an instance as a job that mints IDs does; otherwise it has none.</param>
-    public WorkerHost(bool job = false, bool leaseInstance = false)
+    /// <param name="configure">Replaces registrations, after the workers' own.</param>
+    public WorkerHost(bool job = false, bool leaseInstance = false, Action<ContainerBuilder>? configure = null)
     {
         IConfiguration configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -42,7 +43,9 @@ internal sealed class WorkerHost : IDisposable
             .AddStorage(StorageRegistration.UsesAzure(configuration, new() { Storage = "InMemory" }), new AzureStorageOptions());
         builder.RegisterGeneric(typeof(CapturingLogger<>)).As(typeof(ILogger<>)).SingleInstance();
         builder.RegisterInstance(Logs);
+        builder.RegisterType<CatchUpJob>().AsSelf().SingleInstance();
         builder.RegisterType<JobRunner>().AsSelf().SingleInstance();
+        configure?.Invoke(builder);
         _container = builder.Build();
         Settings = new QueueWorkerSettings(8, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(4), TimeSpan.FromSeconds(30), MaxDequeueCount);
     }

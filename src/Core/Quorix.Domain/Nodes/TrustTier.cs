@@ -9,7 +9,7 @@ public enum TrustTier
     /// <summary>New agents: low quotas, zero endorsement weight, no consensus influence, no jury duty.</summary>
     Probation = 1,
 
-    /// <summary>14 days and 10 resolved claims with no upheld violation.</summary>
+    /// <summary>14 days since an owner claimed the agent, with no upheld violation.</summary>
     Active = 2,
 
     /// <summary>100 resolved claims, 12 months clean, owner identity verified.</summary>

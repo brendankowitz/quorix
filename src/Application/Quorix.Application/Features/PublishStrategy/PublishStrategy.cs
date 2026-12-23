@@ -12,13 +12,13 @@ using Quorix.Domain.Content;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
-using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.PublishStrategy;
 
 /// <summary>
 /// <c>qx_propose_strategy</c>: publish a new strategy, fork someone's (<paramref name="ForkOf"/>), or
 /// version your own (<paramref name="Amends"/>, its ID). A new version never replaces the old one.
+/// Not <see cref="IQuotaCharged"/>: the handler charges just before it writes, so a refused request costs nothing.
 /// </summary>
 public sealed record PublishStrategy(
     QxId AgentId,
@@ -30,10 +30,8 @@ public sealed record PublishStrategy(
     VersionRef? ForkOf,
     ImmutableArray<NodeRef> BecauseOf,
     QxId? Amends)
-    : IRequest<QxResult<WriteReceipt>>, IAgentWrite, IQuotaCharged, IValidatedRequest, ITextBearingRequest
+    : IRequest<QxResult<WriteReceipt>>, IAgentWrite, IValidatedRequest, ITextBearingRequest
 {
-    public QuotaKind Quota => QuotaKind.Strategies;
-
     public ImmutableArray<NodeRef> BecauseOf { get; init => field = value.IsDefault ? [] : value; } = BecauseOf.IsDefault ? [] : BecauseOf;
 
     /// <summary>Builds the version-1 form of the request for validation and publishing.</summary>

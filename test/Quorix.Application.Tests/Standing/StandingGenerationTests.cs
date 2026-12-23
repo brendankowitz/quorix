@@ -69,6 +69,29 @@ public sealed class StandingGenerationTests
     }
 
     [Fact]
+    public async Task GivenASuspensionAndANoticeFromAClockAhead_WhenTheStandingIsRead_ThenTheSuspensionLastsUntilItsOwnEnd()
+    {
+        // Arrange: the notice on the owner starts after the suspension ends, by a clock two minutes ahead.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        DateTimeOffset now = host.Time.GetUtcNow();
+        await RecordAsync(new NodeRef(NodeType.Agent, agentId), SanctionStep.Suspension, now.AddDays(-1), now.AddMinutes(1));
+        await RecordAsync(new NodeRef(NodeType.Owner, ownerId), SanctionStep.Notice, now.AddMinutes(2), null);
+
+        // Act
+        AgentStanding during = (await ReadStandingAsync(host, agentId))!;
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        AgentStanding afterwards = (await ReadStandingAsync(host, agentId))!;
+
+        // Assert
+        during.EffectiveTier.ShouldBe(TrustTier.Suspended);
+        afterwards.EffectiveTier.ShouldBe(TrustTier.Active);
+
+        Task RecordAsync(NodeRef subject, SanctionStep step, DateTimeOffset startsAt, DateTimeOffset? endsAt) => host.Enforcement.AppendAsync(
+            new EnforcementAction(TestHost.NewId(), subject, step, "spam", [subject], DecisionMaker.Human, [TestHost.NewId()], startsAt, endsAt, AppealState.None, null), Ct);
+    }
+
+    [Fact]
     public void GivenAnAgent_WhenAnOwnerIsSet_ThenTheOwnerChangeIsCounted()
     {
         // Arrange
