@@ -42,6 +42,9 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>A claim whose derived rows are damaged: its changes are refused until it is recounted.</summary>
     public QxId? Damaged { get; set; }
 
+    /// <summary>A claim on which other writes win over every decision.</summary>
+    public QxId? Undecidable { get; set; }
+
     /// <summary>An agent whose decision the next recount finds lost.</summary>
     public QxId? LostDecisionOf { get; set; }
 
@@ -98,7 +101,7 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     public Task<AttesterState?> DecideAsync(QxId claimId, QxId agentId, bool counted, long generation, CancellationToken cancellationToken)
     {
         ThrowIfDamaged(claimId);
-        return inner.DecideAsync(claimId, agentId, counted, generation, cancellationToken);
+        return claimId == Undecidable ? Task.FromResult<AttesterState?>(null) : inner.DecideAsync(claimId, agentId, counted, generation, cancellationToken);
     }
 
     public async Task<bool> CloseAsync(QxId claimId, CancellationToken cancellationToken)

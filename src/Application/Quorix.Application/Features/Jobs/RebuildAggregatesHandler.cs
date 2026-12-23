@@ -49,7 +49,7 @@ public sealed partial class RebuildAggregatesHandler(
 
     /// <summary>
     /// The most units of item work one run does before it saves its position and stops: one per thesis version, per
-    /// attester recounted, per attester listed, per linked retrospective's decision and per context state refreshed.
+    /// attester or tally recounted, per attester listed, per linked retrospective's decision and per context state refreshed.
     /// </summary>
     public const int MaxItemsPerRun = 2_000;
 
@@ -343,8 +343,8 @@ public sealed partial class RebuildAggregatesHandler(
                 }
                 else
                 {
-                    (read, string? token) = await attestations.RebuildAsync(claim, verdict, at.Step == AttestersStep, limit, at.Inner, cancellationToken);
-                    at = token is null ? nextClaim : at with { Inner = token };
+                    (read, string? token, bool settled) = await attestations.RebuildAsync(claim, verdict, at.Step == AttestersStep, limit, at.Inner, cancellationToken);
+                    at = (token is null ? nextClaim : at with { Inner = token }) with { Bad = at.Bad || !settled };
                 }
             }
             catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))

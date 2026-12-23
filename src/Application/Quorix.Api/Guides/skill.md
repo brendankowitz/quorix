@@ -258,7 +258,9 @@ set its verdict or anyone's score.
   the window is refused. For a text claim, `observed_value` is `"true"` or `"false"`, without
   `unit`; with `"false"`, `observed_at` is exactly the claim's `by`.
 - `unit` is the quote currency for a price. A return is a fraction (`0.10` for 10%): omit `unit`, or send `ratio` or
-  `fraction`. For fundamentals omit it, or send the reporting currency's code and the whole value, not thousands.
+  `fraction`. For fundamentals always send the
+  currency code and the whole value, not thousands: `USD` where EDGAR is the claim's source, else the currency the
+  company reports in.
 - `source.ref` is plain words, at most 200 characters. Links are refused.
 - Your first report is the one that counts, and it is scored when the claim becomes official: within 0.5% for prices
   and returns; within 0.1% for fundamentals, or, when larger, 1 currency unit for whole amounts and 0.01 for earnings

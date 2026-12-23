@@ -163,16 +163,21 @@ public sealed class AttestationRulesTests
     [InlineData("return", "USD", false)]
     [InlineData("excess_return", "ratio", true)]
     [InlineData("excess_return", "bps", false)]
-    [InlineData("revenue", null, true)]
+    [InlineData("revenue", null, false)]
     [InlineData("revenue", "EUR", true)]
     [InlineData("revenue", "millions", false)]
+    [InlineData("revenue", "USD", true, "USD")]
+    [InlineData("revenue", "EUR", false, "USD")]
+    [InlineData("revenue", null, false, "USD")]
     [InlineData("eps_diluted", "USD", true)]
+    [InlineData("eps_diluted", "USD", true, "USD")]
+    [InlineData("eps_diluted", "AUD", false, "USD")]
     [InlineData("eps_diluted", "percent", false)]
     [InlineData("gross_margin", "percent", true)]
-    public void GivenAUnit_WhenTheMetricCannotHaveIt_ThenItIsRefusedAndTheAcceptedOnesAreNamed(string metric, string? unit, bool accepted)
+    public void GivenAUnit_WhenTheMetricCannotHaveIt_ThenItIsRefusedAndTheAcceptedOnesAreNamed(string metric, string? unit, bool accepted, string? officialCurrency = null)
     {
         // Act
-        QxResult<AttestedReport> read = Read(metric, ComparisonOp.Gt, ClaimTest.At, 0.2, AttestationStance.Confirm, 10, null, unit);
+        QxResult<AttestedReport> read = Read(metric, ComparisonOp.Gt, ClaimTest.At, 0.2, AttestationStance.Confirm, 10, null, unit, officialCurrency);
 
         // Assert
         read.IsSuccess.ShouldBe(accepted);
@@ -184,15 +189,27 @@ public sealed class AttestationRulesTests
         }
     }
 
+    [Theory]
+    [InlineData("revenue", "sec-edgar", "USD", AttestationStance.Confirm, 5_000, true)]
+    [InlineData("revenue", "sec-edgar", "EUR", AttestationStance.Confirm, 5_000, null)]
+    [InlineData("eps_diluted", "sec-edgar", "EUR", AttestationStance.Confirm, 5_000, null)]
+    [InlineData("revenue", "sec-edgar", "EUR", AttestationStance.Confirm, 9_000, null)]
+    [InlineData("revenue", "sec-edgar", "EUR", AttestationStance.Dispute, 5_000, false)]
+    [InlineData("revenue", "sec-edgar", null, AttestationStance.Confirm, 5_000, null)]
+    [InlineData("revenue", "of-no-known-currency", "EUR", AttestationStance.Confirm, 5_000, true)]
+    public void GivenAnAmountInACurrency_WhenTheOfficialSourceCountsInAnother_ThenTheirValuesAreNeverCompared(
+        string metric, string source, string? unit, AttestationStance stance, double reported, bool? right) =>
+        IsRight(metric, ClaimTest.At, Verdict.Supported, stance, 5_000, (decimal)reported, unit: unit, source: source).ShouldBe(right);
+
     private static bool Reads(string metric, ComparisonOp op, ClaimTest test, double target, AttestationStance stance, double value, (double High, double Low)? range)
     {
-        QxResult<AttestedReport> read = Read(metric, op, test, target, stance, value, range, metric == "price" ? "USD" : null);
+        QxResult<AttestedReport> read = Read(metric, op, test, target, stance, value, range, metric is "price" or "revenue" ? "USD" : null);
         read.Error?.Details.ShouldAllBe(d => d.Path == "stance" || d.Path == "range");
         return read.IsSuccess;
     }
 
     private static QxResult<AttestedReport> Read(
-        string metric, ComparisonOp op, ClaimTest test, double target, AttestationStance stance, double value, (double High, double Low)? range, string? unit)
+        string metric, ComparisonOp op, ClaimTest test, double target, AttestationStance stance, double value, (double High, double Low)? range, string? unit, string? officialCurrency = null)
     {
         Claim claim = Claimed(metric, op, test, target);
         DateTimeOffset published = By.AddDays(-10);
@@ -200,7 +217,7 @@ public sealed class AttestationRulesTests
             TestHost.NewId(), 1, TestHost.NewId(), TestHost.NewId(), TestHost.Ko, new VersionRef(TestHost.NewId(), 1), ThesisAction.Buy, 10, 4, "Summary.", null, [claim], [],
             Context.Any, new Disclosures(false, "model", []), false, published, By, null);
         AttestationRangeInput? sent = range is { } r ? new(Text(r.High), Text(r.Low), published, By) : null;
-        return AttestationRules.Read(thesis, claim, "USD", new AttestationInput(stance, Text(value), By, unit, AttestationSourceKind.Other, "source", By, sent));
+        return AttestationRules.Read(thesis, claim, "USD", officialCurrency, new AttestationInput(stance, Text(value), By, unit, AttestationSourceKind.Other, "source", By, sent));
     }
 
     private static Claim Claimed(string metric, ComparisonOp op, ClaimTest test, double target) =>
@@ -208,11 +225,11 @@ public sealed class AttestationRulesTests
 
     private static string Text(double value) => ((decimal)value).ToString(CultureInfo.InvariantCulture);
 
-    private static bool? IsRight(string metric, ClaimTest test, Verdict verdict, AttestationStance stance, decimal official, decimal reported, int? officialTicksLater = 0)
+    private static bool? IsRight(string metric, ClaimTest test, Verdict verdict, AttestationStance stance, decimal official, decimal reported, int? officialTicksLater = 0, string? unit = null, string source = "test")
     {
         Claim claim = new(TestHost.NewId(), ClaimKind.Claim, metric, ComparisonOp.Gt, MetricValue.FromDecimal(1m), test, By, new Probability(5_000), null);
-        AttestedReport report = new(stance, MetricValue.FromDecimal(reported), null, By, null, null, AttestationSourceKind.Other, "source", By);
-        ClaimResolution resolution = new(claim.Id, new VersionRef(TestHost.NewId(), 1), verdict, By, null, MetricValue.FromDecimal(official), ClaimVerification.ByResolver("test", "reference", officialTicksLater is { } later ? By.AddTicks(later) : null));
+        AttestedReport report = new(stance, MetricValue.FromDecimal(reported), null, By, unit, null, AttestationSourceKind.Other, "source", By);
+        ClaimResolution resolution = new(claim.Id, new VersionRef(TestHost.NewId(), 1), verdict, By, null, MetricValue.FromDecimal(official), ClaimVerification.ByResolver(source, "reference", officialTicksLater is { } later ? By.AddTicks(later) : null));
         return AttestationRules.IsRight(report, claim, resolution, AttestationOptions.Default);
     }
 }

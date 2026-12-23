@@ -192,7 +192,9 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     // One step, in one transaction; null when another write came between. A claim that one step can hold is corrected at
     // once. Any other is first marked as unfinished, then its tallies are removed, and then its attesters are counted from
     // nothing, a page at a time. Where that is stands in the counts row (Recounted), stored with what each page adds to the
-    // tallies, so a step is counted once however often it is tried; the counts themselves stay as they were until the last.
+    // tallies, so a step is counted once however often it is tried. Last, the tallies are gone through, a page at a time: they
+    // must hold just the agents counted into them, as one that was lost in between looks like that of an owner not met yet.
+    // The counts are taken from them, and stay as they were until that is done.
     //
     // Every transaction is conditional on the counts row as read, which every other write replaces. So while it is
     // unchanged nothing else was stored, and a write that read the claim before the mark fails after it, reads again and
@@ -200,7 +202,8 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     //
     // A derived row that does not read is replaced like one that is wrong. An attester's decision is in no history, so one
     // that was lost is taken from the agent's standing now. A sanction stored after that read is followed by a walk, whose
-    // later decision is refused until this one is stored and wins over it then.
+    // later decision is refused until this one is stored and wins over it then. A derived row whose key names no agent is
+    // of nobody, and is removed.
     private async Task<AttestationRecount?> RecountStepAsync(
         string partition, int size, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken)
     {
@@ -215,20 +218,43 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             return await SaveStepAsync([.. removed.Select(Delete)], Unfinished(null), new AttestationRecount(removed.Count, null));
         }
 
-        (List<Attester> attesters, bool last) = old.Count > size ? ([], false) : await AttestersAsync(partition, at?.Agent, size, cancellationToken);
+        if (at?.Owner is not null)
+        {
+            return await CheckTalliesAsync(at);
+        }
+
+        (List<Attester> attesters, bool last) = old.Count > size ? ([], false) : await AttestersAsync(partition, at?.Agent.ToString(), size, cancellationToken);
         if (!begun && !last)
         {
             return await SaveStepAsync([], Unfinished(null), new AttestationRecount(0, null));
         }
 
+        if (at is not null && attesters.Count == 0)
+        {
+            return await CheckTalliesAsync(at);
+        }
+
         List<TableTransactionAction> fixes = [];
         List<AttesterState> states = [];
+        QxId? reachedAgent = at?.Agent;
         foreach (Attester attester in attesters)
         {
-            (string agent, Reported? report, TableEntity? row, bool marked) = attester;
+            (string key, Reported? report, TableEntity? row, TableEntity? marker) = attester;
+            if (!QxId.TryParse(key, out QxId agent) || agent.ToString() != key)
+            {
+                if (report is not null)
+                {
+                    throw new InvalidDataException($"Attestation history {partition}/{key} names no agent.");
+                }
+
+                fixes.AddRange(new[] { row, marker }.OfType<TableEntity>().Select(Delete));
+                continue;
+            }
+
+            reachedAgent = agent;
             (bool counted, long generation) = Values.TryRead(row, r => (Values.Bool(r, "c"), Values.Long(r, "g")), out (bool, long) kept)
                 ? kept
-                : await standing(QxId.Parse(agent, null), report?.OwnerId, cancellationToken);
+                : await standing(agent, report?.OwnerId, cancellationToken);
             AttesterState state = new(report?.OwnerId, report?.Stance, counted, generation, report?.Withdrawn ?? false);
             states.Add(state);
             if (!Values.TryRead(row, ToState, out AttesterState? stored) || stored != state)
@@ -237,14 +263,14 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             }
 
             // A state without a report is a decision stored first: without its marker, nothing would show that it was lost.
-            if (report is null && !marked)
+            if (report is null && marker is null)
             {
                 fixes.Add(new TableTransactionAction(TableTransactionActionType.Add, new TableEntity(partition, DecidedPrefix + agent)));
             }
         }
 
         // The tallies: what the pages before this one counted, or, for a claim corrected at once, nothing yet.
-        (int confirm, int dispute) = (at?.Confirm ?? 0, at?.Dispute ?? 0);
+        List<OwnerTally> tallies = [];
         Dictionary<string, TableEntity> falseTallies = old.ToDictionary(r => r.RowKey, StringComparer.Ordinal);
         foreach (IGrouping<string, AttesterState> owner in states.Where(s => s.Side is not null).GroupBy(s => OwnerRow(s.OwnerId!.Value), StringComparer.Ordinal))
         {
@@ -253,29 +279,74 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             bool reads = Values.TryRead(row, OwnerTally.Of, out OwnerTally stored);
             if (begun && row is not null && !reads)
             {
-                // Damaged since a page before this one stored it: the recount starts over.
-                return await SaveStepAsync([], Unfinished(null), new AttestationRecount(0, null));
+                // Damaged since a page before this one stored it.
+                return await StartOverAsync();
             }
 
-            OwnerTally before = begun ? stored : default;
-            OwnerTally after = owner.Aggregate(before, (tally, s) => tally.Add(s.Side, 1));
-            confirm += Counted(after, AttestationStance.Confirm) - Counted(before, AttestationStance.Confirm);
-            dispute += Counted(after, AttestationStance.Dispute) - Counted(before, AttestationStance.Dispute);
+            OwnerTally after = owner.Aggregate(begun ? stored : default, (tally, s) => tally.Add(s.Side, 1));
+            tallies.Add(after);
             if (!reads || stored != after)
             {
                 fixes.Add(Save(after.ToRow(partition, owner.Key), row));
             }
         }
 
+        int reports = attesters.Count(a => a.Report is not null);
+        if (begun)
+        {
+            Recounted? to = reachedAgent is { } agentReached
+                ? new Recounted(
+                    agentReached,
+                    (at?.Confirming ?? 0) + states.Count(s => s.Side == AttestationStance.Confirm),
+                    (at?.Disputing ?? 0) + states.Count(s => s.Side == AttestationStance.Dispute),
+                    (at?.Reports ?? 0) + reports)
+                : null;
+            return to is null && last && attesters.Count == 0
+                ? await SaveStepAsync(fixes, ToRow(partition, AttestationCounts.None with { Closed = closed }), new AttestationRecount(0, 0))
+                : await SaveStepAsync(fixes, Unfinished(to), new AttestationRecount(attesters.Count, null));
+        }
+
         fixes.AddRange(falseTallies.Values.Select(Delete));
-        AttestationCounts correct = new(confirm, dispute, (at?.Reports ?? 0) + attesters.Count(a => a.Report is not null), closed);
-        AttestationRecount done = new(attesters.Count, last ? correct.Reports : null);
-        if (fixes.Count == 0 && !begun && Values.TryRead(countsRow, ToCounts, out AttestationCounts? counts) && counts == correct)
+        AttestationCounts correct = new(tallies.Sum(t => Counted(t, AttestationStance.Confirm)), tallies.Sum(t => Counted(t, AttestationStance.Dispute)), reports, closed);
+        AttestationRecount done = new(attesters.Count, reports);
+        if (fixes.Count == 0 && Values.TryRead(countsRow, ToCounts, out AttestationCounts? counts) && counts == correct)
         {
             return (await Claims.GetAsync(partition, CountsRow, cancellationToken))?.ETag == countsRow?.ETag ? done : null;
         }
 
-        return await SaveStepAsync(fixes, last ? ToRow(partition, correct) : Unfinished(new Recounted(attesters[^1].Agent, confirm, dispute, correct.Reports)), done);
+        return await SaveStepAsync(fixes, ToRow(partition, correct), done);
+
+        // Takes a page of the tallies from the agents counted, and adds the owners it counts. More agents than were counted
+        // leave less than none, which is as wrong at the end as some left over, and reads as no place before it.
+        async Task<AttestationRecount?> CheckTalliesAsync(Recounted from)
+        {
+            string first = from.Owner is { } owner ? $"{OwnerRow(owner)}:" : OwnerPrefix;
+            List<TableEntity> rows = await Claims.TakeRangeAsync(partition, first, StorageKeys.PrefixEnd(OwnerPrefix), size + 1, cancellationToken);
+            Recounted to = from;
+            foreach (TableEntity row in rows.Take(size))
+            {
+                if (!QxId.TryParse(row.RowKey[OwnerPrefix.Length..], out QxId of) || OwnerRow(of) != row.RowKey
+                    || !Values.TryRead(row, OwnerTally.Of, out OwnerTally tally))
+                {
+                    return await StartOverAsync();
+                }
+
+                to = to with
+                {
+                    Owner = of,
+                    Confirming = to.Confirming - tally.Confirming,
+                    Disputing = to.Disputing - tally.Disputing,
+                    Confirm = to.Confirm + Counted(tally, AttestationStance.Confirm),
+                    Dispute = to.Dispute + Counted(tally, AttestationStance.Dispute),
+                };
+            }
+
+            return rows.Count > size ? await SaveStepAsync([], Unfinished(to), new AttestationRecount(size, null))
+                : (to.Confirming, to.Disputing) != (0, 0) ? await StartOverAsync()
+                : await SaveStepAsync([], ToRow(partition, new AttestationCounts(to.Confirm, to.Dispute, to.Reports, closed)), new AttestationRecount(rows.Count, to.Reports));
+        }
+
+        Task<AttestationRecount?> StartOverAsync() => SaveStepAsync([], Unfinished(null), new AttestationRecount(0, null));
 
         // The counts row as it was, marked as unfinished: the corrections made so far can remove the very contradiction
         // that would make a write refuse the rest.
@@ -294,18 +365,18 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
     private static int Counted(OwnerTally tally, AttestationStance side) => tally.Side == side ? 1 : 0;
 
-    // The next attesters after an agent in ID order, each with what its history fixes, its state row and whether its marker
-    // is there; and whether they are the last. An attester has at least one of the three. Each list is read one attester
+    // The next attesters after an agent in ID order, each with what its history fixes, its state row and its marker;
+    // and whether they are the last. An attester has at least one of the three. Each list is read one attester
     // further than asked, so those kept are whole and more behind them shows.
     private async Task<(List<Attester> Page, bool Last)> AttestersAsync(string partition, string? after, int size, CancellationToken cancellationToken)
     {
         string from = after is null ? FirstAgent : $"{after}:~";
         List<TableEntity> history = await Claims.TakeRangeAsync(partition, from, ClosedRow, (size * RowsPerRecord) + 1, cancellationToken);
         Dictionary<string, TableEntity> states = (await TakeAsync(StatePrefix)).ToDictionary(r => r.RowKey[StatePrefix.Length..], StringComparer.Ordinal);
-        HashSet<string> marked = (await TakeAsync(DecidedPrefix)).Select(r => r.RowKey[DecidedPrefix.Length..]).ToHashSet(StringComparer.Ordinal);
+        Dictionary<string, TableEntity> markers = (await TakeAsync(DecidedPrefix)).ToDictionary(r => r.RowKey[DecidedPrefix.Length..], StringComparer.Ordinal);
         ILookup<string, TableEntity> reports = history.ToLookup(r => r.RowKey[..QxId.EncodedLength], StringComparer.Ordinal);
-        List<string> agents = [.. reports.Select(r => r.Key).Union(states.Keys, StringComparer.Ordinal).Union(marked, StringComparer.Ordinal).Order(StringComparer.Ordinal)];
-        return ([.. agents.Take(size).Select(a => new Attester(a, reports.Contains(a) ? Reported.Of([.. reports[a]]) : null, states.GetValueOrDefault(a), marked.Contains(a)))], agents.Count <= size);
+        List<string> agents = [.. reports.Select(r => r.Key).Union(states.Keys, StringComparer.Ordinal).Union(markers.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+        return ([.. agents.Take(size).Select(a => new Attester(a, reports.Contains(a) ? Reported.Of([.. reports[a]]) : null, states.GetValueOrDefault(a), markers.GetValueOrDefault(a)))], agents.Count <= size);
 
         Task<List<TableEntity>> TakeAsync(string prefix) =>
             Claims.TakeRangeAsync(partition, after is null ? prefix : $"{prefix}{after}:", StorageKeys.PrefixEnd(prefix), size + 1, cancellationToken);
@@ -546,20 +617,47 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
                 : throw new InvalidDataException($"Attestation history {history[0].PartitionKey}/{history[0].RowKey} has no first report.");
     }
 
-    /// <summary>One attester of a recount, by its agent's ID.</summary>
-    private sealed record Attester(string Agent, Reported? Report, TableEntity? State, bool Marked);
+    /// <summary>One attester of a recount, by what its rows' keys say is its agent's ID.</summary>
+    private sealed record Attester(string Key, Reported? Report, TableEntity? State, TableEntity? Marker);
 
     /// <summary>
-    /// How far a recount of several steps has counted: every attester up to <paramref name="Agent"/>, and the counts of
-    /// those. In the counts row beside the mark, and only there while the recount is unfinished.
+    /// How far a recount of several steps is: every attester up to <paramref name="Agent"/> is counted, and, once there are
+    /// no more, every tally up to <paramref name="Owner"/> checked. In the counts row beside the mark, and only there while
+    /// the recount is unfinished.
     /// </summary>
-    private sealed record Recounted(string Agent, int Confirm, int Dispute, int Reports)
+    /// <param name="Agent">The last attester counted.</param>
+    /// <param name="Confirming">The agents in force that confirm and were counted, less those of the tallies checked.</param>
+    /// <param name="Disputing">The same for those that dispute.</param>
+    /// <param name="Reports">The reports counted.</param>
+    /// <param name="Owner">The owner of the last tally checked; null before the first.</param>
+    /// <param name="Confirm">The owners that confirm, of the tallies checked.</param>
+    /// <param name="Dispute">The owners that dispute, of the tallies checked.</param>
+    private sealed record Recounted(QxId Agent, int Confirming, int Disputing, int Reports, QxId? Owner = null, int Confirm = 0, int Dispute = 0)
     {
-        public static Recounted Of(TableEntity row) => new(Values.String(row, "ua"), Values.Count(row, "uc"), Values.Count(row, "ud"), Values.Count(row, "un"));
+        // A place that is not an agent's or an owner's would end the recount too early, so it reads as none, like counts
+        // that cannot be.
+        public static Recounted Of(TableEntity row)
+        {
+            QxId? owner = Values.OptionalId(row, "uo");
+            Recounted read = new(
+                Values.Id(row, "ua"),
+                Values.Count(row, "uc"),
+                Values.Count(row, "ud"),
+                Values.Count(row, "un"),
+                owner,
+                owner is null ? 0 : Values.Count(row, "upc"),
+                owner is null ? 0 : Values.Count(row, "upd"));
+            return read.Confirming + read.Disputing + read.Confirm + read.Dispute <= read.Reports ? read : throw Values.Malformed(row, "un");
+        }
 
         public static void Write(TableEntity row, Recounted? to)
         {
-            foreach ((string column, object? value) in new (string, object?)[] { ("ua", to?.Agent), ("uc", to?.Confirm), ("ud", to?.Dispute), ("un", to?.Reports) })
+            bool checking = to?.Owner is not null;
+            foreach ((string column, object? value) in new (string, object?)[]
+            {
+                ("ua", to?.Agent.ToString()), ("uc", to?.Confirming), ("ud", to?.Disputing), ("un", to?.Reports),
+                ("uo", to?.Owner?.ToString()), ("upc", checking ? to!.Confirm : null), ("upd", checking ? to!.Dispute : null),
+            })
             {
                 row.Remove(column);
                 if (value is not null)

@@ -13,6 +13,7 @@ using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
+using Quorix.Markets;
 
 namespace Quorix.Application.Features.Attest;
 
@@ -31,6 +32,7 @@ public sealed class AttestHandler(
     IAttestationStore attestations,
     WriteCommitter committer,
     InstrumentDirectory directory,
+    MarketRegistry markets,
     AttestationOptions options,
     TimeProvider timeProvider) : IRequestHandler<Attest, QxResult<AttestationRecorded>>
 {
@@ -64,7 +66,9 @@ public sealed class AttestHandler(
             return await WithdrawAsync(request, stored, cancellationToken);
         }
 
-        QxResult<AttestedReport> report = AttestationRules.Read(found.Thesis, found.Claim, directory.QuoteCurrency(found.Thesis.Instrument), request.Report!);
+        InstrumentRef instrument = found.Thesis.Instrument;
+        DataSource? official = markets.TryGet(instrument.Market, out IMarketResolver? market) ? market.OfficialSourceFor(instrument, found.Claim) : null;
+        QxResult<AttestedReport> report = AttestationRules.Read(found.Thesis, found.Claim, directory.QuoteCurrency(instrument), official?.Currency, request.Report!);
         if (!report.IsSuccess)
         {
             return Fail(report.Error!);

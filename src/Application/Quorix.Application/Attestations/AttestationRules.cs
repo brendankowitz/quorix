@@ -26,8 +26,9 @@ public static class AttestationRules
     /// <param name="thesis">The thesis version that asserts the claim.</param>
     /// <param name="claim">The claim.</param>
     /// <param name="currency">The instrument's quote currency, or empty when unknown.</param>
+    /// <param name="officialCurrency">The currency of the source that will judge the claim's amount, or null when the platform knows none.</param>
     /// <param name="input">The report, its shape already validated (<see cref="Attest.Validate"/>).</param>
-    public static QxResult<AttestedReport> Read(Thesis thesis, Claim claim, string currency, AttestationInput input)
+    public static QxResult<AttestedReport> Read(Thesis thesis, Claim claim, string currency, string? officialCurrency, AttestationInput input)
     {
         ArgumentNullException.ThrowIfNull(thesis);
         ArgumentNullException.ThrowIfNull(claim);
@@ -37,7 +38,7 @@ public static class AttestationRules
         AttestedReport report = new(input.Stance, null, null, input.ObservedAt.ToUniversalTime(), input.Unit, null, input.SourceKind, input.SourceRef, input.RetrievedAt.ToUniversalTime());
         report = ClaimCondition.Of(claim) is not { } condition
             ? ReadEvent(errors, thesis, claim, input, report)
-            : ReadMetric(errors, thesis, claim, condition, currency, input, report);
+            : ReadMetric(errors, thesis, claim, condition, currency, officialCurrency, input, report);
         return errors.Count == 0 ? QxResult.Success(report) : QxResult.Failure<AttestedReport>(QxError.Invalid(errors));
     }
 
@@ -45,7 +46,9 @@ public static class AttestationRules
     /// Whether a first report agreed with the official verdict; null when the verdict decides nothing. A numeric report
     /// also needs its value within the metric's tolerance of the official one where both are of the same moment: always
     /// for a claim tested at its deadline, and for a touch claim when it was observed when the official value was. Values
-    /// of two different moments may both be right, so then the stance alone decides.
+    /// of two different moments may both be right, so then the stance alone decides. A company's amount in another currency
+    /// than the official source's says nothing about its value, so a stance that agrees is then neither right nor wrong:
+    /// such a report was taken while no source for the claim was known.
     /// </summary>
     public static bool? IsRight(AttestedReport report, Claim claim, ClaimResolution official, AttestationOptions options)
     {
@@ -61,6 +64,11 @@ public static class AttestationRules
         if ((report.Stance == AttestationStance.Confirm) != (official.Verdict == Verdict.Supported))
         {
             return false;
+        }
+
+        if (IsFundamentals(claim) && DataSource.Find(official.Verification.Attribution)?.Currency is { } currency && report.Unit != currency)
+        {
+            return null;
         }
 
         if (report.Value is not { } value
@@ -99,7 +107,7 @@ public static class AttestationRules
         return report with { Occurred = occurred };
     }
 
-    private static AttestedReport ReadMetric(List<ValidationError> errors, Thesis thesis, Claim claim, ClaimCondition condition, string currency, AttestationInput input, AttestedReport report)
+    private static AttestedReport ReadMetric(List<ValidationError> errors, Thesis thesis, Claim claim, ClaimCondition condition, string currency, string? officialCurrency, AttestationInput input, AttestedReport report)
     {
         bool price = claim.Metric == ClaimMetrics.Price;
         bool ratio = claim.Metric is ClaimMetrics.Return or ClaimMetrics.ExcessReturn;
@@ -115,7 +123,13 @@ public static class AttestationRules
         }
         else if (IsFundamentals(claim))
         {
-            Require(errors, input.Unit is null || IsCurrencyCode(input.Unit), "unit", "Omit unit, or send the code of the reporting currency, such as USD, and the whole value, not thousands or millions.");
+            Require(
+                errors,
+                officialCurrency is null ? input.Unit is { } unit && IsCurrencyCode(unit) : input.Unit == officialCurrency,
+                "unit",
+                officialCurrency is null
+                    ? "Send the code of the currency the company reports in, such as USD, and the whole value, not thousands or millions."
+                    : $"Send the value in {officialCurrency}, the currency of the claim's official source, and the whole value, not thousands or millions.");
         }
 
         report = report with { Value = value };

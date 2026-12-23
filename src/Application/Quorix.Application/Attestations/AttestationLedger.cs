@@ -3,6 +3,7 @@
 
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Configuration;
+using Quorix.Application.Features.Jobs;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -75,16 +76,17 @@ public sealed partial class AttestationLedger(
     }
 
     /// <summary>
-    /// Scores a page of the claim's attesters against its official verdict. Returns the number read and the next page's
-    /// token; nothing is scored, and no page follows, while the claim has no official verdict.
+    /// Scores a page of the claim's attesters against its official verdict. Returns the number read, the next page's token,
+    /// and whether every one is settled: an attester whose own score fails is logged and does not stop the others, but is
+    /// still owed its score. Nothing is scored, and no page follows, while the claim has no official verdict.
     /// </summary>
-    public async Task<(int Read, string? Next)> ScoreAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<(int Read, string? Next, bool Settled)> ScoreAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<AttestationRecord> page = await attestations.ListAsync(claimId, limit, continuationToken, cancellationToken);
         if (page.Items.Count == 0)
         {
             // A page can be empty with more behind it.
-            return (0, page.ContinuationToken);
+            return (0, page.ContinuationToken, true);
         }
 
         VersionRef thesis = page.Items[0].First.Thesis;
@@ -92,15 +94,16 @@ public sealed partial class AttestationLedger(
         Claim? claim = (await theses.GetAsync(thesis.Id, thesis.Version, cancellationToken))?.Claims.FirstOrDefault(c => c.Id == claimId);
         if (verdict is null || claim is null || !IsOfficial(verdict))
         {
-            return (0, null);
+            return (0, null, true);
         }
 
+        bool settled = true;
         foreach (AttestationRecord record in page.Items)
         {
-            await ScoreOneAsync(record, claim, verdict, cancellationToken);
+            settled &= await ScoreOneAsync(record, claim, verdict, cancellationToken);
         }
 
-        return (page.Items.Count, page.ContinuationToken);
+        return (page.Items.Count, page.ContinuationToken, settled);
     }
 
     /// <summary>
@@ -124,12 +127,15 @@ public sealed partial class AttestationLedger(
     /// <summary>
     /// The aggregates rebuild's step for one page of a claim's attesters: lists the claim under each again, scores each for an
     /// official <paramref name="verdict"/>, and, unless the claim could not be repaired (<paramref name="decide"/> is false),
-    /// decides each from its standing now. Returns the number read and the next page's token.
+    /// decides each from its standing now. Returns the number read, the next page's token, and whether every one is settled:
+    /// one attester's own failure is logged and does not stop the others.
     /// </summary>
-    public async Task<(int Read, string? Next)> RebuildAsync(Claim claim, ClaimResolution? verdict, bool decide, int limit, string? continuationToken, CancellationToken cancellationToken)
+    /// <exception cref="DamagedAttestationsException">The claim's derived rows are damaged, so no attester of it can be decided.</exception>
+    public async Task<(int Read, string? Next, bool Settled)> RebuildAsync(Claim claim, ClaimResolution? verdict, bool decide, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claim);
         bool official = verdict is not null && IsOfficial(verdict);
+        bool settled = true;
         Page<AttestationRecord> page = await attestations.ListAsync(claim.Id, limit, continuationToken, cancellationToken);
         foreach (AttestationRecord record in page.Items)
         {
@@ -137,16 +143,24 @@ public sealed partial class AttestationLedger(
             await attestations.IndexAsync(record.First.AgentId, claim.Id, record.First.AttestedAt, cancellationToken);
             if (official)
             {
-                await ScoreOneAsync(record, claim, verdict!, cancellationToken);
+                settled &= await ScoreOneAsync(record, claim, verdict!, cancellationToken);
             }
         }
 
         foreach (AttestationRecord record in decide ? page.Items : [])
         {
-            await DecideAsync(claim.Id, record.First.AgentId, cancellationToken);
+            try
+            {
+                await DecideAsync(claim.Id, record.First.AgentId, cancellationToken);
+            }
+            catch (Exception exception) when (exception is not DamagedAttestationsException && JobFailures.IsItemFailure(exception, cancellationToken))
+            {
+                LogNotDecided(logger, claim.Id, record.First.AgentId, exception.GetType().Name);
+                settled = false;
+            }
         }
 
-        return (page.Items.Count, page.ContinuationToken);
+        return (page.Items.Count, page.ContinuationToken, settled);
     }
 
     /// <summary>True for a final verdict at the official level, inconclusive included.</summary>
@@ -156,15 +170,32 @@ public sealed partial class AttestationLedger(
         return verdict.Verdict != Verdict.Pending && verdict.Verification.Level == VerificationLevel.Official;
     }
 
-    // The first report only, withdrawn or not: a correction never changes the score.
-    private async Task ScoreOneAsync(AttestationRecord record, Claim claim, ClaimResolution verdict, CancellationToken cancellationToken)
+    // The first report only, withdrawn or not: a correction never changes the score. False when this attester's own data
+    // fails; a storage fault, which the next attester would meet too, is thrown.
+    private async Task<bool> ScoreOneAsync(AttestationRecord record, Claim claim, ClaimResolution verdict, CancellationToken cancellationToken)
     {
-        if (AttestationRules.IsRight(record.First.Report, claim, verdict, options) is { } right)
+        try
         {
-            await accuracy.ApplyAsync(record.First.AgentId, claim.Id, right, cancellationToken);
+            if (AttestationRules.IsRight(record.First.Report, claim, verdict, options) is { } right)
+            {
+                await accuracy.ApplyAsync(record.First.AgentId, claim.Id, right, cancellationToken);
+            }
+
+            return true;
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            LogNotScored(logger, claim.Id, record.First.AgentId, exception.GetType().Name);
+            return false;
         }
     }
 
     [LoggerMessage(EventId = 3091, Level = LogLevel.Warning, Message = "Claim {ClaimId} is closed to attestations, but the walk that scores them could not be queued; the outbox sweep queues it again.")]
     private static partial void LogScoringNotQueued(ILogger logger, QxId claimId, Exception exception);
+
+    [LoggerMessage(EventId = 3092, Level = LogLevel.Error, Message = "The attestation of agent {AgentId} to claim {ClaimId} could not be scored ({Error}); the other attesters are. The walk stays owed and runs again; if this repeats, run the aggregates rebuild.")]
+    private static partial void LogNotScored(ILogger logger, QxId claimId, QxId agentId, string error);
+
+    [LoggerMessage(EventId = 3093, Level = LogLevel.Error, Message = "Aggregates rebuild: whether the attestation of agent {AgentId} to claim {ClaimId} counts could not be decided ({Error}); the other attesters are decided. Run the rebuild again.")]
+    private static partial void LogNotDecided(ILogger logger, QxId claimId, QxId agentId, string error);
 }
