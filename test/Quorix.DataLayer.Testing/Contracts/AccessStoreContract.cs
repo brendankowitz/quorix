@@ -420,6 +420,126 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
         late.ShouldBe(1);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAnUnansweredRequest_WhenTheSameRequestTakesTheKeyOver_ThenItsChargeIdAndStartTimeAreKept(bool noted)
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord first = Charged(Pending(agent, "a") with { ExpiresAt = Now.AddMinutes(5) });
+        IdempotencyStart started = await Storage.Idempotency.TryStartAsync(first, Now, Ct);
+        if (noted)
+        {
+            await Storage.Idempotency.CompleteAsync(first with { Write = NotedWrite() }, started.Record.Version, Ct);
+        }
+
+        // Act
+        IdempotencyStart second = await Storage.Idempotency.TryStartAsync(Charged(Pending(agent, "a", Now.AddMinutes(6)) with { ExpiresAt = Now.AddMinutes(11) }), Now.AddMinutes(6), Ct);
+        IdempotencyStart third = await Storage.Idempotency.TryStartAsync(Charged(Pending(agent, "a", Now.AddMinutes(12))), Now.AddMinutes(12), Ct);
+
+        // Assert
+        second.Started.ShouldBeTrue();
+        second.Record.Value.ChargeId.ShouldBe(first.ChargeId);
+        third.Started.ShouldBeTrue();
+        third.Record.Value.ChargeId.ShouldBe(first.ChargeId);
+        third.Record.Value.StartedAt.ShouldBe(Now);
+        (third.Record.Value.Write is not null).ShouldBe(noted);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAnUnansweredRequestOlderThanTheRetention_WhenTheSameRequestTakesItOver_ThenOnlyItsNotedWriteIsKept(bool noted)
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord first = Charged(Pending(agent, "a") with { ExpiresAt = Now.AddMinutes(5) });
+        IdempotencyStart started = await Storage.Idempotency.TryStartAsync(first, Now, Ct);
+        if (noted)
+        {
+            await Storage.Idempotency.CompleteAsync(first with { Write = NotedWrite() }, started.Record.Version, Ct);
+        }
+
+        DateTimeOffset later = Now + IdempotencyRecord.Retention;
+        IdempotencyRecord next = Charged(Pending(agent, "a", later));
+
+        // Act
+        IdempotencyStart takeover = await Storage.Idempotency.TryStartAsync(next, later, Ct);
+
+        // Assert
+        takeover.Started.ShouldBeTrue();
+        (takeover.Record.Value.ChargeId, takeover.Record.Value.StartedAt).ShouldBe((next.ChargeId, later));
+        (takeover.Record.Value.Write is not null).ShouldBe(noted);
+    }
+
+    [Theory]
+    [InlineData("b", false)]
+    [InlineData("a", true)]
+    public async Task GivenAnExpiredRecord_WhenAnotherRequestOrARequestAfterTheAnswerTakesTheKeyOver_ThenItGetsItsOwnChargeId(string request, bool answered)
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord first = Charged(Pending(agent, "a") with { ExpiresAt = Now.AddMinutes(5) });
+        IdempotencyStart started = await Storage.Idempotency.TryStartAsync(first, Now, Ct);
+        if (answered)
+        {
+            await Storage.Idempotency.CompleteAsync(first with { Response = new IdempotentResponse(201, null, []) }, started.Record.Version, Ct);
+        }
+
+        IdempotencyRecord next = Charged(Pending(agent, request, Now.AddMinutes(6)));
+
+        // Act
+        IdempotencyStart takeover = await Storage.Idempotency.TryStartAsync(next, Now.AddMinutes(6), Ct);
+
+        // Assert
+        takeover.Started.ShouldBeTrue();
+        takeover.Record.Value.ShouldBe(next);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenARecordFromBeforeChargesHadIds_WhenTheSameRequestTakesItOver_ThenItGetsTheNewChargeId(bool noted)
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord old = Pending(agent, "a") with { ExpiresAt = Now.AddMinutes(5) };
+        IdempotencyStart started = await Storage.Idempotency.TryStartAsync(old, Now, Ct);
+        if (noted)
+        {
+            await Storage.Idempotency.CompleteAsync(old with { Write = NotedWrite() }, started.Record.Version, Ct);
+        }
+
+        IdempotencyRecord next = Charged(Pending(agent, "a", Now.AddMinutes(6)));
+
+        // Act
+        IdempotencyStart takeover = await Storage.Idempotency.TryStartAsync(next, Now.AddMinutes(6), Ct);
+
+        // Assert
+        takeover.Record.Value.ChargeId.ShouldBe(next.ChargeId);
+        (takeover.Record.Value.Write is not null).ShouldBe(noted);
+    }
+
+    [Fact]
+    public async Task GivenAnUnansweredRequestWithAChargeId_WhenPurged_ThenItIsKeptUntilTheRetentionPeriodHasPassed()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        IdempotencyRecord first = Charged(Pending(agent, "a") with { ExpiresAt = Now.AddMinutes(5) });
+        await Storage.Idempotency.TryStartAsync(first, Now, Ct);
+
+        // Act
+        int early = await Storage.Idempotency.PurgeExpiredAsync(agent, Now.AddHours(1), Ct);
+        int late = await Storage.Idempotency.PurgeExpiredAsync(agent, Now + IdempotencyRecord.Retention + TimeSpan.FromSeconds(1), Ct);
+
+        // Assert
+        early.ShouldBe(0);
+        late.ShouldBe(1);
+    }
+
+    private static IdempotencyRecord Charged(IdempotencyRecord record) => record with { ChargeId = Guid.NewGuid() };
+
     private static IdempotentWrite NotedWrite() =>
         new(new AcceptedWrite(new NodeRef(NodeType.Thesis, Samples.NewId()), 2, Samples.Hash("node"), Now)
         {
