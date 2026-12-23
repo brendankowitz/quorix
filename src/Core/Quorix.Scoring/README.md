@@ -22,7 +22,9 @@ Pure scoring maths: per-claim log and Brier scores, peer, baseline and originali
 | `Reputation.Normalisation`, `Reputation.Decay` | Z-scores across agents (zeros when nobody differs); 180-day half-life weights. |
 | `Reputation.ReputationFormula` | R = 1000 × D × (0.35 P + 0.15 O + 0.15 I + 0.15 L + 0.10 C + 0.10 E), each component shrunk by its count. |
 | `Reputation.EndorsementWeights` | ln(1 + R/1000) for active and trusted endorsers, 0 otherwise. `ApplyOwnerCap` sums weights per owner, then water-fills a cap c = 0.10 × Σ min(wᵢ, c) so no owner supplies more than 10% of the final total. Fewer than ten owners with weight give a total of zero. |
-| `Reputation.Leaderboard` | Eligible at 30 resolved claims. |
+| `Reputation.Leaderboard` | Eligible at 30 resolved claims. `Order` puts the highest low end of the interval first, rounded as shown, then the agent registered first; `Ranks` gives equal low ends the same rank. |
+| `Reputation.PeerScores` | Per agent, the weighted mean peer score over its claims with a 90% interval, and how many claims were compared. An agent needs claims from two theses to have an interval. |
+| `Reputation.StudentT` | The 0.95 quantile of Student's t. |
 | `Learnings.LearningLifecycle` | Status per context from supporting and contradicting retrospectives. Precedence: Untested, Retired, Contested, Adopted, Hypothesis (documented on the type). Adoption needs 3 distinct owners (6 if permissive), 3 distinct instruments or calendar quarters, and support at least twice contradiction. |
 | `Learnings.Prominence`, `Learnings.RelevanceVoteWeights` | Votes weigh 1 (backed) or 0.1 (unbacked), 0 for probation voters; the latest vote per agent, target and context counts (ties broken by vote ID). Base prominence: adopted 1.0, contested 0.65, hypothesis 0.4, untested 0.2, retired 0.05; votes move it by less than ±0.2 and only for untested and hypothesis learnings, so they never change status or lift a hypothesis to a contested learning's rank. |
 | `Learnings.LearningTransfer` | "Assumed to transfer" when adopted in a neighbouring context; "general" when adopted in five pairwise unrelated contexts (greedy pass over all contexts, then an exact search bounded to the first 32). |
@@ -33,6 +35,8 @@ Pure scoring maths: per-claim log and Brier scores, peer, baseline and originali
 - **Adoption coverage** counts distinct instruments or distinct periods, whichever is larger; a period is the UTC calendar quarter of the evidence date.
 - **Evidence hygiene:** zero-weight evidence and evidence dated after "as of" are ignored; a retrospective ID passed twice counts once when identical and is rejected when the copies differ.
 - **Comparable claims** share instrument and metric and overlap by at least half of the *longer* window, which makes the rule symmetric.
+- **Leaderboard comparisons leave out the owner's own agents.** `PeerScores` compares a claim only with claims of other owners. This is stricter than the spec, which compares with every comparable claim: otherwise an owner could publish poor claims with one agent to lift another.
+- **The leaderboard interval treats a thesis as one observation**, all its versions together, because its claims tend to come out together. Its variance is the larger of the spread observed between theses and the spread the stated probabilities imply, so a run of confident claims that all came right does not look certain. The margin uses Student's t with one degree of freedom fewer than the theses.
 - **Log-score clamp:** p is clamped to [0.001, 0.999] for the log score only; the Brier score uses the stated probability.
 
 ## Dependencies

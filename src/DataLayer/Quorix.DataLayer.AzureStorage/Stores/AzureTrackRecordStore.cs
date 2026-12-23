@@ -25,6 +25,7 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
 {
     private const int MaxAttempts = 8;
     private const int MaxBackOffMilliseconds = 100;
+    private const int MaxPageSize = 1_000;
     private const string Total = "total";
     private const string ContributionPrefix = "m:";
 
@@ -141,6 +142,28 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
     public async Task<ResolutionTally> GetInstrumentAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
         TallyColumns.Read(await _tables.Aggregates.GetAsync(InstrumentPartition(instrument), Total, cancellationToken));
 
+    public async Task<InstrumentContributionPage> ListInstrumentContributionsAsync(
+        InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, MaxPageSize);
+        Page<TableEntity> page = await _tables.Aggregates.QueryPageAsync(InstrumentPartition(instrument), ContributionPrefix, limit, continuationToken, cancellationToken);
+        List<InstrumentContribution> items = new(page.Items.Count);
+        List<string> damaged = [];
+        foreach (TableEntity row in page.Items)
+        {
+            try
+            {
+                items.Add(ReadInstrumentContribution(row));
+            }
+            catch (InvalidDataException)
+            {
+                damaged.Add(row.RowKey);
+            }
+        }
+
+        return new InstrumentContributionPage(items, damaged, page.ContinuationToken);
+    }
+
     private static string AgentPartition(QxId agentId) => $"tr:a:{agentId}";
 
     private static string InstrumentPartition(InstrumentRef instrument) => $"tr:i:{StorageKeys.InstrumentPartition(instrument)}";
@@ -149,6 +172,23 @@ public sealed class AzureTrackRecordStore(StorageTables tables) : ITrackRecordSt
 
     private static string ContributionRow(VersionRef thesis, QxId claimId) =>
         string.Create(CultureInfo.InvariantCulture, $"{ContributionPrefix}{thesis.Id}:{thesis.Version:D6}:{claimId}");
+
+    // An instrument's contribution row, m:{agent}:{thesis}:{version}:{claim}.
+    private static InstrumentContribution ReadInstrumentContribution(TableEntity row)
+    {
+        string[] parts = row.RowKey.Split(':');
+        if (parts.Length != 5
+            || !QxId.TryParse(parts[1], out QxId agent)
+            || !QxId.TryParse(parts[2], out QxId thesis)
+            || !int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out int version)
+            || version < 1
+            || !QxId.TryParse(parts[4], out QxId claim))
+        {
+            throw new InvalidDataException($"Row key {row.RowKey} is not an instrument's contribution row.");
+        }
+
+        return new InstrumentContribution(agent, new VersionRef(thesis, version), claim, TallyColumns.ReadContribution(row));
+    }
 
     private static (bool Hidden, long Generation) Decision(TableEntity agent) => (agent.GetBoolean("h") == true, agent.GetInt64("g") ?? 0);
 

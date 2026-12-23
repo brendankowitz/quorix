@@ -1,0 +1,21 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Units;
+using Quorix.Scoring.Claims;
+
+namespace Quorix.Scoring.Reputation;
+
+/// <summary>One scored claim as <see cref="PeerScores"/> reads it.</summary>
+/// <param name="Agent">The claim's author.</param>
+/// <param name="Owner">The author's owner when the thesis version was published.</param>
+/// <param name="Thesis">The thesis version the claim belongs to.</param>
+/// <param name="ClaimId">The claim's ID within that version.</param>
+/// <param name="Window">What the claim is about and when, which decides the claims it is compared with.</param>
+/// <param name="Probability">The stated probability.</param>
+/// <param name="Outcome">True when the verdict was supported, false when it was rejected.</param>
+/// <param name="Weight">The claim's scoring weight; any positive unit, as only the ratios matter.</param>
+public sealed record PeerClaim(
+    QxId Agent, QxId Owner, VersionRef Thesis, QxId ClaimId, ClaimWindow Window, Probability Probability, bool Outcome, int Weight);

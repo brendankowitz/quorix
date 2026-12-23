@@ -1,0 +1,96 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Azure.Data.Tables;
+using Quorix.DataLayer.AzureStorage.Stores;
+using Quorix.DataLayer.AzureStorage.Tables;
+using Quorix.DataLayer.Testing;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
+
+namespace Quorix.DataLayer.AzureStorage.Tests;
+
+/// <summary>What only the Azure tables can hold: a board in another layout, and damaged rows.</summary>
+public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
+{
+    private readonly string _partition = "peer-" + Samples.Unique();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private AzureLeaderboardStore Store => new(fixture.Tables, _partition);
+
+    [Fact]
+    public async Task GivenABoardInAnotherLayout_WhenRead_ThenItIsNotComputedUntilALaterRunReplacesIt()
+    {
+        // Arrange: a layout this version does not know, with a column it would call malformed.
+        await PlantAsync(row =>
+        {
+            row["f"] = 2;
+            row["e"] = "not json";
+        });
+
+        // Act
+        PeerLeaderboard? unknown = await Store.GetPeerAsync(Ct);
+        bool older = await Store.TrySavePeerAsync(Board(Samples.Now.AddMinutes(-1)), Ct);
+        bool later = await Store.TrySavePeerAsync(Board(Samples.Now.AddMinutes(1)), Ct);
+
+        // Assert
+        unknown.ShouldBeNull();
+        older.ShouldBeFalse("an older run never replaces a newer board, whatever its layout");
+        later.ShouldBeTrue();
+        (await Store.GetPeerAsync(Ct)).ShouldNotBeNull().ComputedAt.ShouldBe(Samples.Now.AddMinutes(1));
+    }
+
+    [Theory]
+    [InlineData("e", "not json")]
+    [InlineData("e", """[{"a":"nope","s":1,"l":0,"h":2,"c":30,"p":0,"t":2}]""")]
+    [InlineData("e", """[{"a":"0000000000001","s":5,"l":0,"h":2,"c":30,"p":0,"t":2}]""")]
+    [InlineData("m", """[{"c":3}]""")]
+    [InlineData("a", -1)]
+    [InlineData("g", "text")]
+    [InlineData("f", "text")]
+    [InlineData("t", null)]
+    public async Task GivenADamagedBoard_WhenRead_ThenItIsADataFaultAndANewRunRepairsIt(string column, object? value)
+    {
+        // Arrange
+        await PlantAsync(row => row[column] = value);
+
+        // Act / Assert
+        await Should.ThrowAsync<InvalidDataException>(() => Store.GetPeerAsync(Ct));
+        (await Store.TrySavePeerAsync(Board(Samples.Now.AddMinutes(1)), Ct)).ShouldBeTrue();
+        (await Store.GetPeerAsync(Ct)).ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task GivenDamagedContributionRows_WhenAnInstrumentIsListed_ThenTheyAreNamedAndTheRestAreRead()
+    {
+        // Arrange: one good row, one with a key that is not a contribution's, and one without its verdict.
+        InstrumentRef instrument = InstrumentRef.Create("NYSE", "D" + Samples.Unique(4).ToUpperInvariant());
+        AzureTrackRecordStore store = new(fixture.Tables);
+        InstrumentContribution good = new(Samples.NewId(), new VersionRef(Samples.NewId(), 1), Samples.NewId(), ClaimContribution.Full(Verdict.Supported, new Probability(7_000)));
+        await store.ApplyToInstrumentAsync(instrument, good.AgentId, good.Thesis, good.ClaimId, good.Contribution, false, 1, Ct);
+        string partition = $"tr:i:{StorageKeys.InstrumentPartition(instrument)}";
+        string noVerdict = $"m:{Samples.NewId()}:{Samples.NewId()}:000001:{Samples.NewId()}";
+        string badKey = "m:not-a-contribution";
+        await fixture.Tables.Aggregates.AddEntityAsync(new TableEntity(partition, noVerdict) { ["p"] = 5_000, ["w"] = 1_000 }, Ct);
+        await fixture.Tables.Aggregates.AddEntityAsync(new TableEntity(partition, badKey) { ["v"] = 1, ["p"] = 5_000, ["w"] = 1_000 }, Ct);
+
+        // Act
+        InstrumentContributionPage page = await store.ListInstrumentContributionsAsync(instrument, 100, null, Ct);
+
+        // Assert
+        page.Items.ShouldBe([good]);
+        page.Damaged.ShouldBe([noVerdict, badKey], ignoreOrder: true);
+    }
+
+    private static PeerLeaderboard Board(DateTimeOffset at) => new(at, 0, 0, [], []);
+
+    private async Task PlantAsync(Action<TableEntity> change)
+    {
+        await Store.TrySavePeerAsync(Board(Samples.Now), Ct);
+        TableEntity row = (await fixture.Tables.Leaderboards.GetEntityAsync<TableEntity>(_partition, AzureLeaderboardStore.CurrentRow, cancellationToken: Ct)).Value;
+        change(row);
+        await fixture.Tables.Leaderboards.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, Ct);
+    }
+}

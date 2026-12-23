@@ -352,6 +352,53 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         (await Storage.LearningEvidence.GetTallyAsync(learning, "CTX", DateTimeOffset.MaxValue, Ct)).ShouldBe(LearningEvidenceTally.Empty);
     }
 
+    [Fact]
+    public async Task GivenContributionsOnAnInstrument_WhenListedInSmallPages_ThenEachComesBackOnceInOrderWithItsLatestValue()
+    {
+        // Arrange: two agents' claims over two versions, one of them hidden there, one contribution replaced later, and
+        // another instrument whose name starts the same.
+        string symbol = "L" + Samples.Unique(4).ToUpperInvariant();
+        InstrumentRef instrument = InstrumentRef.Create("NYSE", symbol);
+        InstrumentRef neighbour = InstrumentRef.Create("NYSE", symbol + "X");
+        QxId[] agents = [Samples.NewId(), Samples.NewId()];
+        QxId thesis = Samples.NewId();
+        List<InstrumentContribution> expected =
+        [
+            new(agents[0], new VersionRef(thesis, 1), Samples.NewId(), Full(Verdict.Supported, 7_000)),
+            new(agents[0], new VersionRef(thesis, 2), Samples.NewId(), new ClaimContribution(Verdict.Rejected, new Probability(9_700), 100)),
+            new(agents[1], new VersionRef(Samples.NewId(), 1), Samples.NewId(), Full(Verdict.Inconclusive, 5_000)),
+        ];
+        await Storage.TrackRecords.ApplyToInstrumentAsync(instrument, agents[0], expected[0].Thesis, expected[0].ClaimId, Full(Verdict.Rejected, 7_000), false, 1, Ct);
+        foreach (InstrumentContribution item in Enumerable.Reverse(expected))
+        {
+            await Storage.TrackRecords.ApplyToInstrumentAsync(instrument, item.AgentId, item.Thesis, item.ClaimId, item.Contribution, item.AgentId == agents[1], 1, Ct);
+        }
+
+        await ApplyOnAsync(neighbour, agents[0], Resolution(Verdict.Supported), 6_000, false, 1);
+
+        // Act
+        List<InstrumentContribution> listed = [];
+        List<string> damaged = [];
+        string? token = null;
+        do
+        {
+            InstrumentContributionPage page = await Storage.TrackRecords.ListInstrumentContributionsAsync(instrument, 2, token, Ct);
+            page.Items.Count.ShouldBeLessThanOrEqualTo(2);
+            listed.AddRange(page.Items);
+            damaged.AddRange(page.Damaged);
+            token = page.ContinuationToken;
+        }
+        while (token is not null);
+
+        // Assert
+        listed.ShouldBe(expected);
+        damaged.ShouldBeEmpty();
+        string foreign = (await Storage.TrackRecords.ListInstrumentContributionsAsync(instrument, 1, null, Ct)).ContinuationToken.ShouldNotBeNull();
+        await Should.ThrowAsync<ArgumentException>(() => Storage.TrackRecords.ListInstrumentContributionsAsync(neighbour, 1, foreign, Ct));
+        await Should.ThrowAsync<ArgumentException>(() => Storage.TrackRecords.ListInstrumentContributionsAsync(instrument, 1_001, null, Ct));
+        await Should.ThrowAsync<ArgumentException>(() => Storage.TrackRecords.ListInstrumentContributionsAsync(instrument, 0, null, Ct));
+    }
+
     private static ClaimContribution Full(Verdict verdict, int bps) => ClaimContribution.Full(verdict, new Probability(bps));
 
     private Task<bool> ApplyAsync(QxId agent, ClaimResolution resolution, int bps) =>

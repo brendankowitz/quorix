@@ -20,6 +20,9 @@ public static class TableNames
 
     /// <summary>Public agents directory: partition <c>all</c>, one immutable row per claimed agent, newest first.</summary>
     public const string AgentList = "AgentList";
+
+    /// <summary>Computed leaderboards: one partition per board with one row, replaced whole by each run of the leaderboards job.</summary>
+    public const string Leaderboards = "Leaderboards";
     public const string Content = "Content";
     public const string ByInstrument = "ByInstrument";
     public const string ByAgent = "ByAgent";
@@ -91,6 +94,6 @@ public static class TableNames
     [
         Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
-        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys,
+        AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys, Leaderboards,
     ];
 }

@@ -118,6 +118,9 @@ public sealed class InMemoryDatabase
 
     internal HashSet<QxId> AgentList { get; } = [];
 
+    /// <summary>The latest computed peer-score board.</summary>
+    internal PeerLeaderboard? PeerLeaderboard { get; set; }
+
     internal Dictionary<(QxId Learning, string ContextHash), (LearningContextState State, VersionToken Token)> LearningStates { get; } = [];
 
     internal Dictionary<(QxId Learning, QxId Retrospective), EdgeType> EvidenceStances { get; } = [];
