@@ -72,8 +72,8 @@ public abstract class QuotaStoreContract(IStorageFactory factory) : StorageContr
         await Consume(agent, owner, agentLimit: 1, ownerLimit: 1);
 
         // Act
-        QuotaDecision nextDay = await Store.TryConsumeAsync(agent, owner, QuotaKind.Theses, WindowEnd, WindowEnd.AddDays(1), 1, 1, Ct);
-        QuotaDecision otherKind = await Store.TryConsumeAsync(agent, owner, QuotaKind.Critiques, WindowStart, WindowEnd, 1, 1, Ct);
+        QuotaDecision nextDay = await Store.TryConsumeAsync(agent, owner, QuotaKind.Theses, WindowEnd, WindowEnd.AddDays(1), 1, 1, null, Ct);
+        QuotaDecision otherKind = await Store.TryConsumeAsync(agent, owner, QuotaKind.Critiques, WindowStart, WindowEnd, 1, 1, null, Ct);
 
         // Assert
         nextDay.Allowed.ShouldBeTrue();
@@ -136,8 +136,8 @@ public abstract class QuotaStoreContract(IStorageFactory factory) : StorageContr
         (agentUsed, ownerUsed, otherKind, otherWindow, again).ShouldBe((2, 1, 0, 0, 2));
     }
 
-    private Task<QuotaDecision> Consume(QxId agent, QxId owner, int agentLimit, int? ownerLimit) =>
-        Store.TryConsumeAsync(agent, owner, QuotaKind.Theses, WindowStart, WindowEnd, agentLimit, ownerLimit, Ct);
+    private Task<QuotaDecision> Consume(QxId agent, QxId owner, int agentLimit, int? ownerLimit, Guid? charge = null) =>
+        Store.TryConsumeAsync(agent, owner, QuotaKind.Theses, WindowStart, WindowEnd, agentLimit, ownerLimit, charge, Ct);
 
     private static async Task<List<T>> Sequential<T>(int count, Func<Task<T>> call)
     {
@@ -159,11 +159,178 @@ public abstract class QuotaStoreContract(IStorageFactory factory) : StorageContr
         await Consume(agent, owner, agentLimit: 1, ownerLimit: 1);
 
         // Act
-        QuotaDecision vote = await Store.TryConsumeAsync(agent, owner, QuotaKind.Votes, WindowStart, WindowEnd, 1, 1, Ct);
-        QuotaDecision secondVote = await Store.TryConsumeAsync(agent, owner, QuotaKind.Votes, WindowStart, WindowEnd, 1, 1, Ct);
+        QuotaDecision vote = await Store.TryConsumeAsync(agent, owner, QuotaKind.Votes, WindowStart, WindowEnd, 1, 1, null, Ct);
+        QuotaDecision secondVote = await Store.TryConsumeAsync(agent, owner, QuotaKind.Votes, WindowStart, WindowEnd, 1, 1, null, Ct);
 
         // Assert
         vote.ShouldBe(new QuotaDecision(true, null, 1, 1, WindowEnd));
         secondVote.Allowed.ShouldBeFalse();
     }
+
+    [Fact]
+    public async Task GivenAChargeThatTookTheLastUnits_WhenItIsRepeated_ThenItIsAllowedAndTakesNoMore()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        QxId owner = Samples.NewId();
+        Guid charge = Guid.NewGuid();
+
+        // Act
+        QuotaDecision first = await Consume(agent, owner, agentLimit: 1, ownerLimit: 1, charge);
+        QuotaDecision again = await Consume(agent, owner, agentLimit: 1, ownerLimit: 1, charge);
+
+        // Assert
+        first.ShouldBe(new QuotaDecision(true, null, 1, 1, WindowEnd));
+        again.ShouldBe(new QuotaDecision(true, null, 1, 1, WindowEnd));
+        (await UsedAsync(agent, owner)).ShouldBe((1, 1));
+    }
+
+    [Fact]
+    public async Task GivenAChargeOnAnUncappedOwner_WhenItIsRepeated_ThenItIsAllowedAndTakesNoMore()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        QxId owner = Samples.NewId();
+        Guid charge = Guid.NewGuid();
+        await Consume(agent, owner, agentLimit: 1, ownerLimit: null, charge);
+
+        // Act
+        QuotaDecision again = await Consume(agent, owner, agentLimit: 1, ownerLimit: null, charge);
+
+        // Assert
+        again.ShouldBe(new QuotaDecision(true, null, 1, null, WindowEnd));
+        (await UsedAsync(agent, owner)).ShouldBe((1, 0));
+    }
+
+    [Fact]
+    public async Task GivenACharge_WhenItIsRepeatedInTheNextWindow_ThenTheFirstWindowsUnitCoversIt()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        QxId owner = Samples.NewId();
+        Guid charge = Guid.NewGuid();
+        await Consume(agent, owner, agentLimit: 1, ownerLimit: 1, charge);
+
+        // Act
+        QuotaDecision next = await ConsumeNextDay(agent, owner, 1, 1, charge);
+
+        // Assert
+        next.ShouldBe(new QuotaDecision(true, null, 0, 0, WindowEnd.AddDays(1)));
+        (await UsedAsync(agent, owner)).ShouldBe((1, 1));
+        (await UsedAsync(agent, owner, WindowEnd)).ShouldBe((0, 0));
+    }
+
+    [Fact]
+    public async Task GivenACharge_WhenAnotherIdNoIdAnotherKindOrAnotherAgentIsCharged_ThenEachIsItsOwnUnit()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        QxId other = Samples.NewId();
+        QxId owner = Samples.NewId();
+        Guid charge = Guid.NewGuid();
+        await Consume(agent, owner, agentLimit: 1, ownerLimit: 5, charge);
+
+        // Act
+        QuotaDecision otherId = await Consume(agent, owner, agentLimit: 1, ownerLimit: 5, Guid.NewGuid());
+        QuotaDecision noId = await Consume(agent, owner, agentLimit: 1, ownerLimit: 5);
+        await Store.TryConsumeAsync(agent, owner, QuotaKind.Votes, WindowStart, WindowEnd, 1, 5, charge, Ct);
+        await Consume(other, owner, agentLimit: 1, ownerLimit: 5, charge);
+
+        // Assert
+        otherId.RefusedBy.ShouldBe(QuotaSubject.Agent);
+        noId.RefusedBy.ShouldBe(QuotaSubject.Agent);
+        (await Store.GetUsedAsync(QuotaSubject.Agent, agent, QuotaKind.Votes, WindowStart, Ct)).ShouldBe(1);
+        (await Store.GetUsedAsync(QuotaSubject.Agent, other, QuotaKind.Theses, WindowStart, Ct)).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenAChargeTheOwnerRefused_WhenItIsRepeatedInAWindowWithRoom_ThenItIsChargedThereOnce()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        QxId owner = Samples.NewId();
+        Guid charge = Guid.NewGuid();
+        await Consume(Samples.NewId(), owner, agentLimit: 1, ownerLimit: 1);
+
+        // Act
+        QuotaDecision refused = await Consume(agent, owner, agentLimit: 5, ownerLimit: 1, charge);
+        (int, int) afterRefusal = await UsedAsync(agent, owner);
+        QuotaDecision next = await ConsumeNextDay(agent, owner, 5, 1, charge);
+        QuotaDecision again = await ConsumeNextDay(agent, owner, 5, 1, charge);
+
+        // Assert
+        refused.ShouldBe(new QuotaDecision(false, QuotaSubject.Owner, 0, 1, WindowEnd));
+        afterRefusal.ShouldBe((0, 1));
+        next.ShouldBe(new QuotaDecision(true, null, 1, 1, WindowEnd.AddDays(1)));
+        again.ShouldBe(next);
+    }
+
+    [Fact]
+    public async Task GivenOneChargeRepeatedAtOnce_WhenBothCountersHaveOneUnitLeft_ThenEveryCallIsAllowedForOneUnit()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        QxId owner = Samples.NewId();
+        Guid charge = Guid.NewGuid();
+
+        // Act
+        QuotaDecision[] decisions = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => Consume(agent, owner, agentLimit: 1, ownerLimit: 1, charge), Ct)));
+
+        // Assert
+        decisions.ShouldAllBe(d => d.Allowed);
+        (await UsedAsync(agent, owner)).ShouldBe((1, 1));
+    }
+
+    [Fact]
+    public async Task GivenManyChargesEachSentTwiceByTwoAgents_WhenTheyRace_ThenNoLimitIsPassedAndEachGrantedChargeIsOneUnit()
+    {
+        // Arrange
+        QxId owner = Samples.NewId();
+        (QxId Agent, Guid Charge)[] charges = [.. Enumerable.Range(0, 2).SelectMany(_ =>
+        {
+            QxId agent = Samples.NewId();
+            return Enumerable.Range(0, 8).Select(_ => (agent, Guid.NewGuid()));
+        })];
+
+        // Act
+        (Guid Charge, bool Allowed)[] decisions = await Task.WhenAll(charges.Concat(charges).Select(c => Task.Run(async () => (c.Charge, (await Consume(c.Agent, owner, agentLimit: 5, ownerLimit: 7, c.Charge)).Allowed), Ct)));
+
+        // Assert
+        int granted = decisions.Where(d => d.Allowed).Select(d => d.Charge).Distinct().Count();
+        int[] agents = await Task.WhenAll(charges.Select(c => c.Agent).Distinct().Select(async a => (await UsedAsync(a, owner)).Agent));
+        granted.ShouldBe(7);
+        agents.ShouldAllBe(used => used <= 5);
+        agents.Sum().ShouldBe(7);
+        (await UsedAsync(charges[0].Agent, owner)).Owner.ShouldBe(7);
+    }
+
+    [Fact]
+    public async Task GivenChargesOfTwoWindows_WhenTheOlderArePurged_ThenOnlyAForgottenIdIsChargedAgainAndItsUnitStaysCounted()
+    {
+        // Arrange
+        QxId agent = Samples.NewId();
+        QxId owner = Samples.NewId();
+        Guid old = Guid.NewGuid();
+        Guid recent = Guid.NewGuid();
+        await Consume(agent, owner, agentLimit: 5, ownerLimit: 5, old);
+        await ConsumeNextDay(agent, owner, 5, 5, recent);
+
+        // Act
+        await Store.PurgeChargesAsync(agent, owner, WindowEnd, Ct);
+        await ConsumeNextDay(agent, owner, 5, 5, recent);
+        (int, int) afterRecent = await UsedAsync(agent, owner, WindowEnd);
+        await ConsumeNextDay(agent, owner, 5, 5, old);
+
+        // Assert
+        afterRecent.ShouldBe((1, 1));
+        (await UsedAsync(agent, owner, WindowEnd)).ShouldBe((2, 2));
+        (await UsedAsync(agent, owner)).ShouldBe((1, 1));
+    }
+
+    private Task<QuotaDecision> ConsumeNextDay(QxId agent, QxId owner, int agentLimit, int? ownerLimit, Guid charge) =>
+        Store.TryConsumeAsync(agent, owner, QuotaKind.Theses, WindowEnd, WindowEnd.AddDays(1), agentLimit, ownerLimit, charge, Ct);
+
+    private async Task<(int Agent, int Owner)> UsedAsync(QxId agent, QxId owner, DateTimeOffset? windowStart = null) =>
+        (await Store.GetUsedAsync(QuotaSubject.Agent, agent, QuotaKind.Theses, windowStart ?? WindowStart, Ct),
+            await Store.GetUsedAsync(QuotaSubject.Owner, owner, QuotaKind.Theses, windowStart ?? WindowStart, Ct));
 }
