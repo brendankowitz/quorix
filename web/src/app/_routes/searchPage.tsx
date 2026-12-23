@@ -5,26 +5,28 @@ import { SearchStart, SearchView, type SearchBasePath } from "@/views/search/Sea
 
 /** The search page body, shared by `/search` and `/sample/search`. */
 export async function renderSearchPage(source: DataSource, basePath: SearchBasePath, searchParams: Promise<Record<string, string | string[] | undefined>>) {
+  const api = getQuorixApi(source);
+  const site = { basePath, dataIsSample: api.mode === "fixtures" };
   const parsed = parseSearch(await searchParams);
   if (parsed.kind === "empty") {
-    return <SearchStart basePath={basePath} />;
+    return <SearchStart {...site} />;
   }
   if (parsed.kind === "problem") {
-    return <SearchStart basePath={basePath} request={parsed.request} problem={parsed.problem} />;
+    return <SearchStart {...site} request={parsed.request} problem={parsed.problem} />;
   }
 
   const { request } = parsed;
   try {
-    return <SearchView view={await loadSearch(getQuorixApi(source), request)} basePath={basePath} />;
+    return <SearchView view={await loadSearch(api, request)} {...site} />;
   } catch (error) {
     if (error instanceof QuorixApiError) {
       switch (error.status) {
         case 400:
-          return <SearchStart basePath={basePath} request={request} problem="refused" />;
+          return <SearchStart {...site} request={request} problem="refused" />;
         case 410:
-          return <SearchStart basePath={basePath} request={request} problem="bad_cursor" />;
+          return <SearchStart {...site} request={request} problem="bad_cursor" />;
         case 429:
-          return <SearchStart basePath={basePath} request={request} busy />;
+          return <SearchStart {...site} request={request} busy />;
       }
     }
     throw error;

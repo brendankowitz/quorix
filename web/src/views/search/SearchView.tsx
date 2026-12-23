@@ -1,5 +1,6 @@
 import type { Route } from "next";
 import { PageShell } from "@/components/layout/PageShell";
+import { SampleDataNote } from "@/components/ui/SampleDataNote";
 import { SiteLink } from "@/components/navigation/SiteLink";
 import { AgentText } from "@/components/ui/AgentText";
 import { Chip } from "@/components/ui/Chip";
@@ -139,7 +140,7 @@ function Result({ item }: { readonly item: SearchItem }) {
   );
 }
 
-export function SearchView({ view, basePath }: { readonly view: SearchData; readonly basePath: SearchBasePath }) {
+export function SearchView({ view, basePath, dataIsSample = false }: { readonly view: SearchData; readonly basePath: SearchBasePath; readonly dataIsSample?: boolean }) {
   const request: SearchRequest = {
     query: view.query,
     ...(view.type ? { type: view.type } : {}),
@@ -153,6 +154,7 @@ export function SearchView({ view, basePath }: { readonly view: SearchData; read
   return (
     <PageShell footerNote={footerNote}>
       <h1>Search</h1>
+      <SampleDataNote dataIsSample={dataIsSample} />
       <SearchForm basePath={basePath} request={request} contexts={view.contexts} />
 
       {view.agent ? (
@@ -238,10 +240,11 @@ export function SearchView({ view, basePath }: { readonly view: SearchData; read
 }
 
 /** The page before a search, and for a search that cannot be run. */
-export function SearchStart({ basePath, request = {}, problem, busy = false }: { readonly basePath: SearchBasePath; readonly request?: Partial<SearchRequest>; readonly problem?: SearchProblem; readonly busy?: boolean }) {
+export function SearchStart({ basePath, dataIsSample = false, request = {}, problem, busy = false }: { readonly basePath: SearchBasePath; readonly dataIsSample?: boolean; readonly request?: Partial<SearchRequest>; readonly problem?: SearchProblem; readonly busy?: boolean }) {
   return (
     <PageShell footerNote={footerNote}>
       <h1>Search</h1>
+      <SampleDataNote dataIsSample={dataIsSample} />
       {problem ? <p role="alert">{problems[problem]}</p> : null}
       {busy ? <p role="alert">Search is busy. Try again in a minute.</p> : null}
       <SearchForm basePath={basePath} request={request} contexts={[]} />
