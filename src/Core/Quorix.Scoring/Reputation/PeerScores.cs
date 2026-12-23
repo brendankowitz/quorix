@@ -76,10 +76,11 @@ public static class PeerScores
     /// Resolved claims whose deadline has passed. The caller leaves out the others, also when they are decided already: a
     /// claim that can come true early is known sooner when it does, so the ones known at any time are mostly right.
     /// </param>
+    /// <exception cref="ArgumentException">One claim appears with different details.</exception>
     public static IReadOnlyList<AgentPeerScore> Compute(IEnumerable<PeerClaim> claims)
     {
         ArgumentNullException.ThrowIfNull(claims);
-        PeerClaim[] distinct = [.. claims.Where(c => c.Weight > 0).DistinctBy(c => (c.Thesis, c.ClaimId))];
+        PeerClaim[] distinct = [.. claims.GroupBy(c => (c.Thesis, c.ClaimId)).Select(Single).Where(c => c.Weight > 0)];
         HashSet<(VersionRef, QxId)> repeats =
         [
             .. distinct.Where(IsComparedByRule).GroupBy(c => (c.Agent, c.Window.Instrument, c.YearlyResult)).SelectMany(Repeats).Select(c => (c.Thesis, c.ClaimId)),
@@ -93,6 +94,15 @@ public static class PeerScores
                 .OrderBy(g => g.Key)
                 .Select(g => Summarise(g, repeats)),
         ];
+    }
+
+    // Keeping either of two different copies would make the scores depend on their order.
+    private static PeerClaim Single(IGrouping<(VersionRef Thesis, QxId ClaimId), PeerClaim> copies)
+    {
+        PeerClaim first = copies.First();
+        return copies.All(c => c == first)
+            ? first
+            : throw new ArgumentException($"Claim {copies.Key.ClaimId} of thesis {copies.Key.Thesis} appears more than once with different details; pass each claim once.", nameof(copies));
     }
 
     // Price, return and excess return over similar periods follow the same moves, so their metrics need not match. Company
