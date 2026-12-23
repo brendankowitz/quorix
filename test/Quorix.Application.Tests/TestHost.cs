@@ -59,8 +59,10 @@ internal sealed class TestHost : IDisposable
         ContentQuarantines = new InMemoryContentQuarantineStore(jobs);
         LearningList = new InMemoryLearningListStore(jobs);
         AgentList = new InMemoryAgentListStore(jobs);
+        StrategyList = new InMemoryStrategyListStore(jobs);
         EnforcementList = new FakeEnforcementListStore(jobs);
         HashKeys = new FakeHashKeyStore(jobs);
+        ReportCases = new InMemoryReportCaseStore(jobs);
         Maintenance = new InMemoryMaintenanceStore(jobs);
         Feedback = new InMemoryFeedbackStore(jobs);
         OwnerCredentials = new InMemoryOwnerCredentialStore(jobs);
@@ -90,6 +92,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(Learnings).As<ILearningStore>();
         builder.RegisterInstance(LearningList).As<ILearningListStore>();
         builder.RegisterInstance(AgentList).As<IAgentListStore>();
+        builder.RegisterInstance(StrategyList).As<IStrategyListStore>();
         builder.RegisterInstance(EnforcementList).As<IEnforcementListStore>();
         builder.RegisterInstance(HashKeys).As<IHashKeyStore>();
         builder.RegisterInstance(Edges).As<IEdgeStore>();
@@ -103,6 +106,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(Log).As<ITransparencyLog>();
         builder.RegisterInstance(RulesAcknowledgements).As<IRulesAcknowledgementStore>();
         builder.RegisterInstance(Reports).As<IReportStore>();
+        builder.RegisterInstance(ReportCases).As<IReportCaseStore>();
         builder.RegisterInstance(NetworkSanctions).As<INetworkSanctionStore>();
         builder.RegisterInstance(VisibilityOutbox).As<IVisibilityOutbox>();
         builder.RegisterInstance(Checkpoints).As<IJobCheckpointStore>();
@@ -152,6 +156,8 @@ internal sealed class TestHost : IDisposable
 
     public InMemoryAgentListStore AgentList { get; }
 
+    public InMemoryStrategyListStore StrategyList { get; }
+
     public FakeEnforcementListStore EnforcementList { get; }
 
     public FakeHashKeyStore HashKeys { get; }
@@ -177,6 +183,8 @@ internal sealed class TestHost : IDisposable
     public FakeRulesAcknowledgementStore RulesAcknowledgements { get; } = new();
 
     public FakeReportStore Reports { get; } = new();
+
+    public InMemoryReportCaseStore ReportCases { get; }
 
     public FakeNetworkSanctionStore NetworkSanctions { get; } = new();
 

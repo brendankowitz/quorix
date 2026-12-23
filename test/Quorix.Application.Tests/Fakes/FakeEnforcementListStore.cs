@@ -42,10 +42,13 @@ internal sealed class FakeEnforcementListStore(InMemoryDatabase database) : IEnf
     /// <summary>The page size of every listing read so far.</summary>
     public List<int> Reads { get; } = [];
 
+    /// <summary>When set, the row of <see cref="DamagedAction"/> has a key that holds no listing ID either.</summary>
+    public bool DamagedKey { get; set; }
+
     public async Task<Page<StoredEnforcementListEntry>> ListAsync(DateTimeOffset from, DateTimeOffset before, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Reads.Add(limit);
         Page<StoredEnforcementListEntry> page = await _inner.ListAsync(from, before, limit, continuationToken, cancellationToken);
-        return page with { Items = [.. page.Items.Select(r => r.Entry?.ActionId == DamagedAction ? r with { Entry = null } : r)] };
+        return page with { Items = [.. page.Items.Select(r => r.Entry?.ActionId == DamagedAction ? r with { ListingId = DamagedKey ? null : r.ListingId, Entry = null } : r)] };
     }
 }

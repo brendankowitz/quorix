@@ -63,6 +63,13 @@ public sealed class AzureStrategyStore(StorageTables tables) : IStrategyStore
             : null;
     }
 
+    public async Task<Page<QxId>> ListStrategyIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        string filter = TableClient.CreateQueryFilter($"RowKey eq {StorageKeys.Head}");
+        Page<TableEntity> page = await _tables.Strategies.QueryFilteredPageAsync(filter, "strategies\nhead", limit, continuationToken, cancellationToken);
+        return new Page<QxId>([.. page.Items.Select(row => QxId.Parse(row.PartitionKey))], page.ContinuationToken);
+    }
+
     public async Task<Versioned<StrategyScorecard>?> GetScorecardAsync(QxId strategyId, string contextHash, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(contextHash);

@@ -124,7 +124,7 @@ public sealed class EnforcementService(
             PriorAgentTiers = priorAgentTiers.ToImmutable(),
         };
 
-        await lister.ListForSanctionAsync(action, fixedAs?.AuthorId, timeProvider.GetUtcNow(), cancellationToken);
+        await lister.ListForSanctionAsync(action, fixedAs?.AuthorId, cancellationToken);
         VisibilityMark? mark = await MarkVisibilityAsync(action.Step, action.Subject, action.Id, cancellationToken);
         if (await enforcement.AppendAsync(action, cancellationToken) == WriteOutcome.Conflict)
         {
@@ -190,7 +190,7 @@ public sealed class EnforcementService(
         }
 
         // A version of the service without the ledger may have recorded it.
-        await lister.ListForSanctionAsync(recorded, fixedAs.AuthorId, timeProvider.GetUtcNow(), cancellationToken);
+        await lister.ListForSanctionAsync(recorded, fixedAs.AuthorId, cancellationToken);
         EnforcementAction current = ContentQuarantineLinks.Current(history, recorded.Id) ?? recorded;
         if (!StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Id == current.Id))
         {
@@ -302,7 +302,7 @@ public sealed class EnforcementService(
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
-        if (current.Step < SanctionStep.ContentQuarantine)
+        if (current.Step == SanctionStep.Notice)
         {
             return QxResult.Failure<EnforcementAction>(QxError.Conflict("Notices cannot be appealed; they carry no penalty."));
         }

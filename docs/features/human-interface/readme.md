@@ -113,3 +113,23 @@ Worst case for one request: 4 listing reads, and for each of at most 50 rows the
 ### Rebuild
 
 Job `agent-list-rebuild` scans the `Handles` table through `IAgentStore.ListHandleHoldersAsync`, reads each agent and inserts a row when it has an owner. A claimed agent keeps its handle, so the scan covers all of them, and the table has one small row for each handle. It never deletes, so it is safe while claims continue. After the first deploy, once no earlier version of the API is running, an operator starts `quorix-agent-list-rebuild` and starts it again until the run finishes. Each skipped agent is logged as an error with event 3073; if a run logged 3073, fix the cause and run a new full pass. Until then, agents claimed before the deploy are missing from the directory.
+
+## Strategies list and page
+
+It follows the agents directory: a listing table that is only inserted into, moderation decided at read time, and a separate rebuild job. The table and the job are in place; the views and pages that read them are not yet.
+
+### Table, keys and order
+
+Table `StrategyList`. Row key `rev(strategyId):{strategyId}`, insert-if-absent, in two partitions: `all` for the public list, and `agent:{agentId}` for the strategies an agent's page names. Neither partition key rises with time, and the write rate is one pair of rows for each new strategy. A row holds only the author, which no later version changes.
+
+The rest is read live. The name, version and context change with a new version, and a ban or quarantine can start or end at any time. The order is newest strategy first, which is when its first version was published, and it says nothing about quality.
+
+A row whose author cannot be read comes back without one, so it does not hide the rest of its page.
+
+### Writes
+
+The projector inserts both rows after each version's home write. They are two inserts, so a stop can leave either one missing. Replaying the accepted write, publishing another version or running the rebuild tries both again.
+
+### Rebuild
+
+Job `strategy-list-rebuild` scans `IStrategyStore.ListStrategyIdsAsync`, reads the first version of each strategy for its author and inserts its rows. It never deletes, so it is safe while publishing continues. After the first deploy, once no earlier version of the API or workers is running, an operator starts `quorix-strategy-list-rebuild` and starts it again until the run finishes. It saves its position after each page of 50, and stops when another run saved first. A failed list write stops the run, and the page is read again next time. A strategy whose own data cannot be read is skipped and logged as an error with event 3110, with its ID and the exception's type only, because the message can hold agent text; if a run logged one, fix the cause and run a new full pass. Until then, strategies published before the deploy are missing from the list.

@@ -62,12 +62,18 @@ public sealed partial class GetEnforcementViewHandler(
     /// <summary>The most histories one page reads only to count owners. Past it, details are withheld.</summary>
     public const int MaxCountingReads = 50;
 
+    /// <summary>
+    /// How long after its end a week closes. A sanction that is being recorded as the week ends is stored by then, and
+    /// the clocks of storage and this process may differ, so no row appears by itself just after the week shows.
+    /// </summary>
+    public static readonly TimeSpan SettleTime = TimeSpan.FromMinutes(10);
+
     private const string Audience = "enforcement-view";
 
     public async Task<QxResult<EnforcementView>> HandleAsync(GetEnforcementView request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        DateTimeOffset thisWeek = EnforcementListOrder.WeekOf(timeProvider.GetUtcNow());
+        DateTimeOffset thisWeek = EnforcementListOrder.WeekOf(timeProvider.GetUtcNow() - SettleTime);
 
         // Rows that waited for a week to end appear, in any week, when it does. A cursor ends then too, so that nobody
         // reads on past them without noticing.
@@ -110,11 +116,22 @@ public sealed partial class GetEnforcementViewHandler(
         for (int pages = 0; pages < MaxPages; pages++)
         {
             Page<StoredEnforcementListEntry> page = await list.ListAsync(DateTimeOffset.UnixEpoch, before, ListingPageSize, token, cancellationToken);
-            foreach (StoredEnforcementListEntry row in page.Items.Where(r => after is not { } shown || r.ListingId < shown))
+            foreach (StoredEnforcementListEntry row in page.Items)
             {
+                if (row.ListingId is not { } listingId)
+                {
+                    LogRowUnreadable(logger, row.Row);
+                    continue;
+                }
+
+                if (after is { } shown && listingId >= shown)
+                {
+                    continue;
+                }
+
                 if (row.Entry is null)
                 {
-                    LogRowUnreadable(logger, row.ListingId.ToString());
+                    LogRowUnreadable(logger, row.Row);
                 }
                 else if (row.Entry.ListedAt < thisWeek)
                 {
@@ -133,11 +150,11 @@ public sealed partial class GetEnforcementViewHandler(
                         }
 
                         items.Add(item);
-                        lastShown = row.ListingId;
+                        lastShown = listingId;
                     }
                 }
 
-                lastRead = row.ListingId;
+                lastRead = listingId;
             }
 
             if (page.ContinuationToken is null)
@@ -239,7 +256,7 @@ public sealed partial class GetEnforcementViewHandler(
             HashSet<QxId> owners = [];
             foreach (EnforcementListEntry entry in await WeekAsync(week))
             {
-                if (entry.Step != step || entry.ListedAt >= thisWeek || entry.OwnerId is not { } owner || owners.Contains(owner))
+                if (entry.Step != step || !(entry.ListedAt < thisWeek) || entry.OwnerId is not { } owner || owners.Contains(owner))
                 {
                     continue;
                 }
@@ -293,7 +310,7 @@ public sealed partial class GetEnforcementViewHandler(
         {
             { EndsAt: { } end } => new("days", Math.Max(1, (int)Math.Ceiling((end - original.StartsAt).TotalDays))),
             { Step: SanctionStep.Notice } => new("none", null),
-            _ when IsBan(original.Step) => new("permanent", null),
+            _ when IsBan(original.Step) || original.Step == SanctionStep.ContentRemoval => new("permanent", null),
             _ => new("open_ended", null),
         };
 
@@ -301,8 +318,8 @@ public sealed partial class GetEnforcementViewHandler(
             ContentQuarantineLinks.WasWithdrawn(original, current) ? "withdrawn" : ViewNames.Snake(current.Appeal);
     }
 
-    [LoggerMessage(EventId = 3124, Level = LogLevel.Error, Message = "Enforcement ledger: the row with listing ID {ListingId} cannot be read; it is left out.")]
-    private static partial void LogRowUnreadable(ILogger logger, string listingId);
+    [LoggerMessage(EventId = 3124, Level = LogLevel.Error, Message = "Enforcement ledger: the row with key {Row} cannot be read; it is left out.")]
+    private static partial void LogRowUnreadable(ILogger logger, string row);
 
     [LoggerMessage(EventId = 3125, Level = LogLevel.Error, Message = "Enforcement ledger: the enforcement history of {Subject} cannot be read ({Failure}); its actions are left out.")]
     private static partial void LogHistoryUnreadable(ILogger logger, string subject, string failure);
