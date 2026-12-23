@@ -95,11 +95,13 @@ Everything about one claim is in one partition of `Attestations`, so a report an
 | `~s:{agent}` | Derived: the report's owner and stance, whether it counts, at which standing generation, and whether it is withdrawn |
 | `~o:{owner}` | Derived: how many of the owner's counted reports confirm and dispute |
 | `closed` | An official result closed the claim to new reports, insert-only; its presence is the closure |
-| `~n` | Derived: the counts (`pc`, `pd`), the number of reports, and a copy of the closure for one-read reads |
+| `~n` | Derived: the counts (`pc`, `pd`), the number of reports, a copy of the closure for one-read reads, and `u` while a recount is unfinished |
 
 Every write reads `closed` itself, so a claim stays closed when `~n` is lost or made again. A recount corrects every derived row: the owner, stance and withdrawal of `~s:{agent}` from the insert-only rows, then the tallies, the counts and the copy of the closure. Only the decision (whether the report counts, at which generation) is not in the history; the rebuild decides it again from the standing first.
 
-A write moves the tallies and the counts by the difference it makes, so it first checks the rows it read against each other and against the agent's own history. When they disagree and neither the state nor the counts changed since, a row was lost or damaged, and the write recounts the claim before it goes on; when one did change, it was a race, and the write only reads again. A state restored this way is undecided: the report does not count until the agent's standing is applied again, by a walk or the rebuild. A recount reads the claim once, however many batches it writes, and again only when another write moved a total in between.
+A write moves the tallies and the counts by the difference it makes, so it first checks the rows it read against each other and against the agent's own history. When they disagree and neither the state nor the counts changed since, a row was lost or damaged, and the write recounts the claim before it goes on; when one did change, it was a race, and the write only reads again. A state restored this way is undecided: the report does not count until the agent's standing is applied again, by a walk or the rebuild. A recount reads the claim once, however many batches it writes, and again only when another write moved a total in between or met it unfinished.
+
+A recount of more than 99 corrections takes several transactions, and its first ones can remove the very contradiction that would show that more is wrong. So each but the last marks `~n` with `u`, and the last writes the correct counts without it. A write that finds the mark finishes the recount first, so one that was stopped half-way hides nothing. Closing a claim does not wait for it: the closure is stored at once, the mark is kept, and the recount follows. Until then the counts read as they were.
 
 A write cannot see what its rows do not show: a wrong number that is still a possible one, or an owner's lost tally when another of its agents reports for the first time (the owner is then counted twice). Those stay until the next recount.
 
