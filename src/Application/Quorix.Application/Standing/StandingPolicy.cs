@@ -10,6 +10,16 @@ namespace Quorix.Application.Standing;
 public static class StandingPolicy
 {
     /// <summary>
+    /// The time to judge a history at that was read before <paramref name="now"/>: not before its latest action starts.
+    /// Every sanction starts when it is decided, so a stored one has started, whatever the clock of this machine says.
+    /// </summary>
+    public static DateTimeOffset TimeOf(IEnumerable<EnforcementAction> actions, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(actions);
+        return actions.Select(a => a.StartsAt).Append(now).Max();
+    }
+
+    /// <summary>
     /// The actions in force at <paramref name="at"/>: not superseded by a later action in the list, not
     /// overturned on appeal, and inside their start and end times. Newest first.
     /// </summary>

@@ -68,7 +68,8 @@ public static class AttestationRules
     /// every value between its two times was: an official one from that time must lie in it, with the same tolerance. An amount or a price in another currency
     /// than the claim is counted in says nothing about its value, so a stance that agrees is then neither right nor wrong:
     /// such a report was taken while no source for the claim was known, or the instrument was quoted in another currency.
-    /// Fails, whatever the stance, when a numeric report has lost its value, its range or the unit its metric needs, or the verdict its value or time.
+    /// Fails, whatever the stance, when a numeric report has lost its value, its range or the unit its metric needs, or the verdict its value or time,
+    /// and when an event report has lost its answer or the answer contradicts its stance.
     /// </summary>
     /// <param name="report">The report.</param>
     /// <param name="claim">The claim.</param>
@@ -90,7 +91,11 @@ public static class AttestationRules
         bool agrees = (report.Stance == AttestationStance.Confirm) == (official.Verdict == Verdict.Supported);
         if (claim.Metric == ClaimMetrics.Text)
         {
-            return agrees;
+            // The answer and the stance say the same, or the row is damaged and nobody knows which of them was sent.
+            bool occurred = report.Occurred ?? throw Lost("answer");
+            return occurred == (report.Stance == AttestationStance.Confirm)
+                ? agrees
+                : throw new InvalidDataException("The stored report's answer contradicts its stance.");
         }
 
         // What either has lost comes before any answer, also one that does not need it: a damaged row is never scored.
