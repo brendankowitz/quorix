@@ -71,7 +71,7 @@ public sealed partial class GetThesisViewHandler(
         bool hidden = shown.Quarantined;
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
         IReadOnlyList<ClaimCheck> checks = await theses.ChecksAsync(thesis, verdicts, now, cancellationToken);
-        IReadOnlyDictionary<QxId, AttestationCounts> counts = await attestations.CountsAsync(thesis, cancellationToken);
+        IReadOnlyDictionary<QxId, AttestationCounts> counts = await attestations.CountsAsync(thesis.Claims, cancellationToken);
         Instrument? instrument = await directory.FindAsync(thesis.Instrument, cancellationToken);
 
         PriceObservation? entry = await theses.EntryAsync(thesis, cancellationToken);

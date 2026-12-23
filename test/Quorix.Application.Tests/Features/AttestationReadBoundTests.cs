@@ -52,11 +52,14 @@ public sealed class AttestationReadBoundTests
         reads.Total.ShouldBeLessThanOrEqualTo((Claims * ReadsPerClaim) + ((hidden ? MostCandidates : GetNodes.MaxMaxReports) * ReadsPerCandidate), reads.ToString());
     }
 
-    [Fact]
-    public async Task GivenTenPublicClaimsWithTheLongestHistories_WhenReadWithTheMostReports_ThenTheAnswerIsWithinTheTokenMaximum()
+    [Theory]
+    [InlineData("official close ", GetNodes.MaxMaxReports)]
+    [InlineData("中", 4)]
+    [InlineData("💹", 2)]
+    public async Task GivenTenPublicClaimsWithTheLongestHistories_WhenReadWithTheMostReports_ThenTheAnswerIsWithinTheTokenMaximum(string words, int listed)
     {
-        // Arrange: three corrections each, and every source as long as it may be.
-        using AttestationScenario s = await PublicAsync(new CallCounter(), attesters: 3, AttestationRecord.MaxCorrections, hidden: false);
+        // Arrange: three corrections each, and every source as long as it may be; in JSON a character of it takes 1, 6 or 12.
+        using AttestationScenario s = await PublicAsync(new CallCounter(), attesters: 3, AttestationRecord.MaxCorrections, hidden: false, Longest(words));
         (QxId caller, _) = await s.Host.SeedAgentAsync();
 
         // Act
@@ -64,8 +67,83 @@ public sealed class AttestationReadBoundTests
 
         // Assert: the maximum is that of the platform spec's read tools; prose and JSON run at about four characters a token.
         const int MaxTokens = 12_000, CharactersPerToken = 4;
-        Attestations(result).Sum(c => c.GetProperty("reports").GetArrayLength()).ShouldBe(GetNodes.MaxMaxReports);
+        Attestations(result).Sum(c => c.GetProperty("reports").GetArrayLength()).ShouldBe(listed);
+        Attestations(result).ShouldAllBe(c => c.GetProperty("truncated").GetBoolean());
         JsonSerializer.Serialize(result, JsonSerializerOptions.Web).Length.ShouldBeLessThanOrEqualTo(MaxTokens * CharactersPerToken);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(GetNodes.MaxMaxReports)]
+    public async Task GivenReportsWhoseWordsDoNotFitOneAnswer_WhenTheCursorIsFollowed_ThenEveryReportIsListedOnce(int maxReports)
+    {
+        // Arrange: seven of the longest histories, the reader's own among them.
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        List<QxId> agents = [];
+        for (int i = 0; i < 7; i++)
+        {
+            agents.Add((await s.Host.SeedAgentAsync()).AgentId);
+            await ReportAsync(s, agents[^1], s.Claim, AttestationRecord.MaxCorrections, Longest("💹"));
+        }
+
+        // Act
+        List<string> listed = [];
+        string? cursor = null;
+        do
+        {
+            GetNodesResult result = (await s.Host.SendAsync(new GetNodes(agents[3], [s.ClaimNode.ToString()], maxReports, cursor))).Value;
+            JsonElement answer = Attestations(result).ShouldHaveSingleItem();
+            string[] page = [.. answer.GetProperty("reports").EnumerateArray().Select(r => r.GetProperty("attribution").GetString()!)];
+            page.Length.ShouldBeInRange(1, 2);
+            listed.AddRange(page);
+            cursor = result.ReportsCursor;
+            answer.GetProperty("truncated").GetBoolean().ShouldBe(cursor is not null);
+        }
+        while (cursor is not null);
+
+        // Assert
+        listed.Count.ShouldBe(7);
+        listed.ShouldBeUnique();
+    }
+
+    [Fact]
+    public async Task GivenAClaimWhoseHiddenReportsUseUpTheRequest_WhenTheNextHasTheCallersOwn_ThenItIsNotLookedAt()
+    {
+        // Arrange: one official claim whose reports are all of banned agents, and one the reader reported on.
+        TestHost host = new();
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: [.. Enumerable.Range(0, 2).Select(_ => TestHost.MetricClaim(host.Today.AddDays(10)))]);
+        for (int i = 0; i < Application.Reads.ReportBudget.CandidatesPerReport + 1; i++)
+        {
+            await BanAsync(s, (await s.AttesterAsync()).Agent);
+        }
+
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        (QxId reader, _) = await host.SeedAgentAsync();
+        Claim second = s.Thesis.Claims[1];
+        await ReportAsync(s, reader, second, corrections: 0, "official close");
+        string[] ids = [s.ClaimNode.ToString(), new NodeRef(NodeType.Claim, second.Id).ToString()];
+
+        // Act
+        GetNodesResult both = (await host.SendAsync(new GetNodes(reader, ids, 1))).Value;
+        GetNodesResult alone = (await host.SendAsync(new GetNodes(reader, ids[1..], 1))).Value;
+
+        // Assert
+        Attestations(both).Select(c => c.GetProperty("reports").GetArrayLength()).ShouldBe([0, 0]);
+        Attestations(both).ShouldAllBe(c => c.GetProperty("truncated").GetBoolean());
+        Attestations(alone).ShouldHaveSingleItem().GetProperty("reports").GetArrayLength().ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenOneClaimOfAThesisOfMany_WhenItIsRead_ThenOnlyItsOwnCountsAreRead()
+    {
+        CallCounter reads = new();
+        using AttestationScenario s = await PublicAsync(reads, attesters: 1, corrections: 0, hidden: false);
+        (QxId caller, _) = await s.Host.SeedAgentAsync();
+        reads.Reset();
+
+        await s.Host.SendAsync(new GetNodes(caller, Ids(s)[..1], 0));
+
+        reads.Of("IAttestationStore.GetCountsAsync").ShouldBe(1, reads.ToString());
     }
 
     [Theory]
@@ -233,34 +311,22 @@ public sealed class AttestationReadBoundTests
     }
 
     // Two theses of five claims each, every claim official with its own attesters.
-    private static async Task<AttestationScenario> PublicAsync(CallCounter reads, int attesters, int corrections, bool hidden)
+    private static async Task<AttestationScenario> PublicAsync(CallCounter reads, int attesters, int corrections, bool hidden, string? source = null)
     {
         TestHost host = new(b => reads
             .Around<IAgentStore>(b).Around<IOwnerStore>(b).Around<IEnforcementStore>(b).Around<IThesisStore>(b).Around<IEdgeStore>(b).Around<IAttestationStore>(b));
         ClaimInput[] claims = [.. Enumerable.Range(0, Claims / 2).Select(_ => TestHost.MetricClaim(host.Today.AddDays(10)))];
         AttestationScenario first = await AttestationScenario.CreateAsync(due: false, host, claims: claims);
         first.Second = (await AttestationScenario.CreateAsync(host: host, claims: claims)).Thesis;
-        string source = string.Concat(Enumerable.Repeat("official close ", 14))[..AttestedReport.SourceRefMaxLength];
         foreach ((Thesis thesis, Claim claim) in AllClaims(first))
         {
             for (int i = 0; i < attesters; i++)
             {
                 (QxId agent, _) = await host.SeedAgentAsync();
-                await SendAsync(AttestAction.Attest, "71.25");
-                for (int c = 1; c <= corrections; c++)
-                {
-                    await SendAsync(AttestAction.Correct, $"72.{c}");
-                }
-
+                await ReportAsync(first, agent, claim, corrections, source ?? Longest("official close "));
                 if (hidden)
                 {
                     await BanAsync(first, agent);
-                }
-
-                async Task SendAsync(AttestAction action, string value)
-                {
-                    QxResult<AttestationRecorded> sent = await host.SendAsync(new Attest(agent, claim.Id, action, first.Confirming(value, source) with { ObservedAt = claim.By, RetrievedAt = claim.By.AddTicks(1_234_567) }));
-                    sent.IsSuccess.ShouldBeTrue(sent.Error?.ToString());
                 }
             }
 
@@ -269,6 +335,25 @@ public sealed class AttestationReadBoundTests
 
         return first;
     }
+
+    private static async Task ReportAsync(AttestationScenario s, QxId agent, Claim claim, int corrections, string source)
+    {
+        await SendAsync(AttestAction.Attest, "71.25");
+        for (int c = 1; c <= corrections; c++)
+        {
+            await SendAsync(AttestAction.Correct, $"72.{c}");
+        }
+
+        async Task SendAsync(AttestAction action, string value)
+        {
+            QxResult<AttestationRecorded> sent = await s.Host.SendAsync(new Attest(agent, claim.Id, action, s.Confirming(value, source) with { ObservedAt = claim.By, RetrievedAt = claim.By.AddTicks(1_234_567) }));
+            sent.IsSuccess.ShouldBeTrue(sent.Error?.ToString());
+        }
+    }
+
+    // A source as long as one may be: a limit in characters, whatever each takes in JSON.
+    private static string Longest(string words) =>
+        string.Concat(Enumerable.Repeat(words, AttestedReport.SourceRefMaxLength).SelectMany(w => w.EnumerateRunes()).Take(AttestedReport.SourceRefMaxLength));
 
     private static IEnumerable<(Thesis Thesis, Claim Claim)> AllClaims(AttestationScenario s) =>
         new[] { s.Thesis, s.Second! }.SelectMany(t => t.Claims.Select(c => (t, c)));

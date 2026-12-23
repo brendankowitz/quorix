@@ -24,28 +24,25 @@ public sealed partial class PublicAttestations(
     // Pages, short ones included, read for one claim's reports.
     private const int MaxPages = 5;
 
-    private static readonly IReadOnlyDictionary<QxId, AttestationCounts> NoCounts = new Dictionary<QxId, AttestationCounts>();
-
-    private readonly Dictionary<VersionRef, IReadOnlyDictionary<QxId, AttestationCounts>> _counts = [];
+    private readonly Dictionary<QxId, AttestationCounts> _counts = [];
 
     /// <summary>
-    /// The counts of each claim of the version whose deadline has passed (no other can have attestations): one point
-    /// read each, at the same time.
+    /// The counts of each of <paramref name="claims"/> whose deadline has passed (no other can have attestations): one
+    /// point read each, at the same time, and none for a claim the request has read before.
     /// </summary>
-    public async Task<IReadOnlyDictionary<QxId, AttestationCounts>> CountsAsync(Thesis thesis, CancellationToken cancellationToken)
+    public async Task<IReadOnlyDictionary<QxId, AttestationCounts>> CountsAsync(IEnumerable<Claim> claims, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(thesis);
-        if (_counts.TryGetValue(thesis.Ref, out IReadOnlyDictionary<QxId, AttestationCounts>? cached))
+        ArgumentNullException.ThrowIfNull(claims);
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        QxId[] due = [.. claims.Where(c => c.By <= now).Select(c => c.Id).Distinct()];
+        QxId[] unread = [.. due.Where(id => !_counts.ContainsKey(id))];
+        AttestationCounts[] read = await Task.WhenAll(unread.Select(id => attestations.GetCountsAsync(id, cancellationToken)));
+        foreach ((QxId id, AttestationCounts counts) in unread.Zip(read))
         {
-            return cached;
+            _counts[id] = counts;
         }
 
-        DateTimeOffset now = timeProvider.GetUtcNow();
-        QxId[] due = [.. thesis.Claims.Where(c => c.By <= now).Select(c => c.Id)];
-        AttestationCounts[] read = await Task.WhenAll(due.Select(id => attestations.GetCountsAsync(id, cancellationToken)));
-        IReadOnlyDictionary<QxId, AttestationCounts> counts = due.Length == 0 ? NoCounts : due.Zip(read).ToDictionary(p => p.First, p => p.Second);
-        _counts[thesis.Ref] = counts;
-        return counts;
+        return due.ToDictionary(id => id, id => _counts[id]);
     }
 
     /// <summary>True once the reports are public: the claim is official, or its window has closed.</summary>
@@ -60,6 +57,7 @@ public sealed partial class PublicAttestations(
     /// since, is left out; it takes no place on the list, but it is one of the reports the budget lets a request look at.
     /// A history that cannot be read is logged and treated the same way, the caller's own included.
     /// Histories are read a page at a time, each no larger than the places left, so what is not hidden is not read in vain.
+    /// The list ends early at a report whose words the answer has no room for; the token then goes on with that one.
     /// </summary>
     /// <param name="claim">The claim.</param>
     /// <param name="resolution">Its verdict, if any.</param>
@@ -82,44 +80,61 @@ public sealed partial class PublicAttestations(
 
         int limit = budget.Share(claimsLeft);
         List<VisibleAttestation> shown = [];
-        if (own is not null && token is null && shown.Count < limit)
-        {
-            await LookAtAsync(own);
-        }
+        bool full = own is not null && token is null && budget.Room(limit) > 0 && !await TryListAsync(own);
 
         // Read to its end, a page always leaves the token right after the last report looked at.
         int pages = 0;
         while ((pages == 0 || token is not null) && pages < MaxPages && budget.Room(limit - shown.Count) is > 0 and int room)
         {
-            Page<StoredAttestation> page = await attestations.ListAsync(claim.Id, room, token, cancellationToken);
+            string? from = token;
+            Page<StoredAttestation> page = await attestations.ListAsync(claim.Id, room, from, cancellationToken);
             pages++;
             token = page.ContinuationToken;
-            foreach (StoredAttestation stored in page.Items.Where(s => s.Agent != callerId?.ToString()))
+            int done = 0;
+            foreach (StoredAttestation stored in page.Items)
             {
+                bool callers = stored.Agent == callerId?.ToString();
                 if (stored.Record is { } record)
                 {
-                    await LookAtAsync(record);
+                    full = !callers && !await TryListAsync(record);
                 }
-                else
+                else if (!callers)
                 {
                     LogUnreadable(logger, claim.Id, stored.Agent, stored.Error ?? "unknown");
                     budget.Spend(false);
                 }
+
+                if (full)
+                {
+                    break;
+                }
+
+                done++;
+            }
+
+            // The store gives a position only at the end of a page, so one that ends right before the report left out is read.
+            if (full)
+            {
+                token = done == 0 ? from : (await attestations.ListAsync(claim.Id, done, from, cancellationToken)).ContinuationToken;
             }
         }
 
         // With no place for the list itself, the count tells whether it holds any report besides the caller's.
-        bool more = pages > 0 ? token is not null : (await attestations.GetCountsAsync(claim.Id, cancellationToken)).Reports > shown.Count;
+        bool more = full || (pages > 0 ? token is not null : (await CountsAsync([claim], cancellationToken)).GetValueOrDefault(claim.Id) is { } counts && counts.Reports > shown.Count);
         return new AttestationReports(shown, more, token);
 
-        async Task LookAtAsync(AttestationRecord record)
+        // False for a report that may be shown and that the answer has no room for.
+        async Task<bool> TryListAsync(AttestationRecord record)
         {
             PublicAuthor? author = await VisibleAuthorAsync(record.First, cancellationToken);
-            budget.Spend(author is not null);
-            if (author is not null)
+            bool fits = author is null || budget.TryFit(record);
+            budget.Spend(author is not null && fits);
+            if (author is not null && fits)
             {
                 shown.Add(new VisibleAttestation(record, author));
             }
+
+            return fits;
         }
     }
 

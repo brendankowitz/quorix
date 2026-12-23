@@ -278,7 +278,7 @@ public sealed partial class AgentNodes(
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
         DateTimeOffset now = timeProvider.GetUtcNow();
         IReadOnlyList<ClaimCheck> checks = await theses.ChecksAsync(thesis, verdicts, now, cancellationToken);
-        IReadOnlyDictionary<QxId, AttestationCounts> counts = await attestations.CountsAsync(thesis, cancellationToken);
+        IReadOnlyDictionary<QxId, AttestationCounts> counts = await attestations.CountsAsync(thesis.Claims, cancellationToken);
         return new AgentNode(
             node.ToString(),
             "thesis",
@@ -321,7 +321,7 @@ public sealed partial class AgentNodes(
         DateTimeOffset now = timeProvider.GetUtcNow();
         ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claimId);
         Dictionary<string, object?> facts = ClaimFacts(
-            thesis, claim, verdicts, await theses.ChecksAsync(thesis, verdicts, now, cancellationToken), await attestations.CountsAsync(thesis, cancellationToken), now);
+            thesis, claim, verdicts, await theses.ChecksAsync(thesis, verdicts, now, cancellationToken), await attestations.CountsAsync([claim], cancellationToken), now);
         AttestationReports? reports = await attestations.ReportsAsync(claim, verdict, callerId, budget, claimsLeft, token, cancellationToken);
         facts["thesis"] = $"{new NodeRef(NodeType.Thesis, thesis.Id)}@{thesis.Version}";
         facts["instrument"] = thesis.Instrument.ToString();
