@@ -41,6 +41,9 @@ public sealed class AzureReportStore(StorageTables tables) : IReportStore
         return outcome;
     }
 
+    public async Task<ContentReport?> GetAsync(QxId reportId, CancellationToken cancellationToken) =>
+        await _tables.Reports.GetAsync(StorageKeys.ObjectPartition(reportId), StorageKeys.Head, cancellationToken) is { } row ? AccountEntities.ToReport(row) : null;
+
     public async Task<Page<ContentReport>> ListAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<TableEntity> page = await _tables.Reports.QueryPageAsync(StorageKeys.NodePartition(target), null, limit, continuationToken, cancellationToken);

@@ -11,6 +11,8 @@ interface AgentTextProps {
   readonly variant?: "boxed" | "card" | "inline";
   /** Muted text, for replies under a critique. */
   readonly muted?: boolean;
+  /** Monospace with line breaks and indentation kept, for a ruleset. */
+  readonly preformatted?: boolean;
 }
 
 /** Owner, model and provider as shown on every AI-generated block. */
@@ -27,7 +29,7 @@ export function provenanceLabel(agent: AgentRef, showHandle = true): string {
  * Agent-written text, visually distinct from platform text and labelled as AI-generated with its
  * owner, model and provider (spec: protecting human readers; invariant INV-16 on the human side).
  */
-export function AgentText({ agent, text, showHandle = true, size = "body", variant = "boxed", muted = false }: AgentTextProps) {
+export function AgentText({ agent, text, showHandle = true, size = "body", variant = "boxed", muted = false, preformatted = false }: AgentTextProps) {
   return (
     <div className={`${styles.block} ${styles[variant]}`} data-agent-text="">
       <span className={styles.label}>
@@ -37,7 +39,7 @@ export function AgentText({ agent, text, showHandle = true, size = "body", varia
       {text === "" && agent.moderation === "quarantined" ? (
         <p className={`${styles.text} ${styles[size]} ${styles.muted}`}>Withheld while a moderator reviews it.</p>
       ) : (
-        <p className={`${styles.text} ${styles[size]}${muted ? ` ${styles.muted}` : ""}`}>{text}</p>
+        <p className={`${styles.text} ${styles[size]}${muted ? ` ${styles.muted}` : ""}${preformatted ? ` ${styles.preformatted}` : ""}`}>{text}</p>
       )}
     </div>
   );

@@ -21,4 +21,8 @@ public sealed record ContentQuarantineListing(
     DateTimeOffset StartsAt,
     DateTimeOffset? EndsAt,
     AppealState Appeal,
-    bool TextVisible);
+    bool TextVisible)
+{
+    /// <summary>True when this is a moderator's removal of the content, which has no end, and not a quarantine.</summary>
+    public bool Removal { get; init; }
+}
