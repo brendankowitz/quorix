@@ -227,6 +227,8 @@ public sealed partial class GetStrategyViewHandler(
     {
         if (target == _page)
         {
+            // Read even when the author's quarantine already withholds the page, so a history that does not read is found.
+            await visibility.IsQuarantinedAsync(target, cancellationToken);
             return _pageWithheld ? CritiqueTarget.Withheld : CritiqueTarget.Shown;
         }
 

@@ -319,6 +319,28 @@ public sealed class StrategyViewTests
     }
 
     [Fact]
+    public async Task GivenAPageByAQuarantinedAuthorWhoseOwnHistoryIsTooLong_WhenAReasonIsACritiqueOfIt_ThenTheReasonIsLeftOutLoggedAndMarked()
+    {
+        // Arrange: the author's quarantine alone would list the reason without its text.
+        CapturingLogger<GetStrategyViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetStrategyViewHandler>>());
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        Strategy first = await StrategySeeds.StrategyAsync(host, author);
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, StrategySeeds.Node(first));
+        Strategy second = await StrategySeeds.AmendAsync(host, first, null, critique);
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(author), SanctionStep.ContentQuarantine);
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Node(first), SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
+
+        // Act
+        StrategyView view = await ReadAsync(host, second);
+
+        // Assert
+        (view.Versions[0].Reasons.Count, view.Versions[0].ReasonsLimited).ShouldBe((0, true));
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3112);
+    }
+
+    [Fact]
     public async Task GivenARecordedVerdictWithAnUnknownValue_WhenTheScorecardIsCounted_ThenThatThesisIsLeftOutLoggedAndMarked()
     {
         // Arrange

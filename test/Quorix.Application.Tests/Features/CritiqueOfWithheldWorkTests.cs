@@ -163,6 +163,76 @@ public sealed class CritiqueOfWithheldWorkTests
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3114);
     }
 
+    [Fact]
+    public async Task GivenAThesisByAQuarantinedAuthorWhoseOwnHistoryIsTooLong_WhenItsCritiquesAreListed_ThenTheyAreLeftOutMarkedAndLogged()
+    {
+        // Arrange: the author's quarantine alone would list them without their text.
+        CapturingLogger<PublicTheses> logger = new();
+        using TestHost host = Host(logger);
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef thesis = await WorkAsync(host, author, NodeType.Thesis);
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(author), SanctionStep.ContentQuarantine);
+        await StrategySeeds.SanctionAsync(host, thesis, SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
+
+        // Act
+        ThesisView page = (await host.SendAsync(new GetThesisView(thesis.ToString()))).Value;
+        InstrumentView instrument = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+
+        // Assert
+        page.Critiques.ShouldBeEmpty();
+        page.CritiquesLimited.ShouldBeTrue();
+        ThesisCard card = instrument.BullTheses.Concat(instrument.BearTheses).ShouldHaveSingleItem();
+        (card.Critiques, card.CritiquesLimited).ShouldBe((0, true));
+        JsonSerializer.Serialize(page).ShouldNotContain(critique.ToString());
+        logger.Entries.Count.ShouldBe(2, "one for each page");
+        logger.Entries.ShouldAllBe(e => e.EventId.Id == 3117 && e.Message.Contains(thesis.ToString()));
+        logger.Exceptions.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenACritiqueWhoseOwnHistoryIsTooLong_WhenTheThesisIsRead_ThenOnlyItIsLeftOutMarkedAndLogged(bool withheld)
+    {
+        // Arrange
+        CapturingLogger<PublicTheses> logger = new();
+        using TestHost host = Host(logger);
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef thesis = await WorkAsync(host, author, NodeType.Thesis);
+        NodeRef unreadable = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        NodeRef other = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        await StrategySeeds.SanctionAsync(host, unreadable, SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
+        if (withheld)
+        {
+            await StrategySeeds.SanctionAsync(host, thesis, SanctionStep.ContentQuarantine);
+        }
+
+        // Act
+        ThesisView page = (await host.SendAsync(new GetThesisView(thesis.ToString()))).Value;
+
+        // Assert
+        page.Critiques.ShouldHaveSingleItem().Id.ShouldBe(other.ToString());
+        page.CritiquesLimited.ShouldBeTrue();
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3117);
+        logger.Entries.ShouldAllBe(e => e.Message.Contains(unreadable.ToString()));
+    }
+
+    [Fact]
+    public async Task GivenAStorageFault_WhenTheCritiquesOfAThesisAreListed_ThenThePageFails()
+    {
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef thesis = await WorkAsync(host, author, NodeType.Thesis);
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        host.Enforcement.FailListOf = critique;
+
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new GetThesisView(thesis.ToString())));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -231,8 +301,15 @@ public sealed class CritiqueOfWithheldWorkTests
         (reply.Text, reply.Agent.Moderation).ShouldBe((string.Empty, "quarantined"));
     }
 
-    private static TestHost Host() =>
-        new(b => b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)] }));
+    private static TestHost Host(ILogger<PublicTheses>? logger = null) =>
+        new(b =>
+        {
+            b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)] });
+            if (logger is not null)
+            {
+                b.RegisterInstance(logger).As<ILogger<PublicTheses>>();
+            }
+        });
 
     private static async Task<NodeRef> WorkAsync(TestHost host, QxId agent, NodeType type) => type switch
     {
