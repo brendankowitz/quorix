@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Autofac;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Jobs;
@@ -9,6 +10,8 @@ using Quorix.Application.Features.ModerationReports;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Report;
 using Quorix.Application.Results;
+using Quorix.Application.Tests.Fakes;
+using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -129,9 +132,115 @@ public sealed class ReportCasesTests
         (await host.ReportCases.GetOpenAsync(thesis, Ct)).ShouldNotBeNull().Id.ShouldBe(late.Id);
     }
 
+    [Fact]
+    public async Task GivenAQueueWriteThatFailsOnTheSecondPage_WhenTheRebuildRuns_ThenItStopsThereAndTheNextRunFinishes()
+    {
+        // Arrange: 60 reports, a page is 50. The error is the kind an unreadable item throws, but it comes from the write.
+        HookedCaseStore store = new();
+        using TestHost host = Host(store);
+        (QxId author, QxId reporter, NodeRef thesis) = await SeedAsync(host);
+        for (int i = 0; i < 60; i++)
+        {
+            await host.Reports.AddAsync(new ContentReport(TestHost.NewId(), thesis, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
+        }
+
+        int writes = 0;
+        store.OnOpen = () => ++writes == 55 ? throw new InvalidOperationException("the write failed") : Task.CompletedTask;
+
+        // Act
+        await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(new RebuildReportCases()));
+        string? position = (await host.Checkpoints.GetAsync(RebuildReportCasesHandler.Job, Ct))?.Value;
+        JobRun next = (await host.SendAsync(new RebuildReportCases())).Value;
+
+        // Assert
+        position.ShouldNotBeNull("the first page is done and is not read again");
+        (next.Processed, next.Finished).ShouldBe((10, true), "the page whose write failed is read again");
+    }
+
+    [Fact]
+    public async Task GivenAnotherRunMovesThePosition_WhenTheRebuildSavesItsPage_ThenItStopsAndLeavesThatPosition()
+    {
+        // Arrange
+        HookedCaseStore store = new();
+        using TestHost host = Host(store);
+        (_, QxId reporter, NodeRef thesis) = await SeedAsync(host);
+        await host.Reports.AddAsync(new ContentReport(TestHost.NewId(), thesis, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
+        store.OnOpen = () => host.Checkpoints.SaveAsync(RebuildReportCasesHandler.Job, "the other run", null, Ct);
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildReportCases())).Value;
+
+        // Assert
+        run.Finished.ShouldBeFalse();
+        (await host.Checkpoints.GetAsync(RebuildReportCasesHandler.Job, Ct))!.Value.ShouldBe("the other run");
+    }
+
+    [Fact]
+    public async Task GivenAReportThatCannotBeRead_WhenTheRebuildRuns_ThenItIsSkippedAndTheLogHoldsNoTextOfTheError()
+    {
+        // Arrange: a malformed row's error can quote what an agent wrote.
+        HookedCaseStore store = new();
+        CapturingLogger<RebuildReportCasesHandler> logger = new();
+        using TestHost host = Host(store, logger);
+        (QxId author, QxId reporter, NodeRef broken) = await SeedAsync(host);
+        NodeRef healthy = await PublishAsync(host, author);
+        ContentReport unread = new(TestHost.NewId(), broken, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow());
+        await host.Reports.AddAsync(unread, Ct);
+        await host.Reports.AddAsync(new ContentReport(TestHost.NewId(), healthy, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
+        store.OnRead = target => target == broken ? throw new FormatException("text an agent wrote") : Task.CompletedTask;
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildReportCases())).Value;
+
+        // Assert
+        (run.Processed, run.Finished).ShouldBe((2, true));
+        (await host.ReportCases.ListOpenAsync(20, null, Ct)).Items.ShouldHaveSingleItem().Target.ShouldBe(healthy);
+        logger.Entries.ShouldHaveSingleItem().Message.ShouldBe($"Moderation queue rebuild: report {unread.Id} failed on its own data (FormatException); skipped, the rebuild goes on.");
+    }
+
+    [Fact]
+    public async Task GivenAReportThatWasNeverListedAndADamagedRow_WhenTheRebuildRuns_ThenTheCaseShowsTheReportAndTheRowIsLogged()
+    {
+        // Arrange
+        CapturingLogger<RebuildReportCasesHandler> logger = new();
+        using TestHost host = Host(logger: logger);
+        (_, QxId reporter, NodeRef thesis) = await SeedAsync(host);
+        ContentReport damaged = new(TestHost.NewId(), thesis, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow());
+        ContentReport stopped = new(TestHost.NewId(), thesis, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow());
+        await host.Reports.AddAsync(damaged, Ct);
+        await host.Reports.AddAsync(stopped, Ct);
+        host.Reports.Unreadable.Add(damaged.Id);
+        host.Reports.Unlisted.UnionWith([damaged.Id, stopped.Id]);
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildReportCases())).Value;
+
+        // Assert
+        (run.Processed, run.Finished).ShouldBe((2, true));
+        (await host.ReportCases.GetOpenAsync(thesis, Ct)).ShouldNotBeNull().Id.ShouldBe(stopped.Id);
+        (await host.Reports.ListAsync(thesis, 10, null, Ct)).Items.ShouldBe([stopped]);
+        logger.Entries.ShouldHaveSingleItem().Message.ShouldContain($"report {damaged.Id} failed on its own data (unreadable row)");
+    }
+
     // The catalog lists the instrument, so a removed thesis still exists for readers, with its text withheld.
-    private static TestHost Host() => new(b =>
-        b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)] }));
+    private static TestHost Host(HookedCaseStore? store = null, CapturingLogger<RebuildReportCasesHandler>? logger = null)
+    {
+        TestHost host = new(b =>
+        {
+            b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)] });
+            if (store is not null)
+            {
+                b.RegisterInstance(store).As<IReportCaseStore>();
+            }
+
+            if (logger is not null)
+            {
+                b.RegisterInstance(logger).As<ILogger<RebuildReportCasesHandler>>();
+            }
+        });
+        store?.Inner = host.ReportCases;
+        return host;
+    }
 
     private static async Task<(QxId Author, QxId Reporter, NodeRef Thesis)> SeedAsync(TestHost host)
     {
@@ -146,5 +255,37 @@ public sealed class ReportCasesTests
         QxId owner = (await host.Agents.GetAsync(author, Ct))!.Value.OwnerId!.Value;
         VersionRef strategy = await host.SeedStrategyAsync(author, owner);
         return (await host.SendAsync(new PublishThesis(author, TestHost.Ko, host.Thesis(strategy)))).Value.Node;
+    }
+
+    /// <summary>The queue, with a step a test runs before a case is opened or the last decision is read.</summary>
+    private sealed class HookedCaseStore : IReportCaseStore
+    {
+        public InMemoryReportCaseStore Inner { get; set; } = null!;
+
+        public Func<Task> OnOpen { get; set; } = () => Task.CompletedTask;
+
+        public Func<NodeRef, Task> OnRead { get; set; } = _ => Task.CompletedTask;
+
+        public async Task<WriteOutcome> TryOpenAsync(ReportCase reportCase, CancellationToken cancellationToken)
+        {
+            await OnOpen();
+            return await Inner.TryOpenAsync(reportCase, cancellationToken);
+        }
+
+        public async Task<DateTimeOffset?> LastDecidedAtAsync(NodeRef target, CancellationToken cancellationToken)
+        {
+            await OnRead(target);
+            return await Inner.LastDecidedAtAsync(target, cancellationToken);
+        }
+
+        public Task<ReportCase?> GetOpenAsync(NodeRef target, CancellationToken cancellationToken) => Inner.GetOpenAsync(target, cancellationToken);
+
+        public Task<Page<ReportCase>> ListOpenAsync(int limit, string? continuationToken, CancellationToken cancellationToken) => Inner.ListOpenAsync(limit, continuationToken, cancellationToken);
+
+        public Task<ReportDecision> DecideAsync(ReportDecision decision, CancellationToken cancellationToken) => Inner.DecideAsync(decision, cancellationToken);
+
+        public Task<ReportDecision?> GetDecisionAsync(NodeRef target, QxId caseId, CancellationToken cancellationToken) => Inner.GetDecisionAsync(target, caseId, cancellationToken);
+
+        public Task CloseAsync(NodeRef target, QxId caseId, CancellationToken cancellationToken) => Inner.CloseAsync(target, caseId, cancellationToken);
     }
 }
