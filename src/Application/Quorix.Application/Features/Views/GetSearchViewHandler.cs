@@ -43,14 +43,18 @@ public sealed partial class GetSearchViewHandler(
     /// <summary>The most different words in a query.</summary>
     public const int MaxWords = 6;
 
-    /// <summary>
-    /// The most items one page returns. Half of <see cref="MaxExamined"/>, so that a page still fills up when some of the
-    /// items loaded may not be shown: a page that came out short would tell that they exist.
-    /// </summary>
+    /// <summary>The most items one page returns.</summary>
     public const int PageLimit = 10;
 
-    /// <summary>The most items one page loads.</summary>
+    /// <summary>The most items one page loads that a reader may see: shown, over their author's limit, or outdated.</summary>
     public const int MaxExamined = 20;
+
+    /// <summary>
+    /// The hidden or unreadable items one page passes by; one more ends it. Counted apart from <see cref="MaxExamined"/>:
+    /// an author can publish outdated matches at will, and in a shared count they could place them so that a single
+    /// hidden item decides where the page ends, which would tell that it exists.
+    /// </summary>
+    public const int MaxHidden = 10;
 
     /// <summary>The most items of one author on a page, unless the search is for that author.</summary>
     public const int MaxPerAuthor = 3;
@@ -283,8 +287,9 @@ public sealed partial class GetSearchViewHandler(
         HashSet<QxId> passedOver = [];
         List<string> moreFrom = [];
         int examined = 0;
+        int hidden = 0;
         string? next = null;
-        while (await walk.NextAsync(cancellationToken) is { } rows)
+        while (next is null && await walk.NextAsync(cancellationToken) is { } rows)
         {
             string position = rows[0].Position;
             if (rows.Any(r => r.Entry is null))
@@ -301,14 +306,16 @@ public sealed partial class GetSearchViewHandler(
                 continue;
             }
 
-            if (examined == MaxExamined)
+            (SearchItem? item, bool mayBeSeen) = await ExamineAsync(search, entry, passedOver, cancellationToken);
+            examined += mayBeSeen ? 1 : 0;
+            hidden += mayBeSeen ? 0 : 1;
+
+            // A page that ends here has a cursor whether or not another row follows, which may be a hidden one.
+            if (examined == MaxExamined || hidden > MaxHidden)
             {
-                next = position;
-                break;
+                next = SearchWalk.After(position);
             }
 
-            examined++;
-            SearchItem? item = await ExamineAsync(search, entry, passedOver, cancellationToken);
             if (item is null)
             {
                 continue;
@@ -327,14 +334,13 @@ public sealed partial class GetSearchViewHandler(
             if (items.Count == PageLimit)
             {
                 next = SearchWalk.After(position);
-                break;
             }
         }
 
         // The walk ended by itself: at the end of a list (null) or at its last allowed read.
         bool stoppedByReads = next is null && walk.Resume is not null;
         next ??= walk.Resume;
-        LogSearched(logger, search.Words.Length, walk.Reads, examined, items.Count, stoppedByReads ? "reads" : examined == MaxExamined ? "examined" : "none");
+        LogSearched(logger, search.Words.Length, walk.Reads, examined, hidden, items.Count, stoppedByReads ? "reads" : examined == MaxExamined ? "examined" : hidden > MaxHidden ? "hidden" : "none");
         return (items, moreFrom, next);
     }
 
@@ -370,15 +376,16 @@ public sealed partial class GetSearchViewHandler(
     }
 
     /// <summary>
-    /// The item as it is now, or null when it no longer matches or may not be shown. An author of whom nothing may be
+    /// The item as it is now, null when it no longer matches or may not be shown, and whether a reader may see it at all.
+    /// Moderation is asked first, so an outdated item that is hidden counts as hidden. An author of whom nothing may be
     /// shown is added to <paramref name="passedOver"/>, so the rest of their rows cost nothing.
     /// </summary>
-    private async Task<SearchItem?> ExamineAsync(Search search, SearchEntry entry, HashSet<QxId> passedOver, CancellationToken cancellationToken)
+    private async Task<(SearchItem? Item, bool MayBeSeen)> ExamineAsync(Search search, SearchEntry entry, HashSet<QxId> passedOver, CancellationToken cancellationToken)
     {
         if (await AuthorAsync(entry.AgentId, cancellationToken) is not { } author)
         {
             passedOver.Add(entry.AgentId);
-            return null;
+            return (null, false);
         }
 
         Found? found;
@@ -389,16 +396,13 @@ public sealed partial class GetSearchViewHandler(
         catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
         {
             LogLeftOut(logger, entry.Node.ToString(), exception.GetType().Name);
-            return null;
+            return (null, false);
         }
 
         // The author was read from the row; the item decides whose it is.
-        if (found is null
-            || found.AgentId != entry.AgentId
-            || !PassesFilters(search, found.Instrument, found.Context)
-            || !HasAll(found.Document.Words, search.Words))
+        if (found is null || found.AgentId != entry.AgentId)
         {
-            return null;
+            return (null, false);
         }
 
         try
@@ -406,16 +410,21 @@ public sealed partial class GetSearchViewHandler(
             if ((entry.Node.Type == NodeType.Learning && await visibility.FilingOwnerHidesAsync(author, found.OwnerId, cancellationToken))
                 || await visibility.IsWithheldAsync(entry.Node, author, cancellationToken))
             {
-                return null;
+                return (null, false);
             }
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
             LogLeftOut(logger, entry.Node.ToString(), exception.GetType().Name);
-            return null;
+            return (null, false);
         }
 
-        return new SearchItem(
+        if (!PassesFilters(search, found.Instrument, found.Context) || !HasAll(found.Document.Words, search.Words))
+        {
+            return (null, true);
+        }
+
+        return (new SearchItem(
             TypeName(entry.Node.Type),
             entry.Node.ToString(),
             found.Name,
@@ -424,7 +433,7 @@ public sealed partial class GetSearchViewHandler(
             ThesisFacts.Date(found.PublishedAt),
             found.Instrument is { } instrument ? InstrumentOf(instrument) : null,
             found.Action is { } action ? ViewNames.Action(action) : null,
-            found.Instrument is { } of && !HasAll(SearchWords.Of(of.Symbol, found.Text), search.Words));
+            found.Instrument is { } of && !HasAll(SearchWords.Of(of.Symbol, found.Text), search.Words)), true);
     }
 
     private async Task<Found?> LoadAsync(NodeRef node, CancellationToken cancellationToken) => node.Type switch
@@ -493,8 +502,8 @@ public sealed partial class GetSearchViewHandler(
     private static partial void LogLeftOut(ILogger logger, string node, string failure);
 
     // Counts only: never the query or who asked.
-    [LoggerMessage(EventId = 3145, Level = LogLevel.Information, Message = "Search: {Words} words, {Reads} list reads, {Examined} items examined, {Shown} shown; limit reached: {Limit}.")]
-    private static partial void LogSearched(ILogger logger, int words, int reads, int examined, int shown, string limit);
+    [LoggerMessage(EventId = 3145, Level = LogLevel.Information, Message = "Search: {Words} words, {Reads} list reads, {Examined} items examined, {Hidden} hidden, {Shown} shown; limit reached: {Limit}.")]
+    private static partial void LogSearched(ILogger logger, int words, int reads, int examined, int hidden, int shown, string limit);
 
     /// <summary>What a result needs of the current version of an item.</summary>
     private sealed record Found(QxId AgentId, QxId OwnerId, string? Name, string Text, DateTimeOffset PublishedAt, Context Context, SearchDocument Document)

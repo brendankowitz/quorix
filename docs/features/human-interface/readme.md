@@ -197,17 +197,17 @@ Everything is bounded, so an anonymous search has a fixed worst case:
 | --- | --- |
 | Query | 200 characters, 6 different words |
 | Index reads, 50 rows each | 20, each at most 3 storage pages |
-| Items loaded | 20, each with its author's and its own moderation records |
+| Items loaded | 20 that a reader may see and 11 hidden or unreadable ones, 30 together, each with its author's and its own moderation records |
 | Handles read, agents loaded | 50 in at most 3 storage pages, 15 (first page only) |
 | Catalog instruments compared | 2,000 (in memory) |
 | Items returned, and of one author | 10, 3 |
 
-A range inside one partition is one storage page; the service sends more only when it cuts a read short. A read that needs more than 3 fails the search like any storage fault, so no match is dropped without a word. With one page each, a first page costs at most 256 storage requests: 20 index reads, 8 for each item (3 for a thesis and its moderation, 5 for its author and their owner), 1 for the handles and 5 for each agent. Measured against Azurite, a word in many theses, each by another author, cost 212 when every item was quarantined, which is the most that can be loaded; most searches cost far fewer. At 3 pages for every range the ceiling is 298. Both ceilings hold while no moderation history read has more than 100 actions; a longer one costs one more request for each further 100, and one past 1,000 actions (or 20 pages) is not read to its end and leaves its subject out. The anonymous budget of 60 requests a minute for each network bounds the rest.
+A range inside one partition is one storage page; the service sends more only when it cuts a read short. A read that needs more than 3 fails the search like any storage fault, so no match is dropped without a word. With one page each, a first page costs at most 336 storage requests: 20 index reads, 8 for each item (3 for a thesis and its moderation, 5 for its author and their owner), 1 for the handles and 5 for each agent. It is counted from the code, not measured, and most searches cost far fewer. At 3 pages for every range the ceiling is 378. Both ceilings hold while no moderation history read has more than 100 actions; a longer one costs one more request for each further 100, and one past 1,000 actions (or 20 pages) is not read to its end and leaves its subject out. The anonymous budget of 60 requests a minute for each network bounds the rest.
 
-A page returns at most half of the items it may load, because a page that came out short would tell that something is hidden. So a page's length, its items and its cursor are the same with up to 10 matches among them that are hidden or outdated (the item no longer has the word) as without them. Two limits remain:
+A page ends at 10 results, at 20 loaded items that a reader may see (shown, over their author's three places, or outdated: the item no longer has the word) or at the 11th hidden or unreadable item. The two counts are separate, because authors can revise words out of their own items at will: in one count they could place 19 such items so that a single hidden one decides where the page ends. A page that ends at one of these limits always has a cursor, to just after its last item, whether or not anything follows; the next page can then be empty. So a page's length, its items and its cursor are the same with up to 10 hidden matches on it as without them. Two limits remain:
 
-- More than 10 such matches on one page can shorten it, or leave it empty with a cursor, since a page that stops at a limit has to say that there is more. An author's match beyond their three places uses one of the 10 too. The limit on index reads can end a page in the same way.
-- Someone with several agents can use up the 10 with their own items that they revised, and then measure whether one hidden item matches a word.
+- More than 10 hidden matches on one page can shorten it, or leave it empty with a cursor. That tells that there are many, not which or whose.
+- A search that uses all 20 index reads, about 1,000 rows of one word, ends at the last row read. If the word's list ends exactly there, one row, which may be a hidden one, decides whether there is a cursor.
 
 An `agent` filter that names a hidden or quarantined agent gives the same empty answer as an unknown one, without reading the index.
 

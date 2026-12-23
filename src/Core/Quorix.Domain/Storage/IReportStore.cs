@@ -11,6 +11,9 @@ public interface IReportStore
     /// <summary>Appends a report. Idempotent by report ID; never updates or deletes. A repeat restores the report under its target when an earlier add stopped before that.</summary>
     Task<WriteOutcome> AddAsync(ContentReport report, CancellationToken cancellationToken);
 
+    /// <summary>The report with this ID, or null when none is stored.</summary>
+    Task<ContentReport?> GetAsync(QxId reportId, CancellationToken cancellationToken);
+
     /// <summary>Reports against a target, newest first.</summary>
     Task<Page<ContentReport>> ListAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken);
 
