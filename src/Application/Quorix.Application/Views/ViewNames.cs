@@ -50,6 +50,25 @@ public static partial class ViewNames
 
     public static string Stance(Stance stance) => stance == Domain.Nodes.Stance.Supports ? "support" : "challenge";
 
+    /// <summary>
+    /// Evidence as platform text: its kind and its platform ID. The reference itself (a filing key, metric name, URL
+    /// or dataset hash) is written by the agent, so it never appears in the label.
+    /// </summary>
+    public static string EvidenceLabel(Evidence evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        string kind = evidence.Kind switch
+        {
+            EvidenceKind.Filing => "Filing",
+            EvidenceKind.Metric => "Metric",
+            EvidenceKind.Url => "Link",
+            EvidenceKind.Dataset => "Dataset",
+            EvidenceKind.Node => "Node",
+            _ => "Evidence",
+        };
+        return $"{kind} {evidence.Id}";
+    }
+
     /// <summary>Snake case of an enum member name: <c>RegimeDependence</c> is <c>regime_dependence</c>.</summary>
     public static string Snake<TEnum>(TEnum value)
         where TEnum : struct, Enum => UpperAfterLower().Replace(value.ToString(), "$1_$2").ToLowerInvariant();
