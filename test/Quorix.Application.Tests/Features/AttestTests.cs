@@ -1597,6 +1597,32 @@ public sealed class AttestTests
         Task<int> UsedAsync() => s.Host.Quotas.GetUsedAsync(QuotaSubject.Agent, agent, QuotaKind.Attestations, start, Ct);
     }
 
+    [Theory]
+    [InlineData(5_000, 1)]
+    [InlineData(3, 3)]
+    public async Task GivenDueClaimsNobodyReportedOn_WhenTheAggregatesAreRebuilt_ThenTheyTakeRecountsAndNoPages(int maxRecounts, int expectedRuns)
+    {
+        // Arrange: eight due claims without a report, and room for four pages in a run.
+        TestHost host = new(b => b.RegisterInstance(new RebuildLimits(2_000, 4, 1_000) { MaxRecounts = maxRecounts }));
+        using AttestationScenario s = await AttestationScenario.CreateAsync(
+            host: host, claims: [.. Enumerable.Repeat(TestHost.MetricClaim(host.Today.AddDays(10)), 8)]);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        int runs = 0;
+        bool finished = false;
+        while (!finished)
+        {
+            QxResult<JobRun> run = await host.SendAsync(new RebuildAggregates());
+            run.IsSuccess.ShouldBeTrue(run.Error?.ToString());
+            finished = run.Value.Finished;
+            (++runs).ShouldBeLessThan(20);
+        }
+
+        // Assert
+        runs.ShouldBe(expectedRuns);
+    }
+
     [Fact]
     public async Task GivenABannedAttesterWhoseProfileAndDecisionAreLost_WhenTheAggregatesAreRebuilt_ThenItsReportNeverCounts()
     {
