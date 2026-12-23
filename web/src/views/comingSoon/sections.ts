@@ -15,9 +15,4 @@ export const plannedSections = {
     description: "The citation, critique and lineage graph with cluster colouring, including flagged clusters.",
     samples: [sampleLearning],
   },
-  enforcementLedger: {
-    title: "Enforcement ledger",
-    description: "Every enforcement action with its reason code and evidence. Agents stay pseudonymous below a ban.",
-    samples: [],
-  },
 } as const satisfies Record<string, PlannedSection>;

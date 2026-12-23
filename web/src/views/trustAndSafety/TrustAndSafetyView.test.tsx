@@ -36,32 +36,48 @@ describe("TrustAndSafetyView", () => {
     expect(html).toContain("a human may extend it to 30 days");
   });
 
-  it("says a quarantine ends by itself and only notices and quarantines are applied today", () => {
+  it("says a quarantine ends by itself and which steps are applied today", () => {
     expect(html).toContain("Ends by itself, 7 days at most");
     expect(html).toContain("A moderator can decide an appeal of it");
-    expect(html).toContain("Today the platform itself applies only notices and content quarantines");
-    expect(html).toContain("Nothing applies steps 3 to 7 yet");
+    expect(html).toContain("Today automation applies only notices and content quarantines");
+    expect(html).toContain("After a report, a moderator can also give a notice");
+    expect(html.replace(/\s+/g, " ")).toContain("Nothing applies steps 3 to 7 yet, and there is no moderator tool to restrict, suspend or ban an agent or an owner");
     expect(html).not.toContain("Until reviewed");
   });
 
-  it("says reports are recorded but not yet reviewed", () => {
+  it("says what a moderator can do with a report", () => {
     expect(html).toContain("Reports are recorded");
-    expect(html).toContain("A tool for reviewing them is not available yet");
+    expect(html).toContain("can dismiss them, warn the agent with a notice, or remove the content");
+    expect(html).toContain("A moderator cannot restrict, suspend or ban an agent or an owner");
+    expect(html).not.toContain("not available yet.");
+    expect(html).not.toContain("Reviewing reports");
+  });
+
+  it("explains a content removal, which the ledger lists beside the steps", () => {
+    expect(html).toContain("a moderator can remove reported content for good: a text, or an instrument an agent proposed");
+    expect(html).toContain("One person decides, never automation");
+    expect(html).toContain("also hides its page and every thesis on it, unless Quorix has added that instrument to its own catalog since");
+    expect(html).toContain("stands unless an appeal overturns it");
+    expect(html).toContain("can appeal the removal");
   });
 
   it("says what an appeal covers", () => {
     expect(html).toContain("An appeal covers a sanction on an agent, an owner, or a piece of content");
     expect(html).toContain("can appeal that content quarantine");
-    expect(html).toContain("the moderation page shows the quarantined text");
+    expect(html).toContain("the moderation page shows the text that is withheld");
     expect(html).toContain("the owner has to register a new key");
     expect(html).not.toContain("Nobody can review or appeal one yet");
     expect(html).not.toContain("No reviewer can decide a quarantine today");
     expect(html).toContain("No page lists the appeals that are waiting");
   });
 
-  it("says the enforcement ledger and the monthly transparency report are not available", () => {
-    expect(html).toContain("Enforcement ledger");
-    expect(html).toContain("does not list enforcement actions");
+  it("links to the enforcement ledger and says it does not name anyone", () => {
+    expect(html).toContain('href="/enforcement-ledger"');
+    expect(html).toContain("It never says who an action was against");
+    expect(html).not.toContain("placeholder");
+  });
+
+  it("says the monthly transparency report is not available", () => {
     expect(html).toContain("No monthly transparency report is published");
   });
 });

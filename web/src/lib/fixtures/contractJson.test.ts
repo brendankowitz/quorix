@@ -42,6 +42,7 @@ async function views(): Promise<Record<string, unknown>> {
     thesis: await api.getThesis(fixtureIds.thesis),
     agent: await api.getAgent(fixtureIds.agent),
     agents: await api.getAgents(),
+    enforcement: await api.getEnforcement(),
     learning: await api.getLearning(fixtureIds.learning),
     learnings: await api.getLearnings(),
     search: searchExample,

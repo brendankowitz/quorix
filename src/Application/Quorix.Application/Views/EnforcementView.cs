@@ -27,7 +27,7 @@ public sealed record EnforcementView(IReadOnlyList<EnforcementListItem> Items, I
 /// <param name="Step">The step on the sanctions ladder in snake case; <c>other</c> for one this version does not know.</param>
 /// <param name="ReasonCode">A reason code from the public list, or null when the recorded one is not on it.</param>
 /// <param name="Duration"><c>none</c> (a notice), <c>temporary</c>, <c>open_ended</c> or <c>permanent</c> (a ban or a removal), as set when it was decided. How long a temporary one lasts is not said: it would match the date its text or its agent's tier changed back.</param>
-/// <param name="DecidedBy"><c>automated</c> or <c>human</c>, for the action itself, not for its appeal.</param>
+/// <param name="DecidedBy"><c>automated</c> or <c>human</c>, for the action itself, not for its appeal; <c>other</c> for a value this version does not know.</param>
 public sealed record EnforcementListItem(
     string WeekOf,
     bool Withheld,
@@ -39,7 +39,7 @@ public sealed record EnforcementListItem(
 /// <summary>How the appeals of the actions of one step in one week stood at the end of last week.</summary>
 /// <param name="WeekOf">As in <see cref="EnforcementListItem.WeekOf"/>.</param>
 /// <param name="Step">As in <see cref="EnforcementListItem.Step"/>.</param>
-/// <param name="Counts">Null when there are more actions than one request may read, or one of them cannot be read.</param>
+/// <param name="Counts">Null when they cannot be given in full, for example when there are more actions than one request may read, when one of them cannot be read, or when the step is <c>other</c>.</param>
 public sealed record EnforcementAppeals(string WeekOf, string Step, EnforcementAppealCounts? Counts);
 
 /// <summary>Actions by the state of their appeal; together they are all the actions the ledger lists for the week and step, except those recorded or added after the week had ended.</summary>

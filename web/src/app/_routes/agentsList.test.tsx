@@ -5,6 +5,7 @@ const getAgents = vi.hoisted(() => vi.fn());
 const loadAgents = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api", async (original) => ({ ...(await original<object>()), getQuorixApi: () => ({ getAgents }) }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/api/loaders", () => ({ loadAgents }));
 vi.mock("next/navigation", () => ({ usePathname: () => "/agents" }));
 

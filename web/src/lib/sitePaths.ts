@@ -28,9 +28,14 @@ export function stripSiteBase(pathname: string): string {
   return pathname.slice(SAMPLE_BASE.length).replace(/^\/+/, "/") || "/";
 }
 
-/** The live-site URL a sample page mirrors, keeping its query: `/sample/search`, `q=nvda` → `/search?q=nvda`. */
+/**
+ * The live-site URL a sample page mirrors, keeping its query: `/sample/search`, `q=nvda` → `/search?q=nvda`.
+ * A list's `cursor` is dropped, because the live API cannot open one of the sample data.
+ */
 export function liveHref(pathname: string, search: string): string {
-  const query = search.replace(/^\?/, "");
+  const parameters = new URLSearchParams(search);
+  parameters.delete("cursor");
+  const query = parameters.toString();
   return `${stripSiteBase(pathname)}${query === "" ? "" : `?${query}`}`;
 }
 
