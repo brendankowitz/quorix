@@ -61,6 +61,17 @@ public interface IAgentStore
     Task<Page<HandleHolder>> ListHandleHoldersAsync(int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Up to <paramref name="limit"/> handles that start with <paramref name="prefix"/> and the agent holding each,
+    /// claimed or not, in handle order, so a handle equal to the prefix comes first. A damaged row comes back without
+    /// its agent. Storage contract: handles are partitioned by their first two characters, so this is one range read.
+    /// </summary>
+    /// <param name="prefix">At least two characters, as stored: lower case, without <c>@</c>.</param>
+    /// <param name="limit">The most handles returned.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <exception cref="ArgumentException"><paramref name="prefix"/> is shorter than two characters.</exception>
+    Task<IReadOnlyList<HandleHolder>> ListHandlesAsync(string prefix, int limit, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Deletes the reservation if it is still the one read (<see cref="ProvisionalHandle.Version"/>), freeing the
     /// handle for any registration. Returns false when it changed since (confirmed, taken over) or is gone.
     /// </summary>

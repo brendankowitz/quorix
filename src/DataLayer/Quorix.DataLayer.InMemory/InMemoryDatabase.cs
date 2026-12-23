@@ -118,6 +118,11 @@ public sealed class InMemoryDatabase
 
     internal HashSet<QxId> AgentList { get; } = [];
 
+    internal Dictionary<string, SortedDictionary<string, SearchEntry>> SearchWords { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Each listed strategy and its author.</summary>
+    internal Dictionary<QxId, QxId> StrategyList { get; } = [];
+
     internal Dictionary<(QxId Learning, string ContextHash), (LearningContextState State, VersionToken Token)> LearningStates { get; } = [];
 
     internal Dictionary<(QxId Learning, QxId Retrospective), EdgeType> EvidenceStances { get; } = [];

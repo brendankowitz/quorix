@@ -1,0 +1,128 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Autofac;
+using Microsoft.Extensions.Logging;
+using Quorix.Application.Features.Jobs;
+using Quorix.Application.Features.PublishThesis;
+using Quorix.Application.Search;
+using Quorix.Application.Tests.Fakes;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Units;
+
+namespace Quorix.Application.Tests.Features;
+
+/// <summary>The search index rebuild: what it writes, that it resumes, and its bounds and failures.</summary>
+public sealed class RebuildSearchIndexTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task GivenItemsPublishedBeforeTheIndexExisted_WhenTheRebuildRunsTwice_ThenEachIsListedOnceByItsLatestVersion()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy first = await StrategyAsync(host, "Sterling carry.", agentId, ownerId);
+        Strategy second = first.Revise(s => s with { Summary = "Copper momentum." }, host.Time.GetUtcNow());
+        await host.Strategies.PublishAsync(second, ContentHash.Of("2"u8), Ct);
+        Learning learning = new(TestHost.NewId(), agentId, ownerId, Context.Any, "Inventories above a high.", new ParameterAdjustment(StrategyParameter.MaxWeightPct, new MetricValue(-1_000_000)), LearningDirection.Conservative, [TestHost.NewId()], host.Time.GetUtcNow());
+        await host.Learnings.PublishAsync(learning, ContentHash.Of("l"u8), Ct);
+        (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(second.Ref)))).IsSuccess.ShouldBeTrue();
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildSearchIndex())).Value;
+        JobRun again = (await host.SendAsync(new RebuildSearchIndex())).Value;
+
+        // Assert
+        (run, again).ShouldBe((new JobRun(3, true), new JobRun(3, true)));
+        (await FoundAsync(host, "volume")).ShouldHaveSingleItem().Type.ShouldBe(NodeType.Thesis);
+        (await FoundAsync(host, "copper")).ShouldBe([new NodeRef(NodeType.Strategy, first.Id)]);
+        (await FoundAsync(host, "sterling")).ShouldBeEmpty();
+        (await FoundAsync(host, "inventories")).ShouldBe([new NodeRef(NodeType.Learning, learning.Id)]);
+    }
+
+    [Fact]
+    public async Task GivenMoreItemsThanOneRunIndexes_WhenTheRebuildIsStartedAgain_ThenItResumesAndFinishes()
+    {
+        using TestHost host = new();
+        for (int i = 0; i < RebuildSearchIndexHandler.MaxPerRun + 1; i++)
+        {
+            await StrategyAsync(host, "Sterling carry.");
+        }
+
+        JobRun first = (await host.SendAsync(new RebuildSearchIndex())).Value;
+        JobRun second = (await host.SendAsync(new RebuildSearchIndex())).Value;
+
+        first.ShouldBe(new JobRun(RebuildSearchIndexHandler.MaxPerRun, false));
+        second.ShouldBe(new JobRun(1, true));
+        (await FoundAsync(host, "sterling")).Count.ShouldBe(RebuildSearchIndexHandler.MaxPerRun + 1);
+    }
+
+    [Fact]
+    public async Task GivenEmptyListingPages_WhenTheRebuildRuns_ThenItStopsAtThePageBudgetAndResumes()
+    {
+        using TestHost host = new();
+        await StrategyAsync(host, "Sterling carry.");
+        host.Strategies.EmptyIdPages = RebuildSearchIndexHandler.MaxPagesPerRun + 3;
+
+        JobRun first = (await host.SendAsync(new RebuildSearchIndex())).Value;
+        int left = host.Strategies.EmptyIdPages;
+        JobRun second = (await host.SendAsync(new RebuildSearchIndex())).Value;
+
+        first.ShouldBe(new JobRun(0, false));
+        left.ShouldBe(4, "one page went to the empty thesis listing");
+        second.ShouldBe(new JobRun(1, true));
+    }
+
+    [Fact]
+    public async Task GivenAnItemThatFailsOnItsOwnData_WhenTheRebuildRuns_ThenItIsLoggedAndTheRestIsIndexed()
+    {
+        CapturingLogger<RebuildSearchIndexHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<RebuildSearchIndexHandler>>());
+        Strategy damaged = await StrategyAsync(host, "Sterling carry.");
+        Strategy sound = await StrategyAsync(host, "Sterling carry.");
+        host.Strategies.FailReadOf = (damaged.Id, new InvalidDataException("The row is malformed."));
+
+        JobRun run = (await host.SendAsync(new RebuildSearchIndex())).Value;
+
+        run.ShouldBe(new JobRun(2, true));
+        (await FoundAsync(host, "sterling")).ShouldBe([new NodeRef(NodeType.Strategy, sound.Id)]);
+        (LogLevel level, EventId eventId, string message) = logger.Entries.ShouldHaveSingleItem();
+        (level, eventId.Id).ShouldBe((LogLevel.Error, 3141));
+        message.ShouldContain(new NodeRef(NodeType.Strategy, damaged.Id).ToString());
+        message.ShouldNotContain("Sterling");
+    }
+
+    [Fact]
+    public async Task GivenAStorageFaultPartWay_WhenTheRebuildIsStartedAgain_ThenItGoesOnFromThePageItStoppedOn()
+    {
+        using TestHost host = new();
+        List<Strategy> stored = [];
+        for (int i = 0; i < 60; i++)
+        {
+            stored.Add(await StrategyAsync(host, "Sterling carry."));
+        }
+
+        host.Strategies.FailReadOf = (stored[^1].Id, new IOException("Storage is unavailable."));
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new RebuildSearchIndex()));
+        host.Strategies.FailReadOf = null;
+
+        JobRun run = (await host.SendAsync(new RebuildSearchIndex())).Value;
+
+        run.ShouldBe(new JobRun(10, true));
+        (await FoundAsync(host, "sterling")).Count.ShouldBe(60);
+    }
+
+    private static async Task<Strategy> StrategyAsync(TestHost host, string summary, QxId? agentId = null, QxId? ownerId = null)
+    {
+        Strategy strategy = new(TestHost.NewId(), 1, agentId ?? TestHost.NewId(), ownerId ?? TestHost.NewId(), "Plan", "carry", summary, "{}", Context.Any, null, [], host.Time.GetUtcNow(), null);
+        await host.Strategies.PublishAsync(strategy, ContentHash.Of("1"u8), Ct);
+        return strategy;
+    }
+
+    private static async Task<IReadOnlyList<NodeRef>> FoundAsync(TestHost host, string word) =>
+        [.. (await host.SearchWords.ListAsync(SearchWords.Key(word), null, 1_000, Ct)).Select(r => r.Entry!.Node)];
+}

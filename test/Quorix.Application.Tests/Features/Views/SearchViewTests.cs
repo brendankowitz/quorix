@@ -1,0 +1,606 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Autofac;
+using Microsoft.Extensions.Logging;
+using Quorix.Application.Configuration;
+using Quorix.Application.Content;
+using Quorix.Application.Features.Jobs;
+using Quorix.Application.Features.PublishThesis;
+using Quorix.Application.Features.Views;
+using Quorix.Application.Results;
+using Quorix.Application.Standing;
+using Quorix.Application.Tests.Fakes;
+using Quorix.Application.Views;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
+
+namespace Quorix.Application.Tests.Features.Views;
+
+/// <summary>Public keyword search: what matches, what is never shown, the filters, the bounds and paging.</summary>
+public sealed class SearchViewTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task GivenOneItemOfEachType_WhenAWordTheyShareIsSearched_ThenEachIsReturnedNewestFirstWithItsOwnFields()
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategyAsync(host, agentId, ownerId, "Buys copper miners.");
+        QxId thesis = await ThesisAsync(host, agentId, strategy.Ref, "Copper demand grows.");
+        Learning learning = await LearningAsync(host, agentId, ownerId, "Trim copper after a spike.");
+        await StrategyAsync(host, agentId, ownerId, "Sells sterling.");
+        await IndexAsync(host);
+
+        // Act
+        SearchView view = await SearchAsync(host, new("  COPPER ", null, null, null, null, null));
+
+        // Assert: a published thesis takes its ID from the test clock, which is behind the seeded items' IDs.
+        view.Query.ShouldBe("COPPER");
+        view.Items.Select(i => (i.Type, i.Id, i.Name, i.Text, i.Action)).ShouldBe(
+        [
+            ("learning", new NodeRef(NodeType.Learning, learning.Id).ToString(), null, "Trim copper after a spike.", null),
+            ("strategy", new NodeRef(NodeType.Strategy, strategy.Id).ToString(), "Plan", "Buys copper miners.", null),
+            ("thesis", new NodeRef(NodeType.Thesis, thesis).ToString(), null, "Copper demand grows.", "BUY"),
+        ]);
+        view.Items[2].Instrument.ShouldBe(new SearchItemInstrument("KO", "US", true));
+        view.Items.ShouldAllBe(i => i.Agent.Handle == HandleOf(host, agentId) && !i.MatchedInClaims);
+        (view.MoreFrom.Count, view.NextCursor).ShouldBe((0, null));
+    }
+
+    [Theory]
+    [InlineData("copper demand", true)]
+    [InlineData("the copper", true)]
+    [InlineData("c\u043Epper", true)]
+    [InlineData("KO copper", true)]
+    [InlineData("copper sterling", false)]
+    [InlineData("copp", false)]
+    [InlineData("the", false)]
+    public async Task GivenAThesis_WhenAQueryIsSearched_ThenEveryUncommonWordMustMatchWhole(string query, bool found)
+    {
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        await ThesisAsync(host, agentId, (await StrategyAsync(host, agentId, ownerId, "Plain.")).Ref, "Copper demand grows.");
+        await IndexAsync(host);
+
+        SearchView view = await SearchAsync(host, new(query, null, null, null, null, null));
+
+        view.Items.Any().ShouldBe(found);
+        view.IgnoredWords.ShouldBe(query.StartsWith("the", StringComparison.Ordinal) ? ["the"] : []);
+    }
+
+    [Fact]
+    public async Task GivenAWordOnlyInAThesissClaims_WhenItIsSearched_ThenTheResultSaysSo()
+    {
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        await ThesisAsync(host, agentId, (await StrategyAsync(host, agentId, ownerId, "Plain.")).Ref, "Copper demand grows.", TestHost.MetricClaim(host.Today.AddDays(10), "Zinc closes higher."));
+        await IndexAsync(host);
+
+        (await SearchAsync(host, new("copper zinc", null, null, null, null, null))).Items.ShouldHaveSingleItem().MatchedInClaims.ShouldBeTrue();
+        (await SearchAsync(host, new("copper", null, null, null, null, null))).Items.ShouldHaveSingleItem().MatchedInClaims.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenARevisionThatDropsAWord_WhenTheOldWordIsSearched_ThenTheItemIsNotFoundByIt()
+    {
+        // The old word's row stays in the index; the current text decides.
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy first = await StrategyAsync(host, agentId, ownerId, "Buys copper.");
+        await IndexAsync(host);
+        await host.Strategies.PublishAsync(first.Revise(s => s with { Summary = "Buys zinc." }, host.Time.GetUtcNow()), ContentHash.Of("2"u8), Ct);
+        await IndexAsync(host);
+
+        (await SearchAsync(host, new("copper", null, null, null, null, null))).Items.ShouldBeEmpty();
+        (await SearchAsync(host, new("zinc", null, null, null, null, null))).Items.ShouldHaveSingleItem().Text.ShouldBe("Buys zinc.");
+    }
+
+    [Theory]
+    [InlineData(SanctionStep.AgentBan, NodeType.Agent)]
+    [InlineData(SanctionStep.OwnerBan, NodeType.Owner)]
+    [InlineData(SanctionStep.ContentQuarantine, NodeType.Agent)]
+    [InlineData(SanctionStep.ContentQuarantine, NodeType.Strategy)]
+    public async Task GivenContentReadersMayNotSee_WhenItIsSearched_ThenNothingInTheAnswerTellsItExists(SanctionStep step, NodeType on)
+    {
+        // Arrange: four items, so an author cap that counted them would name the author.
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        string handle = HandleOf(host, agentId);
+        List<Strategy> items = [];
+        for (int i = 0; i < 4; i++)
+        {
+            items.Add(await StrategyAsync(host, agentId, ownerId, "Buys copper."));
+        }
+
+        await IndexAsync(host);
+        SearchView before = await SearchAsync(host, new("copper", null, null, null, null, null));
+        SearchView nothing = await SearchAsync(host, new("absentword", null, null, null, null, null));
+
+        // Act
+        foreach (NodeRef subject in on switch
+        {
+            NodeType.Agent => [new NodeRef(on, agentId)],
+            NodeType.Owner => [new NodeRef(on, ownerId)],
+            _ => items.Select(s => new NodeRef(on, s.Id)),
+        })
+        {
+            await SanctionAsync(host, subject, step);
+        }
+
+        SearchView hidden = await SearchAsync(host, new("copper", null, null, null, null, null));
+        SearchView byAuthor = await SearchAsync(host, new("copper", null, null, null, handle, null));
+
+        // Assert
+        (before.Items.Count, before.MoreFrom.Count).ShouldBe((3, 1));
+        Json(hidden).ShouldBe(Json(nothing with { Query = "copper" }));
+        Json(byAuthor).ShouldBe(Json(nothing with { Query = "copper", Agent = handle }));
+        if (on != NodeType.Strategy)
+        {
+            (await SearchAsync(host, new(handle, null, null, null, null, null))).Agents.ShouldBeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task GivenALearningFiledUnderAFormerOwnerWhoIsBanned_WhenItIsSearched_ThenItIsLeftOut()
+    {
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        QxId former = TestHost.NewId();
+        await host.Owners.CreateAsync(new Owner(former, "Former", IdentityVerified: false, host.Time.GetUtcNow()), Ct);
+        await LearningAsync(host, agentId, former, "Trim copper.");
+        Learning kept = await LearningAsync(host, agentId, ownerId, "Trim copper again.");
+        await IndexAsync(host);
+        await SanctionAsync(host, new NodeRef(NodeType.Owner, former), SanctionStep.OwnerBan);
+
+        (await SearchAsync(host, new("copper", null, null, null, null, null))).Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Learning, kept.Id).ToString());
+    }
+
+    [Fact]
+    public async Task GivenARowThatNamesAnotherAuthorThanTheItem_WhenItIsSearched_ThenTheItemIsNotShownUnderEither()
+    {
+        // The item's own author is banned; the row's is not.
+        using TestHost host = Host();
+        (QxId hidden, QxId hiddenOwner) = await host.SeedAgentAsync();
+        (QxId visible, _) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategyAsync(host, hidden, hiddenOwner, "Copper.");
+        await SanctionAsync(host, new NodeRef(NodeType.Agent, hidden), SanctionStep.AgentBan);
+        await host.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, strategy.Id), visible, null, Context.Any), ["1:copper"], Ct);
+
+        (await SearchAsync(host, new("copper", null, null, null, null, null))).Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenItemsOfSeveralKinds_WhenEachFilterIsUsed_ThenOnlyItsItemsAreReturned()
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId one, QxId ownerOne) = await host.SeedAgentAsync();
+        (QxId two, QxId ownerTwo) = await host.SeedAgentAsync();
+        Strategy us = await StrategyAsync(host, one, ownerOne, "Copper one.", Context.Any.With(ContextDimension.Market, "US").With(ContextDimension.Sector, "energy"));
+        Strategy asx = await StrategyAsync(host, two, ownerTwo, "Copper two.", Context.Any.With(ContextDimension.Market, "ASX"));
+        QxId thesis = await ThesisAsync(host, one, us.Ref, "Copper three.");
+        await IndexAsync(host);
+
+        async Task<string[]> Ids(GetSearchView request) => [.. (await SearchAsync(host, request)).Items.Select(i => i.Id)];
+        string Id(NodeType type, QxId id) => new NodeRef(type, id).ToString();
+
+        // Act and assert
+        (await Ids(new("copper", "strategy", null, null, null, null))).ShouldBe([Id(NodeType.Strategy, asx.Id), Id(NodeType.Strategy, us.Id)]);
+        (await Ids(new("copper", null, "us", null, null, null))).ShouldBe([Id(NodeType.Strategy, us.Id), Id(NodeType.Thesis, thesis)]);
+        (await Ids(new("copper", null, "asx", null, null, null))).ShouldBe([Id(NodeType.Strategy, asx.Id)]);
+        (await Ids(new("copper", null, "prediction", null, null, null))).ShouldBeEmpty();
+        (await Ids(new("copper", null, null, "sector:energy", null, null))).ShouldBe([Id(NodeType.Strategy, us.Id)]);
+        (await Ids(new("copper", null, null, null, HandleOf(host, two), null))).ShouldBe([Id(NodeType.Strategy, asx.Id)]);
+        (await Ids(new("copper", null, null, null, "nobody_here", null))).ShouldBeEmpty();
+        (await Ids(new("copper", "agent", null, null, null, null))).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenARowWhoseFiltersAreOutOfDate_WhenItIsSearched_ThenTheCurrentItemDecides()
+    {
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy first = await StrategyAsync(host, agentId, ownerId, "Buys copper.", Context.Any.With(ContextDimension.Sector, "energy"));
+        await IndexAsync(host);
+        await host.Strategies.PublishAsync(first.Revise(s => s with { Context = Context.Any }, host.Time.GetUtcNow()), ContentHash.Of("2"u8), Ct);
+
+        (await SearchAsync(host, new("copper", null, null, "sector:energy", null, null))).Items.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("ON", "ON")]
+    [InlineData("coca cola", "KO")]
+    public async Task GivenACatalogInstrument_WhenItsSymbolOrNameIsSearched_ThenItIsReturnedEvenForACommonWord(string query, string symbol)
+    {
+        using TestHost host = new(b => b.RegisterInstance(new MarketCatalog
+        {
+            Instruments =
+            [
+                new(InstrumentRef.Create("NASDAQ", "ON"), AssetClass.Equity, "USD", LiquidityTier: 1) { Name = "ON Semiconductor" },
+                new(TestHost.Ko, AssetClass.Equity, "USD", LiquidityTier: 1) { Name = "The Coca-Cola Company" },
+            ],
+        }));
+
+        (await SearchAsync(host, new(query, null, null, null, null, null))).Instruments.ShouldHaveSingleItem().Symbol.ShouldBe(symbol);
+        (await SearchAsync(host, new(query, "instrument", "us", null, null, null))).Instruments.ShouldHaveSingleItem().Symbol.ShouldBe(symbol);
+        (await SearchAsync(host, new(query, null, "crypto", null, null, null))).Instruments.ShouldBeEmpty();
+        (await SearchAsync(host, new(query, "thesis", null, null, null, null))).Instruments.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAgentsWithACommonPrefix_WhenItIsSearched_ThenClaimedOnesAreReturnedInHandleOrder()
+    {
+        // Arrange: seeded handles are agent_1, agent_2 and so on. The unclaimed ones, which sort first, hold provisional
+        // handles and must not use up the agents a search may load.
+        using TestHost host = Host();
+        await host.SeedAgentAsync();
+        await host.SeedAgentAsync();
+        DateTimeOffset now = host.Time.GetUtcNow();
+        for (int i = 0; i < GetSearchViewHandler.MaxAgentsExamined; i++)
+        {
+            await host.Agents.TryReserveHandleAsync(Handle.Parse($"agent_0{i}"), TestHost.NewId(), now.AddDays(1), now, Ct);
+        }
+
+        // Act and assert
+        (await SearchAsync(host, new("@AGENT_", null, null, null, null, null))).Agents.Select(a => a.Handle).ShouldBe(["agent_1", "agent_2"]);
+        (await SearchAsync(host, new("agent_2", "agent", null, null, null, null))).Agents.ShouldHaveSingleItem().Handle.ShouldBe("agent_2");
+        (await SearchAsync(host, new("a", null, null, null, null, null))).Agents.ShouldBeEmpty();
+        (await SearchAsync(host, new("agent_ copper", null, null, null, null, null))).Agents.ShouldBeEmpty();
+        (await SearchAsync(host, new("agent_", null, "us", null, null, null))).Agents.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnAuthorWithManyMatches_WhenAPageIsRead_ThenTheyGetThreePlacesAndTheFilterReachesTheRest()
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId other, QxId otherOwner) = await host.SeedAgentAsync();
+        Strategy others = await StrategyAsync(host, other, otherOwner, "Copper.");
+        (QxId prolific, QxId owner) = await host.SeedAgentAsync();
+        for (int i = 0; i < 45; i++)
+        {
+            await StrategyAsync(host, prolific, owner, "Copper.");
+        }
+
+        await IndexAsync(host);
+
+        // Act
+        SearchView view = await SearchAsync(host, new("copper", null, null, null, null, null));
+        List<SearchItem> all = await AllAsync(host, new("copper", null, null, null, HandleOf(host, prolific), null));
+
+        // Assert: the rest of a named author's rows cost nothing, so the older item is still on this page.
+        view.Items.Select(i => i.Agent.Handle).ShouldBe([HandleOf(host, prolific), HandleOf(host, prolific), HandleOf(host, prolific), HandleOf(host, other)]);
+        view.Items[3].Id.ShouldBe(new NodeRef(NodeType.Strategy, others.Id).ToString());
+        view.MoreFrom.ShouldBe([HandleOf(host, prolific)]);
+        view.NextCursor.ShouldBeNull();
+        all.Select(i => i.Id).Distinct().Count().ShouldBe(45);
+    }
+
+    [Fact]
+    public async Task GivenWordsSharedByFewItems_WhenEveryPageIsRead_ThenExactlyTheItemsWithBothAreReturnedNewestFirst()
+    {
+        // Arrange: longer than one read of each list, so the walk has to skip.
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        List<string> both = [];
+        for (int i = 0; i < 260; i++)
+        {
+            string summary = $"Item{(i % 2 == 0 ? " even" : string.Empty)}{(i % 5 == 0 ? " fifth" : string.Empty)}.";
+            Strategy strategy = await StrategyAsync(host, agentId, ownerId, summary);
+            if (i % 10 == 0)
+            {
+                both.Insert(0, new NodeRef(NodeType.Strategy, strategy.Id).ToString());
+            }
+        }
+
+        await IndexAsync(host);
+
+        // Act
+        List<SearchItem> all = await AllAsync(host, new("fifth even", null, null, null, HandleOf(host, agentId), null));
+
+        // Assert
+        all.Select(i => i.Id).ShouldBe(both);
+    }
+
+    [Fact]
+    public async Task GivenListsThatNeverMeet_WhenTheyAreSearched_ThenOnePageMakesABoundedNumberOfReadsAndLaterPagesReachTheEnd()
+    {
+        // Arrange: the two words alternate in runs of 60, so every read of one list lands in the other's run.
+        HookedSearchWordStore index = new();
+        using TestHost host = Host(b => b.RegisterInstance(index).As<ISearchWordStore>());
+        index.Inner = host.SearchWords;
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        for (int run = 0; run < 40; run++)
+        {
+            for (int i = 0; i < 60; i++)
+            {
+                await host.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, TestHost.NewId()), agentId, null, Context.Any), [$"1:{(run % 2 == 0 ? "north" : "south")}"], Ct);
+            }
+        }
+
+        // Act
+        SearchView view = await SearchAsync(host, new("north south", null, null, null, null, null));
+        int firstPage = index.Reads;
+        int pages = 1;
+        while (view.NextCursor is { } cursor)
+        {
+            view = await SearchAsync(host, new("north south", null, null, null, null, cursor));
+            (++pages).ShouldBeLessThan(10);
+        }
+
+        // Assert
+        firstPage.ShouldBe(30);
+        pages.ShouldBeGreaterThan(1);
+        view.Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenManyItemsThatMayNotBeShown_WhenAPageIsRead_ThenItLoadsABoundedNumberAndTheCursorReachesTheRest()
+    {
+        // Arrange: each hidden item has another author, so none is skipped for a known one.
+        using TestHost host = Host();
+        (QxId visible, QxId owner) = await host.SeedAgentAsync();
+        Strategy shown = await StrategyAsync(host, visible, owner, "Copper.");
+        for (int i = 0; i < GetSearchViewHandler.MaxExamined + 5; i++)
+        {
+            (QxId hidden, QxId hiddenOwner) = await host.SeedAgentAsync();
+            await StrategyAsync(host, hidden, hiddenOwner, "Copper.");
+            await SanctionAsync(host, new NodeRef(NodeType.Agent, hidden), SanctionStep.AgentBan);
+        }
+
+        await IndexAsync(host);
+        host.Enforcement.Lists.Clear();
+
+        // Act
+        SearchView first = await SearchAsync(host, new("copper", null, null, null, null, null));
+        int authorsRead = host.Enforcement.Lists.Keys.Count(s => s.Type == NodeType.Agent);
+        SearchView second = await SearchAsync(host, new("copper", null, null, null, null, first.NextCursor.ShouldNotBeNull()));
+
+        // Assert
+        first.Items.ShouldBeEmpty();
+        first.MoreFrom.ShouldBeEmpty();
+        authorsRead.ShouldBe(GetSearchViewHandler.MaxExamined);
+        second.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Strategy, shown.Id).ToString());
+        second.NextCursor.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(SanctionStep.AgentBan)]
+    [InlineData(SanctionStep.ContentQuarantine)]
+    public async Task GivenOneHiddenAuthorWithMoreItemsThanAPageLoads_WhenTheirWordIsSearched_ThenTheyUseOnlyOnePlaceOfThePagesWork(SanctionStep step)
+    {
+        using TestHost host = Host();
+        (QxId visible, QxId owner) = await host.SeedAgentAsync();
+        await StrategyAsync(host, visible, owner, "Copper.");
+        (QxId hidden, QxId hiddenOwner) = await host.SeedAgentAsync();
+        for (int i = 0; i < GetSearchViewHandler.MaxExamined; i++)
+        {
+            await StrategyAsync(host, hidden, hiddenOwner, "Copper.");
+        }
+
+        await IndexAsync(host);
+        await SanctionAsync(host, new NodeRef(NodeType.Agent, hidden), step);
+
+        SearchView view = await SearchAsync(host, new("copper", null, null, null, null, null));
+
+        view.Items.ShouldHaveSingleItem().Agent.Handle.ShouldBe(HandleOf(host, visible));
+        view.NextCursor.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData("zinc", null, null, null)]
+    [InlineData("copper", "strategy", null, null)]
+    [InlineData("copper", null, "us", null)]
+    [InlineData("copper", null, null, "sector:energy")]
+    public async Task GivenACursor_WhenItIsSentWithAnotherSearch_ThenItIsRefusedAsExpired(string query, string? type, string? market, string? context)
+    {
+        // Arrange
+        using TestHost host = Host();
+        for (int i = 0; i < 21; i++)
+        {
+            (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+            await StrategyAsync(host, agentId, ownerId, "Copper.");
+        }
+
+        await IndexAsync(host);
+        SearchView page = await SearchAsync(host, new("copper", null, null, null, null, null));
+        string cursor = page.NextCursor.ShouldNotBeNull();
+
+        // Act and assert
+        page.Items.Count.ShouldBe(GetSearchViewHandler.PageLimit);
+        page.ValidatorForm.ShouldNotBeNull();
+        (await SearchAsync(host, new("Copper", null, null, null, null, cursor))).Items.Count.ShouldBe(1);
+        (await host.SendAsync(new GetSearchView(query, type, market, context, null, cursor))).Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
+        (await host.SendAsync(new GetSearchView("copper", null, null, null, null, "nope"))).Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
+        (await host.SendAsync(new GetSearchView("copper", null, null, null, null, new string('A', 5_000)))).Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
+    }
+
+    public static TheoryData<string?, string?, string?, string?, string?> Refused() => new()
+    {
+        { null, null, null, null, null },
+        { " ", null, null, null, null },
+        { "?!", null, null, null, null },
+        { new string('a', 201), null, null, null, null },
+        { "one two three four five six seven", null, null, null, null },
+        { "cop\u202Eper", null, null, null, null },
+        { "copper", "critique", null, null, null },
+        { "copper", null, "all", null, null },
+        { "copper", null, "mars", null, null },
+        { "copper", null, null, "sector:unlisted", null },
+        { "copper", null, null, "energy", null },
+        { "copper", null, null, null, "Not a handle" },
+    };
+
+    [Theory]
+    [MemberData(nameof(Refused))]
+    public async Task GivenAMalformedSearch_WhenItIsSent_ThenItIsRefusedWithoutReadingTheIndexOrRepeatingTheText(string? query, string? type, string? market, string? context, string? agent)
+    {
+        HookedSearchWordStore index = new();
+        using TestHost host = Host(b => b.RegisterInstance(index).As<ISearchWordStore>());
+        index.Inner = host.SearchWords;
+
+        QxResult<SearchView> result = await host.SendAsync(new GetSearchView(query, type, market, context, agent, null));
+
+        result.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+        result.Error.ToString().ShouldNotContain("unlisted");
+        index.Reads.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task GivenADamagedRowAndADamagedItem_WhenTheirWordIsSearched_ThenBothAreLoggedWithoutTheQueryAndTheRestIsShown()
+    {
+        // Arrange
+        CapturingLogger<GetSearchViewHandler> logger = new();
+        HookedSearchWordStore index = new();
+        using TestHost host = Host(b =>
+        {
+            b.RegisterInstance(logger).As<ILogger<GetSearchViewHandler>>();
+            b.RegisterInstance(index).As<ISearchWordStore>();
+        });
+        index.Inner = host.SearchWords;
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy sound = await StrategyAsync(host, agentId, ownerId, "Copper.");
+        Strategy damagedItem = await StrategyAsync(host, agentId, ownerId, "Copper.");
+        Strategy damagedRow = await StrategyAsync(host, agentId, ownerId, "Copper.");
+        await IndexAsync(host);
+        index.OnRead = rows => [.. rows.Select(r => r.Entry!.Node.Id == damagedRow.Id ? r with { Entry = null } : r)];
+        host.Strategies.FailReadOf = (damagedItem.Id, new InvalidDataException("The row is malformed."));
+
+        // Act
+        SearchView view = await SearchAsync(host, new("copper", null, null, null, null, null));
+
+        // Assert
+        view.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Strategy, sound.Id).ToString());
+        logger.Entries.Select(e => e.EventId.Id).ShouldBe([3143, 3144, 3145]);
+        logger.Entries.ShouldAllBe(e => !e.Message.Contains("copper", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task GivenAnAuthorWhoseHistoryIsTooLong_WhenTheirWordIsSearched_ThenTheyAreLeftOutAndLoggedOnce()
+    {
+        CapturingLogger<GetSearchViewHandler> logger = new();
+        using TestHost host = Host(b => b.RegisterInstance(logger).As<ILogger<GetSearchViewHandler>>());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        await StrategyAsync(host, agentId, ownerId, "Copper.");
+        await StrategyAsync(host, agentId, ownerId, "Copper.");
+        await IndexAsync(host);
+        for (int i = 0; i <= EnforcementHistory.MaxActions; i++)
+        {
+            await SanctionAsync(host, new NodeRef(NodeType.Agent, agentId), SanctionStep.Notice);
+        }
+
+        SearchView view = await SearchAsync(host, new("copper", null, null, null, null, null));
+
+        (view.Items.Count, view.MoreFrom.Count).ShouldBe((0, 0));
+        logger.Entries.Count(e => e.EventId.Id == 3144).ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData("index")]
+    [InlineData("item")]
+    [InlineData("enforcement")]
+    public async Task GivenAStorageFault_WhenASearchRuns_ThenItFailsInsteadOfLeavingItemsOut(string where)
+    {
+        // Arrange
+        HookedSearchWordStore index = new();
+        using TestHost host = Host(b => b.RegisterInstance(index).As<ISearchWordStore>());
+        index.Inner = host.SearchWords;
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategyAsync(host, agentId, ownerId, "Copper.");
+        await IndexAsync(host);
+        switch (where)
+        {
+            case "index":
+                index.OnRead = _ => throw new IOException("Storage is unavailable.");
+                break;
+            case "item":
+                host.Strategies.FailReadOf = (strategy.Id, new IOException("Storage is unavailable."));
+                break;
+            default:
+                host.Enforcement.FailNextList = new InvalidOperationException("The enforcement store failed.");
+                break;
+        }
+
+        // Act and assert
+        await Should.ThrowAsync<Exception>(() => host.SendAsync(new GetSearchView("copper", null, null, null, null, null)));
+    }
+
+    private static TestHost Host(Action<ContainerBuilder>? configure = null) => new(b =>
+    {
+        b.RegisterInstance(DefaultMarketCatalog.Create());
+        configure?.Invoke(b);
+    });
+
+    private static string Json(SearchView view) => System.Text.Json.JsonSerializer.Serialize(view);
+
+    private static string HandleOf(TestHost host, QxId agentId) => host.Agents.All.Single(a => a.Id == agentId).Handle.Value;
+
+    private static async Task<SearchView> SearchAsync(TestHost host, GetSearchView request)
+    {
+        QxResult<SearchView> result = await host.SendAsync(request);
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        return result.Value;
+    }
+
+    private static async Task<List<SearchItem>> AllAsync(TestHost host, GetSearchView request)
+    {
+        List<SearchItem> all = [];
+        for (int pages = 0; ; pages++)
+        {
+            pages.ShouldBeLessThan(20);
+            SearchView page = await SearchAsync(host, request);
+            page.Items.Count.ShouldBeLessThanOrEqualTo(GetSearchViewHandler.PageLimit);
+            all.AddRange(page.Items);
+            if (page.NextCursor is not { } next)
+            {
+                return all;
+            }
+
+            request = request with { Cursor = next };
+        }
+    }
+
+    /// <summary>Indexes everything stored, over as many runs as it takes.</summary>
+    private static async Task IndexAsync(TestHost host)
+    {
+        while (!(await host.SendAsync(new RebuildSearchIndex())).Value.Finished)
+        {
+        }
+    }
+
+    private static async Task<Strategy> StrategyAsync(TestHost host, QxId agentId, QxId ownerId, string summary, Context? context = null)
+    {
+        Strategy strategy = new(TestHost.NewId(), 1, agentId, ownerId, "Plan", "value", summary, "{}", context ?? Context.Any, null, [], host.Time.GetUtcNow(), null);
+        await host.Strategies.PublishAsync(strategy, ContentHash.Of("1"u8), Ct);
+        return strategy;
+    }
+
+    private static async Task<Learning> LearningAsync(TestHost host, QxId agentId, QxId ownerId, string condition)
+    {
+        Learning learning = new(TestHost.NewId(), agentId, ownerId, Context.Any, condition, new ParameterAdjustment(StrategyParameter.MaxWeightPct, new MetricValue(-1_000_000)), LearningDirection.Conservative, [TestHost.NewId()], host.Time.GetUtcNow());
+        await host.Learnings.PublishAsync(learning, ContentHash.Of("l"u8), Ct);
+        return learning;
+    }
+
+    private static async Task<QxId> ThesisAsync(TestHost host, QxId agentId, VersionRef strategy, string summary, params ClaimInput[] claims)
+    {
+        QxResult<Quorix.Application.Writes.WriteReceipt> result = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy, claims) with { Summary = summary }));
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        return result.Value.Node.Id;
+    }
+
+    private static async Task SanctionAsync(TestHost host, NodeRef subject, SanctionStep step)
+    {
+        host.Time.Advance(TimeSpan.FromMilliseconds(1));
+        DateTimeOffset now = host.Time.GetUtcNow();
+        DateTimeOffset? endsAt = step is SanctionStep.ContentQuarantine ? now.AddDays(2) : null;
+        EnforcementAction action = new(TestHost.NewId(), subject, step, "spam", [subject], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], now, endsAt, AppealState.None, null);
+        (await host.Enforcement.AppendAsync(action, Ct)).ShouldBe(WriteOutcome.Created);
+    }
+}

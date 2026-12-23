@@ -1,0 +1,97 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Application.Reads;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Search;
+
+/// <summary>
+/// Writes an item's words to the search index from its latest stored version. Safe to repeat and to run twice at once:
+/// after writing it reads the version again and goes round when a newer one landed meanwhile, so the last writer always
+/// leaves the latest version's rows. It decides nothing about visibility; a banned or quarantined item is indexed like
+/// any other and hidden when a search is read, so lifting the sanction needs no write.
+/// </summary>
+public sealed class SearchIndexer(
+    IThesisStore theses,
+    IStrategyStore strategies,
+    ILearningStore learnings,
+    ISearchWordStore index,
+    InstrumentDirectory instruments)
+{
+    /// <summary>The most versions one call writes before it gives up and leaves the item to a retry.</summary>
+    public const int MaxRounds = 3;
+
+    /// <summary>True for the node types keyword search reads from the index.</summary>
+    public static bool Indexes(NodeType type) => type is NodeType.Thesis or NodeType.Strategy or NodeType.Learning;
+
+    /// <summary>Indexes <paramref name="node"/>; false when it is not stored.</summary>
+    /// <exception cref="InvalidOperationException">New versions kept landing for <see cref="MaxRounds"/> rounds.</exception>
+    public async Task<bool> IndexAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        if (await LoadAsync(node, cancellationToken) is not { } item)
+        {
+            return false;
+        }
+
+        for (int round = 0; round < MaxRounds; round++)
+        {
+            await index.SaveAsync(item.Entry, [.. item.Document.Words.Select(SearchWords.Key)], cancellationToken);
+            if (node.Type == NodeType.Learning)
+            {
+                return true;
+            }
+
+            (SearchEntry Entry, SearchDocument Document) latest = await LoadAsync(node, cancellationToken)
+                ?? throw new InvalidOperationException($"{node} was indexed and is no longer stored.");
+            if (latest.Document.Version == item.Document.Version)
+            {
+                return true;
+            }
+
+            item = latest;
+        }
+
+        throw new InvalidOperationException($"{node} changed in each of {MaxRounds} rounds of indexing; index it again.");
+    }
+
+    private async Task<(SearchEntry Entry, SearchDocument Document)?> LoadAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        switch (node.Type)
+        {
+            case NodeType.Thesis:
+                return await theses.GetAsync(node.Id, null, cancellationToken) is { } t
+                    ? (new SearchEntry(node, t.AgentId, t.Instrument, Listed(t.Context)), SearchDocument.Of(t))
+                    : null;
+            case NodeType.Strategy:
+                return await strategies.GetAsync(node.Id, null, cancellationToken) is { } s
+                    ? (new SearchEntry(node, s.AgentId, null, Listed(s.Context)), SearchDocument.Of(s))
+                    : null;
+            case NodeType.Learning:
+                return await learnings.GetAsync(node.Id, cancellationToken) is { } l
+                    ? (new SearchEntry(node, l.AgentId, null, Listed(l.Context)), SearchDocument.Of(l))
+                    : null;
+            default:
+                throw new ArgumentException($"Nodes of type {node.Type} are not in the search index.", nameof(node));
+        }
+    }
+
+    // Only vocabulary tags can be filtered by, and an author may add up to 16 tags of their own per dimension, which
+    // would otherwise be copied into every row.
+    private Context Listed(Context context)
+    {
+        Context listed = Context.Any;
+        foreach (ContextDimension dimension in Enum.GetValues<ContextDimension>())
+        {
+            string[] tags = [.. context[dimension].Intersect(instruments.Tags(dimension), StringComparer.Ordinal)];
+            if (tags.Length > 0)
+            {
+                listed = listed.With(dimension, tags);
+            }
+        }
+
+        return listed;
+    }
+}

@@ -249,6 +249,21 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
         }
     }
 
+    public Task<IReadOnlyList<HandleHolder>> ListHandlesAsync(string prefix, int limit, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<HandleHolder>>(
+            [
+                .. _handles
+                    .Where(h => h.Key.StartsWith(prefix, StringComparison.Ordinal))
+                    .OrderBy(h => h.Key, StringComparer.Ordinal)
+                    .Take(limit)
+                    .Select(h => new HandleHolder(h.Key, h.Key == DamagedHandle ? null : h.Value.Agent, h.Value.UnclaimedUntil is not null)),
+            ]);
+        }
+    }
+
     /// <summary>Runs once before the next handle release, as another run landing between a read and the release.</summary>
     public Func<Task>? BeforeNextHandleRelease { get; set; }
 

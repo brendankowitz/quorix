@@ -596,6 +596,34 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         (await new AzureQuotaStore(fixture.Tables).TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 0, null, Ct)).AgentUsed;
 
     [Fact]
+    public async Task GivenDamagedStrategyListRows_WhenTheListIsRead_ThenTheyComeBackWithoutAnAgentAndTheRestIsListed()
+    {
+        // Arrange: a table of its own, so the damaged rows are in no other test's list.
+        StorageTables tables = new(fixture.Clients.Tables, "S" + Samples.Unique(10));
+        await tables.StrategyList.CreateIfNotExistsAsync(Ct);
+        try
+        {
+            AzureStrategyListStore store = new(tables);
+            StrategyListRow sound = new(Samples.NewId(), Samples.NewId());
+            await store.TryAddAsync(sound.StrategyId, sound.AgentId!.Value, Ct);
+            QxId[] damaged = [Samples.NewId(), Samples.NewId(), Samples.NewId()];
+            await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, AzureStrategyListStore.RowKey(damaged[0])), Ct);
+            await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, AzureStrategyListStore.RowKey(damaged[1])) { ["a"] = "not-an-id" }, Ct);
+            await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, AzureStrategyListStore.RowKey(damaged[2])) { ["a"] = 7 }, Ct);
+
+            // Act
+            List<StrategyListRow> listed = await Equivalence.ReadAllAsync(t => store.ListAsync(1, t, Ct));
+
+            // Assert
+            listed.ShouldBe([sound, .. damaged.Select(id => new StrategyListRow(id, null))], ignoreOrder: true);
+        }
+        finally
+        {
+            await tables.StrategyList.DeleteAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task GivenDamagedHandleRows_WhenHandleHoldersAreListed_ThenTheyComeBackWithoutAnAgentAndTheRestIsListed()
     {
         // Arrange: tables of its own, so the damaged rows are in no other test's scan.
@@ -649,6 +677,27 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         {
             await tables.Enforcement.DeleteAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public async Task GivenDamagedSearchRows_WhenTheirWordIsListed_ThenEachKeepsItsPlaceWithNoEntryAndTheRestAreRead()
+    {
+        AzureSearchWordStore store = new(fixture.Tables);
+        string word = "1:w" + Samples.Unique();
+        SearchEntry sound = new(new NodeRef(NodeType.Thesis, Samples.NewId()), Samples.NewId(), InstrumentRef.Create("NYSE", "KO"), Context.Any);
+        await store.SaveAsync(sound, [word], Ct);
+        string soundKey = (await store.ListAsync(word, null, 10, Ct)).ShouldHaveSingleItem().Position;
+        string NewKey() => new NodeRef(NodeType.Thesis, Samples.NewId()) is var node ? $"{StorageKeys.ReverseTime(node.Id)}:{node}" : string.Empty;
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, "0000:not-a-node") { ["a"] = sound.AgentId.ToString(), ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["a"] = 7, ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["a"] = sound.AgentId.ToString(), ["cx"] = "nonsense" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["a"] = sound.AgentId.ToString(), ["cx"] = "", ["i"] = "KO" }, Ct);
+
+        IReadOnlyList<SearchRow> rows = await store.ListAsync(word, null, 10, Ct);
+
+        rows.Count.ShouldBe(6);
+        rows.Where(r => r.Entry is not null).ShouldHaveSingleItem().ShouldBe(new SearchRow(soundKey, sound));
     }
 
     /// <summary>A log over its own container and a fake clock at 2026-06-01 14:30 UTC.</summary>
