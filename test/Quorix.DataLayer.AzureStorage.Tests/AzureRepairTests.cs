@@ -623,6 +623,34 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task GivenADamagedEnforcementRow_WhenAllActionsAreListed_ThenItComesBackWithoutAnActionAndTheRestIsListed()
+    {
+        // Arrange: tables of its own, so the damaged rows are in no other test's scan.
+        StorageTables tables = new(fixture.Clients.Tables, "E" + Samples.Unique(10));
+        await tables.Enforcement.CreateIfNotExistsAsync(Ct);
+        try
+        {
+            AzureEnforcementStore store = new(tables);
+            EnforcementAction sound = Samples.Enforcement(new NodeRef(NodeType.Agent, Samples.NewId()));
+            await store.AppendAsync(sound, Ct);
+            await tables.Enforcement.AddEntityAsync(new TableEntity("ea_missing", StorageKeys.Head), Ct);
+            await tables.Enforcement.AddEntityAsync(new TableEntity("ea_malformed", StorageKeys.Head) { ["i"] = "not-an-id" }, Ct);
+            await tables.Enforcement.AddEntityAsync(new TableEntity("ea_number", StorageKeys.Head) { ["i"] = 7 }, Ct);
+
+            // Act
+            List<StoredEnforcementAction> listed = await Equivalence.ReadAllAsync(t => store.ListAllAsync(1, t, Ct));
+
+            // Assert
+            listed.Where(row => row.Action is null).Select(row => row.Row).ShouldBe(["ea_missing", "ea_malformed", "ea_number"], ignoreOrder: true);
+            listed.Single(row => row.Action is not null).Action!.Id.ShouldBe(sound.Id);
+        }
+        finally
+        {
+            await tables.Enforcement.DeleteAsync(CancellationToken.None);
+        }
+    }
+
     /// <summary>A log over its own container and a fake clock at 2026-06-01 14:30 UTC.</summary>
     private sealed class LogScope : IAsyncDisposable
     {

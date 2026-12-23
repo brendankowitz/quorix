@@ -52,10 +52,16 @@ public sealed partial class RebuildQuarantinePointersHandler(
             do
             {
                 pages++;
-                Page<EnforcementAction> page = await enforcement.ListAllAsync(Math.Min(PageSize, MaxPerRun - examined), token, cancellationToken);
-                foreach (EnforcementAction action in page.Items)
+                Page<StoredEnforcementAction> page = await enforcement.ListAllAsync(Math.Min(PageSize, MaxPerRun - examined), token, cancellationToken);
+                foreach ((string row, EnforcementAction? action) in page.Items)
                 {
                     examined++;
+                    if (action is null)
+                    {
+                        LogActionFailed(logger, row, exception: null);
+                        continue;
+                    }
+
                     try
                     {
                         if (await TryInsertAsync(action, now, notBefore, cancellationToken))
@@ -65,7 +71,7 @@ public sealed partial class RebuildQuarantinePointersHandler(
                     }
                     catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
                     {
-                        LogActionFailed(logger, action.Id.ToString(), exception);
+                        LogActionFailed(logger, row, exception);
                     }
                 }
 
@@ -114,5 +120,5 @@ public sealed partial class RebuildQuarantinePointersHandler(
     }
 
     [LoggerMessage(EventId = 3050, Level = LogLevel.Error, Message = "Quarantine-pointer rebuild: action {Action} failed on its own data; skipped, the rebuild goes on.")]
-    private static partial void LogActionFailed(ILogger logger, string action, Exception exception);
+    private static partial void LogActionFailed(ILogger logger, string action, Exception? exception);
 }

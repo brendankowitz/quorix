@@ -102,22 +102,25 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>How many <see cref="ListAllAsync"/> calls ran.</summary>
     public int ListAllReads { get; private set; }
 
-    public Task<Page<EnforcementAction>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    /// <summary>An action whose row <see cref="ListAllAsync"/> returns as damaged.</summary>
+    public QxId? DamagedAction { get; set; }
+
+    public Task<Page<StoredEnforcementAction>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         ListAllReads++;
         if (EmptyPages > 0 && continuationToken is null or "empty")
         {
             EmptyPages--;
-            return Task.FromResult(new Page<EnforcementAction>([], EmptyPages > 0 ? "empty" : "after-empty"));
+            return Task.FromResult(new Page<StoredEnforcementAction>([], EmptyPages > 0 ? "empty" : "after-empty"));
         }
 
         string? token = continuationToken == "after-empty" ? null : continuationToken;
-        continuationToken = token;
         EnforcementAction[] matching = [.. All];
-        int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
-        EnforcementAction[] items = [.. matching.Skip(offset).Take(Math.Min(limit, ListAllPageCap))];
+        int offset = token is null ? 0 : int.Parse(token, System.Globalization.CultureInfo.InvariantCulture);
+        StoredEnforcementAction[] items = [.. matching.Skip(offset).Take(Math.Min(limit, ListAllPageCap))
+            .Select(a => new StoredEnforcementAction(new NodeRef(NodeType.EnforcementAction, a.Id).ToString(), a.Id == DamagedAction ? null : a))];
         int next = offset + items.Length;
-        return Task.FromResult(new Page<EnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
+        return Task.FromResult(new Page<StoredEnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
     }
 
     /// <summary>Newest first, paged like the real stores: the token is the offset of the next item.</summary>

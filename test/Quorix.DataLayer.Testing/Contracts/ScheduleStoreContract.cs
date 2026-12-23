@@ -168,11 +168,13 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
         await Storage.Enforcement.AppendAsync(second, Ct);
 
         // Act
-        List<EnforcementAction> listed = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListAllAsync(2, t, Ct));
+        List<StoredEnforcementAction> listed = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListAllAsync(2, t, Ct));
 
         // Assert
-        listed.Select(a => a.Id).ShouldContain(first.Id);
-        listed.Select(a => a.Id).ShouldContain(second.Id);
+        foreach (EnforcementAction appended in new[] { first, second })
+        {
+            listed.Single(row => row.Row == new NodeRef(NodeType.EnforcementAction, appended.Id).ToString()).Action.ShouldNotBeNull().Id.ShouldBe(appended.Id);
+        }
     }
 
     [Fact]
