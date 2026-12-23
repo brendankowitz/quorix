@@ -21,6 +21,11 @@ public interface IEdgeStore
     /// <summary>Edges leaving <paramref name="from"/>, optionally of one type.</summary>
     Task<Page<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// As <see cref="ListOutgoingAsync"/>, for a reader that can do without one edge, by the rule of <see cref="ListIncomingRowsAsync"/>.
+    /// </summary>
+    Task<Page<Edge?>> ListOutgoingRowsAsync(NodeRef from, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken);
+
     /// <summary>Edges arriving at <paramref name="target"/>, optionally of one type.</summary>
     Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken);
 

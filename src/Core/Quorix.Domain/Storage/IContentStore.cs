@@ -43,4 +43,11 @@ public interface IContentStore
 
     /// <summary>Retrospectives of any version of a thesis, oldest first.</summary>
     Task<Page<Retrospective>> ListRetrospectivesAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The IDs <see cref="ListRetrospectivesAsync"/> goes by, for a reader that loads each one itself. An entry that does
+    /// not hold an ID is null, and one may name a retrospective that is missing or damaged, or that reviews another
+    /// thesis: the caller checks and reports it.
+    /// </summary>
+    Task<Page<QxId?>> ListRetrospectiveIdsAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken);
 }

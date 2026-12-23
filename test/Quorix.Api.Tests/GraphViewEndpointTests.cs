@@ -51,7 +51,7 @@ public sealed class GraphViewEndpointTests
         view.Select(p => p.Key).ShouldBe(["centre", "links", "versions", "evidence"]);
         JsonObject link = view["links"]!.AsArray().ShouldHaveSingleItem()!.AsObject();
         link.Select(p => p.Key).ShouldBe(["kind", "direction", "node"]);
-        link["node"]!.AsObject().Select(p => p.Key).ShouldBe(["type", "id", "name", "text", "agent", "publishedOn"]);
+        link["node"]!.AsObject().Select(p => p.Key).ShouldBe(["type", "id", "name", "text", "agent", "publishedOn", "speculative"]);
         body.ShouldNotContain(agent.OwnerId.ToString());
         body.ShouldNotContain(agent.AgentId);
         first.Headers.CacheControl!.ToString().ShouldBe("public, no-cache");
