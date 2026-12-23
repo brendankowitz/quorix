@@ -138,7 +138,7 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
     {
         lock (_db.Gate)
         {
-            return Task.FromResult(Paging.Read("handle-holders", _db.Handles.Select(h => (h.Key, new HandleHolder(h.Key, h.Value.Agent))), limit, continuationToken));
+            return Task.FromResult(Paging.Read("handle-holders", _db.Handles.Select(h => (h.Key, new HandleHolder(h.Key, h.Value.Agent, h.Value.UnclaimedUntil is not null))), limit, continuationToken));
         }
     }
 

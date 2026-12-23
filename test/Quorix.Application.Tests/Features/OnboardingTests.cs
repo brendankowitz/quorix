@@ -80,6 +80,7 @@ public sealed class OnboardingTests
         claimed.IsSuccess.ShouldBeTrue(claimed.Error?.ToString());
         again.IsSuccess.ShouldBeTrue();
         host.Agents.All.Single().OwnerId.ShouldBe(ownerId);
+        (await ListedAsync(host)).ShouldBe([agentId]);
     }
 
     [Fact]
@@ -97,6 +98,7 @@ public sealed class OnboardingTests
         // Assert
         result.IsSuccess.ShouldBeFalse();
         host.Agents.All.Single().OwnerId.ShouldBeNull();
+        (await ListedAsync(host)).ShouldBeEmpty();
     }
 
     [Fact]
@@ -119,6 +121,7 @@ public sealed class OnboardingTests
         // Assert
         result.IsSuccess.ShouldBeFalse();
         host.Agents.All.Count(a => a.OwnerId == ownerId).ShouldBe(3);
+        (await ListedAsync(host)).ShouldBe(host.Agents.All.Where(a => a.OwnerId == ownerId).Select(a => a.Id), ignoreOrder: true);
     }
 
     [Fact]
@@ -180,6 +183,8 @@ public sealed class OnboardingTests
         (await host.SendAsync(Register("scout_one"))).IsSuccess.ShouldBeTrue();
     }
 
+    private static async Task<IReadOnlyList<QxId>> ListedAsync(TestHost host) => (await host.AgentList.ListAsync(100, null, TestContext.Current.CancellationToken)).Items;
+
     private sealed class FailingAgentList : IAgentListStore
     {
         public Task<WriteOutcome> TryAddAsync(QxId agentId, CancellationToken cancellationToken) => throw new IOException("Storage is unavailable.");
@@ -228,6 +233,7 @@ public sealed class OnboardingTests
         results.Count(r => r.IsSuccess).ShouldBe(3);
         host.Agents.All.Count(a => a.OwnerId == ownerId).ShouldBe(3);
         host.Owners.SlotsHeld(ownerId).ShouldBe(3);
+        (await ListedAsync(host)).ShouldBe(host.Agents.All.Where(a => a.OwnerId == ownerId).Select(a => a.Id), ignoreOrder: true);
     }
 
     [Fact]
@@ -308,6 +314,7 @@ public sealed class OnboardingTests
         // Assert
         results.ShouldAllBe(r => r.IsSuccess);
         host.Owners.SlotsHeld(ownerId).ShouldBe(1);
+        (await ListedAsync(host)).ShouldBe([registration.Agent.Id]);
         host.Owners.SlotRows(ownerId).ShouldBe(1);
         host.Agents.All.Single().OwnerId.ShouldBe(ownerId);
     }

@@ -5,6 +5,7 @@ using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.Jobs;
@@ -56,9 +57,14 @@ public sealed partial class RebuildAgentListHandler(
 
                     try
                     {
-                        if ((await agents.GetAsync(id, cancellationToken))?.Value.OwnerId is not null)
+                        Versioned<Agent>? agent = await agents.GetAsync(id, cancellationToken);
+                        if (agent?.Value.OwnerId is not null)
                         {
                             await list.TryAddAsync(id, cancellationToken);
+                        }
+                        else if (agent is null && !holder.Provisional)
+                        {
+                            LogHandleDamaged(logger, holder.Handle);
                         }
                     }
                     catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
@@ -85,6 +91,6 @@ public sealed partial class RebuildAgentListHandler(
     [LoggerMessage(EventId = 3073, Level = LogLevel.Error, Message = "Agents directory rebuild: agent {Agent} failed on its own data; skipped, the rebuild goes on.")]
     private static partial void LogAgentFailed(ILogger logger, string agent, Exception exception);
 
-    [LoggerMessage(EventId = 3075, Level = LogLevel.Error, Message = "Agents directory rebuild: the row of handle {Handle} names no agent that can be read; skipped, the rebuild goes on.")]
+    [LoggerMessage(EventId = 3075, Level = LogLevel.Error, Message = "Agents directory rebuild: the row of handle {Handle} names no stored agent; skipped, the rebuild goes on.")]
     private static partial void LogHandleDamaged(ILogger logger, string handle);
 }

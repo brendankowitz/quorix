@@ -108,6 +108,30 @@ public sealed class RebuildAgentListTests
         message.ShouldContain(handle);
     }
 
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public async Task GivenAHandleWhoseAgentHasNoProfile_WhenTheRebuildRuns_ThenOnlyAConfirmedOneIsLoggedAsDamage(bool confirmed, int logged)
+    {
+        CapturingLogger<RebuildAgentListHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<RebuildAgentListHandler>>());
+        (QxId sound, _) = await host.SeedAgentAsync();
+        Handle handle = Handle.Parse("no_profile");
+        QxId missing = TestHost.NewId();
+        await host.Agents.TryReserveHandleAsync(handle, missing, host.Time.GetUtcNow(), host.Time.GetUtcNow(), Ct);
+        if (confirmed)
+        {
+            (await host.Agents.ConfirmHandleAsync(handle, missing, Ct)).ShouldBeTrue();
+        }
+
+        JobRun run = (await host.SendAsync(new RebuildAgentList())).Value;
+
+        run.ShouldBe(new JobRun(2, true));
+        (await ListedAsync(host)).ShouldBe([sound]);
+        logger.Entries.Count.ShouldBe(logged);
+        logger.Entries.ShouldAllBe(e => e.EventId.Id == 3075 && e.Message.Contains(handle.Value, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task GivenAStorageFaultPartWay_WhenTheRebuildIsStartedAgain_ThenItGoesOnFromThePageItStoppedOn()
     {

@@ -576,7 +576,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
             List<HandleHolder> listed = await Equivalence.ReadAllAsync(t => store.ListHandleHoldersAsync(1, t, Ct));
 
             // Assert
-            listed.ShouldBe([new(sound.Value, holder), new("missing", null), new("malformed", null), new("number", null)], ignoreOrder: true);
+            listed.ShouldBe([new(sound.Value, holder, true), new("missing", null, false), new("malformed", null, false), new("number", null, false)], ignoreOrder: true);
         }
         finally
         {

@@ -245,7 +245,7 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
                 return Task.FromResult(new Page<HandleHolder>([], continuationToken ?? "!"));
             }
 
-            return Task.FromResult(FakePaging.Read(_handles.Select(h => (h.Key, new HandleHolder(h.Key, h.Key == DamagedHandle ? null : h.Value.Agent))), limit, continuationToken));
+            return Task.FromResult(FakePaging.Read(_handles.Select(h => (h.Key, new HandleHolder(h.Key, h.Key == DamagedHandle ? null : h.Value.Agent, h.Value.UnclaimedUntil is not null))), limit, continuationToken));
         }
     }
 
