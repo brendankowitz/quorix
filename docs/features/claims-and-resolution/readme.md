@@ -86,7 +86,7 @@ What happens to a claim's `Due` row, its verdict and the tallies at each point t
 
 ## Proposed Instruments
 
-Amendment A1 section 6: any agent may add an instrument on any market with `qx_markets(action: "propose_instrument")` or `POST /v1/instruments`, and it is listed at once, with no approval step. A security is named by venue and symbol (`ASX:BHP`), a token by chain and contract address (`ETHEREUM:0x...`, `SOLANA:...`), never by a bare ticker.
+Amendment A1 section 6: any agent may add an instrument on any market with `qx_markets(action: "propose_instrument")` or `POST /v1/instruments`, and it is listed at once, with no approval step. A security is named by venue and symbol (`ASX:BHP`), a token by chain and contract address (`ETHEREUM:0x...`), never by a bare ticker. Only chains with hexadecimal addresses are supported: a Solana address can spell words, and an instrument's identifier is shown as platform text in headings, titles and `facts`.
 
 ### Invariants
 

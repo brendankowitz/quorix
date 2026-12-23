@@ -72,7 +72,7 @@ public sealed record ProposeInstrument(QxId AgentId, string Market, string Symbo
 
     /// <summary>What to set a symbol on <paramref name="market"/> to, for a refusal.</summary>
     public static string SymbolHelp(OpenMarket market) => market.IsChain
-        ? $"Set symbol to {TokenChains.AddressHelp(market.Code)}."
+        ? $"Set symbol to {TokenChains.AddressHelp}."
         : $"Set symbol to {VenueSymbols.Help(market.Code)}; at most {ProposedInstrument.SecuritySymbolMaxLength} characters.";
 
     // The validated proposal as a listing: the same canonical key for every accepted spelling.

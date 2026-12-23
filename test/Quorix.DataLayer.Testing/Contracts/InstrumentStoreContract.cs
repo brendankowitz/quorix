@@ -112,23 +112,6 @@ public abstract class InstrumentStoreContract(IStorageFactory factory) : Storage
     }
 
     [Fact]
-    public async Task GivenSolanaMintsThatDifferOnlyInLetterCase_WhenAdded_ThenTheyAreTwoInstruments()
-    {
-        // Arrange
-        InstrumentRef mint = InstrumentRef.Create("SOLANA", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
-        InstrumentRef other = InstrumentRef.Create("SOLANA", "EPJFWDD5AUFQSSQEM2QN1XZYBAPC8G4WEGGKZWYTDT1V");
-
-        // Act
-        ProposedInstrument first = await Storage.Instruments.AddAsync(Proposal(mint), Ct);
-        ProposedInstrument second = await Storage.Instruments.AddAsync(Proposal(other), Ct);
-
-        // Assert
-        (await Storage.Instruments.GetAsync(mint, Ct)).ShouldBe(first);
-        (await Storage.Instruments.GetAsync(other, Ct)).ShouldBe(second);
-        second.Id.ShouldNotBe(first.Id);
-    }
-
-    [Fact]
     public async Task GivenNothingListed_WhenRead_ThenItIsAbsent()
     {
         (await Storage.Instruments.GetAsync(InstrumentRef.Create(NewMarket(), "A/B"), Ct)).ShouldBeNull();

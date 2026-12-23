@@ -16,7 +16,7 @@ public enum TextSlot
     EvidenceReference = 2,
 
     /// <summary>
-    /// A token's contract address, already in its chain's exact format. The format is a long run of hex or base58, so
+    /// A token's contract address, already in its chain's exact format. The format is a long run of hexadecimal digits, so
     /// the encoded-blob rules for such runs do not apply; every other rule and the secret scanner do.
     /// </summary>
     TokenAddress = 3,

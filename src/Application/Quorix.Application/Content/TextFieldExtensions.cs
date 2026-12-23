@@ -40,8 +40,7 @@ public static class TextFieldExtensions
 
     /// <summary>
     /// An instrument reference (market and symbol), skipped when absent. A token's contract address is checked as such
-    /// (<see cref="TextFieldKind.TokenAddress"/>): its format allows any 32 to 44 base58 characters on Solana, so it can
-    /// still spell out a credential.
+    /// (<see cref="TextFieldKind.TokenAddress"/>): a long run of hexadecimal digits is normal there.
     /// </summary>
     public static IEnumerable<TextField> InstrumentFields(this InstrumentRef instrument, string path = "instrument")
     {

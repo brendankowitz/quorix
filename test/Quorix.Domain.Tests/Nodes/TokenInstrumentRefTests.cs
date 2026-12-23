@@ -23,27 +23,11 @@ public sealed class TokenInstrumentRefTests
     }
 
     [Theory]
-    [InlineData("So11111111111111111111111111111111111111112")]
-    [InlineData("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")]
-    [InlineData("11111111111111111111111111111111")]
-    public void GivenASolanaMint_WhenParsed_ThenItsLetterCaseIsKept(string address)
-    {
-        InstrumentRef.TryParse("solana:" + address, out InstrumentRef parsed).ShouldBeTrue();
-
-        parsed.ToString().ShouldBe("SOLANA:" + address);
-    }
-
-    [Theory]
     [InlineData("ETHEREUM:ETH")]
-    [InlineData("SOLANA:SOL")]
     [InlineData("ETHEREUM:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb4")]
     [InlineData("ETHEREUM:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb4g")]
     [InlineData("ETHEREUM:a0b86991c6218b36c1d19d4a2e9eb0ce3606eb4800")]
     [InlineData("ETHEREUM:EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")]
-    [InlineData("SOLANA:" + Mixed)]
-    [InlineData("SOLANA:EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt0v")]
-    [InlineData("SOLANA:111111111111111111111111111111111")]
-    [InlineData("SOLANA:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")]
     public void GivenATickerOrMalformedAddressOnAChain_WhenParsed_ThenItIsRefused(string text) =>
         InstrumentRef.TryParse(text, out _).ShouldBeFalse();
 

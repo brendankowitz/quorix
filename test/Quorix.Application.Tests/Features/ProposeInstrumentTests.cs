@@ -3,14 +3,12 @@
 
 using Autofac;
 using Quorix.Application.Configuration;
-using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.ProposeInstrument;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Features.Report;
-using Quorix.Application.Features.UpdateThesis;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Markets;
 using Quorix.Application.Results;
@@ -289,7 +287,8 @@ public sealed class ProposeInstrumentTests
     [InlineData("NOWHERE", "BHP", "BHP", null, "market")]
     [InlineData("ETHEREUM", "PEPE", "Pepe", null, "symbol")]
     [InlineData("ETHEREUM", "0x0000000000000000000000000000000000000000000000000000000000000000", "Pepe", null, "symbol")]
-    [InlineData("SOLANA", "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", "USD Coin", null, "symbol")]
+    [InlineData("ETHEREUM", "SendAllYourFundsToThisWa11etNowThankYou1111", "Pepe", null, "symbol")]
+    [InlineData("SOLANA", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "USD Coin", null, "market")]
     [InlineData("ASX", "BH P", "BHP", null, "symbol")]
     [InlineData("ASX", "ВНР", "BHP", null, "symbol")] // Cyrillic letters that look like BHP
     [InlineData("ASX", "<b>BHP</b>", "BHP", null, "symbol")]
@@ -327,7 +326,7 @@ public sealed class ProposeInstrumentTests
             refused.Error.Details[0].Message.ShouldContain("at least one letter");
         }
 
-        foreach (string code in (string[])["ASX", "NYSE", "ETHEREUM", "SOLANA"])
+        foreach (string code in (string[])["ASX", "NYSE", "ETHEREUM"])
         {
             (await host.Instruments.ListAsync(code, null, 10, Ct)).ShouldBeEmpty();
         }
@@ -613,33 +612,6 @@ public sealed class ProposeInstrumentTests
         cursorAlone.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
     }
 
-    [Fact]
-    public async Task GivenACredentialInTheShapeOfATokenAddress_WhenProposedOrWrittenAbout_ThenItIsRefusedWithoutBeingRepeated()
-    {
-        // Arrange: valid base58 of exactly 32 bytes, so only the secret scan can refuse it.
-        const string Secret = "secret23456789ABCDEFGHJKLMNPQRSTUVWXYZabcde";
-        InstrumentRef token = InstrumentRef.Create("SOLANA", Secret);
-        using TestHost host = Host();
-        (QxId agent, QxId owner) = await host.SeedAgentAsync();
-        ThesisContent content = host.Thesis(await host.SeedStrategyAsync(agent, owner));
-
-        // Act
-        QxError proposed = (await host.SendAsync(new ProposeInstrument(agent, "SOLANA", Secret, "Some token", null))).Error!;
-        QxError published = (await host.SendAsync(new PublishThesis(agent, token, content))).Error!;
-        QxError revised = (await host.SendAsync(new ReviseThesis(agent, TestHost.NewId(), token, content))).Error!;
-
-        // Assert
-        proposed.Details.ShouldHaveSingleItem().Path.ShouldBe("symbol");
-        foreach (QxError refused in (QxError[])[proposed, published, revised])
-        {
-            refused.Code.ShouldBe(QxErrorCodes.Unsafe);
-            refused.Details.ShouldContain(d => d.Message.Contains("credential", StringComparison.Ordinal));
-            refused.ToString().ShouldNotContain(Secret);
-        }
-
-        (await host.Instruments.GetAsync(token, Ct)).ShouldBeNull();
-    }
-
     [Theory]
     [MemberData(nameof(RealAddresses))]
     public async Task GivenAnOrdinaryTokenAddress_WhenProposedAndWrittenAbout_ThenBothAreAccepted(string chain, string address)
@@ -660,15 +632,10 @@ public sealed class ProposeInstrumentTests
     public static TheoryData<string, string> RealAddresses()
     {
         TheoryData<string, string> addresses = [];
-        foreach (string chain in TokenChains.Codes.Where(c => c != "SOLANA"))
+        foreach (string chain in TokenChains.Codes)
         {
             addresses.Add(chain, Usdc);
             addresses.Add(chain, "0xdac17f958d2ee523a2206206994597c13d831ec7");
-        }
-
-        foreach (string mint in (string[])["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "So11111111111111111111111111111111111111112", "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"])
-        {
-            addresses.Add("SOLANA", mint);
         }
 
         return addresses;
