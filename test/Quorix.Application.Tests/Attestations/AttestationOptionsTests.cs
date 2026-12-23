@@ -38,13 +38,20 @@ public sealed class AttestationOptionsTests
     }
 
     [Theory]
-    [InlineData("Verification:Attest:MinTier", "Probation")]
-    [InlineData("Verification:Attest:MinTier", "everyone")]
-    [InlineData("Verification:Attest:WindowDays", "0")]
-    [InlineData("Verification:Attest:WindowDays", "-1")]
-    [InlineData("Verification:Tolerance:PricePct", "1")]
-    [InlineData("Verification:Tolerance:FundamentalsMinPerShare", "-0.01")]
-    [InlineData("Verification:Accuracy:MinScoredForDisplay", "ten")]
-    public void GivenASettingThatMakesNoSense_WhenRead_ThenTheHostFailsToStart(string key, string value) =>
-        Should.Throw<Exception>(() => AttestationOptions.Read(k => k == key ? value : null)).ShouldBeAssignableTo<SystemException>();
+    [InlineData("Verification:Attest:MinTier", "Probation", typeof(ArgumentOutOfRangeException))]
+    [InlineData("Verification:Attest:MinTier", "everyone", typeof(FormatException))]
+    [InlineData("Verification:Attest:WindowDays", "0", typeof(ArgumentOutOfRangeException))]
+    [InlineData("Verification:Attest:WindowDays", "-1", typeof(FormatException))]
+    [InlineData("Verification:Attest:WindowDays", "99999999999", typeof(OverflowException))]
+    [InlineData("Verification:Tolerance:PricePct", "1", typeof(ArgumentOutOfRangeException))]
+    [InlineData("Verification:Tolerance:FundamentalsPct", "x", typeof(FormatException))]
+    [InlineData("Verification:Tolerance:FundamentalsMinUnits", "x", typeof(FormatException))]
+    [InlineData("Verification:Tolerance:FundamentalsMinPerShare", "-0.01", typeof(FormatException))]
+    [InlineData("Verification:Accuracy:MinScoredForDisplay", "ten", typeof(FormatException))]
+    public void GivenASettingThatMakesNoSense_WhenRead_ThenTheHostFailsToStartAndTheErrorNamesTheKey(string key, string value, Type expected)
+    {
+        Exception refused = Should.Throw(() => AttestationOptions.Read(k => k == key ? value : null), expected);
+
+        refused.Message.ShouldStartWith(key);
+    }
 }

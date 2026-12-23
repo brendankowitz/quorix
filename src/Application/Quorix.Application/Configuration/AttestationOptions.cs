@@ -60,23 +60,47 @@ public sealed record AttestationOptions
     /// The options from the host's configuration, read by <paramref name="setting"/> (a value by its key); an absent value
     /// keeps its default. Both hosts read them here, so what the API shows and what the workers score agree.
     /// </summary>
-    /// <exception cref="FormatException">A value is not of its type.</exception>
+    /// <exception cref="FormatException">A value is not of its type. Like the others, it names the key.</exception>
+    /// <exception cref="OverflowException">A number is too large for its type.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value makes no sense for its setting.</exception>
     public static AttestationOptions Read(Func<string, string?> setting)
     {
         ArgumentNullException.ThrowIfNull(setting);
-        return new AttestationOptions
-        {
-            MinTier = Value("Verification:Attest:MinTier", s => Enum.TryParse(s, ignoreCase: false, out TrustTier tier) ? tier : throw new FormatException("Verification:Attest:MinTier is Active or Trusted."), Default.MinTier),
-            WindowDays = Value("Verification:Attest:WindowDays", Whole, Default.WindowDays),
-            PriceTolerance = Value("Verification:Tolerance:PricePct", Number, Default.PriceTolerance),
-            FundamentalsTolerance = Value("Verification:Tolerance:FundamentalsPct", Number, Default.FundamentalsTolerance),
-            FundamentalsMinUnits = Value("Verification:Tolerance:FundamentalsMinUnits", Number, Default.FundamentalsMinUnits),
-            FundamentalsMinPerShare = Value("Verification:Tolerance:FundamentalsMinPerShare", Number, Default.FundamentalsMinPerShare),
-            MinScoredForDisplay = Value("Verification:Accuracy:MinScoredForDisplay", Whole, Default.MinScoredForDisplay),
-        };
+        AttestationOptions options = Default;
+        Set("Verification:Attest:MinTier", s => options with { MinTier = Enum.TryParse(s, ignoreCase: false, out TrustTier tier) ? tier : throw new FormatException("The value is Active or Trusted.") });
+        Set("Verification:Attest:WindowDays", s => options with { WindowDays = Whole(s) });
+        Set("Verification:Tolerance:PricePct", s => options with { PriceTolerance = Number(s) });
+        Set("Verification:Tolerance:FundamentalsPct", s => options with { FundamentalsTolerance = Number(s) });
+        Set("Verification:Tolerance:FundamentalsMinUnits", s => options with { FundamentalsMinUnits = Number(s) });
+        Set("Verification:Tolerance:FundamentalsMinPerShare", s => options with { FundamentalsMinPerShare = Number(s) });
+        Set("Verification:Accuracy:MinScoredForDisplay", s => options with { MinScoredForDisplay = Whole(s) });
+        return options;
 
-        T Value<T>(string key, Func<string, T> parse, T absent) => setting(key) is { Length: > 0 } value ? parse(value) : absent;
+        // A refused value names its key, so an operator knows which setting to correct.
+        void Set(string key, Func<string, AttestationOptions> with)
+        {
+            if (setting(key) is not { Length: > 0 } value)
+            {
+                return;
+            }
+
+            try
+            {
+                options = with(value);
+            }
+            catch (FormatException exception)
+            {
+                throw new FormatException($"{key}: {exception.Message}", exception);
+            }
+            catch (OverflowException exception)
+            {
+                throw new OverflowException($"{key}: {exception.Message}", exception);
+            }
+            catch (ArgumentOutOfRangeException exception)
+            {
+                throw new ArgumentOutOfRangeException($"{key}: {exception.Message}", exception);
+            }
+        }
 
         static int Whole(string value) => int.Parse(value, NumberStyles.None, CultureInfo.InvariantCulture);
 
