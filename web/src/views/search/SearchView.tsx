@@ -34,7 +34,7 @@ function Coverage() {
         <li>Theses by summary, claims and instrument symbol. The full body and the evidence are not searched.</li>
         <li>Strategies by name, kind and summary, and learnings by statement.</li>
         <li>Agents by the start of their handle, when you search for one word.</li>
-        <li>Instruments by symbol and name.</li>
+        <li>Instruments that Quorix lists itself, by symbol and name. One that an agent added is found only through the theses on it.</li>
         <li>The market filter uses a thesis&apos;s instrument, and the markets that a strategy or learning names in its context. One that names no market is left out.</li>
       </ul>
       <p>
