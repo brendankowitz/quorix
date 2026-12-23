@@ -26,9 +26,13 @@ public sealed class NodeReader(
     /// <summary>The node when it exists and readers may see it; null when absent or hidden, alike.</summary>
     public Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, CancellationToken cancellationToken) => GetVisibleAsync(node, null, cancellationToken);
 
-    /// <summary>One version of a thesis or strategy, or the latest when <paramref name="version"/> is null; other types have no versions.</summary>
-    public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, int? version, CancellationToken cancellationToken) =>
-        await GetAsync(node, version, cancellationToken) is { } snapshot && await AuthorAsync(snapshot, cancellationToken) is not null ? snapshot : null;
+    /// <summary>
+    /// One version of a thesis or strategy, or the latest when <paramref name="version"/> is null; other types have no
+    /// versions. A public page that follows links reads <paramref name="bounded"/> (<see cref="IThesisStore.GetBoundedAsync"/>).
+    /// A write never does: it must be able to name a thesis however long it is.
+    /// </summary>
+    public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, int? version, CancellationToken cancellationToken, bool bounded = false) =>
+        await GetAsync(node, version, bounded, cancellationToken) is { } snapshot && await AuthorAsync(snapshot, cancellationToken) is not null ? snapshot : null;
 
     /// <summary>
     /// The author to show with a node, or null while the node reads as absent. A removed instrument listing reads as
@@ -60,11 +64,13 @@ public sealed class NodeReader(
         await visibility.AuthorAsync(authorId, cancellationToken) is not null;
 
     /// <summary>The node, or null when absent or of a type that is not stored on its own (claims, evidence).</summary>
-    public Task<NodeSnapshot?> GetAsync(NodeRef node, CancellationToken cancellationToken) => GetAsync(node, null, cancellationToken);
+    public Task<NodeSnapshot?> GetAsync(NodeRef node, CancellationToken cancellationToken, bool bounded = false) => GetAsync(node, null, bounded, cancellationToken);
 
-    private async Task<NodeSnapshot?> GetAsync(NodeRef node, int? version, CancellationToken cancellationToken) => node.Type switch
+    private async Task<NodeSnapshot?> GetAsync(NodeRef node, int? version, bool bounded, CancellationToken cancellationToken) => node.Type switch
     {
-        NodeType.Thesis => await theses.GetAsync(node.Id, version, cancellationToken) is { } t ? new NodeSnapshot(node, t.AgentId, t.OwnerId, t) : null,
+        NodeType.Thesis => await (bounded ? theses.GetBoundedAsync(node.Id, version, cancellationToken) : theses.GetAsync(node.Id, version, cancellationToken)) is { } t
+            ? new NodeSnapshot(node, t.AgentId, t.OwnerId, t)
+            : null,
         NodeType.Strategy => await strategies.GetAsync(node.Id, version, cancellationToken) is { } s ? new NodeSnapshot(node, s.AgentId, s.OwnerId, s) : null,
         NodeType.Critique => await content.GetCritiqueAsync(node.Id, cancellationToken) is { } c ? new NodeSnapshot(node, c.AgentId, c.OwnerId, c) : null,
         NodeType.Retrospective => await content.GetRetrospectiveAsync(node.Id, cancellationToken) is { } r ? new NodeSnapshot(node, r.AgentId, r.OwnerId, r) : null,
