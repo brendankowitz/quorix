@@ -651,6 +651,29 @@ public sealed class SearchViewTests
         view.Items.ShouldHaveSingleItem().Instrument.ShouldBe(new SearchItemInstrument("NZX:FPH", null, HasPage: true));
     }
 
+    [Theory]
+    [InlineData("00700")]
+    [InlineData("0700")]
+    [InlineData("700")]
+    public async Task GivenACodeWithZerosInFront_WhenItIsSearchedInAnySpellingItsMarketAccepts_ThenItsThesisIsFoundByItsSymbol(string query)
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        InstrumentRef listed = InstrumentRef.Create("HKEX", "700");
+        await host.Instruments.AddAsync(new ProposedInstrument(TestHost.NewId(), listed, AssetClass.Equity, "HKD", "Tencent", agentId, ownerId, host.Time.GetUtcNow()), Ct);
+        await OnAsync(host, agentId, ownerId, listed);
+        await IndexAsync(host);
+
+        // Act
+        SearchView view = await SearchAsync(host, new(query, null, null, null, null, null));
+
+        // Assert
+        SearchItem item = view.Items.ShouldHaveSingleItem();
+        item.Instrument!.Symbol.ShouldBe("HKEX:00700");
+        item.MatchedInClaims.ShouldBeFalse();
+    }
+
     [Fact]
     public async Task GivenAThesisOnAToken_WhenTheCryptoMarketIsSearched_ThenItIsFound()
     {
