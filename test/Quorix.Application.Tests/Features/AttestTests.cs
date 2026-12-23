@@ -1758,6 +1758,27 @@ public sealed class AttestTests
     }
 
     [Fact]
+    public async Task GivenAnOfficialVerdictThatIsLost_WhenItsScoringWalkRuns_ThenTheScoresStayOwedUntilItIsBack()
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        s.Host.Theses.LostResolution = s.Claim.Id;
+
+        // Act
+        await s.Host.DrainVisibilityAsync();
+        bool owed = await s.Host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct) is not null;
+        s.Host.Theses.LostResolution = null;
+        await s.SweepAsync();
+
+        // Assert
+        owed.ShouldBeTrue();
+        (await s.Host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldBeNull();
+        (await s.Host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
+    }
+
+    [Fact]
     public async Task GivenAVerdictThatDoesNotRead_WhenScoredOrRebuilt_ThenOnlyItsClaimIsLeftOut()
     {
         // Arrange: two decided claims with a report each on version 1, and a decided claim on version 2.

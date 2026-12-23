@@ -129,8 +129,8 @@ public sealed partial class AttestationLedger(
     /// Scores a page of the claim's attesters against its official verdict. Returns the number read, the next page's token,
     /// and whether every one is settled: an attester whose own score fails, or whose history does not read, is logged and does
     /// not stop the others, but is still owed its score. So is one whose report names a thesis version that does not hold the
-    /// claim, and a page on which no report gives the claim is not settled. Nothing is scored, and no page follows, while the
-    /// claim has no official verdict.
+    /// claim, and a page on which no report gives the claim is not settled. While the claim has no
+    /// official verdict nothing is scored, no page follows, and it is not settled.
     /// </summary>
     public async Task<(int Read, string? Next, bool Settled)> ScoreAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
@@ -156,7 +156,9 @@ public sealed partial class AttestationLedger(
         ClaimResolution? verdict = await theses.GetResolutionAsync(version.Ref, claimId, cancellationToken);
         if (verdict is null || !IsOfficial(verdict))
         {
-            return (0, null, true);
+            // A walk is marked only once the verdict is stored, so it was lost: the scores stay owed until it is back.
+            LogVerdictMissing(logger, claimId);
+            return (0, null, false);
         }
 
         foreach (AttestationRecord record in records)
@@ -302,6 +304,9 @@ public sealed partial class AttestationLedger(
 
     [LoggerMessage(EventId = 3091, Level = LogLevel.Warning, Message = "Claim {ClaimId} is closed to attestations, but the walk that scores them could not be queued; the outbox sweep queues it again.")]
     private static partial void LogScoringNotQueued(ILogger logger, QxId claimId, Exception exception);
+
+    [LoggerMessage(EventId = 3100, Level = LogLevel.Error, Message = "Claim {ClaimId} has attestations to score but no official verdict is stored, so none is scored. The walk stays owed and runs again: put the verdict's row back.")]
+    private static partial void LogVerdictMissing(ILogger logger, QxId claimId);
 
     [LoggerMessage(EventId = 3092, Level = LogLevel.Error, Message = "The attestation of agent {AgentId} to claim {ClaimId} could not be scored ({Error}); the other attesters are. The walk stays owed and runs again; if this repeats, run the aggregates rebuild.")]
     private static partial void LogNotScored(ILogger logger, QxId claimId, QxId agentId, string error);
