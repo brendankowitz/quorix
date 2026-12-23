@@ -815,6 +815,149 @@ public sealed class AttestTests
 
     [Theory]
     [InlineData(0)]
+    [InlineData(27)]
+    public async Task GivenOneAttesterWhoseScoreFails_WhenTheClaimIsScored_ThenTheOthersAreScoredAndTheWalkStaysOwed(int failing)
+    {
+        // Arrange: two pages of attesters; the failing one is on the first or the last.
+        CapturingLogger<AttestationLedger> logger = new();
+        FailingAccuracyStore accuracy = new();
+        TestHost host = new(b =>
+        {
+            b.RegisterInstance(logger).As<ILogger<AttestationLedger>>();
+            b.RegisterInstance(accuracy).As<IAttestationAccuracyStore>();
+        });
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        List<QxId> agents = await AttestersAsync(s, 28);
+        accuracy.Agent = agents[failing];
+
+        // Act
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        int steps = await host.DrainVisibilityAsync();
+        List<QxId> unscored = await UnscoredAsync();
+        PendingVisibility? owed = await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct);
+        accuracy.Agent = null;
+        await s.SweepAsync();
+
+        // Assert
+        steps.ShouldBeLessThan(10, "a failing score does not repeat the walk by itself");
+        unscored.ShouldBe([agents[failing]]);
+        owed.ShouldNotBeNull("the walk could not score everyone");
+        string logged = logger.Entries.Single(e => e.EventId.Id == 3092).Message;
+        logged.ShouldContain(s.Claim.Id.ToString());
+        logged.ShouldContain(agents[failing].ToString());
+        logged.ShouldContain(nameof(InvalidDataException));
+        logged.ShouldNotContain("Private text");
+        (await UnscoredAsync()).ShouldBeEmpty();
+        (await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldBeNull("the sweep ran the walk again and it settled");
+
+        async Task<List<QxId>> UnscoredAsync()
+        {
+            List<QxId> none = [];
+            foreach (QxId agent in agents)
+            {
+                if ((await accuracy.GetAsync(agent, Ct)).Scored == 0)
+                {
+                    none.Add(agent);
+                }
+            }
+
+            return none;
+        }
+    }
+
+    [Fact]
+    public async Task GivenAStorageFaultDuringScoring_WhenTheClaimIsScored_ThenTheStepFailsAndIsRetried()
+    {
+        // Arrange
+        FailingAccuracyStore accuracy = new() { Failure = new HttpRequestException("Storage is down.") };
+        TestHost host = new(b => b.RegisterInstance(accuracy).As<IAttestationAccuracyStore>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        (accuracy.Agent, _) = await s.AttesterAsync();
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+
+        // Act and assert
+        await Should.ThrowAsync<HttpRequestException>(() => host.DrainVisibilityAsync());
+        (await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task GivenOneAttesterWhoseScoreFails_WhenTheRebuildRuns_ThenTheOthersAreScoredAndTheThesisIsNotSettled()
+    {
+        // Arrange: the scores were lost, and the first attester's still fail.
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        FailingAccuracyStore accuracy = new();
+        TestHost host = new(b =>
+        {
+            b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>();
+            b.RegisterInstance(accuracy).As<IAttestationAccuracyStore>();
+            b.RegisterInstance(new RebuildLimits(3, 500, 1_000));
+        });
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        List<QxId> agents = await AttestersAsync(s, 7);
+        accuracy.Agent = agents[0];
+        await host.Theses.TryRecordResolutionAsync(s.Resolution(Verdict.Supported, 71.25m), Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        bool finished = false;
+        for (int run = 0; run < 50 && !finished; run++)
+        {
+            finished = (await host.SendAsync(new RebuildAggregates())).Value.Finished;
+        }
+
+        // Assert
+        finished.ShouldBeTrue();
+        foreach (QxId agent in agents)
+        {
+            (await accuracy.GetAsync(agent, Ct)).Scored.ShouldBe(agent == agents[0] ? 0 : 1);
+        }
+
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(7, 0, 7, true));
+        logger.Entries.Last(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled");
+    }
+
+    [Fact]
+    public async Task GivenAClaimThatKeepsChanging_WhenTheAgentsReportsAreDecided_ThenTheOthersAreDecidedAndTheWalkStaysOwed()
+    {
+        // Arrange
+        TestHost host = new();
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: [TestHost.MetricClaim(host.Today.AddDays(10)), TestHost.MetricClaim(host.Today.AddDays(10))]);
+        QxId other = s.Thesis.Claims[1].Id;
+        (QxId agent, _) = await s.AttesterAsync();
+        host.Time.Advance(TimeSpan.FromSeconds(1));
+        (await host.SendAsync(new Attest(agent, other, AttestAction.Attest, s.Confirming()))).IsSuccess.ShouldBeTrue();
+        host.Attestations.Undecidable = other;
+        EnforcementAction ban = await host.ApplySanctionAsync(Ban(NodeType.Agent, agent));
+        VisibilityCause cause = new(new NodeRef(NodeType.Agent, agent), ban.Id);
+
+        // Act
+        await host.DrainVisibilityAsync();
+        AttestationCounts decided = await s.CountsAsync();
+        PendingVisibility? owed = await host.VisibilityOutbox.GetAsync(cause.Subject, cause, Ct);
+        host.Attestations.Undecidable = null;
+        await s.SweepAsync();
+
+        // Assert
+        decided.Confirm.ShouldBe(0);
+        owed.ShouldNotBeNull();
+        (await host.Attestations.GetCountsAsync(other, Ct)).Confirm.ShouldBe(0);
+        (await host.VisibilityOutbox.GetAsync(cause.Subject, cause, Ct)).ShouldBeNull();
+    }
+
+    // Agents that attested to the claim, in the order in which a page lists them.
+    private static async Task<List<QxId>> AttestersAsync(AttestationScenario s, int count)
+    {
+        List<QxId> agents = [];
+        for (int i = 0; i < count; i++)
+        {
+            agents.Add((await s.AttesterAsync()).Agent);
+        }
+
+        return [.. agents.Order()];
+    }
+
+    [Theory]
+    [InlineData(0)]
     [InlineData(29)]
     public async Task GivenADamagedClaimAmongManyAttested_WhenTheAgentIsBanned_ThenTheOthersAreDecidedAndTheWalkStaysOwedUntilTheRebuild(int damaged)
     {

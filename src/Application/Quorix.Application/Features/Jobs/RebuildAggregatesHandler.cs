@@ -343,8 +343,8 @@ public sealed partial class RebuildAggregatesHandler(
                 }
                 else
                 {
-                    (read, string? token) = await attestations.RebuildAsync(claim, verdict, at.Step == AttestersStep, limit, at.Inner, cancellationToken);
-                    at = token is null ? nextClaim : at with { Inner = token };
+                    (read, string? token, bool settled) = await attestations.RebuildAsync(claim, verdict, at.Step == AttestersStep, limit, at.Inner, cancellationToken);
+                    at = (token is null ? nextClaim : at with { Inner = token }) with { Bad = at.Bad || !settled };
                 }
             }
             catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))

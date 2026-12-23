@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Quorix.Application.Attestations;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Learnings;
+using Quorix.Application.Features.Jobs;
 using Quorix.Application.Results;
 using Quorix.Application.Visibility;
 using Quorix.Domain.Identifiers;
@@ -76,8 +77,11 @@ public sealed partial class RecomputeVisibilityHandler(
     // Starts an agent step's token once it has left the theses for the attestations; no thesis listing token holds it.
     private const string AttestationsToken = "attestations:";
 
-    // The same once the walk passed over a damaged claim, so its last step does not settle the mark.
+    // The same once the walk passed over a claim it could not decide, so its last step does not settle the mark.
     private const string UnsettledToken = "attestations-unsettled:";
+
+    // Starts a claim step's token once the walk passed over an attester it could not score, for the same reason.
+    private const string UnscoredToken = "unscored:";
 
     public async Task<QxResult<VisibilityStep>> HandleAsync(RecomputeVisibility request, CancellationToken cancellationToken)
     {
@@ -154,6 +158,11 @@ public sealed partial class RecomputeVisibilityHandler(
                 LogClaimDamaged(logger, claimId, work.Mark.Subject.Id, exception);
                 unsettled = true;
             }
+            catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+            {
+                LogNotDecided(logger, claimId, work.Mark.Subject.Id, exception.GetType().Name);
+                unsettled = true;
+            }
         }
 
         int examined = thesesDone + page.Items.Count;
@@ -164,8 +173,15 @@ public sealed partial class RecomputeVisibilityHandler(
 
     private async Task<VisibilityStep> ClaimStepAsync(VisibilityWork work, CancellationToken cancellationToken)
     {
-        (int read, string? next) = await ledger.ScoreAsync(work.Mark.Subject.Id, AttestationPageSize, work.ContinuationToken, cancellationToken);
-        return await FinishAsync(work, next, read, 0, cancellationToken);
+        bool unscored = work.ContinuationToken?.StartsWith(UnscoredToken, StringComparison.Ordinal) == true;
+        string? token = unscored ? work.ContinuationToken![UnscoredToken.Length..] : work.ContinuationToken;
+        (int read, string? next, bool settled) = await ledger.ScoreAsync(work.Mark.Subject.Id, AttestationPageSize, token, cancellationToken);
+        unscored |= !settled;
+
+        // The last step leaves the mark of a walk that passed someone over to the outbox sweep, which walks again later.
+        return next is null && unscored
+            ? new VisibilityStep(read, 0, false)
+            : await FinishAsync(work, next is not null && unscored ? UnscoredToken + next : next, read, 0, cancellationToken);
     }
 
     private async Task<VisibilityStep> ThesisStepAsync(VisibilityWork work, CancellationToken cancellationToken)
@@ -235,6 +251,9 @@ public sealed partial class RecomputeVisibilityHandler(
 
     [LoggerMessage(EventId = 3090, Level = LogLevel.Error, Message = "Visibility walk: the attestation rows of claim {ClaimId} are damaged, so the report of agent {AgentId} was not decided; the walk goes on and stays owed. Run the aggregates rebuild.")]
     private static partial void LogClaimDamaged(ILogger logger, QxId claimId, QxId agentId, Exception exception);
+
+    [LoggerMessage(EventId = 3094, Level = LogLevel.Error, Message = "Visibility walk: whether the report of agent {AgentId} on claim {ClaimId} counts could not be decided ({Error}); the walk goes on and stays owed.")]
+    private static partial void LogNotDecided(ILogger logger, QxId claimId, QxId agentId, string error);
 
     private static string EvidenceToken(EdgeType type, string? storeToken) =>
         ((int)type).ToString(CultureInfo.InvariantCulture) + ":" + storeToken;
