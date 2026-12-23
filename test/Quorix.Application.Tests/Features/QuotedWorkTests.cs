@@ -362,6 +362,63 @@ public sealed class QuotedWorkTests
         (host.Content.CritiqueReads - before).ShouldBe(reasons.Count, "each is read once");
     }
 
+    [Theory]
+    [InlineData("damaged", false)]
+    [InlineData("damaged", true)]
+    [InlineData("missing", false)]
+    [InlineData("missing", true)]
+    public async Task GivenRepliesToOneCritiqueThatCannotBeRead_WhenTheyAreReasons_ThenItIsReadAndCountedOnce(string why, bool itselfAReasonFirst)
+    {
+        // Arrange: eight replies to it and eleven healthy reasons, which fill the limit of 20 only if it counts once.
+        using TestHost host = Host();
+        Thread thread = await ThreadAsync(host);
+        NodeRef broken = why == "missing" ? new NodeRef(NodeType.Critique, TestHost.NewId()) : thread.Parent;
+        List<NodeRef> replies = [];
+        for (int i = 0; i < 8; i++)
+        {
+            replies.Add(await StrategySeeds.CritiqueAsync(host, thread.Replier, thread.Thesis, Quote, broken.Id));
+        }
+
+        List<NodeRef> healthy = [];
+        for (int i = 0; i < GetStrategyViewHandler.MaxReasons - 9; i++)
+        {
+            healthy.Add(await StrategySeeds.CritiqueAsync(host, thread.Critic, thread.Thesis));
+        }
+
+        NodeRef[] reasons = itselfAReasonFirst ? [broken, .. replies, .. healthy] : [.. replies, broken, .. healthy];
+        Strategy strategy = await StrategySeeds.StrategyAsync(host, thread.Author, "Naming", null, null, reasons);
+        host.Content.DamagedCritique = why == "damaged" ? broken.Id : null;
+        int before = host.Content.CritiqueReads;
+
+        // Act
+        StrategyVersion version = await ReasonsAsync(host, strategy);
+
+        // Assert
+        version.Reasons.Select(r => r.Id).ShouldBe(healthy.Select(r => r.ToString()));
+        version.ReasonsLimited.ShouldBeTrue();
+        (host.Content.CritiqueReads - before).ShouldBe(reasons.Length, "each is read once");
+    }
+
+    [Fact]
+    public async Task GivenAStorageFault_WhenACritiqueIsReadAgain_ThenItFailedTheFirstTimeAndIsNotRemembered()
+    {
+        // Arrange
+        using TestHost host = Host();
+        Thread thread = await ThreadAsync(host);
+        Strategy strategy = await StrategySeeds.StrategyAsync(host, thread.Author, "Naming", null, null, thread.Reply);
+        using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        CritiqueTargets targets = scope.Resolve<CritiqueTargets>();
+        host.Content.FaultOnCritique = thread.Parent.Id;
+
+        // Act and assert
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new GetStrategyView(StrategySeeds.Node(strategy).ToString())));
+        await Should.ThrowAsync<IOException>(() => targets.GetAsync(thread.Parent.Id, TestContext.Current.CancellationToken));
+        targets.IsLookedUp(thread.Parent.Id).ShouldBeFalse();
+
+        host.Content.FaultOnCritique = null;
+        (await targets.GetAsync(thread.Parent.Id, TestContext.Current.CancellationToken)).Id.ShouldBe(thread.Parent.Id);
+    }
+
     [Fact]
     public async Task GivenACritiqueWhoseStoredRowCannotBeRead_WhenTheThesisIsRead_ThenItAndItsRepliesAreLeftOutAndLogged()
     {

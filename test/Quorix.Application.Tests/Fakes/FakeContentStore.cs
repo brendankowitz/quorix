@@ -101,9 +101,17 @@ internal sealed class FakeContentStore : IContentStore
     /// <summary>While set, this critique's row does not read, as a malformed one would not.</summary>
     public QxId? DamagedCritique { get; set; }
 
+    /// <summary>While set, storage is away whenever this critique is read by its ID.</summary>
+    public QxId? FaultOnCritique { get; set; }
+
     public Task<Critique?> GetCritiqueAsync(QxId critiqueId, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _critiqueReads);
+        if (FaultOnCritique == critiqueId)
+        {
+            throw new IOException("Storage is away.");
+        }
+
         if (DamagedCritique == critiqueId)
         {
             throw new InvalidDataException("A stored critique does not read.");

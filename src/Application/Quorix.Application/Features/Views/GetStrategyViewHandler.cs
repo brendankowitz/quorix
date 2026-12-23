@@ -30,7 +30,6 @@ public sealed partial class GetStrategyViewHandler(
     PublicStrategies strategies,
     IStrategyStore strategyStore,
     ILearningStore learnings,
-    IContentStore content,
     IThesisStore theses,
     IEdgeStore edges,
     NodeReader reader,
@@ -144,7 +143,7 @@ public sealed partial class GetStrategyViewHandler(
             {
                 if (!looked.TryGetValue(named, out Reason reason))
                 {
-                    reason = IsKnown(named) || MayReadReason() ? await ReasonAsync(named, cancellationToken) : Reason.LeftOut;
+                    reason = IsLookedUp(named) || MayReadReason() ? await ReasonAsync(named, cancellationToken) : Reason.LeftOut;
                     looked.Add(named, reason);
                 }
 
@@ -193,8 +192,7 @@ public sealed partial class GetStrategyViewHandler(
 
     private async Task<Reason> CritiqueReasonAsync(NodeRef named, CancellationToken cancellationToken)
     {
-        Critique critique = critiqueTargets.Known(named.Id) ?? await content.GetCritiqueAsync(named.Id, cancellationToken) ?? throw new InvalidDataException("The critique is missing.");
-        critiqueTargets.Know([critique]);
+        Critique critique = await critiqueTargets.GetAsync(named.Id, cancellationToken);
         if (!MayRead(critique.AgentId))
         {
             return Reason.LeftOut;
@@ -394,8 +392,8 @@ public sealed partial class GetStrategyViewHandler(
         return (read, page.ContinuationToken is not null || read.Count < page.Items.Count);
     }
 
-    // A critique already read as the one another reason answers has been counted.
-    private bool IsKnown(NodeRef named) => named.Type == NodeType.Critique && critiqueTargets.Known(named.Id) is not null;
+    // A critique already looked up as the one another reason answers has been counted, also when it could not be read.
+    private bool IsLookedUp(NodeRef named) => named.Type == NodeType.Critique && critiqueTargets.IsLookedUp(named.Id);
 
     // Counts one reason, or one critique a reason answers, against the page's limit.
     private bool MayReadReason() => _reasonsRead++ < MaxReasons;

@@ -44,6 +44,7 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
     public const int MaxParentReads = 50;
 
     private readonly Dictionary<QxId, Critique> _read = [];
+    private readonly HashSet<QxId> _unreadable = [];
     private int _parentReads;
 
     /// <summary>Critiques the caller has read, so looking for the parents of their replies does not read them again.</summary>
@@ -56,8 +57,37 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
         }
     }
 
-    /// <summary>The critique when this request has read it already, as the parent of another one too; null when it has not.</summary>
-    public Critique? Known(QxId critiqueId) => _read.GetValueOrDefault(critiqueId);
+    /// <summary>True when this request has looked the critique up already, as the parent of another one too, so <see cref="GetAsync"/> reads nothing.</summary>
+    public bool IsLookedUp(QxId critiqueId) => _read.ContainsKey(critiqueId) || _unreadable.Contains(critiqueId);
+
+    /// <summary>
+    /// The critique, read once a request. One that is missing or damaged fails as damaged data, and fails again
+    /// without a read when it is asked for again. A storage fault is not remembered.
+    /// </summary>
+    public async Task<Critique> GetAsync(QxId critiqueId, CancellationToken cancellationToken)
+    {
+        if (_read.TryGetValue(critiqueId, out Critique? known))
+        {
+            return known;
+        }
+
+        if (_unreadable.Contains(critiqueId))
+        {
+            throw new InvalidDataException("The critique was missing or damaged when this request read it.");
+        }
+
+        try
+        {
+            Critique critique = await content.GetCritiqueAsync(critiqueId, cancellationToken) ?? throw new InvalidDataException("The critique is missing.");
+            _read[critiqueId] = critique;
+            return critique;
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            _unreadable.Add(critiqueId);
+            throw;
+        }
+    }
 
     /// <summary>
     /// The rule for a reply from every critique above it, because each can quote the one it answers; shown when it is
@@ -77,7 +107,7 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
                 return CritiqueTarget.Withheld;
             }
 
-            if (!_read.TryGetValue(id, out Critique? parent))
+            if (!IsLookedUp(id))
             {
                 if (mayRead?.Invoke() == false)
                 {
@@ -88,11 +118,9 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
                 {
                     return CritiqueTarget.Withheld;
                 }
-
-                parent = await content.GetCritiqueAsync(id, cancellationToken) ?? throw new InvalidDataException("The critique a reply answers is missing.");
-                _read[id] = parent;
             }
 
+            Critique parent = await GetAsync(id, cancellationToken);
             if (mayReadAuthor?.Invoke(parent.AgentId) == false)
             {
                 return null;
