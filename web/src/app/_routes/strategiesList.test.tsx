@@ -5,6 +5,7 @@ const getStrategies = vi.hoisted(() => vi.fn());
 const loadStrategies = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api", async (original) => ({ ...(await original<object>()), getQuorixApi: () => ({ getStrategies }) }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/api/loaders", () => ({ loadStrategies }));
 vi.mock("next/navigation", () => ({ usePathname: () => "/strategies" }));
 

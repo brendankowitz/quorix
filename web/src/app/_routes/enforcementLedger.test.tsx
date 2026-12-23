@@ -7,6 +7,7 @@ const loadEnforcement = vi.hoisted(() => vi.fn());
 const api = vi.hoisted(() => ({ mode: "live" }));
 
 vi.mock("@/lib/api", async (original) => ({ ...(await original<object>()), getQuorixApi: () => ({ mode: api.mode, getEnforcement }) }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/api/loaders", () => ({ loadEnforcement }));
 vi.mock("next/navigation", () => ({ usePathname: () => "/enforcement-ledger" }));
 

@@ -1,13 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import type { QuorixApi } from "./client";
 import { QuorixApiError } from "./errors";
-import { createListPageLoader, MAX_LIST_PAGES_PER_MINUTE } from "./listPageLoader";
+import { createListPageLoader, MAX_LIST_PAGES_PER_MINUTE, MAX_LIST_PAGES_PER_VISITOR } from "./listPageLoader";
+
+vi.mock("next/headers", () => ({ headers: vi.fn() }));
 
 function setUp(mode: QuorixApi["mode"] = "live") {
   const clock = { now: 1_000_000 };
   const read = (list: string) => vi.fn(async (...of: unknown[]) => ({ list, of }));
   const calls = { getAgents: read("agents"), getEnforcement: read("enforcement"), getLearnings: read("learnings"), getStrategies: read("strategies") };
-  return { clock, calls, api: { mode, ...calls } as unknown as QuorixApi, load: createListPageLoader(() => clock.now) };
+  const visitor: { key: string | undefined } = { key: undefined };
+  return { clock, calls, visitor, api: { mode, ...calls } as unknown as QuorixApi, load: createListPageLoader(async () => visitor.key, () => clock.now) };
 }
 
 describe("createListPageLoader", () => {
@@ -28,6 +31,38 @@ describe("createListPageLoader", () => {
 
     clock.now += 60_000;
     await expect(load.enforcement(api, "over")).resolves.toEqual({ list: "enforcement", of: ["over"] });
+  });
+
+  it("gives one visitor a share, and leaves the others served when it is used up", async () => {
+    const { clock, calls, api, visitor, load } = setUp();
+    visitor.key = "one";
+    await load.agents(api, "c0");
+    await load.enforcement(api, "c0");
+    for (let i = 2; i < MAX_LIST_PAGES_PER_VISITOR; i++) {
+      await load.agents(api, `c${i}`);
+    }
+    await expect(load.strategies(api, "over")).rejects.toMatchObject({ name: "QuorixApiError", status: 429 });
+    expect(calls.getStrategies).not.toHaveBeenCalled();
+    // What is in memory costs no share.
+    await expect(load.agents(api, "c0")).resolves.toEqual({ list: "agents", of: ["c0"] });
+
+    visitor.key = "two";
+    await expect(load.strategies(api, "over")).resolves.toEqual({ list: "strategies", of: ["over"] });
+
+    visitor.key = "one";
+    clock.now += 60_000;
+    await expect(load.strategies(api, "later")).resolves.toEqual({ list: "strategies", of: ["later"] });
+  });
+
+  it("keeps the budget of all visitors together as the ceiling", async () => {
+    const { calls, api, visitor, load } = setUp();
+    for (let i = 0; i < MAX_LIST_PAGES_PER_MINUTE; i++) {
+      visitor.key = `visitor${i}`;
+      await load.agents(api, `c${i}`);
+    }
+    visitor.key = "another";
+    await expect(load.agents(api, "over")).rejects.toMatchObject({ status: 429 });
+    expect(calls.getAgents).toHaveBeenCalledTimes(MAX_LIST_PAGES_PER_MINUTE);
   });
 
   it("answers a repeated page from memory for ten seconds, also when the budget is used up", async () => {
