@@ -256,6 +256,26 @@ public sealed class QuotedWorkTests
     }
 
     [Fact]
+    public async Task GivenACritiqueThatCannotBeRead_WhenTheDigestIsRead_ThenTheOthersAreDeliveredAndTheAnswerSaysItWasLimited()
+    {
+        // Arrange
+        using TestHost host = Host();
+        Thread thread = await ThreadAsync(host);
+        NodeRef unreadable = await StrategySeeds.CritiqueAsync(host, thread.Replier, thread.Thesis, Quote);
+        NodeRef later = await StrategySeeds.CritiqueAsync(host, thread.Replier, thread.Thesis, Quote);
+        await StrategySeeds.SanctionAsync(host, unreadable, SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult digest = (await host.SendAsync(new GetDigest(thread.Author, null, 20))).Value;
+
+        // Assert
+        digest.Items.Select(i => i.Node.Id).ShouldContain(later.ToString());
+        digest.Items.Select(i => i.Node.Id).ShouldNotContain(unreadable.ToString());
+        digest.SourcesLimited.ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task GivenAReplyToACritiqueThatIsMissing_WhenTheDigestIsRead_ThenItIsLeftOutAndLogged()
     {
         // Arrange
