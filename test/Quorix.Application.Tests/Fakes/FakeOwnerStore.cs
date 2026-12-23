@@ -132,8 +132,25 @@ internal sealed class FakeOwnerStore : IOwnerStore
         }
     }
 
-    public Task<ConditionalWriteResult> UpdateAsync(Owner owner, VersionToken expected, CancellationToken cancellationToken) =>
-        throw new NotSupportedException();
+    public Task<ConditionalWriteResult> UpdateAsync(Owner owner, VersionToken expected, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (!_owners.TryGetValue(owner.Id, out Versioned<Owner>? existing))
+            {
+                return Task.FromResult(ConditionalWriteResult.NotFound);
+            }
+
+            if (existing.Version != expected)
+            {
+                return Task.FromResult(ConditionalWriteResult.PreconditionFailed);
+            }
+
+            VersionToken next = VersionCounter.Next();
+            _owners[owner.Id] = new Versioned<Owner>(owner, next);
+            return Task.FromResult(ConditionalWriteResult.Updated(next));
+        }
+    }
 
     public Task<Page<QxId>> ListAgentsAsync(QxId ownerId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
