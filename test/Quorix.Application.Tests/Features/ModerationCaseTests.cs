@@ -451,6 +451,78 @@ public sealed class ModerationCaseTests
         await Should.ThrowAsync<OperationCanceledException>(cancellation);
     }
 
+    [Theory]
+    [InlineData("author row missing")]
+    [InlineData("author row damaged")]
+    [InlineData("another report damaged")]
+    [InlineData("latest version damaged")]
+    [InlineData("latest version lost")]
+    public async Task GivenACaseThatDoesNotReadWhoseEarlierVersionIsTheModerators_WhenItIsReadOrDecided_ThenItIsTheirOwnAndNotUnreadable(string damage)
+    {
+        // Arrange: 30 versions; version 5 was filed under the moderator's account and a healthy report names it.
+        CapturingLogger<ListReportCasesHandler> logger = new();
+        using TestHost host = Host(logger);
+        World world = await World.CreateAsync(host);
+        await VersionsAsync(world, own: 5);
+        QxId caseId = await AttachAsync(world, 5);
+        QxId second = await AttachAsync(world, 30);
+        switch (damage)
+        {
+            case "author row missing":
+                host.Agents.LostAgent = world.Author;
+                break;
+            case "author row damaged":
+                host.Agents.FailReadOf = (world.Author, new InvalidDataException("cannot be read."));
+                break;
+            case "another report damaged":
+                host.Reports.Damaged.Add(second);
+                break;
+            case "latest version damaged":
+                host.Theses.FailReadingHead = id => id == world.Thesis.Id;
+                break;
+            default:
+                host.Theses.HeadLost = id => id == world.Thesis.Id;
+                break;
+        }
+
+        // Act
+        ReportCasePage own = (await host.SendAsync(new ListReportCases(world.Moderator, 20, null))).Value;
+        QxResult<ReportDecision> decided = await host.SendAsync(Decide(world, caseId, ReportOutcome.Dismissed, 2));
+        int logged = logger.Entries.Count;
+        ReportCasePage others = (await host.SendAsync(new ListReportCases(TestHost.NewId(), 20, null))).Value;
+
+        // Assert
+        (own.Cases.Count, own.Unreadable, logged).ShouldBe((0, 0, 0));
+        decided.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+        (others.Cases.Count, others.Unreadable).ShouldBe((0, 1), "anyone else is told that a case does not read");
+    }
+
+    [Fact]
+    public async Task GivenADecisionOnTheModeratorsOwnVersionRecordedInBetween_WhenTheirsArrives_ThenTheyDoNotFinishIt()
+    {
+        // Arrange: version 5 of 30, which nothing names, is the moderator's; another moderator judges it at the same moment.
+        HookedCaseStore store = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)] });
+            b.RegisterInstance(store).As<IReportCaseStore>();
+        });
+        store.Inner = host.ReportCases;
+        World world = await World.CreateAsync(host);
+        await VersionsAsync(world, own: 5);
+        QxId caseId = await AttachAsync(world, 30);
+        ReportDecision first = new(caseId, world.Thesis, ReportOutcome.Dismissed, null, TestHost.NewId(), host.Time.GetUtcNow(), TestHost.RulesVersion, null, null, null) { Revision = 1, Version = 5 };
+        store.OnDecide = () => host.ReportCases.DecideAsync(first, Ct);
+
+        // Act
+        QxResult<ReportDecision> decided = await host.SendAsync(Decide(world, caseId, ReportOutcome.Dismissed, 1));
+
+        // Assert
+        decided.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+        (await host.ReportCases.GetDecisionAsync(world.Thesis, caseId, Ct)).ShouldBe(first);
+        (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldNotBeNull("another moderator finishes it");
+    }
+
     // ---- E: the cursor ----
 
     [Fact]
@@ -733,6 +805,25 @@ public sealed class ModerationCaseTests
         {
             (await host.Enforcement.AppendAsync(template with { Id = TestHost.NewId() }, Ct)).ShouldBe(WriteOutcome.Created);
         }
+    }
+
+    // Thirty versions of the world's thesis, one of them filed under the moderator's account.
+    private static async Task VersionsAsync(World world, int own)
+    {
+        Thesis first = (await world.Host.Theses.GetAsync(world.Thesis.Id, 1, Ct))!;
+        for (int version = 2; version <= 30; version++)
+        {
+            Thesis next = first with { Version = version, OwnerId = version == own ? world.Moderator : first.OwnerId };
+            (await world.Host.Theses.PublishAsync(next, ContentHash.Of(System.Text.Encoding.UTF8.GetBytes($"v{version}")), Ct)).ShouldBe(WriteOutcome.Created);
+        }
+    }
+
+    private static async Task<QxId> AttachAsync(World world, int version)
+    {
+        ContentReport report = new(TestHost.NewId(), world.Thesis, world.Reporter, TestHost.NewId(), ReportReason.Spam, null, world.Host.Time.GetUtcNow()) { TargetVersion = version };
+        await world.Host.ReportCases.AttachAsync(report.Target, report.Id, report.FiledAt, Ct);
+        await world.Host.Reports.AddAsync(report, Ct);
+        return report.Id;
     }
 
     private static async Task ReportAsync(TestHost host, QxId reporter, NodeRef target, string? note)

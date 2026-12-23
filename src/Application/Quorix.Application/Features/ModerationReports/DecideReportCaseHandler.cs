@@ -90,6 +90,14 @@ public sealed class DecideReportCaseHandler(
             }
 
             recorded = await cases.DecideAsync(proposed.Value, cancellationToken);
+
+            // Another moderator's decision was recorded first and judged another version: whose that one is, is checked too.
+            if (recorded.Version is { } judged
+                && judged != request.Version
+                && (await reader.ReadAsync(request.ModeratorId, request.Target, null, judged, cancellationToken)).Access == CaseAccess.Own)
+            {
+                return Missing();
+            }
         }
 
         // A decision that is already recorded is finished by anyone but the content's owner, whatever can be read now: its effects
