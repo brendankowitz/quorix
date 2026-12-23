@@ -76,8 +76,9 @@ internal static class TallyColumns
                 new Probability(entity.GetInt32("p") ?? throw new InvalidDataException("A contribution row has no probability.")),
                 entity.GetInt32("w") ?? throw new InvalidDataException("A contribution row has no weight."));
         }
-        catch (ArgumentException exception)
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
         {
+            // A column of another type than expected is an InvalidOperationException.
             throw new InvalidDataException($"Contribution row {entity.PartitionKey}/{entity.RowKey} is malformed.", exception);
         }
     }
