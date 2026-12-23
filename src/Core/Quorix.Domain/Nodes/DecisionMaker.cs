@@ -8,4 +8,7 @@ public enum DecisionMaker
 {
     Automated = 1,
     Human = 2,
+
+    /// <summary>The platform operator, who alone gives and takes the trusted verifier role.</summary>
+    Operator = 3,
 }

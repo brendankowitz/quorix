@@ -174,6 +174,8 @@ public sealed class AzuriteFixture : IAsyncLifetime, IStorageFactory
             LearningEvidence = new AzureLearningEvidenceStore(Tables),
             Attestations = new AzureAttestationStore(Tables),
             AttestationAccuracy = new AzureAttestationAccuracyStore(Tables),
+            Verifiers = new AzureVerifierStore(Tables),
+            VerifierRecords = new AzureVerifierRecordStore(Tables),
             Maintenance = new AzureMaintenanceStore(Tables),
             Accepted = accepted,
             Visibility = visibility,

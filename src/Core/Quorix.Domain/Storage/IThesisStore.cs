@@ -171,7 +171,10 @@ public interface IThesisStore
 
     /// <summary>
     /// Records a final verdict for a claim. Insert-if-absent: returns true when recorded now, false
-    /// when the claim already has a verdict (which is kept). Pending verdicts are not recorded.
+    /// when the claim already has one (which is kept). Pending verdicts are not recorded. A verdict of trusted verifiers
+    /// (<see cref="VerificationLevel.Verified"/>) is kept apart from the official one: each is recorded once, in either
+    /// order, and every read returns the official one when there is one. Only an official verdict on a kill criterion
+    /// makes a retrospective owed, because an obligation cannot be taken back if an official result later disagrees.
     /// </summary>
     /// <exception cref="ArgumentException">The verdict is <see cref="Verdict.Pending"/>.</exception>
     Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken);

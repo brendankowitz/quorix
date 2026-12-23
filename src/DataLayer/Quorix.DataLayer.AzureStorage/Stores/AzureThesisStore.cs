@@ -293,7 +293,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
                 resolution.Thesis);
 
         // Repeated on replays (recorded == false) so a crash before the projection write is healed.
-        if (kept.Verdict == Verdict.Supported)
+        if (kept.Verdict == Verdict.Supported && kept.Verification.Level != VerificationLevel.Verified)
         {
             await ProjectKillAsync(kept, cancellationToken);
         }
@@ -305,15 +305,24 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
     {
         List<TableEntity> rows = await _tables.Theses.QueryPrefixAsync(
             StorageKeys.ObjectPartition(thesis.Id),
-            StorageKeys.VersionRow(thesis.Version) + ":verdict:",
+            StorageKeys.VerdictPrefix(thesis.Version),
             cancellationToken);
-        return [.. rows.Select(r => ThesisEntities.ToResolution(r, thesis))];
+        return [.. Effective(rows.Select(r => ThesisEntities.ToResolution(r, thesis)), static r => r)];
     }
 
-    public async Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken) =>
-        await _tables.Theses.GetAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.VerdictRow(thesis.Version, claimId), cancellationToken) is { } row
-            ? ThesisEntities.ToResolution(row, thesis)
-            : null;
+    // One verdict per claim: the official one when both it and the verifiers' are stored.
+    private static IEnumerable<T> Effective<T>(IEnumerable<T> verdicts, Func<T, ClaimResolution> resolution) =>
+        verdicts.GroupBy(v => (resolution(v).Thesis.Version, resolution(v).ClaimId))
+            .Select(g => g.MaxBy(v => resolution(v).Verification.Level)!);
+
+    // The official verdict before the verifiers', as Effective picks.
+    public async Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken)
+    {
+        string partition = StorageKeys.ObjectPartition(thesis.Id);
+        TableEntity? row = await _tables.Theses.GetAsync(partition, StorageKeys.VerdictRow(thesis.Version, claimId), cancellationToken)
+            ?? await _tables.Theses.GetAsync(partition, StorageKeys.VerifiedVerdictRow(thesis.Version, claimId), cancellationToken);
+        return row is null ? null : ThesisEntities.ToResolution(row, thesis);
+    }
 
     public async Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken)
     {
@@ -348,7 +357,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             }
         }
 
-        return [.. found.OrderBy(r => r.Item.Thesis.Version)];
+        return [.. Effective(found, static l => l.Item).OrderBy(r => r.Item.Thesis.Version)];
     }
 
     private async Task<Page<Listed<Thesis>>> ListLatestAsync(TableClient table, string partitionKey, int limit, string? continuationToken, CancellationToken cancellationToken)

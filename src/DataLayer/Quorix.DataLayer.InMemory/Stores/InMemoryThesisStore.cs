@@ -305,6 +305,11 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
         lock (_db.Gate)
         {
+            if (resolution.Verification.Level == VerificationLevel.Verified)
+            {
+                return Task.FromResult(_db.VerifiedResolutions.TryAdd((resolution.Thesis, resolution.ClaimId), new Listed<ClaimResolution>(resolution, _db.Clock.GetUtcNow())));
+            }
+
             DateTimeOffset? before = Earliest(resolution.Thesis);
             bool recorded = _db.Resolutions.TryAdd((resolution.Thesis, resolution.ClaimId), resolution);
             _db.ResolutionListedAt.TryAdd((resolution.Thesis, resolution.ClaimId), _db.Clock.GetUtcNow());
@@ -341,9 +346,9 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
     {
         lock (_db.Gate)
         {
-            return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. _db.Resolutions
-                .Where(r => r.Key.Thesis == thesis)
-                .Select(r => r.Value)
+            return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. Verdicts()
+                .Select(r => r.Item)
+                .Where(r => r.Thesis == thesis)
                 .OrderBy(r => r.ClaimId)]);
         }
     }
@@ -355,13 +360,19 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
     {
         lock (_db.Gate)
         {
-            return Task.FromResult<IReadOnlyList<Listed<ClaimResolution>>>([.. _db.Resolutions
-                .Where(r => r.Key.Thesis.Id == thesisId && r.Key.Thesis.Version >= fromVersion)
-                .OrderBy(r => r.Value.Thesis.Version)
-                .ThenBy(r => r.Value.ClaimId)
-                .Select(r => new Listed<ClaimResolution>(r.Value, _db.ResolutionListedAt[r.Key]))]);
+            return Task.FromResult<IReadOnlyList<Listed<ClaimResolution>>>([.. Verdicts()
+                .Where(r => r.Item.Thesis.Id == thesisId && r.Item.Thesis.Version >= fromVersion)
+                .OrderBy(r => r.Item.Thesis.Version)
+                .ThenBy(r => r.Item.ClaimId)]);
         }
     }
+
+    // One verdict per claim, the official one when both it and the verifiers' are stored. Under the gate.
+    private IEnumerable<Listed<ClaimResolution>> Verdicts() =>
+        _db.Resolutions.Select(r => new Listed<ClaimResolution>(r.Value, _db.ResolutionListedAt[r.Key]))
+            .Concat(_db.VerifiedResolutions.Values)
+            .GroupBy(r => (r.Item.Thesis, r.Item.ClaimId))
+            .Select(g => g.MaxBy(r => r.Item.Verification.Level)!);
 
     // Insert-if-absent, as the Azure store's history row, and only while the version owes nothing yet:
     // called under the gate.

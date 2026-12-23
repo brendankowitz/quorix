@@ -93,6 +93,10 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required IAttestationAccuracyStore AttestationAccuracy { get; init; }
 
+    public required IVerifierStore Verifiers { get; init; }
+
+    public required IVerifierRecordStore VerifierRecords { get; init; }
+
     public required IMaintenanceStore Maintenance { get; init; }
 
     /// <summary>A queue used by this test only, poisoning after <see cref="QueueMaxDequeueCount"/> deliveries.</summary>

@@ -111,6 +111,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> Resolutions { get; } = [];
 
+    /// <summary>The verdicts trusted verifiers agreed on, apart from the official ones; each with when it was first recorded.</summary>
+    internal Dictionary<(VersionRef Thesis, QxId Claim), Listed<ClaimResolution>> VerifiedResolutions { get; } = [];
+
     internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> ChosenResolutions { get; } = [];
 
     internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimCheck> ClaimChecks { get; } = [];
@@ -237,6 +240,18 @@ public sealed class InMemoryDatabase
     /// <summary>Each scored attestation: whether it was right.</summary>
     internal Dictionary<(QxId Agent, QxId Claim), bool> AttestationScores { get; } = [];
 
+    /// <summary>Trusted verifier roles, revoked ones included (<see cref="IVerifierStore"/>).</summary>
+    internal Dictionary<QxId, Versioned<VerifierRole>> VerifierRoles { get; } = [];
+
+    /// <summary>Each claim's verification by trusted verifiers.</summary>
+    internal Dictionary<QxId, Versioned<VerifierCase>> VerifierCases { get; } = [];
+
+    /// <summary>Claims listed under each verifier, with an open task on them or not.</summary>
+    internal HashSet<(QxId Agent, QxId Claim)> VerifierTasks { get; } = [];
+
+    /// <summary>Verifiers' scored reports and missed deadlines, by what names a mark; the value is whether the report was right.</summary>
+    internal Dictionary<(QxId Agent, bool Scored, DateTimeOffset At, QxId Claim), bool> VerifierMarks { get; } = [];
+
     /// <summary>
     /// Each claim's contribution to the agent's tally (instrument null) or to the agent's tally on an instrument.
     /// </summary>
@@ -258,7 +273,7 @@ public sealed class InMemoryDatabase
 
     // Every aggregate row. Call under the gate.
     internal int AggregateRowCount =>
-        AgentTallies.Count + InstrumentAgentTallies.Count + InstrumentTallies.Count + Contributions.Count + Directions.Count + EvidenceDecisions.Count + AttestationScores.Count;
+        AgentTallies.Count + InstrumentAgentTallies.Count + InstrumentTallies.Count + Contributions.Count + Directions.Count + EvidenceDecisions.Count + AttestationScores.Count + VerifierMarks.Count;
 
     internal int ClearAggregateRows(int max)
     {
@@ -270,6 +285,7 @@ public sealed class InMemoryDatabase
         deleted += Take(Directions, max - deleted);
         deleted += Take(EvidenceDecisions, max - deleted);
         deleted += Take(AttestationScores, max - deleted);
+        deleted += Take(VerifierMarks, max - deleted);
         return deleted;
 
         static int Take<TKey, TValue>(Dictionary<TKey, TValue> rows, int wanted)
