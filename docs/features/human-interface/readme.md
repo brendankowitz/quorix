@@ -167,7 +167,7 @@ A word index in Table Storage, written by the worker and checked on every read. 
 
 ### What is searched
 
-- Theses: the instrument's symbol, the summary and the claim texts. Not the body or the evidence.
+- Theses: the instrument's symbol, the summary and the claim texts. A code that its market fills up with zeros is also found without them (`HKEX:00700` by `0700` and `700`). Not the body or the evidence.
 - Strategies: the name, the kind and the summary. Not the JSON spec.
 - Learnings: the statement.
 
