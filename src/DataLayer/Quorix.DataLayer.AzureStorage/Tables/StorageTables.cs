@@ -43,6 +43,8 @@ public sealed class StorageTables
 
     public TableClient LearningList => Get(TableNames.LearningList);
 
+    public TableClient AgentList => Get(TableNames.AgentList);
+
     public TableClient Content => Get(TableNames.Content);
 
     public TableClient ByInstrument => Get(TableNames.ByInstrument);
