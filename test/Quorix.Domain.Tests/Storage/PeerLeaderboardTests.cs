@@ -34,6 +34,10 @@ public sealed class PeerLeaderboardTests
             DateTimeOffset.UnixEpoch, withClaims, eligible, [.. Enumerable.Repeat(Entry, entries)], [.. Enumerable.Repeat(new AgentClaimCount(new QxId(1), 30), mostClaims)]));
 
     [Fact]
+    public void GivenANegativeClaimCount_WhenItIsMade_ThenItIsRefused() =>
+        Should.Throw<ArgumentOutOfRangeException>(() => new AgentClaimCount(new QxId(1), -1));
+
+    [Fact]
     public void GivenAFullBoard_WhenItIsMade_ThenItIsAccepted() =>
         new PeerLeaderboard(DateTimeOffset.UnixEpoch, 60, 60, [.. Enumerable.Repeat(Entry, 60)], [.. Enumerable.Repeat(new AgentClaimCount(new QxId(1), 30), 10)])
             .Entries.Length.ShouldBe(PeerLeaderboard.MaxEntries);

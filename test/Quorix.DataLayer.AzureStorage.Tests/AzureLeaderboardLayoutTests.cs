@@ -46,7 +46,12 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
     [InlineData("e", "not json")]
     [InlineData("e", """[{"a":"nope","s":1,"l":0,"h":2,"c":30,"p":30,"o":2}]""")]
     [InlineData("e", """[{"a":"0000000000001","s":5,"l":0,"h":2,"c":30,"p":30,"o":2}]""")]
+    [InlineData("e", null)]
+    [InlineData("e", "")]
     [InlineData("m", """[{"c":3}]""")]
+    [InlineData("m", """[{"a":"0000000000001","c":-1}]""")]
+    [InlineData("m", null)]
+    [InlineData("m", "")]
     [InlineData("a", -1)]
     [InlineData("g", "text")]
     [InlineData("f", "text")]
@@ -65,7 +70,7 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
     [Fact]
     public async Task GivenDamagedContributionRows_WhenAnInstrumentIsListed_ThenTheyAreNamedAndTheRestAreRead()
     {
-        // Arrange: one good row, one with a key that is not a contribution's, and one without its verdict.
+        // Arrange: one good row, one with a key that is not a contribution's, one without its verdict, and three with a column of another type.
         InstrumentRef instrument = InstrumentRef.Create("NYSE", "D" + Samples.Unique(4).ToUpperInvariant());
         AzureTrackRecordStore store = new(fixture.Tables);
         InstrumentContribution good = new(Samples.NewId(), new VersionRef(Samples.NewId(), 1), Samples.NewId(), ClaimContribution.Full(Verdict.Supported, new Probability(7_000)));
@@ -76,12 +81,20 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
         await fixture.Tables.Aggregates.AddEntityAsync(new TableEntity(partition, noVerdict) { ["p"] = 5_000, ["w"] = 1_000 }, Ct);
         await fixture.Tables.Aggregates.AddEntityAsync(new TableEntity(partition, badKey) { ["v"] = 1, ["p"] = 5_000, ["w"] = 1_000 }, Ct);
 
+        List<string> wrongType = [];
+        foreach (string column in (string[])["v", "p", "w"])
+        {
+            string key = $"m:{Samples.NewId()}:{Samples.NewId()}:000001:{Samples.NewId()}";
+            await fixture.Tables.Aggregates.AddEntityAsync(new TableEntity(partition, key) { ["v"] = 1, ["p"] = 5_000, ["w"] = 1_000, [column] = "text" }, Ct);
+            wrongType.Add(key);
+        }
+
         // Act
         InstrumentContributionPage page = await store.ListInstrumentContributionsAsync(instrument, 100, null, Ct);
 
         // Assert
         page.Items.ShouldBe([good]);
-        page.Damaged.ShouldBe([noVerdict, badKey], ignoreOrder: true);
+        page.Damaged.ShouldBe([noVerdict, badKey, .. wrongType], ignoreOrder: true);
     }
 
     private static PeerLeaderboard Board(DateTimeOffset at) => new(at, 0, 0, [], []);

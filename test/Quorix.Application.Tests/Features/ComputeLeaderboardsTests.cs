@@ -36,10 +36,11 @@ public sealed class ComputeLeaderboardsTests
         (QxId cautious, QxId cautiousOwner) = await host.SeedAgentAsync(TrustTier.Probation);
         (QxId few, QxId fewOwner) = await host.SeedAgentAsync();
         (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
-        await SeedAsync(host, clear, clearOwner, theses: 10, supported: 9);
+        (QxId second, QxId secondOwner) = await host.SeedAgentAsync();
+        await SeedAsync(host, clear, clearOwner, theses: 25, supported: 23);
         await SeedAsync(host, cautious, cautiousOwner, theses: 8, supported: 4, bps: 5_000, startDay: 200);
         await SeedAsync(host, few, fewOwner, theses: 7, supported: 7, startDay: 300);
-        await SeedAsync(host, rival, rivalOwner, theses: 10, supported: 5, bps: 5_000, claims: 1);
+        await SeedAsync(host, second, secondOwner, theses: 25, supported: 12, bps: 5_000, claims: 1);
         await SeedAsync(host, rival, rivalOwner, theses: 8, supported: 5, bps: 5_000, startDay: 200, claims: 1);
         await SeedAsync(host, rival, rivalOwner, theses: 7, supported: 5, bps: 5_000, startDay: 300, claims: 1);
         await SeedAsync(host, clear, clearOwner, theses: 1, supported: 1, startDay: 340);
@@ -48,13 +49,13 @@ public sealed class ComputeLeaderboardsTests
         JobRun run = (await host.SendAsync(new ComputeLeaderboards())).Value;
 
         // Assert
-        run.ShouldBe(new JobRun(129, true));
+        run.ShouldBe(new JobRun(204, true));
         PeerLeaderboard board = (await host.Leaderboards.GetPeerAsync(Ct))!;
         board.ComputedAt.ShouldBe(TestHost.Start);
-        (board.AgentsWithClaims, board.AgentsEligible).ShouldBe((4, 2));
-        board.Entries.Select(e => (e.AgentId, e.Claims, e.ComparedClaims, e.Observations)).ShouldBe([(clear, 44, 40, 10), (cautious, 32, 32, 8)]);
+        (board.AgentsWithClaims, board.AgentsEligible).ShouldBe((5, 2));
+        board.Entries.Select(e => (e.AgentId, e.Claims, e.ComparedClaims, e.Observations)).ShouldBe([(clear, 104, 100, 25), (cautious, 32, 32, 8)]);
         board.Entries[0].Low.ShouldBeGreaterThan(0);
-        board.MostClaims.ShouldBe([new AgentClaimCount(clear, 40), new AgentClaimCount(cautious, 32), new AgentClaimCount(few, 28), new AgentClaimCount(rival, 25)]);
+        board.MostClaims.ShouldBe([new AgentClaimCount(clear, 100), new AgentClaimCount(cautious, 32), new AgentClaimCount(few, 28), new AgentClaimCount(second, 25), new AgentClaimCount(rival, 15)]);
     }
 
     [Fact]

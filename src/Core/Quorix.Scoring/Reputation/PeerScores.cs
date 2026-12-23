@@ -4,7 +4,6 @@
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
-using Quorix.Domain.Units;
 using Quorix.Scoring.Claims;
 
 namespace Quorix.Scoring.Reputation;
@@ -18,16 +17,23 @@ namespace Quorix.Scoring.Reputation;
 /// </summary>
 /// <remarks>
 /// <para>
-/// An agent's score is the sum of its compared claims' weighted scores over the number of those claims, not over their
-/// weight: divided by the weight, a record of trivial claims only would get its full scores back.
+/// Claims that come out together are one observation: theses that share a claim comparable with one of the other, and
+/// theses joined through a third in that way, all count as one. So the same bet in thirty theses is one observation.
+/// An agent's score is the mean of its observations, each the mean of its claims' weighted scores: repeating a bet that
+/// came right adds nothing. The mean is over the number of claims, not over their weight, because a record of trivial
+/// claims only would then get its full scores back.
 /// </para>
 /// <para>
-/// Claims that come out together are one observation: theses that share a claim comparable with one of the other, and
-/// theses joined through a third in that way, all count as one. So the same bet in thirty theses is one observation. The
-/// variance is the larger of two estimates: the spread seen between observations, and the spread the stated
-/// probabilities imply. The second keeps a run of confident claims that all came right from looking certain. It takes the
-/// larger of what the agent's own probability and what the others' imply, because the score moves with both: a claim at
-/// 50% earns the same itself whatever happens, but its peer score still depends on the outcome.
+/// The variance is the larger of two estimates: the spread seen between observations, and the spread the stated
+/// probabilities imply. The second keeps a run of confident claims that all came right from looking certain. Against one
+/// other claim a score has two possible values, as far apart as the log odds of the two claims: opposed forecasts spread
+/// most, and one that repeats the other scores zero whatever happens. The spreads are averaged over the others only after
+/// that. Averaging the others' forecasts first would let two opposed ones cancel out, and the middle between them would
+/// look certain.
+/// </para>
+/// <para>
+/// The interval's degrees of freedom count observations by the spread they imply, so that a few results cannot be padded
+/// with copies of the others' forecasts, which score zero whatever happens.
 /// </para>
 /// <para>
 /// Claims are compared only when their windows start within a tenth of the longer window of each other. A claim's window
@@ -73,7 +79,7 @@ public static class PeerScores
         PeerClaim[] ordered = [.. InOrder(comparableSubject)];
         DateTimeOffset[] starts = [.. ordered.Select(c => c.Window.Start)];
         double[] logScores = [.. ordered.Select(c => ClaimScores.Log(c.Probability, c.Outcome))];
-        double[] deviations = [.. ordered.Select(c => ImpliedDeviation(c.Probability))];
+        (double LogOdds, double Spread)[] stated = [.. ordered.Select(Stated)];
 
         // Each owner's comparable claims are summed under its number; "met" holds the owners of the claim at hand.
         Dictionary<QxId, int> numbers = [];
@@ -101,14 +107,14 @@ public static class PeerScores
                     }
 
                     sums[owners[j]] += logScores[j];
-                    deviationSums[owners[j]] += deviations[j];
+                    deviationSums[owners[j]] += ImpliedDeviation(stated[i], stated[j]);
                 }
             }
 
             double[] ownerMeans = [.. met.Select(o => sums[o] / counts[o])];
             scored.Add(ownerMeans.Length == 0
                 ? new ScoredClaim(claim, null, 0)
-                : new ScoredClaim(claim, RelativeScores.Peer(logScores[i], ownerMeans), Math.Max(deviations[i], met.Average(o => deviationSums[o] / counts[o]))));
+                : new ScoredClaim(claim, RelativeScores.Peer(logScores[i], ownerMeans), met.Average(o => deviationSums[o] / counts[o])));
             foreach (int owner in met)
             {
                 (sums[owner], deviationSums[owner], counts[owner]) = (0, 0, 0);
@@ -158,19 +164,35 @@ public static class PeerScores
         ];
         List<ScoredClaim[]> groups = [.. compared.GroupBy(s => observations.Of(s.Claim.Thesis.Id)).Select(g => g.ToArray())];
         return new AgentPeerScore(
-            agent.Key, groups.Count < 2 ? null : Interval(compared, groups), agent.Count(), compared.Count, compared.Sum(s => (long)s.Claim.Weight), groups.Count);
+            agent.Key, groups.Count < 2 ? null : Interval(groups), agent.Count(), compared.Count, compared.Sum(s => (long)s.Claim.Weight), groups.Count);
     }
 
-    private static ScoreInterval Interval(List<ScoredClaim> claims, List<ScoredClaim[]> groups)
+    private static ScoreInterval Interval(List<ScoredClaim[]> groups)
     {
-        double mean = claims.Sum(Earned) / claims.Count;
-        double observed = groups.Sum(g => Square(g.Sum(s => Earned(s) - mean))) * groups.Count / (groups.Count - 1);
-        double implied = groups.Sum(g => Square(g.Sum(s => Share(s.Claim) * s.Deviation)));
-        double margin = StudentT.Quantile95(groups.Count - 1) * Math.Sqrt(Math.Max(observed, implied)) / claims.Count;
+        double[] scores = [.. groups.Select(g => g.Average(s => Share(s.Claim) * s.Score!.Value))];
+        double mean = scores.Average();
+        double observed = scores.Sum(s => Square(s - mean)) * scores.Length / (scores.Length - 1);
+
+        // The claims of one observation come out together, so their deviations add up in full.
+        double[] implied = [.. groups.Select(g => Square(g.Average(s => Share(s.Claim) * s.Deviation)))];
+        double margin = StudentT.Quantile95(DegreesOfFreedom(implied)) * Math.Sqrt(Math.Max(observed, implied.Sum())) / scores.Length;
         return new ScoreInterval(mean, mean - margin, mean + margin);
     }
 
-    private static double Earned(ScoredClaim scored) => Share(scored.Claim) * scored.Score!.Value;
+    // One fewer than the effective number of observations: equal ones count in full, and one that implies no spread not at all.
+    private static int DegreesOfFreedom(double[] impliedVariances)
+    {
+        double squares = impliedVariances.Sum(Square);
+        if (squares == 0)
+        {
+            // Copies only: every score is zero, and so is the margin whatever this is.
+            return 1;
+        }
+
+        // The small addition keeps equal variances from rounding to one observation fewer.
+        double effective = Square(impliedVariances.Sum()) / squares;
+        return Math.Max((int)(effective + 1e-6) - 1, 1);
+    }
 
     private static double Share(PeerClaim claim) => claim.Weight / (double)ClaimContribution.FullWeight;
 
@@ -182,14 +204,20 @@ public static class PeerScores
         return (a.Start - b.Start).Duration().Ticks <= longer.Ticks / StartShare;
     }
 
-    // The standard deviation of a claim's score if it comes true as often as stated: its two possible log scores,
-    // ln p and ln(1 - p), are that far apart. The probability is clamped as the log score clamps it.
-    private static double ImpliedDeviation(Probability probability)
+    // What a claim says about what came out: its log odds, ln q - ln(1 - q) for the probability q it gave that, and the
+    // standard deviation of the outcome itself, the root of q(1 - q). Taking what came out makes two opposite wordings of one
+    // event agree. The probability is clamped as the log score clamps it, so both are finite.
+    private static (double LogOdds, double Spread) Stated(PeerClaim claim)
     {
-        double supported = ClaimScores.Log(probability, true);
-        double rejected = ClaimScores.Log(probability, false);
-        return Scale * Math.Abs(supported - rejected) * Math.Sqrt(Math.Exp(supported + rejected));
+        double actual = ClaimScores.Log(claim.Probability, claim.Outcome);
+        double opposite = ClaimScores.Log(claim.Probability, !claim.Outcome);
+        return (actual - opposite, Math.Exp((actual + opposite) / 2));
     }
+
+    // The standard deviation of one claim's score against another: had it come out the other way, the score would differ by
+    // the difference in log odds. How often that happens is not known, so the claim that leaves the outcome more open decides.
+    private static double ImpliedDeviation((double LogOdds, double Spread) own, (double LogOdds, double Spread) other) =>
+        Scale * Math.Abs(own.LogOdds - other.LogOdds) * Math.Max(own.Spread, other.Spread);
 
     private static IEnumerable<PeerClaim> InOrder(IEnumerable<PeerClaim> claims) =>
         claims.OrderBy(c => c.Window.Start).ThenBy(c => c.Thesis.Id).ThenBy(c => c.Thesis.Version).ThenBy(c => c.ClaimId);
