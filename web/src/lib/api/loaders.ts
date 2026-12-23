@@ -102,3 +102,10 @@ export async function loadLearning(source: DataSource, id: string) {
   }
   return view;
 }
+
+export async function loadLeaderboards(source: DataSource) {
+  "use cache";
+  cacheLife(VIEW_CACHE_LIFE);
+  cacheTag(`leaderboards:${source}`);
+  return getQuorixApi(source).getLeaderboards();
+}

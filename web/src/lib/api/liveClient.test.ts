@@ -91,6 +91,14 @@ describe("live client", () => {
     expect(fetch.mock.calls.map((c) => String(c[0]))).toEqual(["https://api.example.test/v1/views/agents", "https://api.example.test/v1/views/agents?cursor=a_b-1"]);
   });
 
+  it("reads the leaderboards, whose absence is a failure and not a missing page", async () => {
+    const fetch = mockFetch(json({ computedAt: null }), json({}, { status: 404 }));
+    const api = createLiveClient({ baseUrl: "https://api.example.test", fetch });
+    expect(await api.getLeaderboards()).toEqual({ computedAt: null });
+    expect(String(fetch.mock.calls[0]?.[0])).toBe("https://api.example.test/v1/views/leaderboards");
+    await expect(api.getLeaderboards()).rejects.toMatchObject({ name: "QuorixApiError", status: 404 });
+  });
+
   it("reads the strategies list, with and without a cursor, and one strategy", async () => {
     const fetch = mockFetch(json({ items: [], nextCursor: null }), json({ items: [], nextCursor: null }), new Response(null, { status: 404 }));
     const api = createLiveClient({ baseUrl: "https://api.example.test", fetch });

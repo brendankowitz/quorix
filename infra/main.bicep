@@ -135,7 +135,7 @@ var scheduledJobs = [
   }
   {
     // Computes the leaderboards every six hours, between two resolve-claims runs. It saves once, at the end, so a run
-    // stopped by the timeout changes nothing. At its bound of 50,000 claims the scoring alone took half a minute on one
+    // stopped by the timeout changes nothing. At its bound of 50,000 claims the scoring alone took about 15 seconds on one
     // full core; the timeout leaves room for a quarter of a core and for reading the theses and agents.
     name: 'leaderboards'
     cron: '41 */6 * * *'
