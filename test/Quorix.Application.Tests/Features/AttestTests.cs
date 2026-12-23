@@ -714,6 +714,7 @@ public sealed class AttestTests
     {
         TestHost host = new(b => b.RegisterInstance(new RebuildLimits(maxItems, maxPages, 1_000)));
         using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: [TestHost.MetricClaim(host.Today.AddDays(10)), TestHost.MetricClaim(host.Today.AddDays(10))]);
+        host.Attestations.LoseNextListing = true;
         (QxId right, _) = await s.AttesterAsync();
         (QxId wrong, _) = await s.AttesterAsync(s.Disputing());
         (QxId banned, _) = await s.AttesterAsync();
@@ -739,6 +740,8 @@ public sealed class AttestTests
         (await host.AttestationAccuracy.GetAsync(right, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
         (await host.AttestationAccuracy.GetAsync(wrong, Ct)).ShouldBe(new AttestationAccuracy(1, 0));
         (await host.AttestationAccuracy.GetAsync(banned, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
+        (await host.Attestations.ListByAgentAsync(right, 10, null, Ct)).Items.ShouldBe([s.Claim.Id], "a later ban's walk finds the agent's claims through this list");
+        (await host.Attestations.ListByAgentAsync(wrong, 10, null, Ct)).Items.ShouldBe([s.Claim.Id], "a listing that was there stays one row");
     }
 
     [Fact]

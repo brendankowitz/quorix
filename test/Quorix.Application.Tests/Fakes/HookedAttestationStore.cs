@@ -25,14 +25,20 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>Makes the next first report a call whose answer was lost: it is stored, and the repeated call finds it there.</summary>
     public bool LoseNextAnswer { get; set; }
 
+    /// <summary>Loses the row that lists the next claim under its agent.</summary>
+    public bool LoseNextListing { get; set; }
+
     /// <summary>A claim whose counts cannot be corrected, as when other writes to it kept winning.</summary>
     public QxId? NeverRecounted { get; set; }
 
     /// <summary>Makes every first report lose to other writes, as when a claim stays contended.</summary>
     public bool AlwaysContended { get; set; }
 
-    public Task IndexAsync(QxId agentId, QxId claimId, DateTimeOffset at, CancellationToken cancellationToken) =>
-        inner.IndexAsync(agentId, claimId, at, cancellationToken);
+    public Task IndexAsync(QxId agentId, QxId claimId, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        (bool lost, LoseNextListing) = (LoseNextListing, false);
+        return lost ? Task.CompletedTask : inner.IndexAsync(agentId, claimId, at, cancellationToken);
+    }
 
     public async Task<AttestationWrite> TryAddAsync(Attestation attestation, bool counted, long generation, CancellationToken cancellationToken)
     {
