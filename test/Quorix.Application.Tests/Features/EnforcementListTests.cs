@@ -294,6 +294,86 @@ public sealed class EnforcementListTests
         (await ListedAsync(host)).Select(e => e.ActionId).ShouldBe(actions, ignoreOrder: true);
     }
 
+    [Fact]
+    public async Task GivenADamagedOrderKey_WhenAnAgentIsBannedAndTheBanRetried_ThenItTakesEffectAndTheRebuildListsItOnceTheKeyIsBack()
+    {
+        // Arrange
+        CapturingLogger<EnforcementLister> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<EnforcementLister>>());
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        FixedSanction fixedAs = new(TestHost.NewId(), host.Time.GetUtcNow(), TestHost.RulesVersion);
+        host.HashKeys.Failure = DamagedKey();
+
+        // Act
+        QxResult<EnforcementAction> ban = await ApplyFixedAsync(host, Ban(agentId), fixedAs);
+        QxResult<EnforcementAction> retry = await ApplyFixedAsync(host, Ban(agentId), fixedAs);
+
+        // Assert
+        (ban.IsSuccess, retry.IsSuccess).ShouldBe((true, true));
+        host.Agents.All.Single().Tier.ShouldBe(TrustTier.Banned);
+        host.Enforcement.All.ShouldHaveSingleItem();
+        (await ListedAsync(host)).ShouldBeEmpty();
+        logger.Entries.Count.ShouldBe(2);
+        logger.Entries.ShouldAllBe(e => e.Level == LogLevel.Error && e.EventId.Id == 3122
+            && e.Message.Contains(new NodeRef(NodeType.EnforcementAction, fixedAs.ActionId).ToString(), StringComparison.Ordinal)
+            && e.Message.Contains(RebuildEnforcementListHandler.Job, StringComparison.Ordinal));
+
+        host.HashKeys.Failure = null;
+        (await host.SendAsync(new RebuildEnforcementList())).Value.Finished.ShouldBeTrue();
+        (await ListedAsync(host)).ShouldHaveSingleItem().ActionId.ShouldBe(fixedAs.ActionId);
+    }
+
+    [Fact]
+    public async Task GivenADamagedOrderKey_WhenAQuarantinedThesisIsPublishedAndReplayed_ThenBothSucceedAndTheQuarantineHolds()
+    {
+        using TestHost host = new();
+        host.HashKeys.Failure = DamagedKey();
+
+        (_, NodeRef thesis) = await PublishQuarantinedAsync(host);
+        AcceptedWrite message = host.Accepted.Enqueued.Single().Message;
+        host.Enforcement.Clear();
+        ReplayOutcome replay = (await host.SendAsync(new ReplayAcceptedWrite(message))).Value;
+
+        replay.ShouldBe(ReplayOutcome.Completed);
+        EnforcementAction quarantine = host.Enforcement.All.ShouldHaveSingleItem();
+        (quarantine.Subject, quarantine.IsInForceAt(host.Time.GetUtcNow())).ShouldBe((thesis, true));
+        (await ListedAsync(host)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnOrderKeyThatCannotBeReached_WhenABanIsApplied_ThenItFailsAndARetryAppliesAndListsIt()
+    {
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        FixedSanction fixedAs = new(TestHost.NewId(), host.Time.GetUtcNow(), TestHost.RulesVersion);
+        host.HashKeys.Failure = new IOException("Storage is unavailable.");
+        await Should.ThrowAsync<IOException>(() => ApplyFixedAsync(host, Ban(agentId), fixedAs));
+        host.Enforcement.All.ShouldBeEmpty();
+        host.HashKeys.Failure = null;
+
+        (await ApplyFixedAsync(host, Ban(agentId), fixedAs)).IsSuccess.ShouldBeTrue();
+
+        host.Agents.All.Single().Tier.ShouldBe(TrustTier.Banned);
+        (await ListedAsync(host)).ShouldHaveSingleItem().ActionId.ShouldBe(fixedAs.ActionId);
+    }
+
+    [Fact]
+    public async Task GivenADamagedOrderKey_WhenTheRebuildRuns_ThenItFailsAndTheNextRunListsEveryAction()
+    {
+        CapturingLogger<RebuildEnforcementListHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<RebuildEnforcementListHandler>>());
+        IReadOnlyList<QxId> actions = await RecordAsync(host, 2);
+        host.HashKeys.Failure = DamagedKey();
+
+        await Should.ThrowAsync<EnforcementListKeyDamagedException>(() => host.SendAsync(new RebuildEnforcementList()));
+        logger.Entries.ShouldBeEmpty();
+        host.HashKeys.Failure = null;
+        JobRun run = (await host.SendAsync(new RebuildEnforcementList())).Value;
+
+        run.ShouldBe(new JobRun(2, true));
+        (await ListedAsync(host)).Select(e => e.ActionId).ShouldBe(actions, ignoreOrder: true);
+    }
+
     /// <summary>Where a sanction stops: each value is the write that fails.</summary>
     public enum StopPoint
     {
@@ -318,6 +398,8 @@ public sealed class EnforcementListTests
                 break;
         }
     }
+
+    private static InvalidDataException DamagedKey() => new("Hash key 2 is not 32 bytes.");
 
     private static SanctionDecision Ban(QxId agentId)
     {

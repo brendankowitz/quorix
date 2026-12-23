@@ -18,7 +18,24 @@ public sealed partial class EnforcementLister(
     EnforcementListOrder order,
     ILogger<EnforcementLister> logger)
 {
-    /// <summary>Lists <paramref name="action"/>. A storage fault is thrown: the caller must not go on as if it was listed.</summary>
+    /// <summary>
+    /// Lists <paramref name="action"/> for a sanction being applied. A storage fault is thrown, so a retry completes both.
+    /// A damaged order key is logged and the row left out: a retry would not repair it, and a sanction matters more than
+    /// its place in a list. The rebuild adds the row once the key is restored.
+    /// </summary>
+    public async Task ListForSanctionAsync(EnforcementAction action, QxId? authorId, DateTimeOffset listedAt, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await ListAsync(action, authorId, listedAt, cancellationToken);
+        }
+        catch (EnforcementListKeyDamagedException exception)
+        {
+            LogNotListed(logger, new NodeRef(NodeType.EnforcementAction, action.Id).ToString(), exception);
+        }
+    }
+
+    /// <summary>Lists <paramref name="action"/>. A storage fault or a damaged order key is thrown.</summary>
     /// <param name="action">The action; one that supersedes another is never listed.</param>
     /// <param name="authorId">The agent that wrote the content, when the caller knows it: a quarantine is applied before its content is stored.</param>
     /// <param name="listedAt">See <see cref="EnforcementListEntry.ListedAt"/>.</param>
@@ -56,6 +73,9 @@ public sealed partial class EnforcementLister(
             return null;
         }
     }
+
+    [LoggerMessage(EventId = 3122, Level = LogLevel.Error, Message = "Enforcement ledger: the order key is damaged, so action {Action} is applied but not listed. Restore the key, then run enforcement-list-rebuild.")]
+    private static partial void LogNotListed(ILogger logger, string action, Exception exception);
 
     [LoggerMessage(EventId = 3120, Level = LogLevel.Error, Message = "Enforcement ledger: the owner behind action {Action} cannot be read; it is listed without one, so its details may stay withheld.")]
     private static partial void LogOwnerUnknown(ILogger logger, string action, Exception exception);

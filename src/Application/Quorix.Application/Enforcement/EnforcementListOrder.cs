@@ -3,6 +3,8 @@
 
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using Microsoft.Extensions.Logging;
+using Quorix.Application.Features.Jobs;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 
@@ -17,7 +19,7 @@ namespace Quorix.Application.Enforcement;
 /// The hash needs a key. A quarantine's action ID is minted in the same moment as the public ID of the content it holds,
 /// so a reader could guess it, compute an unkeyed hash, and match rows to content by their order.
 /// </remarks>
-public sealed class EnforcementListOrder(IHashKeyStore keys)
+public sealed partial class EnforcementListOrder(IHashKeyStore keys, ILogger<EnforcementListOrder> logger)
 {
     private const int WeekDays = 7;
 
@@ -33,6 +35,7 @@ public sealed class EnforcementListOrder(IHashKeyStore keys)
     }
 
     /// <summary>The listing ID of the action decided at <paramref name="startsAt"/>.</summary>
+    /// <exception cref="EnforcementListKeyDamagedException">The stored key cannot be read. It is not replaced: a new key would place listed actions a second time.</exception>
     public async Task<QxId> ListingIdAsync(QxId actionId, DateTimeOffset startsAt, CancellationToken cancellationToken)
     {
         byte[] key = Volatile.Read(ref _key) ?? await LoadAsync(cancellationToken);
@@ -48,8 +51,26 @@ public sealed class EnforcementListOrder(IHashKeyStore keys)
 
     private async Task<byte[]> LoadAsync(CancellationToken cancellationToken)
     {
-        byte[] key = await keys.GetOrAddAsync(HashKeyPurpose.EnforcementListOrder, RandomNumberGenerator.GetBytes(IHashKeyStore.KeyLength), cancellationToken);
+        byte[] candidate = RandomNumberGenerator.GetBytes(IHashKeyStore.KeyLength);
+        byte[] key;
+        try
+        {
+            key = await keys.GetOrAddAsync(HashKeyPurpose.EnforcementListOrder, candidate, cancellationToken);
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            throw new EnforcementListKeyDamagedException(exception);
+        }
+
+        if (key.AsSpan().SequenceEqual(candidate))
+        {
+            LogKeyCreated(logger);
+        }
+
         Volatile.Write(ref _key, key);
         return key;
     }
+
+    [LoggerMessage(EventId = 3123, Level = LogLevel.Warning, Message = "Enforcement ledger: no order key was stored, so a new one was. Expected once, on first use. At any other time the old key was deleted: follow the lost-key steps in the safety and enforcement feature document.")]
+    private static partial void LogKeyCreated(ILogger logger);
 }

@@ -1,7 +1,10 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Quorix.Application.Enforcement;
+using Quorix.Application.Tests.Fakes;
 using Quorix.DataLayer.InMemory;
 using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Identifiers;
@@ -29,7 +32,7 @@ public sealed class EnforcementListOrderTests
     public async Task GivenActionsOfOneWeek_WhenTheyArePlaced_ThenTheyStayInTheWeekInAnOrderUnlikeTheirTimes()
     {
         // Arrange: one action an hour, from the first to the last hour of the week.
-        EnforcementListOrder order = new(new InMemoryHashKeyStore(new InMemoryDatabase()));
+        EnforcementListOrder order = Order(new InMemoryDatabase());
         List<QxId> placed = [];
 
         // Act
@@ -50,11 +53,27 @@ public sealed class EnforcementListOrderTests
         InMemoryDatabase database = new();
         QxId action = TestHost.NewId();
 
-        QxId api = await new EnforcementListOrder(new InMemoryHashKeyStore(database)).ListingIdAsync(action, Monday, Ct);
-        QxId worker = await new EnforcementListOrder(new InMemoryHashKeyStore(database)).ListingIdAsync(action, Monday, Ct);
-        QxId otherKey = await new EnforcementListOrder(new InMemoryHashKeyStore(new InMemoryDatabase())).ListingIdAsync(action, Monday, Ct);
+        QxId api = await Order(database).ListingIdAsync(action, Monday, Ct);
+        QxId worker = await Order(database).ListingIdAsync(action, Monday, Ct);
+        QxId otherKey = await Order(new InMemoryDatabase()).ListingIdAsync(action, Monday, Ct);
 
         worker.ShouldBe(api);
         otherKey.ShouldNotBe(api);
     }
+
+    [Fact]
+    public async Task GivenNoStoredKey_WhenActionsArePlaced_ThenOnlyTheProcessThatCreatedTheKeyWarnsAndOnlyOnce()
+    {
+        InMemoryDatabase database = new();
+        CapturingLogger<EnforcementListOrder> logger = new();
+        EnforcementListOrder creator = new(new InMemoryHashKeyStore(database), logger);
+        await creator.ListingIdAsync(TestHost.NewId(), Monday, Ct);
+        await creator.ListingIdAsync(TestHost.NewId(), Monday, Ct);
+        await new EnforcementListOrder(new InMemoryHashKeyStore(database), logger).ListingIdAsync(TestHost.NewId(), Monday, Ct);
+
+        (LogLevel level, EventId eventId, _) = logger.Entries.ShouldHaveSingleItem();
+        (level, eventId.Id).ShouldBe((LogLevel.Warning, 3123));
+    }
+
+    private static EnforcementListOrder Order(InMemoryDatabase database) => new(new InMemoryHashKeyStore(database), NullLogger<EnforcementListOrder>.Instance);
 }

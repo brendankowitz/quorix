@@ -60,7 +60,7 @@ internal sealed class TestHost : IDisposable
         LearningList = new InMemoryLearningListStore(jobs);
         AgentList = new InMemoryAgentListStore(jobs);
         EnforcementList = new FakeEnforcementListStore(jobs);
-        HashKeys = new InMemoryHashKeyStore(jobs);
+        HashKeys = new FakeHashKeyStore(jobs);
         Maintenance = new InMemoryMaintenanceStore(jobs);
         Feedback = new InMemoryFeedbackStore(jobs);
         OwnerCredentials = new InMemoryOwnerCredentialStore(jobs);
@@ -154,7 +154,7 @@ internal sealed class TestHost : IDisposable
 
     public FakeEnforcementListStore EnforcementList { get; }
 
-    public InMemoryHashKeyStore HashKeys { get; }
+    public FakeHashKeyStore HashKeys { get; }
 
     public FakeEdgeStore Edges { get; } = new();
 
