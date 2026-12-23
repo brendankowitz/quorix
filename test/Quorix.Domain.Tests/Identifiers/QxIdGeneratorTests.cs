@@ -42,10 +42,22 @@ public sealed class QxIdGeneratorTests
     }
 
     [Fact]
-    public void GivenAnInstanceIdOutsideZeroToFifteen_WhenConfigured_ThenItIsRejected()
+    public void GivenAnInstanceIdOutsideAGeneratorsRange_WhenConfigured_ThenItIsRejected()
     {
         Should.Throw<ArgumentOutOfRangeException>(() => new QxIdGeneratorOptions { InstanceId = 16 });
+        Should.Throw<ArgumentOutOfRangeException>(() => new QxIdGeneratorOptions { InstanceId = QxId.DerivedInstance });
         Should.Throw<ArgumentOutOfRangeException>(() => new QxIdGeneratorOptions { InstanceId = -1 });
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(QxId.DerivedInstance)]
+    [InlineData(16)]
+    public void GivenASourceThatGivesAnInstanceNoGeneratorMayHave_WhenAnIdIsCreated_ThenItIsRefused(int instance)
+    {
+        QxIdGenerator generator = new(new FakeTimeProvider(Start), new Source(instance));
+
+        Should.Throw<InvalidOperationException>(() => generator.NewId());
     }
 
     [Fact]
@@ -83,7 +95,7 @@ public sealed class QxIdGeneratorTests
     public async Task GivenManyThreads_WhenIdsAreCreatedConcurrently_ThenAllAreDistinctAndIncreasingPerThread()
     {
         // Arrange
-        QxIdGenerator generator = new(new FakeTimeProvider(Start), new QxIdGeneratorOptions { InstanceId = 15 });
+        QxIdGenerator generator = new(new FakeTimeProvider(Start), new QxIdGeneratorOptions { InstanceId = QxId.MaxGeneratorInstance });
         ConcurrentBag<QxId[]> batches = [];
 
         // Act
@@ -154,6 +166,15 @@ public sealed class QxIdGeneratorTests
     }
 
     /// <summary>A lease valid for IDs stamped before <c>expiry</c>; the clock jumps by <c>stall</c> each time it is asked.</summary>
+    private sealed class Source(int instance) : IInstanceIdSource
+    {
+        public bool TryGetInstance(DateTimeOffset at, out int value)
+        {
+            value = instance;
+            return true;
+        }
+    }
+
     private sealed class StallingLease(ManualClock clock, DateTimeOffset expiry, TimeSpan stall) : IInstanceIdSource
     {
         public bool Asked { get; private set; }

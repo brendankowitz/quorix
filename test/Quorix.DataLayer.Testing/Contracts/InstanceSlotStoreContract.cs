@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 
 namespace Quorix.DataLayer.Testing.Contracts;
@@ -60,12 +61,12 @@ public abstract class InstanceSlotStoreContract(IStorageFactory factory) : Stora
     {
         // Arrange
         string pool = Pool();
-        Versioned<InstanceSlotLease> held = (await Store.TryClaimAsync(new InstanceSlotLease(pool, 15, "a", Now.AddMinutes(1)), Now, Ct)).ShouldNotBeNull();
+        Versioned<InstanceSlotLease> held = (await Store.TryClaimAsync(new InstanceSlotLease(pool, QxId.MaxGeneratorInstance, "a", Now.AddMinutes(1)), Now, Ct)).ShouldNotBeNull();
         (await Store.TryRenewAsync(held.Value with { ExpiresAt = Now.AddSeconds(20) }, held.Version, Ct)).ShouldNotBeNull();
 
         // Act
-        Versioned<InstanceSlotLease>? early = await Store.TryClaimAsync(new InstanceSlotLease(pool, 15, "b", Now.AddMinutes(1)), Now.AddSeconds(10), Ct);
-        Versioned<InstanceSlotLease>? after = await Store.TryClaimAsync(new InstanceSlotLease(pool, 15, "b", Now.AddMinutes(2)), Now.AddSeconds(21), Ct);
+        Versioned<InstanceSlotLease>? early = await Store.TryClaimAsync(new InstanceSlotLease(pool, QxId.MaxGeneratorInstance, "b", Now.AddMinutes(1)), Now.AddSeconds(10), Ct);
+        Versioned<InstanceSlotLease>? after = await Store.TryClaimAsync(new InstanceSlotLease(pool, QxId.MaxGeneratorInstance, "b", Now.AddMinutes(2)), Now.AddSeconds(21), Ct);
 
         // Assert
         early.ShouldBeNull();

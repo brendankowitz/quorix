@@ -16,12 +16,12 @@ public sealed class InstanceSlotLeaserTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task GivenSixteenProcesses_WhenEachClaims_ThenEachHoldsADistinctInstanceAndASeventeenthHoldsNone()
+    public async Task GivenAsManyProcessesAsInstances_WhenEachClaims_ThenEachHoldsADistinctOneAndNoneHoldsTheInstanceOfDerivedIds()
     {
         // Arrange
         FakeTimeProvider clock = new(Start);
         FakeInstanceSlotStore store = new();
-        InstanceSlotLeaser[] processes = [.. Enumerable.Range(0, QxId.MaxInstance + 2).Select(_ => Leaser(store, clock))];
+        InstanceSlotLeaser[] processes = [.. Enumerable.Range(0, QxId.MaxGeneratorInstance + 2).Select(_ => Leaser(store, clock))];
 
         // Act
         foreach (InstanceSlotLeaser process in processes)
@@ -31,7 +31,8 @@ public sealed class InstanceSlotLeaserTests
 
         // Assert
         int[] held = [.. processes[..^1].Select(p => p.TryGetInstance(out int instance) ? instance : -1)];
-        held.ShouldBe(Enumerable.Range(0, QxId.MaxInstance + 1), ignoreOrder: true);
+        held.ShouldBe(Enumerable.Range(0, QxId.MaxGeneratorInstance + 1), ignoreOrder: true);
+        held.ShouldNotContain(QxId.DerivedInstance);
         processes[^1].IsHolding.ShouldBeFalse();
         Should.Throw<InstanceUnavailableException>(() => new QxIdGenerator(clock, processes[^1]).NewId());
     }
@@ -166,7 +167,7 @@ public sealed class InstanceSlotLeaserTests
         // Arrange
         FakeTimeProvider clock = new(Start);
         FakeInstanceSlotStore store = new();
-        InstanceSlotLeaser[] processes = [.. Enumerable.Range(0, QxId.MaxInstance + 1).Select(_ => Leaser(store, clock))];
+        InstanceSlotLeaser[] processes = [.. Enumerable.Range(0, QxId.MaxGeneratorInstance + 1).Select(_ => Leaser(store, clock))];
         foreach (InstanceSlotLeaser process in processes)
         {
             await process.TickAsync(Ct);
@@ -199,7 +200,7 @@ public sealed class InstanceSlotLeaserTests
         InstanceSlotLeaser first = Leaser(store, firstClock);
         await first.TickAsync(Ct);
         first.TryGetInstance(out int slot).ShouldBeTrue();
-        foreach (int other in Enumerable.Range(0, QxId.MaxInstance + 1).Where(s => s != slot))
+        foreach (int other in Enumerable.Range(0, QxId.MaxGeneratorInstance + 1).Where(s => s != slot))
         {
             store.Steal(InstanceSlotLeaser.Pool, other, Start.AddDays(1));
         }

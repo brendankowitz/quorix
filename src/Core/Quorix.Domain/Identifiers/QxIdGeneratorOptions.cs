@@ -7,7 +7,7 @@ namespace Quorix.Domain.Identifiers;
 public sealed record QxIdGeneratorOptions
 {
     /// <summary>
-    /// This process's instance number, 0-15, written into every ID it generates. Each process that
+    /// This process's instance number, 0-14, written into every ID it generates. Each process that
     /// creates IDs at the same time (API replicas, workers) must have a distinct value, typically the
     /// replica index from configuration; two instances with different numbers can never create the same ID.
     /// </summary>
@@ -17,7 +17,7 @@ public sealed record QxIdGeneratorOptions
         init
         {
             ArgumentOutOfRangeException.ThrowIfNegative(value);
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, QxId.MaxInstance);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, QxId.MaxGeneratorInstance);
             field = value;
         }
     }

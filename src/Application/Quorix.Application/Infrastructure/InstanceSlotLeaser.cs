@@ -20,7 +20,7 @@ namespace Quorix.Application.Infrastructure;
 /// process whose renewals fail stops minting before another can claim the slot, even with clock skew
 /// between them up to the margin; and because IDs carry their millisecond, the two never overlap.</item>
 /// <item>A renewal refused because the row changed means the slot was lost: minting stops at once and the
-/// next tick claims a free slot. With all 16 slots held, the process holds none and stays unready.</item>
+/// next tick claims a free slot. With all 15 slots held, the process holds none and stays unready.</item>
 /// <item>Each acquisition records the time it was claimed, kept across renewals, and timestamps before it
 /// are refused: a minter that picked its millisecond under an earlier slot and stalled while the slot
 /// changed must not stamp that millisecond with the new slot, which its previous holder may have used.</item>
@@ -106,10 +106,11 @@ public sealed partial class InstanceSlotLeaser(IInstanceSlotStore store, TimePro
             }
 
             Drop();
-            int start = RandomNumberGenerator.GetInt32(QxId.MaxInstance + 1);
-            for (int i = 0; i <= QxId.MaxInstance; i++)
+            const int Slots = QxId.MaxGeneratorInstance + 1;
+            int start = RandomNumberGenerator.GetInt32(Slots);
+            for (int i = 0; i < Slots; i++)
             {
-                int slot = (start + i) % (QxId.MaxInstance + 1);
+                int slot = (start + i) % Slots;
                 if (await store.TryClaimAsync(new InstanceSlotLease(Pool, slot, _holder, now + LeaseDuration), now, cancellationToken) is { } claimed)
                 {
                     // IDs carry whole milliseconds, so the claim's millisecond is floored: the slot's previous
