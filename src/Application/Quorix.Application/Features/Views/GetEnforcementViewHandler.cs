@@ -259,7 +259,7 @@ public sealed partial class GetEnforcementViewHandler(
                 NameOf(original.Step),
                 PublicReasonCodes.For(original.ReasonCode),
                 DurationOf(original),
-                withheld ? null : original.DecidedBy == DecisionMaker.Human ? "human" : "automated");
+                withheld ? null : Enum.IsDefined(original.DecidedBy) ? ViewNames.Snake(original.DecidedBy) : "other");
         }
 
         /// <summary>Asks <see cref="AppealsAsync"/> for the week and step of <paramref name="entry"/>, whose details show.</summary>

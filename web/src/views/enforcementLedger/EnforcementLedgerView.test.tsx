@@ -86,6 +86,12 @@ describe("EnforcementLedgerView", () => {
     expect(row).toContain("A person");
   });
 
+  it("does not guess who decided when the platform does not know", () => {
+    const [row] = rowsOf(render({ items: [{ ...suspension, decidedBy: "other" }], appeals: [], nextCursor: null }));
+    expect(row).toContain("Not known");
+    expect(row).not.toContain("Automation");
+  });
+
   it("shows codes this site does not know by their own name", () => {
     const item = { ...suspension, step: "some_later_step", reasonCode: "a_new_reason", duration: "a_new_kind", decidedBy: "constructor" };
     const [row] = rowsOf(render({ items: [item], appeals: [], nextCursor: null }));

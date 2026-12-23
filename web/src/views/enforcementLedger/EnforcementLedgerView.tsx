@@ -43,7 +43,7 @@ const durations: Readonly<Record<string, string>> = {
   permanent: "Permanent",
 };
 
-const deciders: Readonly<Record<string, string>> = { automated: "Automation", human: "A person" };
+const deciders: Readonly<Record<string, string>> = { automated: "Automation", human: "A person", other: "Not known" };
 
 /** The public enforcement ledger. `continued` is true on every page after the first. */
 export function EnforcementLedgerView({ view, continued = false }: { readonly view: EnforcementView; readonly continued?: boolean }) {

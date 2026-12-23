@@ -168,6 +168,25 @@ public sealed class EnforcementListViewTests
         view.Appeals.ShouldBe([new EnforcementAppeals(FirstWeek, "other", null)]);
     }
 
+    [Theory]
+    [InlineData(DecisionMaker.Automated, "automated")]
+    [InlineData(DecisionMaker.Human, "human")]
+    [InlineData((DecisionMaker)99, "other")]
+    public async Task GivenWhoDecided_WhenTheLedgerIsRead_ThenAValueThisBuildDoesNotKnowIsNotCalledAutomated(DecisionMaker decidedBy, string shown)
+    {
+        using TestHost host = new();
+        for (int i = 0; i < GetEnforcementViewHandler.MinOwners; i++)
+        {
+            EnforcementAction action = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), SanctionStep.Notice, null, host.Time.GetUtcNow()) with { DecidedBy = decidedBy };
+            await ListAsync(host, action, TestHost.NewId(), host.Time.GetUtcNow());
+            await host.Enforcement.AppendAsync(action, Ct);
+        }
+
+        NextWeek(host);
+
+        (await ReadAsync(host)).Items.Select(i => i.DecidedBy).ShouldBe([shown, shown, shown]);
+    }
+
     [Fact]
     public async Task GivenAnAppealDecidedThisWeek_WhenTheLedgerIsRead_ThenItShowsOnlyOnceThatWeekHasClosed()
     {
