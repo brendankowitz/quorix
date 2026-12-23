@@ -76,6 +76,11 @@ public sealed class McpBridgeEndToEndTests
         };
         JsonObject proposed = await bridge.RequestAsync(4, "tools/call", write);
         JsonObject retried = await bridge.RequestAsync(5, "tools/call", write);
+        // The one tool that reads and writes: its action, sent again without a key after a read, replays too.
+        object proposal = new { name = "qx_markets", arguments = new { action = "propose_instrument", instrument = new { market = "ASX", symbol = "BHP", name = "BHP Group" } } };
+        JsonObject instrument = await bridge.RequestAsync(6, "tools/call", proposal);
+        JsonObject markets = await bridge.RequestAsync(7, "tools/call", new { name = "qx_markets", arguments = new { market = "ASX" } });
+        JsonObject instrumentAgain = await bridge.RequestAsync(8, "tools/call", proposal);
         (int exitCode, string stderr) = await bridge.CloseAsync();
 
         // Revision 2026-07-28 has no handshake: each request names its revision in _meta, and the bridge
@@ -109,6 +114,20 @@ public sealed class McpBridgeEndToEndTests
         int liveTokens = await factory.Services.GetRequiredService<IAccessTokenStore>().PurgeExpiredAsync(NodeRef.Parse(agent.AgentId).Id, DateTimeOffset.UtcNow, Ct);
 
         // Assert
+        JsonArray shapes = listed["result"]!["tools"]!.AsArray().Single(t => (string)t!["name"]! == "qx_markets")!["inputSchema"]!["oneOf"]!.AsArray();
+        shapes.Count.ShouldBe(2);
+        foreach (JsonNode? shape in shapes)
+        {
+            JsonObject properties = shape!["properties"]!.AsObject();
+            properties.ContainsKey("idempotency_key").ShouldBe(properties.ContainsKey("action"), "only the shape that writes takes a key");
+        }
+
+        JsonObject first = JsonNode.Parse((string)instrument["result"]!["content"]![0]!["text"]!)!.AsObject();
+        JsonObject second = JsonNode.Parse((string)instrumentAgain["result"]!["content"]![0]!["text"]!)!.AsObject();
+        ((bool)first["data"]!["created"]!).ShouldBeTrue();
+        ((bool)second["replayed"]!).ShouldBeTrue();
+        second["data"]!.ToJsonString().ShouldBe(first["data"]!.ToJsonString());
+        ((string)markets["result"]!["content"]![0]!["text"]!).ShouldContain("ASX");
         ackCode.ShouldBe(0, ackErr);
         ackOut.ShouldContain($"Acknowledged rules version {ApiFactory.RulesVersion}");
         checkCode.ShouldBe(0, checkErr);

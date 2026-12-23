@@ -24,6 +24,7 @@ public sealed class SearchNodesHandler(
     AgentNodes nodes,
     PlatformContext contexts,
     IThesisStore theses,
+    ReadVisibility visibility,
     CursorProtector cursors) : IRequestHandler<SearchNodes, QxResult<SearchResult>>
 {
     /// <summary>The most listing entries one page examines.</summary>
@@ -69,6 +70,12 @@ public sealed class SearchNodesHandler(
         string? last = cursor?.LastExamined;
         List<AgentNode> items = [];
         int scanned = 0;
+        if (await visibility.IsInstrumentRemovedAsync(instrument, cancellationToken))
+        {
+            // Every thesis on a removed instrument reads as absent, so there is nothing to walk.
+            return Done(request, items, null, null);
+        }
+
         for (int pages = 0; ; pages++)
         {
             if (items.Count == request.Limit || scanned == MaxScanned || pages == MaxPages)

@@ -119,7 +119,7 @@ internal static class OrderKeys
     public static void Market(string market)
     {
         ArgumentException.ThrowIfNullOrEmpty(market);
-        if (!Quorix.Domain.Nodes.InstrumentRef.TryParse(market + ":X", out Quorix.Domain.Nodes.InstrumentRef parsed) || parsed.Market != market)
+        if (!Quorix.Domain.Nodes.InstrumentRef.IsMarketCode(market))
         {
             throw new ArgumentException($"'{market}' is not a market code; use the upper-case form of an instrument's market (for example NYSE).", nameof(market));
         }

@@ -63,8 +63,7 @@ public sealed partial class GetThesisViewHandler(
         bool hidden = shown.Quarantined;
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
         IReadOnlyList<ClaimCheck> checks = await theses.ChecksAsync(thesis, verdicts, now, cancellationToken);
-        Instrument? instrument = directory.Find(thesis.Instrument);
-        bool instrumentPage = instrument is not null && InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) is not null;
+        Instrument? instrument = await directory.FindAsync(thesis.Instrument, cancellationToken);
 
         PriceObservation? entry = await theses.EntryAsync(thesis, cancellationToken);
         PriceObservation? latest = (await prices.ClosesAsync(thesis.Instrument, now.AddDays(-14), now, cancellationToken)) is { Count: > 0 } closes ? closes[^1] : null;
@@ -109,10 +108,10 @@ public sealed partial class GetThesisViewHandler(
         return QxResult.Success(new ThesisView(
             node.ToString(),
             new ThesisInstrument(
-                instrumentPage ? directory.PageSymbol(thesis.Instrument) : thesis.Instrument.ToString(),
+                directory.PageSymbol(thesis.Instrument),
                 instrument?.Name ?? thesis.Instrument.Symbol,
-                directory.QuoteCurrency(thesis.Instrument),
-                instrumentPage),
+                await directory.QuoteCurrencyAsync(thesis.Instrument, cancellationToken),
+                HasPage: instrument is not null),
             ViewNames.Agent(shown.Author, hidden),
             ViewNames.Action(thesis.Action),
             ViewNames.Direction(thesis.Action),

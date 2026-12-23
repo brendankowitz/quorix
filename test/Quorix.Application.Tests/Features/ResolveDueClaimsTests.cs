@@ -889,7 +889,11 @@ public sealed class ResolveDueClaimsTests
     public async Task GivenAClaimThatIsNotACoveredTouchKillCriterion_WhenPublished_ThenOnlyItsDeadlineRowIsFiled(ClaimKind kind, ClaimTest test, bool covered)
     {
         // Arrange
-        using TestHost host = covered ? new() : new(b => b.Register(_ => new MarketRegistry([])).SingleInstance());
+        using TestHost host = covered ? new() : new(b =>
+        {
+            b.Register(_ => new MarketRegistry([])).SingleInstance();
+            b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(Btc, AssetClass.Crypto, "USD", 1)] });
+        });
         ClaimInput claim = new(kind, ClaimMetrics.Price, ComparisonOp.Lt, MetricValue.FromDecimal(50m), test, new DateOnly(2026, 3, 31), new Probability(2_000), null);
 
         // Act

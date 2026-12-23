@@ -69,6 +69,8 @@ export interface ReportCase {
   readonly reports_linked: boolean;
   /** Set only while a recorded decision is unfinished: sending it again finishes it. */
   readonly decision: ReportDecision | null;
+  /** True for a reported instrument whose removal also hides its page and every thesis on it. An older API does not send it. */
+  readonly hides_theses?: boolean;
 }
 
 export interface ReportCasePage {

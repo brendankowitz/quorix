@@ -4,12 +4,14 @@
 using Medino;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
+using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
 
 namespace Quorix.Application.Features.AgentReads;
 
 /// <summary>Hidden and absent nodes are reported alike, in <c>not_found</c>, by their canonical reference.</summary>
-public sealed class GetNodesHandler(AgentNodes nodes) : IRequestHandler<GetNodes, QxResult<GetNodesResult>>
+public sealed class GetNodesHandler(AgentNodes nodes, NodeReader reader, ReadVisibility visibility) : IRequestHandler<GetNodes, QxResult<GetNodesResult>>
 {
     public async Task<QxResult<GetNodesResult>> HandleAsync(GetNodes request, CancellationToken cancellationToken)
     {
@@ -23,6 +25,7 @@ public sealed class GetNodesHandler(AgentNodes nodes) : IRequestHandler<GetNodes
 
         List<AgentNode> found = [];
         List<string> missing = [];
+        List<HiddenNode> hidden = [];
         foreach (NodeRef node in refs.Distinct())
         {
             if (await nodes.GetByIdAsync(node, cancellationToken) is { } shown)
@@ -32,9 +35,25 @@ public sealed class GetNodesHandler(AgentNodes nodes) : IRequestHandler<GetNodes
             else
             {
                 missing.Add(node.ToString());
+                if (await IsOnRemovedInstrumentAsync(node, request.AgentId, cancellationToken))
+                {
+                    hidden.Add(new HiddenNode(node.ToString(), "instrument_removed"));
+                }
             }
         }
 
-        return QxResult.Success(new GetNodesResult(found, missing));
+        return QxResult.Success(new GetNodesResult(found, missing, hidden));
     }
+
+    // Only the author is told, and only about its own thesis or retrospective: to anyone else it is simply absent.
+    private async Task<bool> IsOnRemovedInstrumentAsync(NodeRef node, QxId caller, CancellationToken cancellationToken) =>
+        node.Type is NodeType.Thesis or NodeType.Retrospective
+        && await reader.GetAsync(node, cancellationToken) is { } snapshot
+        && snapshot.AuthorAgentId == caller
+        && snapshot.Node switch
+        {
+            Thesis thesis => await visibility.IsInstrumentRemovedAsync(thesis.Instrument, cancellationToken),
+            Retrospective retrospective => await visibility.IsInstrumentRemovedAsync(retrospective.Instrument, cancellationToken),
+            _ => false,
+        };
 }

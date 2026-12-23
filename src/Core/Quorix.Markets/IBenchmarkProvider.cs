@@ -10,4 +10,7 @@ public interface IBenchmarkProvider
 {
     /// <summary>The benchmark for the instrument, or null when the market has none.</summary>
     InstrumentRef? BenchmarkFor(InstrumentRef instrument);
+
+    /// <summary>The benchmark the market is described by, whatever the instrument; null when it has none.</summary>
+    InstrumentRef? ForMarket { get; }
 }

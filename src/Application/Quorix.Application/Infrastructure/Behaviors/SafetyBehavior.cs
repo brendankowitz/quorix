@@ -91,7 +91,7 @@ public sealed class SafetyBehavior<TRequest, TResponse>(
                     continue;
                 }
 
-                TextInspection inspection = PlainTextGuard.Inspect(field.Value, field.Kind == TextFieldKind.EvidenceReference ? TextSlot.EvidenceReference : TextSlot.FreeText);
+                TextInspection inspection = PlainTextGuard.Inspect(field.Value, SlotOf(field.Kind));
                 canary ??= CanaryCatalog.Find(inspection.Skeleton);
                 problems.AddRange(inspection.Findings.Select(f => new ValidationError(field.Path, f.Message)));
                 if (inspection.IsAccepted && inspection.WasRewritten)
@@ -164,6 +164,13 @@ public sealed class SafetyBehavior<TRequest, TResponse>(
             throw new InvalidOperationException($"The canary notice for {agent} was refused: {notice.Error!.Code}.");
         }
     }
+
+    private static TextSlot SlotOf(TextFieldKind kind) => kind switch
+    {
+        TextFieldKind.EvidenceReference => TextSlot.EvidenceReference,
+        TextFieldKind.TokenAddress => TextSlot.TokenAddress,
+        _ => TextSlot.FreeText,
+    };
 
     private static string Describe(ContentRisk? risk) => risk switch
     {

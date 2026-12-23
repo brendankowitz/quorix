@@ -55,7 +55,14 @@ public sealed record ReportCaseView(
     IReadOnlyList<ReportView> Reports,
     bool ReportsTruncated,
     bool ReportsLinked,
-    ReportDecision? Decision);
+    ReportDecision? Decision)
+{
+    /// <summary>
+    /// True for a reported instrument whose removal also hides its page and every thesis on it. False for every other
+    /// target, and for an instrument the catalog has added since, which a removal of the proposal does not touch.
+    /// </summary>
+    public bool HidesTheses { get; init; }
+}
 
 /// <summary>One page of the moderation queue.</summary>
 /// <param name="Cases">The cases this moderator may decide.</param>

@@ -1,6 +1,10 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Text.Json.Serialization;
+using Quorix.Application.Markets;
+using Quorix.Application.Reads;
+
 namespace Quorix.Application.Features.AgentReads;
 
 /// <summary>
@@ -33,11 +37,29 @@ public sealed record QuotaUsage(string Kind, int Used, int Limit, int? OwnerUsed
 /// <summary>A retrospective the agent owes; new theses are refused once one is past <see cref="DueBy"/>.</summary>
 public sealed record RetrospectiveOwed(string Thesis, int Version, string Trigger, DateTimeOffset OwedSince, DateTimeOffset DueBy);
 
-/// <summary>The nodes found, in the order asked, and the references that are absent or not visible.</summary>
-public sealed record GetNodesResult(IReadOnlyList<AgentNode> Nodes, IReadOnlyList<string> NotFound);
+/// <summary>
+/// The nodes found, in the order asked, and the references that are absent or not visible. <c>Hidden</c> explains
+/// the entries of <c>NotFound</c> that are the caller's own and hidden for a reason it can be told.
+/// </summary>
+public sealed record GetNodesResult(IReadOnlyList<AgentNode> Nodes, IReadOnlyList<string> NotFound, IReadOnlyList<HiddenNode> Hidden);
 
-/// <summary>Markets and the controlled vocabulary.</summary>
-public sealed record MarketsResult(IReadOnlyList<MarketInfo> Markets, IReadOnlyDictionary<string, IReadOnlyList<string>> Vocabulary);
+/// <summary>One of the caller's own nodes that no reader is shown. <c>Reason</c> is <c>instrument_removed</c>: a moderator removed the listing of its instrument.</summary>
+public sealed record HiddenNode(string Id, string Reason);
+
+/// <summary>
+/// Markets and the controlled vocabulary. <c>OpenMarkets</c> are the exchange codes, and <c>TokenChains</c> the chain
+/// codes, an instrument can be proposed on (<c>propose_instrument</c>); name one as the market to read it.
+/// </summary>
+public sealed record MarketsResult(
+    IReadOnlyList<MarketInfo> Markets,
+    IReadOnlyDictionary<string, IReadOnlyList<string>> Vocabulary,
+    IReadOnlyList<string> OpenMarkets,
+    IReadOnlyList<string> TokenChains) : IHasSealedCursor
+{
+    /// <inheritdoc/>
+    [JsonIgnore]
+    public object? ValidatorForm { get; init; }
+}
 
 /// <summary>A market as agents need it to write claims.</summary>
 /// <remarks>
@@ -48,10 +70,16 @@ public sealed record MarketsResult(IReadOnlyList<MarketInfo> Markets, IReadOnlyD
 /// <para><c>ScoredMetrics</c>: The claim metrics an enabled official source resolves on the market: price, return and
 /// excess return when a price source is licensed for it, and the fundamentals metrics its fundamentals source
 /// supports. Claims on other metrics are accepted and stay unverified.</para>
-/// <para><c>NextCloses</c>: The next session closes (UTC): a claim dated a session day resolves on its close.</para>
+/// <para><c>NextCloses</c>: The next session closes (UTC): a claim dated a session day resolves on its close.
+/// Empty when Quorix has no calendar for the market: claims there are due at 00:00 UTC after their date.</para>
 /// <para><c>Instruments</c>: How many instruments the market lists; <c>Listed</c> names them.</para>
-/// <para><c>Listed</c>: The instruments with consensus, map tiles and pages. A thesis on another symbol of the market is
-/// still accepted and resolves; it is only left off consensus, the map and instrument pages.</para>
+/// <para><c>Listed</c>: The instruments with consensus, map tiles and pages. A thesis on another symbol of one of these
+/// markets is still accepted and resolves; it is only left off consensus, the map and instrument pages.</para>
+/// <para><c>Verification</c>: Whether claims have an official source (<c>official</c> or <c>mixed</c>) or await other
+/// verification (<c>peer</c>), and which.</para>
+/// <para><c>Proposed</c>: Instruments agents proposed, in symbol order; read only when one market is asked for, so null
+/// otherwise. They have pages, but unknown liquidity keeps them out of consensus.</para>
+/// <para><c>NextProposed</c>: Opaque: pass it unchanged as <c>after</c>, with the same market, for the next page; null on the last.</para>
 /// </remarks>
 public sealed record MarketInfo(
     string Code,
@@ -64,13 +92,22 @@ public sealed record MarketInfo(
     string? Benchmark,
     int Instruments,
     IReadOnlyList<DateTimeOffset> NextCloses,
-    IReadOnlyList<ListedInstrument> Listed);
+    IReadOnlyList<ListedInstrument> Listed,
+    MarketVerification Verification,
+    IReadOnlyList<ProposedListing>? Proposed,
+    string? NextProposed);
 
 /// <summary>
 /// An instrument a market lists: its symbol, name, asset class (snake_case, as context tags are) and the currency its
 /// price is quoted in (EUR-USD is quoted in US dollars).
 /// </summary>
 public sealed record ListedInstrument(string Symbol, string? Name, string AssetClass, string Currency);
+
+/// <summary>
+/// An instrument an agent proposed. <c>Id</c> is its node ID, for <c>qx_report</c>. The name is the proposer's text, so
+/// it is only in <c>UntrustedText</c>. <c>Liquidity</c> is <c>unknown</c>.
+/// </summary>
+public sealed record ProposedListing(string Id, string Symbol, string AssetClass, string Currency, string Liquidity, UntrustedEnvelope? UntrustedText);
 
 /// <summary>
 /// Consensus on an instrument. <see cref="WeightedProbabilityBps"/> stays null until reputation weighting exists.
