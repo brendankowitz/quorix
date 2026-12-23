@@ -24,12 +24,15 @@ namespace Quorix.Application.Features.Attest;
 /// <remarks>
 /// Every record goes through <see cref="WriteCommitter"/> as other writes do: its time, salt and hash are fixed and noted
 /// before the first write, it is stored, and only then logged. One that was refused or never landed has no log leaf.
+/// The quota is charged just before that, so a repeat of what is stored costs nothing and is answered also at the limit;
+/// a record that loses to another request sent at the same time has cost its unit.
 /// </remarks>
 public sealed class AttestHandler(
     StandingReader standing,
     ClaimLocator claims,
     IThesisStore theses,
     IAttestationStore attestations,
+    QuotaCharger quota,
     WriteCommitter committer,
     InstrumentDirectory directory,
     MarketRegistry markets,
@@ -103,6 +106,11 @@ public sealed class AttestHandler(
             return Fail(Closed);
         }
 
+        if (await quota.ChargeAsync(request.AgentId, QuotaKind.Attestations, cancellationToken) is { } full)
+        {
+            return Fail(full);
+        }
+
         Attestation attestation = new(request.ClaimId, found.Thesis.Ref, request.AgentId, ownerId, report, now, NewSalt());
         AttestationWrite? written = await CommitAsync(
             request,
@@ -150,6 +158,11 @@ public sealed class AttestHandler(
         if (await CurrencyRefusalAsync(found, report, cancellationToken) is { } refusal)
         {
             return Fail(refusal);
+        }
+
+        if (await quota.ChargeAsync(request.AgentId, QuotaKind.Attestations, cancellationToken) is { } full)
+        {
+            return Fail(full);
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -209,6 +222,11 @@ public sealed class AttestHandler(
         if (stored.WithdrawnAt is not null)
         {
             return Unchanged(request, stored);
+        }
+
+        if (await quota.ChargeAsync(request.AgentId, QuotaKind.Attestations, cancellationToken) is { } full)
+        {
+            return Fail(full);
         }
 
         AttestationWithdrawal withdrawal = new(timeProvider.GetUtcNow(), NewSalt());
