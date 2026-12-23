@@ -256,10 +256,14 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
           {[...account.content_quarantines, ...older].map((quarantine) => (
             <li key={quarantine.action_id} data-content-quarantine={quarantine.action_id}>
               <span>
-                Quarantine on <span className="mono">{quarantine.subject}</span>, reason <span className="mono">{quarantine.reason_code}</span>, from{" "}
+                {quarantine.removal ? "Removal of" : "Quarantine on"} <span className="mono">{quarantine.subject}</span>, reason <span className="mono">{quarantine.reason_code}</span>, from{" "}
                 {day.format(new Date(quarantine.starts_at))}.
                 {" "}Appeal: {appealWords(quarantine.appeal)}.
-                {quarantine.text_visible ? " The quarantine has ended, so the text is visible again. An appeal still corrects the record." : ""}
+                {quarantine.text_visible
+                  ? quarantine.removal
+                    ? " The removal was overturned, so the text is visible again."
+                    : " The quarantine has ended, so the text is visible again. An appeal still corrects the record."
+                  : ""}
               </span>
               <span className={styles.note}>
                 Action ID <span className="mono">{quarantine.action_id}</span>

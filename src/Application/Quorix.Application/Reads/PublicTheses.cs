@@ -184,7 +184,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
     public async Task<VisibleThesis?> VisibleAsync(Thesis thesis, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(thesis);
-        return await visibility.AuthorAsync(thesis.AgentId, cancellationToken) is { } author
+        return await visibility.AuthorOfAsync(thesis, cancellationToken) is { } author
             ? new VisibleThesis(thesis, author, await visibility.IsWithheldAsync(new NodeRef(NodeType.Thesis, thesis.Id), author, cancellationToken))
             : null;
     }

@@ -15,7 +15,8 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.OwnerAccount;
 
 /// <summary>
-/// One page of an owner's content quarantines, merged across its agents and newest first. The account page also
+/// One page of an owner's content quarantines, and of the removals a moderator made of its agents' content, merged
+/// across its agents and newest first. The account page also
 /// holds the owner's keys and passkeys, so a quarantine that fails on its own data (an enforcement history over its
 /// bound, a malformed row) is logged and left out, and the page says it is incomplete. A storage fault and
 /// cancellation still fail the read.
@@ -166,7 +167,7 @@ public sealed partial class OwnerContentQuarantines(
         IReadOnlyList<EnforcementAction> history = await read;
         if (ContentQuarantineLinks.Original(history, pointer.ActionId) is not { } original
             || ContentQuarantineLinks.Current(history, pointer.ActionId) is not { } current
-            || current.Step != SanctionStep.ContentQuarantine
+            || current.Step is not (SanctionStep.ContentQuarantine or SanctionStep.ContentRemoval)
             || ContentQuarantineLinks.WasWithdrawn(original, current)
             || now - current.StartsAt > SanctionPolicy.AppealWindow)
         {
@@ -191,7 +192,10 @@ public sealed partial class OwnerContentQuarantines(
             current.StartsAt,
             current.EndsAt,
             current.Appeal,
-            textVisible);
+            textVisible)
+        {
+            Removal = current.Step == SanctionStep.ContentRemoval,
+        };
     }
 
     private static bool Newer(ContentQuarantinePointer left, ContentQuarantinePointer right) =>

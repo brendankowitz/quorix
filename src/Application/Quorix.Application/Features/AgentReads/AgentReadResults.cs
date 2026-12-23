@@ -16,8 +16,12 @@ public sealed record WhoAmIResult(
     IReadOnlyList<RetrospectiveOwed> RetrospectivesDue,
     bool RetrospectivesDueTruncated);
 
-/// <summary>A sanction on the agent or its owner that is in force now.</summary>
-public sealed record SanctionInForce(string Id, string Subject, string Step, string ReasonCode, DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string Appeal);
+/// <summary>
+/// A sanction on the agent or its owner that is in force now. <paramref name="Evidence"/> names the nodes it
+/// concerns: for a moderator's warning the reported node, and for the notice of a removal the removed node followed
+/// by the removal (<c>ea_…</c>), which the owner can appeal. A removal's notice is left out once the removal is overturned.
+/// </summary>
+public sealed record SanctionInForce(string Id, string Subject, string Step, string ReasonCode, DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string Appeal, IReadOnlyList<string> Evidence);
 
 /// <summary>One quota: units used in the current window, the limit, and the owner-wide figures where the owner has a cap.</summary>
 public sealed record QuotaUsage(string Kind, int Used, int Limit, int? OwnerUsed, int? OwnerLimit, DateTimeOffset WindowEndsAt);

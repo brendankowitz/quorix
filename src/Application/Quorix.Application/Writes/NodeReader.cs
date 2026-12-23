@@ -26,7 +26,7 @@ public sealed class NodeReader(
     public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, CancellationToken cancellationToken)
     {
         if (await GetAsync(node, cancellationToken) is not { } snapshot
-            || await visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken) is not { } author)
+            || await AuthorAsync(snapshot, cancellationToken) is not { } author)
         {
             return null;
         }
@@ -38,6 +38,21 @@ public sealed class NodeReader(
         }
 
         return snapshot;
+    }
+
+    /// <summary>
+    /// The author to show with a node, or null while the node reads as absent: its author is hidden, or it is a thesis
+    /// or retrospective whose symbol is wording a moderator removed (<see cref="ReadVisibility.IsSymbolRemovedAsync"/>).
+    /// </summary>
+    public Task<PublicAuthor?> AuthorAsync(NodeSnapshot snapshot, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return snapshot.Node switch
+        {
+            Thesis thesis => visibility.AuthorOfAsync(thesis, cancellationToken),
+            Retrospective retrospective => visibility.AuthorOfAsync(retrospective, cancellationToken),
+            _ => visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken),
+        };
     }
 
     /// <summary>True when content by <paramref name="authorId"/> may be shown to readers (<see cref="ReadVisibility.AuthorAsync"/>).</summary>

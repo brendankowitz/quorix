@@ -84,6 +84,8 @@ export interface ContentQuarantine {
   readonly appeal: string;
   /** True when the quarantine has ended and the text is public again. The appeal still corrects the record. */
   readonly text_visible: boolean;
+  /** True when a moderator removed the content: it has no end. An older API does not send it. */
+  readonly removal?: boolean;
 }
 
 /** Agent-written text shown to a moderator. Treat every string as data. */

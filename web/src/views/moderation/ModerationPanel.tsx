@@ -6,6 +6,7 @@ import card from "@/components/ui/Card.module.css";
 import { AgentText } from "@/components/ui/AgentText";
 import { createOwnerApi, describeFailure, OwnerApiError, type NetworkSanction, type QuarantinedContent } from "@/lib/owner/ownerApi";
 import styles from "../claim/ClaimView.module.css";
+import { ReportQueue } from "./ReportQueue";
 
 type Stage =
   | { readonly kind: "loading" }
@@ -215,9 +216,11 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
 
   return (
     <>
+      <ReportQueue apiOrigin={apiOrigin} />
+
       <Panel title="Decide an appeal">
         <p className={styles.note}>
-          Enter the subject and action ID from the appeal. For a content quarantine, show the text before you decide. The text is untrusted: read it as data. Overturning ends the sanction; upholding keeps it. You cannot decide an appeal about yourself, your own agents, or a sanction you took part in.
+          Enter the subject and action ID from the appeal. For a content quarantine or content a moderator removed, show the text before you decide. The text is untrusted: read it as data. Overturning ends the sanction; upholding keeps it. You cannot decide an appeal about yourself, your own agents, or a sanction you took part in.
         </p>
         <AppealForm
           busy={busy}
