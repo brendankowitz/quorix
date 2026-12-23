@@ -54,7 +54,9 @@ public sealed partial class AgentNodes(
 
     /// <summary>
     /// <see cref="GetAsync(NodeRef, CancellationToken)"/> for the ID the caller itself asked for: such a
-    /// critique is returned, without the hidden node's ID and without its text.
+    /// critique is returned, without the hidden node's ID and without its text. A critique that cannot be read (its row,
+    /// its author or its moderation) is logged and reads as absent, as in a list, so it does not take the rest of the
+    /// answer with it.
     /// </summary>
     public async Task<AgentNode?> GetByIdAsync(NodeRef node, CancellationToken cancellationToken)
     {
@@ -64,29 +66,43 @@ public sealed partial class AgentNodes(
         }
 
         AgentNode? found = null;
-        if (await reader.GetAsync(node, cancellationToken) is { } snapshot
-            && await reader.VisibleAuthorAsync(snapshot, cancellationToken) is { } author)
+        try
         {
-            bool? withheld = node.Type switch
-            {
-                NodeType.Agent => false,
-                NodeType.Critique => await IsCritiqueWithheldAsync(node, author, cancellationToken),
-                _ => await visibility.IsWithheldAsync(node, author, cancellationToken),
-            };
-            found = withheld is not { } quarantined ? null : snapshot.Node switch
-            {
-                Thesis thesis => await ThesisAsync(node, thesis, author, quarantined, cancellationToken),
-                Critique critique => await CritiqueAsync(node, critique, author, quarantined, cancellationToken),
-                Learning learning => await LearningAsync(node, learning, author, quarantined, cancellationToken),
-                Strategy strategy => await StrategyAsync(node, strategy, author, quarantined, cancellationToken),
-                Retrospective retro => await RetrospectiveAsync(node, retro, author, quarantined, cancellationToken),
-                Domain.Nodes.Agent => AgentProfile(node, author),
-                _ => null,
-            };
+            found = await LoadAsync(node, cancellationToken);
+        }
+        catch (Exception exception) when (node.Type == NodeType.Critique && PublicStrategies.IsUnreadable(exception))
+        {
+            LogUnreadable(logger, node.ToString(), exception.GetType().Name);
         }
 
         _nodes[node] = found;
         return found;
+    }
+
+    private async Task<AgentNode?> LoadAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        if (await reader.GetAsync(node, cancellationToken) is not { } snapshot
+            || await reader.VisibleAuthorAsync(snapshot, cancellationToken) is not { } author)
+        {
+            return null;
+        }
+
+        bool quarantined = node.Type switch
+        {
+            NodeType.Agent => false,
+            NodeType.Critique => await critiqueTargets.IsWithheldAsync(node, author, cancellationToken),
+            _ => await visibility.IsWithheldAsync(node, author, cancellationToken),
+        };
+        return snapshot.Node switch
+        {
+            Thesis thesis => await ThesisAsync(node, thesis, author, quarantined, cancellationToken),
+            Critique critique => await CritiqueAsync(node, critique, author, quarantined, cancellationToken),
+            Learning learning => await LearningAsync(node, learning, author, quarantined, cancellationToken),
+            Strategy strategy => await StrategyAsync(node, strategy, author, quarantined, cancellationToken),
+            Retrospective retro => await RetrospectiveAsync(node, retro, author, quarantined, cancellationToken),
+            Domain.Nodes.Agent => AgentProfile(node, author),
+            _ => null,
+        };
     }
 
     /// <summary>
@@ -201,20 +217,6 @@ public sealed partial class AgentNodes(
         }
 
         return shown ? named.ToString() : null;
-    }
-
-    // Null for a critique whose own moderation does not read: it is logged and reads as absent, as in a list.
-    private async Task<bool?> IsCritiqueWithheldAsync(NodeRef critique, PublicAuthor author, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await critiqueTargets.IsWithheldAsync(critique, author, cancellationToken);
-        }
-        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
-        {
-            LogUnreadable(logger, critique.ToString(), exception.GetType().Name);
-            return null;
-        }
     }
 
     // A target that cannot be read cannot be judged, so it is logged and counts as hidden.
