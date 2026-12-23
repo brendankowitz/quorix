@@ -52,7 +52,7 @@ public sealed class StrategyViewTests
             new StrategyReason("critique", critique.ToString(), "No exit rule.", forkPage.Agent, "missing_base_rate", new StrategyReasonTarget("strategy", node.ToString())),
             new StrategyReason("learning", learning.ToString(), "After a volume miss", forkPage.Agent, null, null),
         ]);
-        view.Forks.ShouldHaveSingleItem().ShouldBe(new StrategyFork(StrategySeeds.Node(fork).ToString(), "Utilities", forkPage.Agent, forkPage.PublishedOn));
+        view.Forks.ShouldHaveSingleItem().ShouldBe(new StrategyFork(StrategySeeds.Node(fork).ToString(), "Utilities", forkPage.Agent, forkPage.PublishedOn!));
         view.ForksLimited.ShouldBeFalse();
         forkPage.ForkOf.ShouldBe(new StrategyOrigin(node.ToString(), 2, "Quality growth, revised", view.Agent));
     }
@@ -266,6 +266,72 @@ public sealed class StrategyViewTests
         (view.Versions[0].ReasonsLimited, view.ForksLimited, view.Scorecard.Limited).ShouldBe((true, true, true));
         logger.Entries.Select(e => e.EventId.Id).ShouldBe([3112, 3112, 3112]);
         logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
+    }
+
+    [Theory]
+    [InlineData(2, new[] { 4, 3, 1 })]
+    [InlineData(1, new[] { 4, 3, 2 })]
+    public async Task GivenAnEarlierVersionThatCannotBeRead_WhenThePageIsRead_ThenTheRestIsShownAndTheGapIsMarked(int damaged, int[] shown)
+    {
+        // Arrange
+        CapturingLogger<GetStrategyViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetStrategyViewHandler>>());
+        (QxId author, _) = await host.SeedAgentAsync();
+        Strategy origin = await StrategySeeds.StrategyAsync(host, author, "Origin");
+        Strategy first = await StrategySeeds.StrategyAsync(host, author, "Shown", origin.Ref);
+        Strategy latest = await StrategySeeds.AmendAsync(host, await StrategySeeds.AmendAsync(host, await StrategySeeds.AmendAsync(host, first)));
+        await StrategySeeds.ThesisAsync(host, author, latest.Ref);
+        await StrategySeeds.StrategyAsync(host, author, "Fork", latest.Ref);
+        host.Strategies.FailReadOfVersion = (new VersionRef(first.Id, damaged), new InvalidDataException("The row does not read."));
+
+        // Act
+        StrategyView view = await ReadAsync(host, latest);
+
+        // Assert: only version 1 holds the first publication and the origin.
+        bool firstRead = damaged != 1;
+        (view.Version, view.VersionsLimited, view.OriginUnreadable).ShouldBe((4, true, !firstRead));
+        view.Versions.Select(v => v.Version).ShouldBe(shown);
+        (view.PublishedOn is not null, view.ForkOf is not null).ShouldBe((firstRead, firstRead));
+        (view.Scorecard.Theses, view.Forks.Count).ShouldBe((1, 1));
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3112);
+        logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
+    }
+
+    [Theory]
+    [InlineData("missing", true)]
+    [InlineData("damaged", true)]
+    [InlineData("hidden", false)]
+    public async Task GivenAnOriginThatIsNotShown_WhenTheForksPageAndTheListAreRead_ThenOnlyAReadFailureIsMarkedAndLogged(string why, bool marked)
+    {
+        // Arrange
+        CapturingLogger<GetStrategyViewHandler> page = new();
+        CapturingLogger<GetStrategiesViewHandler> list = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(page).As<ILogger<GetStrategyViewHandler>>();
+            b.RegisterInstance(list).As<ILogger<GetStrategiesViewHandler>>();
+        });
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId other, _) = await host.SeedAgentAsync();
+        VersionRef origin = why == "missing" ? new VersionRef(TestHost.NewId(), 1) : (await StrategySeeds.StrategyAsync(host, other, "Origin")).Ref;
+        Strategy fork = await StrategySeeds.StrategyAsync(host, author, "Fork", origin);
+        if (why == "damaged")
+        {
+            host.Strategies.FailReadOfVersion = (origin, new InvalidDataException("The row does not read."));
+        }
+        else if (why == "hidden")
+        {
+            await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(other), SanctionStep.AgentBan);
+        }
+
+        // Act
+        StrategyView view = await ReadAsync(host, fork);
+        StrategyListItem item = (await host.SendAsync(new GetStrategiesView(null))).Value.Items.Single(i => i.Id == view.Id);
+
+        // Assert
+        (view.ForkOf, view.OriginUnreadable).ShouldBe((null, marked));
+        (item.ForkOf, item.OriginUnreadable).ShouldBe((null, marked));
+        (page.Entries.Count, list.Entries.Count).ShouldBe(marked ? (1, 1) : (0, 0));
     }
 
     [Fact]

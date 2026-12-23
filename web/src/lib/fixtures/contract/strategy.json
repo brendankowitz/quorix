@@ -19,6 +19,8 @@
   "contextAsWritten": "",
   "rules": "{\"universe\":{\"min_market_cap_usd\":2000000000,\"min_years_reported\":5},\"gates\":[{\"metric\":\"nroe_minus_required_return_5y\",\"op\":\"gt\",\"value\":0},{\"metric\":\"price_to_value\",\"op\":\"le\",\"value\":0.85}],\"sizing\":{\"max_weight_pct\":5,\"speculation_sleeve_pct\":5},\"exits\":[\"kill_criterion_met\",\"price_above_value_by_15pct\"],\"out_of_scope\":\"Fewer than five annual reports\"}",
   "forkOf": null,
+  "originUnreadable": false,
+  "versionsLimited": false,
   "versions": [
     {
       "version": 4,

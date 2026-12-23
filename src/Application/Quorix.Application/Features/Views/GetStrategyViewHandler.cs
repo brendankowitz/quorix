@@ -75,15 +75,16 @@ public sealed partial class GetStrategyViewHandler(
         _page = node;
         _agents.Clear();
         _agents.Add(latest.AgentId);
-        Strategy first = await strategies.FirstVersionAsync(latest, cancellationToken);
+        Strategy? first = null;
         StrategyOrigin? origin = null;
-        if (first.ForkOf is { } fork)
+        bool originRead = await TryAsync($"{node} v1", async () => first = await strategies.FirstVersionAsync(latest, cancellationToken));
+        if (first?.ForkOf is { } fork)
         {
-            await TryAsync(fork.ToString(), async () => origin = await strategies.OriginAsync(first, cancellationToken));
+            originRead = await TryAsync(fork.ToString(), async () => origin = await strategies.OriginAsync(first, cancellationToken));
         }
 
         ForwardScorecard scorecard = await ScorecardAsync(node, cancellationToken);
-        IReadOnlyList<StrategyVersion> versions = await VersionsAsync(shown, first, cancellationToken);
+        (IReadOnlyList<StrategyVersion> versions, bool versionsLimited) = await VersionsAsync(shown, first, cancellationToken);
         (IReadOnlyList<StrategyFork> forks, bool forksLimited) = await ForksAsync(node, cancellationToken);
         return QxResult.Success(new StrategyView(
             node.ToString(),
@@ -92,29 +93,41 @@ public sealed partial class GetStrategyViewHandler(
             shown.Text(latest.Summary),
             shown.Agent,
             latest.Version,
-            ThesisFacts.Date(first.PublishedAt),
+            first is null ? null : ThesisFacts.Date(first.PublishedAt),
             ThesisFacts.Date(latest.PublishedAt),
             PlatformContext.Label(contexts.Key(latest.Context, ContextDimension.Market)),
             contexts.Describe(latest.Context),
             shown.Text(contexts.AsWritten(latest.Context) ?? string.Empty),
             shown.Text(latest.Spec),
             origin,
+            !originRead,
             versions,
+            versionsLimited,
             scorecard,
             forks,
             forksLimited));
     }
 
-    private async Task<IReadOnlyList<StrategyVersion>> VersionsAsync(VisibleStrategy shown, Strategy first, CancellationToken cancellationToken)
+    private async Task<(IReadOnlyList<StrategyVersion> Versions, bool Limited)> VersionsAsync(VisibleStrategy shown, Strategy? first, CancellationToken cancellationToken)
     {
         Strategy latest = shown.Strategy;
         Dictionary<NodeRef, Reason> looked = [];
         List<StrategyVersion> versions = [];
+        bool versionsLimited = false;
         for (int v = latest.Version; v >= Math.Max(1, latest.Version - MaxVersions + 1); v--)
         {
-            Strategy version = v == latest.Version ? latest
-                : v == 1 ? first
-                : await strategyStore.GetAsync(latest.Id, v, cancellationToken) ?? throw new InvalidDataException($"Version {v} of the strategy is missing.");
+            Strategy? version = v == latest.Version ? latest : v == 1 ? first : null;
+            if (version is null && v > 1)
+            {
+                await TryAsync($"{shown.Node} v{v}", async () => version = await strategyStore.GetAsync(latest.Id, v, cancellationToken) ?? throw new InvalidDataException("The version is missing."));
+            }
+
+            if (version is null)
+            {
+                versionsLimited = true;
+                continue;
+            }
+
             List<StrategyReason> reasons = [];
             bool limited = false;
             foreach (NodeRef named in version.BecauseOf.Distinct())
@@ -138,7 +151,7 @@ public sealed partial class GetStrategyViewHandler(
             versions.Add(new StrategyVersion(v, ThesisFacts.Date(version.PublishedAt), shown.Text(version.Summary), reasons, limited));
         }
 
-        return versions;
+        return (versions, versionsLimited);
     }
 
     private async Task<Reason> ReasonAsync(NodeRef named, CancellationToken cancellationToken)

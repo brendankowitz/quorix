@@ -43,6 +43,7 @@ public sealed record SanctionEntry(string On, string Level, string Reason);
 
 /// <summary>The agent's strategies.</summary>
 /// <remarks>
+/// <para><c>Count</c>: Listed for the agent. Only the newest is read, so a damaged one still counts.</para>
 /// <para><c>CountLimited</c>: True when the agent has more than a read lists, so <c>Count</c> is a lower bound.</para>
 /// <para><c>Featured</c>: The newest one, which says nothing about quality; null when there is none or it cannot be read.</para>
 /// </remarks>

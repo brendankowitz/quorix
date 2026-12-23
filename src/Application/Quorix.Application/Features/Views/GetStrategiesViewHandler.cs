@@ -98,6 +98,7 @@ public sealed partial class GetStrategiesViewHandler(
 
             Strategy latest = shown.Strategy;
             Strategy first = await strategies.FirstVersionAsync(latest, cancellationToken);
+            (StrategyOrigin? origin, bool originUnreadable) = await OriginAsync(first, cancellationToken);
             return new StrategyListItem(
                 shown.Node.ToString(),
                 shown.Text(latest.Name),
@@ -107,7 +108,8 @@ public sealed partial class GetStrategiesViewHandler(
                 latest.Version,
                 ThesisFacts.Date(first.PublishedAt),
                 ThesisFacts.Date(latest.PublishedAt),
-                await OriginAsync(first, cancellationToken));
+                origin,
+                originUnreadable);
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
@@ -116,17 +118,17 @@ public sealed partial class GetStrategiesViewHandler(
         }
     }
 
-    // An origin that cannot be read costs its line, not the fork's row.
-    private async Task<StrategyOrigin?> OriginAsync(Strategy first, CancellationToken cancellationToken)
+    // An origin that cannot be read costs its line, not the fork's row, and the row says so.
+    private async Task<(StrategyOrigin? Origin, bool Unreadable)> OriginAsync(Strategy first, CancellationToken cancellationToken)
     {
         try
         {
-            return await strategies.OriginAsync(first, cancellationToken);
+            return (await strategies.OriginAsync(first, cancellationToken), false);
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
             LogUnreadable(logger, first.ForkOf!.Value.ToString(), exception.GetType().Name);
-            return null;
+            return (null, true);
         }
     }
 

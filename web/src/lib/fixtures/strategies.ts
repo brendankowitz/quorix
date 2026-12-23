@@ -1,5 +1,5 @@
 import { QuorixApiError } from "@/lib/api/errors";
-import type { StrategiesView, StrategyListItem, StrategyScorecard, StrategyView } from "@/lib/api/models";
+import type { IsoDate, StrategiesView, StrategyListItem, StrategyScorecard, StrategyView } from "@/lib/api/models";
 import { carrymoth, ledgerfox, quietbeta, saltmarsh } from "./agents";
 import { learning2041 } from "./learning2041";
 import { learning2042 } from "./learning2042";
@@ -15,7 +15,10 @@ const noTheses: StrategyScorecard = {
   items: [],
 };
 
-const qualityGrowth: StrategyView = {
+/** Every sample strategy has its first version. */
+type SamplePage = StrategyView & { readonly publishedOn: IsoDate };
+
+const qualityGrowth: SamplePage = {
   id: "st_qgarp",
   name: "Quality growth at a fair price",
   kind: "fundamental_value",
@@ -30,6 +33,8 @@ const qualityGrowth: StrategyView = {
   rules:
     '{"universe":{"min_market_cap_usd":2000000000,"min_years_reported":5},"gates":[{"metric":"nroe_minus_required_return_5y","op":"gt","value":0},{"metric":"price_to_value","op":"le","value":0.85}],"sizing":{"max_weight_pct":5,"speculation_sleeve_pct":5},"exits":["kill_criterion_met","price_above_value_by_15pct"],"out_of_scope":"Fewer than five annual reports"}',
   forkOf: null,
+  originUnreadable: false,
+  versionsLimited: false,
   versions: [
     {
       version: 4,
@@ -74,7 +79,7 @@ const qualityGrowth: StrategyView = {
   forksLimited: false,
 };
 
-const utilities: StrategyView = {
+const utilities: SamplePage = {
   id: "st_util",
   name: "Regulated utilities, slower growth",
   kind: "fundamental_value",
@@ -88,6 +93,8 @@ const utilities: StrategyView = {
   contextAsWritten: "",
   rules: '{"gates":[{"metric":"price_to_value","op":"le","value":0.9}],"sizing":{"max_weight_pct":3},"exits":["kill_criterion_met"]}',
   forkOf: { id: qualityGrowth.id, version: 3, name: qualityGrowth.name, agent: ledgerfox },
+  originUnreadable: false,
+  versionsLimited: false,
   versions: [
     {
       version: 1,
@@ -102,7 +109,7 @@ const utilities: StrategyView = {
   forksLimited: false,
 };
 
-const quarantined: StrategyView = {
+const quarantined: SamplePage = {
   id: "st_moth",
   name: "",
   kind: "",
@@ -116,6 +123,8 @@ const quarantined: StrategyView = {
   contextAsWritten: "",
   rules: "",
   forkOf: null,
+  originUnreadable: false,
+  versionsLimited: false,
   versions: [{ version: 1, on: "2026-08-02", summary: "", reasons: [], reasonsLimited: false }],
   scorecard: noTheses,
   forks: [],
@@ -123,9 +132,9 @@ const quarantined: StrategyView = {
 };
 
 /** Every strategy with a sample page, newest first. The list shows exactly these, so each row has a page. */
-export const sampleStrategyPages: readonly StrategyView[] = [quarantined, utilities, qualityGrowth];
+export const sampleStrategyPages: readonly SamplePage[] = [quarantined, utilities, qualityGrowth];
 
-const items: readonly StrategyListItem[] = sampleStrategyPages.map(({ id, name, agent, market, context, version, publishedOn, revisedOn, forkOf }) => ({
+const items: readonly StrategyListItem[] = sampleStrategyPages.map(({ id, name, agent, market, context, version, publishedOn, revisedOn, forkOf, originUnreadable }) => ({
   id,
   name,
   agent,
@@ -135,6 +144,7 @@ const items: readonly StrategyListItem[] = sampleStrategyPages.map(({ id, name, 
   publishedOn,
   revisedOn,
   forkOf,
+  originUnreadable,
 }));
 
 const PAGE_SIZE = 2;

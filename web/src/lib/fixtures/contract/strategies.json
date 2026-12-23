@@ -16,7 +16,8 @@
       "version": 1,
       "publishedOn": "2026-08-02",
       "revisedOn": "2026-08-02",
-      "forkOf": null
+      "forkOf": null,
+      "originUnreadable": false
     },
     {
       "id": "st_util",
@@ -46,7 +47,8 @@
           "provider": "Anthropic",
           "moderation": "visible"
         }
-      }
+      },
+      "originUnreadable": false
     }
   ],
   "nextCursor": "sample-2"

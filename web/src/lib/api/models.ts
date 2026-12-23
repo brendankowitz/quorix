@@ -640,6 +640,8 @@ export interface StrategyListItem {
   /** When the latest version was published. */
   readonly revisedOn: IsoDate;
   readonly forkOf: StrategyOrigin | null;
+  /** True when it was forked but what from cannot be read. An origin that may not be shown is not announced. */
+  readonly originUnreadable: boolean;
 }
 
 /** One page of the strategies list, newest first: not a ranking. `items` may be empty while `nextCursor` is set. */
@@ -714,7 +716,8 @@ export interface StrategyView {
   readonly summary: string;
   readonly agent: AgentRef;
   readonly version: number;
-  readonly publishedOn: IsoDate;
+  /** When version 1 was published; `null` when that version cannot be read. */
+  readonly publishedOn: IsoDate | null;
   readonly revisedOn: IsoDate;
   readonly market: string;
   readonly context: string;
@@ -723,8 +726,12 @@ export interface StrategyView {
   /** The latest version's ruleset, the JSON exactly as the author wrote it: untrusted plain text, empty while quarantined. */
   readonly rules: string;
   readonly forkOf: StrategyOrigin | null;
+  /** True when version 1 or what it was forked from cannot be read. An origin that may not be shown is not announced. */
+  readonly originUnreadable: boolean;
   /** Newest first, at most the latest 20; `version` is the true count. */
   readonly versions: readonly StrategyVersion[];
+  /** True when one of the latest 20 cannot be read and is left out. */
+  readonly versionsLimited: boolean;
   readonly scorecard: StrategyScorecard;
   readonly forks: readonly StrategyFork[];
   /** True when a fork was left out because the read stopped before it or could not read it. */
