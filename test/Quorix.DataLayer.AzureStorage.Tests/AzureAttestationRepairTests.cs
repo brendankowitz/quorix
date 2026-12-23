@@ -548,9 +548,16 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     }
 
     [Theory]
-    [InlineData("position")]
-    [InlineData("tally")]
-    public async Task GivenARecountWhosePlaceOrTallyWasDamagedBetweenSteps_WhenItGoesOn_ThenItStartsOverAndTheCountsAreRight(string damage)
+    [InlineData("~n", "ua", "none")]
+    [InlineData("~n", "ua", "")]
+    [InlineData("~n", "ua", 7)]
+    [InlineData("~n", "ua", null)]
+    [InlineData("~n", "uc", "none")]
+    [InlineData("~n", "ud", -1)]
+    [InlineData("~n", "un", null)]
+    [InlineData("~n", "un", 0)]
+    [InlineData("~o", "c", "none")]
+    public async Task GivenARecountWhosePlaceOrTallyWasDamagedBetweenSteps_WhenItGoesOn_ThenItStartsOverAndTheCountsAreRight(string row, string column, object? value)
     {
         // Arrange: three agents of one owner, counted one by one; the first is counted when the damage comes.
         AzureAttestationStore store = new(fixture.Tables);
@@ -562,7 +569,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
             (await store.RecountAsync(first.ClaimId, 1, NeverAsked, Ct)).ShouldNotBeNull().Reports.ShouldBeNull("the recount is under way");
         }
 
-        await SpoilAsync(fixture.Tables.Attestations, first.ClaimId.ToString(), damage == "position" ? "~n" : $"~o:{first.OwnerId}", damage == "position" ? "uc" : "c", "none");
+        await SpoilAsync(fixture.Tables.Attestations, first.ClaimId.ToString(), row == "~n" ? row : $"~o:{first.OwnerId}", column, value);
 
         // Act
         bool recounted = await store.RecountAsync(first.ClaimId, NeverAsked, Ct, limit: 1);
@@ -571,6 +578,34 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         recounted.ShouldBeTrue();
         (await store.GetCountsAsync(first.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 3, false));
         await ShouldTallyAsync(first, 3);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(50)]
+    public async Task GivenDerivedRowsThatNameNoAgentOrOwner_WhenTheClaimIsRecounted_ThenTheyAreRemovedAndTheRecountEnds(int limit)
+    {
+        // Arrange: before, between and after the agents in key order.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation first = await ReportedAsync(store);
+        await AlsoReportedAsync(store, first with { AgentId = Samples.NewId() });
+        string partition = first.ClaimId.ToString();
+        List<TableEntity> right = await RowsAsync(first.ClaimId);
+        TableEntity state = right.Single(r => r.RowKey == $"~s:{first.AgentId}");
+        string[] agents = ["!", $"{first.AgentId}:x", "zzzz-none"];
+        foreach (string row in agents.SelectMany(a => new[] { $"~s:{a}", $"~d:{a}", $"~o:{a}" }))
+        {
+            await fixture.Tables.Attestations.AddEntityAsync(new TableEntity(state) { PartitionKey = partition, RowKey = row }, Ct);
+        }
+
+        // Act
+        bool recounted = await store.RecountAsync(first.ClaimId, NeverAsked, Ct, limit);
+
+        // Assert
+        recounted.ShouldBeTrue();
+        List<TableEntity> repaired = await RowsAsync(first.ClaimId);
+        repaired.Select(r => r.RowKey).ShouldBe(right.Select(r => r.RowKey));
+        (await store.GetCountsAsync(first.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 2, false));
     }
 
     [Fact]
