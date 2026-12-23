@@ -20,8 +20,15 @@ public sealed class ReportCases(IReportCaseStore cases, EnforcementHistoryReader
         ArgumentNullException.ThrowIfNull(report);
         if (!await IsRemovedAsync(report.Target, cancellationToken))
         {
-            await cases.TryOpenAsync(new ReportCase(report.Id, report.Target, report.FiledAt), cancellationToken);
+            await cases.TryOpenAsync(CaseOf(report), cancellationToken);
         }
+    }
+
+    /// <summary>The case <paramref name="report"/> opens: it takes the report's ID and time, so none is minted.</summary>
+    public static ReportCase CaseOf(ContentReport report)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        return new ReportCase(report.Id, report.Target, report.FiledAt);
     }
 
     /// <summary>True while a moderator's removal of <paramref name="node"/> stands.</summary>
