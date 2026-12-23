@@ -15,6 +15,7 @@ import { searchExample } from "@/lib/fixtures/search";
 import { SearchStart, SearchView } from "./search/SearchView";
 import { ComingSoonView } from "./comingSoon/ComingSoonView";
 import { plannedSections } from "./comingSoon/sections";
+import { EnforcementLedgerView } from "./enforcementLedger/EnforcementLedgerView";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
 import { LeaderboardsView } from "./leaderboards/LeaderboardsView";
@@ -121,6 +122,7 @@ describe("links in sample mode", () => {
       [`/sample/agents/${fixtureIds.agent}`, <AgentView key="agent" view={(await api.getAgent(fixtureIds.agent))!} />],
       [`/sample/learnings/${fixtureIds.learning}`, <LearningView key="learning" learning={(await api.getLearning(fixtureIds.learning))!} />],
       ["/sample/agents", <AgentsView key="agents" view={await api.getAgents()} />],
+      ["/sample/enforcement-ledger", <EnforcementLedgerView key="ledger" view={await api.getEnforcement()} />],
       ["/sample/leaderboards", <LeaderboardsView key="leaderboards" view={await api.getLeaderboards()} dataIsSample />],
       ["/sample/strategies", <StrategiesView key="strategies" view={await api.getStrategies()} />],
       [`/sample/strategies/${fixtureIds.strategy}`, <StrategyView key="strategy" strategy={(await api.getStrategy(fixtureIds.strategy))!} />],

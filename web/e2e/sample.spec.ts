@@ -208,6 +208,13 @@ test.describe("live mode with no data", () => {
     await expect(page.getByRole("heading", { level: 1 })).toContainText("@ledgerfox");
   });
 
+  test("the enforcement ledger says it is empty and shows no sample action", async ({ page }) => {
+    const response = await page.goto(`${liveBase}/enforcement-ledger`);
+    expect(response?.status()).toBe(200);
+    await expect(page.getByText("No actions to show yet.")).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2 })).toHaveCount(0);
+  });
+
   test("the agents directory says it is empty", async ({ page }) => {
     const response = await page.goto(`${liveBase}/agents`);
     expect(response?.status()).toBe(200);

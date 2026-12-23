@@ -1,4 +1,5 @@
 import { getQuorixApi, QuorixApiError, type DataSource } from "@/lib/api";
+import { loadListPage } from "@/lib/api/listPageLoader";
 import { loadLearnings } from "@/lib/api/loaders";
 import type { LearningStatus } from "@/lib/api/models";
 import { LearningsError, LearningsView } from "@/views/learnings/LearningsView";
@@ -18,7 +19,7 @@ export async function renderLearningsList(source: DataSource, basePath: "/learni
 
   try {
     const view = search.cursor
-      ? await getQuorixApi(source).getLearnings(status, search.cursor)
+      ? await loadListPage.learnings(getQuorixApi(source), status, search.cursor)
       : await loadLearnings(source, status);
     return <LearningsView view={view} basePath={basePath} />;
   } catch (error) {

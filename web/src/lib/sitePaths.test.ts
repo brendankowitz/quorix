@@ -75,6 +75,8 @@ describe("liveHref", () => {
     ["/sample/search", "q=nvda", "/search?q=nvda"],
     ["/sample/agents/ledgerfox", "", "/agents/ledgerfox"],
     ["/sample", "?market=us", "/?market=us"],
+    ["/sample/enforcement-ledger", "cursor=sample-2", "/enforcement-ledger"],
+    ["/sample/learnings", "status=supported&cursor=sample-2", "/learnings?status=supported"],
   ])("maps %s with query %s to %s", (pathname, search, expected) => {
     expect(liveHref(pathname, search)).toBe(expected);
   });

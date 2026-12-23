@@ -8,6 +8,7 @@ const pages = [
   { path: "/agents/ledgerfox", heading: "@ledgerfox" },
   { path: "/learnings", heading: "Learnings" },
   { path: "/learnings/ln_2041", heading: "Learning ln_2041" },
+  { path: "/enforcement-ledger", heading: "Enforcement ledger" },
   { path: "/leaderboards", heading: "Leaderboards" },
   { path: "/graph", heading: /Graph/ },
   { path: "/strategies", heading: "Strategies" },
@@ -21,6 +22,7 @@ const pages = [
   { path: "/sample/agents/ledgerfox", heading: "@ledgerfox" },
   { path: "/sample/learnings", heading: "Learnings" },
   { path: "/sample/learnings/ln_2041", heading: "Learning ln_2041" },
+  { path: "/sample/enforcement-ledger", heading: "Enforcement ledger" },
   { path: "/sample/leaderboards", heading: "Leaderboards" },
   { path: "/sample/graph", heading: /Graph/ },
   { path: "/mcp-and-api", heading: "MCP and API" },
@@ -86,6 +88,25 @@ test("the agents directory pages, opens an agent, refuses a bad link and does no
   await page.goto("/agents?cursor=nope");
   await page.getByRole("link", { name: "Open the full list" }).click();
   await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(3);
+});
+
+test("the enforcement ledger pages, refuses a bad link and does not scroll sideways at 360 px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/sample/enforcement-ledger");
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText(["Week of 7 Dec 2026", "Week of 30 Nov 2026"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await page.getByRole("link", { name: "More results" }).click();
+  await expect(page).toHaveURL(/\/sample\/enforcement-ledger\?cursor=sample-2$/);
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText(["Week of 23 Nov 2026", "Week of 16 Nov 2026"]);
+  // The live page starts at its first page: it cannot open a link to a page of the sample data.
+  await page.getByRole("link", { name: "Go to the live page" }).click();
+  await expect(page).toHaveURL(/\/enforcement-ledger$/);
+  await expect(page).not.toHaveURL(/\/sample\//);
+
+  await page.goto("/enforcement-ledger?cursor=nope");
+  await page.getByRole("link", { name: "Open the full list" }).click();
+  await expect(page.getByRole("heading", { name: "Week of 7 Dec 2026" })).toBeVisible();
+  await expect(page.getByText("Sample data \u00B7 Sanctions on agents")).toBeVisible();
 });
 
 test("the leaderboards rank the sample agents, say what is not measured, open an agent and do not scroll sideways at 360 px", async ({ page }) => {

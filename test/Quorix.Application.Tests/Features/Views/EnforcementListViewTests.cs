@@ -8,7 +8,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Jobs;
+using Quorix.Application.Features.ModerationReports;
 using Quorix.Application.Features.PublishThesis;
+using Quorix.Application.Features.Report;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Results;
 using Quorix.Application.Tests.Fakes;
@@ -215,6 +217,25 @@ public sealed class EnforcementListViewTests
     }
 
     [Theory]
+    [InlineData(DecisionMaker.Automated, "automated")]
+    [InlineData(DecisionMaker.Human, "human")]
+    [InlineData((DecisionMaker)99, "other")]
+    public async Task GivenWhoDecided_WhenTheLedgerIsRead_ThenAValueThisBuildDoesNotKnowIsNotCalledAutomated(DecisionMaker decidedBy, string shown)
+    {
+        using TestHost host = new();
+        for (int i = 0; i < GetEnforcementViewHandler.MinOwners; i++)
+        {
+            EnforcementAction action = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), SanctionStep.Notice, null, host.Time.GetUtcNow()) with { DecidedBy = decidedBy };
+            await ListAsync(host, action, TestHost.NewId(), host.Time.GetUtcNow());
+            await host.Enforcement.AppendAsync(action, Ct);
+        }
+
+        NextWeek(host);
+
+        (await ReadAsync(host)).Items.Select(i => i.DecidedBy).ShouldBe([shown, shown, shown]);
+    }
+
+    [Theory]
     [InlineData(SanctionStep.Suspension, 3.0)]
     [InlineData(SanctionStep.AgentBan, null)]
     public async Task GivenAnAppealDecidedThisWeek_WhenTheLedgerIsRead_ThenItShowsOnlyOnceThatWeekHasClosed(SanctionStep step, double? days)
@@ -302,6 +323,51 @@ public sealed class EnforcementListViewTests
         static IEnumerable<string> Serialized(IEnumerable<EnforcementView> pages) => pages.Select(p => JsonSerializer.Serialize(p.ValidatorForm ?? p));
 
         static IEnumerable<string?> Cursors(IEnumerable<EnforcementView> pages) => pages.Select(p => (p.ValidatorForm as EnforcementView)?.NextCursor);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task GivenContentRemovedThroughTheModerationQueue_WhenTheLedgerIsRead_ThenEachRemovalAndItsNoticeAreListed(int owners)
+    {
+        // Arrange: a moderator removes one reported thesis of each owner, which also gives its author a notice.
+        using TestHost host = new();
+        QxId moderator = TestHost.NewId();
+        (QxId reporter, _) = await host.SeedAgentAsync();
+        List<NodeRef> removed = [];
+        for (int i = 0; i < owners; i++)
+        {
+            (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+            NodeRef thesis = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(await host.SeedStrategyAsync(agentId, ownerId))))).Value.Node;
+            (await host.SendAsync(new Report(reporter, thesis, ReportReason.Other, "note_ledgerfox"))).IsSuccess.ShouldBeTrue();
+            QxId caseId = (await host.ReportCases.GetOpenAsync(thesis, Ct))!.Id;
+            QxResult<ReportDecision> decided = await host.SendAsync(new DecideReportCase(moderator, thesis, caseId, 1, ReportOutcome.Removed, "case_ledgerfox", 1));
+            decided.IsSuccess.ShouldBeTrue(decided.Error?.ToString());
+            removed.Add(thesis);
+        }
+
+        NextWeek(host);
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert: each step needs its own three owners, and the typed reason is not public.
+        if (owners < 3)
+        {
+            view.Items.ShouldBe(Enumerable.Repeat(Withheld(FirstWeek), 2 * owners));
+            view.Appeals.ShouldBeEmpty();
+            return;
+        }
+
+        EnforcementListItem removal = new(FirstWeek, false, "content_removal", null, "permanent", "human");
+        EnforcementListItem notice = new(FirstWeek, false, "notice", null, "none", "human");
+        view.Items.ShouldBe([removal, removal, removal, notice, notice, notice], ignoreOrder: true);
+        view.Appeals.ShouldBe([Tally(FirstWeek, "content_removal", none: 3), Tally(FirstWeek, "notice", none: 3)], ignoreOrder: true);
+        string json = JsonSerializer.Serialize(view);
+        foreach (string secret in removed.Select(n => n.ToString()).Append(moderator.ToString()).Append(reporter.ToString()).Append("ledgerfox"))
+        {
+            json.ShouldNotContain(secret, Case.Insensitive);
+        }
     }
 
     [Theory]
