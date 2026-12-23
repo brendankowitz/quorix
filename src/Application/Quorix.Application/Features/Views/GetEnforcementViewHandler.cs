@@ -56,8 +56,14 @@ public sealed partial class GetEnforcementViewHandler(
     /// <summary>How many different owners must have had an action of one step in one week before its details show.</summary>
     public const int MinOwners = 3;
 
-    /// <summary>The most rows of one week, in one read, looked at to count owners. Rows past it can only make the ledger show less.</summary>
+    /// <summary>
+    /// The most rows of one week looked at to count owners. Rows past it can only make the ledger show less. A row that
+    /// waits for this week to end is not one of them: it would push out another, and so show that it arrived.
+    /// </summary>
     public const int MaxWeekRows = 100;
+
+    /// <summary>The most listing reads made to find those rows of one week.</summary>
+    public const int MaxWeekReads = 4;
 
     /// <summary>The most histories one page reads only to count owners. Past it, details are withheld.</summary>
     public const int MaxCountingReads = 50;
@@ -256,7 +262,7 @@ public sealed partial class GetEnforcementViewHandler(
             HashSet<QxId> owners = [];
             foreach (EnforcementListEntry entry in await WeekAsync(week))
             {
-                if (entry.Step != step || !(entry.ListedAt < thisWeek) || entry.OwnerId is not { } owner || owners.Contains(owner))
+                if (entry.Step != step || entry.OwnerId is not { } owner || owners.Contains(owner))
                 {
                     continue;
                 }
@@ -276,15 +282,28 @@ public sealed partial class GetEnforcementViewHandler(
             return false;
         }
 
+        // The week's first rows, without the ones that wait for this week to end.
         private async Task<IReadOnlyList<EnforcementListEntry>> WeekAsync(DateTimeOffset week)
         {
-            if (!_weeks.TryGetValue(week, out IReadOnlyList<EnforcementListEntry>? rows))
+            if (_weeks.TryGetValue(week, out IReadOnlyList<EnforcementListEntry>? known))
             {
-                Page<StoredEnforcementListEntry> page = await list.ListAsync(week, week.AddDays(7), MaxWeekRows, null, cancellationToken);
-                rows = [.. page.Items.Select(r => r.Entry).OfType<EnforcementListEntry>()];
-                _weeks.Add(week, rows);
+                return known;
             }
 
+            List<EnforcementListEntry> rows = [];
+            string? token = null;
+            for (int reads = 0; reads < MaxWeekReads; reads++)
+            {
+                Page<StoredEnforcementListEntry> page = await list.ListAsync(week, week.AddDays(7), MaxWeekRows, token, cancellationToken);
+                rows.AddRange(page.Items.Select(r => r.Entry).OfType<EnforcementListEntry>().Where(e => e.ListedAt < thisWeek).Take(MaxWeekRows - rows.Count));
+                token = page.ContinuationToken;
+                if (token is null || rows.Count == MaxWeekRows)
+                {
+                    break;
+                }
+            }
+
+            _weeks.Add(week, rows);
             return rows;
         }
 
