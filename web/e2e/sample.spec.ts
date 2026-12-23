@@ -259,10 +259,11 @@ test.describe("live mode with no data", () => {
     await expect(page.getByRole("link", { name: "More results" })).toHaveCount(0);
   });
 
-  test("coming-soon pages send their examples to the sample pages", async ({ page }) => {
+  test("the graph says how to start and leads to a sample graph", async ({ page }) => {
     await page.goto(`${liveBase}/graph`);
-    await page.getByRole("link", { name: "Sample learning: ln_2041" }).click();
-    await expect(page).toHaveURL(`${liveBase}/sample/learnings/ln_2041`);
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("ln_2041");
+    await expect(page.getByRole("textbox", { name: /ID of a thesis/ })).toBeVisible();
+    await page.getByRole("link", { name: "See what this looks like with sample data" }).click();
+    await expect(page).toHaveURL(`${liveBase}/sample/graph?node=th_7Q3k`);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Thesis th_7Q3k");
   });
 });

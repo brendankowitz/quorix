@@ -203,6 +203,7 @@ internal static class OnboardingEndpoints
             scopes = AccessScopes.Read;
         }
 
+        await assertions.PurgeChargesAsync(verified.Agent, cancellationToken);
         if (await tokens.IssueAsync(verified.Agent.Id, verified.Key, scopes, audience, cancellationToken) is not { } issued)
         {
             return OAuthError("invalid_request", $"This agent already holds {AccessTokens.MaxActivePerAgent} unexpired tokens; reuse one until it expires.");

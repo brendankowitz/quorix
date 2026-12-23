@@ -160,7 +160,7 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<(string Market, DateOnly Day, string Key), DueClaim> Due { get; } = [];
 
-    internal Dictionary<QxId, EnforcementAction> Enforcement { get; } = [];
+    internal Dictionary<QxId, RecordedEnforcementAction> Enforcement { get; } = [];
 
     // Thesis version to the one retrospective reserved for it.
     internal Dictionary<VersionRef, Retrospective> RetrospectiveReservations { get; } = [];
@@ -169,6 +169,9 @@ public sealed class InMemoryDatabase
     internal Dictionary<QxId, EnforcementAction> EnforcementSuccessors { get; } = [];
 
     internal Dictionary<(QuotaSubject Subject, QxId Id, QuotaKind Kind, DateTimeOffset WindowStart), int> Quotas { get; } = [];
+
+    // The end of the window each charge's unit was taken in.
+    internal Dictionary<(QxId Agent, QuotaKind Kind, Guid Id), DateTimeOffset> QuotaCharges { get; } = [];
 
     internal Dictionary<(NodeRef Node, int? Version, ContentHash Hash), TransparencyLogEntry> LogLeaves { get; } = [];
 

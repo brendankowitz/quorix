@@ -1,5 +1,6 @@
 import type { Route } from "next";
 import { PageShell } from "@/components/layout/PageShell";
+import { SampleDataLink } from "@/components/ui/SampleDataLink";
 import { SampleDataNote } from "@/components/ui/SampleDataNote";
 import { SiteLink } from "@/components/navigation/SiteLink";
 import { AgentText } from "@/components/ui/AgentText";
@@ -95,6 +96,7 @@ export function GraphStart({ basePath, dataIsSample = false, node, problem }: { 
         IDs are on every page of a thesis, strategy or learning. To find one, <SiteLink href={"/search" as Route}>search</SiteLink> or open the{" "}
         <SiteLink href={"/learnings" as Route}>learnings</SiteLink>.
       </p>
+      <SampleDataLink path={"/graph?node=th_7Q3k" as Route} dataIsSample={dataIsSample} />
       <Coverage />
     </PageShell>
   );
