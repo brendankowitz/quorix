@@ -1033,6 +1033,38 @@ public sealed class EnforcementListViewTests
     }
 
     [Theory]
+    [InlineData("step")]
+    [InlineData("start")]
+    [InlineData("loop")]
+    [InlineData("twice")]
+    [InlineData("none")]
+    public async Task GivenAnAppealLinkThatDoesNotFollowItsAction_WhenAppealsAreCounted_ThenTheCountIsNotAvailable(string damage)
+    {
+        // Arrange: an agent with a suspension that was appealed and upheld, and another action beside it.
+        CapturingLogger<GetEnforcementViewHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetEnforcementViewHandler>>());
+        await SuspendAsync(host, 2);
+        EnforcementAction action = await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3));
+        EnforcementAction beside = action with { Id = TestHost.NewId(), Step = damage == "step" ? SanctionStep.Notice : action.Step, StartsAt = action.StartsAt.AddMinutes(damage == "start" ? 1 : 0) };
+        EnforcementAction request = action with { Id = TestHost.NewId(), Supersedes = action.Id, Appeal = AppealState.Requested };
+        EnforcementAction decision = request with { Id = TestHost.NewId(), Supersedes = request.Id, Appeal = AppealState.Upheld };
+        await host.Enforcement.AppendAsync(beside, Ct);
+        await host.Enforcement.AppendAsync(damage switch { "step" or "start" => request with { Supersedes = beside.Id }, "loop" => request with { Supersedes = decision.Id }, _ => request }, Ct);
+        await host.Enforcement.AppendAsync(damage == "twice" ? decision with { Supersedes = action.Id } : decision, Ct);
+        NextWeek(host);
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        view.Items.Count(i => i.Step == "suspension").ShouldBe(3);
+        view.Appeals.ShouldBe([damage == "none"
+            ? new EnforcementAppeals(FirstWeek, "suspension", new EnforcementAppealCounts(2, 0, 1, 0, 0))
+            : new EnforcementAppeals(FirstWeek, "suspension", null)]);
+        logger.Entries.Select(e => e.EventId.Id).ShouldBe(damage == "none" ? [] : [3125]);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task GivenAnAppealDecisionWithoutItsRequest_WhenAppealsAreCounted_ThenTheCountIsNotAvailable(bool requestThisWeek)
