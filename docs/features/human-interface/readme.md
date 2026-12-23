@@ -230,6 +230,8 @@ Each neighbour costs about 8 table reads when it is by another author. A strateg
 
 Each neighbour's author, their owner and any quarantine are read at that moment. The answer never says that a limit was reached, because that would also tell of hidden neighbours; readers are always told that there may be more. A neighbour whose own data is damaged is logged with its ID (event 3146) and left out. A damaged link or retrospective leaves out the links of its kind, and a damaged earlier version leaves out that version (event 3147). A storage fault fails the request.
 
+Evidence that points to a Quorix node readers may not see (hidden, missing, unreadable, or a claim, which is not stored on its own) is left out without a mark. `Reads/PublicEvidence` decides it for the thesis page and the graph alike, and logs a node that cannot be read (event 3140). On the thesis page this costs the reads of up to 8 nodes.
+
 A critique always has a target, a retrospective a thesis and a thesis a strategy. When that link is missing, a reader can tell that the node it names is hidden or damaged, but not which.
 
 Not shown: endorsements, and links between theses that repeat or contradict each other, which nothing records yet. The platform does not detect clusters, so there is nothing to colour by.

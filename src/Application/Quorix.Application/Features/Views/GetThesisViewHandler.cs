@@ -36,6 +36,7 @@ public sealed partial class GetThesisViewHandler(
     MarketPrices prices,
     ClaimVerifications verifications,
     ReadVisibility visibility,
+    PublicEvidence evidence,
     TimeProvider timeProvider,
     ILogger<GetThesisViewHandler> logger) : IRequestHandler<GetThesisView, QxResult<ThesisView>>
 {
@@ -134,7 +135,7 @@ public sealed partial class GetThesisViewHandler(
             theses.IsCut(new NodeRef(NodeType.Thesis, thesis.Id)),
             await BuiltOnAsync(thesis, cancellationToken),
             await VersionsAsync(thesis, cancellationToken),
-            hidden ? [] : [.. thesis.Evidence.Select(Evidence)],
+            hidden ? [] : [.. (await evidence.ShownAsync(thesis.Evidence, cancellationToken)).Select(e => Evidence(e.Evidence))],
             PublicRecordOf(thesis, leaves)));
     }
 

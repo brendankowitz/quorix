@@ -7,7 +7,9 @@ using Autofac;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Application.Tests.Fakes;
 using Quorix.Application.Views;
 using Quorix.Domain.Contexts;
@@ -146,6 +148,77 @@ public sealed class GraphViewTests
         Json(view).ShouldNotContain("uthored");
         Json(view).ShouldNotContain(hidden.Id.ToString());
         quarantined.Evidence.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAThesisThatCitesNodesOfEverySort_WhenItsPageAndTheGraphAreRead_ThenBothListTheSameEvidenceAndNothingTellsOfTheRest()
+    {
+        // Arrange
+        CapturingLogger<PublicEvidence> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<PublicEvidence>>());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        (QxId banned, QxId bannedOwner) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy shown = await seed.StrategyAsync();
+        Strategy quarantined = await seed.StrategyAsync();
+        Strategy damaged = await seed.StrategyAsync();
+        Strategy undecided = await seed.StrategyAsync();
+        Strategy hidden = await new Seed(host, banned, bannedOwner).StrategyAsync();
+        Learning filed = await new Seed(host, agentId, bannedOwner).LearningAsync();
+        Evidence filing = new(TestHost.NewId(), EvidenceKind.Filing, "Authored reference", null);
+        Evidence[] readable = [filing, Cite(Node(shown)), Cite(Node(quarantined)), Cite(new NodeRef(NodeType.Agent, agentId))];
+        NodeRef[] unreadable = [Node(hidden), Node(filed), Node(damaged), Node(undecided), new(NodeType.Claim, TestHost.NewId())];
+        QxId published = await seed.ThesisAsync(shown);
+        Thesis thesis = (await host.Theses.GetAsync(published, 1, Ct))! with { Id = TestHost.NewId(), Evidence = [.. unreadable.Select(Cite), .. readable] };
+        await host.Theses.PublishAsync(thesis, ContentHash.Of("t"u8), Ct);
+        await SanctionAsync(host, new NodeRef(NodeType.Owner, bannedOwner), SanctionStep.OwnerBan);
+        await SanctionAsync(host, Node(quarantined), SanctionStep.ContentQuarantine);
+        host.Strategies.FailReadOf = (damaged.Id, new InvalidDataException("Authored text."));
+        for (int i = 0; i <= EnforcementHistory.MaxActions; i++)
+        {
+            await SanctionAsync(host, Node(undecided), SanctionStep.Notice);
+        }
+
+        // Act
+        ThesisView page = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString()))).Value;
+        GraphView graph = await ViewAsync(host, new NodeRef(NodeType.Thesis, thesis.Id));
+
+        // Assert
+        page.Evidence.Select(e => e.Label).ShouldBe(readable.Select(ViewNames.EvidenceLabel));
+        graph.Evidence.Select(e => e.Label).ShouldBe(page.Evidence.Select(e => e.Label));
+        graph.Evidence.Select(e => e.Node).ShouldBe([null, Node(shown).ToString(), Node(quarantined).ToString(), null], "the graph has no page for an agent");
+        foreach (string answer in new[] { JsonSerializer.Serialize(page), Json(graph) })
+        {
+            unreadable.ShouldAllBe(n => !answer.Contains(n.Id.ToString()));
+            thesis.Evidence.Take(unreadable.Length).ShouldAllBe(e => !answer.Contains(e.Id.ToString()));
+        }
+
+        logger.Entries.Count.ShouldBe(4, "each page logs the damaged node and the one whose moderation history is too long to read");
+        logger.Entries.ShouldAllBe(e => e.Level == LogLevel.Error && e.EventId.Id == 3140 && !e.Message.Contains("Authored"));
+        foreach (Strategy unread in new[] { damaged, undecided })
+        {
+            logger.Entries.Count(e => e.Message.Contains(Node(unread).ToString())).ShouldBe(2);
+        }
+
+        logger.Exceptions.ShouldBeEmpty("an exception's message may hold the author's text");
+
+        static Evidence Cite(NodeRef node) => new(TestHost.NewId(), EvidenceKind.Node, node.ToString(), null);
+    }
+
+    [Fact]
+    public async Task GivenAStorageFault_WhenAThesisPageReadsANodeItCites_ThenThePageFails()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy used = await seed.StrategyAsync();
+        Strategy cited = await seed.StrategyAsync();
+        QxId published = await seed.ThesisAsync(used);
+        Thesis thesis = (await host.Theses.GetAsync(published, 1, Ct))! with { Id = TestHost.NewId(), Evidence = [new(TestHost.NewId(), EvidenceKind.Node, Node(cited).ToString(), null)] };
+        await host.Theses.PublishAsync(thesis, ContentHash.Of("t"u8), Ct);
+        host.Strategies.FailReadOf = (cited.Id, new IOException("Storage is away."));
+
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, thesis.Id).ToString())));
     }
 
     [Fact]

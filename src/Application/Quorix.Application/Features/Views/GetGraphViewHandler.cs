@@ -28,6 +28,7 @@ public sealed partial class GetGraphViewHandler(
     IThesisStore theses,
     IStrategyStore strategies,
     ReadVisibility visibility,
+    PublicEvidence evidence,
     ILogger<GetGraphViewHandler> logger) : IRequestHandler<GetGraphView, QxResult<GraphView>>
 {
     /// <summary>The links read of one kind.</summary>
@@ -241,7 +242,7 @@ public sealed partial class GetGraphViewHandler(
         return versions;
     }
 
-    /// <summary>The centre's evidence as platform labels. A Quorix node that readers may not see is left out.</summary>
+    /// <summary>The centre's evidence as platform labels, by the rule <see cref="PublicEvidence"/> applies on every page.</summary>
     private async Task<IReadOnlyList<GraphEvidence>> EvidenceAsync(NodeSnapshot centre, CancellationToken cancellationToken)
     {
         IEnumerable<Evidence> cited = centre.Node switch
@@ -251,20 +252,12 @@ public sealed partial class GetGraphViewHandler(
             Retrospective r => r.Evidence,
             _ => [],
         };
-        List<GraphEvidence> shown = [];
-        foreach (Evidence evidence in cited)
-        {
-            if (evidence.Kind != EvidenceKind.Node)
-            {
-                shown.Add(new GraphEvidence(ViewNames.EvidenceLabel(evidence), null));
-            }
-            else if (NodeRef.TryParse(evidence.Ref, out NodeRef node) && await NeighbourAsync(node, cancellationToken) is not null)
-            {
-                shown.Add(new GraphEvidence(ViewNames.EvidenceLabel(evidence), node.ToString()));
-            }
-        }
-
-        return shown;
+        // The graph has no page for an agent, so that evidence is named without a link.
+        return
+        [
+            .. (await evidence.ShownAsync(cited, cancellationToken)).Select(e =>
+                new GraphEvidence(ViewNames.EvidenceLabel(e.Evidence), e.Node is { Type: not NodeType.Agent } node ? node.ToString() : null)),
+        ];
     }
 
     private static string Kind(EdgeType type) => ViewNames.Snake(type);
