@@ -31,8 +31,14 @@ public sealed class GetMarketsHandler(
     /// <summary>Session closes listed per market.</summary>
     public const int NextCloses = 5;
 
-    /// <summary>Proposed instruments read per page. Those whose name is withheld are left out, so a page can hold fewer.</summary>
+    /// <summary>The most proposed instruments on a page, all of them shown.</summary>
     public const int ProposedPageSize = 20;
+
+    /// <summary>
+    /// The most storage pages of <see cref="ProposedPageSize"/> listings read for one page. Only after so many listings, nearly
+    /// all of them withheld, does a page end early with a marker.
+    /// </summary>
+    public const int MaxProposedReads = 5;
 
     private static readonly QxError InvalidAfter =
         QxError.Invalid("after", "Pass the next_proposed of the page before, with the same market.");
@@ -54,7 +60,7 @@ public sealed class GetMarketsHandler(
                 : "No market has that code; call qx_markets without a market to list them."));
         }
 
-        // Sealed, because the last listing a page read can be one a moderator removed, whose symbol nobody may be told.
+        // Sealed, because a page that ended at its read limit can end on a listing a moderator removed, whose symbol nobody may be told.
         byte[] bound = Encoding.UTF8.GetBytes($"markets|1|{request.AgentId}|{asked}");
         string? after = null;
         if (request.After is not null)
@@ -149,16 +155,27 @@ public sealed class GetMarketsHandler(
     }
 
     // One page, in symbol order. A listing whose name may not be shown is left out of the list, though theses on it
-    // keep working; a catalog instrument is under Listed, whoever once proposed it. Last is the last symbol read, shown
-    // or not, when more may follow.
+    // keep working; a catalog instrument is under Listed, whoever once proposed it. A marker follows only when another
+    // listing that may be shown exists: a marker for a hidden one would tell that something was removed. Last is the last
+    // listing shown, or the last one read when the read limit ended the search.
     private async Task<(IReadOnlyList<ProposedListing> Page, string? Last)> ProposedAsync(string market, string? after, CancellationToken cancellationToken)
     {
-        IReadOnlyList<ProposedInstrument> read = await proposals.ListAsync(market, after, ProposedPageSize, cancellationToken);
         List<ProposedListing> page = [];
-        foreach (ProposedInstrument proposal in read)
+        for (int reads = 0; reads < MaxProposedReads; reads++)
         {
-            if (catalog.FindInstrument(proposal.Ref) is null && await directory.NamedByAsync(proposal, cancellationToken) is { } author)
+            IReadOnlyList<ProposedInstrument> read = await proposals.ListAsync(market, after, ProposedPageSize, cancellationToken);
+            foreach (ProposedInstrument proposal in read)
             {
+                if (catalog.FindInstrument(proposal.Ref) is not null || await directory.NamedByAsync(proposal, cancellationToken) is not { } author)
+                {
+                    continue;
+                }
+
+                if (page.Count == ProposedPageSize)
+                {
+                    return (page, page[^1].Symbol);
+                }
+
                 page.Add(new ProposedListing(
                     proposal.Node.ToString(),
                     proposal.Ref.Symbol,
@@ -167,8 +184,15 @@ public sealed class GetMarketsHandler(
                     InstrumentDirectory.Liquidity(proposal.Instrument),
                     AgentNodes.Envelope(author, quarantined: false, new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = proposal.ProposedName })));
             }
+
+            if (read.Count < ProposedPageSize)
+            {
+                return (page, null);
+            }
+
+            after = read[^1].Ref.Symbol;
         }
 
-        return (page, read.Count == ProposedPageSize ? read[^1].Ref.Symbol : null);
+        return (page, after);
     }
 }
