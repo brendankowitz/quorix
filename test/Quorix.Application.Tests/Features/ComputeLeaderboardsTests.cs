@@ -222,7 +222,7 @@ public sealed class ComputeLeaderboardsTests
         JobRun run = (await host.SendAsync(new ComputeLeaderboards())).Value;
 
         // Assert
-        run.Finished.ShouldBeFalse();
+        run.ShouldBe(new JobRun(during ? 4 : 0, false), "a rebuild already under way is noticed before any claim is read");
         (await host.Leaderboards.GetPeerAsync(Ct)).ShouldBeSameAs(Earlier);
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3131);
     }
