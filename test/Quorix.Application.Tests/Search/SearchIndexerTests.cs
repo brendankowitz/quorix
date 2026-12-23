@@ -79,6 +79,26 @@ public sealed class SearchIndexerTests
     }
 
     [Fact]
+    public async Task GivenASymbolOfSeveralCommonWords_WhenItIsIndexed_ThenOnlyItsOtherWordsAreListed()
+    {
+        // Arrange: an author may write any symbol the catalog does not list.
+        using TestHost host = new();
+        NodeRef published = (await PublishAsync(host)).Node;
+        Thesis thesis = (await host.Theses.GetAsync(published.Id, null, Ct))! with { Id = TestHost.NewId(), Instrument = InstrumentRef.Create("NYSE", "THE-AND-BRK-IT-ON.A") };
+
+        // Act
+        await host.Theses.PublishAsync(thesis, ContentHash.Of("it"u8), Ct);
+        await IndexAsync(host, new NodeRef(NodeType.Thesis, thesis.Id));
+
+        // Assert
+        (await RowsAsync(host, "brk")).ShouldHaveSingleItem();
+        foreach (string common in (string[])["the", "and", "it", "on", "a"])
+        {
+            (await RowsAsync(host, common)).ShouldBeEmpty(common);
+        }
+    }
+
+    [Fact]
     public async Task GivenAReplayOnTheRequestPath_WhenItCompletes_ThenItLeavesTheIndexToTheQueue()
     {
         // The API replays a write itself when a client repeats a request that stopped half way.

@@ -12,8 +12,8 @@ namespace Quorix.Application.Search;
 /// </summary>
 /// <param name="Version">The version read; 1 for a learning, which never changes.</param>
 /// <param name="Words">
-/// At most <see cref="MaxWords"/> distinct words. Common ones are left out, except those of a thesis's symbol, because
-/// some symbols are common words (IT, ON). Later words are not findable, which bounds what one version adds to the index.
+/// At most <see cref="MaxWords"/> distinct words. Common ones are left out, except a thesis's symbol that is one word,
+/// because some symbols are common words (IT, ON). Later words are not findable, which bounds what one version adds to the index.
 /// </param>
 public sealed record SearchDocument(int Version, ImmutableArray<string> Words)
 {
@@ -42,5 +42,12 @@ public sealed record SearchDocument(int Version, ImmutableArray<string> Words)
     }
 
     private static SearchDocument Create(int version, string? symbol, IEnumerable<string?> texts) =>
-        new(version, [.. SearchWords.Of(symbol).Union(SearchWords.Of(texts).Where(w => !SearchWords.IsCommon(w)), StringComparer.Ordinal).Take(MaxWords)]);
+        new(version, [.. SymbolWords(symbol).Union(Uncommon(SearchWords.Of(texts)), StringComparer.Ordinal).Take(MaxWords)]);
+
+    // Only a symbol of one word may be a common word: an author can name a symbol the catalog does not list, and one
+    // made of many common words would otherwise put the thesis in the list of each.
+    private static IEnumerable<string> SymbolWords(string? symbol) =>
+        SearchWords.Of(symbol) is { Count: > 1 } several ? Uncommon(several) : SearchWords.Of(symbol);
+
+    private static IEnumerable<string> Uncommon(IEnumerable<string> words) => words.Where(w => !SearchWords.IsCommon(w));
 }

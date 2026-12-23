@@ -148,7 +148,7 @@ One version of an item is found by at most 128 different words; later words are 
 
 ### Word rules
 
-`SearchWords.Of` runs on the text and on the query, so both fold alike: `UnicodeNormaliser`, lower case, accents dropped, look-alike letters read as the Latin they imitate (`Confusables.Skeleton`), then runs of letters and digits. A word longer than 64 characters is compared by its first 64. A short list of common English words is not indexed, except in a thesis's symbol, because some symbols are common words (`IT`, `ON`). A query of one word is always looked up; a longer one leaves common words out. The rules have a version, which starts every partition key. A change to them needs a new version and a full `search-index-rebuild`.
+`SearchWords.Of` runs on the text and on the query, so both fold alike: `UnicodeNormaliser`, lower case, accents dropped, look-alike letters read as the Latin they imitate (`Confusables.Skeleton`), then runs of letters and digits. A word longer than 64 characters is compared by its first 64. A short list of common English words is not indexed, except a thesis's symbol that is exactly one word, because some symbols are common words (`IT`, `ON`). A symbol of several words loses its common ones like any text, so `BRK.A` is searched as `brk` and also finds `BRK.B`. A query of one word is always looked up; a longer one leaves common words out. The rules have a version, which starts every partition key. A change to them needs a new version and a full `search-index-rebuild`.
 
 ### Table and writes
 
