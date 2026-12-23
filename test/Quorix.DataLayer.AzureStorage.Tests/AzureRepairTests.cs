@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Azure;
+using Azure.Core;
 using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using Azure.Storage.Queues;
@@ -161,6 +162,27 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         givenBack.ShouldBe((0, 0));
         finished.Allowed.ShouldBeTrue();
         (await UsedAsync(agent, owner)).ShouldBe((1, 1));
+    }
+
+    [Fact]
+    public async Task GivenStorageThatAnswersMissingPropertiesAsNull_WhenExpiredRecordsArePurged_ThenOneThatHoldsAChargeIsKept()
+    {
+        // Arrange
+        TableClientOptions options = new();
+        options.AddPolicy(new MissingAsNull("c", "w", "q"), HttpPipelinePosition.PerCall);
+        AzureIdempotencyStore store = new(new StorageTables(new TableServiceClient(fixture.ConnectionString, options), fixture.Prefix));
+        QxId agent = Samples.NewId();
+        IdempotencyRecord charged = new(agent, Samples.Hash("charged"), Samples.Hash("request"), Samples.Now, Samples.Now.AddMinutes(5)) { ChargeId = Guid.NewGuid() };
+        await store.TryStartAsync(charged, Samples.Now, Ct);
+        await store.TryStartAsync(new IdempotencyRecord(agent, Samples.Hash("plain"), Samples.Hash("request"), Samples.Now, Samples.Now.AddMinutes(5)), Samples.Now, Ct);
+
+        // Act
+        int purged = await store.PurgeExpiredAsync(agent, Samples.Now.AddHours(1), Ct);
+
+        // Assert
+        purged.ShouldBe(1);
+        IdempotencyStart retry = await store.TryStartAsync(charged with { StartedAt = Samples.Now.AddHours(1), ExpiresAt = Samples.Now.AddHours(2), ChargeId = Guid.NewGuid() }, Samples.Now.AddHours(1), Ct);
+        retry.Record.Value.ChargeId.ShouldBe(charged.ChargeId);
     }
 
     [Fact]

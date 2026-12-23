@@ -206,6 +206,11 @@ public sealed class FaultyQuotaStore(IQuotaStore inner) : IQuotaStore
 
     public TaskCompletionSource Charged { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>When set, a purge fails with this, or, for a cancellation, never ends by itself.</summary>
+    public Exception? PurgeFault { get; set; }
+
+    public TaskCompletionSource Purging { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     /// <summary>The last purge asked for.</summary>
     public (QxId Agent, QxId? Owner, DateTimeOffset EndedBefore)? Purged { get; private set; }
 
@@ -241,10 +246,21 @@ public sealed class FaultyQuotaStore(IQuotaStore inner) : IQuotaStore
         return decision;
     }
 
-    public Task PurgeChargesAsync(QxId agentId, QxId? ownerId, DateTimeOffset endedBefore, CancellationToken cancellationToken)
+    public async Task PurgeChargesAsync(QxId agentId, QxId? ownerId, DateTimeOffset endedBefore, CancellationToken cancellationToken)
     {
         Purged = (agentId, ownerId, endedBefore);
-        return inner.PurgeChargesAsync(agentId, ownerId, endedBefore, cancellationToken);
+        Purging.TrySetResult();
+        if (PurgeFault is OperationCanceledException)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        if (PurgeFault is { } fault)
+        {
+            throw fault;
+        }
+
+        await inner.PurgeChargesAsync(agentId, ownerId, endedBefore, cancellationToken);
     }
 
     public Task<int> GetUsedAsync(QuotaSubject subject, QxId id, QuotaKind kind, DateTimeOffset windowStart, CancellationToken cancellationToken) => inner.GetUsedAsync(subject, id, kind, windowStart, cancellationToken);

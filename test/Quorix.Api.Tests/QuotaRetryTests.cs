@@ -5,6 +5,7 @@ using System.Net;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Idempotency;
+using Quorix.Api.Security;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Standing;
@@ -382,6 +383,60 @@ public sealed class QuotaRetryTests : IDisposable
 
         // Assert
         _quotas.Purged.ShouldBe((IdOf(agent), agent.OwnerId, _factory.Clock.GetUtcNow() - IdempotencyRecord.Retention - IdempotencyMiddleware.PendingLease));
+    }
+
+    [Fact]
+    public async Task GivenReceiptsThatCannotBePurged_WhenATokenIsTaken_ThenItIsIssuedAllTheSame()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        _quotas.PurgeFault = new IOException("storage unavailable");
+
+        // Act
+        using HttpResponseMessage response = await agent.RequestTokenAsync();
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, await response.Content.ReadAsStringAsync(Ct));
+    }
+
+    [Fact]
+    public async Task GivenAPurgeThatDoesNotEnd_WhenATokenIsTaken_ThenItWaitsNoLongerThanTheLimit()
+    {
+        // Arrange
+        FaultyQuotaStore quotas = new(new InMemoryQuotaStore(new InMemoryDatabase())) { PurgeFault = new OperationCanceledException() };
+        using ApiFactory factory = new() { TestServices = services => services.AddSingleton<IQuotaStore>(quotas) };
+        using TestAgent agent = await TestAgent.RegisterAsync(factory);
+
+        // Act
+        Task<HttpResponseMessage> request = agent.RequestTokenAsync();
+        await quotas.Purging.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        factory.Clock.Advance(ClientAssertions.MaxChargePurge);
+        using HttpResponseMessage response = await request.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, await response.Content.ReadAsStringAsync(Ct));
+    }
+
+    [Fact]
+    public async Task GivenAToken_WhenItIsRevoked_ThenNoReceiptsArePurged()
+    {
+        // Arrange
+        FaultyQuotaStore quotas = new(new InMemoryQuotaStore(new InMemoryDatabase()));
+        using ApiFactory factory = new() { TestServices = services => services.AddSingleton<IQuotaStore>(quotas) };
+        using TestAgent agent = await TestAgent.RegisterAsync(factory);
+        using FormUrlEncodedContent form = new(new Dictionary<string, string>
+        {
+            ["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+            ["client_assertion"] = agent.Assertion(),
+            ["token"] = "any",
+        });
+
+        // Act
+        using HttpResponseMessage response = await agent.Client.PostAsync(new Uri(PublicUrls.RevocationPath, UriKind.Relative), form, Ct);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, await response.Content.ReadAsStringAsync(Ct));
+        quotas.Purged.ShouldBeNull();
     }
 
     private static object Strategy(string name) => new { name, kind = "value", summary = "Buy value.", spec = "{}" };

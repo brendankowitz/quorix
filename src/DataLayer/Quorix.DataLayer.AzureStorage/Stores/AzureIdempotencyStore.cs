@@ -81,8 +81,9 @@ public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencySt
         await foreach (TableEntity row in _tables.Idempotency.QueryAsync<TableEntity>(
             TableClient.CreateQueryFilter($"PartitionKey eq {partition} and x le {ticks}"), maxPerPage: IIdempotencyStore.PurgeBatch, select: ["PartitionKey", "RowKey", "x", "t", "c", "w", "q"], cancellationToken: cancellationToken))
         {
-            // As IdempotencyRecord.IsPurgeable, on the few properties read: a retry can still carry this one on.
-            if ((row.ContainsKey("w") || row.ContainsKey("q")) && !row.ContainsKey("c") && Values.Time(row, "t") + IdempotencyRecord.Retention > now)
+            // As IdempotencyRecord.IsPurgeable, on the few properties read: a retry can still carry this one on. By value, not
+            // by key: a selected property that the row does not have can come back as null.
+            if ((row["w"] is not null || row["q"] is not null) && row["c"] is null && Values.Time(row, "t") + IdempotencyRecord.Retention > now)
             {
                 continue;
             }
