@@ -34,6 +34,27 @@ internal static class OrderKeys
     public static string ReverseTime(DateTimeOffset at) =>
         (long.MaxValue - at.UtcTicks).ToString("D19", CultureInfo.InvariantCulture);
 
+    /// <summary>An enforcement listing row: later listing IDs first, then by <paramref name="tiebreak"/>.</summary>
+    public static string EnforcementList(QxId listingId, ulong tiebreak) => $"{ReverseTime(listingId)}:{tiebreak:X16}";
+
+    /// <summary>
+    /// The keys <c>first &lt;= key &lt; end</c> of the <see cref="EnforcementList"/> rows whose listing ID has a time from
+    /// <paramref name="from"/> up to but not including <paramref name="before"/>.
+    /// </summary>
+    public static (string First, string End) EnforcementListRange(DateTimeOffset from, DateTimeOffset before)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(from, before);
+        QxId oldest = QxId.Create(MillisecondsUp(from), 0, 0);
+        QxId afterNewest = QxId.Create(MillisecondsUp(before), 0, 0);
+
+        // ';' is the character after ':', so the end is past every row of the oldest ID.
+        return ($"{ReverseTime(new QxId(afterNewest.Value - 1))}:", $"{ReverseTime(oldest)};");
+    }
+
+    // IDs hold whole milliseconds, so an ID is at or after a time exactly when it is at or after the next whole one.
+    private static long MillisecondsUp(DateTimeOffset at) =>
+        at.ToUnixTimeMilliseconds() + (at.UtcTicks % TimeSpan.TicksPerMillisecond == 0 ? 0 : 1);
+
     /// <summary>A content-quarantine pointer: later starts first, then newer action IDs.</summary>
     public static string ContentQuarantine(ContentQuarantineCursor at)
     {

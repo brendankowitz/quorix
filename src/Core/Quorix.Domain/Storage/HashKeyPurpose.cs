@@ -11,4 +11,10 @@ public enum HashKeyPurpose
     /// limit holds across replicas, restarts and deployments without storing an address.
     /// </summary>
     FeedbackNetwork = 1,
+
+    /// <summary>
+    /// The HMAC key that places an action inside its week in the enforcement ledger. Action IDs are minted beside public,
+    /// time-ordered content IDs, so without a key a reader could work out the order and match a row to an agent.
+    /// </summary>
+    EnforcementListOrder = 2,
 }

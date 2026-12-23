@@ -20,6 +20,8 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required ILearningListStore LearningList { get; init; }
 
+    public required IEnforcementListStore EnforcementList { get; init; }
+
     public required IAgentListStore AgentList { get; init; }
 
     public required ISearchWordStore SearchWords { get; init; }
