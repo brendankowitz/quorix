@@ -254,6 +254,11 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation(Samples.Unique(), "value"), Ct);
         await storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Agent, agent.Id), null, true, Samples.Now, Ct);
 
+        // The Instruments table likewise: only a proposal writes it.
+        await storage.Instruments.AddAsync(
+            new ProposedInstrument(Samples.NewId(), InstrumentRef.Create("ASX", "RAW" + Samples.Unique(4).ToUpperInvariant()), AssetClass.Equity, "AUD", "Raw names", agent.Id, owner.Id, Samples.Now),
+            Ct);
+
         // The Feedback table likewise: no other write in this test reaches it, so a fresh emulator left it empty.
         await storage.Feedback.SubmitAsync(
             new FeedbackReport(
