@@ -68,7 +68,7 @@ public sealed partial class ListReportCasesHandler(
         int unreadable = 0;
         foreach (ReportCase open in page.Items)
         {
-            CaseReading reading = await reader.ReadAsync(request.ModeratorId, open.Target, open, cancellationToken);
+            CaseReading reading = await reader.ReadAsync(request.ModeratorId, open.Target, open, null, cancellationToken);
             if (reading.Access == CaseAccess.Readable)
             {
                 try

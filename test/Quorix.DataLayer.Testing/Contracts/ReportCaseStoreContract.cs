@@ -30,7 +30,6 @@ public abstract class ReportCaseStoreContract(IStorageFactory factory) : Storage
         (await Storage.ReportCases.GetOpenAsync(target, Ct)).ShouldBe(joined);
         (await Equivalence.ReadAllAsync(t => Storage.ReportCases.ListOpenAsync(500, t, Ct))).Count(c => c.Target == target).ShouldBe(1);
         (await Storage.ReportCases.GetOpenAsync(Target(), Ct)).ShouldBeNull();
-        (await Storage.ReportCases.MarkLinkedAsync(target, Ct)).ShouldBeFalse("a case this build opened is linked from the start");
     }
 
     [Fact]
@@ -164,7 +163,7 @@ public abstract class ReportCaseStoreContract(IStorageFactory factory) : Storage
     }
 
     [Fact]
-    public async Task GivenACaseTheEarlierBuildOpened_WhenItIsReadAttachedToAndMarked_ThenItCountsFromZeroAndStaysUnlinkedUntilMarked()
+    public async Task GivenACaseTheEarlierBuildOpened_WhenItIsReadAttachedToAndLinked_ThenOnlyAWriteOverTheCaseAsReadLinksIt()
     {
         // That build stored the case's ID, target and time only.
         NodeRef target = Target();
@@ -174,16 +173,22 @@ public abstract class ReportCaseStoreContract(IStorageFactory factory) : Storage
         ReportCase earlier = (await Storage.ReportCases.GetOpenAsync(target, Ct)).ShouldNotBeNull();
         QxId report = Samples.NewId();
         ReportCase attached = await Storage.ReportCases.AttachAsync(target, report, Samples.Now.AddHours(1), Ct);
-        bool marked = await Storage.ReportCases.MarkLinkedAsync(target, Ct);
+        AttachedReport stored = new(caseId, Samples.Now);
+        bool stale = await Storage.ReportCases.TryReplaceOpenAsync(earlier, earlier.Link([stored]), Ct);
+        bool marked = await Storage.ReportCases.TryReplaceOpenAsync(attached, attached.Link([stored]), Ct);
         ReportCase linked = (await Storage.ReportCases.GetOpenAsync(target, Ct)).ShouldNotBeNull();
-        bool again = await Storage.ReportCases.MarkLinkedAsync(target, Ct);
+        bool taken = await Storage.ReportCases.TryReplaceOpenAsync(null, ReportCase.Open(target, Samples.NewId(), Samples.Now), Ct);
 
         (earlier.Id, earlier.OpenedAt, earlier.Reports, earlier.Attached.Length, earlier.Linked).ShouldBe((caseId, Samples.Now, 0, 0, false));
         (attached.Id, attached.Reports, attached.Linked).ShouldBe((caseId, 1, false), "a report filed now does not link the earlier ones");
         attached.Attached.ShouldBe([new AttachedReport(report, Samples.Now.AddHours(1))]);
-        (marked, again).ShouldBe((true, false));
-        linked.ShouldBe(attached with { Linked = true });
-        (await Storage.ReportCases.MarkLinkedAsync(Target(), Ct)).ShouldBeFalse();
+        (stale, marked, taken).ShouldBe((false, true, false));
+        (linked.Id, linked.Reports, linked.Linked).ShouldBe((caseId, 2, true));
+        linked.Attached.ShouldBe([stored, .. attached.Attached]);
+        ReportCase free = ReportCase.Open(Target(), Samples.NewId(), Samples.Now) with { Linked = false };
+        (await Storage.ReportCases.TryReplaceOpenAsync(free, free.Link([]), Ct)).ShouldBeFalse("the target has no open case");
+        (await Storage.ReportCases.TryReplaceOpenAsync(null, free, Ct)).ShouldBeTrue();
+        (await Storage.ReportCases.GetOpenAsync(free.Target, Ct)).ShouldBe(free);
     }
 
     [Fact]

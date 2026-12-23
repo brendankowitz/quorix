@@ -132,22 +132,17 @@ public sealed class AzureReportCaseStore(StorageTables tables) : IReportCaseStor
         throw new InvalidOperationException($"The open report case of {decision.Target} kept changing; it is still open and the decision can be sent again.");
     }
 
-    public async Task<bool> MarkLinkedAsync(NodeRef target, CancellationToken cancellationToken)
+    public async Task<bool> TryReplaceOpenAsync(ReportCase? read, ReportCase replacement, CancellationToken cancellationToken)
     {
-        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+        ArgumentNullException.ThrowIfNull(replacement);
+        if (read is null)
         {
-            if (await _tables.ReportCases.GetAsync(OpenPartition, target.ToString(), cancellationToken) is not { } row || ToCase(row) is not { Linked: false } open)
-            {
-                return false;
-            }
-
-            if ((await _tables.ReportCases.TryReplaceAsync(ToRow(open with { Linked = true }), row.Token(), cancellationToken)).Status != ConditionalWriteStatus.PreconditionFailed)
-            {
-                return true;
-            }
+            return await _tables.ReportCases.TryAddAsync(ToRow(replacement), cancellationToken) is not null;
         }
 
-        throw new InvalidOperationException($"The open report case of {target} kept changing; it is marked by the next run.");
+        return await _tables.ReportCases.GetAsync(OpenPartition, replacement.Target.ToString(), cancellationToken) is { } row
+            && ToCase(row) == read
+            && (await _tables.ReportCases.TryReplaceAsync(ToRow(replacement), row.Token(), cancellationToken)).Status == ConditionalWriteStatus.Updated;
     }
 
     // "n" is absent on a row written before reports were attached: such a case has no linked reports yet.

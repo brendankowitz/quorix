@@ -99,16 +99,17 @@ public sealed class InMemoryReportCaseStore(InMemoryDatabase database) : IReport
         }
     }
 
-    public Task<bool> MarkLinkedAsync(NodeRef target, CancellationToken cancellationToken)
+    public Task<bool> TryReplaceOpenAsync(ReportCase? read, ReportCase replacement, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(replacement);
         lock (_db.Gate)
         {
-            if (!_db.OpenReportCases.TryGetValue(target, out ReportCase? open) || open.Linked)
+            if (_db.OpenReportCases.GetValueOrDefault(replacement.Target) != read)
             {
                 return Task.FromResult(false);
             }
 
-            _db.OpenReportCases[target] = open with { Linked = true };
+            _db.OpenReportCases[replacement.Target] = replacement;
             return Task.FromResult(true);
         }
     }

@@ -106,7 +106,8 @@ describe("ReportCaseCard versions and reports", () => {
 
     expect(html).toContain("was not stored, so its reason is not known");
     expect(html).toContain(", on version 1, filed");
-    expect(html).toContain("may be missing from this list until an operator has run the report case rebuild");
+    expect(html).toContain("cannot be decided until an operator has run the report case rebuild");
+    expect(html).not.toContain("<form");
   });
 });
 

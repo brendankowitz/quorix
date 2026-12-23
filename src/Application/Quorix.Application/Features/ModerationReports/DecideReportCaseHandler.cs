@@ -58,7 +58,8 @@ public sealed class DecideReportCaseHandler(
         // A moderator's own case reads as missing, so the answer never says that their content was reported; that is
         // answered first. Then whose case it is and what it says must be readable, by the queue's own definition:
         // when it is not, nobody decides it, a dismissal included, and nothing is recorded.
-        CaseReading reading = await reader.ReadAsync(request.ModeratorId, request.Target, deciding ? open : null, cancellationToken);
+        // A recorded decision is finished under the same ownership rule: the case's versions and the one it judged.
+        CaseReading reading = await reader.ReadAsync(request.ModeratorId, request.Target, open?.Id == request.CaseId ? open : null, recorded?.Version, cancellationToken);
         if (reading.Access == CaseAccess.Own)
         {
             return Missing();
@@ -76,7 +77,13 @@ public sealed class DecideReportCaseHandler(
                 return Missing();
             }
 
-            QxResult<ReportDecision> proposed = await ProposeAsync(request, open!, reading.File!, cancellationToken);
+            if (!open!.Linked)
+            {
+                // Its reports are neither counted nor all shown, and a decision would cover the ones nobody saw.
+                return QxResult.Failure<ReportDecision>(QxError.Conflict("The earlier reports of this case are not linked to it yet, so it cannot be decided. An operator must run the report case rebuild first."));
+            }
+
+            QxResult<ReportDecision> proposed = await ProposeAsync(request, open, reading.File!, cancellationToken);
             if (!proposed.IsSuccess)
             {
                 return proposed;
@@ -85,7 +92,7 @@ public sealed class DecideReportCaseHandler(
             recorded = await cases.DecideAsync(proposed.Value, cancellationToken);
         }
 
-        // A decision that is already recorded is finished whoever asks and whatever can be read now: its effects
+        // A decision that is already recorded is finished by anyone but the content's owner, whatever can be read now: its effects
         // need only what the decision row holds.
         foreach (SanctionDecision sanction in Sanctions(recorded))
         {
