@@ -22,7 +22,7 @@ namespace Quorix.Application.Features.Views;
 /// maintains one yet; log and peer scores are not computed and are null.
 /// </summary>
 /// <remarks>
-/// The limits below keep one anonymous request to 271 point or single-page reads when nothing is cached and each history
+/// The limits below keep one anonymous request to 291 point or single-page reads when nothing is cached and each history
 /// fits in one page. The count is tested and stated in the feature's readme; change it with them.
 /// </remarks>
 public sealed partial class GetStrategyViewHandler(
@@ -60,6 +60,7 @@ public sealed partial class GetStrategyViewHandler(
     public const int MaxOtherAgents = 15;
 
     private readonly HashSet<QxId> _agents = [];
+    private NodeRef _page;
 
     public async Task<QxResult<StrategyView>> HandleAsync(GetStrategyView request, CancellationToken cancellationToken)
     {
@@ -71,6 +72,7 @@ public sealed partial class GetStrategyViewHandler(
         }
 
         Strategy latest = shown.Strategy;
+        _page = node;
         _agents.Clear();
         _agents.Add(latest.AgentId);
         Strategy first = await strategies.FirstVersionAsync(latest, cancellationToken);
@@ -183,6 +185,8 @@ public sealed partial class GetStrategyViewHandler(
         }
 
         bool withheld = await visibility.IsWithheldAsync(named, author, cancellationToken);
+        TargetRead target = TargetRead.LeftOut;
+        await TryAsync(critique.Target.ToString(), async () => target = await TargetAsync(critique.Target, cancellationToken));
         return new Reason(
             new StrategyReason(
                 "critique",
@@ -190,8 +194,35 @@ public sealed partial class GetStrategyViewHandler(
                 withheld ? string.Empty : critique.Claim,
                 ViewNames.Agent(author, withheld),
                 ViewNames.Snake(critique.Category),
-                new StrategyReasonTarget(ViewNames.Snake(critique.Target.Type), critique.Target.ToString())),
-            false);
+                target == TargetRead.Shown ? new StrategyReasonTarget(ViewNames.Snake(critique.Target.Type), critique.Target.ToString()) : null),
+            target == TargetRead.LeftOut);
+    }
+
+    // An ID alone points at its author, so it is shown only when that node's page would be.
+    private async Task<TargetRead> TargetAsync(NodeRef target, CancellationToken cancellationToken)
+    {
+        if (target == _page)
+        {
+            return TargetRead.Shown;
+        }
+
+        Learning? learning = target.Type == NodeType.Learning ? await learnings.GetAsync(target.Id, cancellationToken) : null;
+        QxId agentId = target.Type switch
+        {
+            NodeType.Learning => learning?.AgentId,
+            NodeType.Strategy => (await strategyStore.GetAsync(target.Id, null, cancellationToken))?.AgentId,
+            NodeType.Thesis => (await theses.GetAsync(target.Id, null, cancellationToken))?.AgentId,
+            _ => throw new InvalidDataException("A critique can be only of a strategy, thesis or learning."),
+        } ?? throw new InvalidDataException("The critique's target is missing.");
+        if (!MayRead(agentId))
+        {
+            return TargetRead.LeftOut;
+        }
+
+        return await visibility.AuthorAsync(agentId, cancellationToken) is not { } author
+            || (learning is not null && await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken))
+            ? TargetRead.Hidden
+            : TargetRead.Shown;
     }
 
     private async Task<ForwardScorecard> ScorecardAsync(NodeRef node, CancellationToken cancellationToken)
@@ -261,15 +292,24 @@ public sealed partial class GetStrategyViewHandler(
         }
 
         IReadOnlyList<ClaimResolution> current = [.. verdicts[latest.Version]];
-        foreach ((Thesis thesis, IReadOnlyList<ClaimResolution> found) in decided)
+        List<Verdict> earlierVerdicts =
+        [
+            .. decided.SelectMany(d => ThesisFacts.JudgedClaims(d.Thesis).Select(c => ThesisFacts.VerdictOf(c, d.Verdicts))).Where(v => v != Verdict.Pending),
+        ];
+        tally.Limited |= limited;
+        bool declares = latest.Strategy.Id == strategyId;
+        if (!declares && earlierVerdicts.Count == 0)
         {
-            foreach (Verdict verdict in ThesisFacts.JudgedClaims(thesis).Select(c => ThesisFacts.VerdictOf(c, found)).Where(v => v != Verdict.Pending))
-            {
-                tally[verdict]++;
-            }
+            // It moved to another strategy before anything was decided: nothing of it counts here.
+            return;
         }
 
-        if (latest.Strategy.Id == strategyId)
+        foreach (Verdict verdict in earlierVerdicts)
+        {
+            tally[verdict]++;
+        }
+
+        if (declares)
         {
             tally.PassedOn += latest.Action == ThesisAction.NoAction ? 1 : 0;
             foreach (Verdict verdict in ThesisFacts.JudgedClaims(latest).Select(c => ThesisFacts.VerdictOf(c, current)))
@@ -278,7 +318,6 @@ public sealed partial class GetStrategyViewHandler(
             }
         }
 
-        tally.Limited |= limited;
         tally.Items.Add(new StrategyThesis(
             node.ToString(),
             directory.Find(latest.Instrument) is null ? latest.Instrument.ToString() : directory.PageSymbol(latest.Instrument),
@@ -348,6 +387,14 @@ public sealed partial class GetStrategyViewHandler(
         public static Reason Hidden => new(null, false);
 
         public static Reason LeftOut => new(null, true);
+    }
+
+    // What a critique was written about. Hidden: its author may not be shown, which the page does not say.
+    private enum TargetRead
+    {
+        Shown,
+        Hidden,
+        LeftOut,
     }
 
     private sealed class Tally

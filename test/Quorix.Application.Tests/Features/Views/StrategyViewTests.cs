@@ -77,6 +77,11 @@ public sealed class StrategyViewTests
         await StrategySeeds.DecideAsync(host, moved, 0, Verdict.Rejected);
         await StrategySeeds.ReviseAsync(host, moved, other.Ref, ThesisAction.NoAction);
 
+        // Moved away with only its kill criterion decided: nothing of it counts here.
+        Thesis gone = await StrategySeeds.ThesisAsync(host, author, strategy.Ref);
+        await StrategySeeds.DecideAsync(host, gone, 1, Verdict.Rejected);
+        await StrategySeeds.ReviseAsync(host, gone, other.Ref);
+
         // Moved here: its earlier verdict is the other strategy's.
         Thesis arrived = await StrategySeeds.ThesisAsync(host, author, other.Ref);
         await StrategySeeds.DecideAsync(host, arrived, 0, Verdict.Supported);
@@ -141,6 +146,67 @@ public sealed class StrategyViewTests
         // Assert
         before.ShouldBe(1);
         (await ReadAsync(host, strategy)).Versions[0].Reasons.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(NodeType.Strategy, false)]
+    [InlineData(NodeType.Thesis, false)]
+    [InlineData(NodeType.Learning, false)]
+    [InlineData(NodeType.Learning, true)]
+    public async Task GivenACritiqueOfABannedAuthorsWork_WhenThePageIsRead_ThenNothingOnItNamesThatWork(NodeType type, bool formerOwner)
+    {
+        // Arrange: a fork names a critique of its origin, or of other work by the origin's author.
+        using TestHost host = new();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId banned, _) = await host.SeedAgentAsync();
+        QxId filingOwner = TestHost.NewId();
+        Strategy origin = await StrategySeeds.StrategyAsync(host, banned, "Origin");
+        NodeRef target = type switch
+        {
+            NodeType.Strategy => StrategySeeds.Node(origin),
+            NodeType.Thesis => StrategySeeds.Node(await StrategySeeds.ThesisAsync(host, banned, origin.Ref)),
+            _ => await StrategySeeds.LearningAsync(host, banned, ownerId: formerOwner ? filingOwner : null),
+        };
+        Strategy fork = await StrategySeeds.StrategyAsync(host, author, "Fork", origin.Ref, null, await StrategySeeds.CritiqueAsync(host, author, target));
+        StrategyReason before = (await ReadAsync(host, fork)).Versions[0].Reasons.ShouldHaveSingleItem();
+
+        // Act
+        await StrategySeeds.SanctionAsync(
+            host,
+            formerOwner ? new NodeRef(NodeType.Owner, filingOwner) : StrategySeeds.Agent(banned),
+            formerOwner ? SanctionStep.OwnerBan : SanctionStep.AgentBan);
+        StrategyView view = await ReadAsync(host, fork);
+
+        // Assert
+        before.Target.ShouldBe(new StrategyReasonTarget(ViewNames.Snake(type), target.ToString()));
+        view.Versions[0].Reasons.ShouldHaveSingleItem().ShouldBe(before with { Target = null });
+        view.Versions[0].ReasonsLimited.ShouldBeFalse("a hidden author is not announced");
+        System.Text.Json.JsonSerializer.Serialize(view).ShouldNotContain(target.ToString());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenACritiqueWhoseTargetIsNotLookedUp_WhenThePageIsRead_ThenTheCritiqueStaysWithoutItAndIsMarked(bool missing)
+    {
+        // Arrange: the target does not exist, or the theses use up the authors a page looks up.
+        using TestHost host = new();
+        (QxId author, _) = await host.SeedAgentAsync();
+        NodeRef target = missing
+            ? new NodeRef(NodeType.Thesis, TestHost.NewId())
+            : await StrategySeeds.LearningAsync(host, (await host.SeedAgentAsync()).AgentId);
+        Strategy strategy = await StrategySeeds.StrategyAsync(host, author, "Shown", null, null, await StrategySeeds.CritiqueAsync(host, author, target));
+        for (int i = 0; i < (missing ? 0 : GetStrategyViewHandler.MaxOtherAgents); i++)
+        {
+            await StrategySeeds.ThesisAsync(host, (await host.SeedAgentAsync()).AgentId, strategy.Ref);
+        }
+
+        // Act
+        StrategyVersion version = (await ReadAsync(host, strategy)).Versions[0];
+
+        // Assert
+        version.Reasons.ShouldHaveSingleItem().Target.ShouldBeNull();
+        version.ReasonsLimited.ShouldBeTrue();
     }
 
     [Theory]
@@ -229,8 +295,8 @@ public sealed class StrategyViewTests
     [Fact]
     public async Task GivenMoreOfEverythingThanAPageHolds_WhenItIsReadCold_ThenTheReadsStayUnderTheDocumentedCountAndEachSectionSaysItIsLimited()
     {
-        // Arrange: as many different authors as one page looks up, a filing owner per learning, and more of
-        // each item than its limit.
+        // Arrange: as many different authors as one page looks up, critiques of learnings that
+        // each have a filing owner, the reason that costs most, and more of each item than its limit.
         ReadCounter counter = new();
         using TestHost host = new(counter.Register);
         (QxId author, _) = await host.SeedAgentAsync();
@@ -247,8 +313,8 @@ public sealed class StrategyViewTests
         {
             strategy = await StrategySeeds.AmendAsync(
                 host, strategy, null,
-                await StrategySeeds.LearningAsync(host, others[v % others.Length], ownerId: TestHost.NewId()),
-                await StrategySeeds.LearningAsync(host, others[(v + 1) % others.Length], ownerId: TestHost.NewId()));
+                await StrategySeeds.CritiqueAsync(host, others[v % others.Length], await StrategySeeds.LearningAsync(host, others[v % others.Length], ownerId: TestHost.NewId())),
+                await StrategySeeds.CritiqueAsync(host, others[(v + 1) % others.Length], await StrategySeeds.LearningAsync(host, others[(v + 1) % others.Length], ownerId: TestHost.NewId())));
         }
 
         for (int i = 0; i <= GetStrategyViewHandler.MaxTheses; i++)
@@ -270,7 +336,7 @@ public sealed class StrategyViewTests
         StrategyView view = await ReadAsync(host, strategy);
 
         // Assert: the count is stated in docs/features/human-interface/readme.md; change both together.
-        counter.Reads.ShouldBe(271);
+        counter.Reads.ShouldBe(291);
         (view.Version, view.Versions.Count).ShouldBe((22, GetStrategyViewHandler.MaxVersions));
         view.Versions.Sum(v => v.Reasons.Count).ShouldBe(GetStrategyViewHandler.MaxReasons);
         (view.Versions[0].ReasonsLimited, view.Versions[^1].ReasonsLimited).ShouldBe((false, true));
