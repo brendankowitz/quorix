@@ -101,6 +101,8 @@ public sealed class StorageTables
 
     public TableClient HashKeys => Get(TableNames.HashKeys);
 
+    public TableClient Instruments => Get(TableNames.Instruments);
+
     public TableClient Leaderboards => Get(TableNames.Leaderboards);
 
     /// <summary>The client for <paramref name="name"/> (one of <see cref="TableNames"/>) with the prefix applied.</summary>

@@ -150,7 +150,7 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
     public async Task<CritiqueTarget> OfAsync(NodeSnapshot target, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(target);
-        if (await reader.VisibleAuthorAsync(target, cancellationToken) is not { } author)
+        if (await reader.AuthorAsync(target, cancellationToken) is not { } author)
         {
             return CritiqueTarget.Hidden;
         }

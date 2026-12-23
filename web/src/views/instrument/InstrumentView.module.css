@@ -7,6 +7,7 @@
 }
 
 .identity {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -21,6 +22,22 @@
 
 .title {
   font-size: 34px;
+}
+
+/* A token is named by its contract address, which is longer than a phone is wide. */
+.titleRow > span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.proposal {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.proposal p {
+  margin: 0;
 }
 
 .tags {

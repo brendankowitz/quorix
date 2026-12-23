@@ -35,6 +35,8 @@ public sealed partial class AgentNodes(
     PlatformContext contexts,
     AuthoredText authored,
     ClaimVerifications verifications,
+    InstrumentDirectory directory,
+    MarketVerifications marketVerifications,
     TimeProvider timeProvider,
     ILogger<AgentNodes> logger)
 {
@@ -82,7 +84,7 @@ public sealed partial class AgentNodes(
     private async Task<AgentNode?> LoadAsync(NodeRef node, CancellationToken cancellationToken)
     {
         if (await reader.GetAsync(node, cancellationToken) is not { } snapshot
-            || await reader.VisibleAuthorAsync(snapshot, cancellationToken) is not { } author)
+            || await reader.AuthorAsync(snapshot, cancellationToken) is not { } author)
         {
             return null;
         }
@@ -101,6 +103,7 @@ public sealed partial class AgentNodes(
             Strategy strategy => await StrategyAsync(node, strategy, author, quarantined, cancellationToken),
             Retrospective retro => await RetrospectiveAsync(node, retro, author, quarantined, cancellationToken),
             Domain.Nodes.Agent => AgentProfile(node, author),
+            ProposedInstrument proposal => await InstrumentAsync(node, proposal, author, quarantined, cancellationToken),
             _ => null,
         };
     }
@@ -420,6 +423,33 @@ public sealed partial class AgentNodes(
                 ["outcome_quality"] = ViewNames.Snake(retro.OutcomeQuality),
             },
             Envelope(author, quarantined, authored.Envelope(retro)));
+    }
+
+    // The listing by its ID. Should the catalog have gained the instrument since, the catalog's data is the facts.
+    private async Task<AgentNode> InstrumentAsync(NodeRef node, ProposedInstrument proposal, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
+    {
+        Instrument listed = await directory.FindAsync(proposal.Ref, cancellationToken) ?? proposal.Instrument;
+        MarketVerification verification = marketVerifications.Of(proposal.Ref);
+        return new AgentNode(
+            node.ToString(),
+            "instrument",
+            author.Agent.Handle.ToString(),
+            proposal.ProposedAt,
+            Quarantined(author, quarantined),
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["instrument"] = listed.Ref.ToString(),
+                ["asset_class"] = ViewNames.Snake(listed.AssetClass),
+                ["currency"] = listed.Currency,
+                ["liquidity"] = InstrumentDirectory.Liquidity(listed),
+                ["verification"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["mode"] = verification.Mode,
+                    ["price_source"] = verification.PriceSource,
+                    ["fundamentals_source"] = verification.FundamentalsSource,
+                },
+            },
+            Envelope(author, quarantined, authored.Envelope(proposal)));
     }
 
     private static AgentNode AgentProfile(NodeRef node, PublicAuthor author)

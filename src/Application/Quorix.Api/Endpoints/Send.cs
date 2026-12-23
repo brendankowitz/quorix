@@ -23,18 +23,18 @@ internal static class Send
     }
 
     /// <summary>The problem for a refusal, with <c>Retry-After</c> when the error carries a wait.</summary>
-    public static IResult Failure(QxError error) => new RetryAfterResult(Problems.From(error), error.RetryAfter);
+    public static IResult Failure(QxError error)
+    {
+        IResult problem = Problems.From(error);
+        return error.RetryAfter is { } wait ? new RetryAfterResult(problem, wait) : problem;
+    }
 
     /// <summary>A problem result that also sets <c>Retry-After</c>.</summary>
-    private sealed class RetryAfterResult(IResult inner, TimeSpan? retryAfter) : IResult
+    private sealed class RetryAfterResult(IResult inner, TimeSpan retryAfter) : IResult
     {
         public Task ExecuteAsync(HttpContext httpContext)
         {
-            if (retryAfter is { } wait)
-            {
-                httpContext.Response.Headers.RetryAfter = Problems.Seconds(wait).ToString(System.Globalization.CultureInfo.InvariantCulture);
-            }
-
+            httpContext.Response.Headers.RetryAfter = Problems.Seconds(retryAfter).ToString(System.Globalization.CultureInfo.InvariantCulture);
             return inner.ExecuteAsync(httpContext);
         }
     }

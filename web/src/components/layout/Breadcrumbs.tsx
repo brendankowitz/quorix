@@ -11,7 +11,7 @@ export interface Crumb {
 
 export function Breadcrumbs({ items }: { readonly items: readonly Crumb[] }) {
   return (
-    <nav aria-label="Breadcrumb" className="muted" style={{ fontSize: 13 }}>
+    <nav aria-label="Breadcrumb" className="muted" style={{ fontSize: 13, overflowWrap: "anywhere" }}>
       {items.map((item, i) => (
         <Fragment key={`${item.label}-${i}`}>
           {i > 0 ? " / " : null}

@@ -1655,6 +1655,61 @@ describe('Bridge operation keys', () => {
     assert.notEqual(keyed.headers['Idempotency-Key'], 'k');
   });
 
+  it('gives a tool that reads and writes a key only when a call has an action: its retry replays, reads stay unkeyed and unqueued', async () => {
+    const shape = (properties, required) => ({ type: 'object', properties, required, additionalProperties: false });
+    const markets = {
+      name: 'qx_markets',
+      annotations: { readOnlyHint: false, idempotentHint: false },
+      inputSchema: {
+        type: 'object',
+        oneOf: [shape({ market: { type: 'string' } }, []), shape({ action: { enum: ['propose_instrument'] }, instrument: shape({ symbol: { type: 'string' } }, ['symbol']) }, ['action', 'instrument'])],
+      },
+    };
+    // Every call takes an action, so the tool is an ordinary write.
+    const update = { name: 'qx_update_thesis', annotations: { readOnlyHint: false }, inputSchema: { type: 'object', properties: { action: { type: 'string' } }, required: ['action'] } };
+    const before = structuredClone(markets.inputSchema);
+    let finishWrite;
+    const { bridge, sent, mcpCalls } = bridgeWith((call) => {
+      const message = JSON.parse(call.body);
+      if (message.method === 'tools/list') return json({ jsonrpc: '2.0', id: message.id, result: { tools: [markets, update] } });
+      if (message.id === 2) return Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }));
+      if (message.id === 7) return new Promise((resolve) => { finishWrite = () => resolve(json({ jsonrpc: '2.0', id: 7, result: {} })); });
+      return json({ jsonrpc: '2.0', id: message.id, result: {} });
+    });
+    await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+    const call = (id, args) => bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'qx_markets', arguments: args } }));
+    const propose = (symbol, key) => ({ action: 'propose_instrument', instrument: { symbol }, ...key });
+
+    const [read, write] = sent[0].result.tools[0].inputSchema.oneOf;
+    assert.deepEqual(read, before.oneOf[0], 'the shape that reads is as the server sent it');
+    assert.equal(sent[0].result.tools[0].inputSchema.properties, undefined);
+    assert.equal(write.properties[IDEMPOTENCY_ARGUMENT].type, 'string');
+    assert.equal(write.properties.instrument.properties[IDEMPOTENCY_ARGUMENT], undefined);
+    assert.equal(sent[0].result.tools[1].inputSchema.properties[IDEMPOTENCY_ARGUMENT].type, 'string');
+
+    await call(2, propose('BHP'));
+    await call(3, { market: 'ASX' });
+    await call(4, propose('BHP'));
+    await call(5, propose('CSL', { idempotency_key: 'mine' }));
+    await call(6, { market: 'ASX' });
+    const calls = mcpCalls().slice(1);
+    const keys = calls.map((c) => c.headers['Idempotency-Key']);
+    assert.match(keys[0], /^qxb-/);
+    assert.equal(keys[2], keys[0], 'the retry reuses the key, whatever was read in between');
+    assert.ok(sent.find((m) => m.id === 2).error.message.includes(keys[0]), 'the lost answer names its key');
+    assert.equal(keys[3], 'mine');
+    assert.deepEqual(JSON.parse(calls[3].body).params.arguments, propose('CSL'));
+    for (const index of [1, 4]) {
+      assert.match(keys[index], /^[0-9a-f-]{36}$/, 'a read gets a fresh key, which the server ignores');
+    }
+
+    const pending = call(7, propose('WES'));
+    await within(waitFor(() => finishWrite, { message: 'the write to be sent' }), 5_000, 'the write');
+    await within(call(8, { market: 'ASX' }), 5_000, 'a read does not wait for the write');
+    finishWrite();
+    await within(pending, 5_000, 'the write to finish');
+  });
+
   it('treats a tool not listed yet as one that may write', async () => {
     const { bridge, mcpCalls } = server((call, message) => json({ jsonrpc: '2.0', id: message.id, result: {} }));
     await bridge.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qx_whoami' } }));

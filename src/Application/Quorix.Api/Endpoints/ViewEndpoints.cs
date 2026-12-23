@@ -68,13 +68,19 @@ internal static class ViewEndpoints
     }
 
     /// <summary>
-    /// True for an identifier the contract allows: 1-64 characters from <c>A-Z a-z 0-9 . _ - / :</c>,
+    /// True for an identifier the contract allows: 1-64 characters from <c>A-Z a-z 0-9 . _ - / : &amp;</c>,
     /// starting with a letter or digit. Anything else is answered 404 without a lookup.
     /// </summary>
     public static bool IsIdentifier(string? value) =>
         value is { Length: > 0 and <= MaxIdentifierLength }
         && char.IsAsciiLetterOrDigit(value[0])
-        && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '/' or ':');
+        && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '/' or ':' or '&');
+
+    /// <summary>
+    /// As <see cref="IsIdentifier"/>, and the space and star some exchanges write in a symbol (<c>STO:VOLV B</c>,
+    /// <c>BMV:WALMEX *</c>). Such an address finds the page of the canonical symbol.
+    /// </summary>
+    public static bool IsInstrumentIdentifier(string? value) => IsIdentifier(value?.Replace(' ', '.').Replace('*', '.'));
 
     private static RouteHandlerBuilder Describe<TView>(RouteHandlerBuilder route, string name, string summary) =>
         route.WithName(name)
@@ -112,7 +118,9 @@ internal static class ViewEndpoints
     public static string SymbolFromRoute(string value) => value.Replace("%2F", "/", StringComparison.OrdinalIgnoreCase);
 
     private static Task<IResult> InstrumentAsync(string symbol, IMediator mediator, CancellationToken cancellationToken) =>
-        Lookup(SymbolFromRoute(symbol), s => new GetInstrumentView(s), mediator, cancellationToken);
+        IsInstrumentIdentifier(SymbolFromRoute(symbol))
+            ? SendAsync(mediator, new GetInstrumentView(SymbolFromRoute(symbol)), cancellationToken)
+            : NotFound();
 
     private static Task<IResult> ThesisAsync(string id, IMediator mediator, CancellationToken cancellationToken) =>
         Lookup(id, i => new GetThesisView(i), mediator, cancellationToken);
@@ -147,7 +155,10 @@ internal static class ViewEndpoints
     private static Task<IResult> Lookup<TView>(string identifier, Func<string, IRequest<QxResult<TView>>> query, IMediator mediator, CancellationToken cancellationToken) =>
         IsIdentifier(identifier)
             ? SendAsync(mediator, query(identifier), cancellationToken)
-            : Task.FromResult<IResult>(new ViewProblem(Problems.Create(QxErrorCodes.NotFound, NotFoundDetail)));
+            : NotFound();
+
+    private static Task<IResult> NotFound() =>
+        Task.FromResult<IResult>(new ViewProblem(Problems.Create(QxErrorCodes.NotFound, NotFoundDetail)));
 
     private static async Task<IResult> SendAsync<TView>(IMediator mediator, IRequest<QxResult<TView>> query, CancellationToken cancellationToken)
     {

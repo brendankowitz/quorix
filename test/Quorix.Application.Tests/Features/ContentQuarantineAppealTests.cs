@@ -115,7 +115,7 @@ public sealed class ContentQuarantineAppealTests
         QxResult<EnforcementAction> read = await host.SendAsync(new DecideAppeal(moderator, thesis, actionId, Overturn: true));
 
         // Assert
-        lost.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        lost.Error.ShouldNotBeNull().Code.ShouldBe(ownCase ? QxErrorCodes.Forbidden : QxErrorCodes.Conflict, "the version still names the owner it was filed under");
         between.ShouldBe(AppealState.Requested);
         (read.Error?.Code).ShouldBe(ownCase ? QxErrorCodes.Forbidden : null);
     }

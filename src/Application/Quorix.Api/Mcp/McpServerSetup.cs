@@ -125,10 +125,12 @@ internal static class McpServerSetup
 
         // The gate admitted this request for one tool, checked its scope and (for a write) its signature; run
         // only that tool, with the arguments the gate read.
-        if (http.Features.Get<McpGatedCall>() is not { } gated || !ReferenceEquals(gated.Tool, tool))
+        if (http.Features.Get<McpGatedCall>() is not { } gated || (!ReferenceEquals(gated.Tool, tool) && !ReferenceEquals(gated.Tool, tool.Action)))
         {
             throw new McpProtocolException("Send one tools/call per HTTP request, as a single JSON object.", McpErrorCode.InvalidRequest);
         }
+
+        tool = gated.Tool;
 
         AuthenticatedAgent caller = AuthenticatedAgent.Required(http);
         JsonSerializerOptions json = services.GetRequiredService<IOptions<HttpJsonOptions>>().Value.SerializerOptions;
