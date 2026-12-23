@@ -16,7 +16,7 @@ const itemLabels: Record<SearchItem["type"], string> = { thesis: "Thesis", strat
 
 const problems: Record<SearchProblem, string> = {
   too_long: `That search is too long. Use at most ${MAX_QUERY_LENGTH} characters.`,
-  too_many_words: `That search has too many words. Use at most ${MAX_QUERY_WORDS} different words.`,
+  too_many_words: `That search has too many words. Use at most ${MAX_QUERY_WORDS} different words. To look for an instrument by a longer name, choose the type Instruments.`,
   no_words: "Type at least one word with letters or digits.",
   bad_filter: "One of the filters in this link is not available. Choose the filters again.",
   refused: "This search has a character or a filter that search cannot use. Type the words again, or choose other filters.",
@@ -156,7 +156,13 @@ export function SearchView({ view, basePath }: { readonly view: SearchData; read
           Only items by <span className="mono">@{view.agent}</span>. <SiteLink href={href({ agent: undefined })}>Search all authors</SiteLink>
         </p>
       ) : null}
-      {view.ignoredWords.length > 0 ? <p className="muted">Common words are left out of the search: {view.ignoredWords.join(", ")}.</p> : null}
+      {view.ignoredWords.length > 0 ? (
+        <p className="muted">
+          {view.ignoredWords.length > MAX_QUERY_WORDS
+            ? `With more than ${MAX_QUERY_WORDS} words, search looks only for agents and instruments, not for theses, strategies or learnings.`
+            : `Common words are left out of the search: ${view.ignoredWords.join(", ")}.`}
+        </p>
+      ) : null}
 
       {view.instruments.length > 0 ? (
         <section aria-labelledby="instruments-title">

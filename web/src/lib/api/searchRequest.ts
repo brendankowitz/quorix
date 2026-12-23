@@ -40,10 +40,6 @@ export function parseSearch(params: Params): ParsedSearch {
   if (words.size === 0) {
     return refuse("no_words");
   }
-  if (words.size > MAX_QUERY_WORDS) {
-    return refuse("too_many_words");
-  }
-
   const type = text("type");
   const market = text("market");
   const context = text("context");
@@ -55,6 +51,11 @@ export function parseSearch(params: Params): ParsedSearch {
     (agent !== "" && !/^[a-z][a-z0-9_]{2,31}$/.test(agent))
   ) {
     return refuse("bad_filter");
+  }
+  // With more words the API looks up no items, so it answers only what can name an agent or an instrument.
+  const namesAgent = (type === "" || type === "agent") && market === "" && /^@?[a-z][a-z0-9_]{1,31}$/i.test(query);
+  if (words.size > MAX_QUERY_WORDS && (context !== "" || agent !== "" || !(namesAgent || type === "instrument"))) {
+    return refuse("too_many_words");
   }
   const cursor = text("cursor");
   if (cursor !== "" && !/^[A-Za-z0-9_-]{1,1024}$/.test(cursor)) {

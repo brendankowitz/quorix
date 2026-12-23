@@ -283,6 +283,97 @@ public sealed class SearchViewTests
         (await SearchAsync(host, new("agent_", null, "us", null, null, null))).Agents.ShouldBeEmpty();
     }
 
+    [Theory]
+    [InlineData("a_b_c_d_e_f_g", null)]
+    [InlineData("@A_B_C_D_E_F_G", "agent")]
+    [InlineData("a_b_c_d_e_f_g_", null)]
+    public async Task GivenAHandleOfMoreWordsThanItemsAreSearchedFor_WhenItIsSearched_ThenItsAgentIsFoundAndNoItemIsLookedUp(string query, string? type)
+    {
+        // Arrange
+        HookedSearchWordStore index = new();
+        using TestHost host = Host(b => b.RegisterInstance(index).As<ISearchWordStore>());
+        index.Inner = host.SearchWords;
+        (QxId agentId, _) = await host.SeedAgentAsync(handle: query.EndsWith('_') ? "a_b_c_d_e_f_g_h" : "a_b_c_d_e_f_g");
+
+        // Act
+        SearchView view = await SearchAsync(host, new(query, type, null, null, null, null));
+
+        // Assert
+        view.Agents.ShouldHaveSingleItem().Handle.ShouldBe(HandleOf(host, agentId));
+        view.IgnoredWords.ShouldBe(["a", "b", "c", "d", "e", "f", "g"], "no word was looked up in items");
+        (view.Items.Count, view.NextCursor, index.Reads).ShouldBe((0, null, 0));
+    }
+
+    [Fact]
+    public async Task GivenAnInstrumentNameOfMoreWordsThanItemsAreSearchedFor_WhenInstrumentsAreSearched_ThenItIsFound()
+    {
+        const string Name = "First Second Third Fourth Fifth Sixth Seventh Trust";
+        using TestHost host = new(b => b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1) { Name = Name }] }));
+
+        SearchView view = await SearchAsync(host, new(Name, "instrument", null, null, null, null));
+
+        view.Instruments.ShouldHaveSingleItem().Name.ShouldBe(Name);
+        (await SearchAsync(host, new(Name + " Other", "instrument", null, null, null, null))).Instruments.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenManyReservationsAndAHiddenAgentBeforeTenPublicOnes_WhenTheirPrefixIsSearched_ThenAllTenAreReturned()
+    {
+        // Arrange: seeded handles are agent_1 and so on; the reservations sort before them.
+        using TestHost host = Host();
+        DateTimeOffset now = host.Time.GetUtcNow();
+        for (int i = 0; i < GetSearchViewHandler.MaxHandles + 10; i++)
+        {
+            await host.Agents.TryReserveHandleAsync(Handle.Parse($"agent_0{i}"), TestHost.NewId(), now.AddDays(1), now, Ct);
+        }
+
+        List<QxId> seeded = [];
+        for (int i = 0; i <= GetSearchViewHandler.MaxAgents; i++)
+        {
+            seeded.Add((await host.SeedAgentAsync()).Item1);
+        }
+
+        QxId[] inOrder = [.. seeded.OrderBy(a => HandleOf(host, a), StringComparer.Ordinal)];
+        await SanctionAsync(host, new NodeRef(NodeType.Agent, inOrder[0]), SanctionStep.AgentBan);
+
+        // Act and assert
+        (await SearchAsync(host, new("agent_", "agent", null, null, null, null))).Agents.Select(a => a.Handle).ShouldBe(inOrder.Skip(1).Select(a => HandleOf(host, a)));
+    }
+
+    [Fact]
+    public async Task GivenAHandleRowThatNamesAnotherAgent_WhenItsItemsAreSearched_ThenItReadsAsUnknownAndIsLoggedByIdOnly()
+    {
+        // Arrange
+        CapturingLogger<GetSearchViewHandler> logger = new();
+        HookedSearchWordStore index = new();
+        using TestHost host = Host(b =>
+        {
+            b.RegisterInstance(logger).As<ILogger<GetSearchViewHandler>>();
+            b.RegisterInstance(index).As<ISearchWordStore>();
+        });
+        index.Inner = host.SearchWords;
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        await StrategyAsync(host, agentId, ownerId, "Copper.");
+        await IndexAsync(host);
+        Handle other = Handle.Parse("other_fox");
+        (await host.Agents.TryReserveHandleAsync(other, agentId, host.Time.GetUtcNow().AddDays(1), host.Time.GetUtcNow(), Ct)).ShouldBeTrue();
+        (await host.Agents.ConfirmHandleAsync(other, agentId, Ct)).ShouldBeTrue();
+
+        // Act
+        SearchView named = await SearchAsync(host, new("copper", null, null, null, other.Value, null));
+        SearchView unknown = await SearchAsync(host, new("copper", null, null, null, "nobody_here", null));
+
+        // Assert
+        Json(named with { Agent = null }).ShouldBe(Json(unknown with { Agent = null }));
+        index.Reads.ShouldBe(0);
+        (LogLevel level, EventId id, string message) = logger.Entries.Single(e => e.EventId.Id == 3144);
+        level.ShouldBe(LogLevel.Error);
+        message.ShouldContain(new NodeRef(NodeType.Agent, agentId).ToString());
+        message.ShouldNotContain(other.Value);
+        message.ShouldNotContain(HandleOf(host, agentId));
+        (await SearchAsync(host, new("copper", null, null, null, HandleOf(host, agentId), null))).Items.ShouldHaveSingleItem();
+    }
+
     [Fact]
     public async Task GivenManyHiddenAgentsWithAPrefix_WhenItIsSearched_ThenOnlyABoundedNumberIsLoaded()
     {
@@ -599,6 +690,20 @@ public sealed class SearchViewTests
         (await host.SendAsync(new GetSearchView("copper", null, null, null, null, new string('A', 5_000)))).Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
     }
 
+    [Fact]
+    public async Task GivenAThesisThatMatches_WhenItIsSearched_ThenEveryThesisReadIsTheBoundedOne()
+    {
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        QxId thesis = await ThesisAsync(host, agentId, (await StrategyAsync(host, agentId, ownerId, "Plain.")).Ref, "Copper demand grows.");
+        await IndexAsync(host);
+        (int all, int bounded) = (host.Theses.HomeReads, host.Theses.BoundedReads);
+
+        (await SearchAsync(host, new("copper", "thesis", null, null, HandleOf(host, agentId), null))).Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Thesis, thesis).ToString());
+
+        (host.Theses.HomeReads - all, host.Theses.BoundedReads - bounded).ShouldBe((1, 1));
+    }
+
     public static TheoryData<string?, string?, string?, string?, string?> Refused() => new()
     {
         { null, null, null, null, null },
@@ -606,6 +711,13 @@ public sealed class SearchViewTests
         { "?!", null, null, null, null },
         { new string('a', 201), null, null, null, null },
         { "one two three four five six seven", null, null, null, null },
+        { "one two three four five six seven", "agent", null, null, null },
+        { "a_b_c_d_e_f_g", "thesis", null, null, null },
+        { "a_b_c_d_e_f_g", "strategy", null, null, null },
+        { "a_b_c_d_e_f_g", "learning", null, null, null },
+        { "a_b_c_d_e_f_g", null, "us", null, null },
+        { "a_b_c_d_e_f_g", "agent", null, null, "fox_one" },
+        { "a_b_c_d_e_f_g", "instrument", null, "sector:energy", null },
         { "cop\u202Eper", null, null, null, null },
         { "copper", "critique", null, null, null },
         { "copper", null, "all", null, null },

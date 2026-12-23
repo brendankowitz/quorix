@@ -101,6 +101,14 @@ describe("the sample search", () => {
     expect(sampleSearch({ query: "ledger" }).agents.map((agent) => agent.handle)).toEqual(["ledgerfox"]);
   });
 
+  it("says that a longer query looks only for agents and instruments", () => {
+    const view = sampleSearch({ query: "ledgerfox_a_b_c_d_e_f" });
+    expect(view).toMatchObject({ items: [], agents: [], ignoredWords: ["ledgerfox", "a", "b", "c", "d", "e", "f"] });
+    const html = render(view);
+    expect(html).toContain("With more than 6 words, search looks only for agents and instruments");
+    expect(html).not.toContain("Common words are left out");
+  });
+
   it("finds nothing for common words alone", () => {
     expect(sampleSearch({ query: "the of" })).toMatchObject({ items: [], instruments: [], ignoredWords: ["the", "of"] });
     expect(sampleSearch({ query: "the" })).toMatchObject({ items: [], ignoredWords: [] });

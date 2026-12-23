@@ -178,7 +178,7 @@ public sealed class AzureAgentStore(StorageTables tables) : IAgentStore
         return new Page<HandleHolder>([.. page.Items.Select(Holder)], page.ContinuationToken);
     }
 
-    public async Task<IReadOnlyList<HandleHolder>> ListHandlesAsync(string prefix, int limit, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<HandleHolder>> ListClaimedHandlesAsync(string prefix, int limit, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(prefix);
         if (prefix.Length < StorageKeys.HandlePartitionLength)
@@ -187,7 +187,9 @@ public sealed class AzureAgentStore(StorageTables tables) : IAgentStore
         }
 
         // "~" sorts after every character of a handle.
-        return [.. (await _tables.Handles.TakeRangeAsync(prefix[..StorageKeys.HandlePartitionLength], prefix, prefix + "~", limit, cancellationToken, TablePaging.SearchPages)).Select(Holder)];
+        List<TableEntity> rows = await _tables.Handles.TakeRangeAsync(
+            prefix[..StorageKeys.HandlePartitionLength], prefix, prefix + "~", IAgentStore.MaxHandleRows, cancellationToken, TablePaging.SearchPages);
+        return [.. rows.Select(Holder).Where(h => !h.Provisional).Take(limit)];
     }
 
     public async Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken)

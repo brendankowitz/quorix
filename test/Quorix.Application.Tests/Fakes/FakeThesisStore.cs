@@ -123,6 +123,17 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    /// <summary>How many home reads were the bounded one of an anonymous search; <see cref="HomeReads"/> counts them too.</summary>
+    public int BoundedReads => Volatile.Read(ref _boundedReads);
+
+    private int _boundedReads;
+
+    public Task<Thesis?> GetLatestBoundedAsync(QxId thesisId, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _boundedReads);
+        return GetAsync(thesisId, null, cancellationToken);
+    }
+
     public Task<ContentHash?> GetHashAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {
         lock (_gate)
