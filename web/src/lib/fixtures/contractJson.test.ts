@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createFixtureClient, fixtureIds } from "@/lib/api/fixtureClient";
 import type { InstrumentView } from "@/lib/api/models";
+import { sampleStrategies, sampleStrategyPages } from "./strategies";
 
 const directory = join(__dirname, "contract");
 
@@ -43,6 +44,8 @@ async function views(): Promise<Record<string, unknown>> {
     agents: await api.getAgents(),
     learning: await api.getLearning(fixtureIds.learning),
     learnings: await api.getLearnings(),
+    strategies: sampleStrategies(),
+    strategy: sampleStrategyPages.find((s) => s.id === "st_qgarp"),
   };
 }
 

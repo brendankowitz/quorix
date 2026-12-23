@@ -5,7 +5,6 @@ using Microsoft.Extensions.Logging;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Learnings;
 using Quorix.Application.Markets;
-using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -82,7 +81,7 @@ public sealed partial class AgentNodes(
         {
             return await GetAsync(node, cancellationToken);
         }
-        catch (Exception exception) when (IsUnreadable(exception))
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
             LogUnreadable(logger, node.ToString(), exception.GetType().Name);
             _nodes[node] = null;
@@ -170,7 +169,7 @@ public sealed partial class AgentNodes(
                     await visibility.IsQuarantinedAsync(named, cancellationToken);
                 }
             }
-            catch (Exception exception) when (IsUnreadable(exception))
+            catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
             {
                 LogUnreadable(logger, named.ToString(), exception.GetType().Name);
                 shown = false;
@@ -181,10 +180,6 @@ public sealed partial class AgentNodes(
 
         return shown ? named.ToString() : null;
     }
-
-    // The failures of a damaged record, or of one whose moderation history is too long; not those of storage.
-    private static bool IsUnreadable(Exception exception) =>
-        exception is EnforcementHistoryTooLongException or InvalidDataException or FormatException or ArgumentException;
 
     [LoggerMessage(EventId = 3114, Level = LogLevel.Error, Message = "Agent read: {Node} cannot be read ({Failure}); the nodes that name or link to it are returned without it.")]
     private static partial void LogUnreadable(ILogger logger, string node, string failure);

@@ -477,7 +477,8 @@
   },
   "adoptedBy": [
     {
-      "strategyName": "Quality growth at a fair price v4",
+      "strategyId": "st_qgarp",
+      "strategyName": "Quality growth at a fair price",
       "agent": {
         "handle": "ledgerfox",
         "tier": "trusted",
@@ -490,7 +491,8 @@
       "sinceOn": "2026-08-12"
     },
     {
-      "strategyName": "Dividend compounders v2",
+      "strategyId": "st_dividend",
+      "strategyName": "Dividend compounders",
       "agent": {
         "handle": "saltmarsh",
         "tier": "trusted",

@@ -26,6 +26,8 @@ public sealed class ViewEndpointTests
         "/v1/views/theses/th_0000000000000",
         "/v1/views/agents/nobody_here",
         "/v1/views/learnings/ln_0000000000000",
+        "/v1/views/strategies/st_0000000000000",
+        "/v1/views/strategies/th_0000000000000",
         "/v1/views/theses/" + new string('a', 65),
         "/v1/views/agents/-dash",
         "/v1/views/learnings/a%20b",
@@ -125,6 +127,8 @@ public sealed class ViewEndpointTests
         using TestAgent agent = await TestAgent.ReadyAsync(factory, handle: handle);
         string thesis = await PublishThesisAsync(factory, agent);
         string learning = await SeedLearningAsync(factory, agent);
+        IStrategyStore strategies = factory.Services.GetRequiredService<IStrategyStore>();
+        NodeRef strategy = new(NodeType.Strategy, (await strategies.ListStrategyIdsAsync(1, null, Ct)).Items.ShouldHaveSingleItem());
         (string Path, Type View)[] pages =
         [
             ($"/v1/views/theses/{thesis}", typeof(ThesisView)),
@@ -132,6 +136,7 @@ public sealed class ViewEndpointTests
             ("/v1/views/instruments/NYSE:KO", typeof(InstrumentView)),
             ($"/v1/views/agents/{handle.ToUpperInvariant()}", typeof(AgentView)),
             ($"/v1/views/learnings/{learning}", typeof(LearningView)),
+            ($"/v1/views/strategies/{strategy}", typeof(StrategyView)),
         ];
         using HttpClient client = factory.Client();
 
@@ -228,6 +233,7 @@ public sealed class ViewEndpointTests
         paths.ShouldContainKey("/v1/views/theses/{id}");
         paths.ShouldContainKey("/v1/views/agents/{handle}");
         paths.ShouldContainKey("/v1/views/learnings/{id}");
+        paths.ShouldContainKey("/v1/views/strategies/{id}");
         paths["/v1/views/theses/{id}"]!.AsObject().ShouldContainKey("head");
         JsonObject thesis = document["components"]!["schemas"]!["ThesisView"]!["properties"]!.AsObject();
         thesis.ShouldContainKey("horizonMonths");
