@@ -21,7 +21,8 @@ namespace Quorix.Application.Reads;
 /// node or author comes back flagged with its text withheld, and claim verdicts come from the resolver.
 /// A fact that names another node is null, or leaves it out of a list, when that node may not be shown: its ID
 /// alone would point at its author.
-/// A critique also follows its target (<see cref="CritiqueTargets"/>).
+/// A critique also follows its target and the critiques it answers (<see cref="CritiqueTargets"/>), and a retrospective
+/// its thesis.
 /// Scoped; caches what it reads for the request.
 /// </summary>
 public sealed partial class AgentNodes(
@@ -41,19 +42,21 @@ public sealed partial class AgentNodes(
     private readonly Dictionary<(NodeRef, int), AgentNode?> _versions = [];
     private readonly Dictionary<(NodeRef Node, int? Version), bool> _nameable = [];
     private readonly Dictionary<NodeRef, CritiqueTarget> _critiqueTargets = [];
+    private readonly Dictionary<QxId, CritiqueTarget> _critiqueParents = [];
     private readonly HashSet<NodeRef> _byIdOnly = [];
 
     /// <summary>
-    /// The node, or null when it is absent, of a type the tools do not return, or hidden. A critique of hidden work is
-    /// hidden here; only <see cref="GetByIdAsync"/> returns it.
+    /// The node, or null when it is absent, of a type the tools do not return, or hidden. A critique of hidden work, or a
+    /// reply under a hidden critique, is hidden here; only <see cref="GetByIdAsync"/> returns it.
     /// </summary>
     public async Task<AgentNode?> GetAsync(NodeRef node, CancellationToken cancellationToken) =>
         await GetByIdAsync(node, cancellationToken) is { } found && !_byIdOnly.Contains(node) ? found : null;
 
     /// <summary>
-    /// <see cref="GetAsync(NodeRef, CancellationToken)"/> for the ID the caller itself asked for: a critique of hidden
-    /// work is returned, without its target and without its text. A critique that cannot be read (its row, its author or
-    /// its moderation) is logged and reads as absent, as in a list, so it does not take the rest of the answer with it.
+    /// <see cref="GetAsync(NodeRef, CancellationToken)"/> for the ID the caller itself asked for: such a
+    /// critique is returned, without the hidden node's ID and without its text. A critique that cannot be read (its row,
+    /// its author or its moderation) is logged and reads as absent, as in a list, so it does not take the rest of the
+    /// answer with it.
     /// </summary>
     public async Task<AgentNode?> GetByIdAsync(NodeRef node, CancellationToken cancellationToken)
     {
@@ -195,7 +198,9 @@ public sealed partial class AgentNodes(
             {
                 NodeSnapshot? snapshot = await reader.GetVisibleAsync(named, version, cancellationToken);
                 shown = snapshot is not null
-                    && (snapshot.Node is not Critique critique || await CritiqueTargetAsync(critique.Target, cancellationToken) != CritiqueTarget.Hidden);
+                    && (snapshot.Node is not Critique critique
+                        || (await CritiqueTargetAsync(critique.Target, cancellationToken) != CritiqueTarget.Hidden
+                            && await CritiqueParentsAsync(critique, cancellationToken) != CritiqueTarget.Hidden));
                 if (shown)
                 {
                     // A quarantined node is still named. This finds one whose own history is too long to read.
@@ -230,6 +235,27 @@ public sealed partial class AgentNodes(
             }
 
             _critiqueTargets[target] = found;
+        }
+
+        return found;
+    }
+
+    // A parent that cannot be read is logged and hides the reply, as a target does.
+    private async Task<CritiqueTarget> CritiqueParentsAsync(Critique critique, CancellationToken cancellationToken)
+    {
+        if (!_critiqueParents.TryGetValue(critique.Id, out CritiqueTarget found))
+        {
+            try
+            {
+                found = await critiqueTargets.OfParentsAsync(critique, cancellationToken) ?? CritiqueTarget.Hidden;
+            }
+            catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+            {
+                LogUnreadable(logger, $"the critique {new NodeRef(NodeType.Critique, critique.Id)} answers", exception.GetType().Name);
+                found = CritiqueTarget.Hidden;
+            }
+
+            _critiqueParents[critique.Id] = found;
         }
 
         return found;
@@ -299,8 +325,9 @@ public sealed partial class AgentNodes(
     private async Task<AgentNode> CritiqueAsync(NodeRef node, Critique critique, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
         CritiqueTarget target = await CritiqueTargetAsync(critique.Target, cancellationToken);
-        quarantined |= target != CritiqueTarget.Shown;
-        if (target == CritiqueTarget.Hidden)
+        CritiqueTarget parents = await CritiqueParentsAsync(critique, cancellationToken);
+        quarantined |= target != CritiqueTarget.Shown || parents != CritiqueTarget.Shown;
+        if (target == CritiqueTarget.Hidden || parents == CritiqueTarget.Hidden)
         {
             _byIdOnly.Add(node);
         }
@@ -374,6 +401,9 @@ public sealed partial class AgentNodes(
 
     private async Task<AgentNode> RetrospectiveAsync(NodeRef node, Retrospective retro, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
+        // It can quote the thesis. One that cannot be named cannot be judged either; naming it read its moderation.
+        string? thesis = await NameAsync(NodeType.Thesis, retro.Thesis, cancellationToken);
+        quarantined = quarantined || thesis is null || await visibility.IsThesisWithheldAsync(retro, cancellationToken);
         return new AgentNode(
             node.ToString(),
             "retrospective",
@@ -382,7 +412,7 @@ public sealed partial class AgentNodes(
             Quarantined(author, quarantined),
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                ["thesis"] = await NameAsync(NodeType.Thesis, retro.Thesis, cancellationToken),
+                ["thesis"] = thesis,
                 ["instrument"] = retro.Instrument.ToString(),
                 ["context"] = contexts.Known(retro.Context).Canonical,
                 ["trigger"] = ViewNames.Snake(retro.Trigger),
