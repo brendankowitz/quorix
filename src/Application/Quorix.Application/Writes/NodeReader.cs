@@ -26,21 +26,20 @@ public sealed class NodeReader(
     public Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, CancellationToken cancellationToken) => GetVisibleAsync(node, null, cancellationToken);
 
     /// <summary>One version of a thesis or strategy, or the latest when <paramref name="version"/> is null; other types have no versions.</summary>
-    public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, int? version, CancellationToken cancellationToken)
+    public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, int? version, CancellationToken cancellationToken) =>
+        await GetAsync(node, version, cancellationToken) is { } snapshot && await VisibleAuthorAsync(snapshot, cancellationToken) is not null ? snapshot : null;
+
+    /// <summary>The author to show with a node that has been read, or null when readers may not see the node.</summary>
+    public async Task<PublicAuthor?> VisibleAuthorAsync(NodeSnapshot snapshot, CancellationToken cancellationToken)
     {
-        if (await GetAsync(node, version, cancellationToken) is not { } snapshot
-            || await AuthorAsync(snapshot, cancellationToken) is not { } author)
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (await AuthorAsync(snapshot, cancellationToken) is not { } author)
         {
             return null;
         }
 
         // A learning filed under an owner that no longer owns its author stays hidden while that owner is banned.
-        if (snapshot.Node is Learning learning && await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken))
-        {
-            return null;
-        }
-
-        return snapshot;
+        return snapshot.Node is Learning learning && await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken) ? null : author;
     }
 
     /// <summary>
