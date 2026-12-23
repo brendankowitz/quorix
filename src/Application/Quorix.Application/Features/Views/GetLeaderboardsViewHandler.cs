@@ -109,7 +109,7 @@ public sealed partial class GetLeaderboardsViewHandler(
         catch (InvalidDataException exception)
         {
             // Nothing in it can be trusted; the next run replaces it.
-            LogBoardDamaged(logger, exception);
+            LogBoardDamaged(logger, exception.GetType().Name);
             return null;
         }
     }
@@ -122,14 +122,14 @@ public sealed partial class GetLeaderboardsViewHandler(
         }
         catch (EnforcementHistoryTooLongException exception)
         {
-            LogHistoryTooLong(logger, new NodeRef(NodeType.Agent, agentId).ToString(), exception);
+            LogHistoryTooLong(logger, new NodeRef(NodeType.Agent, agentId).ToString(), exception.GetType().Name);
             return null;
         }
     }
 
-    [LoggerMessage(EventId = 3137, Level = LogLevel.Error, Message = "Leaderboards: the stored board is damaged; readers are told none is computed until the next run replaces it.")]
-    private static partial void LogBoardDamaged(ILogger logger, Exception exception);
+    [LoggerMessage(EventId = 3137, Level = LogLevel.Error, Message = "Leaderboards: the stored board is damaged ({ErrorType}); readers are told none is computed until the next run replaces it.")]
+    private static partial void LogBoardDamaged(ILogger logger, string errorType);
 
-    [LoggerMessage(EventId = 3138, Level = LogLevel.Error, Message = "Leaderboards: agent {Agent} or its owner has an enforcement history too long to read; the agent is left out.")]
-    private static partial void LogHistoryTooLong(ILogger logger, string agent, Exception exception);
+    [LoggerMessage(EventId = 3138, Level = LogLevel.Error, Message = "Leaderboards: agent {Agent} or its owner has an enforcement history too long to read ({ErrorType}); the agent is left out.")]
+    private static partial void LogHistoryTooLong(ILogger logger, string agent, string errorType);
 }

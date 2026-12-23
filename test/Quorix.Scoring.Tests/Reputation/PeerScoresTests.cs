@@ -198,7 +198,7 @@ public sealed class PeerScoresTests
         ScoreInterval interval = Of(1, Compared(claims)).Interval!;
 
         // Assert
-        double deviation = share * 100 * Math.Log(0.9 / 0.1) * Math.Sqrt(0.9 * 0.1);
+        double deviation = share * 100 * Math.Log(0.9 / 0.1) * 0.5; // against 50%
         (interval.High - interval.Score).ShouldBe(2.353363 * deviation / 2, 1e-4);
     }
 
@@ -220,7 +220,7 @@ public sealed class PeerScoresTests
         Leaderboard.IsRanked(score.Interval!.Low).ShouldBeFalse();
         if (firstOutcome == secondOutcome)
         {
-            double deviation = 100 * Math.Log(0.6 / 0.4) * Math.Sqrt(0.6 * 0.4);
+            double deviation = 100 * Math.Log(0.6 / 0.4) * 0.5;
             (score.Interval.High - score.Interval.Score).ShouldBe(6.313752 * deviation / Math.Sqrt(2), 1e-3);
         }
     }
@@ -230,7 +230,7 @@ public sealed class PeerScoresTests
     {
         // Arrange: owner 2 states 60% three times, owner 3 states 90% once; equal results, so the implied spread decides.
         PeerClaim[] claims = [.. Enumerable.Range(0, 2).SelectMany(n => (PeerClaim[])[
-            Claim(1, 10 + n, 10 + n, 5_000, true, start: n * 500),
+            Claim(1, 10 + n, 10 + n, 9_500, true, start: n * 500),
             .. Enumerable.Range(0, 3).Select(i => Claim(2, 20 + n, 20 + (3 * n) + i, 6_000, true, start: n * 500)),
             Claim(3, 30 + n, 30 + n, 9_000, true, start: n * 500)])];
 
@@ -238,8 +238,120 @@ public sealed class PeerScoresTests
         ScoreInterval interval = Of(1, claims).Interval!;
 
         // Assert
-        double deviation = 100 * ((Math.Log(1.5) * Math.Sqrt(0.24)) + (Math.Log(9) * 0.3)) / 2;
+        double deviation = 100 * (((Math.Log(19) - Math.Log(1.5)) * Math.Sqrt(0.24)) + ((Math.Log(19) - Math.Log(9)) * 0.3)) / 2;
         (interval.High - interval.Score).ShouldBe(6.313752 * deviation / Math.Sqrt(2), 1e-3);
+    }
+
+    [Theory]
+    [InlineData(9_500, 500)]
+    [InlineData(10_000, 0)] // stated as certain on both sides: clamped, as the log score is
+    public void GivenTwoBetsAgainstOpposedForecasts_WhenBothComeRightInFifteenThesesEach_ThenTwoResultsGiveNoRank(int own, int others)
+    {
+        // Arrange
+        PeerClaim[] claims = [.. Enumerable.Range(0, 30).Select(i => Claim(1, 100 + i, 100 + i, own, true, start: i < 15 ? 0 : 500))];
+
+        // Act
+        AgentPeerScore score = Of(1, Compared(claims, others));
+
+        // Assert
+        (score.IsEligible, score.Observations).ShouldBe((true, 2));
+        double p = own == 10_000 ? 0.999 : 0.95;
+        double difference = 100 * 2 * Math.Log(p / (1 - p));
+        score.Interval!.Score.ShouldBe(difference / 2, 1e-6);
+        (score.Interval.High - score.Interval.Score).ShouldBe(6.313752 * difference * Math.Sqrt(p * (1 - p)) / Math.Sqrt(2), 1e-3);
+        Leaderboard.IsRanked(score.Interval.Low).ShouldBe(own == 10_000, "only near certainty on both sides leaves two results no room for luck");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(100)]
+    public void GivenOneLuckyBetInThirty_WhenItIsRepeated_ThenTheIntervalIsTheSame(int times)
+    {
+        // Arrange: 50% against another owner's 10%. Only the first bet came true.
+        PeerClaim[] bets = [.. Enumerable.Range(0, 30).Select(i => Alone(1, i, 5_000, i == 0))];
+        PeerClaim[] repeats = [.. Enumerable.Range(1, times - 1).Select(i => bets[0] with { Thesis = new VersionRef(TestIds.Of(3, 5_000 + i), 1), ClaimId = TestIds.Of(4, 5_000 + i) })];
+
+        // Act
+        AgentPeerScore score = Of(1, Compared([.. bets, .. repeats], 1_000));
+
+        // Assert
+        (score.ComparedClaims, score.Observations).ShouldBe((29 + times, 30));
+        score.Interval!.Score.ShouldBe(100 * (Math.Log(5) + (29 * Math.Log(5.0 / 9))) / 30, 1e-6);
+        ScoreInterval once = Of(1, Compared(bets, 1_000)).Interval!;
+        score.Interval.Low.ShouldBe(once.Low, 1e-6);
+        Leaderboard.IsRanked(score.Interval.Low).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GivenAnAgentInTheMiddleOfOthersWhoDisagree_WhenEveryBetEarnsALittle_ThenItIsNotCertainAndHasNoRank()
+    {
+        // Arrange: 50% between 60% and 40% earns the same whatever happens.
+        PeerClaim[] claims = [.. Enumerable.Range(0, 30).SelectMany(i => (PeerClaim[])[
+            Claim(1, 100 + i, 100 + i, 5_000, i % 2 == 0, start: i * 40),
+            Claim(2, 200 + i, 200 + i, 6_000, i % 2 == 0, start: i * 40),
+            Claim(3, 300 + i, 300 + i, 4_000, i % 2 == 0, start: i * 40)])];
+
+        // Act
+        ScoreInterval interval = Of(1, claims).Interval!;
+
+        // Assert
+        interval.Score.ShouldBe(100 * (Math.Log(0.5) - ((Math.Log(0.6) + Math.Log(0.4)) / 2)), 1e-6);
+        (interval.High - interval.Score).ShouldBe(1.699127 * 100 * Math.Log(1.5) * 0.5 / Math.Sqrt(30), 1e-3);
+        Leaderboard.IsRanked(interval.Low).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(1_000, 0)] // the same view: neither knew more
+    [InlineData(9_000, 2)] // opposed views, although both are stated at 90%
+    public void GivenTheSameEventWordedTheOtherWay_WhenScored_ThenTheSpreadFollowsWhatEachSaidOfTheOutcome(int others, int apart)
+    {
+        // Arrange: the agent's "above" at 90% comes true, so the other owner's "below" does not.
+        PeerClaim[] claims = [.. Enumerable.Range(0, 2).SelectMany(i => (PeerClaim[])[
+            Claim(1, 10 + i, 10 + i, 9_000, true, start: i * 500),
+            Claim(2, 20 + i, 20 + i, others, false, start: i * 500)])];
+
+        // Act
+        ScoreInterval interval = Of(1, claims).Interval!;
+
+        // Assert
+        (interval.High - interval.Score).ShouldBe(6.313752 * 100 * apart * Math.Log(9) * 0.3 / Math.Sqrt(2), 1e-3);
+        Leaderboard.IsRanked(interval.Low).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(27)]
+    public void GivenThreeLuckyBets_WhenPaddedWithCopiesOfTheOthersForecast_ThenTheyStillCountAsThree(int copies)
+    {
+        // Arrange: 50% against 45%, all three right; the copies come out both ways.
+        PeerClaim[] real = [.. Enumerable.Range(0, 3).Select(i => Alone(1, i, 5_000, true))];
+        PeerClaim[] padding = [.. Enumerable.Range(3, copies).Select(i => Alone(1, i, 4_500, i % 2 == 0))];
+
+        // Act
+        AgentPeerScore score = Of(1, Compared([.. real, .. padding], 4_500));
+
+        // Assert: 2.92 is the t quantile for two degrees of freedom, not the 1.70 for 29.
+        score.Observations.ShouldBe(3 + copies);
+        int all = 3 + copies;
+        double implied = 3 * Math.Pow(100 * Math.Log(0.55 / 0.45) * 0.5, 2);
+        double observed = 3 * Math.Pow(100 * Math.Log(0.5 / 0.45), 2) * (1 - (3.0 / all)) * all / (all - 1);
+        (score.Interval!.High - score.Interval.Score).ShouldBe(2.919986 * Math.Sqrt(Math.Max(implied, observed)) / all, 1e-3);
+        Leaderboard.IsRanked(score.Interval.Low).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GivenForecastsEqualToTheOthers_WhenScored_ThenEveryFigureIsZeroAndThereIsNoRank()
+    {
+        // Arrange: three other owners state the same as the agent, whose claims come out both ways.
+        PeerClaim[] claims = [.. Enumerable.Range(0, 40).SelectMany(i => Enumerable.Range(1, 4).Select(agent =>
+            Claim(agent, (agent * 1_000) + i, (agent * 1_000) + i, 100 + (i * 240), i % 3 != 0, start: i * 40)))];
+
+        // Act
+        AgentPeerScore score = Leaderboard.Order(PeerScores.Compute(claims))[0];
+
+        // Assert
+        score.Interval.ShouldBe(new ScoreInterval(0, 0, 0));
+        Leaderboard.Ranks([score.Interval!.Low]).ShouldBe([null]);
     }
 
     [Theory]
@@ -339,16 +451,19 @@ public sealed class PeerScoresTests
             {
                 PeerClaim[] own = [.. distinct.Where(c => c.Agent == score.Agent)];
                 (PeerClaim Claim, double[] Owners)[] compared = [.. own.Select(c => (c, distinct
-                    .Where(o => o.Agent != c.Agent && o.Owner != c.Owner && ComparableClaims.AreComparable(c.Window, o.Window)
-                        && 10 * Math.Abs((c.Window.Start - o.Window.Start).TotalDays) <= Math.Max((c.Window.End - c.Window.Start).TotalDays, (o.Window.End - o.Window.Start).TotalDays))
+                    .Where(o => IsCompared(c, o))
                     .GroupBy(o => o.Owner).Select(g => g.Average(o => ClaimScores.Log(o.Probability, o.Outcome))).ToArray())).Where(c => c.Item2.Length > 0)];
                 (score.Claims, score.ComparedClaims, score.ComparedWeight).ShouldBe((own.Length, compared.Length, compared.Sum(c => c.Claim.Weight)));
-                score.Observations.ShouldBe(Components([.. compared.Select(c => c.Claim)]));
+                int[][] observations = Components([.. compared.Select(c => c.Claim)]);
+                score.Observations.ShouldBe(observations.Length);
                 (score.Interval is null).ShouldBe(score.Observations < 2);
                 if (score.Interval is { } interval)
                 {
-                    double mean = compared.Average(c => c.Claim.Weight / 1_000.0 * RelativeScores.Peer(ClaimScores.Log(c.Claim.Probability, c.Claim.Outcome), c.Owners));
+                    double mean = observations.Average(o => o.Average(i => compared[i].Claim.Weight / 1_000.0
+                        * RelativeScores.Peer(ClaimScores.Log(compared[i].Claim.Probability, compared[i].Claim.Outcome), compared[i].Owners)));
                     interval.Score.ShouldBe(mean, 1e-6);
+                    double implied = observations.Sum(o => Math.Pow(o.Average(i => ImpliedDeviation(compared[i].Claim, distinct)), 2));
+                    (interval.High - interval.Score).ShouldBeGreaterThanOrEqualTo((1.644853 * Math.Sqrt(implied) / observations.Length) - 1e-6);
                     interval.Low.ShouldBeLessThanOrEqualTo(interval.Score);
                     interval.High.ShouldBeGreaterThanOrEqualTo(interval.Score);
                     double.IsFinite(interval.High - interval.Low).ShouldBeTrue();
@@ -411,31 +526,54 @@ public sealed class PeerScoresTests
     // The claims, each with one of agent 90 on the same window, stated at 50% unless given: then a claim's peer score is
     // its score against 50%.
     private static IEnumerable<PeerClaim> Compared(IEnumerable<PeerClaim> claims, int othersState = 5_000) =>
-        claims.SelectMany(c => new[] { c, new PeerClaim(Id(90), TestIds.Of(2, 90), new VersionRef(TestIds.Of(5, 1), 1), c.ClaimId, c.Window, new Probability(othersState), true, 1_000) });
+        claims.SelectMany(c => new[] { c, new PeerClaim(Id(90), TestIds.Of(2, 90), new VersionRef(TestIds.Of(5, 1), 1), c.ClaimId, c.Window, new Probability(othersState), c.Outcome, 1_000) });
 
     private static AgentPeerScore Of(int agent, IEnumerable<PeerClaim> claims) => PeerScores.Compute(claims).Single(s => s.Agent == Id(agent));
 
+    // The plain definition of a claim's implied spread: for each pair, how far apart the two possible scores are, times the
+    // root of p(1 - p) of the more open claim; averaged within each other owner, then over them.
+    private static double ImpliedDeviation(PeerClaim claim, PeerClaim[] all)
+    {
+        return claim.Weight / 1_000.0 * all.Where(o => IsCompared(claim, o)).GroupBy(o => o.Owner).Average(g => g.Average(Pair));
+
+        double Pair(PeerClaim other)
+        {
+            double actual = ClaimScores.Log(claim.Probability, claim.Outcome) - ClaimScores.Log(other.Probability, other.Outcome);
+            double opposite = ClaimScores.Log(claim.Probability, !claim.Outcome) - ClaimScores.Log(other.Probability, !other.Outcome);
+            return 100 * Math.Abs(actual - opposite) * Math.Max(Root(claim), Root(other));
+        }
+
+        static double Root(PeerClaim c) => Math.Sqrt(Math.Exp(ClaimScores.Log(c.Probability, true) + ClaimScores.Log(c.Probability, false)));
+    }
+
+    private static bool IsCompared(PeerClaim c, PeerClaim o) =>
+        o.Agent != c.Agent && o.Owner != c.Owner && ComparableClaims.AreComparable(c.Window, o.Window)
+        && 10 * Math.Abs((c.Window.Start - o.Window.Start).TotalDays) <= Math.Max((c.Window.End - c.Window.Start).TotalDays, (o.Window.End - o.Window.Start).TotalDays);
+
     // The plain definition of separate observations: spread from each claim to every claim of its thesis or comparable with it.
-    private static int Components(PeerClaim[] claims)
+    private static int[][] Components(PeerClaim[] claims)
     {
         HashSet<int> left = [.. Enumerable.Range(0, claims.Length)];
-        int components = 0;
+        List<int[]> components = [];
         while (left.Count > 0)
         {
-            components++;
+            List<int> component = [];
             Queue<int> next = new([left.First()]);
             left.Remove(next.Peek());
             while (next.TryDequeue(out int i))
             {
+                component.Add(i);
                 foreach (int j in left.Where(j => claims[j].Thesis.Id == claims[i].Thesis.Id || ComparableClaims.AreComparable(claims[i].Window, claims[j].Window)).ToArray())
                 {
                     left.Remove(j);
                     next.Enqueue(j);
                 }
             }
+
+            components.Add([.. component]);
         }
 
-        return components;
+        return [.. components];
     }
 
     // A claim in a thesis of its own and in a window no other claim of the agent shares; each agent has its own metric.

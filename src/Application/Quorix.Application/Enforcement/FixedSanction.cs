@@ -23,6 +23,12 @@ public sealed record FixedSanction(QxId ActionId, DateTimeOffset DecidedAt, stri
     /// <summary>The canonical hash of the quarantined write. Null when the sanction is not an accepted write, or the hash was not recorded.</summary>
     public ContentHash? SubjectHash { get; init; }
 
+    /// <summary>
+    /// The agent that wrote the sanctioned content, which may not be stored yet. Only the ledger listing uses it: it is
+    /// not part of the action, so a replay may name it differently or not at all.
+    /// </summary>
+    public QxId? AuthorId { get; init; }
+
     private static string Checked(string value)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(value, nameof(RulesVersion));

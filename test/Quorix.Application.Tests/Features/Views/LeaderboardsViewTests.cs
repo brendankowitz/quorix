@@ -143,8 +143,11 @@ public sealed class LeaderboardsViewTests
         LeaderboardsView view = await ReadAsync(host);
 
         (view.ComputedAt, view.PeerScore).ShouldBe((null, null));
-        (LogLevel level, EventId id, _) = logger.Entries.ShouldHaveSingleItem();
+        (LogLevel level, EventId id, string message) = logger.Entries.ShouldHaveSingleItem();
         (level, id.Id).ShouldBe((LogLevel.Error, 3137));
+        message.ShouldContain(nameof(InvalidDataException));
+        message.ShouldNotContain("malformed");
+        logger.Exceptions.ShouldBeEmpty("only the type of an error is logged");
     }
 
     [Fact]
@@ -174,6 +177,7 @@ public sealed class LeaderboardsViewTests
         // Assert
         board.Entries.ShouldHaveSingleItem().Agent.Handle.ShouldBe(HandleOf(host, agents[1]));
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3138);
+        logger.Exceptions.ShouldBeEmpty("only the type of an error is logged");
     }
 
     // The view states every counted claim as official. A level scored later must reach the board before it counts.

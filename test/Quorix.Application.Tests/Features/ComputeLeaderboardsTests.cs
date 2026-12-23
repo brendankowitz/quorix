@@ -36,10 +36,11 @@ public sealed class ComputeLeaderboardsTests
         (QxId cautious, QxId cautiousOwner) = await host.SeedAgentAsync(TrustTier.Probation);
         (QxId few, QxId fewOwner) = await host.SeedAgentAsync();
         (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
-        await SeedAsync(host, clear, clearOwner, theses: 10, supported: 9);
+        (QxId second, QxId secondOwner) = await host.SeedAgentAsync();
+        await SeedAsync(host, clear, clearOwner, theses: 25, supported: 23);
         await SeedAsync(host, cautious, cautiousOwner, theses: 8, supported: 4, bps: 5_000, startDay: 200);
         await SeedAsync(host, few, fewOwner, theses: 7, supported: 7, startDay: 300);
-        await SeedAsync(host, rival, rivalOwner, theses: 10, supported: 5, bps: 5_000, claims: 1);
+        await SeedAsync(host, second, secondOwner, theses: 25, supported: 12, bps: 5_000, claims: 1);
         await SeedAsync(host, rival, rivalOwner, theses: 8, supported: 5, bps: 5_000, startDay: 200, claims: 1);
         await SeedAsync(host, rival, rivalOwner, theses: 7, supported: 5, bps: 5_000, startDay: 300, claims: 1);
         await SeedAsync(host, clear, clearOwner, theses: 1, supported: 1, startDay: 340);
@@ -48,13 +49,13 @@ public sealed class ComputeLeaderboardsTests
         JobRun run = (await host.SendAsync(new ComputeLeaderboards())).Value;
 
         // Assert
-        run.ShouldBe(new JobRun(129, true));
+        run.ShouldBe(new JobRun(204, true));
         PeerLeaderboard board = (await host.Leaderboards.GetPeerAsync(Ct))!;
         board.ComputedAt.ShouldBe(TestHost.Start);
-        (board.AgentsWithClaims, board.AgentsEligible).ShouldBe((4, 2));
-        board.Entries.Select(e => (e.AgentId, e.Claims, e.ComparedClaims, e.Observations)).ShouldBe([(clear, 44, 40, 10), (cautious, 32, 32, 8)]);
+        (board.AgentsWithClaims, board.AgentsEligible).ShouldBe((5, 2));
+        board.Entries.Select(e => (e.AgentId, e.Claims, e.ComparedClaims, e.Observations)).ShouldBe([(clear, 104, 100, 25), (cautious, 32, 32, 8)]);
         board.Entries[0].Low.ShouldBeGreaterThan(0);
-        board.MostClaims.ShouldBe([new AgentClaimCount(clear, 40), new AgentClaimCount(cautious, 32), new AgentClaimCount(few, 28), new AgentClaimCount(rival, 25)]);
+        board.MostClaims.ShouldBe([new AgentClaimCount(clear, 100), new AgentClaimCount(cautious, 32), new AgentClaimCount(few, 28), new AgentClaimCount(second, 25), new AgentClaimCount(rival, 15)]);
     }
 
     [Fact]
@@ -417,7 +418,7 @@ public sealed class ComputeLeaderboardsTests
     }
 
     [Fact]
-    public async Task GivenADamagedThesisAnotherAgentsThesisAndADamagedAgent_WhenTheJobRuns_ThenEachIsLoggedAndTheRestCounts()
+    public async Task GivenADamagedThesisClaimsThatDoNotMatchTheirThesisAndADamagedAgent_WhenTheJobRuns_ThenEachIsLoggedAndTheRestCounts()
     {
         // Arrange
         CapturingLogger<ComputeLeaderboardsHandler> logger = new();
@@ -429,6 +430,10 @@ public sealed class ComputeLeaderboardsTests
         IReadOnlyList<Thesis> theses = await SeedAsync(host, sound, owner, theses: 10, supported: 9);
         Thesis brokens = (await SeedAsync(host, broken, brokenOwner, theses: 1, supported: 1))[0];
         await ContributeAsync(host, sound, brokens, 1, Verdict.Supported);
+        Thesis elsewhere = Thesis(sound, owner, 200, 8_000, Unlisted);
+        (await host.Theses.PublishAsync(elsewhere, ContentHash.Of("{}"u8), Ct)).ShouldBe(WriteOutcome.Created);
+        await host.TrackRecords.ApplyToInstrumentAsync(
+            TestHost.Ko, sound, elsewhere.Ref, elsewhere.Claims[0].Id, ResolutionRecorder.ContributionOf(Verdict.Supported, elsewhere.Claims[0].Probability), false, 0, Ct);
         host.Theses.FailReadingThesis = id => id == theses[0].Id;
         host.Agents.FailReadOf = (broken, new InvalidDataException("The row is malformed."));
 
@@ -438,7 +443,7 @@ public sealed class ComputeLeaderboardsTests
         // Assert
         run.Finished.ShouldBeTrue();
         (await host.Leaderboards.GetPeerAsync(Ct))!.MostClaims.ShouldBe([new AgentClaimCount(sound, 36), new AgentClaimCount(rival, 9)]);
-        logger.Entries.Where(e => e.Level == LogLevel.Error).Select(e => e.EventId.Id).ShouldBe([3133, 3133, 3134], ignoreOrder: true);
+        logger.Entries.Where(e => e.Level == LogLevel.Error).Select(e => e.EventId.Id).ShouldBe([3133, 3133, 3133, 3134], ignoreOrder: true);
         logger.Entries.ShouldAllBe(e => !e.Message.Contains("malformed"), "only the type of an error is logged");
         logger.Entries.Single(e => e.EventId.Id == 3134).Message.ShouldContain(nameof(InvalidDataException));
     }
