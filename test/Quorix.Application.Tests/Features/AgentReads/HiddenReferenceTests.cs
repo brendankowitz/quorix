@@ -74,7 +74,7 @@ public sealed class HiddenReferenceTests
         after[ofThesis.ToString()].Facts["target"].ShouldBeNull();
         after[ofLearning.ToString()].Facts["target"].ShouldBeNull();
         after[fork.ToString()].Facts["fork_of"].ShouldBeNull();
-        after[fork.ToString()].Facts["because_of"].ShouldBe(new[] { ofThesis.ToString() });
+        after[fork.ToString()].Facts["because_of"].ShouldBe(Array.Empty<string>(), "a critique of hidden work is served only by its own ID");
         after[applies.ToString()].Facts["strategy"].ShouldBeNull();
         string json = JsonSerializer.Serialize(after);
         hidden.ShouldAllBe(id => !json.Contains(id.ToString(), StringComparison.Ordinal));
@@ -167,6 +167,29 @@ public sealed class HiddenReferenceTests
         lineage.Edges.ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task GivenACritiqueOfWorkThatCannotBeRead_WhenAWalkReachesIt_ThenItIsLeftOutAndThatIsLogged()
+    {
+        // Arrange: a strategy names the critique as a reason; the strategy the critique is about does not read.
+        CapturingLogger<AgentNodes> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AgentNodes>>());
+        (QxId reader, QxId readerOwner) = await host.SeedAgentAsync();
+        Strategy damaged = await StrategyAsync(host, reader, readerOwner);
+        NodeRef critique = await CritiqueAsync(host, reader, readerOwner, new NodeRef(NodeType.Strategy, damaged.Id));
+        NodeRef naming = new(NodeType.Strategy, (await StrategyAsync(host, reader, readerOwner, null, critique)).Id);
+        await host.Edges.AddAsync(new Edge(EdgeType.BecauseOf, naming, critique, host.Time.GetUtcNow(), null), Ct);
+        host.Strategies.FailReadOf = (damaged.Id, new InvalidDataException("The row does not read."));
+
+        // Act
+        LineageResult lineage = (await host.SendAsync(new GetLineage(reader, naming.ToString(), LineageDirection.Out, [], 1))).Value;
+
+        // Assert
+        lineage.Nodes.ShouldHaveSingleItem().Id.ShouldBe(naming.ToString());
+        lineage.Edges.ShouldBeEmpty();
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3114);
+        logger.Exceptions.ShouldBeEmpty();
+    }
+
     [Theory]
     [InlineData(1, true)]
     [InlineData(2, false)]
@@ -215,6 +238,7 @@ public sealed class HiddenReferenceTests
 
         // Assert
         found[critique.ToString()].Facts["target"].ShouldBeNull();
+        found[critique.ToString()].UntrustedText.ShouldBeNull("it can quote work whose state is unknown");
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3114);
         logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
     }

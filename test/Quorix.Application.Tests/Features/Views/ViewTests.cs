@@ -474,7 +474,7 @@ public sealed class ViewTests
         page.Evidence.ShouldBeEmpty();
         page.BuiltOn.ShouldAllBe(b => b.Title.Length == 0);
         CritiqueItem top = page.Critiques.ShouldHaveSingleItem();
-        top.Text.ShouldBe("Freight costs are ignored here.");
+        top.Text.ShouldBeEmpty("a critique can quote the thesis, whoever wrote it");
         top.Replies.ShouldHaveSingleItem().Text.ShouldBeEmpty();
         instrument.BullTheses.ShouldAllBe(c => c.Summary.Length == 0);
         instrument.Consensus.Sample.N.ShouldBe(0, "a quarantined author's theses are not counted");

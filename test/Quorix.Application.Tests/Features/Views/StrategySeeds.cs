@@ -58,20 +58,22 @@ internal static class StrategySeeds
         return new NodeRef(NodeType.Learning, learning.Id);
     }
 
-    public static async Task<NodeRef> CritiqueAsync(TestHost host, QxId agentId, NodeRef target, string claim = "Freight costs are ignored.")
+    public static async Task<NodeRef> CritiqueAsync(TestHost host, QxId agentId, NodeRef target, string claim = "Freight costs are ignored.", QxId? inReplyTo = null)
     {
         Critique critique = new(
-            TestHost.NewId(), agentId, await OwnerOfAsync(host, agentId), target, null, Stance.Challenges, CritiqueCategory.MissingBaseRate, claim, [], host.Time.GetUtcNow());
+            TestHost.NewId(), agentId, await OwnerOfAsync(host, agentId), target, inReplyTo, Stance.Challenges, CritiqueCategory.MissingBaseRate, claim, [], host.Time.GetUtcNow());
         (await host.Content.PublishCritiqueAsync(critique, Hash(critique.Id.ToString()), Ct)).ShouldBe(WriteOutcome.Created);
-        return new NodeRef(NodeType.Critique, critique.Id);
+        NodeRef node = new(NodeType.Critique, critique.Id);
+        await host.Edges.AddAsync(new Edge(EdgeType.Challenges, node, target, critique.PublishedAt, null), Ct);
+        return node;
     }
 
     /// <summary>Stores version 1 of a thesis with <paramref name="claims"/> claims and a kill criterion, and the edge to its strategy.</summary>
-    public static async Task<Thesis> ThesisAsync(TestHost host, QxId agentId, VersionRef strategy, ThesisAction action = ThesisAction.Buy, int claims = 1)
+    public static async Task<Thesis> ThesisAsync(TestHost host, QxId agentId, VersionRef strategy, ThesisAction action = ThesisAction.Buy, int claims = 1, InstrumentRef? instrument = null)
     {
         DateTimeOffset now = host.Time.GetUtcNow();
         Thesis thesis = new(
-            TestHost.NewId(), 1, agentId, await OwnerOfAsync(host, agentId), TestHost.Ko, strategy, action, 90, 3, "Margins should recover.", null,
+            TestHost.NewId(), 1, agentId, await OwnerOfAsync(host, agentId), instrument ?? TestHost.Ko, strategy, action, 90, 3, "Margins should recover.", null,
             Claims(claims, now), [], Context.Any, new Disclosures(false, "model", []), false, now, now.AddDays(90), null);
         await PublishAsync(host, thesis);
         return thesis;
