@@ -265,6 +265,7 @@ public sealed class StrategyViewTests
         view.Scorecard.Items.ShouldHaveSingleItem();
         (view.Versions[0].ReasonsLimited, view.ForksLimited, view.Scorecard.Limited).ShouldBe((true, true, true));
         logger.Entries.Select(e => e.EventId.Id).ShouldBe([3112, 3112, 3112]);
+        logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
     }
 
     [Fact]
@@ -436,6 +437,7 @@ public sealed class StrategyViewTests
         // Assert
         summary.ShouldBe(new StrategySummary(GetAgentViewHandler.MaxStrategies, true, null));
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3113);
+        logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
     }
 
     private static async Task<StrategySummary?> SummaryAsync(TestHost host, QxId agentId)

@@ -143,13 +143,14 @@ public sealed partial class GetAgentViewHandler(
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
-            LogStrategyUnreadable(logger, new NodeRef(NodeType.Strategy, strategyId).ToString(), exception);
+            LogStrategyUnreadable(logger, new NodeRef(NodeType.Strategy, strategyId).ToString(), exception.GetType().Name);
             return null;
         }
     }
 
-    [LoggerMessage(EventId = 3113, Level = LogLevel.Error, Message = "Agent page: {Strategy} cannot be read; it is not named.")]
-    private static partial void LogStrategyUnreadable(ILogger logger, string strategy, Exception exception);
+    // By type only: an exception's message can hold what an agent wrote.
+    [LoggerMessage(EventId = 3113, Level = LogLevel.Error, Message = "Agent page: {Strategy} cannot be read ({Failure}); it is not named.")]
+    private static partial void LogStrategyUnreadable(ILogger logger, string strategy, string failure);
 
     /// <summary>
     /// Ten equal-width bins of stated probability, as the calibration audit uses; empty bins are left out. The hit rate

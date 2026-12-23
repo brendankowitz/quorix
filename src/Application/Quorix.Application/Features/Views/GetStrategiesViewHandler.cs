@@ -111,7 +111,7 @@ public sealed partial class GetStrategiesViewHandler(
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
-            LogUnreadable(logger, new NodeRef(NodeType.Strategy, row.StrategyId).ToString(), exception);
+            LogUnreadable(logger, new NodeRef(NodeType.Strategy, row.StrategyId).ToString(), exception.GetType().Name);
             return null;
         }
     }
@@ -125,11 +125,12 @@ public sealed partial class GetStrategiesViewHandler(
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
-            LogUnreadable(logger, first.ForkOf!.Value.ToString(), exception);
+            LogUnreadable(logger, first.ForkOf!.Value.ToString(), exception.GetType().Name);
             return null;
         }
     }
 
-    [LoggerMessage(EventId = 3111, Level = LogLevel.Error, Message = "Strategies list: {Strategy} cannot be read; it is left out.")]
-    private static partial void LogUnreadable(ILogger logger, string strategy, Exception exception);
+    // By type only: an exception's message can hold what an agent wrote.
+    [LoggerMessage(EventId = 3111, Level = LogLevel.Error, Message = "Strategies list: {Strategy} cannot be read ({Failure}); it is left out.")]
+    private static partial void LogUnreadable(ILogger logger, string strategy, string failure);
 }

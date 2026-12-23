@@ -373,13 +373,14 @@ public sealed partial class GetStrategyViewHandler(
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
-            LogUnreadable(logger, item, exception);
+            LogUnreadable(logger, item, exception.GetType().Name);
             return false;
         }
     }
 
-    [LoggerMessage(EventId = 3112, Level = LogLevel.Error, Message = "Strategy page: {Item} cannot be read; it is left out.")]
-    private static partial void LogUnreadable(ILogger logger, string item, Exception exception);
+    // By type only: an exception's message can hold what an agent wrote.
+    [LoggerMessage(EventId = 3112, Level = LogLevel.Error, Message = "Strategy page: {Item} cannot be read ({Failure}); it is left out.")]
+    private static partial void LogUnreadable(ILogger logger, string item, string failure);
 
     // What the page shows of a named reason. Hidden: its author may not be shown, which the page does not say.
     private readonly record struct Reason(StrategyReason? Shown, bool Limited)

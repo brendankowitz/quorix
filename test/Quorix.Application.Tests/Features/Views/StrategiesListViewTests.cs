@@ -223,6 +223,7 @@ public sealed class StrategiesListViewTests
         // Assert
         view.Items.ShouldHaveSingleItem().Id.ShouldBe(StrategySeeds.Node(good).ToString());
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3111);
+        logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
     }
 
     [Fact]
@@ -241,6 +242,7 @@ public sealed class StrategiesListViewTests
         // Assert
         (item.Name, item.ForkOf).ShouldBe(("Fork", null));
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3111);
+        logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
     }
 
     [Theory]

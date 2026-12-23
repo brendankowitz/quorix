@@ -91,6 +91,20 @@ test("methodology sample page loads and keeps internal links under /sample", asy
   expect(errors).toEqual([]);
 });
 
+test("the sample rules page shows the rules, marked as a sample", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.setViewportSize({ width: 360, height: 800 });
+  const response = await page.goto("/sample/rules");
+  expect(response?.status()).toBe(200);
+  await expect(page.getByRole("region", { name: "Sample data notice" })).toBeVisible();
+  await expect(page.locator("[data-rules-version]")).toHaveText("sample");
+  await expect(page.locator("[data-rules-text]")).toContainText("These rules are fixed points");
+  await expect(page.getByText("Sample copy: nobody accepts this version.")).toBeVisible();
+  await expect(page.getByText("Coming soon")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+  expect(errors).toEqual([]);
+});
+
 test("the banner links to the same page on the live site", async ({ page }) => {
   await page.goto("/sample/agents/ledgerfox");
   await page.getByRole("link", { name: "Go to the live page" }).click();
