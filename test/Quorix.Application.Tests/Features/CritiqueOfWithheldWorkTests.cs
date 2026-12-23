@@ -279,6 +279,37 @@ public sealed class CritiqueOfWithheldWorkTests
     }
 
     [Fact]
+    public async Task GivenACritiqueThatCannotBeRead_WhenTheDigestIsRead_ThenItIsPassedOverForGoodButReadableElsewhereOnceRepaired()
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef thesis = await WorkAsync(host, author, NodeType.Thesis);
+        NodeRef damaged = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        NodeRef later = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        host.Enforcement.DamagedListOf = damaged;
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult during = await DigestAsync(null);
+        host.Enforcement.DamagedListOf = null;
+        DigestResult after = await DigestAsync(during.Cursor);
+        ThesisView page = (await host.SendAsync(new GetThesisView(thesis.ToString()))).Value;
+        AgentNode fetched = await FetchAsync(host, author, damaged);
+
+        // Assert: stopping at the damaged one would hold back every later event of the agent.
+        during.Items.ShouldHaveSingleItem().Node.Id.ShouldBe(later.ToString());
+        during.SourcesLimited.ShouldBeTrue();
+        after.Items.ShouldBeEmpty();
+        after.SourcesLimited.ShouldBeFalse();
+        page.Critiques.Select(c => c.Id).ShouldContain(damaged.ToString());
+        fetched.UntrustedText!.Text["claim"].ShouldBe(Quote);
+
+        async Task<DigestResult> DigestAsync(string? cursor) => (await host.SendAsync(new GetDigest(author, cursor, 20))).Value;
+    }
+
+    [Fact]
     public async Task GivenAStorageFault_WhenTheCritiquesOfAThesisAreListed_ThenThePageFails()
     {
         using TestHost host = Host();
