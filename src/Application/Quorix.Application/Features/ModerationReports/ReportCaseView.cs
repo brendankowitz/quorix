@@ -42,7 +42,7 @@ public sealed record VersionText(int Version, IReadOnlyList<ModerationText> Cont
 /// <param name="VersionsTruncated">True when the shown reports name more versions than are shown.</param>
 /// <param name="Reports">The newest reports of the case, newest first, at most <see cref="ReportCase.MaxAttached"/>.</param>
 /// <param name="ReportsTruncated">True when the case has more reports than it keeps IDs of.</param>
-/// <param name="ReportsLinked">False for a case an earlier build opened: its earlier reports are not linked to it, and nobody can decide it, until the rebuild job has run.</param>
+/// <param name="ReportsLinked">False while earlier reports may be missing from the case: nobody can decide it until the rebuild job has linked them.</param>
 /// <param name="Decision">A decision already recorded whose effects are not finished; sending it again finishes it.</param>
 public sealed record ReportCaseView(
     ReportCase Case,

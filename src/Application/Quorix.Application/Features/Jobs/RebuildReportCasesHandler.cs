@@ -15,10 +15,15 @@ namespace Quorix.Application.Features.Jobs;
 /// Pages every stored report and attaches it to its target's case by the rule the report write uses
 /// (<see cref="ReportCases.IsRemovedAsync"/>), unless the node is gone or a moderator decided about it at or after the
 /// report. A case takes the ID of the report that opens it, so the job mints none, and attaching a report its case
-/// already holds changes nothing. A case this job or an earlier build opened is not linked, so nobody can decide it,
-/// until a run reaches the end and links it to all reports of its target in one write (<see cref="ReportCase.Link"/>).
-/// A report that its filing left unlisted under its target is listed, so the case holds it. A rerun inserts nothing new.
+/// already holds changes nothing. A report that its filing left unlisted under its target is listed, so its case holds it.
 /// </summary>
+/// <remarks>
+/// After the reports come the open cases: each one is linked to all reports of its target in one write
+/// (<see cref="ReportCase.Link"/>). The first time that reaches the end, the job records that everything is linked
+/// (<see cref="IReportCaseStore.MarkAllLinkedAsync"/>), and only from then on are cases decided: before, any case may lack
+/// earlier reports, also one a report filed today opened. Later passes link only the cases that say they are not linked.
+/// A rerun inserts nothing new.
+/// </remarks>
 public sealed partial class RebuildReportCasesHandler(
     IReportStore reports,
     IReportCaseStore cases,
@@ -29,7 +34,8 @@ public sealed partial class RebuildReportCasesHandler(
     : IRequestHandler<RebuildReportCases, QxResult<JobRun>>
 {
     /// <summary>The checkpoint's job name.</summary>
-    public const string Job = "report-cases-rebuild";
+    /// <remarks>Not the name the build before used: a position it saved skipped reports without linking them.</remarks>
+    public const string Job = "report-cases-link";
 
     /// <summary>The most reports one run looks at.</summary>
     public const int MaxPerRun = 500;
@@ -37,8 +43,11 @@ public sealed partial class RebuildReportCasesHandler(
     /// <summary>The most listing pages one run reads, empty ones included: the scan crosses partitions, so the store may return a page with no rows and a token.</summary>
     public const int MaxPagesPerRun = 50;
 
-    /// <summary>The most report pages read to link one case; beyond them it stays not linked, and that is logged.</summary>
-    public const int MaxReportPages = 100;
+    /// <summary>The most pages of open cases one run links.</summary>
+    public const int MaxCasePagesPerRun = 10;
+
+    // A position with this prefix is one in the open cases; the reports are done.
+    private const string Linking = "link:";
 
     private const int PageSize = 50;
 
@@ -52,7 +61,8 @@ public sealed partial class RebuildReportCasesHandler(
         VersionToken? version = saved?.Version;
         int examined = 0;
         int pages = 0;
-        do
+        bool scanning = token?.StartsWith(Linking, StringComparison.Ordinal) != true;
+        while (scanning && examined < MaxPerRun && pages < MaxPagesPerRun)
         {
             pages++;
             Page<StoredContentReport> page = await reports.ListAllAsync(Math.Min(PageSize, MaxPerRun - examined), token, cancellationToken);
@@ -76,7 +86,8 @@ public sealed partial class RebuildReportCasesHandler(
                 }
             }
 
-            token = page.ContinuationToken;
+            scanning = page.ContinuationToken is not null;
+            token = page.ContinuationToken ?? Linking;
 
             // Saved after every page, so a run that is cut off (the job's time limit) loses at most one page.
             ConditionalWriteResult result = await checkpoints.SaveAsync(Job, token, version, cancellationToken);
@@ -88,14 +99,25 @@ public sealed partial class RebuildReportCasesHandler(
 
             version = result.Version;
         }
-        while (token is not null && examined < MaxPerRun && pages < MaxPagesPerRun);
-
-        if (token is null)
+        for (pages = 0; !scanning && pages < MaxCasePagesPerRun; pages++)
         {
-            await LinkAllAsync(cancellationToken);
+            string? next = await LinkPageAsync(token![Linking.Length..], cancellationToken);
+            if (next is null)
+            {
+                await cases.MarkAllLinkedAsync(cancellationToken);
+            }
+
+            ConditionalWriteResult result = await checkpoints.SaveAsync(Job, next is null ? null : Linking + next, version, cancellationToken);
+            if (next is null || result.Status != ConditionalWriteStatus.Updated)
+            {
+                return QxResult.Success(new JobRun(examined, next is null));
+            }
+
+            token = Linking + next;
+            version = result.Version;
         }
 
-        return QxResult.Success(new JobRun(examined, token is null));
+        return QxResult.Success(new JobRun(examined, false));
     }
 
     private async Task AttachAsync(ContentReport report, CancellationToken cancellationToken)
@@ -118,53 +140,43 @@ public sealed partial class RebuildReportCasesHandler(
         }
     }
 
-    // Every stored report has been looked at and is listed under its target, so a case that is not linked can now be
-    // linked to all of them. Bounded; a case beyond the bound is linked by the next run that reaches the end.
-    private async Task LinkAllAsync(CancellationToken cancellationToken)
+    // Every stored report has been looked at and is listed under its target, so the open cases of one page can now be
+    // linked to all of theirs. Returns where the next page starts, or null after the last one.
+    private async Task<string?> LinkPageAsync(string position, CancellationToken cancellationToken)
     {
-        string? position = null;
-        int pages = 0;
-        do
+        bool every = !await cases.AllLinkedAsync(cancellationToken);
+        Page<ReportCase> open = await cases.ListOpenAsync(PageSize, position.Length == 0 ? null : position, cancellationToken);
+        foreach (ReportCase listed in open.Items.Where(c => every || !c.Linked))
         {
-            Page<ReportCase> open = await cases.ListOpenAsync(PageSize, position, cancellationToken);
-            foreach (ReportCase unlinked in open.Items.Where(c => !c.Linked))
-            {
-                await LinkAsync(unlinked.Target, cancellationToken);
-            }
-
-            position = open.ContinuationToken;
+            await LinkAsync(listed.Target, every, cancellationToken);
         }
-        while (position is not null && ++pages < MaxPagesPerRun);
+
+        return open.ContinuationToken;
     }
 
-    private async Task LinkAsync(NodeRef target, CancellationToken cancellationToken)
+    private async Task LinkAsync(NodeRef target, bool every, CancellationToken cancellationToken)
     {
         for (int attempt = 1; attempt <= MaxLinkAttempts; attempt++)
         {
             // Read before the reports: a report attached after this read changes the case, and the write is refused.
-            if (await cases.GetOpenAsync(target, cancellationToken) is not { Linked: false } open)
+            if (await cases.GetOpenAsync(target, cancellationToken) is not { } open || (open.Linked && !every))
             {
                 return;
             }
 
-            IReadOnlyList<AttachedReport>? stored;
+            ReportCase linked;
             try
             {
-                stored = await UndecidedAsync(target, cancellationToken);
+                linked = open.Link(await UndecidedAsync(target, cancellationToken));
             }
             catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
             {
+                // This case alone stays undecidable, and the others can be decided once the job is done.
                 LogCaseNotLinked(logger, open.Id.ToString(), exception.GetType().Name);
-                return;
+                linked = open with { Linked = false };
             }
 
-            if (stored is null)
-            {
-                LogCaseNotLinked(logger, open.Id.ToString(), "too many reports");
-                return;
-            }
-
-            if (await cases.TryReplaceOpenAsync(open, open.Link(stored), cancellationToken))
+            if (linked == open || await cases.TryReplaceOpenAsync(open, linked, cancellationToken))
             {
                 return;
             }
@@ -173,22 +185,21 @@ public sealed partial class RebuildReportCasesHandler(
         throw new InvalidOperationException($"The open report case of {target} kept changing; the next run links it.");
     }
 
-    // The reports of a target that no decision covers, or null when there are more than one run reads.
-    private async Task<IReadOnlyList<AttachedReport>?> UndecidedAsync(NodeRef target, CancellationToken cancellationToken)
+    // The reports of a target that no decision covers. Read whole, as the count must be exact; only IDs and times are kept.
+    private async Task<IReadOnlyList<AttachedReport>> UndecidedAsync(NodeRef target, CancellationToken cancellationToken)
     {
         DateTimeOffset? decidedAt = await cases.LastDecidedAtAsync(target, cancellationToken);
         List<AttachedReport> found = [];
         string? position = null;
-        int pages = 0;
         do
         {
             Page<ContentReport> page = await reports.ListAsync(target, PageSize, position, cancellationToken);
             found.AddRange(page.Items.Where(r => !(decidedAt >= r.FiledAt)).Select(r => new AttachedReport(r.Id, r.FiledAt)));
             position = page.ContinuationToken;
         }
-        while (position is not null && ++pages < MaxReportPages);
+        while (position is not null);
 
-        return position is null ? found : null;
+        return found;
     }
 
     private async Task<bool> NeedsCaseAsync(ContentReport report, CancellationToken cancellationToken)

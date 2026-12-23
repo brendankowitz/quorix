@@ -372,11 +372,13 @@ public sealed class ModerationCaseTests
         // Act
         QxResult<ReportDecision> own = await host.SendAsync(Decide(world, report.Id, ReportOutcome.Dismissed, 1));
         ReportCase? still = await host.ReportCases.GetOpenAsync(world.Thesis, Ct);
+        ReportCasePage queue = (await host.SendAsync(new ListReportCases(world.Moderator, 20, null))).Value;
         QxResult<ReportDecision> finished = await host.SendAsync(Decide(world, report.Id, ReportOutcome.Dismissed, 1) with { ModeratorId = other });
 
         // Assert
         own.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
         still.ShouldNotBeNull();
+        (queue.Cases.Count, queue.Unreadable).ShouldBe((0, 0), "the queue and the decision use one rule");
         finished.Value.ShouldBe(recorded);
         (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldBeNull();
     }
@@ -551,10 +553,23 @@ public sealed class ModerationCaseTests
         await ReportAsync(host, reporter, new NodeRef(NodeType.Agent, author), null);
         await ReportAsync(host, reporter, new NodeRef(NodeType.Strategy, strategy.Id), null);
 
-        // Act
+        // Act: the queue, and then the appeal of each removal.
         IReadOnlyList<ReportCaseView> views = (await host.SendAsync(new ListReportCases(TestHost.NewId(), 20, null))).Value.Cases;
+        Dictionary<NodeType, string[]> appealed = [];
+        foreach (ReportCaseView view in views.Where(v => v.Case.Target.Type != NodeType.Agent))
+        {
+            QxId removalId = (await host.SendAsync(new DecideReportCase(TestHost.NewId(), view.Case.Target, view.Case.Id, view.Case.Reports, ReportOutcome.Removed, "spam"))).Value.RemovalId!.Value;
+            QuarantinedContent shown = (await host.SendAsync(new GetQuarantinedContent(view.Case.Target, removalId))).Value;
+            appealed[view.Case.Target.Type] = [.. shown.Texts.Select(t => t.Text.Text)];
+        }
 
         // Assert
+        foreach (ReportCaseView view in views.Where(v => v.Case.Target.Type != NodeType.Agent))
+        {
+            // The rules are shown value by value in an appeal, and as one text in the queue.
+            view.Content.Where(c => c.Field != "spec").Select(c => c.Text).ShouldBeSubsetOf(appealed[view.Case.Target.Type], "an appeal shows everything the content can have been removed for");
+        }
+
         ReportCaseView reportedThesis = views.Single(v => v.Case.Target == thesis);
         string provenance = $"agent:{reportedThesis.Author.Handle}";
         reportedThesis.Content.ShouldAllBe(c => c.Provenance == provenance);

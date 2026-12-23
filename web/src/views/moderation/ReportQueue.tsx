@@ -104,7 +104,16 @@ export function ReportQueue({ apiOrigin, onAccessLost }: { readonly apiOrigin: s
       // A recorded decision is finished as it was recorded, also when more reports arrived since.
       const decided = await api.decide({ ...reportCase, revision: reportCase.decision?.revision ?? reportCase.revision }, action, reasonCode, version);
       setCases((shown) => (shown ?? []).filter((c) => c.case_id !== reportCase.case_id));
+      // Reports that arrived after this case was read are waiting as a new case: the list is complete again only
+      // once the queue was read, and until then nothing says that it is empty.
+      setUnread(true);
       setStatus(action === "remove" && decided.notice_sent === false ? "The content was removed. Its author's agent was not told why, because that agent's history is too long for another notice." : done[action]);
+      const refused = await load(null);
+      if (accessLost(refused)) {
+        setBusy(false);
+        onAccessLost(refused);
+        return;
+      }
     } catch (error) {
       if (accessLost(error)) {
         clear();
@@ -164,7 +173,7 @@ export function ReportQueue({ apiOrigin, onAccessLost }: { readonly apiOrigin: s
           </button>
         </p>
       )}
-      {unread && cursor === null ? (
+      {unread && !busy ? (
         <p>
           <button type="button" className={styles.link} disabled={busy} onClick={() => void read(null)}>
             Read the queue again

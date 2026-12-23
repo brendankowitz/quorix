@@ -173,6 +173,114 @@ public sealed class ReportCasesTests
     }
 
     [Fact]
+    public async Task GivenACaseALiveReportOpened_WhenTheRebuildHasNotFinished_ThenItCannotBeDecidedUntilItsEarlierReportsAreInIt()
+    {
+        // Arrange: 30 reports from before the queue, then one filed on the new build, which opens a linked case.
+        using TestHost host = Host();
+        host.ReportCases.ForgetLinked();
+        (_, QxId reporter, NodeRef thesis) = await SeedAsync(host);
+        List<QxId> earlier = [];
+        for (int i = 0; i < 30; i++)
+        {
+            earlier.Add(TestHost.NewId());
+            await host.Reports.AddAsync(new ContentReport(earlier[^1], thesis, TestHost.NewId(), TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
+            host.Time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        (await host.SendAsync(new Report(reporter, thesis, ReportReason.Spam, null))).IsSuccess.ShouldBeTrue();
+        ReportCase live = (await host.ReportCases.GetOpenAsync(thesis, Ct))!;
+        QxId moderator = TestHost.NewId();
+
+        // Act
+        ReportCaseView before = (await host.SendAsync(new ListReportCases(moderator, 20, null))).Value.Cases.ShouldHaveSingleItem();
+        QxResult<ReportDecision> tooEarly = await host.SendAsync(new DecideReportCase(moderator, thesis, live.Id, 1, ReportOutcome.Dismissed, null));
+        JobRun run = (await host.SendAsync(new RebuildReportCases())).Value;
+        ReportCaseView after = (await host.SendAsync(new ListReportCases(moderator, 20, null))).Value.Cases.ShouldHaveSingleItem();
+        QxResult<ReportDecision> decided = await host.SendAsync(new DecideReportCase(moderator, thesis, live.Id, 31, ReportOutcome.Dismissed, null));
+
+        // Assert
+        (live.Linked, live.Reports, before.ReportsLinked).ShouldBe((true, 1, false));
+        tooEarly.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        (run.Finished, after.ReportsLinked, after.Case.Reports).ShouldBe((true, true, 31));
+        after.Case.Attached.Select(a => a.Id).ShouldBe([.. earlier.TakeLast(ReportCase.MaxAttached - 1), live.Id]);
+        decided.IsSuccess.ShouldBeTrue(decided.Error?.ToString());
+        (await host.ReportCases.GetOpenAsync(thesis, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenMoreOpenCasesThanOneRunLinks_WhenTheRebuildRunsAgain_ThenItGoesOnWhereItStoppedAndOnlyThenIsFinished()
+    {
+        // Arrange: one more case than the pages of a run hold; targets need not exist to be linked.
+        using TestHost host = Host();
+        host.ReportCases.ForgetLinked();
+        int cases = (RebuildReportCasesHandler.MaxCasePagesPerRun * 50) + 1;
+        for (int i = 0; i < cases; i++)
+        {
+            host.ReportCases.OpenUnlinked(new NodeRef(NodeType.Agent, TestHost.NewId()), TestHost.NewId(), host.Time.GetUtcNow());
+        }
+
+        // Act
+        JobRun first = (await host.SendAsync(new RebuildReportCases())).Value;
+        bool afterFirst = await host.ReportCases.AllLinkedAsync(Ct);
+        int unlinked = await UnlinkedAsync();
+        JobRun second = (await host.SendAsync(new RebuildReportCases())).Value;
+
+        // Assert
+        (first.Finished, afterFirst, unlinked).ShouldBe((false, false, 1));
+        (second.Finished, await host.ReportCases.AllLinkedAsync(Ct), await UnlinkedAsync()).ShouldBe((true, true, 0));
+
+        async Task<int> UnlinkedAsync()
+        {
+            int count = 0;
+            string? position = null;
+            do
+            {
+                Page<ReportCase> page = await host.ReportCases.ListOpenAsync(100, position, Ct);
+                count += page.Items.Count(c => !c.Linked);
+                position = page.ContinuationToken;
+            }
+            while (position is not null);
+            return count;
+        }
+    }
+
+    [Fact]
+    public async Task GivenACaseWhoseReportsCannotBeRead_WhenTheRebuildFinishes_ThenThatCaseAloneCannotBeDecided()
+    {
+        // Arrange
+        HookedCaseStore store = new();
+        CapturingLogger<RebuildReportCasesHandler> logger = new();
+        using TestHost host = Host(store, logger);
+        host.ReportCases.ForgetLinked();
+        (QxId author, QxId reporter, NodeRef broken) = await SeedAsync(host);
+        NodeRef healthy = await PublishAsync(host, author);
+        foreach (NodeRef target in new[] { broken, healthy })
+        {
+            (await host.SendAsync(new Report(reporter, target, ReportReason.Spam, null))).IsSuccess.ShouldBeTrue();
+        }
+
+        bool failing = true;
+        store.OnRead = target => failing && target == broken ? throw new FormatException("text an agent wrote") : Task.CompletedTask;
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildReportCases())).Value;
+        ReportCase left = (await host.ReportCases.GetOpenAsync(broken, Ct))!;
+        QxResult<ReportDecision> refused = await host.SendAsync(new DecideReportCase(TestHost.NewId(), broken, left.Id, 1, ReportOutcome.Dismissed, null));
+        ReportCase other = (await host.ReportCases.GetOpenAsync(healthy, Ct))!;
+        QxResult<ReportDecision> decided = await host.SendAsync(new DecideReportCase(TestHost.NewId(), healthy, other.Id, 1, ReportOutcome.Dismissed, null));
+        failing = false;
+        await host.SendAsync(new RebuildReportCases());
+
+        // Assert
+        (run.Finished, left.Linked).ShouldBe((true, false));
+        refused.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        decided.IsSuccess.ShouldBeTrue(decided.Error?.ToString());
+        logger.Entries.Select(e => e.EventId.Id).ShouldContain(3078);
+        logger.Entries.ShouldAllBe(e => !e.Message.Contains("an agent wrote", StringComparison.Ordinal));
+        (await host.ReportCases.GetOpenAsync(broken, Ct))!.Linked.ShouldBeTrue("the next pass links it once it can be read");
+    }
+
+    [Fact]
     public async Task GivenAReportAttachedWhileACaseIsLinked_WhenTheRebuildWrites_ThenThatReportIsKept()
     {
         // Arrange: the second write is the link; just before it, a new report is attached and not yet stored.
@@ -363,5 +471,9 @@ public sealed class ReportCasesTests
             await OnOpen();
             return await Inner.TryReplaceOpenAsync(read, replacement, cancellationToken);
         }
+
+        public Task<bool> AllLinkedAsync(CancellationToken cancellationToken) => Inner.AllLinkedAsync(cancellationToken);
+
+        public Task MarkAllLinkedAsync(CancellationToken cancellationToken) => Inner.MarkAllLinkedAsync(cancellationToken);
     }
 }

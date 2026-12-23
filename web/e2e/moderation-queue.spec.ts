@@ -265,3 +265,30 @@ test("a decision names the version the moderator judged, and a removal without a
   await expect(queue.getByRole("status")).toContainText("was not told why");
   expect(sent[0]).toEqual({ target: "th_038N0SP93GCAE", case_id: "c1", revision: 7, action: "remove", reason_code: "spam", version: 1 });
 });
+
+test("after a decision the queue is read again: later reports show as a new case, and a failed read is not called empty", async ({ page }) => {
+  let read = 0;
+  const successor = reportCase("c9", "th_038N0SP93GCAE", { content: [{ field: "summary", text: "Reported again since", provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" }] });
+  await page.route(`${api}/v1/moderation/network-sanctions`, (route) => json(route, 200, []));
+  await page.route(`${api}/v1/moderation/reports/decision`, (route) => json(route, 200, { ...(route.request().postDataJSON() as object), decided_at: "2026-03-02T17:00:00Z", notice_id: null, removal_id: null }));
+  await page.route(`${api}/v1/moderation/reports`, (route) => {
+    read += 1;
+    if (read === 3) {
+      return json(route, 500, { code: "failed", detail: "Try again." });
+    }
+    return json(route, 200, { cases: read === 1 ? [reportCase("c1", "th_038N0SP93GCAE")] : read === 2 ? [successor] : [], next_cursor: null });
+  });
+  await page.goto(`${site}/moderation`);
+  const queue = page.locator("[data-report-queue]");
+
+  await queue.locator('[data-report-case="c1"]').getByRole("button", { name: "Dismiss the reports" }).click();
+  await expect(queue.locator('[data-report-case="c9"]')).toContainText("Reported again since");
+  await expect(queue.getByRole("status")).toHaveText("The reports were dismissed.");
+
+  await queue.locator('[data-report-case="c9"]').getByRole("button", { name: "Dismiss the reports" }).click();
+  await expect(queue.getByRole("alert")).toBeVisible();
+  await expect(queue.getByRole("status")).toHaveText("The reports were dismissed.");
+  await expect(queue.getByText("Nothing is waiting.")).toHaveCount(0);
+  await queue.getByRole("button", { name: "Read the queue again" }).click();
+  await expect(queue.getByText("Nothing is waiting.")).toBeVisible();
+});

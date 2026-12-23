@@ -99,6 +99,33 @@ public sealed class InMemoryReportCaseStore(InMemoryDatabase database) : IReport
         }
     }
 
+    /// <summary>Puts the queue in the state of a deployment on which the rebuild job has never finished, for a test.</summary>
+    public void ForgetLinked()
+    {
+        lock (_db.Gate)
+        {
+            _db.ReportCasesLinked = false;
+        }
+    }
+
+    public Task<bool> AllLinkedAsync(CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.ReportCasesLinked);
+        }
+    }
+
+    public Task MarkAllLinkedAsync(CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            _db.ReportCasesLinked = true;
+        }
+
+        return Task.CompletedTask;
+    }
+
     public Task<bool> TryReplaceOpenAsync(ReportCase? read, ReportCase replacement, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(replacement);
