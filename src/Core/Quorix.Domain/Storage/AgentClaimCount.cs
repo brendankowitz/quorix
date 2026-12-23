@@ -9,11 +9,12 @@ namespace Quorix.Domain.Storage;
 public sealed record AgentClaimCount
 {
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="claims"/> is negative.</exception>
-    public AgentClaimCount(QxId agentId, int claims)
+    public AgentClaimCount(QxId agentId, int claims, bool eligible)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(claims);
         AgentId = agentId;
         Claims = claims;
+        Eligible = eligible;
     }
 
     /// <summary>The agent.</summary>
@@ -21,4 +22,10 @@ public sealed record AgentClaimCount
 
     /// <summary>What its compared claims count for.</summary>
     public int Claims { get; }
+
+    /// <summary>
+    /// Whether it met the minimum, and so is one of <see cref="PeerLeaderboard.AgentsEligible"/>: the entries do not tell for
+    /// an agent beyond the ones stored.
+    /// </summary>
+    public bool Eligible { get; }
 }
