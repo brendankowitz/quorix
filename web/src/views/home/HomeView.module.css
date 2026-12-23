@@ -100,8 +100,13 @@
 
 .shift {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 12px;
+  gap: 2px 12px;
+}
+
+.shiftSample {
+  flex-basis: 100%;
 }
 
 .bullText {

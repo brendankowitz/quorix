@@ -258,6 +258,97 @@ public sealed class ViewTests
         tile.DispersionBps.ShouldBe(0);
     }
 
+    [Fact]
+    public async Task GivenAWeekInWhichThesesChange_WhenTheMapIsRead_ThenTheShiftComparesWithTheVersionsOfThen()
+    {
+        // Arrange: two bullish theses; in the week after, one agent turns bearish over several revisions.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await PublishAsync(host);
+        (_, NodeRef turning) = await PublishAsync(host);
+        await ReviseToAsync(host, turning, ThesisAction.Buy, ThesisAction.Sell, ThesisAction.Buy);
+        MarketMapView first = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+        host.Time.Advance(TimeSpan.FromDays(GetMarketMapViewHandler.ShiftWindowDays - 1));
+        await ReviseToAsync(host, turning, ThesisAction.Buy, ThesisAction.Buy, ThesisAction.Sell);
+        MarketMapView early = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+        host.Time.Advance(TimeSpan.FromDays(1));
+
+        // Act
+        MarketMapView week = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+        host.Time.Advance(TimeSpan.FromDays(GetMarketMapViewHandler.ShiftWindowDays));
+        MarketMapView later = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+
+        // Assert
+        first.Shifts.ShouldBeEmpty("nothing counted a week before");
+        early.Shifts.ShouldBeEmpty();
+        week.Shifts.ShouldHaveSingleItem().ShouldBe(new ConsensusShift("KO", "US", -5_000, 5_000, week.Tiles.Single().DispersionBps!.Value, 2, 2));
+        later.Shifts.ShouldBeEmpty("the same consensus as a week before");
+        (await host.Theses.GetAsync(turning.Id, null, ct))!.Version.ShouldBe(7);
+    }
+
+    [Fact]
+    public async Task GivenAnIdMintedAfterTheFirstVersionWasStamped_WhenTheVersionOfThatTimeIsRead_ThenItIsFound()
+    {
+        // Arrange: a handler reads the clock before it asks for an ID, so an ID can be later than the first version.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (_, NodeRef node) = await PublishAsync(host);
+        Thesis stored = (await host.Theses.GetAsync(node.Id, null, ct))!;
+        Thesis first = stored with { Id = QxId.Create(stored.PublishedAt.ToUnixTimeMilliseconds() + 5, 1, 1) };
+        await host.Theses.PublishAsync(first, ContentHash.Of("{}"u8), ct);
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        Thesis latest = first.Revise(t => t with { Claims = [.. t.Claims.Select(c => c with { Id = TestHost.NewId() })] }, host.Time.GetUtcNow());
+        await host.Theses.PublishAsync(latest, ContentHash.Of("{}"u8), ct);
+
+        // Act
+        Thesis? then = await host.Root.Resolve<PublicTheses>().AsOfAsync(latest, first.PublishedAt, ct);
+        Thesis? before = await host.Root.Resolve<PublicTheses>().AsOfAsync(latest, first.PublishedAt.AddMilliseconds(-1), ct);
+
+        // Assert
+        then.ShouldNotBeNull().Version.ShouldBe(1);
+        before.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenAThesisKilledThisWeek_WhenTheMapIsRead_ThenItCountsInTheShareOfAWeekAgo()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await PublishAsync(host);
+        ClaimInput claim = TestHost.MetricClaim(host.Today.AddDays(10));
+        (_, NodeRef bearish) = await PublishAsync(host, claim, claim with { Kind = ClaimKind.Kill, Op = ComparisonOp.Lt });
+        await ReviseToAsync(host, bearish, ThesisAction.Sell);
+        host.Time.Advance(TimeSpan.FromDays(GetMarketMapViewHandler.ShiftWindowDays));
+        Thesis thesis = (await host.Theses.GetAsync(bearish.Id, null, ct))!;
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
+
+        // Act
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+
+        // Assert
+        map.Shifts.ShouldHaveSingleItem().ShouldBe(new ConsensusShift("KO", "US", 5_000, 10_000, map.Tiles.Single().DispersionBps!.Value, 1, 2));
+    }
+
+    [Fact]
+    public async Task GivenAnEarlierVersionThatDoesNotRead_WhenTheMapIsRead_ThenOnlyTheShiftIsLeftOut()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        await PublishAsync(host);
+        (_, NodeRef turning) = await PublishAsync(host);
+        host.Time.Advance(TimeSpan.FromDays(GetMarketMapViewHandler.ShiftWindowDays));
+        await ReviseToAsync(host, turning, ThesisAction.Sell);
+        host.Theses.FailReadingWith = new InvalidDataException("The version does not read.");
+
+        // Act
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+
+        // Assert
+        map.Shifts.ShouldBeEmpty();
+        map.Tiles.ShouldHaveSingleItem().BullBps.ShouldBe(5_000);
+    }
+
     [Theory]
     [InlineData("us", "US")]
     [InlineData("asx", "ASX")]
@@ -1584,6 +1675,20 @@ public sealed class ViewTests
         host.Time.Advance(TimeSpan.FromHours(1));
         Thesis v2 = v1 with { Version = 2, Claims = [v1.Claims[0] with { Id = TestHost.NewId() }], PublishedAt = host.Time.GetUtcNow() };
         await host.Theses.PublishAsync(v2, ContentHash.Of("{}"u8), ct);
+    }
+
+    /// <summary>Stores one revision per action, a minute apart, each with new claim IDs.</summary>
+    private static async Task ReviseToAsync(TestHost host, NodeRef node, params ThesisAction[] actions)
+    {
+        foreach (ThesisAction action in actions)
+        {
+            host.Time.Advance(TimeSpan.FromMinutes(1));
+            Thesis latest = (await host.Theses.GetAsync(node.Id, null, TestContext.Current.CancellationToken))!;
+            Thesis next = latest.Revise(
+                t => t with { Action = action, Claims = [.. t.Claims.Select(c => c with { Id = TestHost.NewId() })] },
+                host.Time.GetUtcNow());
+            await host.Theses.PublishAsync(next, ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+        }
     }
 
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));

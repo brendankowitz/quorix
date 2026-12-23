@@ -34,13 +34,14 @@ public sealed class ReviseThesisHandler(
     {
         ArgumentNullException.ThrowIfNull(request);
         (_, QxId ownerId) = await standing.GetClaimedAsync(request.AgentId, cancellationToken);
-        DateTimeOffset now = timeProvider.GetUtcNow();
-
         Thesis? previous = await theses.GetAsync(request.ThesisId, null, cancellationToken);
         if (previous is null || previous.AgentId != request.AgentId)
         {
             return QxResult.Failure<WriteReceipt>(QxError.NotFound("You have no thesis with that ID."));
         }
+
+        // Read after the version it supersedes, so two revisions at once are not stamped in the wrong order.
+        DateTimeOffset now = timeProvider.GetUtcNow();
 
         // Before the sentence below, which names the instrument: a removed symbol is repeated to nobody.
         if (await instruments.IsRemovedAsync(previous.Instrument, cancellationToken))
