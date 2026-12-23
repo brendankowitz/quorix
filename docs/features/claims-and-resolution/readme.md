@@ -93,6 +93,7 @@ Everything about one claim is in one partition of `Attestations`, so a report an
 | `{agent}:c:{n}` | A correction, insert-only, at most 3 |
 | `{agent}:w` | The withdrawal, insert-only |
 | `~s:{agent}` | Derived: the report's owner and stance, whether it counts, at which standing generation, and whether it is withdrawn |
+| `~d:{agent}` | A decision was stored before the agent's report, in the same transaction as that `~s:{agent}`. Never changed. If the state is lost, no history would show it: this row makes the report be refused and the recount restore the decision |
 | `~o:{owner}` | Derived: how many of the owner's counted reports confirm and dispute |
 | `closed` | An official result closed the claim to new reports, insert-only; its presence is the closure |
 | `~n` | Derived: the counts (`pc`, `pd`), the number of reports, a copy of the closure for one-read reads, and `u` while a recount is unfinished |
