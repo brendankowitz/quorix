@@ -372,13 +372,23 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().RecordedAt.ShouldBeGreaterThanOrEqualTo(called + (2 * delay));
     }
 
-    [Fact]
-    public async Task GivenAHistoryRowOfAnEarlierBuild_WhenTheActionIsAppendedAgain_ThenItCountsFromItsDecision()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAHistoryRowOfAnEarlierBuild_WhenTheActionIsAppendedAgain_ThenItCountsFromItsDecision(bool successor)
     {
         // Arrange: such a build wrote no first-recorded time, and replaced the row on every replay.
         await using StorageHarness storage = await fixture.CreateAsync();
         NodeRef subject = new(NodeType.Agent, Samples.NewId());
-        EnforcementAction action = Samples.Enforcement(subject);
+
+        // Decided in the last millisecond of a week, with an ID minted in the first of the next.
+        DateTimeOffset monday = new(2026, 12, 14, 0, 0, 0, TimeSpan.Zero);
+        EnforcementAction action = Samples.Enforcement(subject) with
+        {
+            Id = QxId.Create(monday.ToUnixTimeMilliseconds(), 1, 1),
+            StartsAt = monday.AddMilliseconds(-1),
+            Supersedes = successor ? Samples.NewId() : null,
+        };
         await storage.Enforcement.AppendAsync(action, Ct);
         await fixture.Tables.Enforcement.UpsertEntityAsync(GraphEntities.Enforcement(action, StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(action.Id)), TableUpdateMode.Replace, Ct);
 
@@ -386,7 +396,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         await storage.Enforcement.AppendAsync(action, Ct);
 
         // Assert
-        (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().RecordedAt.ShouldBe(action.Id.Timestamp);
+        (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().RecordedAt.ShouldBe(successor ? monday : monday.AddMilliseconds(-1));
     }
 
     [Fact]
