@@ -28,6 +28,8 @@ namespace Quorix.Application.Features.Views;
 /// <item>An action's details show only when at least <see cref="MinOwners"/> different owners had an action of that
 /// step that week. A ban always shows its step and reason, because the spec makes a ban's reason code public; who
 /// decided it is withheld like the rest.</item>
+/// <item>An action first recorded after its own week closed keeps its details withheld for good, except the public ones
+/// of a ban, and counts toward no minimum and no tally: a reader who saw the week before knows which row is new.</item>
 /// <item>No row says how its appeal went. What an appeal restores is public again at once, so the one row that changed
 /// would be known to be its author's. The appeals of a week and step are counted together instead.</item>
 /// <item>A row that is not shown leaves no trace: the page's length, its cursor and its validator depend only on the
@@ -218,7 +220,7 @@ public sealed partial class GetEnforcementViewHandler(
         DateTimeOffset thisWeek,
         CancellationToken cancellationToken)
     {
-        private readonly Dictionary<NodeRef, IReadOnlyList<EnforcementAction>?> _histories = [];
+        private readonly Dictionary<NodeRef, IReadOnlyList<RecordedEnforcementAction>?> _histories = [];
         private readonly Dictionary<DateTimeOffset, (IReadOnlyList<EnforcementListEntry> Rows, bool Complete)> _weeks = [];
         private readonly Dictionary<(DateTimeOffset Week, SanctionStep Step), bool> _enoughOwners = [];
         private readonly List<(DateTimeOffset Week, SanctionStep Step)> _shown = [];
@@ -238,14 +240,14 @@ public sealed partial class GetEnforcementViewHandler(
         /// <summary>What the ledger shows of <paramref name="entry"/>, or null when its action was never recorded or cannot be read.</summary>
         public async Task<EnforcementListItem?> ItemAsync(EnforcementListEntry entry)
         {
-            if (await OriginalAsync(entry) is not { } original)
+            if (await OriginalAsync(entry) is not { Action: { } original } recorded)
             {
                 return null;
             }
 
             DateTimeOffset week = EnforcementListOrder.WeekOf(entry.ListingId.Timestamp);
             string weekOf = Day(week);
-            bool withheld = !await EnoughOwnersAsync(week, original.Step);
+            bool withheld = IsLate(recorded) || !await EnoughOwnersAsync(week, original.Step);
             if (withheld && !IsBan(original.Step))
             {
                 return new EnforcementListItem(weekOf, Withheld: true, null, null, null, null);
@@ -293,7 +295,7 @@ public sealed partial class GetEnforcementViewHandler(
                 }
 
                 // A readable history without the action means that it was never recorded, so the ledger does not list it.
-                if (await OriginalAsync(entry) is { } original)
+                if (await OriginalAsync(entry) is { Action: { } original } recorded && !IsLate(recorded))
                 {
                     if (WithAppealOf(counts, original, Settled(history, original)) is not { } more)
                     {
@@ -312,16 +314,16 @@ public sealed partial class GetEnforcementViewHandler(
 
         // Null also when the row and the action disagree: a damaged row must not show an action in another week, nor let
         // its owner count for a step the owner had no action of.
-        private async Task<EnforcementAction?> OriginalAsync(EnforcementListEntry entry)
+        private async Task<RecordedEnforcementAction?> OriginalAsync(EnforcementListEntry entry)
         {
-            if ((await HistoryAsync(entry.Subject))?.FirstOrDefault(a => a.Id == entry.ActionId && a.Supersedes is null) is not { } original)
+            if ((await HistoryAsync(entry.Subject))?.FirstOrDefault(r => r.Action.Id == entry.ActionId && r.Action.Supersedes is null) is not { Action: { } original } recorded)
             {
                 return null;
             }
 
             if (original.Step == entry.Step && EnforcementListOrder.WeekOf(original.StartsAt) == EnforcementListOrder.WeekOf(entry.ListingId.Timestamp))
             {
-                return original;
+                return recorded;
             }
 
             if (_mismatched.Add(entry.ActionId))
@@ -332,16 +334,21 @@ public sealed partial class GetEnforcementViewHandler(
             return null;
         }
 
+        // First recorded after its own week closed, so the week showed without it. By the time the action was recorded, not
+        // the time its row was listed: a row that the rebuild adds for an action recorded in time shows like any other.
+        private static bool IsLate(RecordedEnforcementAction original) =>
+            EnforcementListOrder.WeekOf(original.RecordedAt - SettleTime) > EnforcementListOrder.WeekOf(original.Action.StartsAt);
+
         // Without what was recorded this week: the time in an action's ID can be older, when a failed call was completed
         // now. Null when the history cannot be read as one: every action of that subject is then left out.
-        private async Task<IReadOnlyList<EnforcementAction>?> HistoryAsync(NodeRef subject)
+        private async Task<IReadOnlyList<RecordedEnforcementAction>?> HistoryAsync(NodeRef subject)
         {
-            if (_histories.TryGetValue(subject, out IReadOnlyList<EnforcementAction>? known))
+            if (_histories.TryGetValue(subject, out IReadOnlyList<RecordedEnforcementAction>? known))
             {
                 return known;
             }
 
-            IReadOnlyList<EnforcementAction>? history = null;
+            IReadOnlyList<RecordedEnforcementAction>? history = null;
             try
             {
                 history = await EnforcementHistory.ReadRecordedBeforeAsync(enforcement, subject, thisWeek, cancellationToken);
@@ -382,8 +389,8 @@ public sealed partial class GetEnforcementViewHandler(
                     return false;
                 }
 
-                // A sanction that failed half way leaves a row without an action. It must not vouch for others.
-                if (await OriginalAsync(entry) is not null && owners.Add(owner) && owners.Count == MinOwners)
+                // A sanction that failed half way leaves a row without an action. It must not vouch for others, nor may a late one.
+                if (await OriginalAsync(entry) is { } recorded && !IsLate(recorded) && owners.Add(owner) && owners.Count == MinOwners)
                 {
                     return true;
                 }
@@ -440,12 +447,12 @@ public sealed partial class GetEnforcementViewHandler(
         }
 
         // The latest link of the chain, in a history that holds nothing of this week. The count ends a damaged chain that loops.
-        private static EnforcementAction Settled(IReadOnlyList<EnforcementAction> history, EnforcementAction original)
+        private static EnforcementAction Settled(IReadOnlyList<RecordedEnforcementAction> history, EnforcementAction original)
         {
             EnforcementAction current = original;
             for (int i = 0; i < history.Count; i++)
             {
-                if (history.FirstOrDefault(a => a.Supersedes == current.Id) is not { } next)
+                if (history.FirstOrDefault(r => r.Action.Supersedes == current.Id) is not { Action: { } next })
                 {
                     break;
                 }
@@ -458,14 +465,14 @@ public sealed partial class GetEnforcementViewHandler(
 
         private static string NameOf(SanctionStep step) => Enum.IsDefined(step) ? ViewNames.Snake(step) : "other";
 
-        // A quarantine that ends on its own puts its text back on a date everyone can see, so its days would tell whose it was.
-        private static EnforcementDuration DurationOf(EnforcementAction original) => original switch
+        // Never how long: when an action ends, its text or its agent's tier changes back on a date everyone can see, so the
+        // days would tell whose it was.
+        private static string DurationOf(EnforcementAction original) => original switch
         {
-            { Step: SanctionStep.ContentQuarantine } => new("temporary", null),
-            { EndsAt: { } end } => new("days", Math.Max(1, (int)Math.Ceiling((end - original.StartsAt).TotalDays))),
-            { Step: SanctionStep.Notice } => new("none", null),
-            _ when IsBan(original.Step) || original.Step == SanctionStep.ContentRemoval => new("permanent", null),
-            _ => new("open_ended", null),
+            { Step: SanctionStep.ContentQuarantine } or { EndsAt: not null } => "temporary",
+            { Step: SanctionStep.Notice } => "none",
+            _ when IsBan(original.Step) || original.Step == SanctionStep.ContentRemoval => "permanent",
+            _ => "open_ended",
         };
 
         // Null for a state this version does not know.

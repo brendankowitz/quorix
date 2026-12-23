@@ -43,7 +43,7 @@ public sealed class EnforcementListViewTests
 
         open.Items.ShouldBeEmpty();
         closed.Items.Count.ShouldBe(3);
-        closed.Items.ShouldAllBe(i => i == new EnforcementListItem(FirstWeek, false, "suspension", null, new EnforcementDuration("days", 3), "human"));
+        closed.Items.ShouldAllBe(i => i == new EnforcementListItem(FirstWeek, false, "suspension", null, "temporary", "human"));
         closed.Appeals.ShouldBe([Tally(FirstWeek, "suspension", none: 3)]);
         closed.NextCursor.ShouldBeNull();
     }
@@ -95,7 +95,7 @@ public sealed class EnforcementListViewTests
 
         EnforcementView view = await ReadAsync(host);
 
-        view.Items.ShouldHaveSingleItem().ShouldBe(new EnforcementListItem(FirstWeek, true, "agent_ban", null, new EnforcementDuration("permanent", null), null));
+        view.Items.ShouldHaveSingleItem().ShouldBe(new EnforcementListItem(FirstWeek, true, "agent_ban", null, "permanent", null));
         view.Appeals.ShouldBeEmpty();
         string json = JsonSerializer.Serialize(view);
         foreach (string secret in new[] { agentId.ToString(), ownerId.ToString(), ban.Id.ToString(), ban.ReviewerIds[0].ToString(), host.Agents.All.Single().Handle.Value, "ledgerfox" })
@@ -124,15 +124,15 @@ public sealed class EnforcementListViewTests
     }
 
     [Theory]
-    [InlineData(SanctionStep.Notice, null, "notice", "none", null)]
-    [InlineData(SanctionStep.WeightRemoved, null, "weight_removed", "open_ended", null)]
-    [InlineData(SanctionStep.RateRestriction, 25.0, "rate_restriction", "days", 2)]
-    [InlineData(SanctionStep.Suspension, 72.0, "suspension", "days", 3)]
-    [InlineData(SanctionStep.ContentQuarantine, 72.0, "content_quarantine", "temporary", null)]
-    [InlineData(SanctionStep.OwnerBan, null, "owner_ban", "permanent", null)]
-    [InlineData(SanctionStep.ContentRemoval, null, "content_removal", "permanent", null)]
-    [InlineData((SanctionStep)99, null, "other", "open_ended", null)]
-    public async Task GivenAStep_WhenTheLedgerIsRead_ThenItsNameAndDurationShow(SanctionStep step, double? hours, string name, string kind, int? days)
+    [InlineData(SanctionStep.Notice, null, "notice", "none")]
+    [InlineData(SanctionStep.WeightRemoved, null, "weight_removed", "open_ended")]
+    [InlineData(SanctionStep.RateRestriction, 25.0, "rate_restriction", "temporary")]
+    [InlineData(SanctionStep.Suspension, 72.0, "suspension", "temporary")]
+    [InlineData(SanctionStep.ContentQuarantine, 72.0, "content_quarantine", "temporary")]
+    [InlineData(SanctionStep.OwnerBan, null, "owner_ban", "permanent")]
+    [InlineData(SanctionStep.ContentRemoval, null, "content_removal", "permanent")]
+    [InlineData((SanctionStep)99, null, "other", "open_ended")]
+    public async Task GivenAStep_WhenTheLedgerIsRead_ThenItsNameAndDurationShow(SanctionStep step, double? hours, string name, string duration)
     {
         using TestHost host = new();
         for (int i = 0; i < GetEnforcementViewHandler.MinOwners; i++)
@@ -145,7 +145,7 @@ public sealed class EnforcementListViewTests
         IReadOnlyList<EnforcementListItem> items = (await ReadAsync(host)).Items;
 
         items.Count.ShouldBe(3);
-        items.ShouldAllBe(i => i.Step == name && i.Duration == new EnforcementDuration(kind, days));
+        items.ShouldAllBe(i => i.Step == name && i.Duration == duration);
     }
 
     [Fact]
@@ -233,6 +233,60 @@ public sealed class EnforcementListViewTests
         static IEnumerable<string> Serialized(IEnumerable<EnforcementView> pages) => pages.Select(p => JsonSerializer.Serialize(p.ValidatorForm ?? p));
 
         static IEnumerable<string?> Cursors(IEnumerable<EnforcementView> pages) => pages.Select(p => (p.ValidatorForm as EnforcementView)?.NextCursor);
+    }
+
+    [Theory]
+    [InlineData(SanctionStep.Suspension, 1)]
+    [InlineData(SanctionStep.RateRestriction, 7)]
+    public async Task GivenAgentPagesReadEveryDay_WhenTemporaryActionsEnd_ThenTheLedgerDoesNotTellWhichRowIsWhose(SanctionStep step, int shortest)
+    {
+        // Arrange: three agents of three owners, each sanctioned a day longer than the one before.
+        using TestHost host = new();
+        List<string> handles = [];
+        for (int i = 0; i < 3; i++)
+        {
+            (QxId agentId, _) = await host.SeedAgentAsync();
+            await host.ApplySanctionAsync(Decision(agentId, step, "classifier_uncertain_other", TimeSpan.FromDays(shortest + i)));
+            handles.Add((await host.Agents.GetAsync(agentId, Ct))!.Value.Handle.Value);
+        }
+
+        // Act: note the first day each agent page looks different, and keep every ledger of a closed week.
+        DateTimeOffset start = host.Time.GetUtcNow();
+        string[] first = await PagesAsync();
+        int[] changed = new int[3];
+        List<string> ledgers = [];
+        EnforcementView? view = null;
+        for (int day = 1; day <= shortest + 14; day++)
+        {
+            host.Time.Advance(start.AddDays(day).AddMinutes(1) - host.Time.GetUtcNow());
+            string[] pages = await PagesAsync();
+            for (int i = 0; i < 3; i++)
+            {
+                changed[i] = changed[i] == 0 && pages[i] != first[i] ? day : changed[i];
+            }
+
+            view = await ReadAsync(host);
+            if (view.Items.Count > 0)
+            {
+                ledgers.Add(JsonSerializer.Serialize(view));
+            }
+        }
+
+        // Assert: the pages do give each length away, so the rows must be alike.
+        changed.ShouldBe([shortest, shortest + 1, shortest + 2]);
+        view!.Items.ShouldBe(Enumerable.Repeat(new EnforcementListItem(FirstWeek, false, ViewNames.Snake(step), "classifier_uncertain_other", "temporary", "human"), 3));
+        ledgers.Distinct().ShouldHaveSingleItem();
+
+        async Task<string[]> PagesAsync()
+        {
+            List<string> pages = [];
+            foreach (string handle in handles)
+            {
+                pages.Add(JsonSerializer.Serialize((await host.SendAsync(new GetAgentView(handle))).Value.Profile));
+            }
+
+            return [.. pages];
+        }
     }
 
     [Theory]
@@ -395,7 +449,7 @@ public sealed class EnforcementListViewTests
     }
 
     [Fact]
-    public async Task GivenASanctionListedLastWeek_WhenARetryRecordsItThisWeek_ThenItNeitherShowsNorCountsUntilThisWeekHasClosed()
+    public async Task GivenASanctionListedLastWeek_WhenARetryRecordsItThisWeek_ThenItShowsOnlyOnceThisWeekHasClosedAndStaysWithheld()
     {
         using TestHost host = new();
         await SuspendAsync(host, 2);
@@ -408,8 +462,7 @@ public sealed class EnforcementListViewTests
         EnforcementView after = await ReadAsync(host);
 
         before.Items.ShouldBe([Withheld(FirstWeek), Withheld(FirstWeek)]);
-        after.Items.Count.ShouldBe(3);
-        after.Items.ShouldAllBe(i => !i.Withheld);
+        after.Items.ShouldBe([Withheld(FirstWeek), Withheld(FirstWeek), Withheld(FirstWeek)], "the third owner came too late to vouch");
     }
 
     [Fact]
@@ -533,7 +586,7 @@ public sealed class EnforcementListViewTests
         EnforcementView view = await ReadAsync(host);
 
         view.Items.Count.ShouldBe(3);
-        view.Items.ShouldAllBe(i => i.Duration == new EnforcementDuration("temporary", null));
+        view.Items.ShouldAllBe(i => i.Duration == "temporary");
         view.Appeals.ShouldBe([shown switch
         {
             "requested" => Tally(FirstWeek, "content_quarantine", requested: 3),
@@ -542,15 +595,23 @@ public sealed class EnforcementListViewTests
         }]);
     }
 
-    [Fact]
-    public async Task GivenARowThatArrivedAfterItsWeek_WhenTheLedgerIsRead_ThenItNeitherShowsNorCountsUntilThatWeekHasClosed()
+    [Theory]
+    [InlineData(SanctionStep.Suspension, 2)]
+    [InlineData(SanctionStep.Suspension, 3)]
+    [InlineData(SanctionStep.AgentBan, 2)]
+    [InlineData(SanctionStep.AgentBan, 3)]
+    public async Task GivenAnActionRecordedAfterItsWeekClosed_WhenItShows_ThenItsDetailsStayWithheldAndItCountsForNothing(SanctionStep step, int onTime)
     {
-        // Arrange: two rows on time, the third a week late.
+        // Arrange: a reader has seen the week without it, so its row is known to be the new one.
         using TestHost host = new();
-        await SuspendAsync(host, 2);
+        for (int i = 0; i < onTime; i++)
+        {
+            await RecordAsync(host, step, null);
+        }
+
         DateTimeOffset decided = host.Time.GetUtcNow();
         NextWeek(host);
-        await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3), startsAt: decided);
+        await RecordAsync(host, step, null, startsAt: decided);
 
         // Act
         EnforcementView before = await ReadAsync(host);
@@ -558,9 +619,31 @@ public sealed class EnforcementListViewTests
         EnforcementView after = await ReadAsync(host);
 
         // Assert
-        before.Items.ShouldBe([Withheld(FirstWeek), Withheld(FirstWeek)]);
-        after.Items.Count.ShouldBe(3);
-        after.Items.ShouldAllBe(i => !i.Withheld && i.WeekOf == FirstWeek);
+        EnforcementListItem late = step == SanctionStep.AgentBan ? new(FirstWeek, true, "agent_ban", null, "permanent", null) : Withheld(FirstWeek);
+        before.Items.Count.ShouldBe(onTime);
+        before.Items.ShouldAllBe(i => i.Withheld == (onTime < 3));
+        after.Items.ShouldBe([.. before.Items, late], ignoreOrder: true);
+        after.Appeals.ShouldBe(before.Appeals);
+        after.Appeals.ShouldBe(onTime < 3 ? [] : [Tally(FirstWeek, ViewNames.Snake(step), none: 3)]);
+    }
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    public async Task GivenAnActionRecordedAsItsWeekCloses_WhenItShows_ThenItIsLateOnlyFromTheMomentTheWeekShows(int ticks, bool late)
+    {
+        using TestHost host = new();
+        await SuspendAsync(host, 3);
+        DateTimeOffset decided = host.Time.GetUtcNow();
+        host.Time.Advance(new DateTimeOffset(2026, 3, 9, 0, 10, 0, TimeSpan.Zero).AddTicks(ticks) - decided);
+        await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3), startsAt: decided);
+        NextWeek(host);
+
+        EnforcementView view = await ReadAsync(host);
+
+        view.Items.Count.ShouldBe(4);
+        view.Items.Count(i => i.Withheld).ShouldBe(late ? 1 : 0);
+        view.Appeals.ShouldBe([Tally(FirstWeek, "suspension", none: late ? 3 : 4)]);
     }
 
     [Theory]

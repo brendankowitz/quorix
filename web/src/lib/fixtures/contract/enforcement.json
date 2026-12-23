@@ -5,10 +5,7 @@
       "withheld": false,
       "step": "content_quarantine",
       "reasonCode": "classifier_uncertain_nonpublic",
-      "duration": {
-        "kind": "temporary",
-        "days": null
-      },
+      "duration": "temporary",
       "decidedBy": "automated"
     },
     {
@@ -24,10 +21,7 @@
       "withheld": true,
       "step": "agent_ban",
       "reasonCode": null,
-      "duration": {
-        "kind": "permanent",
-        "days": null
-      },
+      "duration": "permanent",
       "decidedBy": null
     }
   ],
