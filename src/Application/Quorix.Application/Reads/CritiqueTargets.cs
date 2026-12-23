@@ -11,6 +11,8 @@ namespace Quorix.Application.Reads;
 /// <summary>What the target of a critique, or the critiques it answers, allow a reader to see of it.</summary>
 public enum CritiqueTarget
 {
+    // In order from the mildest to the strictest, which the stricter of two is chosen by.
+
     /// <summary>The target is served with its text, so the critique's own rules decide alone.</summary>
     Shown,
 
@@ -140,6 +142,41 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
         }
 
         return found;
+    }
+
+    /// <summary>
+    /// <see cref="NodeReader.GetVisibleAsync(NodeRef, CancellationToken)"/> for a caller that follows links, with each
+    /// critique read once a request (<see cref="GetAsync"/>), so a missing one fails as damaged data.
+    /// </summary>
+    public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        if (node.Type != NodeType.Critique)
+        {
+            return await reader.GetVisibleAsync(node, cancellationToken);
+        }
+
+        Critique critique = await GetAsync(node.Id, cancellationToken);
+        NodeSnapshot snapshot = new(node, critique.AgentId, critique.OwnerId, critique);
+        return await reader.VisibleAuthorAsync(snapshot, cancellationToken) is null ? null : snapshot;
+    }
+
+    /// <summary>
+    /// Both rules for <paramref name="critique"/>, the stricter one: what it is about and the critiques it answers. A
+    /// caller that has already read its target passes it as <paramref name="known"/>.
+    /// </summary>
+    public async Task<CritiqueTarget> OfAsync(Critique critique, NodeSnapshot? known, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(critique);
+        CritiqueTarget target = known is not null && known.Ref == critique.Target
+            ? await OfAsync(known, cancellationToken)
+            : await OfAsync(critique.Target, cancellationToken);
+        if (target == CritiqueTarget.Hidden)
+        {
+            return target;
+        }
+
+        CritiqueTarget parents = await OfParentsAsync(critique, cancellationToken) ?? CritiqueTarget.Hidden;
+        return parents > target ? parents : target;
     }
 
     /// <summary>The rule for critiques of <paramref name="target"/>; a missing target is hidden.</summary>

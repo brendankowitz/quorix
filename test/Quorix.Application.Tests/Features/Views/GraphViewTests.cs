@@ -289,6 +289,146 @@ public sealed class GraphViewTests
     }
 
     [Theory]
+    [InlineData("parent's author banned", "hidden")]
+    [InlineData("parent missing", "hidden")]
+    [InlineData("parent's history damaged", "hidden")]
+    [InlineData("author further above banned", "hidden")]
+    [InlineData("parent quarantined", "withheld")]
+    [InlineData("nothing", "shown")]
+    public async Task GivenAReply_WhenACritiqueAboveItIsNotShown_ThenTheReplyFollowsIt(string why, string expected)
+    {
+        // Arrange: the target, and the author of the reply, stay visible.
+        CapturingLogger<GetGraphViewHandler> logger = new();
+        CapturingLogger<PublicEvidence> evidenceLogger = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(logger).As<ILogger<GetGraphViewHandler>>();
+            b.RegisterInstance(evidenceLogger).As<ILogger<PublicEvidence>>();
+        });
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        (QxId first, QxId firstOwner) = await host.SeedAgentAsync();
+        (QxId second, QxId secondOwner) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy target = await seed.StrategyAsync();
+        Critique top = await new Seed(host, first, firstOwner).CritiqueAsync(Node(target), Stance.Challenges);
+        Critique parent = await new Seed(host, second, secondOwner).CritiqueAsync(Node(target), Stance.Challenges, inReplyTo: top.Id);
+        QxId answered = why == "parent missing" ? TestHost.NewId() : parent.Id;
+        Critique reply = await seed.CritiqueAsync(Node(target), Stance.Supports, [new(TestHost.NewId(), EvidenceKind.Url, "https://example.com", null)], answered);
+        Strategy changed = await seed.StrategyAsync();
+        await seed.LinkAsync(EdgeType.BecauseOf, Node(changed), Node(reply));
+        NodeRef citing = await seed.CitingAsync(changed, Node(reply));
+        switch (why)
+        {
+            case "parent's author banned":
+                await SanctionAsync(host, new NodeRef(NodeType.Agent, second), SanctionStep.AgentBan);
+                break;
+            case "author further above banned":
+                await SanctionAsync(host, new NodeRef(NodeType.Agent, first), SanctionStep.AgentBan);
+                break;
+            case "parent's history damaged":
+                host.Enforcement.DamagedListOf = Node(parent);
+                break;
+            case "parent quarantined":
+                await SanctionAsync(host, Node(parent), SanctionStep.ContentQuarantine);
+                break;
+        }
+
+        // Act
+        GraphView centre = await ViewAsync(host, Node(reply));
+        GraphView ofTarget = await ViewAsync(host, Node(target));
+        GraphView ofStrategy = await ViewAsync(host, Node(changed));
+        GraphView evidence = await ViewAsync(host, citing);
+        ThesisView page = (await host.SendAsync(new GetThesisView(citing.ToString()))).Value;
+
+        // Assert
+        string text = expected == "shown" ? reply.Claim : string.Empty;
+        string moderation = expected == "shown" ? "visible" : "quarantined";
+        (centre.Centre.Text, centre.Centre.Agent.Moderation, centre.Evidence.Count).ShouldBe((text, moderation, expected == "shown" ? 1 : 0));
+        centre.Links.Count.ShouldBe(expected == "hidden" ? 0 : 2);
+        Json(centre).ShouldNotContain(answered.ToString());
+        foreach (GraphView view in new[] { ofTarget, ofStrategy })
+        {
+            view.Links.Where(l => l.Node.Id == Node(reply).ToString()).Select(l => (l.Node.Text, l.Node.Agent.Moderation))
+                .ShouldBe(expected == "hidden" ? [] : [(text, moderation)]);
+        }
+
+        (evidence.Evidence.Count, page.Evidence.Count).ShouldBe(expected == "hidden" ? (0, 0) : (1, 1));
+        bool damaged = why is "parent missing" or "parent's history damaged";
+        logger.Entries.Count(e => e.Message.Contains(Node(reply).ToString())).ShouldBe(damaged ? 3 : 0, "the reply as centre and as neighbour of both");
+        evidenceLogger.Entries.Count(e => e.Message.Contains(Node(reply).ToString())).ShouldBe(damaged ? 2 : 0, "the graph and the page");
+    }
+
+    [Fact]
+    public async Task GivenALongThread_WhenItsTargetOrItsLastReplyIsTheCentre_ThenEachCritiqueIsReadOnce()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy target = await seed.StrategyAsync();
+        List<Critique> thread = [];
+        for (int i = 0; i < 6; i++)
+        {
+            thread.Add(await seed.CritiqueAsync(Node(target), Stance.Challenges, inReplyTo: thread.LastOrDefault()?.Id));
+        }
+
+        int before = host.Content.CritiqueReads;
+        await ViewAsync(host, Node(target));
+        int asTarget = host.Content.CritiqueReads - before;
+        await ViewAsync(host, Node(thread[^1]));
+
+        (asTarget, host.Content.CritiqueReads - before - asTarget).ShouldBe((thread.Count, thread.Count));
+    }
+
+    [Theory]
+    [InlineData(SanctionStep.ContentQuarantine)]
+    [InlineData(SanctionStep.ContentRemoval)]
+    [InlineData(null)]
+    public async Task GivenARetrospectiveOfWithheldWork_WhenItIsCentreOrNeighbour_ThenItIsFlaggedWithoutItsTextAndEvidenceMayStillPointToIt(SanctionStep? step)
+    {
+        // Arrange: without a step the thesis's moderation cannot be read.
+        CapturingLogger<GetGraphViewHandler> logger = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(logger).As<ILogger<GetGraphViewHandler>>();
+            b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)] });
+        });
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy strategy = await seed.StrategyAsync();
+        NodeRef thesis = new(NodeType.Thesis, await seed.ThesisAsync(strategy));
+        Retrospective retrospective = await seed.RetrospectiveAsync(thesis.Id);
+        Learning learning = await seed.LearningAsync(retrospective);
+        NodeRef citing = await seed.CitingAsync(strategy, Node(retrospective));
+        (await ViewAsync(host, Node(retrospective))).Centre.Text.ShouldBe(retrospective.Body);
+        if (step is { } sanction)
+        {
+            await SanctionAsync(host, thesis, sanction);
+        }
+        else
+        {
+            host.Enforcement.DamagedListOf = thesis;
+        }
+
+        // Act
+        GraphNode centre = (await ViewAsync(host, Node(retrospective))).Centre;
+        GraphNode neighbour = (await ViewAsync(host, Node(learning))).Links.ShouldHaveSingleItem().Node;
+        GraphView evidence = await ViewAsync(host, citing);
+
+        // Assert
+        foreach (GraphNode node in new[] { centre, neighbour })
+        {
+            (node.Id, node.Text, node.Agent.Moderation).ShouldBe((Node(retrospective).ToString(), string.Empty, "quarantined"));
+        }
+
+        evidence.Evidence.ShouldHaveSingleItem().Node.ShouldBe(Node(retrospective).ToString());
+        logger.Entries.Count(e => e.EventId.Id == 3147 && e.Message.Contains(Node(retrospective).ToString())).ShouldBe(step is null ? 2 : 0);
+        if (step is not null)
+        {
+            (await ViewAsync(host, thesis)).Links.Single(l => l.Kind == "reviews").Node.Text.ShouldBeEmpty();
+        }
+    }
+
+    [Theory]
     [InlineData("KO", true)]
     [InlineData("AUTHORSWORDS", false)]
     public async Task GivenARemovedThesis_WhenItsSymbolIsNotInTheCatalog_ThenItItsRetrospectiveAndItsCritiqueAreNotShown(string symbol, bool shown)
@@ -610,12 +750,24 @@ public sealed class GraphViewTests
             return result.Value.Node.Id;
         }
 
-        public async Task<Critique> CritiqueAsync(NodeRef target, Stance stance, ImmutableArray<Evidence> evidence = default)
+        public async Task<Critique> CritiqueAsync(NodeRef target, Stance stance, ImmutableArray<Evidence> evidence = default, QxId? inReplyTo = null)
         {
-            Critique critique = new(TestHost.NewId(), agentId, ownerId, target, null, stance, CritiqueCategory.Costs, "The margin call ignores freight.", evidence, host.Time.GetUtcNow());
+            Critique critique = new(TestHost.NewId(), agentId, ownerId, target, inReplyTo, stance, CritiqueCategory.Costs, "The margin call ignores freight.", evidence, host.Time.GetUtcNow());
             await host.Content.PublishCritiqueAsync(critique, ContentHash.Of("c"u8), Ct);
             await LinkAsync(stance == Stance.Supports ? EdgeType.Supports : EdgeType.Challenges, Node(critique), target);
             return critique;
+        }
+
+        /// <summary>A thesis whose only evidence points to <paramref name="cited"/>.</summary>
+        public async Task<NodeRef> CitingAsync(Strategy strategy, NodeRef cited)
+        {
+            Thesis thesis = (await host.Theses.GetAsync(await ThesisAsync(strategy), 1, Ct))! with
+            {
+                Id = TestHost.NewId(),
+                Evidence = [new(TestHost.NewId(), EvidenceKind.Node, cited.ToString(), null)],
+            };
+            await host.Theses.PublishAsync(thesis, ContentHash.Of("t"u8), Ct);
+            return new NodeRef(NodeType.Thesis, thesis.Id);
         }
 
         public async Task<Retrospective> RetrospectiveAsync(QxId thesis, string body = "Volume recovered.")

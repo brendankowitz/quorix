@@ -2,7 +2,6 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Microsoft.Extensions.Logging;
-using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 
@@ -11,11 +10,12 @@ namespace Quorix.Application.Reads;
 /// <summary>
 /// The one rule for the evidence public views list: evidence that points to a Quorix node readers may not see is left
 /// out, without a mark or a count, whether that node is hidden, missing, cannot be read or is not stored on its own (a
-/// claim), or is a critique of such a node, because a critique can name what it is about. A quarantined node is served flagged, so evidence may still point to it. The caller withholds the whole list
-/// while its own item is withheld. Costs the reads of each node cited, at most
+/// claim), or is a critique of such a node or a reply to such a critique, because a critique can name what it is about
+/// and what it answers. A node whose text is withheld, for its own state or for what it is about, is served flagged, so
+/// evidence may still point to it. The caller withholds the whole list while its own item is withheld. Costs the reads of each node cited, at most
 /// <see cref="Quorix.Domain.Content.ContentLimits.MaxEvidencePerObject"/> an item. Scoped; not thread-safe.
 /// </summary>
-public sealed partial class PublicEvidence(NodeReader reader, CritiqueTargets critiqueTargets, ReadVisibility visibility, ILogger<PublicEvidence> logger)
+public sealed partial class PublicEvidence(CritiqueTargets critiqueTargets, ReadVisibility visibility, ILogger<PublicEvidence> logger)
 {
     /// <summary>The evidence readers may see, in its order, with the node it points to when it points to one.</summary>
     public async Task<IReadOnlyList<(Evidence Evidence, NodeRef? Node)>> ShownAsync(IEnumerable<Evidence> cited, CancellationToken cancellationToken)
@@ -42,8 +42,8 @@ public sealed partial class PublicEvidence(NodeReader reader, CritiqueTargets cr
     {
         try
         {
-            if (await reader.GetVisibleAsync(node, cancellationToken) is not { } snapshot
-                || (snapshot.Node is Critique critique && await critiqueTargets.OfAsync(critique.Target, cancellationToken) == CritiqueTarget.Hidden))
+            if (await critiqueTargets.GetVisibleAsync(node, cancellationToken) is not { } snapshot
+                || (snapshot.Node is Critique critique && await critiqueTargets.OfAsync(critique, null, cancellationToken) == CritiqueTarget.Hidden))
             {
                 return false;
             }
