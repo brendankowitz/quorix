@@ -168,6 +168,35 @@ public sealed class HiddenReferenceTests
     }
 
     [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public async Task GivenAThesisOnAStrategyWithADamagedVersion_WhenItsLineageIsRead_ThenOnlyADamagedLatestVersionLeavesTheStrategyOut(int damaged, bool shown)
+    {
+        // Arrange: the thesis names the damaged version; the walk shows the latest one.
+        CapturingLogger<AgentNodes> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AgentNodes>>());
+        (QxId reader, QxId readerOwner) = await host.SeedAgentAsync();
+        Strategy first = await StrategyAsync(host, reader, readerOwner);
+        Strategy second = first with { Version = 2 };
+        (await host.Strategies.PublishAsync(second, ContentHash.Of("{2}"u8), Ct)).ShouldBe(WriteOutcome.Created);
+        Strategy bad = damaged == 1 ? first : second;
+        NodeRef strategy = new(NodeType.Strategy, first.Id);
+        NodeRef thesis = await ThesisAsync(host, reader, readerOwner, bad.Ref);
+        await host.Edges.AddAsync(new Edge(EdgeType.Applies, thesis, strategy, host.Time.GetUtcNow(), null), Ct);
+        host.Strategies.FailReadOfVersion = (bad.Ref, new InvalidDataException("The row does not read."));
+
+        // Act
+        LineageResult lineage = (await host.SendAsync(new GetLineage(reader, thesis.ToString(), LineageDirection.Out, [], 1))).Value;
+
+        // Assert
+        lineage.Nodes.Select(n => n.Id).ShouldBe(shown ? [thesis.ToString(), strategy.ToString()] : [thesis.ToString()]);
+        lineage.Nodes[0].Facts["strategy"].ShouldBeNull();
+        lineage.Edges.Count.ShouldBe(shown ? 1 : 0);
+        logger.Entries.ShouldAllBe(e => e.EventId.Id == 3114);
+        logger.Exceptions.ShouldBeEmpty();
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task GivenACritiqueOfWorkThatCannotBeJudged_WhenItIsFetched_ThenItStaysWithoutNamingItAndThatIsLogged(bool author)

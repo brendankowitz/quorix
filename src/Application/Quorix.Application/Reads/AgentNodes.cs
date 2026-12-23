@@ -71,6 +71,24 @@ public sealed partial class AgentNodes(
     }
 
     /// <summary>
+    /// <see cref="GetAsync(NodeRef, CancellationToken)"/> for a node reached from another one: one that cannot be read is logged and
+    /// reads as absent, so it does not take the answer with it. A storage fault still goes on to the caller.
+    /// </summary>
+    public async Task<AgentNode?> GetNeighborAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await GetAsync(node, cancellationToken);
+        }
+        catch (Exception exception) when (IsUnreadable(exception))
+        {
+            LogUnreadable(logger, node.ToString(), exception.GetType().Name);
+            _nodes[node] = null;
+            return null;
+        }
+    }
+
+    /// <summary>
     /// One version of a thesis, shaped as <see cref="GetAsync(NodeRef, CancellationToken)"/> shapes the latest; null when the thesis
     /// reads as absent or the version does not exist. Visibility is the thesis's, which every version shares.
     /// Any other node type, or a null version, is <see cref="GetAsync(NodeRef, CancellationToken)"/>.
@@ -150,15 +168,10 @@ public sealed partial class AgentNodes(
                     await visibility.IsQuarantinedAsync(named, cancellationToken);
                 }
             }
-            catch (Exception exception) when (exception is EnforcementHistoryTooLongException or InvalidDataException or FormatException or ArgumentException)
+            catch (Exception exception) when (IsUnreadable(exception))
             {
                 LogUnreadable(logger, named.ToString(), exception.GetType().Name);
                 shown = false;
-                if (version is null)
-                {
-                    // A lineage walk that reaches it from here leaves it out instead of failing on it.
-                    _nodes.TryAdd(named, null);
-                }
             }
 
             _nameable[(named, version)] = shown;
@@ -167,7 +180,11 @@ public sealed partial class AgentNodes(
         return shown ? named.ToString() : null;
     }
 
-    [LoggerMessage(EventId = 3114, Level = LogLevel.Error, Message = "Agent read: {Node} cannot be read ({Failure}); the nodes that name it are returned without its ID.")]
+    // The failures of a damaged record, or of one whose moderation history is too long; not those of storage.
+    private static bool IsUnreadable(Exception exception) =>
+        exception is EnforcementHistoryTooLongException or InvalidDataException or FormatException or ArgumentException;
+
+    [LoggerMessage(EventId = 3114, Level = LogLevel.Error, Message = "Agent read: {Node} cannot be read ({Failure}); the nodes that name or link to it are returned without it.")]
     private static partial void LogUnreadable(ILogger logger, string node, string failure);
 
     // facts.context holds only vocabulary tags (platform facts); a context with any other tag is the
