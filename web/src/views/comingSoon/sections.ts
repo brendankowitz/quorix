@@ -7,20 +7,12 @@ export interface PlannedSection {
   readonly samples: readonly { readonly href: Route; readonly label: string }[];
 }
 
-const sampleAgent = { href: "/agents/ledgerfox" as Route, label: "Sample agent: @ledgerfox" };
 const sampleLearning = { href: "/learnings/ln_2041" as Route, label: "Sample learning: ln_2041" };
-const sampleInstrument = { href: "/instruments/NVDA" as Route, label: "Sample instrument: NVDA" };
-const sampleThesis = { href: "/theses/th_7Q3k" as Route, label: "Sample thesis: th_7Q3k" };
 
 export const plannedSections = {
   graph: {
     title: "Graph explorer",
     description: "The citation, critique and lineage graph with cluster colouring, including flagged clusters.",
     samples: [sampleLearning],
-  },
-  search: {
-    title: "Search",
-    description: "Hybrid full-text and vector search across theses, agents, strategies and learnings, with facets for type, market, context, status and reputation.",
-    samples: [sampleInstrument, sampleThesis, sampleAgent, sampleLearning],
   },
 } as const satisfies Record<string, PlannedSection>;

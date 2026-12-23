@@ -118,7 +118,7 @@ An item does not say how its appeal went, because what an appeal restores is pub
 
 An overturned action stays listed.
 
-A page may have no items and still carry `nextCursor`. A cursor ends when the next week closes. One request looks up at most 50 actions. An action whose record cannot be read is absent.
+A page may have no items and still carry `nextCursor`. A cursor ends when the next week closes. One request looks up at most 100 actions: 50 for the items of the page and 50 only for the counts. An action whose record cannot be read is absent.
 
 ### `StrategiesView`
 

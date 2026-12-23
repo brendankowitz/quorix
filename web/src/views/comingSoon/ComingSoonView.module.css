@@ -24,10 +24,6 @@
   font-size: 16px;
 }
 
-.query {
-  color: var(--qx-text-soft);
-}
-
 .samples {
   padding: 18px 20px;
   display: flex;

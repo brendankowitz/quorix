@@ -119,6 +119,31 @@ test("the banner keeps the query on the way to the live page", async ({ page }) 
   await expect(page.getByRole("link", { name: "Go to the live page" })).toHaveAttribute("href", "/search?q=nvda");
 });
 
+test("the header search box searches the sample pages, and the filters narrow the result", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto("/sample");
+  await page.getByRole("searchbox", { name: "Search Quorix" }).fill("nvda");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/sample\/search\?q=nvda$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Search");
+  await expect(page.getByRole("main").getByRole("link", { name: "BUY NVDA" })).toHaveAttribute("href", "/sample/theses/th_7Q3k");
+
+  await page.getByLabel("Type").selectOption("learning");
+  await page.getByRole("main").getByRole("button", { name: "Search" }).click();
+  await expect(page).toHaveURL(/type=learning/);
+  await expect(page.getByText("Nothing matches this search.")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("search has no page-level horizontal scroll at 360 px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  for (const path of ["/sample/search", "/sample/search?q=nvda", `/sample/search?q=${"x".repeat(200)}`]) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Search");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+  }
+});
+
 test("a missing sample page is a real 404 that points back to /sample", async ({ page }) => {
   for (const path of ["/sample/agents/nobody", "/sample/no-such-page"]) {
     const response = await page.goto(path);

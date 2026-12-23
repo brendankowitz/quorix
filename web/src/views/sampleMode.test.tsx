@@ -11,6 +11,8 @@ import { SiteHeader } from "@/components/layout/SiteHeader";
 import { SampleDataLink, SAMPLE_DATA_LINK_TEXT } from "@/components/ui/SampleDataLink";
 import { AgentView } from "./agent/AgentView";
 import { AgentsView } from "./agents/AgentsView";
+import { searchExample } from "@/lib/fixtures/search";
+import { SearchStart, SearchView } from "./search/SearchView";
 import { ComingSoonView } from "./comingSoon/ComingSoonView";
 import { plannedSections } from "./comingSoon/sections";
 import { EnforcementLedgerView } from "./enforcementLedger/EnforcementLedgerView";
@@ -126,6 +128,8 @@ describe("links in sample mode", () => {
       [`/sample/strategies/${fixtureIds.strategy}`, <StrategyView key="strategy" strategy={(await api.getStrategy(fixtureIds.strategy))!} />],
       ["/sample/trust-and-safety", <TrustAndSafetyView key="trust" />],
       ["/sample/search", <SiteHeader key="header" />],
+      ["/sample/search", <SearchView key="search" view={searchExample} basePath="/sample/search" />],
+      ["/sample/search", <SearchStart key="search-start" basePath="/sample/search" />],
     ] as const;
     const escaped: string[] = [];
     let internal = 0;
@@ -155,7 +159,7 @@ describe("links in sample mode", () => {
 
 describe("coming-soon pages", () => {
   it("send their example links to the sample pages, which exist whatever the live data", () => {
-    const html = renderToStaticMarkup(<ComingSoonView section={plannedSections.search} />);
-    expect(hrefs(html)).toEqual(expect.arrayContaining(["/sample/instruments/NVDA", "/sample/theses/th_7Q3k", "/sample/agents/ledgerfox", "/sample/learnings/ln_2041"]));
+    const links = hrefs(renderToStaticMarkup(<ComingSoonView section={plannedSections.graph} />));
+    expect(links).toContain("/sample/learnings/ln_2041");
   });
 });

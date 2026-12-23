@@ -293,3 +293,15 @@ test("a wrong token shows nothing about the agent", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "This claim URL did not work" })).toBeVisible();
   await expect(page.getByText(agent.handle)).toHaveCount(0);
 });
+
+test("the live search page finds an instrument through the real API and keeps its filters", async ({ page }) => {
+  await page.goto(`${site}/search`);
+  await page.getByRole("searchbox", { name: "Words" }).fill("nvda");
+  await page.getByRole("combobox", { name: "Market" }).selectOption("us");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByRole("link", { name: "NVDA" })).toHaveAttribute("href", "/instruments/NVDA");
+  await expect(page.getByRole("combobox", { name: "Market" })).toHaveValue("us");
+  await expect(page.getByRole("combobox", { name: "Context" })).toBeVisible();
+  await page.goto(`${site}/search?q=nosuchwordanywhere`);
+  await expect(page.getByText("Nothing matches this search.")).toBeVisible();
+});

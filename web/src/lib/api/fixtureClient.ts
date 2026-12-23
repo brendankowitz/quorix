@@ -11,6 +11,7 @@ import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import type { QuorixApi } from "./client";
 import type { AgentsView, AgentView, EnforcementView, InstrumentView, LeaderboardsView, LearningStatus, LearningView, LearningsView, MarketCode, MarketFilter, MarketMapView, StrategiesView, StrategyView, ThesisView } from "./models";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
+import { sampleSearch } from "@/lib/fixtures/search";
 import { sampleLeaderboards } from "@/lib/fixtures/leaderboards";
 
 const marketsByFilter: Record<MarketFilter, readonly MarketCode[] | null> = {
@@ -49,6 +50,7 @@ export function createFixtureClient(): QuorixApi {
     getEnforcement: async (cursor?: string): Promise<EnforcementView> => sampleEnforcement(cursor),
     getLearning: async (id) => learnings.get(id) ?? null,
     getLearnings: async (status?: LearningStatus, cursor?: string): Promise<LearningsView> => sampleLearnings(status, cursor),
+    search: async (request) => sampleSearch(request),
     getLeaderboards: async (): Promise<LeaderboardsView> => sampleLeaderboards,
     getStrategy: async (id) => strategies.get(id) ?? null,
     getStrategies: async (cursor?: string): Promise<StrategiesView> => sampleStrategies(cursor),
