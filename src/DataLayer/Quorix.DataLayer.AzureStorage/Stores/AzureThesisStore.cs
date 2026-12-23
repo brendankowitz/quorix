@@ -67,7 +67,19 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         return outcome;
     }
 
-    public async Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
+    public Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken) =>
+        ReadAsync(thesisId, version, (partitionKey, versionRow) => _tables.Theses.QueryPrefixAsync(partitionKey, versionRow, cancellationToken), cancellationToken);
+
+    // A version has a few dozen rows at most (its claims, their verdicts and checks), which is one page. Only the pages are
+    // limited: a limit on rows would return a thesis without some of its claims.
+    public Task<Thesis?> GetLatestBoundedAsync(QxId thesisId, CancellationToken cancellationToken) =>
+        ReadAsync(
+            thesisId,
+            null,
+            (partitionKey, versionRow) => _tables.Theses.TakeRangeAsync(partitionKey, versionRow, StorageKeys.PrefixEnd(versionRow), int.MaxValue, cancellationToken, TablePaging.SearchPages),
+            cancellationToken);
+
+    private async Task<Thesis?> ReadAsync(QxId thesisId, int? version, Func<string, string, Task<List<TableEntity>>> readRows, CancellationToken cancellationToken)
     {
         string partitionKey = StorageKeys.ObjectPartition(thesisId);
         if (version is null)
@@ -82,10 +94,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         }
 
         string versionRow = StorageKeys.VersionRow(version.Value);
-
-        // A version has a few dozen rows at most (its claims, their verdicts and checks). The pages are bounded because an
-        // anonymous search loads theses; one that needs more fails as a storage fault, never as a thesis without its claims.
-        List<TableEntity> rows = await _tables.Theses.TakeRangeAsync(partitionKey, versionRow, StorageKeys.PrefixEnd(versionRow), 1_000, cancellationToken, TablePaging.SearchPages);
+        List<TableEntity> rows = await readRows(partitionKey, versionRow);
         TableEntity? row = rows.Find(r => r.RowKey == versionRow);
         if (row is null)
         {
