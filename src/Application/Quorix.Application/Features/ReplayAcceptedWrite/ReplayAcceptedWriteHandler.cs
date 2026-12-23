@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Learnings;
 using Quorix.Application.Results;
+using Quorix.Application.Search;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -17,7 +18,7 @@ namespace Quorix.Application.Features.ReplayAcceptedWrite;
 /// <summary>
 /// Loads the node from its home partition, checks its canonical hash against the message, then re-runs
 /// the idempotent storage publish (which repairs listings and markers written after the home row), the
-/// projections, quarantine and log append. A hash mismatch on a fresh-ID node is a data-integrity
+/// projections, quarantine and log append, and last the search index. A hash mismatch on a fresh-ID node is a data-integrity
 /// failure; on a versioned node it is a lost version race and the message is discarded.
 /// </summary>
 /// <remarks>
@@ -29,6 +30,8 @@ namespace Quorix.Application.Features.ReplayAcceptedWrite;
 /// acceptance, so a write that has not landed by then never will.
 /// A thesis's projection ends by reconciling its instrument listing with its author's standing
 /// (<see cref="Visibility.ListingReconciler"/>), which covers a thesis listed after a ban's walk had passed it.
+/// The search index comes last, and only for the queue's copy of the message, so nothing about search can delay or fail
+/// a publish: when it fails, everything before it is already stored and the redelivered message finds it so.
 /// </remarks>
 public sealed partial class ReplayAcceptedWriteHandler(
     IThesisStore theses,
@@ -41,6 +44,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
     IAcceptedQueue queue,
     EnforcementService enforcement,
     IContentQuarantineStore quarantines,
+    SearchIndexer search,
     TimeProvider timeProvider,
     ILogger<ReplayAcceptedWriteHandler> logger) : IRequestHandler<ReplayAcceptedWrite, QxResult<ReplayOutcome>>
 {
@@ -123,6 +127,12 @@ public sealed partial class ReplayAcceptedWriteHandler(
 
         await node.Project(cancellationToken);
         await log.AppendAsync(message.Node, message.Version, message.Hash, message.AcceptedAt, cancellationToken);
+        if (request.Requeue && SearchIndexer.Indexes(message.Node.Type) && !await search.IndexAsync(message.Node, cancellationToken))
+        {
+            // This version is stored and the item's latest is not: leave the message, so that a repair is followed by indexing.
+            return QxResult.Failure<ReplayOutcome>(QxError.DataIntegrity($"The latest version of {message.Node} is not stored, so it cannot be indexed; operators must investigate."));
+        }
+
         return QxResult.Success(ReplayOutcome.Completed);
     }
 

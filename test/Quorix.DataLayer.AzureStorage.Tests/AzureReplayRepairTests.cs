@@ -11,7 +11,9 @@ using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Learnings;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
+using Quorix.Application.Search;
 using Quorix.Application.Standing;
 using Quorix.Application.Visibility;
 using Quorix.Application.Writes;
@@ -169,6 +171,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Accepted,
             enforcement,
             storage.ContentQuarantines,
+            new SearchIndexer(storage.Theses, storage.Strategies, storage.Learnings, storage.SearchWords, new InstrumentDirectory(new MarketCatalog())),
             clock,
             NullLogger<ReplayAcceptedWriteHandler>.Instance);
         return handler.HandleAsync(new ReplayAcceptedWrite(message), Ct);
