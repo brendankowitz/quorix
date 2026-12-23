@@ -380,6 +380,25 @@ public sealed class EnforcementListViewTests
     }
 
     [Fact]
+    public async Task GivenADamagedRowThatArrivedAfterItsWeek_WhenAppealsAreCounted_ThenTheCountChangesOnlyOnceThatWeekHasClosed()
+    {
+        using TestHost host = new();
+        await SuspendAsync(host, 3);
+        NextWeek(host);
+        EnforcementView before = await ReadAsync(host);
+
+        host.EnforcementList.DamagedAction = (await PlaceAsync(host, SanctionStep.Suspension, minute: 0, week: FirstWeek)).Id;
+        EnforcementView waiting = await ReadAsync(host);
+        NextWeek(host);
+        EnforcementView closed = await ReadAsync(host);
+
+        before.Appeals.ShouldBe([Tally(FirstWeek, "suspension", none: 3)]);
+        JsonSerializer.Serialize(waiting).ShouldBe(JsonSerializer.Serialize(before));
+        closed.Items.ShouldBe(before.Items);
+        closed.Appeals.ShouldBe([new EnforcementAppeals(FirstWeek, "suspension", null)]);
+    }
+
+    [Fact]
     public async Task GivenSeveralWeeksAndSteps_WhenTheLedgerIsRead_ThenEachWithDetailsOnThePageHasOneTally()
     {
         // Arrange: a week with two such steps and one that is withheld, and a week that is wholly on the next page.
