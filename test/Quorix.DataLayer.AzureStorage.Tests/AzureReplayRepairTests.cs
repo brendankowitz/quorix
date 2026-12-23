@@ -214,13 +214,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             DateTimeOffset start = thisWeek.AddDays(-2);
             for (int i = 0; i <= GetEnforcementViewHandler.MinOwners; i++)
             {
-                EnforcementAction action = Samples.Enforcement(new NodeRef(NodeType.Agent, Samples.NewId())) with { Step = SanctionStep.Suspension, StartsAt = start, EndsAt = start.AddDays(3) };
-                await enforcement.AppendAsync(action, Ct);
-                TableEntity recorded = await tables.Enforcement.GetEntityAsync<TableEntity>(StorageKeys.NodePartition(action.Subject), StorageKeys.EnforcementRow(action.Id), cancellationToken: Ct);
-                recorded["lt"] = start.UtcTicks;
-                await tables.Enforcement.UpdateEntityAsync(recorded, recorded.ETag, TableUpdateMode.Replace, Ct);
-
-                EnforcementListEntry entry = new(QxId.Create(start, 1, i), 0, action.Id, action.Subject, action.Step, Samples.NewId(), start);
+                EnforcementListEntry entry = await RecordAsync(tables, start, i);
                 if (i < GetEnforcementViewHandler.MinOwners)
                 {
                     await list.TryAddAsync(entry, Ct);
@@ -240,26 +234,76 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             }
 
             // Act
-            EnforcementView now = await ReadAsync(thisWeek.AddDays(6));
-            EnforcementView later = await ReadAsync(thisWeek.AddDays(7) + GetEnforcementViewHandler.SettleTime);
+            EnforcementView now = await ReadAsync(list, enforcement, thisWeek.AddDays(6));
+            EnforcementView later = await ReadAsync(list, enforcement, thisWeek.AddDays(7) + GetEnforcementViewHandler.SettleTime);
 
             // Assert
             now.Items.Select(i => (i.Withheld, i.Step)).ShouldBe(Enumerable.Repeat<(bool, string?)>((false, "suspension"), 3));
             later.Items.Select(i => (i.Withheld, i.Step)).ShouldBe([(true, null), .. now.Items.Select(i => (i.Withheld, i.Step))], ignoreOrder: true);
             now.Appeals.ShouldHaveSingleItem().Counts.ShouldBe(new EnforcementAppealCounts(3, 0, 0, 0, 0));
             later.Appeals.ShouldBe(now.Appeals);
-
-            async Task<EnforcementView> ReadAsync(DateTimeOffset at)
-            {
-                CursorProtector cursors = new(RandomNumberGenerator.GetBytes(CursorProtector.KeyLength), RandomNumberGenerator.GetBytes(CursorProtector.KeyLength));
-                return (await new GetEnforcementViewHandler(list, enforcement, cursors, new FakeTimeProvider(at), NullLogger<GetEnforcementViewHandler>.Instance)
-                    .HandleAsync(new GetEnforcementView(null), Ct)).Value;
-            }
         }
         finally
         {
             await Task.WhenAll(used.Select(t => t.DeleteAsync(CancellationToken.None)));
         }
+    }
+
+    [Fact]
+    public async Task GivenARowDamagedThisWeek_WhenTheLedgerIsRead_ThenTheCountOfItsWeekIsNotAvailable()
+    {
+        // Arrange: four actions listed last week. The damage to one row moves the time that storage reports for it to now.
+        StorageTables tables = new(fixture.Clients.Tables, "L" + Samples.Unique(10));
+        TableClient[] used = [tables.Enforcement, tables.EnforcementList];
+        await Task.WhenAll(used.Select(t => t.CreateIfNotExistsAsync(Ct)));
+        try
+        {
+            AzureEnforcementStore enforcement = new(tables);
+            AzureEnforcementListStore list = new(tables);
+            DateTimeOffset thisWeek = EnforcementListOrder.WeekOf(DateTimeOffset.UtcNow);
+            EnforcementListEntry last = null!;
+            for (int i = 0; i <= GetEnforcementViewHandler.MinOwners; i++)
+            {
+                last = await RecordAsync(tables, thisWeek.AddDays(-2), i);
+                await list.TryAddAsync(last, Ct);
+            }
+
+            EnforcementView before = await ReadAsync(list, enforcement, thisWeek.AddDays(6));
+            TableEntity row = await tables.EnforcementList.GetEntityAsync<TableEntity>(AzureEnforcementListStore.Partition, OrderKeys.EnforcementList(last.ListingId, last.Tiebreak), cancellationToken: Ct);
+            row["st"] = "damaged";
+            row.Remove("la"); // Only this test's own time for the row; no row of the application has one.
+            await tables.EnforcementList.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, Ct);
+
+            // Act
+            EnforcementView after = await ReadAsync(list, enforcement, thisWeek.AddDays(6));
+
+            // Assert
+            before.Appeals.ShouldHaveSingleItem().Counts.ShouldBe(new EnforcementAppealCounts(4, 0, 0, 0, 0));
+            after.Items.ShouldBe(before.Items.Skip(1));
+            after.Appeals.ShouldHaveSingleItem().Counts.ShouldBeNull();
+        }
+        finally
+        {
+            await Task.WhenAll(used.Select(t => t.DeleteAsync(CancellationToken.None)));
+        }
+    }
+
+    /// <summary>Records a suspension that started, and was recorded, at <paramref name="start"/>; returns its row for the listing.</summary>
+    private static async Task<EnforcementListEntry> RecordAsync(StorageTables tables, DateTimeOffset start, int number)
+    {
+        EnforcementAction action = Samples.Enforcement(new NodeRef(NodeType.Agent, Samples.NewId())) with { Step = SanctionStep.Suspension, StartsAt = start, EndsAt = start.AddDays(3) };
+        await new AzureEnforcementStore(tables).AppendAsync(action, Ct);
+        TableEntity recorded = await tables.Enforcement.GetEntityAsync<TableEntity>(StorageKeys.NodePartition(action.Subject), StorageKeys.EnforcementRow(action.Id), cancellationToken: Ct);
+        recorded["lt"] = start.UtcTicks;
+        await tables.Enforcement.UpdateEntityAsync(recorded, recorded.ETag, TableUpdateMode.Replace, Ct);
+        return new EnforcementListEntry(QxId.Create(start, 1, number), 0, action.Id, action.Subject, action.Step, Samples.NewId(), start);
+    }
+
+    private static async Task<EnforcementView> ReadAsync(AzureEnforcementListStore list, AzureEnforcementStore enforcement, DateTimeOffset at)
+    {
+        CursorProtector cursors = new(RandomNumberGenerator.GetBytes(CursorProtector.KeyLength), RandomNumberGenerator.GetBytes(CursorProtector.KeyLength));
+        return (await new GetEnforcementViewHandler(list, enforcement, cursors, new FakeTimeProvider(at), NullLogger<GetEnforcementViewHandler>.Instance)
+            .HandleAsync(new GetEnforcementView(null), Ct)).Value;
     }
 
     [Fact]

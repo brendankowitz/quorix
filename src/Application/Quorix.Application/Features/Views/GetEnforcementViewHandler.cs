@@ -524,7 +524,7 @@ public sealed partial class GetEnforcementViewHandler(
         }
 
         // The week's first rows, without the ones listed after it, which count for nothing, and whether they are all of them: a
-        // damaged row may be of any step, and its time may be that of the damage.
+        // damaged row may be of any step.
         private async Task<(IReadOnlyList<EnforcementListEntry> Rows, bool Complete)> WeekAsync(DateTimeOffset week)
         {
             if (_weeks.TryGetValue(week, out (IReadOnlyList<EnforcementListEntry> Rows, bool Complete) known))
@@ -545,8 +545,8 @@ public sealed partial class GetEnforcementViewHandler(
                     {
                         ReportUnreadable(row);
 
-                        // One that arrived this week waits like any other row. When its time is unknown too, the count is not whole.
-                        damaged |= row.ListedAt is not { } listedAt || listedAt < thisWeek;
+                        // Its time may be that of the damage, so it cannot be told from a row that counted before.
+                        damaged = true;
                     }
                     else if (IsListedInItsWeek(row.Entry))
                     {

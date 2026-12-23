@@ -17,7 +17,7 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
     [InlineData("la", "damaged")]
     [InlineData("la", -1L)]
     [InlineData("la", long.MaxValue)]
-    public async Task GivenADamagedRow_WhenThePageIsListed_ThenItComesBackInPlaceWithItsTimeAndWithoutAnEntry(string property, object value)
+    public async Task GivenADamagedRow_WhenThePageIsListed_ThenItComesBackInPlaceWithoutAnEntry(string property, object value)
     {
         // Arrange: tables of its own, so the damaged row is in no other test's listing.
         StorageTables tables = new(fixture.Clients.Tables, "E" + Samples.Unique(10));
@@ -42,9 +42,7 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
 
             // Assert
-            DateTimeOffset? stored = (await tables.EnforcementList.GetEntityAsync<TableEntity>(AzureEnforcementListStore.Partition, page.Items[0].Row, cancellationToken: Ct)).Value.Timestamp;
-            page.Items.Select(r => (r.Place?.ListingId, r.Entry, r.ListedAt)).ShouldBe(
-                [(damaged.ListingId, null, property == "la" ? stored : damaged.ListedAt), (sound.ListingId, sound, sound.ListedAt)]);
+            page.Items.Select(r => (r.Place?.ListingId, r.Entry)).ShouldBe([(damaged.ListingId, null), (sound.ListingId, sound)]);
         }
         finally
         {
@@ -112,8 +110,7 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
 
             // Assert
-            DateTimeOffset? added = (await tables.EnforcementList.GetEntityAsync<TableEntity>(stored.PartitionKey, key, cancellationToken: Ct)).Value.Timestamp;
-            page.Items.ShouldBe([new(key, null, null, added), new(stored.RowKey, new EnforcementListPlace(sound.ListingId, sound.Tiebreak), sound, sound.ListedAt)], ignoreOrder: true);
+            page.Items.ShouldBe([new(key, null, null), new(stored.RowKey, new EnforcementListPlace(sound.ListingId, sound.Tiebreak), sound)], ignoreOrder: true);
         }
         finally
         {

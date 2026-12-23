@@ -554,7 +554,7 @@ public sealed class EnforcementListViewTests
     }
 
     [Fact]
-    public async Task GivenADamagedRowThatArrivedAfterItsWeek_WhenAppealsAreCounted_ThenTheCountChangesOnlyOnceThatWeekHasClosed()
+    public async Task GivenADamagedRowThatArrivedAfterItsWeek_WhenAppealsAreCounted_ThenTheCountIsNotAvailable()
     {
         using TestHost host = new();
         await SuspendAsync(host, 3);
@@ -562,14 +562,15 @@ public sealed class EnforcementListViewTests
         EnforcementView before = await ReadAsync(host);
 
         host.EnforcementList.DamagedAction = (await PlaceAsync(host, SanctionStep.Suspension, minute: 0, week: FirstWeek)).Id;
-        EnforcementView waiting = await ReadAsync(host);
+        EnforcementView damaged = await ReadAsync(host);
         NextWeek(host);
         EnforcementView closed = await ReadAsync(host);
 
         before.Appeals.ShouldBe([Tally(FirstWeek, "suspension", none: 3)]);
-        JsonSerializer.Serialize(waiting).ShouldBe(JsonSerializer.Serialize(before));
+        damaged.Items.ShouldBe(before.Items);
+        damaged.Appeals.ShouldBe([new EnforcementAppeals(FirstWeek, "suspension", null)]);
+        JsonSerializer.Serialize(closed.Appeals).ShouldBe(JsonSerializer.Serialize(damaged.Appeals));
         closed.Items.ShouldBe(before.Items);
-        closed.Appeals.ShouldBe([new EnforcementAppeals(FirstWeek, "suspension", null)]);
     }
 
     [Fact]
@@ -715,7 +716,6 @@ public sealed class EnforcementListViewTests
     [InlineData("none")]
     [InlineData("edited")]
     [InlineData("damaged")]
-    [InlineData("damaged, no time")]
     [InlineData("deleted")]
     [InlineData("orphan")]
     public async Task GivenRowsWithheldForJoiningLate_WhenTheFirstRowOfTheirWeekChangesInStorage_ThenTheyStayWithheld(string change)
@@ -737,9 +737,8 @@ public sealed class EnforcementListViewTests
             ? row
             : change switch
             {
-                "edited" => row with { Entry = entry with { ListedAt = edited }, ListedAt = edited },
-                "damaged" => row with { Entry = null, ListedAt = edited },
-                "damaged, no time" => row with { Entry = null, ListedAt = null },
+                "edited" => row with { Entry = entry with { ListedAt = edited } },
+                "damaged" => row with { Entry = null },
                 "deleted" => null,
                 _ => row,
             };
@@ -763,13 +762,12 @@ public sealed class EnforcementListViewTests
         using TestHost host = new();
         await PlaceAsync(host, SanctionStep.Suspension, minute: 0);
         await PlaceAsync(host, SanctionStep.Suspension, minute: 1);
-        DateTimeOffset inWeek = host.Time.GetUtcNow();
         NextWeek(host);
         EnforcementAction late = await PlaceAsync(host, SanctionStep.Suspension, minute: 2, week: FirstWeek, inTime: true);
         NextWeek(host);
 
         // Act
-        host.EnforcementList.Edit = row => row.Entry?.ActionId == late.Id ? row with { Entry = null, ListedAt = inWeek } : row;
+        host.EnforcementList.Edit = row => row.Entry?.ActionId == late.Id ? row with { Entry = null } : row;
 
         // Assert
         EnforcementView view = await ReadAsync(host);
@@ -788,7 +786,7 @@ public sealed class EnforcementListViewTests
         NextWeek(host);
         EnforcementView before = await ReadAsync(host);
         DateTimeOffset now = host.Time.GetUtcNow();
-        host.EnforcementList.Edit = row => row.Entry is { } entry && entry.ActionId == edited.Id ? row with { Entry = entry with { ListedAt = now }, ListedAt = now } : row;
+        host.EnforcementList.Edit = row => row.Entry is { } entry && entry.ActionId == edited.Id ? row with { Entry = entry with { ListedAt = now } } : row;
         NextWeek(host);
 
         EnforcementView after = await ReadAsync(host);
