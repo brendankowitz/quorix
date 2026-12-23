@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Configuration;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
@@ -15,14 +16,16 @@ namespace Quorix.Application.Attestations;
 /// decided claim takes no more, and each attester's accuracy. Every method is safe to repeat; the visibility walk, the
 /// resolution job and the aggregates rebuild call them.
 /// </summary>
-public sealed class AttestationLedger(
+public sealed partial class AttestationLedger(
     IAttestationStore attestations,
     IAttestationAccuracyStore accuracy,
     IThesisStore theses,
     IVisibilityOutbox outbox,
+    IVisibilityQueue queue,
     StandingReader standing,
     AttestationOptions options,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    ILogger<AttestationLedger> logger)
 {
     private const int MaxRounds = 3;
 
@@ -50,15 +53,24 @@ public sealed class AttestationLedger(
     }
 
     /// <summary>
-    /// Closes the claim of an official verdict to new reports and, when it has any, marks a walk that scores them
-    /// (<see cref="ScoreAsync"/>). A report stored before the close is scored by that walk, and one after it is refused.
+    /// Closes the claim of an official verdict to new reports and, when it has any, marks and queues a walk that scores
+    /// them (<see cref="ScoreAsync"/>). A report stored before the close is scored by that walk, and one after it is
+    /// refused. The mark is what is owed: a walk that could not be queued is logged and left to the outbox sweep.
     /// </summary>
     public async Task CloseAsync(ClaimResolution verdict, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(verdict);
         if (IsOfficial(verdict) && await attestations.CloseAsync(verdict.ClaimId, cancellationToken))
         {
-            await outbox.MarkAsync(new NodeRef(NodeType.Claim, verdict.ClaimId), null, true, timeProvider.GetUtcNow(), cancellationToken);
+            VisibilityMark mark = await outbox.MarkAsync(new NodeRef(NodeType.Claim, verdict.ClaimId), null, true, timeProvider.GetUtcNow(), cancellationToken);
+            try
+            {
+                await queue.EnqueueAsync(new VisibilityWork(mark, true, null), null, cancellationToken);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                LogScoringNotQueued(logger, verdict.ClaimId, exception);
+            }
         }
     }
 
@@ -71,7 +83,8 @@ public sealed class AttestationLedger(
         Page<AttestationRecord> page = await attestations.ListAsync(claimId, limit, continuationToken, cancellationToken);
         if (page.Items.Count == 0)
         {
-            return (0, null);
+            // A page can be empty with more behind it.
+            return (0, page.ContinuationToken);
         }
 
         VersionRef thesis = page.Items[0].First.Thesis;
@@ -144,4 +157,7 @@ public sealed class AttestationLedger(
             await accuracy.ApplyAsync(record.First.AgentId, claim.Id, right, cancellationToken);
         }
     }
+
+    [LoggerMessage(EventId = 3091, Level = LogLevel.Warning, Message = "Claim {ClaimId} is closed to attestations, but the walk that scores them could not be queued; the outbox sweep queues it again.")]
+    private static partial void LogScoringNotQueued(ILogger logger, QxId claimId, Exception exception);
 }

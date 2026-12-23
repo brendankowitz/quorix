@@ -10,6 +10,8 @@ namespace Quorix.Application.Tests.Fakes;
 /// <summary>An attestation store that runs a hook once around the write of a first report or before a close, to place a race or a crash there.</summary>
 internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttestationStore
 {
+    private const string EmptyPageToken = "after-the-empty-page";
+
     /// <summary>Runs once just before the next first report is stored.</summary>
     public Func<Task>? BeforeNextAdd { get; set; }
 
@@ -27,6 +29,9 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
 
     /// <summary>Loses the row that lists the next claim under its agent.</summary>
     public bool LoseNextListing { get; set; }
+
+    /// <summary>A claim whose histories list starts with an empty page that carries a token, as a store may answer.</summary>
+    public QxId? EmptyFirstPageOf { get; set; }
 
     /// <summary>A claim whose counts cannot be corrected, as when other writes to it kept winning.</summary>
     public QxId? NeverRecounted { get; set; }
@@ -103,7 +108,9 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     public Task<AttestationRecord?> GetAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken) => inner.GetAsync(claimId, agentId, cancellationToken);
 
     public Task<Page<AttestationRecord>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        inner.ListAsync(claimId, limit, continuationToken, cancellationToken);
+        claimId == EmptyFirstPageOf && continuationToken is null
+            ? Task.FromResult(new Page<AttestationRecord>([], EmptyPageToken))
+            : inner.ListAsync(claimId, limit, continuationToken == EmptyPageToken ? null : continuationToken, cancellationToken);
 
     public Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         inner.ListByAgentAsync(agentId, limit, continuationToken, cancellationToken);

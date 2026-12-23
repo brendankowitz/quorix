@@ -3,6 +3,7 @@
 
 using Autofac;
 using Microsoft.Extensions.Logging;
+using NSubstitute;
 using Quorix.Application.Attestations;
 using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
@@ -595,6 +596,66 @@ public sealed class AttestTests
         }
 
         (await s.Host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldBeNull("the finished walk settles its mark");
+    }
+
+    [Fact]
+    public async Task GivenAnAttestedClaim_WhenItBecomesOfficial_ThenItsScoringIsQueuedWithoutWaitingForTheSweep()
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        await s.Host.DrainVisibilityAsync();
+
+        // Act
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await s.Host.DrainVisibilityAsync();
+
+        // Assert
+        (await s.Host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
+        (await s.Host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldBeNull("the finished walk settles its mark");
+    }
+
+    [Fact]
+    public async Task GivenAQueueThatRefusesTheScoringWalk_WhenTheClaimBecomesOfficial_ThenItClosesAndTheSweepHasItScored()
+    {
+        // Arrange
+        CapturingLogger<AttestationLedger> logger = new();
+        IVisibilityQueue refusing = Substitute.For<IVisibilityQueue>();
+        refusing.EnqueueAsync(default!, default, Ct).ReturnsForAnyArgs(Task.FromException(new TimeoutException()));
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AttestationLedger>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        (QxId agent, _) = await s.AttesterAsync();
+        AttestationLedger ledger = host.Root.Resolve<AttestationLedger>(new TypedParameter(typeof(IVisibilityQueue), refusing));
+        ClaimResolution verdict = s.Resolution(Verdict.Supported, 71.25m);
+        await host.Theses.TryRecordResolutionAsync(verdict, Ct);
+
+        // Act
+        await ledger.CloseAsync(verdict, Ct);
+        AttestationCounts closed = await s.CountsAsync();
+        bool owed = await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct) is not null;
+        await s.SweepAsync();
+
+        // Assert
+        closed.ShouldBe(new AttestationCounts(1, 0, 1, true));
+        owed.ShouldBeTrue();
+        logger.Entries.Single(e => e.EventId.Id == 3091).Message.ShouldContain(s.Claim.Id.ToString());
+        (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
+    }
+
+    [Fact]
+    public async Task GivenAnEmptyPageOfAttestersWithMoreBehindIt_WhenTheClaimIsScored_ThenTheWalkGoesOnToThem()
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        s.Host.Attestations.EmptyFirstPageOf = s.Claim.Id;
+
+        // Act
+        await s.SweepAsync();
+
+        // Assert
+        (await s.Host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
     }
 
     [Theory]

@@ -114,7 +114,7 @@ Attestations use the same write path as every other agent write (`WriteCommitter
 
 Accuracy is a contribution row per agent and claim plus a total per agent (`Aggregates`, partition `aa:{agent}`), changed in one transaction. The aggregates rebuild clears it with the rest of the table. Both of its sources, the first reports and the official verdicts, are insert-only and stay, so the rebuild lists every report under its agent again, scores official claims again, corrects every derived row, and then decides every report from the standing stored now. A total that was lost or cannot be right is added up again from the contributions by the agent's next score, in the same transaction; the rebuild uses this too. When a contribution of another claim does not read, that score is refused instead, until the rebuild: a total without it would look whole.
 
-An agent's walk continues, after its theses, through its `AttestationsByAgent` rows 25 at a time. Closing a claim that has reports marks a walk on the claim itself, which scores its attesters a page at a time. Both use the visibility outbox, so a lost queue message is found by the sweep.
+An agent's walk continues, after its theses, through its `AttestationsByAgent` rows 25 at a time. Closing a claim that has reports marks a walk on the claim itself and queues it at once, which scores its attesters a page at a time. Both use the visibility outbox, so a lost queue message is found by the sweep. A walk that cannot be queued is logged (3091) and does not fail the close.
 
 ### What a report must show
 
@@ -153,7 +153,7 @@ The fundamentals tolerance applies to the metrics in `FundamentalsMetrics`; any 
 | Two agents attest at once | One transaction loses the counts row's condition | It reads again and retries; after its attempts are used up it answers `conflict` and has stored and logged nothing |
 | Correct and withdraw at once by one agent | One transaction loses the state row's ETag and reads again | Correction first: both are kept. Withdrawal first: the correction is refused |
 | Attest and withdraw at once by one agent | The withdrawal finds the report or it does not | Not found: refused, and the report stands until withdrawn again. Found: the withdrawn mark is kept by every later decision, so neither a repeated attest nor a walk undoes it |
-| An official verdict lands during an attest | The verdict's application closes the claim (`closed`, and the counts row), then marks a scoring walk if any report exists | A report whose transaction came first is found by the walk and scored. One that comes later is refused as closed. No order leaves a stored report unscored |
+| An official verdict lands during an attest | The verdict's application closes the claim (`closed`, and the counts row), then marks and queues a scoring walk if any report exists | A report whose transaction came first is found by the walk and scored. One that comes later is refused as closed. No order leaves a stored report unscored |
 | Crash after the verdict, before the claim is closed or marked | The verdict | The resolution job applies a stored verdict again, which closes and marks again |
 | The scoring walk stops part way or runs twice | Some contributions | The mark stays and the walk is run again; a contribution already stored changes nothing |
 | The agent or its owner is banned during an attest | The by-agent row came before the standing was read | The walk finds the row and records "not counted" at the later generation; whichever of the two writes is last, the later generation wins |
