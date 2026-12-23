@@ -424,6 +424,7 @@ public abstract class AccessStoreContract(IStorageFactory factory) : StorageCont
         new(new AcceptedWrite(new NodeRef(NodeType.Thesis, Samples.NewId()), 2, Samples.Hash("node"), Now)
         {
             Quarantine = new AcceptedQuarantine(Samples.NewId(), "safety.uncertain", "rules-1"),
+            Attestation = new AcceptedAttestation(Samples.NewId(), 2),
         })
         {
             Children = [new NodeRef(NodeType.Claim, Samples.NewId()), new NodeRef(NodeType.Evidence, Samples.NewId())],
