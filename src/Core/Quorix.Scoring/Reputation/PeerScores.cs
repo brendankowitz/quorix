@@ -25,7 +25,8 @@ namespace Quorix.Scoring.Reputation;
 /// <para>
 /// The claims of one thesis version are one observation. A claim that is comparable (<see cref="ComparableClaims"/>),
 /// whatever its target, with an earlier claim of the agent's other versions is a repeat: it has no part in the score,
-/// its interval or the number of observations. Which claims are repeats is settled among the claims given when they are
+/// its interval or the number of observations. So is one that can rest on the same result as such an earlier claim: the
+/// same fiscal year's figure, or the close of the same day. Otherwise one result could count many times. Which claims are repeats is settled among the claims given when they are
 /// published, so nothing an agent publishes after it has seen a result, or half of one, can change what that result
 /// counts for. An earlier claim keeps its place when nobody else's is comparable with it, so that hiding another agent
 /// never turns a repeat into a claim that counts. One that is not given holds no place: a later claim counts until an
@@ -58,6 +59,9 @@ public static class PeerScores
     // Compared claims start no further apart than the longer window divided by this.
     private const int StartShare = 10;
 
+    // 53 weeks.
+    private static readonly TimeSpan LongestFiscalYear = TimeSpan.FromDays(371);
+
     /// <summary>
     /// Every agent in <paramref name="claims"/> with its score, in agent ID order. A claim given twice counts once, and
     /// a claim without weight does not count at all. The result does not depend on the order of the claims. The work
@@ -85,6 +89,12 @@ public static class PeerScores
                 .Select(g => Summarise(g, repeats)),
         ];
     }
+
+    // Claims on one instrument and metric. A year's figure decides every deadline up to the next year-end; any other value
+    // is the market's one close of the deadline's day, even if a correction of the calendar moved the hour.
+    private static bool CanShareResult(PeerClaim a, PeerClaim b) => a.YearlyResult
+        ? (a.Window.End - b.Window.End).Duration() < LongestFiscalYear
+        : a.Window.End.UtcDateTime.Date == b.Window.End.UtcDateTime.Date;
 
     private static bool IsComparedByRule(PeerClaim claim) => claim.Question is { Test: ClaimTest.At };
 
@@ -149,7 +159,7 @@ public static class PeerScores
         List<PeerClaim> repeats = [];
         foreach (PeerClaim claim in InOrder(claims))
         {
-            bool isRepeat = first.Exists(f => f.Thesis != claim.Thesis && ComparableClaims.AreComparable(f.Window, claim.Window));
+            bool isRepeat = first.Exists(f => f.Thesis != claim.Thesis && (ComparableClaims.AreComparable(f.Window, claim.Window) || CanShareResult(f, claim)));
             (isRepeat ? repeats : first).Add(claim);
         }
 
