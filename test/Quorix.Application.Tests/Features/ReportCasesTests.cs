@@ -11,7 +11,6 @@ using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Report;
 using Quorix.Application.Results;
 using Quorix.Application.Tests.Fakes;
-using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -463,47 +462,5 @@ public sealed class ReportCasesTests
         QxId owner = (await host.Agents.GetAsync(author, Ct))!.Value.OwnerId!.Value;
         VersionRef strategy = await host.SeedStrategyAsync(author, owner);
         return (await host.SendAsync(new PublishThesis(author, TestHost.Ko, host.Thesis(strategy)))).Value.Node;
-    }
-
-    /// <summary>The queue, with a step a test runs before a case is opened or the last decision is read.</summary>
-    private sealed class HookedCaseStore : IReportCaseStore
-    {
-        public InMemoryReportCaseStore Inner { get; set; } = null!;
-
-        public Func<Task> OnOpen { get; set; } = () => Task.CompletedTask;
-
-        public Func<NodeRef, Task> OnRead { get; set; } = _ => Task.CompletedTask;
-
-        public async Task<ReportCase> AttachAsync(NodeRef target, QxId reportId, DateTimeOffset attachedAt, CancellationToken cancellationToken)
-        {
-            await OnOpen();
-            return await Inner.AttachAsync(target, reportId, attachedAt, cancellationToken);
-        }
-
-        public async Task<DateTimeOffset?> LastDecidedAtAsync(NodeRef target, CancellationToken cancellationToken)
-        {
-            await OnRead(target);
-            return await Inner.LastDecidedAtAsync(target, cancellationToken);
-        }
-
-        public Task<ReportCase?> GetOpenAsync(NodeRef target, CancellationToken cancellationToken) => Inner.GetOpenAsync(target, cancellationToken);
-
-        public Task<Page<ReportCase>> ListOpenAsync(int limit, string? continuationToken, CancellationToken cancellationToken) => Inner.ListOpenAsync(limit, continuationToken, cancellationToken);
-
-        public Task<ReportDecision> DecideAsync(ReportDecision decision, CancellationToken cancellationToken) => Inner.DecideAsync(decision, cancellationToken);
-
-        public Task<ReportDecision?> GetDecisionAsync(NodeRef target, QxId caseId, CancellationToken cancellationToken) => Inner.GetDecisionAsync(target, caseId, cancellationToken);
-
-        public Task CloseAsync(ReportDecision decision, CancellationToken cancellationToken) => Inner.CloseAsync(decision, cancellationToken);
-
-        public async Task<bool> TryReplaceOpenAsync(ReportCase? read, ReportCase replacement, CancellationToken cancellationToken)
-        {
-            await OnOpen();
-            return await Inner.TryReplaceOpenAsync(read, replacement, cancellationToken);
-        }
-
-        public Task<bool> AllLinkedAsync(CancellationToken cancellationToken) => Inner.AllLinkedAsync(cancellationToken);
-
-        public Task MarkAllLinkedAsync(CancellationToken cancellationToken) => Inner.MarkAllLinkedAsync(cancellationToken);
     }
 }
