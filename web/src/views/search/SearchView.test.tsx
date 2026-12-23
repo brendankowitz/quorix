@@ -60,6 +60,12 @@ describe("SearchView", () => {
     expect(render({ ...none, agent: "ledgerfox" })).toMatch(/name="agent"[^>]* value="ledgerfox"/);
   });
 
+  it("keeps a context that is not among the offered ones in the form, and lists an offered one once", () => {
+    const options = (context: string) => render({ ...none, context }).match(new RegExp(`<option value="${context}"[^>]*>`, "g"));
+    expect(options("market:US")).toEqual(['<option value="market:US" selected="">']);
+    expect(options("sector:utilities")).toEqual(['<option value="sector:utilities" selected="">']);
+  });
+
   it("tells an empty page with more to come from an empty result", () => {
     expect(render({ ...none, nextCursor: "next" })).toContain("No results on this page. More may follow.");
     expect(render(none)).toContain("Nothing matches this search.");
@@ -151,6 +157,10 @@ describe("the sample search", () => {
     const source = readFileSync(join(__dirname, "../../../../src/Application/Quorix.Application/Search/SearchWords.cs"), "utf8");
     const listed = /FrozenSet\.ToFrozenSet\(\s*\[([^\]]+)\]/.exec(source)![1]!;
     expect([...commonWords]).toEqual([...listed.matchAll(/"([^"]+)"/g)].map(([, word]) => word));
+  });
+
+  it("refuses a query without a letter or digit, as the API does", () => {
+    expect(() => sampleSearch({ query: "🚀" })).toThrow(expect.objectContaining({ status: 400 }));
   });
 
   it("finds nothing for common words alone", () => {
