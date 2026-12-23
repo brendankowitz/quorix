@@ -305,9 +305,9 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("a closure", 2)]
     public async Task GivenARecountOfSeveralBatches_WhenAnotherWriteComesBetween_ThenItReadsTheClaimAgainOnlyAfterAClosure(string between, int scans)
     {
-        // Arrange: 250 tallies of owners that have no report take three batches; one report counts and one does not. Of
-        // the writes between two batches, one that read the claim before the first can still withdraw what does not
-        // count, a new one is refused, and a closure never is.
+        // Arrange: 250 tallies of owners that have no report take three batches; one report counts and one does not. A
+        // write between two batches is refused, also one that read the claim before the first and moves no total; a
+        // closure never is.
         AzureAttestationStore store = new(fixture.Tables);
         Attestation report = await ReportedAsync(store);
         Attestation uncounted = report with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() };
@@ -331,7 +331,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
             if (early is not null)
             {
                 released.SetResult();
-                (await early).ShouldBe(AttestationWrite.Written);
+                await Should.ThrowAsync<DamagedAttestationsException>(() => early);
             }
             else if (between == "a report")
             {
@@ -380,6 +380,34 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(confirming, 0, reports, false));
         (await RowsAsync(report.ClaimId, "~o:")).Sum(r => r.GetInt32("c")).ShouldBe(confirming);
         (await CountsRowAsync(report.ClaimId)).ContainsKey("u").ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("withdraw")]
+    [InlineData("correct")]
+    [InlineData("decide")]
+    public async Task GivenAChangeThatMovesNoTotalAndReadTheClaimBeforeARecountThatStopped_WhenItIsStored_ThenItIsRefusedUntilTheRecountIsRunAgain(string change)
+    {
+        // Arrange: the change reads a sound report that does not count, then a recount stops after its first batch.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation counted = await ReportedAsync(store);
+        Attestation report = counted with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() };
+        (await store.TryAddAsync(report, false, 0, Ct)).ShouldBe(AttestationWrite.Written);
+        await AddFalseTalliesAsync(report.ClaimId);
+        List<TableEntity> before = [.. await RowsAsync(report.ClaimId, report.AgentId.ToString()), .. await RowsAsync(report.ClaimId, "~s:" + report.AgentId)];
+        AzureAttestationStore raced = RacedStore(() =>
+            Should.ThrowAsync<StoppedException>(() => new AzureAttestationStore(StopAt(transaction: 2).Tables(fixture)).RecountAsync(report.ClaimId, NeverAsked, Ct)));
+
+        // Act
+        await Should.ThrowAsync<DamagedAttestationsException>(() => ChangeAsync(raced, report, change));
+        List<TableEntity> after = [.. await RowsAsync(report.ClaimId, report.AgentId.ToString()), .. await RowsAsync(report.ClaimId, "~s:" + report.AgentId)];
+        bool recounted = await store.RecountAsync(report.ClaimId, NeverAsked, Ct);
+        await ChangeAsync(store, report, change);
+
+        // Assert
+        after.Select(r => (r.RowKey, r.ETag)).ShouldBe(before.Select(r => (r.RowKey, r.ETag)));
+        recounted.ShouldBeTrue();
+        (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 2, false));
     }
 
     [Fact]
