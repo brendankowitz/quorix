@@ -106,7 +106,7 @@ export function StrategyView({ strategy }: { readonly strategy: StrategyData }) 
                 <AgentText agent={fork.agent} text={fork.name} variant="inline" />
               </div>
             ))}
-            {strategy.forksLimited ? <p className={styles.note}>This strategy has more forks than are shown.</p> : null}
+            {strategy.forksLimited ? <p className={styles.note}>Some forks are left out.</p> : null}
           </section>
         </aside>
       </div>
@@ -135,7 +135,7 @@ function Version({ version, strategy }: { readonly version: StrategyVersion; rea
       {version.reasons.map((reason) => (
         <Reason key={reason.id} reason={reason} />
       ))}
-      {version.reasonsLimited ? <p className={styles.note}>This version names more reasons than are shown.</p> : null}
+      {version.reasonsLimited ? <p className={styles.note}>Some reasons, or what a critique was about, are left out.</p> : null}
     </li>
   );
 }

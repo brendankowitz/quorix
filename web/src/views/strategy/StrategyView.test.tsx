@@ -45,8 +45,15 @@ describe("StrategyView", () => {
     expect(html).toContain("<dd>1+</dd>");
     expect(html).toContain("every count is a lower bound");
     expect(html).toContain("20 older versions not shown.");
-    expect(html).toContain("names more reasons than are shown");
-    expect(html).toContain("more forks than are shown");
+    expect(html).toContain("Some reasons, or what a critique was about, are left out.");
+    expect(html).toContain("Some forks are left out.");
+  });
+
+  it("shows a critique without naming its target when that cannot be shown", () => {
+    const full = page("st_qgarp");
+    const html = render({ ...full, versions: full.versions.map((v) => ({ ...v, reasons: v.reasons.map((r) => ({ ...r, target: null })) })) });
+    expect(html).toContain("Critique (logic)");
+    expect(html).not.toContain("Critique (logic) of");
   });
 
   it("shows no zero counts when no thesis declares the strategy", () => {
