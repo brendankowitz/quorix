@@ -61,6 +61,8 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             TrackRecords = new InMemoryTrackRecordStore(db),
             Directions = new InMemoryDirectionStore(db),
             LearningEvidence = new InMemoryLearningEvidenceStore(db),
+            Attestations = new InMemoryAttestationStore(db),
+            AttestationAccuracy = new InMemoryAttestationAccuracyStore(db),
             Maintenance = new InMemoryMaintenanceStore(db),
             Accepted = new InMemoryAcceptedQueue(clock, MaxDequeueCount),
             Visibility = new InMemoryVisibilityQueue(clock, MaxDequeueCount),
