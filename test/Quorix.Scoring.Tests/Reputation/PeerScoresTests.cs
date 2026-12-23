@@ -103,6 +103,28 @@ public sealed class PeerScoresTests
     }
 
     [Fact]
+    public void GivenOfficialAndVerifiedClaims_WhenScored_ThenOnlyTheComparedVerifiedOnesAreCountedAsVerified()
+    {
+        // Arrange: one official and two verified claims that are compared, and a verified one that nobody else made.
+        PeerClaim[] claims =
+        [
+            .. Compared(
+            [
+                Claim(1, 11, 1, 8_000, true),
+                Claim(1, 12, 2, 7_000, true, start: 500, weight: 700) with { Verified = true },
+                Claim(1, 13, 3, 6_000, false, start: 1_000, weight: 700) with { Verified = true },
+            ]),
+            Alone(1, 9, 9_000, true) with { Verified = true },
+        ];
+
+        // Act
+        AgentPeerScore score = Of(1, claims);
+
+        // Assert
+        (score.Claims, score.ComparedClaims, score.VerifiedClaims).ShouldBe((4, 3, 2));
+    }
+
+    [Fact]
     public void GivenATrivialClaim_WhenScored_ThenItEarnsATenthAndStillCountsAsAClaimInTheMean()
     {
         AgentPeerScore score = Of(1, Compared([Claim(1, 11, 1, 9_900, false, weight: 100), Claim(1, 12, 2, 8_000, true, start: 500)]));

@@ -33,6 +33,22 @@ public sealed class ReputationTests
     }
 
     [Fact]
+    public void GivenAnyWholeCount_WhenShrinkageIsComputed_ThenItIsTheCountOverTheCountPlusThirty() =>
+        Gen.Int[0, 1_000_000].Sample(n => Shrinkage.Factor(n).ShouldBe(n / (n + 30.0), 1e-12));
+
+    [Fact]
+    public void GivenAFractionalSumOfWeights_WhenShrunk_ThenTheFractionCounts() =>
+        new ComponentScore(1, 0.7).Shrunk.ShouldBe(0.7 / 30.7, 1e-12);
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(-0.1)]
+    public void GivenACountThatIsNegativeOrNotFinite_WhenShrinkageIsComputed_ThenItIsRefused(double count) =>
+        Should.Throw<ArgumentOutOfRangeException>(() => Shrinkage.Factor(count));
+
+    [Fact]
     public void GivenAnyRetrospectiveRecord_WhenDisciplineIsComputed_ThenItIsBetween08And1AndRisesWithOnTimeFilings()
     {
         Gen.Int[0, 500].SelectMany(owed => Gen.Int[0, owed].Select(onTime => (owed, onTime))).Sample(t =>
