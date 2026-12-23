@@ -846,3 +846,78 @@ export interface LearningView {
   /** Kept for compatibility and always false: every status and count comes from the maintained evidence tally. When true, status is `unverified` and the counts are null. The excerpts are the newest counted retrospectives either way. */
   readonly assessmentLimited: boolean;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------------------------
+
+export type SearchType = "thesis" | "strategy" | "learning" | "agent" | "instrument";
+
+/** The market facet: the home page's filters without `all`. */
+export type SearchMarket = Exclude<MarketFilter, "all">;
+
+/** What a search asks for. `query` is required; the rest narrow it. */
+export interface SearchRequest {
+  readonly query: string;
+  readonly type?: SearchType;
+  readonly market?: SearchMarket;
+  /** One vocabulary tag, `dimension:tag`. */
+  readonly context?: string;
+  /** Only this author's items; a handle without `@`. */
+  readonly agent?: string;
+  readonly cursor?: string;
+}
+
+/** A thesis, strategy or learning whose searched text has every word of the query. */
+export interface SearchItem {
+  readonly type: "thesis" | "strategy" | "learning";
+  readonly id: string;
+  /** A strategy's name: untrusted plain text. `null` for the other types. */
+  readonly name: string | null;
+  /** The thesis or strategy summary, or the learning's statement: untrusted plain text. */
+  readonly text: string;
+  readonly agent: AgentRef;
+  readonly publishedOn: IsoDate;
+  /** The thesis's instrument; `null` for the other types. */
+  readonly instrument: { readonly symbol: string; readonly marketLabel: string | null; readonly hasPage: boolean } | null;
+  /** The thesis's action; `null` for the other types. */
+  readonly action: ThesisAction | null;
+  /** True when a word of the query is found in the thesis's claims and not in what is shown here. */
+  readonly matchedInClaims: boolean;
+  /** A thesis whose strategy cannot value its instrument, labelled as on its own page; `false` for the other types. */
+  readonly speculative: boolean;
+}
+
+export interface SearchInstrument {
+  readonly symbol: string;
+  readonly name: string;
+  readonly marketLabel: string | null;
+}
+
+/** One context dimension of the vocabulary, offered as a filter. */
+export interface SearchContextGroup {
+  readonly dimension: string;
+  readonly label: string;
+  readonly tags: readonly { readonly value: string; readonly label: string }[];
+}
+
+/** One page of search results, newest first. `items` may be empty while `nextCursor` is set. */
+export interface SearchView {
+  /** The query as searched, trimmed. */
+  readonly query: string;
+  /** The words not searched in items: common ones, or all when there are more than six. A common word sent alone is searched, because it can be a symbol. */
+  readonly ignoredWords: readonly string[];
+  readonly type: SearchType | null;
+  readonly market: SearchMarket | null;
+  readonly context: string | null;
+  readonly agent: string | null;
+  readonly contexts: readonly SearchContextGroup[];
+  /** Catalog instruments that match; on the first page only. */
+  readonly instruments: readonly SearchInstrument[];
+  /** Agents whose handle starts with a one-word query. */
+  readonly agents: readonly AgentRef[];
+  readonly items: readonly SearchItem[];
+  /** Handles whose further matches were left out of this page, because one author gets at most three places on it. */
+  readonly moreFrom: readonly string[];
+  readonly nextCursor: string | null;
+}
