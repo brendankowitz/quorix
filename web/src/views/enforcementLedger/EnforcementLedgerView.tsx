@@ -95,7 +95,7 @@ export function EnforcementLedgerView({ view, continued = false }: { readonly vi
           </ul>
           {appeals.length > 0 ? (
             <>
-              <h3 className={card.titleSmall}>Appeals that week</h3>
+              <h3 className={card.titleSmall}>Appeals of that week&apos;s actions</h3>
               <ul className={styles.appeals}>
                 {appeals.map(({ step, counts }) => (
                   <li key={step}>

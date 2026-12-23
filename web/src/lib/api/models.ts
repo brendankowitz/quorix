@@ -648,7 +648,7 @@ export type EnforcementListItem = ShownEnforcementItem | WithheldEnforcementItem
 export interface EnforcementAppeals {
   readonly weekOf: IsoDate;
   readonly step: string;
-  /** Null when there are more actions than one request may read, or one of them cannot be read: not available, never zero. */
+  /** Null when there are more actions than one request may read, when one of them cannot be read, when some were added after the week was first shown, or when the step is `other`: not available, never zero. */
   readonly counts: EnforcementAppealCounts | null;
 }
 

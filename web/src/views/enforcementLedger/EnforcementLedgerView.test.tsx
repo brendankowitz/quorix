@@ -47,7 +47,7 @@ describe("EnforcementLedgerView", () => {
   it("counts the appeals of a week and step together, and says of no action how its own went", () => {
     const html = render(sampleEnforcement());
     expect(html).toContain("<li>Content quarantine: 3 actions, 1 not appealed, 1 overturned on appeal, 1 withdrawn because the text was never published.</li>");
-    expect(html.match(/Appeals that week/g)).toHaveLength(1);
+    expect(html.match(/Appeals of that week&#x27;s actions/g)).toHaveLength(1);
     for (const row of rowsOf(html)) {
       expect(row).not.toMatch(/appeal|overturned|withdrawn/i);
     }
@@ -58,7 +58,7 @@ describe("EnforcementLedgerView", () => {
     const items = [suspension, { ...suspension, weekOf: "2026-11-30" }];
     const html = render({ items, appeals: [{ weekOf: "2026-11-30", step: "suspension", counts }], nextCursor: null });
     const [later, earlier] = html.split("Week of 30 Nov 2026");
-    expect(later).not.toContain("Appeals that week");
+    expect(later).not.toContain("Appeals of that week");
     expect(earlier).toContain("Suspension: 6 actions, 1 not appealed, 2 waiting for a decision, 3 appealed, and the action stands.");
   });
 
