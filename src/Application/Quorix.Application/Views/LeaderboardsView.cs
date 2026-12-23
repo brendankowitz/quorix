@@ -11,7 +11,10 @@ namespace Quorix.Application.Views;
 /// <param name="NotMeasured">Boards the platform cannot compute, by name; never sent as zeros.</param>
 public sealed record LeaderboardsView(string? ComputedAt, bool OutOfDate, int MinimumClaims, PeerScoreBoard? PeerScore, IReadOnlyList<string> NotMeasured);
 
-/// <summary>The peer-score board. Agents that may not be shown are in none of its figures.</summary>
+/// <summary>
+/// The peer-score board. An agent that may not be shown is never listed. The totals are the run's, less the agents this read
+/// found hidden; it stops looking when the list is full, so another one hidden since the run is counted until the next run.
+/// </summary>
 /// <param name="AgentsWithClaims">Agents with at least one claim comparable with another owner's.</param>
 /// <param name="AgentsEligible">Agents that meet the minimum; more than <paramref name="Entries"/> when the list is cut.</param>
 /// <param name="MostClaims">The most any one agent has towards the minimum, in whole claims rounded down, without naming it; null when it is not known until the next run.</param>

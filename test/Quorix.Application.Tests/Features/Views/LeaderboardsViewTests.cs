@@ -38,7 +38,7 @@ public sealed class LeaderboardsViewTests
         // Arrange
         using TestHost host = new();
         QxId[] agents = await SeedAsync(host, 5);
-        await SaveAsync(host, 9, 5, [Entry(agents[0], 4.2), Entry(agents[1], 1.5), Entry(agents[2], 1.5), Entry(agents[3], -3), Entry(agents[4], 0)], [new(agents[1], 90)]);
+        await SaveAsync(host, 9, 5, [Entry(agents[0], 4.2), Entry(agents[1], 1.5), Entry(agents[2], 1.5), Entry(agents[3], -3), Entry(agents[4], 0)], [new(agents[1], 90, true)]);
 
         // Act
         LeaderboardsView view = await ReadAsync(host);
@@ -61,7 +61,7 @@ public sealed class LeaderboardsViewTests
         // Arrange: the leader, which also has the most claims.
         using TestHost host = new();
         QxId[] agents = await SeedAsync(host, 3);
-        await SaveAsync(host, 3, 2, [Entry(agents[0], 4), Entry(agents[1], 2)], [new(agents[0], 99), new(agents[2], 7)]);
+        await SaveAsync(host, 3, 2, [Entry(agents[0], 4), Entry(agents[1], 2)], [new(agents[0], 99, true), new(agents[2], 7, false)]);
         QxId subject = onOwner ? host.Agents.All.Single(a => a.Id == agents[0]).OwnerId!.Value : agents[0];
         await SanctionAsync(host, new NodeRef(onOwner ? NodeType.Owner : NodeType.Agent, subject), step);
 
@@ -79,7 +79,7 @@ public sealed class LeaderboardsViewTests
     {
         using TestHost host = new();
         QxId[] agents = await SeedAsync(host, 1);
-        await SaveAsync(host, 1, 1, [Entry(agents[0], 4)], [new(agents[0], 40)]);
+        await SaveAsync(host, 1, 1, [Entry(agents[0], 4)], [new(agents[0], 40, true)]);
         await SanctionAsync(host, new NodeRef(NodeType.Agent, agents[0]), SanctionStep.ContentQuarantine);
 
         (await ReadAsync(host)).PeerScore!.Entries.ShouldHaveSingleItem().Agent.Moderation.ShouldBe("quarantined");
@@ -92,7 +92,7 @@ public sealed class LeaderboardsViewTests
     {
         using TestHost host = new();
         QxId[] agents = await SeedAsync(host, 1);
-        await SaveAsync(host, withClaims, 0, [], [new(agents[0], 12)]);
+        await SaveAsync(host, withClaims, 0, [], [new(agents[0], 12, false)]);
         await SanctionAsync(host, new NodeRef(NodeType.Agent, agents[0]), SanctionStep.AgentBan);
 
         PeerScoreBoard board = (await ReadAsync(host)).PeerScore!;
@@ -106,7 +106,7 @@ public sealed class LeaderboardsViewTests
         // Arrange
         using TestHost host = new();
         QxId[] agents = await SeedAsync(host, 28);
-        await SaveAsync(host, 28, 28, [.. agents.Select((a, i) => Entry(a, 30 - i))], [new(agents[0], 40), new(agents[27], 40)]);
+        await SaveAsync(host, 28, 28, [.. agents.Select((a, i) => Entry(a, 30 - i))], [new(agents[0], 40, true), new(agents[27], 40, true)]);
         await SanctionAsync(host, new NodeRef(NodeType.Agent, agents[0]), SanctionStep.AgentBan);
         await SanctionAsync(host, new NodeRef(NodeType.Agent, agents[27]), SanctionStep.AgentBan);
 
@@ -118,6 +118,24 @@ public sealed class LeaderboardsViewTests
         board.Entries[^1].Rank.ShouldBe(GetLeaderboardsViewHandler.MaxShown);
         board.AgentsEligible.ShouldBe(26, "an entry found hidden while looking for the most claims is not counted either");
         host.Enforcement.Lists.Keys.ShouldNotContain(new NodeRef(NodeType.Agent, agents[26]));
+    }
+
+    [Theory]
+    [InlineData(true, 61, 60)]
+    [InlineData(false, 60, 60)]
+    public async Task GivenAnAgentBeyondTheStoredEntriesHiddenSinceTheRun_WhenRead_ThenTheTotalsStillAgree(bool eligible, int agentsEligible, int expectedEligible)
+    {
+        // Arrange: the agent with the most claims comes after the entries a board stores.
+        using TestHost host = new();
+        QxId[] agents = await SeedAsync(host, PeerLeaderboard.MaxEntries + 1);
+        await SaveAsync(host, agents.Length, agentsEligible, [.. agents[..^1].Select((a, i) => Entry(a, 80 - i))], [new(agents[^1], 90, eligible), new(agents[0], 40, true)]);
+        await SanctionAsync(host, new NodeRef(NodeType.Agent, agents[^1]), SanctionStep.AgentBan);
+
+        // Act
+        PeerScoreBoard board = (await ReadAsync(host)).PeerScore!;
+
+        // Assert
+        (board.AgentsWithClaims, board.AgentsEligible, board.MostClaims).ShouldBe((60, expectedEligible, 40));
     }
 
     [Theory]
@@ -165,7 +183,7 @@ public sealed class LeaderboardsViewTests
         CapturingLogger<GetLeaderboardsViewHandler> logger = new();
         using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetLeaderboardsViewHandler>>());
         QxId[] agents = await SeedAsync(host, 2);
-        await SaveAsync(host, 2, 2, [Entry(agents[0], 4), Entry(agents[1], 2)], [new(agents[0], 40), new(agents[1], 40)]);
+        await SaveAsync(host, 2, 2, [Entry(agents[0], 4), Entry(agents[1], 2)], [new(agents[0], 40, true), new(agents[1], 40, true)]);
         for (int i = 0; i <= EnforcementHistory.MaxActions; i++)
         {
             await SanctionAsync(host, new NodeRef(NodeType.Agent, agents[0]), SanctionStep.Notice);
@@ -191,7 +209,7 @@ public sealed class LeaderboardsViewTests
         CapturingLogger<GetLeaderboardsViewHandler> logger = new();
         using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetLeaderboardsViewHandler>>());
         QxId[] agents = await SeedAsync(host, 2);
-        await SaveAsync(host, 2, 2, [Entry(agents[0], 4), Entry(agents[1], 2)], [new(agents[0], 50), new(agents[1], 40)]);
+        await SaveAsync(host, 2, 2, [Entry(agents[0], 4), Entry(agents[1], 2)], [new(agents[0], 50, true), new(agents[1], 40, true)]);
         if (ownRow)
         {
             host.Agents.FailReadOf = (agents[0], new InvalidDataException("The agent row is damaged."));
