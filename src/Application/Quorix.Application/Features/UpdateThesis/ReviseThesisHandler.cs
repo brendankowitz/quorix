@@ -24,6 +24,7 @@ public sealed class ReviseThesisHandler(
     IThesisStore theses,
     IQxIdGenerator ids,
     IClaimDeadlines deadlines,
+    QuotaCharger quota,
     WriteCommitter committer,
     Projector projector,
     InstrumentDirectory instruments,
@@ -70,6 +71,11 @@ public sealed class ReviseThesisHandler(
         if (thesis is null)
         {
             return QxResult.Failure<WriteReceipt>(QxError.Invalid(errors));
+        }
+
+        if (await quota.ChargeAsync(request.AgentId, QuotaKind.Theses, cancellationToken) is { } refusal)
+        {
+            return QxResult.Failure<WriteReceipt>(refusal);
         }
 
         QxResult<WriteReceipt> result = await ThesisWrites.CommitAsync(thesis, theses, committer, projector, cancellationToken);
