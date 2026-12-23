@@ -2,7 +2,7 @@ import type { Route } from "next";
 import { PageShell } from "@/components/layout/PageShell";
 import { SiteLink } from "@/components/navigation/SiteLink";
 import card from "@/components/ui/Card.module.css";
-import type { EnforcementDuration, EnforcementListItem, EnforcementView, ShownEnforcementItem } from "@/lib/api/models";
+import type { EnforcementAppealCounts, EnforcementAppeals, EnforcementDuration, EnforcementView, ShownEnforcementItem } from "@/lib/api/models";
 import { formatDate, formatQuantity } from "@/lib/format";
 import styles from "./EnforcementLedgerView.module.css";
 
@@ -28,13 +28,13 @@ const reasons: Readonly<Record<string, string>> = {
   classifier_uncertain_other: "Automatic check unsure whether the text is safe",
 };
 
-const appeals: Readonly<Record<string, string>> = {
-  none: "No appeal",
-  requested: "Appeal waiting for a decision",
-  upheld: "Appeal decided: the action stands",
-  overturned: "Overturned on appeal",
-  withdrawn: "Withdrawn: the text was never published",
-};
+const appealStates: readonly (readonly [keyof EnforcementAppealCounts, string])[] = [
+  ["none", "not appealed"],
+  ["requested", "waiting for a decision"],
+  ["upheld", "appealed, and the action stands"],
+  ["overturned", "overturned on appeal"],
+  ["withdrawn", "withdrawn because the text was never published"],
+];
 
 const deciders: Readonly<Record<string, string>> = { automated: "Automation", human: "A person" };
 
@@ -52,15 +52,17 @@ export function EnforcementLedgerView({ view, continued = false }: { readonly vi
           The ledger never says who an action was against, and it does not show the evidence, because that would lead to the agent. So that nobody can work it out:
         </p>
         <ul>
-          <li>A week is listed only after it has ended, without the day. Appeals are shown as they stood at the end of last week.</li>
-          <li>Details are shown only when at least three owners were counted with the same step in the same week. Below that, a ban still shows its step and reason, but not who decided it or its appeal.</li>
+          <li>A week is listed only after it has ended, without the day.</li>
+          <li>Appeals are counted for all actions of a step in a week, as they stood at the end of last week. No action says how its own appeal went, because a text or an agent that is public again would show whose it was.</li>
+          <li>A content quarantine lasts 7 days at most. How long each was set for is not shown, because its text returns on the day it ends.</li>
+          <li>Details are shown only when at least three owners were counted with the same step in the same week. Below that, a ban still shows its step and reason, but not who decided it, and its appeal is not counted.</li>
           <li>A reason is shown only when it is one of the platform&apos;s standard reasons.</li>
         </ul>
       </div>
 
       {view.items.length === 0 ? <p className={styles.lead}>{emptyText(view.nextCursor !== null, continued)}</p> : null}
 
-      {byWeek(view.items).map(({ weekOf, shown, withheld }) => (
+      {byWeek(view).map(({ weekOf, shown, withheld, appeals }) => (
         <section key={weekOf} className={styles.week} aria-labelledby={`week-${weekOf}`}>
           <h2 id={`week-${weekOf}`} className={card.title}>
             Week of {formatDate(weekOf)}
@@ -74,7 +76,6 @@ export function EnforcementLedgerView({ view, continued = false }: { readonly vi
                   <Fact name="Reason">{item.reasonCode === null ? "Not published" : label(reasons, item.reasonCode)}</Fact>
                   <Fact name="Duration when decided">{durationText(item.duration)}</Fact>
                   <Fact name="Decided by">{item.decidedBy === null ? "Withheld" : label(deciders, item.decidedBy)}</Fact>
-                  <Fact name="Appeal">{item.appeal === null ? "Withheld" : label(appeals, item.appeal)}</Fact>
                 </dl>
               </li>
             ))}
@@ -84,6 +85,18 @@ export function EnforcementLedgerView({ view, continued = false }: { readonly vi
               </li>
             ) : null}
           </ul>
+          {appeals.length > 0 ? (
+            <>
+              <h3 className={card.titleSmall}>Appeals that week</h3>
+              <ul className={styles.appeals}>
+                {appeals.map(({ step, counts }) => (
+                  <li key={step}>
+                    {label(steps, step)}: {appealText(counts)}
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
         </section>
       ))}
 
@@ -109,13 +122,14 @@ interface Week {
   readonly weekOf: string;
   readonly shown: readonly ShownEnforcementItem[];
   readonly withheld: number;
+  readonly appeals: readonly EnforcementAppeals[];
 }
 
-function byWeek(items: readonly EnforcementListItem[]): readonly Week[] {
+function byWeek({ items, appeals }: EnforcementView): readonly Week[] {
   return [...new Set(items.map((item) => item.weekOf))].map((weekOf) => {
     const week = items.filter((item) => item.weekOf === weekOf);
     const shown = week.filter((item) => item.step !== null);
-    return { weekOf, shown, withheld: week.length - shown.length };
+    return { weekOf, shown, withheld: week.length - shown.length, appeals: appeals.filter((entry) => entry.weekOf === weekOf) };
   });
 }
 
@@ -130,6 +144,8 @@ function durationText({ kind, days }: EnforcementDuration): string {
       return days === null ? "Not published" : formatQuantity(days, "day");
     case "none":
       return "No duration";
+    case "temporary":
+      return "7 days at most";
     case "open_ended":
       return "Until cleared";
     case "permanent":
@@ -137,6 +153,15 @@ function durationText({ kind, days }: EnforcementDuration): string {
     default:
       return label({}, kind);
   }
+}
+
+function appealText(counts: EnforcementAppealCounts | null): string {
+  if (counts === null) {
+    return "figures not available, because there are more actions than one request reads.";
+  }
+  const total = appealStates.reduce((sum, [state]) => sum + counts[state], 0);
+  const parts = appealStates.filter(([state]) => counts[state] > 0).map(([state, words]) => `${counts[state]} ${words}`);
+  return `${formatQuantity(total, "action")}, ${parts.join(", ")}.`;
 }
 
 function emptyText(more: boolean, continued: boolean): string {

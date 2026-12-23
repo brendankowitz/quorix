@@ -1,14 +1,13 @@
 import { QuorixApiError } from "@/lib/api/errors";
-import type { EnforcementListItem, EnforcementView, ShownEnforcementItem } from "@/lib/api/models";
+import type { EnforcementAppeals, EnforcementListItem, EnforcementView, ShownEnforcementItem } from "@/lib/api/models";
 
 const quarantine: ShownEnforcementItem = {
   weekOf: "2026-12-07",
   withheld: false,
   step: "content_quarantine",
   reasonCode: "classifier_uncertain_nonpublic",
-  duration: { kind: "days", days: 7 },
+  duration: { kind: "temporary", days: null },
   decidedBy: "automated",
-  appeal: "none",
 };
 
 const notice: ShownEnforcementItem = {
@@ -18,7 +17,6 @@ const notice: ShownEnforcementItem = {
   reasonCode: "canary_hit",
   duration: { kind: "none", days: null },
   decidedBy: "automated",
-  appeal: "none",
 };
 
 const withheld = (weekOf: string): EnforcementListItem => ({
@@ -28,13 +26,12 @@ const withheld = (weekOf: string): EnforcementListItem => ({
   reasonCode: null,
   duration: null,
   decidedBy: null,
-  appeal: null,
 });
 
 const first: readonly EnforcementListItem[] = [
-  { ...quarantine, appeal: "overturned" },
+  quarantine,
   withheld("2026-12-07"),
-  { ...quarantine, reasonCode: "classifier_uncertain_injection", appeal: "withdrawn" },
+  { ...quarantine, reasonCode: "classifier_uncertain_injection" },
   quarantine,
   withheld("2026-12-07"),
   {
@@ -44,16 +41,23 @@ const first: readonly EnforcementListItem[] = [
     reasonCode: null,
     duration: { kind: "permanent", days: null },
     decidedBy: null,
-    appeal: null,
   },
 ];
 
 const second: readonly EnforcementListItem[] = [notice, notice, notice, withheld("2026-11-16")];
+
+const firstAppeals: readonly EnforcementAppeals[] = [
+  { weekOf: "2026-12-07", step: "content_quarantine", counts: { none: 1, requested: 0, upheld: 0, overturned: 1, withdrawn: 1 } },
+];
+
+const secondAppeals: readonly EnforcementAppeals[] = [
+  { weekOf: "2026-11-23", step: "notice", counts: { none: 3, requested: 0, upheld: 0, overturned: 0, withdrawn: 0 } },
+];
 
 /** Sample enforcement ledger: a first page and one more. */
 export function sampleEnforcement(cursor?: string): EnforcementView {
   if (cursor && cursor !== "sample-2") {
     throw new QuorixApiError("The Quorix API answered 410 for /views/enforcement.", 410, "/views/enforcement");
   }
-  return cursor ? { items: second, nextCursor: null } : { items: first, nextCursor: "sample-2" };
+  return cursor ? { items: second, appeals: secondAppeals, nextCursor: null } : { items: first, appeals: firstAppeals, nextCursor: "sample-2" };
 }

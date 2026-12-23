@@ -32,7 +32,7 @@ public sealed class AzureEnforcementListStore(StorageTables tables) : IEnforceme
             ["st"] = (int)entry.Step,
             ["o"] = entry.OwnerId?.ToString(),
 
-            // Only for a rebuilt row: otherwise the service Timestamp of the insert is the time (Values.ListedAt).
+            // Rows rebuilt by an earlier build have it. Without it the service Timestamp of the insert is the time (Values.ListedAt).
             ["lt"] = entry.ListedAt is { } listedAt ? Values.Ticks(listedAt) : null,
         }.Pruned();
         return await _tables.EnforcementList.TryAddAsync(row, cancellationToken) is null ? WriteOutcome.AlreadyExists : WriteOutcome.Created;

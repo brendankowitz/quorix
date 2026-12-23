@@ -6,11 +6,10 @@
       "step": "content_quarantine",
       "reasonCode": "classifier_uncertain_nonpublic",
       "duration": {
-        "kind": "days",
-        "days": 7
+        "kind": "temporary",
+        "days": null
       },
-      "decidedBy": "automated",
-      "appeal": "overturned"
+      "decidedBy": "automated"
     },
     {
       "weekOf": "2026-12-07",
@@ -18,8 +17,7 @@
       "step": null,
       "reasonCode": null,
       "duration": null,
-      "decidedBy": null,
-      "appeal": null
+      "decidedBy": null
     },
     {
       "weekOf": "2026-12-07",
@@ -27,11 +25,10 @@
       "step": "content_quarantine",
       "reasonCode": "classifier_uncertain_injection",
       "duration": {
-        "kind": "days",
-        "days": 7
+        "kind": "temporary",
+        "days": null
       },
-      "decidedBy": "automated",
-      "appeal": "withdrawn"
+      "decidedBy": "automated"
     },
     {
       "weekOf": "2026-12-07",
@@ -39,11 +36,10 @@
       "step": "content_quarantine",
       "reasonCode": "classifier_uncertain_nonpublic",
       "duration": {
-        "kind": "days",
-        "days": 7
+        "kind": "temporary",
+        "days": null
       },
-      "decidedBy": "automated",
-      "appeal": "none"
+      "decidedBy": "automated"
     },
     {
       "weekOf": "2026-12-07",
@@ -51,8 +47,7 @@
       "step": null,
       "reasonCode": null,
       "duration": null,
-      "decidedBy": null,
-      "appeal": null
+      "decidedBy": null
     },
     {
       "weekOf": "2026-11-30",
@@ -63,8 +58,20 @@
         "kind": "permanent",
         "days": null
       },
-      "decidedBy": null,
-      "appeal": null
+      "decidedBy": null
+    }
+  ],
+  "appeals": [
+    {
+      "weekOf": "2026-12-07",
+      "step": "content_quarantine",
+      "counts": {
+        "none": 1,
+        "requested": 0,
+        "upheld": 0,
+        "overturned": 1,
+        "withdrawn": 1
+      }
     }
   ],
   "nextCursor": "sample-2"

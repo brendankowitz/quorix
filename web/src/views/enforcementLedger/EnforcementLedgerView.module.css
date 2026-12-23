@@ -35,11 +35,16 @@ div.lead {
 .facts {
   margin: 0;
   display: grid;
-  grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
   gap: 8px 16px;
 }
 
 .facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.appeals {
   margin: 0;
   overflow-wrap: anywhere;
 }

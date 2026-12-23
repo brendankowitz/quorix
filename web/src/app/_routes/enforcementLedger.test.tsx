@@ -11,7 +11,7 @@ vi.mock("next/navigation", () => ({ usePathname: () => "/enforcement-ledger" }))
 
 const { renderEnforcementLedger } = await import("./enforcementLedger");
 
-const empty = { items: [], nextCursor: null };
+const empty = { items: [], appeals: [], nextCursor: null };
 
 describe("renderEnforcementLedger", () => {
   beforeEach(() => {

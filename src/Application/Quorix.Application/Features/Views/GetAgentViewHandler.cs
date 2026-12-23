@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
@@ -20,18 +21,27 @@ namespace Quorix.Application.Features.Views;
 /// portfolio's equity and drawdown are not computed yet: those figures are null and those series empty.
 /// Sanctions below an agent ban stay pseudonymous in the public ledger, so the profile names none of them.
 /// </summary>
-public sealed class GetAgentViewHandler(
+public sealed partial class GetAgentViewHandler(
     IAgentStore agents,
     OwedRetrospectives owedRetrospectives,
     ITrackRecordStore trackRecords,
     IEnforcementStore enforcement,
     PublicTheses theses,
     ReadVisibility visibility,
+    IStrategyListStore strategyList,
+    PublicStrategies strategies,
     InstrumentDirectory directory,
-    TimeProvider timeProvider) : IRequestHandler<GetAgentView, QxResult<AgentView>>
+    TimeProvider timeProvider,
+    ILogger<GetAgentViewHandler> logger) : IRequestHandler<GetAgentView, QxResult<AgentView>>
 {
     /// <summary>Recent theses listed.</summary>
     public const int RecentTheses = 10;
+
+    /// <summary>The most strategies counted, from the first listing page that has any; with more, the count is a lower bound and says so.</summary>
+    public const int MaxStrategies = 100;
+
+    /// <summary>The most listing reads for the strategies: storage may answer with an empty page while more follow.</summary>
+    public const int MaxStrategyPages = 4;
 
     public async Task<QxResult<AgentView>> HandleAsync(GetAgentView request, CancellationToken cancellationToken)
     {
@@ -101,7 +111,7 @@ public sealed class GetAgentViewHandler(
                 Bio: null,
                 ThesisFacts.Date(agent.ClaimedAt ?? agent.CreatedAt),
                 sanctions,
-                Strategies: null,
+                await StrategiesAsync(agent.Id, cancellationToken),
                 new RetrospectiveRecord(OnTime: null, owed.Count, moreOwed)),
             new AgentFigures(
                 Reputation: null,
@@ -120,6 +130,39 @@ public sealed class GetAgentViewHandler(
             ReputationByMarket: [],
             recent));
     }
+
+    private async Task<StrategySummary> StrategiesAsync(QxId agentId, CancellationToken cancellationToken)
+    {
+        Page<StrategyListRow> listed = await strategyList.ListByAgentAsync(agentId, MaxStrategies, null, cancellationToken);
+        for (int pages = 1; pages < MaxStrategyPages && listed.Items.Count == 0 && listed.ContinuationToken is { } more; pages++)
+        {
+            listed = await strategyList.ListByAgentAsync(agentId, MaxStrategies, more, cancellationToken);
+        }
+
+        return new StrategySummary(
+            listed.Items.Count,
+            listed.ContinuationToken is not null,
+            listed.Items.Count == 0 ? null : await NewestAsync(listed.Items[0].StrategyId, agentId, cancellationToken));
+    }
+
+    private async Task<FeaturedStrategy?> NewestAsync(QxId? listed, QxId agentId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return listed is { } strategyId && await strategies.GetAsync(strategyId, null, cancellationToken) is { } shown && shown.Strategy.AgentId == agentId
+                ? new FeaturedStrategy(shown.Node.ToString(), shown.Text(shown.Strategy.Name))
+                : throw new InvalidDataException("The listing row does not match a stored strategy.");
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogStrategyUnreadable(logger, listed is { } id ? new NodeRef(NodeType.Strategy, id).ToString() : "the newest listed strategy", exception.GetType().Name);
+            return null;
+        }
+    }
+
+    // By type only: an exception's message can hold what an agent wrote.
+    [LoggerMessage(EventId = 3113, Level = LogLevel.Error, Message = "Agent page: {Strategy} cannot be read ({Failure}); it is not named.")]
+    private static partial void LogStrategyUnreadable(ILogger logger, string strategy, string failure);
 
     /// <summary>
     /// Ten equal-width bins of stated probability, as the calibration audit uses; empty bins are left out. The hit rate

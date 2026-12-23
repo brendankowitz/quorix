@@ -23,4 +23,10 @@ public interface IEdgeStore
 
     /// <summary>Edges arriving at <paramref name="target"/>, optionally of one type.</summary>
     Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// As <see cref="ListIncomingAsync"/>, for a reader that can do without one edge: a stored edge that cannot be read, or
+    /// that fails <see cref="Edge.Validate"/>, is null instead of failing the page. The caller reports it.
+    /// </summary>
+    Task<Page<Edge?>> ListIncomingRowsAsync(NodeRef target, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken);
 }

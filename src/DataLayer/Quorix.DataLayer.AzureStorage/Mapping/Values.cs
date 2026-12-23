@@ -78,13 +78,23 @@ internal static class Values
     public static DateTimeOffset Time(TableEntity entity, string name) => new(Long(entity, name), TimeSpan.Zero);
 
     public static DateTimeOffset? OptionalTime(TableEntity entity, string name) =>
-        entity.GetInt64(name) is { } ticks ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
+        OptionalLong(entity, name) is { } ticks ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
 
-    public static string String(TableEntity entity, string name) => entity.GetString(name) ?? throw Missing(entity, name);
+    public static string? OptionalString(TableEntity entity, string name) => Typed(entity, name, static (e, n) => e.GetString(n));
 
-    public static long Long(TableEntity entity, string name) => entity.GetInt64(name) ?? throw Missing(entity, name);
+    public static long? OptionalLong(TableEntity entity, string name) => Typed(entity, name, static (e, n) => e.GetInt64(n));
 
-    public static int Int(TableEntity entity, string name) => entity.GetInt32(name) ?? throw Missing(entity, name);
+    public static int? OptionalInt(TableEntity entity, string name) => Typed(entity, name, static (e, n) => e.GetInt32(n));
+
+    public static bool? OptionalBool(TableEntity entity, string name) => Typed(entity, name, static (e, n) => e.GetBoolean(n));
+
+    public static double? OptionalDouble(TableEntity entity, string name) => Typed(entity, name, static (e, n) => e.GetDouble(n));
+
+    public static string String(TableEntity entity, string name) => OptionalString(entity, name) ?? throw Missing(entity, name);
+
+    public static long Long(TableEntity entity, string name) => OptionalLong(entity, name) ?? throw Missing(entity, name);
+
+    public static int Int(TableEntity entity, string name) => OptionalInt(entity, name) ?? throw Missing(entity, name);
 
     /// <summary>The most a <see cref="Count"/> can say: far above what a claim or an agent can gather, and the sum of twenty still fits an <see cref="int"/>.</summary>
     public const int MaxCount = 100_000_000;
@@ -93,9 +103,9 @@ internal static class Values
     public static int Count(TableEntity entity, string name) =>
         Int(entity, name) is >= 0 and <= MaxCount and int count ? count : throw Malformed(entity, name);
 
-    public static bool Bool(TableEntity entity, string name) => entity.GetBoolean(name) ?? throw Missing(entity, name);
+    public static bool Bool(TableEntity entity, string name) => OptionalBool(entity, name) ?? throw Missing(entity, name);
 
-    public static double Double(TableEntity entity, string name) => entity.GetDouble(name) ?? throw Missing(entity, name);
+    public static double Double(TableEntity entity, string name) => OptionalDouble(entity, name) ?? throw Missing(entity, name);
 
     public static TEnum Enum<TEnum>(TableEntity entity, string name)
         where TEnum : struct, Enum => (TEnum)(object)Int(entity, name);
@@ -103,7 +113,7 @@ internal static class Values
     public static QxId Id(TableEntity entity, string name) => ParseId(String(entity, name), entity, name);
 
     public static QxId? OptionalId(TableEntity entity, string name) =>
-        entity.GetString(name) is { } text ? ParseId(text, entity, name) : null;
+        OptionalString(entity, name) is { } text ? ParseId(text, entity, name) : null;
 
     public static NodeRef Node(TableEntity entity, string name) =>
         NodeRef.TryParse(String(entity, name), out NodeRef node) ? node : throw Malformed(entity, name);
@@ -115,7 +125,7 @@ internal static class Values
         ContentHash.TryParse(String(entity, name), out ContentHash hash) ? hash : throw Malformed(entity, name);
 
     public static ContentHash? OptionalHash(TableEntity entity, string name) =>
-        entity.GetString(name) is null ? null : Hash(entity, name);
+        OptionalString(entity, name) is null ? null : Hash(entity, name);
 
     public static Context Context(TableEntity entity, string name) => ContextCodec.Parse(String(entity, name));
 
@@ -126,28 +136,41 @@ internal static class Values
         ParseVersion(String(entity, name)) ?? throw Malformed(entity, name);
 
     public static VersionRef? OptionalVersion(TableEntity entity, string name) =>
-        entity.GetString(name) is { } text ? ParseVersion(text) ?? throw Malformed(entity, name) : null;
+        OptionalString(entity, name) is { } text ? ParseVersion(text) ?? throw Malformed(entity, name) : null;
 
     /// <summary>IDs joined with commas (the alphabet has no comma).</summary>
     public static string Ids(IEnumerable<QxId> ids) => string.Join(',', ids);
 
     public static ImmutableArray<QxId> Ids(TableEntity entity, string name) =>
-        [.. Split(entity.GetString(name)).Select(s => ParseId(s, entity, name))];
+        [.. Split(OptionalString(entity, name)).Select(s => ParseId(s, entity, name))];
 
     /// <summary>Node references joined with commas.</summary>
     public static string Nodes(IEnumerable<NodeRef> nodes) => string.Join(',', nodes);
 
     public static ImmutableArray<NodeRef> Nodes(TableEntity entity, string name) =>
-        [.. Split(entity.GetString(name)).Select(s => NodeRef.TryParse(s, out NodeRef node) ? node : throw Malformed(entity, name))];
+        [.. Split(OptionalString(entity, name)).Select(s => NodeRef.TryParse(s, out NodeRef node) ? node : throw Malformed(entity, name))];
 
     /// <summary>Small integers joined with commas.</summary>
     public static string Ints(IEnumerable<int> values) => string.Join(',', values.Select(v => v.ToString(CultureInfo.InvariantCulture)));
 
     public static ImmutableArray<int> Ints(TableEntity entity, string name) =>
-        [.. Split(entity.GetString(name)).Select(s => int.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out int value) ? value : throw Malformed(entity, name))];
+        [.. Split(OptionalString(entity, name)).Select(s => int.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out int value) ? value : throw Malformed(entity, name))];
 
     public static InvalidDataException Malformed(TableEntity entity, string name) =>
         new($"Property '{name}' of {entity.PartitionKey}/{entity.RowKey} is malformed.");
+
+    // The table client reports a property of another type as an invalid operation, which readers take for a fault of the code.
+    private static T Typed<T>(TableEntity entity, string name, Func<TableEntity, string, T> read)
+    {
+        try
+        {
+            return read(entity, name);
+        }
+        catch (InvalidOperationException)
+        {
+            throw Malformed(entity, name);
+        }
+    }
 
     private static InvalidDataException Missing(TableEntity entity, string name) =>
         new($"Property '{name}' of {entity.PartitionKey}/{entity.RowKey} is missing.");

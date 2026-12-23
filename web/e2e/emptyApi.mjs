@@ -20,9 +20,14 @@ createServer((request, response) => {
     response.end(request.method === "HEAD" ? undefined : body);
     return;
   }
-  if (url.pathname === "/v1/views/agents" || url.pathname === "/v1/views/enforcement") {
+  if (url.pathname === "/v1/views/agents") {
     response.writeHead(200, { "content-type": "application/json" });
     response.end(request.method === "HEAD" ? undefined : JSON.stringify({ items: [], nextCursor: null }));
+    return;
+  }
+  if (url.pathname === "/v1/views/enforcement") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(request.method === "HEAD" ? undefined : JSON.stringify({ items: [], appeals: [], nextCursor: null }));
     return;
   }
   // The health check Playwright polls before starting the tests.

@@ -69,6 +69,9 @@ public static class ApplicationServicesRegistration
         builder.Register(c => new MarketRegistry(c.Resolve<IEnumerable<IMarketResolver>>())).SingleInstance();
         builder.RegisterInstance(ResolutionOptionsFrom(configuration));
 
+        // The API's catalog: the search index keeps only the context tags its vocabulary lists.
+        builder.RegisterInstance(DefaultMarketCatalog.Create()).IfNotRegistered(typeof(MarketCatalog));
+
         // The aggregates rebuild's lease outlives the job's replica timeout, given here from the same value.
         builder.Register(_ => RebuildLimitsFrom(configuration)).SingleInstance();
         return builder;

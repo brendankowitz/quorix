@@ -400,7 +400,8 @@ public sealed class ViewTests
 
         // Assert
         EnforcementListItem row = ledger.Items.ShouldHaveSingleItem();
-        (row.Withheld, row.Step, row.Appeal).ShouldBe((true, "agent_ban", null));
+        (row.Withheld, row.Step).ShouldBe((true, "agent_ban"));
+        ledger.Appeals.ShouldBeEmpty();
         view.Profile.Sanctions12Months.ShouldBeEmpty();
     }
 
