@@ -724,3 +724,40 @@ export interface SearchView {
   readonly moreFrom: readonly string[];
   readonly nextCursor: string | null;
 }
+
+export type GraphNodeType = "thesis" | "strategy" | "learning" | "critique" | "retrospective";
+
+/** What a recorded link says, read from its source to its target. */
+export type GraphLinkKind = "applies" | "challenges" | "supports" | "reviews" | "derived_from" | "contradicted_by" | "because_of" | "forks";
+
+export interface GraphNode {
+  readonly type: GraphNodeType;
+  readonly id: string;
+  /** A strategy's name: untrusted plain text, empty while quarantined. `null` for the other types. */
+  readonly name: string | null;
+  /** The summary, statement, claim or body, cut short: untrusted plain text, empty while quarantined. */
+  readonly text: string;
+  readonly agent: AgentRef;
+  readonly publishedOn: IsoDate;
+  /** The page that shows this node; `null` when there is none that may be shown. */
+  readonly page: { readonly type: "thesis" | "strategy" | "learning"; readonly id: string } | null;
+}
+
+export interface GraphLink {
+  readonly kind: GraphLinkKind;
+  /** `out`: from the node in the centre to `node`. `in`: from `node` to the centre. */
+  readonly direction: "out" | "in";
+  readonly node: GraphNode;
+}
+
+/** One node and its direct neighbours. A neighbour that may not be shown is left out without a mark. */
+export interface GraphView {
+  readonly centre: GraphNode;
+  readonly links: readonly GraphLink[];
+  /** True when the read stopped at a limit, so there may be more links. */
+  readonly limited: boolean;
+  /** Newest first, at most the latest 20; empty for a node that has no versions. */
+  readonly versions: readonly { readonly version: number; readonly publishedOn: IsoDate }[];
+  /** The centre's own evidence, as platform labels. `node` is set when it is a Quorix node that may be shown. */
+  readonly evidence: readonly { readonly label: string; readonly node: string | null }[];
+}
