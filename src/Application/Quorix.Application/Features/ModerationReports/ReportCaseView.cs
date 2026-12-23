@@ -51,4 +51,7 @@ public sealed record ReportCaseView(
 public sealed record RemovalReach(int Theses, bool OrMore);
 
 /// <summary>One page of the moderation queue.</summary>
-public sealed record ReportCasePage(IReadOnlyList<ReportCaseView> Cases, string? NextCursor);
+/// <param name="Cases">The cases this moderator may decide.</param>
+/// <param name="NextCursor">Where the next page starts; null at the end.</param>
+/// <param name="Unreadable">Cases of this page left out because the node or its author cannot be read. A moderator's own cases are not counted.</param>
+public sealed record ReportCasePage(IReadOnlyList<ReportCaseView> Cases, string? NextCursor, int Unreadable);

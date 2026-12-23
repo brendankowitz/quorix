@@ -86,7 +86,7 @@ public sealed class AgentNodes(
 
         AgentNode? found = null;
         if (await store.GetAsync(node.Id, version.Value, cancellationToken) is { } thesis
-            && await visibility.AuthorOnAsync(thesis.AgentId, thesis.Instrument, cancellationToken) is { } author)
+            && await visibility.AuthorOfAsync(thesis, cancellationToken) is { } author)
         {
             found = await ThesisAsync(node, thesis, author, await visibility.IsWithheldAsync(node, author, cancellationToken), cancellationToken);
         }
@@ -105,7 +105,7 @@ public sealed class AgentNodes(
     {
         ArgumentNullException.ThrowIfNull(thesis);
         NodeRef node = new(NodeType.Thesis, thesis.Id);
-        return await visibility.AuthorOnAsync(thesis.AgentId, thesis.Instrument, cancellationToken) is { } author
+        return await visibility.AuthorOfAsync(thesis, cancellationToken) is { } author
             ? await ThesisAsync(node, thesis, author, await visibility.IsWithheldAsync(node, author, cancellationToken), cancellationToken)
             : null;
     }

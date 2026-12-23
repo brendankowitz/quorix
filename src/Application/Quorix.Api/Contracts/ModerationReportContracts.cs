@@ -37,8 +37,11 @@ public sealed record ReportCaseResponse(
 /// <summary>For a reported instrument: how many theses on it removing it also hides. <c>or_more</c> is true when the count stopped at its bound of 50.</summary>
 public sealed record RemovalReachDto(int Theses, bool OrMore);
 
-/// <summary>One page of open report cases. A page can hold fewer cases than asked for and still have a <c>next_cursor</c>.</summary>
-public sealed record ReportCasePageResponse(IReadOnlyList<ReportCaseResponse> Cases, string? NextCursor);
+/// <summary>
+/// One page of open report cases. A page can hold fewer cases than asked for and still have a <c>next_cursor</c>.
+/// <c>unreadable</c> counts cases of this page that are shown to no moderator because their node or its author cannot be read.
+/// </summary>
+public sealed record ReportCasePageResponse(IReadOnlyList<ReportCaseResponse> Cases, string? NextCursor, int Unreadable);
 
 /// <summary>A moderator decides a case: <c>action</c> is <c>remove</c>, <c>warn</c> or <c>dismiss</c>; <c>reason_code</c> is required to remove or warn.</summary>
 public sealed record ReportDecisionRequest(string Target, string CaseId, string Action, string? ReasonCode = null);

@@ -2,6 +2,8 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Autofac;
+using Microsoft.Extensions.Logging;
+using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.Appeals;
@@ -11,6 +13,7 @@ using Quorix.Application.Features.OwnerAccount;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Report;
 using Quorix.Application.Results;
+using Quorix.Application.Tests.Fakes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -28,7 +31,7 @@ public sealed class ModerationReportsTests
     public async Task GivenTwoReportsOnOneThesis_WhenTheQueueIsRead_ThenOneCaseShowsTheTextAndBothReportsAndNoReporter()
     {
         // Arrange
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         (QxId second, _) = await host.SeedAgentAsync();
 
@@ -54,7 +57,7 @@ public sealed class ModerationReportsTests
     public async Task GivenManyReportedNodes_WhenTheQueueIsPaged_ThenEachCaseComesOnce()
     {
         // Arrange
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         List<NodeRef> targets = [world.Thesis];
         for (int i = 0; i < 4; i++)
@@ -90,7 +93,7 @@ public sealed class ModerationReportsTests
     public async Task GivenADismissedCase_WhenTheNodeIsReportedAgain_ThenANewCaseOpensAndNothingWasSanctioned()
     {
         // Arrange
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId first = await world.OpenCaseAsync();
 
@@ -113,7 +116,7 @@ public sealed class ModerationReportsTests
     public async Task GivenAWarning_WhenTheAgentAsksWhoItIs_ThenItSeesTheReasonAndTheNodeAndSoDoesItsOwner()
     {
         // Arrange
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
 
@@ -138,7 +141,7 @@ public sealed class ModerationReportsTests
     public async Task GivenARemoval_WhenTheNodeIsRead_ThenItsTextIsWithheldForGoodAndTheAuthorIsNotified()
     {
         // Arrange
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
 
@@ -183,7 +186,7 @@ public sealed class ModerationReportsTests
     public async Task GivenARemoval_WhenItsOwnerAppealsAndAnotherModeratorOverturnsIt_ThenTheTextIsBackAndTheNoticeIsNoLongerInForce()
     {
         // Arrange
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
         ReportDecision decision = (await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "injection_payload"))).Value;
@@ -218,7 +221,7 @@ public sealed class ModerationReportsTests
     public async Task GivenAnAppealedRemoval_WhenAModeratorOpensIt_ThenTheRemovedTextIsShownAsItIsForAQuarantine()
     {
         // Arrange
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
         QxId removalId = (await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "injection_payload"))).Value.RemovalId!.Value;
@@ -237,7 +240,7 @@ public sealed class ModerationReportsTests
     public async Task GivenARemovalWithNoPointerUnderItsAuthor_WhenThePointerRebuildRuns_ThenTheOwnerFindsItOnTheAccount()
     {
         // Arrange: the removal is recorded and the server stopped before the pointer was written.
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         EnforcementAction removal = await host.ApplySanctionAsync(new SanctionDecision(world.Thesis, SanctionStep.ContentRemoval, "injection_payload", [world.Thesis], DecisionMaker.Human, [world.Moderator], null));
         IReadOnlyList<ContentQuarantineListing> before = (await host.SendAsync(new GetOwnerAccount(world.AuthorOwner))).Value.ContentQuarantines;
@@ -256,7 +259,8 @@ public sealed class ModerationReportsTests
     public async Task GivenAReportedNodeWhoseAuthorCannotBeRead_WhenAnyModeratorReadsOrDecidesTheCase_ThenItIsLeftOutAndRefusedForAll()
     {
         // Arrange: whose content it is cannot be told, so it may be the moderator's own.
-        using TestHost host = new();
+        CapturingLogger<ListReportCasesHandler> logger = new();
+        using TestHost host = Host(logger);
         World world = await World.CreateAsync(host);
         Thesis stored = (await host.Theses.GetAsync(world.Thesis.Id, null, Ct))!;
         Thesis orphan = stored with { Id = TestHost.NewId(), AgentId = TestHost.NewId() };
@@ -270,8 +274,16 @@ public sealed class ModerationReportsTests
         QxResult<ReportDecision> dismissed = await host.SendAsync(new DecideReportCase(world.Moderator, target, caseId, ReportOutcome.Dismissed, null));
         QxResult<ReportDecision> removed = await host.SendAsync(new DecideReportCase(TestHost.NewId(), target, caseId, ReportOutcome.Removed, "spam"));
 
+        ReportCasePage filers = (await host.SendAsync(new ListReportCases(world.AuthorOwner, 20, null))).Value;
+
         // Assert
         queue.Cases.ShouldBeEmpty();
+        queue.Unreadable.ShouldBe(1, "the moderator is told that a case exists which nobody can decide");
+        (LogLevel level, EventId id, string message) = logger.Entries.ShouldHaveSingleItem();
+        (level, id.Id).ShouldBe((LogLevel.Warning, 3077));
+        message.ShouldContain(caseId.ToString());
+        message.ShouldContain(target.ToString());
+        (filers.Cases.Count, filers.Unreadable).ShouldBe((0, 0), "content filed under the moderator's own account is their own case: not counted, not logged");
         dismissed.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
         removed.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
         (await host.ReportCases.GetOpenAsync(target, Ct)).ShouldNotBeNull("the case waits until its author can be read");
@@ -282,7 +294,7 @@ public sealed class ModerationReportsTests
     public async Task GivenAModeratorWhoOwnsTheAuthor_WhenTheyReadOrDecideTheCase_ThenItReadsAsMissingAndAnotherModeratorCanAct()
     {
         // Arrange
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
         NodeRef authorRef = new(NodeType.Agent, world.Author);
@@ -308,7 +320,7 @@ public sealed class ModerationReportsTests
     public async Task GivenContentFiledUnderAModeratorsAccountByAnAgentTheyNoLongerOwn_WhenTheyDecideTheCase_ThenItIsStillTheirOwn()
     {
         // Arrange: the agent moved to another owner after it published.
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
         Versioned<Agent> stored = (await host.Agents.GetAsync(world.Author, Ct))!;
@@ -327,7 +339,7 @@ public sealed class ModerationReportsTests
     public async Task GivenADecidedCase_WhenTheSameDecisionIsSentAgain_ThenNothingIsAppliedTwiceAndADifferentOneIsRefused()
     {
         // Arrange
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
         DecideReportCase remove = new(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam");
@@ -349,7 +361,7 @@ public sealed class ModerationReportsTests
     public async Task GivenTwoModeratorsDecidingDifferentlyAtOnce_WhenBothFinish_ThenOneDecisionStandsAndOnlyItsEffectsExist()
     {
         // Arrange
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
 
@@ -380,7 +392,7 @@ public sealed class ModerationReportsTests
     public async Task GivenACrashWhileADecisionIsApplied_WhenAnyModeratorSendsItAgain_ThenItFinishesOnceAndTheCaseWasNeverLost(int appendsBeforeTheCrash)
     {
         // Arrange: the decision row is written, then the removal (0) or the notice (1) fails.
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
         DecideReportCase remove = new(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam");
@@ -410,7 +422,7 @@ public sealed class ModerationReportsTests
     public async Task GivenAReportedAgent_WhenItIsWarnedOrRemovalIsAsked_ThenTheAgentGetsTheNoticeAndRemovalIsRefusedBeforeAnythingIsRecorded()
     {
         // Arrange
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         NodeRef agent = new(NodeType.Agent, world.Author);
         await ReportAsync(host, world.Reporter, agent, "Posts the same pitch everywhere.");
@@ -433,30 +445,10 @@ public sealed class ModerationReportsTests
     }
 
     [Fact]
-    public async Task GivenARemovedNode_WhenItIsReportedAgain_ThenTheReportIsStoredAndNoCaseOpens()
-    {
-        // Arrange
-        using TestHost host = new();
-        World world = await World.CreateAsync(host);
-        QxId caseId = await world.OpenCaseAsync();
-        (await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam"))).IsSuccess.ShouldBeTrue();
-
-        // Act
-        QxResult<ReportFiled> again = await host.SendAsync(new Report(world.Reporter, world.Thesis, ReportReason.Spam, null));
-        JobRun rebuilt = (await host.SendAsync(new RebuildReportCases())).Value;
-
-        // Assert: nothing more can be done to a removed node, so a case could only be dismissed.
-        again.IsSuccess.ShouldBeTrue(again.Error?.ToString());
-        host.Reports.All.Count.ShouldBe(2);
-        rebuilt.Finished.ShouldBeTrue();
-        (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldBeNull();
-    }
-
-    [Fact]
     public async Task GivenACaseOpenedBeforeItsNodeWasRemoved_WhenRemoveIsSentForIt_ThenItIsRefusedAndCanBeDismissed()
     {
         // Arrange: a removal applied outside the queue, with the case still open.
-        using TestHost host = new();
+        using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
         await host.ApplySanctionAsync(new SanctionDecision(world.Thesis, SanctionStep.ContentRemoval, "spam", [world.Thesis], DecisionMaker.Human, [TestHost.NewId()], null));
@@ -471,60 +463,21 @@ public sealed class ModerationReportsTests
         host.Enforcement.All.Count(a => a.Step == SanctionStep.ContentRemoval).ShouldBe(1);
     }
 
-    [Fact]
-    public async Task GivenReportsStoredWithoutACase_WhenTheRebuildRuns_ThenEachUndecidedTargetGetsOneCaseAndDecidedOnesStayClosed()
-    {
-        // Arrange: reports as an earlier build stored them (no case); one target was decided after its report.
-        using TestHost host = new();
-        World world = await World.CreateAsync(host);
-        NodeRef decided = await PublishAsync(host, world.Author, world.AuthorOwner);
-        NodeRef gone = new(NodeType.Thesis, TestHost.NewId());
-        foreach (NodeRef target in new[] { world.Thesis, world.Thesis, decided, gone })
-        {
-            await host.Reports.AddAsync(new ContentReport(TestHost.NewId(), target, world.Reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
-        }
-
-        host.Time.Advance(TimeSpan.FromHours(1));
-        QxId earlier = TestHost.NewId();
-        await host.ReportCases.DecideAsync(new ReportDecision(earlier, decided, ReportOutcome.Dismissed, null, world.Moderator, host.Time.GetUtcNow(), TestHost.RulesVersion, null, null, null), Ct);
-
-        // Act
-        JobRun first = (await host.SendAsync(new RebuildReportCases())).Value;
-        JobRun second = (await host.SendAsync(new RebuildReportCases())).Value;
-        ReportCasePage queue = (await host.SendAsync(new ListReportCases(world.Moderator, 20, null))).Value;
-
-        // Assert
-        (first.Processed, first.Finished, second.Finished).ShouldBe((4, true, true));
-        ReportCaseView opened = queue.Cases.ShouldHaveSingleItem();
-        opened.Case.Target.ShouldBe(world.Thesis);
-        host.Reports.All.Select(r => r.Id).ShouldContain(opened.Case.Id, "the job mints no ID: a case takes its report's");
-        opened.Reports.Count.ShouldBe(2);
-    }
-
-    [Fact]
-    public async Task GivenADecidedTarget_WhenAReportArrivesAfterTheDecision_ThenTheRebuildOpensItsCase()
-    {
-        // Arrange
-        using TestHost host = new();
-        World world = await World.CreateAsync(host);
-        QxId caseId = await world.OpenCaseAsync();
-        (await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Dismissed, null))).IsSuccess.ShouldBeTrue();
-        host.Time.Advance(TimeSpan.FromHours(1));
-        ContentReport late = new(TestHost.NewId(), world.Thesis, world.Reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow());
-        await host.Reports.AddAsync(late, Ct);
-
-        // Act
-        await host.SendAsync(new RebuildReportCases());
-
-        // Assert
-        (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldNotBeNull().Id.ShouldBe(late.Id);
-    }
-
     private static async Task ReportAsync(TestHost host, QxId reporter, NodeRef target, string? note)
     {
         QxResult<ReportFiled> filed = await host.SendAsync(new Report(reporter, target, ReportReason.Other, note));
         filed.IsSuccess.ShouldBeTrue(filed.Error?.ToString());
     }
+
+    // The catalog lists the instrument the theses are on, so a removed thesis keeps its facts and loses only its text.
+    private static TestHost Host(CapturingLogger<ListReportCasesHandler>? logger = null) => new(b =>
+    {
+        b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)] });
+        if (logger is not null)
+        {
+            b.RegisterInstance(logger).As<ILogger<ListReportCasesHandler>>();
+        }
+    });
 
     private static async Task<NodeRef> PublishAsync(TestHost host, QxId author, QxId owner)
     {

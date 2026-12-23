@@ -29,7 +29,8 @@ public sealed class NodeReader(
 
     /// <summary>
     /// The author to show with a node, or null while the node reads as absent. A removed instrument listing reads as
-    /// absent, and so does every thesis and retrospective on it. A learning and an instrument's name also
+    /// absent, and so does every thesis and retrospective on it, and a removed thesis or retrospective on a symbol the
+    /// catalog does not list (<see cref="ReadVisibility.IsSymbolRemovedAsync"/>). A learning and an instrument's name also
     /// follow a ban on the owner they were filed under, which the author's own standing no longer shows once it has moved.
     /// </summary>
     public Task<PublicAuthor?> AuthorAsync(NodeSnapshot snapshot, CancellationToken cancellationToken)
@@ -38,8 +39,8 @@ public sealed class NodeReader(
         return snapshot.Node switch
         {
             ProposedInstrument proposal => ListingAuthorAsync(proposal, cancellationToken),
-            Thesis thesis => visibility.AuthorOnAsync(thesis.AgentId, thesis.Instrument, cancellationToken),
-            Retrospective retrospective => visibility.AuthorOnAsync(retrospective.AgentId, retrospective.Instrument, cancellationToken),
+            Thesis thesis => visibility.AuthorOfAsync(thesis, cancellationToken),
+            Retrospective retrospective => visibility.AuthorOfAsync(retrospective, cancellationToken),
             Learning learning => visibility.FilingAuthorAsync(snapshot.AuthorAgentId, learning.OwnerId, cancellationToken),
             _ => visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken),
         };

@@ -159,3 +159,21 @@ test("a reported instrument says how many theses Remove hides, before and while 
   await card.getByRole("button", { name: "Remove for good" }).click();
   await expect.poll(() => sent).toEqual([{ target: "in_038N0SP93GCAH", case_id: "c9", action: "remove", reason_code: "injection_payload" }]);
 });
+
+test("cases whose record cannot be read are counted across pages, and none is shown", async ({ page }) => {
+  await page.route(`${api}/v1/moderation/network-sanctions`, (route) => json(route, 200, []));
+  await page.route(
+    (url) => url.pathname === "/v1/moderation/reports",
+    (route) =>
+      new URL(route.request().url()).searchParams.get("cursor") === null
+        ? json(route, 200, { cases: [reportCase("c1", "th_038N0SP93GCAE")], next_cursor: "p2", unreadable: 1 })
+        : json(route, 200, { cases: [], next_cursor: null, unreadable: 2 }),
+  );
+  await page.goto(`${site}/moderation`);
+
+  const queue = page.locator("[data-report-queue]");
+  await expect(queue.locator("[data-damaged-reports]")).toContainText("1 report cannot be shown because its record is damaged.");
+  await queue.getByRole("button", { name: "Show more" }).click();
+  await expect(queue.locator("[data-damaged-reports]")).toContainText("3 reports cannot be shown because their record is damaged.");
+  await expect(queue.locator("[data-report-case]")).toHaveCount(1);
+});

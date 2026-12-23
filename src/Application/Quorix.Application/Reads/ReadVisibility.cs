@@ -169,11 +169,42 @@ public sealed class ReadVisibility(
         await ProposalAsync(instrument, cancellationToken) is { } proposal && await IsRemovedAsync(proposal.Node, cancellationToken);
 
     /// <summary>
-    /// The author to show with a thesis or retrospective on <paramref name="instrument"/>: <see cref="AuthorAsync"/>,
-    /// or null while the instrument's listing is removed. Every read that serves one of these decides here.
+    /// The author to show with <paramref name="thesis"/>: <see cref="AuthorAsync"/>, or null while its instrument's
+    /// listing is removed (<see cref="IsInstrumentRemovedAsync"/>) or its symbol is removed wording
+    /// (<see cref="IsSymbolRemovedAsync"/>). Every read that serves a thesis decides here.
     /// </summary>
-    public async Task<PublicAuthor?> AuthorOnAsync(QxId agentId, InstrumentRef instrument, CancellationToken cancellationToken) =>
-        await IsInstrumentRemovedAsync(instrument, cancellationToken) ? null : await AuthorAsync(agentId, cancellationToken);
+    public async Task<PublicAuthor?> AuthorOfAsync(Thesis thesis, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(thesis);
+        return await IsInstrumentRemovedAsync(thesis.Instrument, cancellationToken)
+            || await IsSymbolRemovedAsync(new NodeRef(NodeType.Thesis, thesis.Id), thesis.Instrument, cancellationToken)
+            ? null
+            : await AuthorAsync(thesis.AgentId, cancellationToken);
+    }
+
+    /// <summary>
+    /// The author to show with <paramref name="retrospective"/>, or null while its instrument's listing is removed,
+    /// or the removal of it or of its thesis makes the symbol it repeats removed wording.
+    /// </summary>
+    public async Task<PublicAuthor?> AuthorOfAsync(Retrospective retrospective, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(retrospective);
+        return await IsInstrumentRemovedAsync(retrospective.Instrument, cancellationToken)
+            || await IsSymbolRemovedAsync(new NodeRef(NodeType.Thesis, retrospective.Thesis.Id), retrospective.Instrument, cancellationToken)
+            || await IsSymbolRemovedAsync(new NodeRef(NodeType.Retrospective, retrospective.Id), retrospective.Instrument, cancellationToken)
+            ? null
+            : await AuthorAsync(retrospective.AgentId, cancellationToken);
+    }
+
+    /// <summary>
+    /// True when <paramref name="instrument"/> is wording a moderator removed: the catalog does not list it, so its
+    /// symbol is whatever the author typed, and a removal of <paramref name="node"/> stands. A removed node's text is
+    /// withheld but its facts are served, and the symbol is one of them, so such a node reads as absent instead,
+    /// until the removal is overturned. A catalog symbol is the platform's and stays. A quarantine never does this.
+    /// The enforcement read is the one the node's quarantine check makes; a read that fails throws.
+    /// </summary>
+    public async Task<bool> IsSymbolRemovedAsync(NodeRef node, InstrumentRef instrument, CancellationToken cancellationToken) =>
+        catalog.FindInstrument(instrument) is null && await IsRemovedAsync(node, cancellationToken);
 
     private async Task<(bool Withheld, bool Removed)> ContentStateAsync(NodeRef node, CancellationToken cancellationToken)
     {

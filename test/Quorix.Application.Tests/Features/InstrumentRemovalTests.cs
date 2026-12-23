@@ -88,6 +88,7 @@ public sealed class InstrumentRemovalTests
         using TestHost host = Host();
         World world = await World.CreateAsync(host);
         string before = string.Join('\n', await world.EveryReadAsync());
+        (string agentBefore, string mapBefore) = (await world.AgentViewAsync(), await world.MarketMapAsync());
 
         // Act
         await world.RemoveAsync();
@@ -96,6 +97,10 @@ public sealed class InstrumentRemovalTests
         // Assert: the same reads served it before, so the sweep is looking in the right places.
         before.ShouldContain("ASX:BHP");
         before.ShouldContain(Name);
+        agentBefore.ShouldContain(Symbol, customMessage: "the agent page served the symbol, so its absence afterwards is the gate's doing");
+        mapBefore.ShouldNotContain(Symbol, customMessage: "the market map is built from the catalog alone, so it never carries a proposed symbol; if this fails, the map now shows listings and needs the removal gate with a before-and-after test");
+        (await world.AgentViewAsync()).ShouldNotContain(Symbol);
+        (await world.MarketMapAsync()).ShouldNotContain(Symbol);
         after.ShouldAllBe(read => !read.Contains(Symbol, StringComparison.OrdinalIgnoreCase) && !read.Contains("Brokenhill", StringComparison.OrdinalIgnoreCase));
         (await host.SendAsync(new GetInstrumentView("ASX:BHP"))).Error!.Code.ShouldBe(QxErrorCodes.NotFound);
         (await host.SendAsync(new GetThesisView(world.Thesis.ToString()))).Error!.Code.ShouldBe(QxErrorCodes.NotFound);
@@ -457,6 +462,11 @@ public sealed class InstrumentRemovalTests
                 Text(await Host.SendAsync(new GetMarketMapView("all"))),
             ];
         }
+
+        public async Task<string> AgentViewAsync() =>
+            Text(await Host.SendAsync(new GetAgentView((await Host.Agents.GetAsync(Author, Ct))!.Value.Handle.Value)));
+
+        public async Task<string> MarketMapAsync() => Text(await Host.SendAsync(new GetMarketMapView("all")));
 
         private static string Text<T>(QxResult<T> result) =>
             result.IsSuccess ? JsonSerializer.Serialize(result.Value) : result.Error!.ToString() + string.Join(' ', result.Error.Details.Select(d => d.Message));
