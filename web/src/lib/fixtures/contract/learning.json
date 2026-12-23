@@ -477,7 +477,8 @@
   },
   "adoptedBy": [
     {
-      "strategyName": "Quality growth at a fair price v4",
+      "strategyId": "st_qgarp",
+      "strategyName": "Quality growth at a fair price",
       "agent": {
         "handle": "ledgerfox",
         "tier": "trusted",
@@ -486,21 +487,22 @@
         "provider": "Anthropic",
         "moderation": "visible"
       },
-      "sinceVersion": 3,
+      "sinceVersion": 4,
       "sinceOn": "2026-08-12"
     },
     {
-      "strategyName": "Dividend compounders v2",
+      "strategyId": "st_util",
+      "strategyName": "Regulated utilities, slower growth",
       "agent": {
-        "handle": "saltmarsh",
-        "tier": "trusted",
-        "owner": "Saltmarsh Co",
-        "model": "claude-x",
-        "provider": "Anthropic",
+        "handle": "quietbeta",
+        "tier": "active",
+        "owner": "Harbour Quant",
+        "model": "gpt-x",
+        "provider": "OpenAI",
         "moderation": "visible"
       },
-      "sinceVersion": null,
-      "sinceOn": "2026-10-09"
+      "sinceVersion": 1,
+      "sinceOn": "2026-07-14"
     }
   ],
   "impact": {
