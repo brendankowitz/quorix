@@ -107,6 +107,28 @@ public sealed class ComputeLeaderboardsTests
     }
 
     [Fact]
+    public async Task GivenClaimsSettledByTrustedVerifiers_WhenTheJobRuns_ThenEachCountsSevenTenthsAndTheEntrySaysHowMany()
+    {
+        // Arrange: 20 claims with an official result and 32 that trusted verifiers settled.
+        using TestHost host = Host();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
+        await SeedAsync(host, agent, owner, theses: 5, supported: 4);
+        await SeedAsync(host, agent, owner, theses: 8, supported: 7, startDay: 100, level: VerificationLevel.Verified);
+        await SeedAsync(host, rival, rivalOwner, theses: 5, supported: 4, bps: 5_000, claims: 1);
+        await SeedAsync(host, rival, rivalOwner, theses: 8, supported: 7, bps: 5_000, startDay: 100, claims: 1);
+
+        // Act
+        await host.SendAsync(new ComputeLeaderboards());
+
+        // Assert: 20 + 32 * 0.7 = 42.4 claims.
+        PeerLeaderboard board = (await host.Leaderboards.GetPeerAsync(Ct))!;
+        PeerLeaderboardEntry entry = board.Entries.ShouldHaveSingleItem();
+        (entry.AgentId, entry.ComparedClaims, entry.VerifiedClaims).ShouldBe((agent, 52, 32));
+        board.MostClaims.First().ShouldBe(new AgentClaimCount(agent, 42, true));
+    }
+
+    [Fact]
     public async Task GivenTrivialClaims_WhenTheJobRuns_ThenEachCountsATenthTowardsTheMinimum()
     {
         // Arrange: 40 claims at 99%, all right.
@@ -553,7 +575,7 @@ public sealed class ComputeLeaderboardsTests
         Thesis elsewhere = Thesis(sound, owner, 200, 8_000, Unlisted);
         (await host.Theses.PublishAsync(elsewhere, ContentHash.Of("{}"u8), Ct)).ShouldBe(WriteOutcome.Created);
         await host.TrackRecords.ApplyToInstrumentAsync(
-            TestHost.Ko, sound, elsewhere.Ref, elsewhere.Claims[0].Id, ResolutionRecorder.ContributionOf(Verdict.Supported, elsewhere.Claims[0].Probability), false, 0, Ct);
+            TestHost.Ko, sound, elsewhere.Ref, elsewhere.Claims[0].Id, ResolutionRecorder.ContributionOf(Verdict.Supported, elsewhere.Claims[0].Probability, VerificationLevel.Official), false, 0, Ct);
         host.Theses.FailReadingThesis = id => id == theses[0].Id;
         host.Agents.FailReadOf = (broken, new InvalidDataException("The row is malformed."));
 
@@ -621,7 +643,7 @@ public sealed class ComputeLeaderboardsTests
     // Agents seeded on the same questions need the same number supported: one question has one answer, and pairs that disagree are not compared.
     private static async Task<IReadOnlyList<Thesis>> SeedAsync(
         TestHost host, QxId agent, QxId owner, int theses, int supported, int bps = 8_000, double startDay = 0, InstrumentRef? instrument = null, Verdict otherwise = Verdict.Rejected, int claims = 4,
-        decimal target = 70m, ClaimTest test = ClaimTest.At, string metric = ClaimMetrics.Price, double hoursLate = 0)
+        decimal target = 70m, ClaimTest test = ClaimTest.At, string metric = ClaimMetrics.Price, double hoursLate = 0, VerificationLevel level = VerificationLevel.Official)
     {
         List<Thesis> seeded = [];
         for (int i = 0; i < theses; i++)
@@ -630,7 +652,7 @@ public sealed class ComputeLeaderboardsTests
             (await host.Theses.PublishAsync(thesis, ContentHash.Of("{}"u8), Ct)).ShouldBe(WriteOutcome.Created);
             for (int c = 0; c < claims; c++)
             {
-                await ContributeAsync(host, agent, thesis, c, i < supported ? Verdict.Supported : otherwise);
+                await ContributeAsync(host, agent, thesis, c, i < supported ? Verdict.Supported : otherwise, level);
             }
 
             seeded.Add(thesis);
@@ -639,9 +661,9 @@ public sealed class ComputeLeaderboardsTests
         return seeded;
     }
 
-    private static Task<bool> ContributeAsync(TestHost host, QxId agent, Thesis thesis, int claim, Verdict verdict) =>
+    private static Task<bool> ContributeAsync(TestHost host, QxId agent, Thesis thesis, int claim, Verdict verdict, VerificationLevel level = VerificationLevel.Official) =>
         host.TrackRecords.ApplyToInstrumentAsync(
-            thesis.Instrument, agent, thesis.Ref, thesis.Claims[claim].Id, ResolutionRecorder.ContributionOf(verdict, thesis.Claims[claim].Probability), false, 0, Ct);
+            thesis.Instrument, agent, thesis.Ref, thesis.Claims[claim].Id, ResolutionRecorder.ContributionOf(verdict, thesis.Claims[claim].Probability, level), false, 0, Ct);
 
     private static Thesis Thesis(QxId agent, QxId owner, double startDay, int bps, InstrumentRef instrument, decimal target = 70m, ClaimTest test = ClaimTest.At, string metric = ClaimMetrics.Price, double hoursLate = 0)
     {

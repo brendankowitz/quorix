@@ -11,6 +11,7 @@ using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 using Quorix.Markets;
 using Quorix.Scoring.Claims;
@@ -94,7 +95,7 @@ public sealed partial class ComputeLeaderboardsHandler(
             startedAt,
             scores.Count,
             order.Count,
-            [.. order.Take(PeerLeaderboard.MaxEntries).Select(s => new PeerLeaderboardEntry(s.Agent, s.Interval!.Score, s.Interval.Low, s.Interval.High, s.Claims, s.ComparedClaims, s.Observations))],
+            [.. order.Take(PeerLeaderboard.MaxEntries).Select(s => new PeerLeaderboardEntry(s.Agent, s.Interval!.Score, s.Interval.Low, s.Interval.High, s.Claims, s.ComparedClaims, s.Observations, s.VerifiedClaims))],
             [.. scores.OrderByDescending(s => s.ComparedWeight).ThenBy(s => s.Agent).Take(PeerLeaderboard.MaxMostClaims).Select(s => new AgentClaimCount(s.Agent, s.CountedClaims, s.IsEligible))]);
 
         Versioned<string?>? after = await checkpoints.GetAsync(RebuildAggregatesHandler.Job, cancellationToken);
@@ -200,8 +201,10 @@ public sealed partial class ComputeLeaderboardsHandler(
                         throw new InvalidDataException("A resolved claim does not match its thesis version.");
                     }
 
-                    // The claim cannot change, so a row that states another probability or weight is damaged.
-                    if (row.Contribution != ResolutionRecorder.ContributionOf(row.Contribution.Verdict, claim.Probability))
+                    // The claim cannot change, so a row that states another probability or weight is damaged. Its weight tells
+                    // which level settled it: one that trusted verifiers did weighs less (A1 section 8).
+                    bool verified = row.Contribution == ResolutionRecorder.ContributionOf(row.Contribution.Verdict, claim.Probability, VerificationLevel.Verified);
+                    if (!verified && row.Contribution != ResolutionRecorder.ContributionOf(row.Contribution.Verdict, claim.Probability, VerificationLevel.Official))
                     {
                         throw new InvalidDataException("A resolved claim's stored probability or weight is not its claim's.");
                     }
@@ -211,7 +214,7 @@ public sealed partial class ComputeLeaderboardsHandler(
                         ClaimWindow window = new(instrument, claim.Metric, thesis.PublishedAt, claim.By);
                         bool yearly = FundamentalsMetrics.All.Contains(claim.Metric, StringComparer.Ordinal);
                         found.Add(new PeerClaim(
-                            row.AgentId, thesis.OwnerId, rows.Key, row.ClaimId, window, ClaimQuestion.Of(claim, yearly ? null : entryClose), row.Contribution.Probability, outcome, yearly, row.Contribution.Weight));
+                            row.AgentId, thesis.OwnerId, rows.Key, row.ClaimId, window, ClaimQuestion.Of(claim, yearly ? null : entryClose), row.Contribution.Probability, outcome, yearly, row.Contribution.Weight) { Verified = verified });
                     }
                 }
 

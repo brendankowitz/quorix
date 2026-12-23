@@ -2,6 +2,8 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using CsCheck;
+using Quorix.Domain.Resolution;
+using Quorix.Scoring.Claims;
 using Quorix.Scoring.Reputation;
 
 namespace Quorix.Scoring.Tests.Reputation;
@@ -30,6 +32,30 @@ public sealed class ReputationTests
         Shrinkage.Factor(0).ShouldBe(0);
         Shrinkage.Apply(10, 30).ShouldBe(5);
         Should.Throw<ArgumentOutOfRangeException>(() => Shrinkage.Factor(-1));
+    }
+
+    [Fact]
+    public void GivenAnyWholeCount_WhenShrinkageIsComputed_ThenItIsTheCountOverTheCountPlusThirty() =>
+        Gen.Int[0, 1_000_000].Sample(n => Shrinkage.Factor(n).ShouldBe(n / (n + 30.0), 1e-12));
+
+    [Fact]
+    public void GivenAFractionalSumOfWeights_WhenShrunk_ThenTheFractionCounts() =>
+        new ComponentScore(1, 0.7).Shrunk.ShouldBe(0.7 / 30.7, 1e-12);
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(-0.1)]
+    public void GivenACountThatIsNegativeOrNotFinite_WhenShrinkageIsComputed_ThenItIsRefused(double count) =>
+        Should.Throw<ArgumentOutOfRangeException>(() => Shrinkage.Factor(count));
+
+    [Fact]
+    public void GivenOfficialAndVerifiedClaims_WhenShrunk_ThenTheCountIsTheSumOfTheirWeights()
+    {
+        double n = (9 * ClaimScores.Weight(VerificationLevel.Official)) + (30 * ClaimScores.Weight(VerificationLevel.Verified)) + (100 * ClaimScores.Weight(VerificationLevel.Peer));
+
+        new ComponentScore(10, n).Shrunk.ShouldBe(5, 1e-9);
     }
 
     [Fact]

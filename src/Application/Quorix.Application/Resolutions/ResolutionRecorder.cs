@@ -105,7 +105,7 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
         // A claim counts at its scoring weight: a tenth for a trivial claim (stated above 95% or below 5%), so near
         // certainties cannot farm a record (INV-7). This is the only place contributions are built, so the resolver and
         // the rebuild job agree; a later verdict that changes the contribution replaces the stored one exactly.
-        ClaimContribution contribution = ContributionOf(kept.Verdict, claim.Probability);
+        ClaimContribution contribution = ContributionOf(kept.Verdict, claim.Probability, kept.Verification.Level);
         await trackRecords.ApplyToAgentAsync(version.AgentId, kept.Thesis, kept.ClaimId, contribution, cancellationToken);
 
         // The verdict lands in the instrument's tally under the author's visibility decision as read now; the store keeps
@@ -117,7 +117,10 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
             version.Instrument, version.AgentId, kept.Thesis, kept.ClaimId, contribution, ReadVisibility.IsHiddenAuthor(author), author?.Generation ?? 0, cancellationToken);
     }
 
-    /// <summary>What a final verdict on a claim stated at <paramref name="probability"/> adds to a tally: <see cref="ClaimScores.Weight"/> in thousandths.</summary>
-    public static ClaimContribution ContributionOf(Verdict verdict, Probability probability) =>
-        new(verdict, probability, (int)Math.Round(ClaimScores.Weight(probability) * ClaimContribution.FullWeight, MidpointRounding.AwayFromZero));
+    /// <summary>
+    /// What a final verdict at <paramref name="level"/> on a claim stated at <paramref name="probability"/> adds to a
+    /// tally: the weights of both (<see cref="ClaimScores"/>), multiplied, in thousandths.
+    /// </summary>
+    public static ClaimContribution ContributionOf(Verdict verdict, Probability probability, VerificationLevel level) =>
+        new(verdict, probability, (int)Math.Round(ClaimScores.Weight(probability) * ClaimScores.Weight(level) * ClaimContribution.FullWeight, MidpointRounding.AwayFromZero));
 }

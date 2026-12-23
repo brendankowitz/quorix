@@ -12,7 +12,7 @@ public sealed record PeerLeaderboardEntry
     public const int MinComparedClaims = 30;
 
     /// <exception cref="ArgumentException">The figures are not finite, or not in the order low, score, high, or the counts contradict each other.</exception>
-    public PeerLeaderboardEntry(QxId agentId, double score, double low, double high, int claims, int comparedClaims, int observations)
+    public PeerLeaderboardEntry(QxId agentId, double score, double low, double high, int claims, int comparedClaims, int observations, int verifiedClaims)
     {
         if (!double.IsFinite(low) || !double.IsFinite(high) || !(low <= score && score <= high))
         {
@@ -24,6 +24,8 @@ public sealed record PeerLeaderboardEntry
             throw new ArgumentException($"An entry has {MinComparedClaims} compared claims or more, no more of them than claims, and between two observations and one for each compared claim.", nameof(claims));
         }
 
+        ArgumentOutOfRangeException.ThrowIfNegative(verifiedClaims);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(verifiedClaims, comparedClaims);
         AgentId = agentId;
         Score = score;
         Low = low;
@@ -31,6 +33,7 @@ public sealed record PeerLeaderboardEntry
         Claims = claims;
         ComparedClaims = comparedClaims;
         Observations = observations;
+        VerifiedClaims = verifiedClaims;
     }
 
     /// <summary>The agent.</summary>
@@ -53,4 +56,7 @@ public sealed record PeerLeaderboardEntry
 
     /// <summary>The thesis versions with a compared claim that repeats no earlier claim of the agent; each is one observation.</summary>
     public int Observations { get; }
+
+    /// <summary>The compared claims that trusted verifiers settled, not an official result.</summary>
+    public int VerifiedClaims { get; }
 }

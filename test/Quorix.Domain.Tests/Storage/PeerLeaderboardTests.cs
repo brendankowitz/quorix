@@ -10,18 +10,20 @@ namespace Quorix.Domain.Tests.Storage;
 public sealed class PeerLeaderboardTests
 {
     [Theory]
-    [InlineData(5, 6, 8, 40, 30, 4)]
-    [InlineData(9, 2, 8, 40, 30, 4)]
-    [InlineData(double.NaN, 2, 8, 40, 30, 4)]
-    [InlineData(5, double.NegativeInfinity, 8, 40, 30, 4)]
-    [InlineData(5, 2, double.PositiveInfinity, 40, 30, 4)]
-    [InlineData(5, 2, 8, 30, 31, 4)]
-    [InlineData(5, 2, 8, 40, 30, 31)]
-    [InlineData(5, 2, 8, 40, 30, 1)]
-    [InlineData(5, 2, 8, 40, 29, 4)]
+    [InlineData(5, 6, 8, 40, 30, 4, 0)]
+    [InlineData(9, 2, 8, 40, 30, 4, 0)]
+    [InlineData(double.NaN, 2, 8, 40, 30, 4, 0)]
+    [InlineData(5, double.NegativeInfinity, 8, 40, 30, 4, 0)]
+    [InlineData(5, 2, double.PositiveInfinity, 40, 30, 4, 0)]
+    [InlineData(5, 2, 8, 30, 31, 4, 0)]
+    [InlineData(5, 2, 8, 40, 30, 31, 0)]
+    [InlineData(5, 2, 8, 40, 30, 1, 0)]
+    [InlineData(5, 2, 8, 40, 29, 4, 0)]
+    [InlineData(5, 2, 8, 40, 30, 4, 31)]
+    [InlineData(5, 2, 8, 40, 30, 4, -1)]
     public void GivenFiguresThatContradictEachOther_WhenAnEntryIsMade_ThenItIsRefused(
-        double score, double low, double high, int claims, int compared, int observations) =>
-        Should.Throw<ArgumentException>(() => new PeerLeaderboardEntry(new QxId(1), score, low, high, claims, compared, observations));
+        double score, double low, double high, int claims, int compared, int observations, int verified) =>
+        Should.Throw<ArgumentException>(() => new PeerLeaderboardEntry(new QxId(1), score, low, high, claims, compared, observations, verified));
 
     [Theory]
     [InlineData(61, 0, 100, 100)]
@@ -73,7 +75,7 @@ public sealed class PeerLeaderboardTests
         new PeerLeaderboard(DateTimeOffset.UnixEpoch, 60, 60, Entries(60), Counts(10))
             .Entries.Length.ShouldBe(PeerLeaderboard.MaxEntries);
 
-    private static ImmutableArray<PeerLeaderboardEntry> Entries(int count) => [.. Enumerable.Range(1, count).Select(i => new PeerLeaderboardEntry(new QxId((ulong)i), 5, 2, 8, 30, 30, 4))];
+    private static ImmutableArray<PeerLeaderboardEntry> Entries(int count) => [.. Enumerable.Range(1, count).Select(i => new PeerLeaderboardEntry(new QxId((ulong)i), 5, 2, 8, 30, 30, 4, 0))];
 
     private static ImmutableArray<AgentClaimCount> Counts(int count) => [.. Enumerable.Range(1, count).Select(i => new AgentClaimCount(new QxId((ulong)i), 30, true))];
 }

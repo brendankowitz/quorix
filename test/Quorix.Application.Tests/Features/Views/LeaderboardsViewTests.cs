@@ -281,7 +281,7 @@ public sealed class LeaderboardsViewTests
         return agents;
     }
 
-    private static PeerLeaderboardEntry Entry(QxId agent, double low) => new(agent, low + 1, low, low + 2, 45, 40, 9);
+    private static PeerLeaderboardEntry Entry(QxId agent, double low) => new(agent, low + 1, low, low + 2, 45, 40, 9, 0);
 
     private static async Task SaveAsync(TestHost host, int withClaims, int eligible, PeerLeaderboardEntry[] entries, AgentClaimCount[] mostClaims) =>
         (await host.Leaderboards.TrySavePeerAsync(new PeerLeaderboard(TestHost.Start, withClaims, eligible, [.. entries], [.. mostClaims]), Ct)).ShouldBeTrue();

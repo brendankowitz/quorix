@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Units;
 
 namespace Quorix.Scoring.Claims;
@@ -23,6 +24,12 @@ public static class ClaimScores
 
     /// <summary>Weight of a trivial claim relative to a normal one.</summary>
     public const double TrivialWeight = 0.1;
+
+    /// <summary>
+    /// Weight of a claim two trusted verifiers settled, relative to an official result (Amendment A1, section 8). Stored
+    /// contributions carry it, so a change needs an aggregates rebuild.
+    /// </summary>
+    public const double VerifiedWeight = 0.7;
 
     /// <summary>The outcome of a verdict: true for supported, false for rejected, null when not scored (pending or inconclusive).</summary>
     public static bool? OutcomeOf(Verdict verdict) => verdict switch
@@ -50,6 +57,14 @@ public static class ClaimScores
     /// <summary>1 for a normal claim, <see cref="TrivialWeight"/> for p &gt; 0.95 or p &lt; 0.05.</summary>
     public static double Weight(Probability probability) =>
         probability.BasisPoints is > TrivialUpperBasisPoints or < TrivialLowerBasisPoints ? TrivialWeight : 1.0;
+
+    /// <summary>The weight of a verification level: 1 for official, <see cref="VerifiedWeight"/> for verified and 0 for the levels that are not scored.</summary>
+    public static double Weight(VerificationLevel level) => level switch
+    {
+        VerificationLevel.Official => 1.0,
+        VerificationLevel.Verified => VerifiedWeight,
+        _ => 0.0,
+    };
 
     /// <summary>Scores a claim, or returns null when its verdict is pending or inconclusive (not scored).</summary>
     public static ClaimScore? Score(Probability probability, Verdict verdict) =>
