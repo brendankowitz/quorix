@@ -839,7 +839,7 @@ export interface SearchContextGroup {
 export interface SearchView {
   /** The query as searched, trimmed. */
   readonly query: string;
-  /** Common words the search left out. A common word sent alone is searched, because it can be a symbol. */
+  /** The words not searched in items: common ones, or all when there are more than six. A common word sent alone is searched, because it can be a symbol. */
   readonly ignoredWords: readonly string[];
   readonly type: SearchType | null;
   readonly market: SearchMarket | null;

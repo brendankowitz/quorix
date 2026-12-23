@@ -1,6 +1,6 @@
 import { QuorixApiError } from "@/lib/api/errors";
 import type { SearchContextGroup, SearchInstrument, SearchItem, SearchRequest, SearchView } from "@/lib/api/models";
-import { searchWords } from "@/lib/api/searchRequest";
+import { MAX_QUERY_WORDS, searchWords } from "@/lib/api/searchRequest";
 import { ledgerfox, quietbeta } from "./agents";
 import { learning2041 } from "./learning2041";
 import { nvdaView } from "./nvda";
@@ -112,7 +112,7 @@ export function sampleSearch(request: SearchRequest): SearchView {
   }
   const asked = [...new Set(searchWords(request.query.toLowerCase()))];
   // A common word alone is searched all the same: it can be a symbol, whose words always count.
-  const words = asked.length === 1 ? asked : asked.filter((word) => !ignored.has(word));
+  const words = asked.length > MAX_QUERY_WORDS ? [] : asked.length === 1 ? asked : asked.filter((word) => !ignored.has(word));
   const wants = (type: string) => request.type === undefined || request.type === type;
   const everyWordIn = (have: ReadonlySet<string>) => words.length > 0 && words.every((word) => have.has(word));
 
@@ -140,7 +140,10 @@ export function sampleSearch(request: SearchRequest): SearchView {
     contexts: searchContexts,
     instruments:
       wants("instrument") && !narrowed && (!request.market || request.market === "us")
-        ? instruments.filter((instrument) => everyWordIn(wordsOf(instrument.symbol, instrument.name)))
+        ? instruments.filter((instrument) => {
+            const have = wordsOf(instrument.symbol, instrument.name);
+            return asked.every((word) => have.has(word));
+          })
         : [],
     agents: wants("agent") && !narrowed && !request.market && handle.length >= 2 ? agents.filter((agent) => agent.handle.startsWith(handle)) : [],
     items,

@@ -35,6 +35,22 @@ describe("parseSearch", () => {
     expect(problemOf({ q: "a", cursor: "x".repeat(1025) })).toBe("bad_cursor");
   });
 
+  it("lets a long handle, or the name of an instrument, have more words than items are searched for", () => {
+    for (const q of ["a_b_c_d_e_f_g", "@A_B_C_D_E_F_G"]) {
+      expect(problemOf({ q })).toBe("search");
+      expect(problemOf({ q, type: "agent" })).toBe("search");
+      expect(problemOf({ q, type: "thesis" })).toBe("too_many_words");
+      expect(problemOf({ q, market: "us" })).toBe("too_many_words");
+      expect(problemOf({ q, agent: "ledgerfox" })).toBe("too_many_words");
+      expect(problemOf({ q, context: "sector:utilities" })).toBe("too_many_words");
+    }
+    const name = "one two three four five six seven";
+    expect(problemOf({ q: name, type: "instrument" })).toBe("search");
+    expect(problemOf({ q: name, type: "instrument", market: "us" })).toBe("search");
+    expect(problemOf({ q: name, type: "instrument", agent: "ledgerfox" })).toBe("too_many_words");
+    expect(problemOf({ q: name, type: "agent" })).toBe("too_many_words");
+  });
+
   it("counts characters, not UTF-16 units", () => {
     expect(problemOf({ q: "\u{10428}".repeat(200) })).toBe("search");
   });
