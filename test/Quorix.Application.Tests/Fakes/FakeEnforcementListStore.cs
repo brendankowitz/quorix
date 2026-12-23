@@ -73,7 +73,7 @@ internal sealed class FakeEnforcementListStore(InMemoryDatabase database) : IEnf
         {
             EmptyPages--;
             _emptyRange = (from, before);
-            return new Page<StoredEnforcementListEntry>(EmptyPagesHoldDamagedKeys ? [new($"damaged-{EmptyPages}", null, null, null)] : [], EmptyToken);
+            return new Page<StoredEnforcementListEntry>(EmptyPagesHoldDamagedKeys ? [new($"damaged-{EmptyPages}", null, null)] : [], EmptyToken);
         }
 
         if (continuationToken == EmptyToken)
