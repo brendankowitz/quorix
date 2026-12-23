@@ -6,6 +6,7 @@ using Azure.Data.Tables;
 using Quorix.DataLayer.AzureStorage.Stores;
 using Quorix.DataLayer.AzureStorage.Tables;
 using Quorix.DataLayer.Testing;
+using Quorix.Domain.Storage;
 
 namespace Quorix.DataLayer.AzureStorage.Tests;
 
@@ -57,11 +58,25 @@ public sealed class TablePagingTests
         await Should.ThrowAsync<TimeoutException>(async () => _ = read switch
         {
             "words" => (object?)await new AzureSearchWordStore(tables).ListAsync("1:copper", null, 50, Ct),
-            "handles" => await new AzureAgentStore(tables).ListHandlesAsync("fox", 50, Ct),
+            "handles" => await new AzureAgentStore(tables).ListClaimedHandlesAsync("fox", 50, Ct),
             _ => await new AzureThesisStore(tables).GetAsync(Samples.NewId(), 1, Ct),
         });
 
         table.Read.ShouldBe(TablePaging.SearchPages);
+    }
+
+    [Theory]
+    [InlineData(IAgentStore.MaxHandleRows - 1, 1, 2)]
+    [InlineData(IAgentStore.MaxHandleRows, 0, 1)]
+    public async Task GivenManyReservationsBeforeAClaimedHandle_WhenHandlesAreListed_ThenABoundedNumberOfRowsIsRead(int reservations, int found, int pages)
+    {
+        PartsTable table = new([.. Enumerable.Range(0, reservations).Select(i => $"{PartsTable.Reserved}{i:D4}")], ["fox_z"]);
+
+        IReadOnlyList<HandleHolder> handles = await new AzureAgentStore(new StorageTables(new PartsService(table), string.Empty)).ListClaimedHandlesAsync("fox", 1, Ct);
+
+        handles.Count(h => h.Handle == "fox_z").ShouldBe(found);
+        handles.Count.ShouldBe(found);
+        table.Read.ShouldBe(pages);
     }
 
     private sealed class PartsService(TableClient table) : TableServiceClient
@@ -72,6 +87,9 @@ public sealed class TablePagingTests
     /// <summary>A table that answers any query with the given pages of row keys, and counts the pages read.</summary>
     private sealed class PartsTable(params string[][] parts) : TableClient
     {
+        /// <summary>Row keys that start with this are handles nobody has claimed.</summary>
+        public const string Reserved = "fox_r";
+
         public int Read { get; private set; }
 
         public override string Name => "Parts";
@@ -85,7 +103,7 @@ public sealed class TablePagingTests
             for (int i = 0; i < parts.Length; i++)
             {
                 Read++;
-                T[] rows = [.. parts[i].Select(key => (T)(object)new TableEntity("p", key))];
+                T[] rows = [.. parts[i].Select(key => (T)(object)(key.StartsWith(Reserved, StringComparison.Ordinal) ? new TableEntity("p", key) { ["u"] = 1L } : new TableEntity("p", key)))];
                 yield return Azure.Page<T>.FromValues(rows, i + 1 < parts.Length ? "more" : null, null!);
             }
         }

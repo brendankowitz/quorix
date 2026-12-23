@@ -8,7 +8,7 @@ namespace Quorix.Application.Views;
 
 /// <summary>One page of keyword search, newest first by first publication. The order is not a ranking.</summary>
 /// <param name="Query">The query as sent, trimmed: the reader's own text.</param>
-/// <param name="IgnoredWords">Common words of the query, which are not searched in items.</param>
+/// <param name="IgnoredWords">The words of the query that are not searched in items: common ones, or all when there are more than <see cref="Features.Views.GetSearchViewHandler.MaxWords"/>.</param>
 /// <param name="Type">The type filter, or null.</param>
 /// <param name="Market">The market filter, or null.</param>
 /// <param name="Context">The context filter as <c>dimension:tag</c>, or null.</param>
