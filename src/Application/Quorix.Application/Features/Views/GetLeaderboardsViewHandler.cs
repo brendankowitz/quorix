@@ -61,7 +61,8 @@ public sealed partial class GetLeaderboardsViewHandler(
             }
         }
 
-        // The totals leave out every agent found hidden here; one the board does not name stays counted until the next run.
+        // The totals leave out every agent found hidden here. The read stops when the list is full, so one hidden since the run
+        // and not looked at stays counted until the next run.
         int eligibleHidden = hidden.Count;
         int? mostClaims = null;
         foreach (AgentClaimCount count in board.MostClaims.Where(c => !hidden.Contains(c.AgentId)))
@@ -73,7 +74,7 @@ public sealed partial class GetLeaderboardsViewHandler(
             }
 
             hidden.Add(count.AgentId);
-            eligibleHidden += board.Entries.Any(e => e.AgentId == count.AgentId) ? 1 : 0;
+            eligibleHidden += count.Eligible ? 1 : 0;
         }
 
         IReadOnlyList<int?> ranks = Leaderboard.Ranks([.. shown.Select(s => s.Entry.Low)]);

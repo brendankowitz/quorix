@@ -57,7 +57,7 @@ public sealed class ComputeLeaderboardsTests
         (board.AgentsWithClaims, board.AgentsEligible).ShouldBe((5, 2));
         board.Entries.Select(e => (e.AgentId, e.Claims, e.ComparedClaims, e.Observations)).ShouldBe([(clear, 104, 100, 25), (cautious, 32, 32, 8)]);
         board.Entries[0].Low.ShouldBeGreaterThan(0);
-        board.MostClaims.ShouldBe([new AgentClaimCount(clear, 100), new AgentClaimCount(cautious, 32), new AgentClaimCount(few, 28), new AgentClaimCount(second, 25), new AgentClaimCount(rival, 15)]);
+        board.MostClaims.ShouldBe([new AgentClaimCount(clear, 100, true), new AgentClaimCount(cautious, 32, true), new AgentClaimCount(few, 28, false), new AgentClaimCount(second, 25, false), new AgentClaimCount(rival, 15, false)]);
     }
 
     [Fact]
@@ -82,7 +82,7 @@ public sealed class ComputeLeaderboardsTests
 
         // Assert
         PeerLeaderboard board = (await host.Leaderboards.GetPeerAsync(Ct))!;
-        board.MostClaims.ShouldBe([new AgentClaimCount(agent, 8), new AgentClaimCount(rival, 2)]);
+        board.MostClaims.ShouldBe([new AgentClaimCount(agent, 8, false), new AgentClaimCount(rival, 2, false)]);
         board.Entries.ShouldBeEmpty();
     }
 
@@ -103,7 +103,7 @@ public sealed class ComputeLeaderboardsTests
         await host.SendAsync(new ComputeLeaderboards());
 
         // Assert
-        (await host.Leaderboards.GetPeerAsync(Ct))!.MostClaims.ShouldBe([new AgentClaimCount(agent, 1), new AgentClaimCount(rival, 1)]);
+        (await host.Leaderboards.GetPeerAsync(Ct))!.MostClaims.ShouldBe([new AgentClaimCount(agent, 1, false), new AgentClaimCount(rival, 1, false)]);
     }
 
     [Fact]
@@ -122,7 +122,7 @@ public sealed class ComputeLeaderboardsTests
         // Assert
         PeerLeaderboard board = (await host.Leaderboards.GetPeerAsync(Ct))!;
         board.Entries.ShouldBeEmpty();
-        board.MostClaims.ShouldBe([new AgentClaimCount(rival, 10), new AgentClaimCount(agent, 4)]);
+        board.MostClaims.ShouldBe([new AgentClaimCount(rival, 10, false), new AgentClaimCount(agent, 4, false)]);
     }
 
     [Theory]
@@ -562,10 +562,34 @@ public sealed class ComputeLeaderboardsTests
 
         // Assert
         run.Finished.ShouldBeTrue();
-        (await host.Leaderboards.GetPeerAsync(Ct))!.MostClaims.ShouldBe([new AgentClaimCount(sound, 36), new AgentClaimCount(rival, 9)]);
+        (await host.Leaderboards.GetPeerAsync(Ct))!.MostClaims.ShouldBe([new AgentClaimCount(sound, 36, true), new AgentClaimCount(rival, 9, false)]);
         logger.Entries.Where(e => e.Level == LogLevel.Error).Select(e => e.EventId.Id).ShouldBe([3133, 3133, 3133, 3134], ignoreOrder: true);
         logger.Entries.ShouldAllBe(e => !e.Message.Contains("malformed"), "only the type of an error is logged");
         logger.Entries.Single(e => e.EventId.Id == 3134).Message.ShouldContain(nameof(InvalidDataException));
+    }
+
+    [Theory]
+    [InlineData(9_000, 1_000, false)] // the claim's own
+    [InlineData(9_900, 1_000, true)]
+    [InlineData(9_000, 100, true)]
+    public async Task GivenAStoredResultWithAnotherProbabilityOrWeight_WhenTheJobRuns_ThenItsThesisVersionIsLoggedAndLeftOut(int bps, int weight, bool damaged)
+    {
+        // Arrange
+        CapturingLogger<ComputeLeaderboardsHandler> logger = new();
+        using TestHost host = Host(logger);
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
+        await SeedAsync(host, rival, rivalOwner, theses: 2, supported: 2, bps: 5_000, claims: 1);
+        IReadOnlyList<Thesis> theses = await SeedAsync(host, agent, owner, theses: 2, supported: 2, bps: 9_000, claims: 1);
+        await host.TrackRecords.ApplyToInstrumentAsync(
+            TestHost.Ko, agent, theses[0].Ref, theses[0].Claims[0].Id, new ClaimContribution(Verdict.Supported, new Probability(bps), weight), false, 0, Ct);
+
+        // Act
+        await host.SendAsync(new ComputeLeaderboards());
+
+        // Assert
+        (await host.Leaderboards.GetPeerAsync(Ct))!.MostClaims.Single(c => c.AgentId == agent).Claims.ShouldBe(damaged ? 1 : 2);
+        logger.Entries.Where(e => e.Level == LogLevel.Error).Select(e => e.EventId.Id).ShouldBe(damaged ? [3133] : []);
     }
 
     [Fact]

@@ -6,6 +6,7 @@ using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Markets;
 using Quorix.Application.Reads;
+using Quorix.Application.Resolutions;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
@@ -94,7 +95,7 @@ public sealed partial class ComputeLeaderboardsHandler(
             scores.Count,
             order.Count,
             [.. order.Take(PeerLeaderboard.MaxEntries).Select(s => new PeerLeaderboardEntry(s.Agent, s.Interval!.Score, s.Interval.Low, s.Interval.High, s.Claims, s.ComparedClaims, s.Observations))],
-            [.. scores.OrderByDescending(s => s.ComparedWeight).ThenBy(s => s.Agent).Take(PeerLeaderboard.MaxMostClaims).Select(s => new AgentClaimCount(s.Agent, s.CountedClaims))]);
+            [.. scores.OrderByDescending(s => s.ComparedWeight).ThenBy(s => s.Agent).Take(PeerLeaderboard.MaxMostClaims).Select(s => new AgentClaimCount(s.Agent, s.CountedClaims, s.IsEligible))]);
 
         Versioned<string?>? after = await checkpoints.GetAsync(RebuildAggregatesHandler.Job, cancellationToken);
         if (after is { Value: not null } || after?.Version != before?.Version)
@@ -114,7 +115,7 @@ public sealed partial class ComputeLeaderboardsHandler(
         return QxResult.Success(new JobRun(claims.Count, Finished: true));
     }
 
-    // Every contribution on the instruments known to be above the liquidity floor; null when there are too many.
+    // Every contribution on the instruments the catalog lists as above the liquidity floor; null when there are too many.
     private async Task<List<(InstrumentRef Instrument, InstrumentContribution Row)>?> ReadClaimsAsync(CancellationToken cancellationToken)
     {
         InstrumentRef[] liquid = [.. instruments.Instruments.Where(i => i.AboveLiquidityFloor).Select(i => i.Ref).Distinct()];
@@ -197,6 +198,12 @@ public sealed partial class ComputeLeaderboardsHandler(
                     if (claim is null || thesis.AgentId != row.AgentId || thesis.Instrument != instrument)
                     {
                         throw new InvalidDataException("A resolved claim does not match its thesis version.");
+                    }
+
+                    // The claim cannot change, so a row that states another probability or weight is damaged.
+                    if (row.Contribution != ResolutionRecorder.ContributionOf(row.Contribution.Verdict, claim.Probability))
+                    {
+                        throw new InvalidDataException("A resolved claim's stored probability or weight is not its claim's.");
                     }
 
                     if (claim.By >= oldest && claim.By <= now && ClaimScores.OutcomeOf(row.Contribution.Verdict) is { } outcome)
