@@ -45,7 +45,8 @@ public readonly struct QxId :
 
     /// <summary>
     /// The instance of IDs computed from what they name instead of generated, so that a repeat computes the same one. No
-    /// generator has it, so such an ID is never one a generator produces.
+    /// generator has it any more, so such an ID is never one a generator makes now. It is no proof that an ID was derived:
+    /// generators could have this instance before it was kept back, and the IDs they made stay in the record.
     /// </summary>
     public const int DerivedInstance = MaxInstance;
 

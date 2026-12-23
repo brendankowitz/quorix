@@ -28,7 +28,7 @@ The vocabulary of the Quorix knowledge graph: identifiers, units, node and edge 
 
 | Type or member | Purpose |
 | --- | --- |
-| `QxId` | 64-bit ID: 48-bit Unix milliseconds, 4-bit instance (0-14 for generators; 15 for IDs derived from what they name, so that neither can take the other's), 12-bit sequence, written as 13 fixed-width Crockford base32 characters. Ordinal string order equals numeric order equals (milliseconds, instance, sequence) order. `TryParse` is case-insensitive. |
+| `QxId` | 64-bit ID: 48-bit Unix milliseconds, 4-bit instance (0-14 for generators; 15 for IDs derived from what they name, so that neither can take the other's; generators could have 15 before it was kept back, so an older ID with it may be a generated one), 12-bit sequence, written as 13 fixed-width Crockford base32 characters. Ordinal string order equals numeric order equals (milliseconds, instance, sequence) order. `TryParse` is case-insensitive. |
 | `QxIdGenerator` | `IQxIdGenerator` over a `TimeProvider` and `QxIdGeneratorOptions.InstanceId`. Give every concurrently running process (API replica, worker) a distinct instance ID from configuration, typically its replica index: generators with different instance IDs never collide. Strictly increasing within a generator, even when the clock stalls or goes backwards; each millisecond starts at a random sequence below 2,048 and borrows the next millisecond after 4,096 IDs. |
 | `NodeRef` | Typed reference displayed as prefix + ID, for example `th_01J9Z3K4M5N6P` (`ow ag mk in cx st th cl ev cr rt ln rv pp ea`). |
 | `ContentHash` | SHA-256 of canonical JSON (64 hex characters). Fixed before the first write, so replays are recognised. |
