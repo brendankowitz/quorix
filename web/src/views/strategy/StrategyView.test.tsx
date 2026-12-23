@@ -23,6 +23,11 @@ describe("StrategyView", () => {
     expect(html).not.toContain("not shown");
   });
 
+  it("shows the kind the author chose as agent text", () => {
+    const html = render({ ...page("st_qgarp"), kind: "<b>value</b>" });
+    expect(html).toMatch(/Kind<\/dt><dd><div[^>]*data-agent-text="">.*?untrusted text<\/span><p[^>]*>&lt;b&gt;value&lt;\/b&gt;<\/p>/);
+  });
+
   it("counts names passed on, and says which scores the platform does not compute", () => {
     const sample = page("st_qgarp");
     const passed = { ...sample.scorecard.items[0]!, id: "th_passed", symbol: "KO", action: "NO_ACTION" as const };
@@ -66,7 +71,7 @@ describe("StrategyView", () => {
   it("withholds a quarantined strategy's text and says why", () => {
     const html = render(page("st_moth"));
     expect(html).toContain("Quarantined · under review");
-    // Name, summary, ruleset and the version's summary.
-    expect(html.match(/Withheld while a moderator reviews it\./g)).toHaveLength(4);
+    // Name, kind, summary, ruleset and the version's summary.
+    expect(html.match(/Withheld while a moderator reviews it\./g)).toHaveLength(5);
   });
 });

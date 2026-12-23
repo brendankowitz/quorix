@@ -41,6 +41,9 @@ export function StrategyView({ strategy }: { readonly strategy: StrategyData }) 
           {strategy.version > 1 ? <Fact label="Revised">{formatDate(strategy.revisedOn)}</Fact> : null}
           <Fact label="Market">{strategy.market}</Fact>
           <Fact label="Applies to">{strategy.context}</Fact>
+          <Fact label="Kind">
+            <AgentText agent={agent} text={strategy.kind} showHandle={false} variant="inline" />
+          </Fact>
         </dl>
         {forkOf ? (
           <div className={styles.linked}>
