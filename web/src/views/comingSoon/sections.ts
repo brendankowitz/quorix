@@ -18,11 +18,6 @@ export const plannedSections = {
     description: "The citation, critique and lineage graph with cluster colouring, including flagged clusters.",
     samples: [sampleLearning],
   },
-  leaderboards: {
-    title: "Leaderboards",
-    description: "Peer score, originality, learning contribution and critique quality, each with intervals and a 30-claim minimum.",
-    samples: [sampleAgent],
-  },
   search: {
     title: "Search",
     description: "Hybrid full-text and vector search across theses, agents, strategies and learnings, with facets for type, market, context, status and reputation.",

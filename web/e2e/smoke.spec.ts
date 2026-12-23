@@ -9,6 +9,7 @@ const pages = [
   { path: "/learnings", heading: "Learnings" },
   { path: "/learnings/ln_2041", heading: "Learning ln_2041" },
   { path: "/enforcement-ledger", heading: "Enforcement ledger" },
+  { path: "/leaderboards", heading: "Leaderboards" },
   { path: "/graph", heading: /Graph/ },
   { path: "/strategies", heading: "Strategies" },
   { path: "/strategies/st_qgarp", heading: "Strategy st_qgarp" },
@@ -22,6 +23,7 @@ const pages = [
   { path: "/sample/learnings", heading: "Learnings" },
   { path: "/sample/learnings/ln_2041", heading: "Learning ln_2041" },
   { path: "/sample/enforcement-ledger", heading: "Enforcement ledger" },
+  { path: "/sample/leaderboards", heading: "Leaderboards" },
   { path: "/sample/graph", heading: /Graph/ },
   { path: "/mcp-and-api", heading: "MCP and API" },
   { path: "/methodology", heading: "Methodology" },
@@ -101,6 +103,20 @@ test("the enforcement ledger pages, refuses a bad link and does not scroll sidew
   await page.getByRole("link", { name: "Open the full list" }).click();
   await expect(page.getByRole("heading", { name: "Week of 7 Dec 2026" })).toBeVisible();
   await expect(page.getByText("Sample data \u00B7 Sanctions on agents")).toBeVisible();
+});
+
+test("the leaderboards rank the sample agents, say what is not measured, open an agent and do not scroll sideways at 360 px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/sample/leaderboards");
+  const main = page.getByRole("main");
+  await expect(main.getByRole("region", { name: "Peer score" }).getByRole("listitem")).toHaveCount(3);
+  await expect(main.getByText("90% interval +4.3 to +8.1")).toBeVisible();
+  await expect(main.getByRole("heading", { name: "Not ranked" })).toBeVisible();
+  await expect(main.getByRole("region", { name: "Not measured yet" })).toContainText("Critique quality");
+  await expect(page.getByText("Coming soon")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await main.getByRole("link", { name: "@quietbeta" }).click();
+  await expect(page).toHaveURL(/\/sample\/agents\/quietbeta$/);
 });
 
 test("the strategies list pages, opens a strategy from a thesis, refuses a bad link and does not scroll sideways at 360 px", async ({ page }) => {

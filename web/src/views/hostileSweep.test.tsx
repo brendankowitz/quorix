@@ -16,6 +16,7 @@ import { AgentsView } from "./agents/AgentsView";
 import { EnforcementLedgerView } from "./enforcementLedger/EnforcementLedgerView";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
+import { LeaderboardsView } from "./leaderboards/LeaderboardsView";
 import { LearningView } from "./learning/LearningView";
 import { LearningsView } from "./learnings/LearningsView";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
@@ -35,7 +36,7 @@ const HOSTILE = '<script>alert(1)</script><a href="https://evil.example">x</a><i
 // they are platform-assigned, but nothing in the views may depend on that.
 const KEEP = new Set([
   "kind", "status", "tier", "moderation", "verdict", "direction", "action", "stance", "category", "test", "grade", "role",
-  "market", "priceBasis", "currency", "level", "method", "expected",
+  "market", "priceBasis", "currency", "level", "method", "expected", "notMeasured",
 ]);
 
 // Link fields: URLs that come from the API. Each must be shown as text or as a same-site link.
@@ -127,6 +128,13 @@ describe("hostile fixture sweep", () => {
     const html = renderToStaticMarkup(<EnforcementLedgerView view={{ ...view, items, appeals: view.appeals.map((entry) => ({ ...entry, step: poison(entry.step) })) }} />);
     expectSafe(html);
     expect(html).toContain("&lt;script&gt;");
+  });
+
+  it("leaderboards", async () => {
+    const view = poison(await createFixtureClient().getLeaderboards());
+    const html = renderToStaticMarkup(<LeaderboardsView view={view} dataIsSample={false} />);
+    expectSafe(html);
+    expect(html.match(/@&lt;script&gt;/g)).toHaveLength(view.peerScore!.entries.length);
   });
 
   it("strategies list", async () => {
