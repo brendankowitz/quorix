@@ -47,6 +47,7 @@ function Coverage() {
 }
 
 function SearchForm({ basePath, request, contexts }: { readonly basePath: SearchBasePath; readonly request: Partial<SearchRequest>; readonly contexts: readonly SearchContextGroup[] }) {
+  const offered = contexts.flatMap((group) => group.tags.map((tag) => tag.value));
   return (
     <form action={basePath} method="get" className={styles.form} aria-label="Search and filter">
       <label className={styles.wide}>
@@ -85,6 +86,8 @@ function SearchForm({ basePath, request, contexts }: { readonly basePath: Search
           <span>Context</span>
           <select name="context" defaultValue={request.context ?? ""}>
             <option value="">Any context</option>
+            {/* A link can hold a context that is not offered, such as a market: without an option the form would drop it. */}
+            {request.context && !offered.includes(request.context) ? <option value={request.context}>{request.context}</option> : null}
             {contexts.map((group) => (
               <optgroup key={group.dimension} label={group.label}>
                 {group.tags.map((tag) => (
