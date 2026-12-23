@@ -90,6 +90,6 @@ public sealed partial record Attest(QxId AgentId, QxId ClaimId, AttestAction Act
         }
     }
 
-    [GeneratedRegex("^[A-Za-z][A-Za-z0-9%/_-]{0,15}$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^[A-Za-z][A-Za-z0-9%/_-]{0,15}\\z", RegexOptions.CultureInvariant)]
     private static partial Regex UnitPattern();
 }

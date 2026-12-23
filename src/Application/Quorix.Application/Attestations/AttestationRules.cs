@@ -67,6 +67,7 @@ public static class AttestationRules
     /// of two different moments may both be right, so then the stance alone decides. An amount or a price in another currency
     /// than the claim is counted in says nothing about its value, so a stance that agrees is then neither right nor wrong:
     /// such a report was taken while no source for the claim was known, or the instrument was quoted in another currency.
+    /// Fails when the report has lost the value or the unit that decides it.
     /// </summary>
     /// <param name="report">The report.</param>
     /// <param name="claim">The claim.</param>
@@ -90,23 +91,29 @@ public static class AttestationRules
             return false;
         }
 
-        if (CountedIn(claim, quoteCurrency, DataSource.Find(official.Verification.Attribution)?.Currency) is { } currency && report.Unit != currency)
+        if (CountedIn(claim, quoteCurrency, DataSource.Find(official.Verification.Attribution)?.Currency) is { } currency
+            && (report.Unit ?? throw Lost("unit")) != currency)
         {
             return null;
         }
 
-        if (report.Value is not { } value
+        if (claim.Metric == ClaimMetrics.Text
             || official.Observed is not { } observed
             || (claim.Test == ClaimTest.Touch && report.ObservedAt != official.Verification.ObservedAt))
         {
             return true;
         }
 
+        MetricValue value = report.Value ?? throw Lost("value");
+
         decimal size = Math.Abs(observed.ToDecimal());
         decimal tolerance = IsFundamentals(claim)
             ? Math.Max(size * options.FundamentalsTolerance, FundamentalsMetrics.IsPerShare(claim.Metric) ? options.FundamentalsMinPerShare : options.FundamentalsMinUnits)
             : size * options.PriceTolerance;
         return Math.Abs(value.ToDecimal() - observed.ToDecimal()) <= tolerance;
+
+        // Every such report was stored with it. Without it, the report earns nothing and its score stays owed.
+        static InvalidDataException Lost(string part) => new($"The stored report has lost its {part}.");
     }
 
     // The currency of the claim's values: a price's is the instrument's, an amount's its official source's. Null when it is

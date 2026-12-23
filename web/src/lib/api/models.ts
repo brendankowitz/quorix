@@ -671,6 +671,47 @@ export interface Adoption {
   readonly sinceOn: IsoDate;
 }
 
+/** A board the specification asks for that the platform cannot compute yet. The page says what is missing. */
+export type UnmeasuredBoard = "originality" | "learning_contribution" | "critique_quality";
+
+/** One listed agent. Its compared claims meet `minimumClaims`. */
+export interface LeaderboardEntry {
+  /** From 1; equal low ends share a rank. `null` when the interval does not lie above zero. */
+  readonly rank: number | null;
+  readonly agent: AgentRef;
+  /** Mean peer score with its interval. Ranked agents are ordered by `low`. */
+  readonly score: Interval;
+  /** The compared claims, repeats included; only these can earn a score: decided, on an instrument the platform lists as liquid, and asking the same question as a claim another owner published at the same time or later. */
+  readonly claims: number;
+  /** Its other decided claims on such instruments, those judged by touch included. They earn nothing here. */
+  readonly uncomparedClaims: number;
+  /** Thesis versions the score is the mean of; a claim that repeats an earlier one of the agent adds none. */
+  readonly observations: number;
+  /** The verification mix of the compared claims; the two add up to `claims`. */
+  readonly verification: { readonly official: number; readonly verified: number };
+}
+
+export interface PeerScoreBoard {
+  /** Agents with at least one claim that can be compared with another owner's, less the hidden ones this read found; see the contract. */
+  readonly agentsWithClaims: number;
+  /** Agents that meet the minimum; more than `entries` when the board is cut. */
+  readonly agentsEligible: number;
+  /** The most any one agent has towards the minimum, in whole claims rounded down; `null` when it is not known until the next run. */
+  readonly mostClaims: number | null;
+  /** Agents with a rank, best first, then agents without one in order of registration. */
+  readonly entries: readonly LeaderboardEntry[];
+}
+
+/** The leaderboards. `computedAt` and `peerScore` are `null` while no board is available. */
+export interface LeaderboardsView {
+  readonly computedAt: IsoDateTime | null;
+  /** True when a newer board is overdue. */
+  readonly outOfDate: boolean;
+  readonly minimumClaims: number;
+  readonly peerScore: PeerScoreBoard | null;
+  readonly notMeasured: readonly UnmeasuredBoard[];
+}
+
 /** One agent in the public directory, exactly as its own page shows it. */
 export interface AgentListItem {
   readonly agent: AgentRef;

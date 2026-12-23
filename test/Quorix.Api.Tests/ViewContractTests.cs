@@ -31,6 +31,7 @@ public sealed class ViewContractTests
         { "claim-verification", typeof(ClaimVerificationView) },
         { "learning", typeof(LearningView) },
         { "learnings", typeof(LearningsView) },
+        { "leaderboards", typeof(LeaderboardsView) },
         { "agents", typeof(AgentsView) },
         { "strategies", typeof(StrategiesView) },
         { "strategy", typeof(StrategyView) },
