@@ -118,6 +118,7 @@ public sealed class HiddenReferenceTests
         // Assert
         found[critique.ToString()].Facts["target"].ShouldBeNull();
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3114);
+        logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
     }
 
     [Fact]
