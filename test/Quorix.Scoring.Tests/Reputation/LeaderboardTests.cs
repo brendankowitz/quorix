@@ -50,7 +50,7 @@ public sealed class LeaderboardTests
     {
         AgentPeerScore listed = Entry(1, 1, 0, 2);
 
-        Leaderboard.Order([listed, Entry(2, 50, 40, 60) with { Claims = 29 }, Entry(3, 50, 40, 60) with { Interval = null }]).ShouldBe([listed]);
+        Leaderboard.Order([listed, Entry(2, 50, 40, 60) with { ComparedWeight = 29_999 }, Entry(3, 50, 40, 60) with { Interval = null }]).ShouldBe([listed]);
     }
 
     [Fact]
@@ -103,5 +103,5 @@ public sealed class LeaderboardTests
     private static QxId Agent(int n) => TestIds.Of(1, n);
 
     private static AgentPeerScore Entry(int agent, double score, double low, double high) =>
-        new(Agent(agent), new ScoreInterval(score, low, high), 40, 10, 8);
+        new(Agent(agent), new ScoreInterval(score, low, high), 45, 40, 40_000, 8);
 }

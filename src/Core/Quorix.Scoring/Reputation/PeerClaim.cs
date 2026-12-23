@@ -16,6 +16,6 @@ namespace Quorix.Scoring.Reputation;
 /// <param name="Window">What the claim is about and when, which decides the claims it is compared with.</param>
 /// <param name="Probability">The stated probability.</param>
 /// <param name="Outcome">True when the verdict was supported, false when it was rejected.</param>
-/// <param name="Weight">The claim's scoring weight; any positive unit, as only the ratios matter.</param>
+/// <param name="Weight">The claim's scoring weight in thousandths, as in <c>ClaimContribution</c>: a full claim is 1000, a trivial one 100.</param>
 public sealed record PeerClaim(
     QxId Agent, QxId Owner, VersionRef Thesis, QxId ClaimId, ClaimWindow Window, Probability Probability, bool Outcome, int Weight);

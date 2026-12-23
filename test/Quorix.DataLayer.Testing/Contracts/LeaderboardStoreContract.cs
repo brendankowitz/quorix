@@ -20,7 +20,7 @@ public abstract class LeaderboardStoreContract(IStorageFactory factory) : Storag
             Samples.Now,
             200,
             75,
-            [.. Enumerable.Range(0, PeerLeaderboard.MaxEntries).Select(i => new PeerLeaderboardEntry(Samples.NewId(), 12.3 - i, 4.1 - i, 20.7 - i, 40 + i, i, 2 + i))],
+            [.. Enumerable.Range(0, PeerLeaderboard.MaxEntries).Select(i => new PeerLeaderboardEntry(Samples.NewId(), 12.3 - i, 4.1 - i, 20.7 - i, 100 + i, 40 + i, 2 + i))],
             [.. Enumerable.Range(0, PeerLeaderboard.MaxMostClaims).Select(i => new AgentClaimCount(Samples.NewId(), 900 - i))]);
 
         // Act
