@@ -85,12 +85,27 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
             ? Values.OptionalHash(row, "h")
             : null;
 
-    public async Task<Page<Listed<Critique>>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<Page<StoredCritique>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<TableEntity> page = await _tables.Content.QueryPageAsync(StorageKeys.NodePartition(target), StorageKeys.CritiqueListPrefix, limit, continuationToken, cancellationToken);
-        Listed<Critique>?[] critiques = await Task.WhenAll(page.Items.Select(async r =>
-            await GetCritiqueAsync(Values.Id(r, "i"), cancellationToken) is { } critique ? new Listed<Critique>(critique, Values.ListedAt(r)) : null));
-        return new Page<Listed<Critique>>([.. critiques.OfType<Listed<Critique>>()], page.ContinuationToken);
+        StoredCritique?[] critiques = await Task.WhenAll(page.Items.Select(r => ReadListedAsync(r, cancellationToken)));
+        return new Page<StoredCritique>([.. critiques.OfType<StoredCritique>()], page.ContinuationToken);
+    }
+
+    // Null when the listed critique is absent. The ID comes from the key, so it holds for a row that is damaged too.
+    private async Task<StoredCritique?> ReadListedAsync(TableEntity row, CancellationToken cancellationToken)
+    {
+        QxId? id = QxId.TryParse(row.RowKey[StorageKeys.CritiqueListPrefix.Length..], out QxId parsed) ? parsed : null;
+        try
+        {
+            return await GetCritiqueAsync(Values.Id(row, "i"), cancellationToken) is { } critique
+                ? new StoredCritique(id, new Listed<Critique>(critique, Values.ListedAt(row)))
+                : null;
+        }
+        catch (Exception exception) when (exception is InvalidDataException or FormatException or ArgumentException)
+        {
+            return new StoredCritique(id, null, exception.GetType().Name);
+        }
     }
 
     public async Task<Page<Retrospective>> ListRetrospectivesAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken)

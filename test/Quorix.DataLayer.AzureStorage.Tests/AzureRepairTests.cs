@@ -750,6 +750,47 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenDamagedCritiques_WhenTheirTargetsAreListed_ThenEachKeepsItsPlaceWithoutContentAndAStorageFaultFails()
+    {
+        // Arrange: a damaged critique, a damaged listing row, a listed critique that is absent, and a sound one.
+        NodeRef target = new(NodeType.Thesis, Samples.NewId());
+        AzureContentStore store = new(fixture.Tables);
+        Critique[] critiques = [.. Enumerable.Range(0, 4).Select(_ => Samples.Critique(target))];
+        foreach (Critique critique in critiques)
+        {
+            await store.PublishCritiqueAsync(critique, Samples.Hash(critique.Id.ToString()), Ct);
+        }
+
+        await fixture.Tables.Content.UpsertEntityAsync(new TableEntity(Home(critiques[0]), StorageKeys.Head) { ["t"] = "nope" }, TableUpdateMode.Merge, Ct);
+        await fixture.Tables.Content.UpsertEntityAsync(new TableEntity(StorageKeys.NodePartition(target), StorageKeys.CritiqueListRow(critiques[1].Id)) { ["i"] = "nope" }, TableUpdateMode.Merge, Ct);
+        await fixture.Tables.Content.DeleteEntityAsync(Home(critiques[2]), StorageKeys.Head, ETag.All, Ct);
+
+        // Act
+        List<StoredCritique> listed = await Equivalence.ReadAllAsync(t => store.ListCritiquesAsync(target, 2, t, Ct));
+
+        // Assert
+        listed.Select(c => (c.Id, c.Entry?.Item.Id, c.Failure)).ShouldBe(
+        [
+            (critiques[0].Id, null, nameof(InvalidDataException)),
+            (critiques[1].Id, null, nameof(InvalidDataException)),
+            (critiques[3].Id, critiques[3].Id, null),
+        ]);
+
+        // The list is read, and then the first critique's own row fails.
+        int requests = 0;
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Content, () =>
+        {
+            if (Interlocked.Increment(ref requests) > 1)
+            {
+                FaultPolicy.ServiceUnavailable();
+            }
+        });
+        await Should.ThrowAsync<RequestFailedException>(() => new AzureContentStore(new StorageTables(faulty, fixture.Prefix)).ListCritiquesAsync(target, 10, null, Ct));
+
+        static string Home(Critique critique) => StorageKeys.NodePartition(new NodeRef(NodeType.Critique, critique.Id));
+    }
+
+    [Fact]
     public async Task GivenDamagedStrategyListRows_WhenTheListIsRead_ThenTheyComeBackWithoutAnAgentAndTheRestIsListed()
     {
         // Arrange: a table of its own, so the damaged rows are in no other test's list.

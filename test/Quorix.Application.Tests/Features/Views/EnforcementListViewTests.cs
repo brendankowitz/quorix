@@ -623,25 +623,91 @@ public sealed class EnforcementListViewTests
     }
 
     [Theory]
-    [InlineData(0, false)]
-    [InlineData(1, true)]
-    public async Task GivenABackfilledWeek_WhenItHasMoreRowsThanAreRead_ThenItsDetailsAreWithheld(int tooMany, bool withheld)
+    [InlineData("none")]
+    [InlineData("edited")]
+    [InlineData("damaged")]
+    [InlineData("damaged, no time")]
+    [InlineData("deleted")]
+    [InlineData("orphan")]
+    public async Task GivenRowsWithheldForJoiningLate_WhenTheFirstRowOfTheirWeekChangesInStorage_ThenTheyStayWithheld(string change)
     {
-        // Arrange: which row showed first cannot be told once some are not read.
+        // Arrange: a week showed one row; a rebuild then added three of another step, enough owners for details.
         using TestHost host = new();
+        EnforcementAction first = await PlaceAsync(host, SanctionStep.Notice, minute: 0, recorded: change != "orphan");
         NextWeek(host);
-        for (int i = 0; i < GetEnforcementViewHandler.MaxWeekRows + tooMany; i++)
+        for (int i = 1; i <= 3; i++)
         {
-            await PlaceAsync(host, SanctionStep.Notice, minute: i, week: FirstWeek, inTime: true);
+            await PlaceAsync(host, SanctionStep.Suspension, minute: i, week: FirstWeek, inTime: true);
         }
 
         NextWeek(host);
 
-        EnforcementView view = await ReadAsync(host);
+        // Act: an edit outside the application moves the time that storage reports.
+        DateTimeOffset edited = host.Time.GetUtcNow();
+        host.EnforcementList.Edit = row => row.Entry is not { } entry || entry.ActionId != first.Id
+            ? row
+            : change switch
+            {
+                "edited" => row with { Entry = entry with { ListedAt = edited }, ListedAt = edited },
+                "damaged" => row with { Entry = null, ListedAt = edited },
+                "damaged, no time" => row with { Entry = null, ListedAt = null },
+                "deleted" => null,
+                _ => row,
+            };
+        EnforcementView during = await ReadAsync(host);
+        NextWeek(host);
+        EnforcementView closed = await ReadAsync(host);
 
-        view.Items.Count.ShouldBe(GetEnforcementViewHandler.PageLimit);
-        view.Items.ShouldAllBe(i => i.Withheld == withheld);
-        host.EnforcementList.Reads.Count.ShouldBeLessThanOrEqualTo(GetEnforcementViewHandler.MaxPages + GetEnforcementViewHandler.MaxWeekReads);
+        // Assert
+        foreach (EnforcementView view in new[] { during, closed })
+        {
+            view.Items.Count.ShouldBeInRange(3, 4);
+            view.Items.ShouldAllBe(i => i == Withheld(FirstWeek));
+            view.Appeals.ShouldBeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task GivenARowWithheldForJoiningLate_WhenItsTimeCanNoLongerBeReadAndLooksEarlier_ThenItDoesNotOpen()
+    {
+        // Arrange: two owners in time and a third that joined later.
+        using TestHost host = new();
+        await PlaceAsync(host, SanctionStep.Suspension, minute: 0);
+        await PlaceAsync(host, SanctionStep.Suspension, minute: 1);
+        DateTimeOffset inWeek = host.Time.GetUtcNow();
+        NextWeek(host);
+        EnforcementAction late = await PlaceAsync(host, SanctionStep.Suspension, minute: 2, week: FirstWeek, inTime: true);
+        NextWeek(host);
+
+        // Act
+        host.EnforcementList.Edit = row => row.Entry?.ActionId == late.Id ? row with { Entry = null, ListedAt = inWeek } : row;
+
+        // Assert
+        EnforcementView view = await ReadAsync(host);
+        view.Items.ShouldBe([Withheld(FirstWeek), Withheld(FirstWeek)]);
+        view.Appeals.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenARowWhoseTimeMovesLater_WhenTheLedgerIsRead_ThenOnlyMoreIsWithheld()
+    {
+        using TestHost host = new();
+        EnforcementAction edited = await PlaceAsync(host, SanctionStep.Suspension, minute: 0);
+        await PlaceAsync(host, SanctionStep.Suspension, minute: 1);
+        await PlaceAsync(host, SanctionStep.Suspension, minute: 2);
+        await PlaceAsync(host, SanctionStep.Suspension, minute: 3);
+        NextWeek(host);
+        EnforcementView before = await ReadAsync(host);
+        DateTimeOffset now = host.Time.GetUtcNow();
+        host.EnforcementList.Edit = row => row.Entry is { } entry && entry.ActionId == edited.Id ? row with { Entry = entry with { ListedAt = now }, ListedAt = now } : row;
+        NextWeek(host);
+
+        EnforcementView after = await ReadAsync(host);
+
+        before.Items.Count(i => !i.Withheld).ShouldBe(4);
+        after.Items.Count(i => !i.Withheld).ShouldBe(3);
+        after.Items.Count.ShouldBe(4);
+        after.Appeals.ShouldBe([Tally(FirstWeek, "suspension", none: 3)]);
     }
 
     [Theory]
@@ -675,7 +741,7 @@ public sealed class EnforcementListViewTests
     }
 
     [Fact]
-    public async Task GivenActionsWithoutRows_WhenABackfillListsThemAllInOneLaterWeek_ThenTheirAppealsAreCounted()
+    public async Task GivenActionsWithoutRows_WhenABackfillListsThemAllInOneLaterWeek_ThenTheyStayWithheldAndUncounted()
     {
         // Arrange
         using TestHost host = new();
@@ -697,8 +763,8 @@ public sealed class EnforcementListViewTests
 
         // Assert
         waiting.Items.ShouldBeEmpty();
-        shown.Items.Count.ShouldBe(3);
-        shown.Appeals.ShouldBe([Tally(FirstWeek, "suspension", none: 2, overturned: 1)]);
+        shown.Items.ShouldBe([Withheld(FirstWeek), Withheld(FirstWeek), Withheld(FirstWeek)]);
+        shown.Appeals.ShouldBeEmpty();
     }
 
     [Fact]
