@@ -39,17 +39,13 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, ReadVisibility vi
 
     /// <summary>
     /// True while a moderator's removal of this instrument's listing stands. Nothing may then be published on it and it
-    /// cannot be listed again; say so with <see cref="Removed"/>, never with the sentence for an unlisted symbol,
-    /// which invites a proposal.
+    /// cannot be listed again; tell the caller of a write so with <see cref="Removed"/>, never with the sentence for an
+    /// unlisted symbol, which invites a proposal. A read answers as for a symbol nobody listed.
     /// </summary>
     public Task<bool> IsRemovedAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
         visibility.IsInstrumentRemovedAsync(instrument, cancellationToken);
 
-    /// <summary><see cref="IsRemovedAsync(InstrumentRef, CancellationToken)"/> for an identifier as a caller typed it; false when it is not <c>MARKET:SYMBOL</c>.</summary>
-    public async Task<bool> IsRemovedAsync(string identifier, CancellationToken cancellationToken) =>
-        InstrumentRef.TryParse(identifier, out InstrumentRef instrument) && await IsRemovedAsync(instrument, cancellationToken);
-
-    /// <summary>What to answer about an instrument whose listing a moderator removed. It never repeats the symbol.</summary>
+    /// <summary>What to answer a write on an instrument whose listing a moderator removed. It never repeats the symbol.</summary>
     public const string Removed = "A moderator removed this instrument's listing. It cannot be proposed again and nothing can be published on it; choose another instrument from qx_markets.";
 
     /// <summary>

@@ -136,6 +136,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<string, SortedDictionary<string, SearchEntry>> SearchWords { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>The latest computed peer-score board.</summary>
+    internal PeerLeaderboard? PeerLeaderboard { get; set; }
+
     /// <summary>Each listed strategy and its author.</summary>
     internal Dictionary<QxId, QxId> StrategyList { get; } = [];
 

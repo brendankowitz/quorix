@@ -33,6 +33,7 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             EnforcementList = new InMemoryEnforcementListStore(db),
             AgentList = new InMemoryAgentListStore(db),
             SearchWords = new InMemorySearchWordStore(db),
+            Leaderboards = new InMemoryLeaderboardStore(db),
             StrategyList = new InMemoryStrategyListStore(db),
             LearningList = new InMemoryLearningListStore(db),
             Content = new InMemoryContentStore(db),
