@@ -36,8 +36,8 @@ internal sealed class FakeStrategyStore : IStrategyStore
     /// <summary>When set, reading this strategy throws the exception.</summary>
     public (QxId Strategy, Exception Failure)? FailReadOf { get; set; }
 
-    /// <summary>When set, reading this version by its number fails; the latest one still reads.</summary>
-    public (QxId Strategy, int Version, Exception Failure)? FailVersion { get; set; }
+    /// <summary>When set, a read that finds this version throws the exception.</summary>
+    public (VersionRef Version, Exception Failure)? FailReadOfVersion { get; set; }
 
     public Task<Page<QxId>> ListStrategyIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
@@ -63,15 +63,11 @@ internal sealed class FakeStrategyStore : IStrategyStore
             throw fail.Failure;
         }
 
-        if (FailVersion is { } damaged && damaged.Strategy == strategyId && damaged.Version == version)
-        {
-            throw damaged.Failure;
-        }
-
         lock (_gate)
         {
             IEnumerable<Strategy> versions = _versions.Values.Select(v => v.Strategy).Where(s => s.Id == strategyId);
-            return Task.FromResult(version is { } v ? versions.FirstOrDefault(s => s.Version == v) : versions.MaxBy(s => s.Version));
+            Strategy? found = version is { } v ? versions.FirstOrDefault(s => s.Version == v) : versions.MaxBy(s => s.Version);
+            return FailReadOfVersion is { } bad && found?.Ref == bad.Version ? throw bad.Failure : Task.FromResult(found);
         }
     }
 

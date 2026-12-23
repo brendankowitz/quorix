@@ -305,7 +305,7 @@ public sealed class GraphViewTests
                 named = "reviews in";
                 break;
             default:
-                host.Strategies.FailVersion = (strategy.Id, 1, failure);
+                host.Strategies.FailReadOfVersion = (new VersionRef(strategy.Id, 1), failure);
                 named = "version 1";
                 break;
         }

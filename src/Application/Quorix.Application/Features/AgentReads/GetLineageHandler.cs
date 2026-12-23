@@ -94,7 +94,7 @@ public sealed class GetLineageHandler(AgentNodes nodes, IEdgeStore edges) : IReq
                                 continue;
                             }
 
-                            if (await nodes.GetAsync(other, cancellationToken) is not { } shown)
+                            if (await nodes.GetNeighborAsync(other, cancellationToken) is not { } shown)
                             {
                                 continue;
                             }
