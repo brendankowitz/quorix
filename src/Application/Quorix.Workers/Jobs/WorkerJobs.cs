@@ -61,6 +61,12 @@ public static class WorkerJobs
     public const string StrategyListRebuild = "strategy-list-rebuild";
 
     /// <summary>
+    /// Opens the moderation case of every reported node that has none and no later decision. Safe while reporting
+    /// and moderation continue (operator). Start it after the first deploy: earlier reports are not in the queue until it finishes.
+    /// </summary>
+    public const string ReportCasesRebuild = "report-cases-rebuild";
+
+    /// <summary>
     /// Writes the search index rows of every thesis, strategy and learning. Safe while publishing continues (operator).
     /// Start it after the first deploy: earlier items cannot be found until it finishes.
     /// </summary>
@@ -74,7 +80,7 @@ public static class WorkerJobs
 
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, StrategyListRebuild, SearchIndexRebuild, Moderator, QuarantinePointerRebuild];
+        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, StrategyListRebuild, ReportCasesRebuild, SearchIndexRebuild, Moderator, QuarantinePointerRebuild];
 
     /// <summary>
     /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
@@ -97,6 +103,7 @@ public static class WorkerJobs
             (QuarantinePointerRebuild, []) => new RebuildQuarantinePointers(),
             (AgentListRebuild, []) => new RebuildAgentList(),
             (StrategyListRebuild, []) => new RebuildStrategyList(),
+            (ReportCasesRebuild, []) => new RebuildReportCases(),
             (SearchIndexRebuild, []) => new RebuildSearchIndex(),
             (VisibilityRecompute, [{ } subject]) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),

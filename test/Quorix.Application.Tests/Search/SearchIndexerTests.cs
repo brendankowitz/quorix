@@ -57,6 +57,28 @@ public sealed class SearchIndexerTests
     }
 
     [Fact]
+    public async Task GivenASymbolThatIsACommonWord_WhenThesesAreIndexed_ThenOnlyTheThesisOnThatSymbolIsListedUnderIt()
+    {
+        // Arrange
+        using TestHost host = new();
+        NodeRef published = (await PublishAsync(host)).Node;
+        Thesis onKo = (await host.Theses.GetAsync(published.Id, null, Ct))! with { Id = TestHost.NewId(), Summary = "It has a moat." };
+        Thesis onIt = onKo with { Id = TestHost.NewId(), Instrument = InstrumentRef.Create("NYSE", "IT") };
+
+        // Act
+        foreach (Thesis thesis in (Thesis[])[onKo, onIt])
+        {
+            await host.Theses.PublishAsync(thesis, ContentHash.Of("it"u8), Ct);
+            await IndexAsync(host, new NodeRef(NodeType.Thesis, thesis.Id));
+        }
+
+        // Assert
+        (await RowsAsync(host, "it")).ShouldHaveSingleItem().Entry!.Node.Id.ShouldBe(onIt.Id);
+        (await RowsAsync(host, "has")).ShouldBeEmpty();
+        (await RowsAsync(host, "moat")).Count.ShouldBe(2);
+    }
+
+    [Fact]
     public async Task GivenAReplayOnTheRequestPath_WhenItCompletes_ThenItLeavesTheIndexToTheQueue()
     {
         // The API replays a write itself when a client repeats a request that stopped half way.

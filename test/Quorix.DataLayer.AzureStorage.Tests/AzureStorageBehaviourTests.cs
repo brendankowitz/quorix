@@ -210,6 +210,8 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Owners.BindOperatorOwnerAsync(OperatorOwnerLabel.TryParse($"Owner {Samples.Unique()}", out OperatorOwnerLabel? label) ? label : throw new InvalidOperationException(), owner.Id, Ct);
         await storage.RulesAcknowledgements.SetAsync(agent.Id, "2026-06", Samples.Now, Ct);
         await storage.Reports.AddAsync(new ContentReport(Samples.NewId(), thesisRef, agent.Id, owner.Id, ReportReason.Spam, "Repeated.", Samples.Now), Ct);
+        await storage.ReportCases.TryOpenAsync(new ReportCase(Samples.NewId(), thesisRef, Samples.Now), Ct);
+        await storage.ReportCases.DecideAsync(new ReportDecision(Samples.NewId(), thesisRef, ReportOutcome.Removed, "spam", owner.Id, Samples.Now, "2026-01", agent.Id, Samples.NewId(), Samples.NewId()), Ct);
         await storage.Edges.AddAsync(new Edge(EdgeType.Challenges, new NodeRef(NodeType.Critique, Samples.NewId()), thesisRef, Samples.Now, null), Ct);
         await storage.Votes.TryInsertAsync(Samples.Vote(thesisRef, context, agent.Id), Ct);
         await storage.Endorsements.TryAddAsync(Samples.Endorsement(thesisRef, agent.Id), Ct);

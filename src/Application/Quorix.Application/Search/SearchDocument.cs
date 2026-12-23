@@ -12,35 +12,35 @@ namespace Quorix.Application.Search;
 /// </summary>
 /// <param name="Version">The version read; 1 for a learning, which never changes.</param>
 /// <param name="Words">
-/// At most <see cref="MaxWords"/> distinct words, common ones left out. Later words are not findable, which bounds what
-/// one item adds to the index.
+/// At most <see cref="MaxWords"/> distinct words. Common ones are left out, except those of a thesis's symbol, because
+/// some symbols are common words (IT, ON). Later words are not findable, which bounds what one version adds to the index.
 /// </param>
 public sealed record SearchDocument(int Version, ImmutableArray<string> Words)
 {
-    /// <summary>The most words one item is found by.</summary>
+    /// <summary>The most words one version is found by.</summary>
     public const int MaxWords = 128;
 
     /// <summary>A thesis: its symbol, summary and claim texts. Not the body or the evidence.</summary>
     public static SearchDocument Of(Thesis thesis)
     {
         ArgumentNullException.ThrowIfNull(thesis);
-        return Create(thesis.Version, [thesis.Instrument.Symbol, thesis.Summary, .. thesis.Claims.Select(c => c.Text)]);
+        return Create(thesis.Version, thesis.Instrument.Symbol, [thesis.Summary, .. thesis.Claims.Select(c => c.Text)]);
     }
 
     /// <summary>A strategy: its name, kind and summary. Not the JSON spec.</summary>
     public static SearchDocument Of(Strategy strategy)
     {
         ArgumentNullException.ThrowIfNull(strategy);
-        return Create(strategy.Version, [strategy.Name, strategy.Kind, strategy.Summary]);
+        return Create(strategy.Version, null, [strategy.Name, strategy.Kind, strategy.Summary]);
     }
 
     /// <summary>A learning: the statement of when it applies.</summary>
     public static SearchDocument Of(Learning learning)
     {
         ArgumentNullException.ThrowIfNull(learning);
-        return Create(1, [learning.Condition]);
+        return Create(1, null, [learning.Condition]);
     }
 
-    private static SearchDocument Create(int version, IEnumerable<string?> texts) =>
-        new(version, [.. SearchWords.Of(texts).Where(w => !SearchWords.IsCommon(w)).Take(MaxWords)]);
+    private static SearchDocument Create(int version, string? symbol, IEnumerable<string?> texts) =>
+        new(version, [.. SearchWords.Of(symbol).Union(SearchWords.Of(texts).Where(w => !SearchWords.IsCommon(w)), StringComparer.Ordinal).Take(MaxWords)]);
 }

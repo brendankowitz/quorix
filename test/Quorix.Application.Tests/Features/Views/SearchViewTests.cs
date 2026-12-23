@@ -55,13 +55,14 @@ public sealed class SearchViewTests
 
     [Theory]
     [InlineData("copper demand", true)]
-    [InlineData("the copper", true)]
+    [InlineData("the copper", true, "the")]
     [InlineData("c\u043Epper", true)]
     [InlineData("KO copper", true)]
     [InlineData("copper sterling", false)]
     [InlineData("copp", false)]
     [InlineData("the", false)]
-    public async Task GivenAThesis_WhenAQueryIsSearched_ThenEveryUncommonWordMustMatchWhole(string query, bool found)
+    [InlineData("the and", false, "the", "and")]
+    public async Task GivenAThesis_WhenAQueryIsSearched_ThenEveryUncommonWordMustMatchWhole(string query, bool found, params string[] ignored)
     {
         using TestHost host = Host();
         (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
@@ -71,7 +72,7 @@ public sealed class SearchViewTests
         SearchView view = await SearchAsync(host, new(query, null, null, null, null, null));
 
         view.Items.Any().ShouldBe(found);
-        view.IgnoredWords.ShouldBe(query.StartsWith("the", StringComparison.Ordinal) ? ["the"] : []);
+        view.IgnoredWords.ShouldBe(ignored);
     }
 
     [Fact]
@@ -338,6 +339,53 @@ public sealed class SearchViewTests
         firstPage.ShouldBe(30);
         pages.ShouldBeGreaterThan(1);
         view.Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenOneAuthorsManyItemsThatDroppedTheWord_WhenAPageIsRead_ThenItLoadsABoundedNumberAndTheCursorReachesTheRest()
+    {
+        // Arrange: the rows of a dropped word stay in the index, so each item is loaded only to be turned down.
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy shown = await StrategyAsync(host, agentId, ownerId, "Copper.");
+        (QxId other, QxId otherOwner) = await host.SeedAgentAsync();
+        for (int i = 0; i < GetSearchViewHandler.MaxExamined + 5; i++)
+        {
+            Strategy dropped = await StrategyAsync(host, other, otherOwner, "Copper.");
+            await IndexAsync(host);
+            await host.Strategies.PublishAsync(dropped.Revise(s => s with { Summary = "Zinc." }, host.Time.GetUtcNow()), ContentHash.Of("2"u8), Ct);
+        }
+
+        // Act
+        SearchView first = await SearchAsync(host, new("copper", null, null, null, null, null));
+        SearchView second = await SearchAsync(host, new("copper", null, null, null, null, first.NextCursor.ShouldNotBeNull()));
+
+        // Assert
+        (first.Items.Count, first.MoreFrom.Count).ShouldBe((0, 0));
+        second.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Strategy, shown.Id).ToString());
+        second.NextCursor.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenASymbolThatIsACommonWord_WhenItIsSearchedAlone_ThenOnlyThesesOnThatInstrumentAreFound()
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        QxId published = await ThesisAsync(host, agentId, (await StrategyAsync(host, agentId, ownerId, "It holds.")).Ref, "It has a moat.");
+        Thesis onIt = (await host.Theses.GetAsync(published, null, Ct))! with { Id = TestHost.NewId(), Instrument = InstrumentRef.Create("NYSE", "IT") };
+        await host.Theses.PublishAsync(onIt, ContentHash.Of("it"u8), Ct);
+        await IndexAsync(host);
+
+        // Act
+        SearchView alone = await SearchAsync(host, new("IT", null, null, null, null, null));
+        SearchView withAnother = await SearchAsync(host, new("it moat", null, null, null, null, null));
+
+        // Assert
+        alone.IgnoredWords.ShouldBeEmpty();
+        alone.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Thesis, onIt.Id).ToString());
+        withAnother.IgnoredWords.ShouldBe(["it"]);
+        withAnother.Items.Count.ShouldBe(2);
     }
 
     [Fact]
