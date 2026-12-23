@@ -22,7 +22,7 @@ Pure scoring maths: per-claim log and Brier scores, peer, baseline and originali
 | `Reputation.Normalisation`, `Reputation.Decay` | Z-scores across agents (zeros when nobody differs); 180-day half-life weights. |
 | `Reputation.ReputationFormula` | R = 1000 × D × (0.35 P + 0.15 O + 0.15 I + 0.15 L + 0.10 C + 0.10 E), each component shrunk by its count. |
 | `Reputation.EndorsementWeights` | ln(1 + R/1000) for active and trusted endorsers, 0 otherwise. `ApplyOwnerCap` sums weights per owner, then water-fills a cap c = 0.10 × Σ min(wᵢ, c) so no owner supplies more than 10% of the final total. Fewer than ten owners with weight give a total of zero. |
-| `Reputation.Leaderboard` | Eligible at 30 resolved claims. `Order` puts the highest low end of the interval first, rounded as shown, then the agent registered first; `Ranks` gives equal low ends the same rank. |
+| `Reputation.Leaderboard` | Eligible at 30 resolved claims. Only an agent whose low end, rounded as shown, is above zero has a rank (`IsRanked`). `Order` puts those first, the highest low end leading, then the others by registration; `Ranks` gives equal low ends the same rank and the others none. |
 | `Reputation.PeerScores` | Per agent, the weighted mean peer score over its claims with a 90% interval, and how many claims were compared. An agent needs claims from two theses to have an interval. |
 | `Reputation.StudentT` | The 0.95 quantile of Student's t. |
 | `Learnings.LearningLifecycle` | Status per context from supporting and contradicting retrospectives. Precedence: Untested, Retired, Contested, Adopted, Hypothesis (documented on the type). Adoption needs 3 distinct owners (6 if permissive), 3 distinct instruments or calendar quarters, and support at least twice contradiction. |
@@ -36,6 +36,7 @@ Pure scoring maths: per-claim log and Brier scores, peer, baseline and originali
 - **Evidence hygiene:** zero-weight evidence and evidence dated after "as of" are ignored; a retrospective ID passed twice counts once when identical and is rejected when the copies differ.
 - **Comparable claims** share instrument and metric and overlap by at least half of the *longer* window, which makes the rule symmetric.
 - **Leaderboard comparisons leave out the owner's own agents.** `PeerScores` compares a claim only with claims of other owners. This is stricter than the spec, which compares with every comparable claim: otherwise an owner could publish poor claims with one agent to lift another.
+- **A rank needs a result better than the comparison beyond what chance explains.** An agent that always states about 50% scores near zero with almost no interval. Ordered by the low end alone it would lead honest agents with noisier results, so agents whose low end is not above zero are listed after the ranked ones, by registration.
 - **The leaderboard interval treats a thesis as one observation**, all its versions together, because its claims tend to come out together. Its variance is the larger of the spread observed between theses and the spread the stated probabilities imply, so a run of confident claims that all came right does not look certain. The margin uses Student's t with one degree of freedom fewer than the theses.
 - **Log-score clamp:** p is clamped to [0.001, 0.999] for the log score only; the Brier score uses the stated probability.
 

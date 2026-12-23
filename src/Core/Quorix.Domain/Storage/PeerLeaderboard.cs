@@ -52,7 +52,7 @@ public sealed record PeerLeaderboard
     /// <summary>Those of them that met the minimum, listed or not.</summary>
     public int AgentsEligible { get; }
 
-    /// <summary>The first eligible agents, in board order.</summary>
+    /// <summary>The first eligible agents, in board order: those with a rank, then those without.</summary>
     public ImmutableArray<PeerLeaderboardEntry> Entries { get; }
 
     /// <summary>

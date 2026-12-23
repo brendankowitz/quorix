@@ -36,7 +36,7 @@ public sealed record PeerLeaderboardEntry
     /// <summary>The peer score.</summary>
     public double Score { get; }
 
-    /// <summary>The low end of the 90% interval, which the board is ordered by.</summary>
+    /// <summary>The low end of the 90% interval, which decides whether the agent has a rank, and which one.</summary>
     public double Low { get; }
 
     /// <summary>The high end of the 90% interval.</summary>

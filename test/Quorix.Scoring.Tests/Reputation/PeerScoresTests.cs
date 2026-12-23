@@ -188,6 +188,53 @@ public sealed class PeerScoresTests
             .Sample(t => PeerScores.Compute(t.Shuffled).ShouldBe(PeerScores.Compute(t.Claims)));
     }
 
+    [Fact]
+    public void GivenCautiousNoisyAndClearRecords_WhenTheBoardIsBuilt_ThenOnlyTheClearOneIsRanked()
+    {
+        // Arrange: 40 claims each, one a thesis, on windows that never overlap, so all are scored against 50%. Agents 1
+        // and 2 always state 50% and 51%; agent 3 is right a little more often than it says; agent 4 is right far more.
+        List<PeerClaim> claims = [];
+        for (int i = 0; i < 40; i++)
+        {
+            claims.Add(Alone(1, i, 5_000, i % 2 == 0));
+            claims.Add(Alone(2, i, 5_100, i % 40 < 21));
+            claims.Add(Alone(3, i, 7_000, i % 40 < 29));
+            claims.Add(Alone(4, i, 8_000, i % 40 < 36));
+        }
+
+        // Act
+        IReadOnlyList<AgentPeerScore> board = Leaderboard.Order(PeerScores.Compute(claims));
+
+        // Assert
+        board.ShouldAllBe(s => s.Claims == 40 && s.ComparedClaims == 0);
+        board.Select(s => s.Agent).ShouldBe([Id(4), Id(1), Id(2), Id(3)]);
+        Leaderboard.Ranks([.. board.Select(s => s.Interval!.Low)]).ShouldBe([1, null, null, null]);
+        ScoreInterval half = board[1].Interval!;
+        (half.Score, half.Low, half.High).ShouldBe((0, 0, 0), "a claim at 50% scores zero whatever happens");
+        board[3].Interval!.Score.ShouldBeGreaterThan(5, "the noisy agent's mean is well above zero, its low end is not");
+    }
+
+    [Theory]
+    [InlineData(5_000)]
+    [InlineData(5_100)]
+    public void GivenAnyOutcomesNoBetterThanStated_WhenAnAgentAlwaysStatesAboutHalf_ThenItHasNoRankHoweverManyClaims(int bps)
+    {
+        Gen.Select(Gen.Int[30, 400], Gen.Int[0, 100]).Sample((count, share) =>
+        {
+            // At most the stated share of its claims comes true.
+            int supported = count * share * bps / 1_000_000;
+            PeerClaim[] claims = [.. Enumerable.Range(0, count).Select(i => Alone(1, i, bps, i < supported))];
+
+            AgentPeerScore score = Leaderboard.Order(PeerScores.Compute(claims)).ShouldHaveSingleItem();
+
+            Leaderboard.IsRanked(score.Interval!.Low).ShouldBeFalse();
+        });
+    }
+
+    // A claim in a thesis of its own and in a window no other claim of the agent shares; each agent has its own metric.
+    private static PeerClaim Alone(int agent, int n, int bps, bool outcome) =>
+        Claim(agent, (agent * 1_000) + n, (agent * 1_000) + n, bps, outcome, start: n * 40, metric: $"metric{agent}");
+
     private static QxId Id(int agent) => TestIds.Of(1, agent);
 
     private static PeerClaim Claim(

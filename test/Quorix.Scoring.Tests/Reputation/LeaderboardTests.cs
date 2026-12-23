@@ -13,7 +13,7 @@ public sealed class LeaderboardTests
     public void GivenScores_WhenOrdered_ThenTheHighestLowEndLeadsNotTheHighestScore()
     {
         // Arrange: the first scores higher on thin evidence.
-        AgentPeerScore thin = Entry(1, 40, -5, 85);
+        AgentPeerScore thin = Entry(1, 40, 1, 79);
         AgentPeerScore steady = Entry(2, 12, 8, 16);
 
         // Act / Assert
@@ -32,6 +32,20 @@ public sealed class LeaderboardTests
     }
 
     [Fact]
+    public void GivenAgentsWithoutAClearResult_WhenOrdered_ThenTheyFollowTheRankedInOrderOfRegistrationWithoutARank()
+    {
+        // Arrange: the nearer an unranked agent is to zero, the later it registered here.
+        AgentPeerScore[] scores = [Entry(4, 3, -0.1, 6), Entry(3, 0, 0, 0), Entry(5, 9, 0.1, 18), Entry(1, -20, -40, 0), Entry(2, 5, -9, 19)];
+
+        // Act
+        IReadOnlyList<AgentPeerScore> board = Leaderboard.Order(scores);
+
+        // Assert
+        board.Select(s => s.Agent).ShouldBe([Agent(5), Agent(1), Agent(2), Agent(3), Agent(4)]);
+        Leaderboard.Ranks([.. board.Select(s => s.Interval!.Low)]).ShouldBe([1, null, null, null, null]);
+    }
+
+    [Fact]
     public void GivenAgentsBelowTheMinimum_WhenOrdered_ThenTheyAreLeftOut()
     {
         AgentPeerScore listed = Entry(1, 1, 0, 2);
@@ -40,22 +54,22 @@ public sealed class LeaderboardTests
     }
 
     [Fact]
-    public void GivenALowEndJustBelowZero_WhenOrdered_ThenItIsZeroWithoutASignAndTiesWithZero()
+    public void GivenALowEndJustBelowZero_WhenOrdered_ThenItIsZeroWithoutASign()
     {
-        IReadOnlyList<AgentPeerScore> board = Leaderboard.Order([Entry(1, 3, -0.04, 6), Entry(2, 3, 0.04, 6)]);
+        IReadOnlyList<AgentPeerScore> board = Leaderboard.Order([Entry(2, 3, 0.04, 6), Entry(1, 3, -0.04, 6)]);
 
         board.ShouldAllBe(s => s.Interval!.Low == 0 && !double.IsNegative(s.Interval.Low));
-        board[0].Agent.ShouldBe(Agent(1));
+        Leaderboard.Ranks([.. board.Select(s => s.Interval!.Low)]).ShouldBe([null, null], "0.04 shows as 0.0, which is not above zero");
     }
 
     [Fact]
-    public void GivenAnyBoardInOrder_WhenRanked_ThenEachRankIsOneMoreThanTheEntriesStrictlyAbove()
+    public void GivenAnyBoardInOrder_WhenRanked_ThenOnlyLowEndsAboveZeroHaveOneAndItCountsTheEntriesStrictlyAbove()
     {
         Gen.Int[-5, 5].Array[0, 30].Sample(values =>
         {
             double[] lows = [.. values.Select(v => v / 10.0).OrderDescending()];
 
-            Leaderboard.Ranks(lows).ShouldBe(lows.Select(low => 1 + lows.Count(other => other > low)));
+            Leaderboard.Ranks(lows).ShouldBe(lows.Select(low => low > 0 ? 1 + lows.Count(other => other > low) : (int?)null));
         });
     }
 

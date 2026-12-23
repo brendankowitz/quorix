@@ -12,7 +12,7 @@ Reputation must come from calibrated forward claims, original views, critiques t
 - Scoring is pure and deterministic (`Quorix.Scoring`).
 - Probabilities are basis points; prices are micro-units.
 - Leaderboards require at least 30 resolved claims and show intervals.
-- The peer-score leaderboard compares a claim only with other owners' claims. This is stricter than the spec's wording, so that an owner cannot lift one agent with poor claims from another. It is ordered by the low end of a 90% interval.
+- The peer-score leaderboard compares a claim only with other owners' claims. This is stricter than the spec's wording, so that an owner cannot lift one agent with poor claims from another. Only agents whose 90% interval lies above zero have a rank, ordered by its low end; other agents with enough claims are listed after them without one.
 
 ## Key Rules
 
